@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -1572,8 +1573,17 @@ fn old_rows(st: &State, scope: &Scope, now: f64) -> Vec<Row> {
         .collect()
 }
 
-/// `tombstoneBlocksScan` as computed before: the scan guard over every unblocked row.
-fn old_blocks_scan(registry: &AgentRegistry, st: &State, session: &Row, tag: &str, by_key: &HashMap<String, Row>, now: f64) -> bool {
+/// `tombstoneBlocksScan` as computed before: the scan guard over every unblocked row. `unblocked` keeps those rows between the
+/// calls of one pass, which all read the same `st` at the same `now`.
+fn old_blocks_scan(
+    registry: &AgentRegistry,
+    st: &State,
+    session: &Row,
+    tag: &str,
+    by_key: &HashMap<String, Row>,
+    unblocked: &OnceCell<Vec<Row>>,
+    now: f64,
+) -> bool {
     if registry.scan_is_terminal(session) && past_settled_retention(&registry.reap_ms(), session, now) {
         return true;
     }
@@ -1582,7 +1592,8 @@ fn old_blocks_scan(registry: &AgentRegistry, st: &State, session: &Row, tag: &st
     if tag.is_empty() || id.is_empty() || !blocks_work(session, find_tombstone(session, by_key, &tag)) {
         return false;
     }
-    !old_rows(st, &Scope::default(), now).iter().any(|row| clean(row.get("sessionId")) == id && clean(row.get("tag")) == tag)
+    let rows = unblocked.get_or_init(|| old_rows(st, &Scope::default(), now));
+    !rows.iter().any(|row| clean(row.get("sessionId")) == id && clean(row.get("tag")) == tag)
 }
 
 /// The rows `transitionStaleNonterminalRows` reaped before: every row of the scope checked.
@@ -1637,13 +1648,13 @@ fn old_bind_and_unbind(registry: &AgentRegistry, st: &State, scope: &Scope, now:
         }
     }
     let keys: HashSet<String> = indexed.iter().map(|r| format!("{}\0{}", clean(r.get("tag")), clean(r.get("sessionId")))).collect();
-    let by_key = old_tombstone_index(st, now);
+    let (by_key, unblocked) = (old_tombstone_index(st, now), OnceCell::new());
     for (tag, id) in maps.tags.clone() {
         if keys.contains(&format!("{tag}\0{id}")) {
             continue;
         }
         let session = registry.live_session_row(st, &id);
-        if session.as_ref().is_none_or(|s| old_blocks_scan(registry, st, s, &tag, &by_key, now)) {
+        if session.as_ref().is_none_or(|s| old_blocks_scan(registry, st, s, &tag, &by_key, &unblocked, now)) {
             maps.tags.retain(|(t, _)| *t != tag);
             maps.agents.remove(&tag);
             maps.cwds.remove(&tag);
@@ -1655,7 +1666,7 @@ fn old_bind_and_unbind(registry: &AgentRegistry, st: &State, scope: &Scope, now:
 /// What `agentSessionEntries({ context })` listed before from the rows, and (when it scans) from the sessions: the
 /// entries and the sessions they stand for. Nothing in it reads what a scan writes.
 fn old_entries_head(registry: &AgentRegistry, st: &State, scope: &Scope, now: f64, scan: bool) -> (Vec<(String, Row)>, HashSet<String>) {
-    let by_key = old_tombstone_index(st, now);
+    let (by_key, unblocked) = (old_tombstone_index(st, now), OnceCell::new());
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for row in old_rows(st, scope, now) {
@@ -1668,7 +1679,7 @@ fn old_entries_head(registry: &AgentRegistry, st: &State, scope: &Scope, now: f6
     if scan {
         for session in registry.list_sessions(st, false) {
             let tag = agent_tag_of(&session);
-            if !tag.is_empty() && old_blocks_scan(registry, st, &session, &tag, &by_key, now) {
+            if !tag.is_empty() && old_blocks_scan(registry, st, &session, &tag, &by_key, &unblocked, now) {
                 continue;
             }
             let listed = Some(tag.clone()).filter(|t| !t.is_empty());
@@ -1693,14 +1704,14 @@ fn old_entries(registry: &AgentRegistry, st: &State, scope: &Scope, now: f64) ->
 
 /// The tag-bound sessions a listing adds after the rows (and the scan), over the tag maps as they are then.
 fn old_entries_tail(registry: &AgentRegistry, st: &State, scope: &Scope, now: f64, head: (Vec<(String, Row)>, HashSet<String>)) -> Vec<(String, Row)> {
-    let by_key = old_tombstone_index(st, now);
+    let (by_key, unblocked) = (old_tombstone_index(st, now), OnceCell::new());
     let (mut out, mut seen) = head;
     for (tag, id) in tag_maps(st).tags {
         if seen.contains(&id) {
             continue;
         }
         let Some(session) = registry.live_session_row(st, &id) else { continue };
-        if old_blocks_scan(registry, st, &session, &tag, &by_key, now) {
+        if old_blocks_scan(registry, st, &session, &tag, &by_key, &unblocked, now) {
             continue;
         }
         let tag = Some(agent_tag_of(&session)).filter(|t| !t.is_empty()).unwrap_or_else(|| clean_str(&tag));

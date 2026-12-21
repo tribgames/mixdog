@@ -1,14 +1,14 @@
 //! The recovery of a turn the process died in, killed for real at each write it makes: a child process (this test binary,
 //! `recovery_kill_child`) opens the thread over the real store with a hook around every commit, holds there, and the parent
-//! ends it (`Child::kill`). A fresh open after each kill must finish the recovery: the unconfirmed result and the restart line
+//! ends it (`Child::kill`). A fresh open after each kill, in the parent, must finish the recovery: the unconfirmed result and the restart line
 //! once each, whichever write the kill cut (Node keeps the checkpoint until the recovery is saved).
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use mixdog_core_api::call::{CallContext, CoreRequest};
@@ -21,8 +21,9 @@ use mixdog_core_api::{FeedSource, Reply, ThreadDirectory, ThreadHandle};
 use serde_json::json;
 
 use super::seams::RunOutcome;
-use super::testing::{CallCounted, CommitHook, Rig};
-use super::tests::{real_store, start_thread, turn};
+use super::testing::{CallCounted, CommitHook, DataDir, Rig};
+use super::tests::{real_store, real_store_and_index, start_thread, turn};
+use super::worktree::worktree_tests::{cached_template, copy_dir};
 use super::{ItemCommit, SessionDirectory};
 
 const STAGE: &str = "MIXDOG_RECOVERY_KILL_STAGE";
@@ -112,8 +113,7 @@ fn only_a_transient_compacting_stage_is_normalized() {
 }
 
 /// The child half: a no-op in a normal run. `seed` leaves a thread whose process died with a tool call unanswered; `recover`
-/// opens it with the commit hook that holds at the point `POINT` names; `verify` opens it plainly and checks the conversation;
-/// `linger` reports a result and stays.
+/// opens it with the commit hook that holds at the point `POINT` names; `linger` reports a result and stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::disallowed_methods, reason = "the child reads the variables the parent set")]
 async fn recovery_kill_child() {
@@ -143,34 +143,48 @@ async fn recovery_kill_child() {
     }
     let id = mixdog_core_api::ids::ThreadId::from(std::env::var(THREAD).expect("the thread").as_str());
     at("opening the store");
-    let store: Arc<dyn super::ThreadStore> = match std::env::var(POINT) {
-        Ok(point) => {
-            let (point, seen) = (point.parse::<usize>().expect("a point"), Arc::new(AtomicUsize::new(0)));
-            let hook: CommitHook = Arc::new(move |_| {
-                let at = seen.fetch_add(1, Ordering::SeqCst);
-                if at == point {
-                    held(&at.to_string());
-                }
-            });
-            CallCounted::with_commit_hook(real_store(&dir).await, hook)
+    let point = std::env::var(POINT).expect("the point").parse::<usize>().expect("a point");
+    let seen = AtomicUsize::new(0);
+    let hook: CommitHook = Arc::new(move |_| {
+        let at = seen.fetch_add(1, Ordering::SeqCst);
+        if at == point {
+            held(&at.to_string());
         }
-        Err(_) => real_store(&dir).await,
-    };
+    });
+    let store = CallCounted::with_commit_hook(real_store(&dir).await, hook);
+    at("opening the thread");
+    let _reopened = reopen(&rig, store, &id).await;
+    say("DONE");
+}
+
+/// Opens the thread over `store` as a restarted process does.
+async fn reopen(rig: &Rig, store: Arc<dyn super::ThreadStore>, id: &mixdog_core_api::ids::ThreadId) -> (SessionDirectory, Arc<super::SessionHandle>) {
     // The product's transcript, as a client's attach shows the recovered rows through it (the rig's text stub shows none of them as Node does).
     let mut deps = rig.deps_parts(store);
     deps.transcript = Arc::new(super::transcript::RecordTranscript::new());
     let directory = SessionDirectory::new(Arc::new(deps));
-    at("opening the thread");
-    let reopened = directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
-    if stage == "verify" {
+    let reopened = directory.open_handle(id, &CallContext::internal("test")).await.expect("open");
+    (directory, reopened)
+}
+
+/// Opens the killed child's store plainly and checks the conversation; `dir` closes its index. Every pass runs on the one runtime
+/// (the process-wide ticker belongs to the first that uses it), and a static's drop never waits for what the session's tasks still run.
+fn verify(dir: &DataDir, thread: &str) {
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> =
+        LazyLock::new(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime"));
+    RUNTIME.block_on(super::testing::awaiting(|| "the recovered thread to open and be read".to_owned(), async {
+        let rig = Rig::new();
+        dies_after_call(&rig, "call_1", Arc::default());
+        let (store, index) = real_store_and_index(dir.path()).await;
+        dir.index(index);
+        let (directory, reopened) = reopen(&rig, store, &mixdog_core_api::ids::ThreadId::from(thread)).await;
         assert_recovered_once(&reopened).await;
-    }
-    say("DONE");
+        directory.shutdown().await;
+    }));
 }
 
 /// The reopened conversation and a newly attached client both see the unconfirmed result once. The turn ends interrupted.
 async fn assert_recovered_once(reopened: &Arc<super::SessionHandle>) {
-    at("reading the recovered conversation");
     let read = CoreRequest { method: Method("thread/messages/read"), params: json!({}), op: None, ctx: CallContext::internal("test") };
     let Reply::Value(read) = reopened.request(read).await.expect("read") else { panic!("a value") };
     let messages = read["messages"].as_array().expect("messages");
@@ -179,7 +193,6 @@ async fn assert_recovered_once(reopened: &Arc<super::SessionHandle>) {
         panic!("the reopened conversation: {read}");
     };
     assert!(result.starts_with("[status: outcome-unknown]\n"), "{result}");
-    at("attaching a client");
     let connection = MockConnection::new(ConnectionId(1), MockLimits::default());
     let source: Arc<dyn FeedSource> = reopened.clone();
     let attached = mixdog_core_api::feed::subscribe(&source, SubscriptionId::from("sub1"), Window::LastItems(50), None, &connection).expect("attach");
@@ -334,20 +347,17 @@ async fn a_recovery_in_a_fork_leaves_the_rows_of_the_recovered_parent_alone() {
     assert_eq!(said(&heir_rows[..4]), said(&parent_rows), "the parent's rows come first, as they were");
     assert!(heir_rows.iter().chain(&parent_rows).all(|row| row.pointer("/meta/restartRecovery").is_none()), "no read shows the stored mark");
 }
-/// A copy of a killed child's data folder: each pass of a kill matrix starts from the same stored state.
-#[allow(clippy::disallowed_methods, reason = "test fixture copies a killed child's data directory for each pass")]
-fn copy_dir(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).expect("create target dir");
-    for entry in std::fs::read_dir(src).expect("read source dir") {
-        let entry = entry.expect("dir entry");
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if entry.file_type().expect("file type").is_dir() {
-            copy_dir(&path, &target);
-        } else {
-            std::fs::copy(&path, &target).expect("copy file");
-        }
-    }
+
+/// The data folder a killed `seed` child left, and its thread: one seed for every test here, each pass on its own copy.
+#[allow(clippy::disallowed_methods, reason = "the thread's id is kept beside the shared data folder")]
+fn seeded() -> (PathBuf, String) {
+    let template = cached_template("recovery-seed", "thread", |root| {
+        let data = root.join("data");
+        std::fs::create_dir(&data).expect("the data folder");
+        let Ended::Held(thread) = run_child(&data, "seed", None, None) else { panic!("the seed holds") };
+        std::fs::write(root.join("thread"), thread).expect("the thread's id");
+    });
+    (template.join("data"), std::fs::read_to_string(template.join("thread")).expect("the thread's id"))
 }
 
 /// The kill points are every boundary a kill can leave the store at, three kinds (`CommitPoint`): before a commit's batch reaches the
@@ -359,15 +369,14 @@ fn copy_dir(src: &Path, dst: &Path) {
 /// position, and each is killed at here: the next open finishes the recovery with no row missing or doubled.
 #[test]
 fn a_kill_at_any_write_of_a_recovery_leaves_it_to_finish_at_the_next_open() {
-    let seeded = tempfile::tempdir().expect("seed data dir");
-    let Ended::Held(thread) = run_child(seeded.path(), "seed", None, None) else { panic!("the seed holds") };
+    let (seeded, thread) = seeded();
     let mut killed_at = 0;
     for point in 0..64 {
-        let dir = tempfile::tempdir().expect("data dir");
-        copy_dir(seeded.path(), dir.path());
+        let dir = DataDir::default();
+        copy_dir(&seeded, dir.path());
         let ended = run_child(dir.path(), "recover", Some(point), Some(&thread));
         killed_at += usize::from(matches!(ended, Ended::Held(_)));
-        assert!(matches!(run_child(dir.path(), "verify", None, Some(&thread)), Ended::Done));
+        verify(&dir, &thread);
         if matches!(ended, Ended::Done) {
             assert!(killed_at >= 2, "the recovery wrote nothing to cut: {killed_at}");
             return;
@@ -387,17 +396,18 @@ fn a_child_that_does_not_leave_after_its_result_is_ended_by_the_parent() {
 /// second kills cut a write; `None` when the first recovery has no point `first` (it ended before it).
 fn second_kills_after(first: usize) -> Option<usize> {
     let after_first = tempfile::tempdir().expect("first-kill data dir");
-    let Ended::Held(thread) = run_child(after_first.path(), "seed", None, None) else { panic!("the seed holds") };
+    let (seeded, thread) = seeded();
+    copy_dir(&seeded, after_first.path());
     if !matches!(run_child(after_first.path(), "recover", Some(first), Some(&thread)), Ended::Held(_)) {
         return None;
     }
     let mut pairs = 0;
     for second in 0..64 {
-        let dir = tempfile::tempdir().expect("data dir");
+        let dir = DataDir::default();
         copy_dir(after_first.path(), dir.path());
         let again = run_child(dir.path(), "recover", Some(second), Some(&thread));
         pairs += usize::from(matches!(again, Ended::Held(_)));
-        assert!(matches!(run_child(dir.path(), "verify", None, Some(&thread)), Ended::Done));
+        verify(&dir, &thread);
         if matches!(again, Ended::Done) {
             break;
         }

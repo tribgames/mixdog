@@ -259,6 +259,9 @@ mod tests {
     use crate::session::agent_registry::sessions::AgentStatusline;
     use crate::session::shell_jobs::OwnedShells;
     use crate::session::thread_state::SessionThreads;
+    use crate::session::worktree::worktree_tests::cached_template;
+    use crate::session::worktree::worktree_tests::copy_empty_repo;
+    use crate::session::worktree::worktree_tests::copy_tree;
 
     struct Hour;
     impl ReapWindow for Hour {
@@ -312,27 +315,66 @@ mod tests {
         }
     }
 
+    /// Runs git with `stdin` as its input and answers its trimmed output.
     #[allow(clippy::disallowed_methods, reason = "git test fixture setup")]
-    fn git(cwd: &Path, args: &[&str]) {
-        let out = mixdog_scm::git_launch::std_command()
+    fn git(cwd: &Path, args: &[&str], stdin: &[u8]) -> String {
+        use std::process::Stdio;
+        let mut child = mixdog_scm::git_launch::std_command()
             .current_dir(cwd)
             .env("GIT_AUTHOR_NAME", "Mixdog Test")
             .env("GIT_AUTHOR_EMAIL", "test@mixdog.local")
             .env("GIT_COMMITTER_NAME", "Mixdog Test")
             .env("GIT_COMMITTER_EMAIL", "test@mixdog.local")
             .args(args)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .expect("git spawn");
+        std::io::Write::write_all(&mut child.stdin.take().expect("piped"), stdin).expect("git reads its input");
+        let out = child.wait_with_output().expect("git ends");
         assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
     #[allow(clippy::disallowed_methods, reason = "git test fixture setup")]
     fn init_repo(dir: &Path) {
-        crate::session::worktree::worktree_tests::copy_empty_repo(dir);
+        copy_empty_repo(dir);
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").expect("set HEAD");
         let mut cfg = std::fs::OpenOptions::new().append(true).open(dir.join(".git/config")).expect("open .git/config");
         std::io::Write::write_all(&mut cfg, b"\n[user]\n\tname = Mixdog Test\n\temail = test@mixdog.local\n[core]\n\tautocrlf = false\n")
             .expect("write .git/config");
+    }
+
+    /// The tracked files of [`copy_base_repo`]: what the tests of this module start from, each reading only its own.
+    const BASE_FILES: [(&str, &str); 9] = [
+        ("a", "original-file\n"),
+        ("a_first.txt", "a1\n"),
+        ("app.txt", "base\n"),
+        ("apps/web/src/math.ts", "export const a = 1;\n"),
+        ("apps/web/src/old.ts", "export const old = 1;\n"),
+        ("lead.txt", "lead-v1\n"),
+        ("src/math.ts", "export const a = 1;\n"),
+        ("src/old.ts", "export const old1 = 1;\nexport const old2 = 2;\nexport const old3 = 3;\nexport const old4 = 4;\nexport const old5 = 5;\n"),
+        ("sub/z_locked.txt", "z1\n"),
+    ];
+
+    /// Copies a cached repository on `main` whose one commit holds [`BASE_FILES`] and the 2048-byte `worker_big.txt` into `dir`.
+    #[allow(clippy::disallowed_methods, reason = "git test fixture setup")]
+    fn copy_base_repo(dir: &Path) {
+        let template = cached_template("isolated-base", "repo/.git/HEAD", |root| {
+            let repo = root.join("repo");
+            init_repo(&repo);
+            for (path, content) in BASE_FILES {
+                let path = repo.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+            std::fs::write(repo.join("worker_big.txt"), "x".repeat(2048)).unwrap();
+            git(&repo, &["-c", "maintenance.auto=false", "add", "."], b"");
+            git(&repo, &["-c", "maintenance.auto=false", "commit", "-q", "-m", "base"], b"");
+        });
+        copy_tree(&template.join("repo"), dir);
     }
 
     #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]
@@ -353,10 +395,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         let data = tmp.path().join("data");
-        init_repo(&repo);
-        std::fs::write(repo.join("app.txt"), "base\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
 
         // Before restart: create a persisted agent session for worker A; worker B binds a session id
         // that does not exist in storage (e.g. deleted).
@@ -491,11 +530,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let repo = tmp.path().join("repo");
-        init_repo(&repo);
-        std::fs::create_dir_all(repo.join("src")).unwrap();
-        std::fs::write(repo.join("src/math.ts"), "export const a = 1;\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
         let repo_str = repo.to_string_lossy().into_owned();
 
         let tok1 = review.begin_turn(&repo_str, "lead", TurnOpen { checkpoint_id: "cp-1".into() }).await;
@@ -551,16 +586,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let repo = tmp.path().join("repo");
-        init_repo(&repo);
-        std::fs::create_dir_all(repo.join("src")).unwrap();
-        std::fs::write(repo.join("src/math.ts"), "export const a = 1;\n").unwrap();
-        std::fs::write(
-            repo.join("src/old.ts"),
-            "export const old1 = 1;\nexport const old2 = 2;\nexport const old3 = 3;\nexport const old4 = 4;\nexport const old5 = 5;\n",
-        )
-        .unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
         // Match the dirty-Lead starting state left by an earlier turn so create_worker runs on a dirty checkout.
         let after_math = "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n";
         std::fs::write(repo.join("src/math.ts"), after_math).unwrap();
@@ -629,13 +655,8 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let sub_repo = tmp.path().join("sub_repo");
-        init_repo(&sub_repo);
+        copy_base_repo(&sub_repo);
         let sub_project = sub_repo.join("apps/web");
-        std::fs::create_dir_all(sub_project.join("src")).unwrap();
-        std::fs::write(sub_project.join("src/math.ts"), "export const a = 1;\n").unwrap();
-        std::fs::write(sub_project.join("src/old.ts"), "export const old = 1;\n").unwrap();
-        git(&sub_repo, &["add", "."]);
-        git(&sub_repo, &["commit", "-m", "base"]);
         let sub_project_str = sub_project.to_string_lossy().into_owned();
         let after_math = "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n";
 
@@ -685,11 +706,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let repo = tmp.path().join("repo");
-        init_repo(&repo);
-        std::fs::create_dir_all(repo.join("src")).unwrap();
-        std::fs::write(repo.join("src/math.ts"), "export const a = 1;\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
         let after_math = "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n";
         std::fs::write(repo.join("src/math.ts"), after_math).unwrap();
         let repo_str = repo.to_string_lossy().into_owned();
@@ -739,11 +756,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let repo = tmp.path().join("repo");
-        init_repo(&repo);
-        std::fs::write(repo.join("lead.txt"), "lead-v1\n").unwrap();
-        std::fs::write(repo.join("worker_big.txt"), "x".repeat(2048)).unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
         let repo_str = repo.to_string_lossy().into_owned();
 
         let tok = review.begin_turn(&repo_str, "lead", TurnOpen { checkpoint_id: "cp-budget".into() }).await;
@@ -765,6 +778,7 @@ mod tests {
 
         // Fill Lead's tracker close to `MAX_TRACKED_CONTENT_BYTES` using three <= `PATCH_EDIT_MAX_BYTES`
         // outside-repo buffers so only 1024 bytes of headroom remain without writing large files to disk.
+        // Their bytes are not text, so the review runs no line diff over them.
         let target_fill = MAX_TRACKED_CONTENT_BYTES - 1024 - 16;
         let chunk1 = PATCH_EDIT_MAX_BYTES;
         let chunk2 = PATCH_EDIT_MAX_BYTES;
@@ -779,7 +793,7 @@ mod tests {
                         path: tmp.path().join(format!("pad_{idx}.bin")).to_string_lossy().into_owned(),
                         new_path: None,
                         before: ReviewContent::Absent,
-                        after: ReviewContent::bytes(vec![b'p'; len]),
+                        after: ReviewContent::bytes(vec![0xff; len]),
                     }],
                 )
                 .await;
@@ -831,10 +845,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let repo = tmp.path().join("repo");
-        init_repo(&repo);
-        std::fs::write(repo.join("a"), "original-file\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
         let repo_str = repo.to_string_lossy().into_owned();
 
         let tok = review.begin_turn(&repo_str, "lead", TurnOpen { checkpoint_id: "cp-f2d".into() }).await;
@@ -875,23 +886,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.join("a/b")).unwrap(), "nested-child\n");
     }
 
-    #[allow(clippy::disallowed_methods, reason = "git hash-object helper for symlink tests")]
-    fn git_hash_blob(cwd: &Path, content: &[u8]) -> String {
-        use std::io::Write;
-        let mut child = mixdog_scm::git_launch::std_command()
-            .args(["hash-object", "-w", "--stdin"])
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn git hash-object");
-        child.stdin.as_mut().unwrap().write_all(content).unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "git hash-object failed: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    }
-
     #[allow(clippy::disallowed_methods, reason = "helper to read symlink target or core.symlinks=false placeholder")]
     fn read_link_or_placeholder(path: &Path) -> String {
         let meta = std::fs::symlink_metadata(path).expect("path must exist");
@@ -923,15 +917,19 @@ mod tests {
 
         let repo = tmp.path().join("repo");
         init_repo(&repo);
-        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
-        std::fs::write(repo.join("other.txt"), "other\n").unwrap();
-        std::fs::write(repo.join("to_link.txt"), "regular-before\n").unwrap();
-        let base_target_oid = git_hash_blob(&repo, b"base.txt");
-        git(&repo, &["update-index", "--add", "--cacheinfo", &format!("120000,{base_target_oid},existing_link")]);
-        git(&repo, &["update-index", "--add", "--cacheinfo", &format!("120000,{base_target_oid},to_regular")]);
-        git(&repo, &["checkout", "--", "existing_link", "to_regular"]);
-        git(&repo, &["add", "base.txt", "other.txt", "to_link.txt"]);
-        git(&repo, &["commit", "-m", "base"]);
+        let files = [
+            ("100644", "base.txt", "base\n"),
+            ("100644", "other.txt", "other\n"),
+            ("100644", "to_link.txt", "regular-before\n"),
+            ("120000", "existing_link", "base.txt"),
+            ("120000", "to_regular", "base.txt"),
+        ];
+        let mut commit = "commit refs/heads/main\ncommitter Mixdog Test <test@mixdog.local> 1700000000 +0000\ndata 4\nbase\n".to_owned();
+        for (mode, path, content) in files {
+            commit.push_str(&format!("M {mode} inline {path}\ndata {}\n{content}\n", content.len()));
+        }
+        git(&repo, &["fast-import", "--quiet"], commit.as_bytes());
+        git(&repo, &["reset", "-q", "--hard"], b"");
         let repo_str = repo.to_string_lossy().into_owned();
 
         let tok = review.begin_turn(&repo_str, "lead", TurnOpen { checkpoint_id: "cp-sym".into() }).await;
@@ -961,17 +959,20 @@ mod tests {
                 std::fs::write(wt.join("to_regular"), "now-regular\n").unwrap();
             }
         } else {
-            let wt_base_oid = git_hash_blob(&wt, b"base.txt");
-            let wt_other_oid = git_hash_blob(&wt, b"other.txt");
-            std::fs::write(wt.join("existing_link"), "other.txt").unwrap();
-            git(&wt, &["update-index", "--cacheinfo", &format!("120000,{wt_other_oid},existing_link")]);
-            std::fs::write(wt.join("added_link"), "base.txt").unwrap();
-            git(&wt, &["update-index", "--add", "--cacheinfo", &format!("120000,{wt_base_oid},added_link")]);
-            std::fs::write(wt.join("to_link.txt"), "base.txt").unwrap();
-            git(&wt, &["update-index", "--cacheinfo", &format!("120000,{wt_base_oid},to_link.txt")]);
-            std::fs::write(wt.join("to_regular"), "now-regular\n").unwrap();
-            let regular_oid = git_hash_blob(&wt, b"now-regular\n");
-            git(&wt, &["update-index", "--cacheinfo", &format!("100644,{regular_oid},to_regular")]);
+            for (path, content) in [("existing_link", "other.txt"), ("added_link", "base.txt"), ("to_link.txt", "base.txt"), ("to_regular", "now-regular\n")] {
+                std::fs::write(wt.join(path), content).unwrap();
+            }
+            let oids = git(&wt, &["hash-object", "-w", "existing_link", "added_link", "to_link.txt", "to_regular"], b"");
+            let [existing, added, to_link, to_regular] = oids.lines().collect::<Vec<_>>()[..] else { panic!("one blob id per file: {oids}") };
+            let entries = [
+                format!("120000,{existing},existing_link"),
+                format!("120000,{added},added_link"),
+                format!("120000,{to_link},to_link.txt"),
+                format!("100644,{to_regular},to_regular"),
+            ];
+            let mut args = vec!["update-index", "--add"];
+            args.extend(entries.iter().flat_map(|entry| ["--cacheinfo", entry.as_str()]));
+            git(&wt, &args, b"");
         }
 
         let integrated = port.integrate(&w.worker_id, &repo_str, Some("lead"), &cancel).await.unwrap();
@@ -1086,12 +1087,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let repo = tmp.path().join("repo");
-        init_repo(&repo);
-        std::fs::create_dir_all(repo.join("sub")).unwrap();
-        std::fs::write(repo.join("a_first.txt"), "a1\n").unwrap();
-        std::fs::write(repo.join("sub/z_locked.txt"), "z1\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "base"]);
+        copy_base_repo(&repo);
         let repo_str = repo.to_string_lossy().into_owned();
 
         let tok = review.begin_turn(&repo_str, "lead", TurnOpen { checkpoint_id: "cp-partial".into() }).await;

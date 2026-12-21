@@ -90,13 +90,13 @@ pub fn link_dir(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
-fn copy_tree_inner(from: &Path, to: &Path) {
+pub(crate) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let target = to.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
-            copy_tree_inner(&entry.path(), &target);
+            copy_dir(&entry.path(), &target);
         } else {
             std::fs::copy(entry.path(), &target).unwrap();
         }
@@ -173,14 +173,15 @@ fn refresh_copied_index(copied_repo: &Path) {
     std::fs::write(&index_path, &buf).unwrap();
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    copy_tree_inner(from, to);
+/// Copies a clean template repository, its index matching the copied files.
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
+    copy_dir(from, to);
     refresh_copied_index(to);
 }
 
 /// Builds a fixture template once per test binary under a cross-process file lock and renames it
-/// into place so parallel nextest processes share the setup instead of repeating `git init`/`commit`.
-fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)) -> PathBuf {
+/// into place so parallel nextest processes share the setup instead of repeating it.
+pub(crate) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let meta = std::fs::metadata(&exe).unwrap();
     let stamp = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());

@@ -7,6 +7,7 @@ type InheritAsk = (String, String, Option<u64>, Option<ThreadId>, usize);
 type HeldOperation = (&'static str, tokio::sync::mpsc::UnboundedSender<()>, std::sync::mpsc::Receiver<()>);
 type SeenOffload = (ThreadId, Vec<Value>);
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -525,7 +526,7 @@ impl MemStore {
 
     /// The model context `id`'s stored records give, as a context read returns it.
     pub fn model_context(&self, id: &ThreadId) -> Vec<(ItemId, Value)> {
-        model_rows(self.records(id))
+        model_rows(&lock(&self.stored(id)))
     }
 
     /// The record count of every batch that landed in `id`'s log, in order.
@@ -534,7 +535,33 @@ impl MemStore {
     }
 
     pub fn records(&self, id: &ThreadId) -> Vec<(u64, Record)> {
-        lock(&self.logs).get(id).map(|log| lock(log).clone()).unwrap_or_default()
+        lock(&self.stored(id)).clone()
+    }
+
+    /// The log of `id`, read in place under its lock; an empty one when none was created.
+    fn stored(&self, id: &ThreadId) -> Log {
+        lock(&self.logs).get(id).cloned().unwrap_or_default()
+    }
+
+    fn len_of(&self, id: &ThreadId) -> usize {
+        lock(&self.stored(id)).len()
+    }
+
+    /// What a read of `id`'s model context fails with, when it does.
+    fn context_readable(&self, id: &ThreadId) -> Result<(), CoreError> {
+        if self.fail_context.swap(false, Ordering::SeqCst) {
+            return Err(CoreError::Internal { incident_id: "context-read-failed".into() });
+        }
+        if lock(&self.damaged).contains(id.as_str()) {
+            return Err(Self::unreadable(id.as_str()));
+        }
+        Ok(())
+    }
+
+    /// The model rows of `id` as they are now, whose page leaves out the first `skip`.
+    fn context_from(&self, id: &ThreadId, skip: usize) -> Result<ContextRead, CoreError> {
+        self.context_readable(id)?;
+        Ok(ContextRead(Box::new((self.model_context(id), skip))))
     }
 
     /// Every thread a log was created for.
@@ -560,7 +587,8 @@ impl MemStore {
         if lock(&self.damaged).contains(id.as_str()) || lock(&self.unscannable).contains(id.as_str()) {
             return Err(Self::unreadable(id.as_str()));
         }
-        let records = self.records(id);
+        let log = self.stored(id);
+        let records = lock(&log);
         let Some((_, Record::Session(session))) = records.first() else {
             return Err(CoreError::ThreadNotFound { thread_id: id.clone() });
         };
@@ -569,7 +597,7 @@ impl MemStore {
             _ => Header::new(),
         };
         // The header fold: each change removes its `unset` keys, merges its `set`, then applies its `patch`.
-        for (_, record) in &records {
+        for (_, record) in records.iter() {
             // A Stop's disposition folds into the header too (`work_stops::apply`).
             if let Record::WorkStop(stop) = record {
                 let body = match &stop.body {
@@ -755,7 +783,7 @@ impl ThreadStore for MemStore {
     }
 
     fn read_log_id(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError> {
-        match self.records(id).first() {
+        match lock(&self.stored(id)).first() {
             Some((_, Record::Session(session))) => Ok(session.log_id.as_str().to_owned()),
             _ => Err(CoreError::ThreadNotFound { thread_id: id.clone() }),
         }
@@ -886,7 +914,7 @@ impl ThreadStore for MemStore {
                 let mut found = super::seams::OffloadCopies::default();
                 let mut copying = None;
                 for thread in threads {
-                    let at = self.records(&thread).len() as i64;
+                    let at = self.len_of(&thread) as i64;
                     let scan = lock(&self.scans).get(thread.as_str()).cloned();
                     let header = match self.header_of(&thread) {
                         Ok(header) if mixdog_store::summary::is_deleted(&header) => continue,
@@ -928,8 +956,7 @@ impl ThreadStore for MemStore {
     /// Stored when the session still has `ordinal` records and its header holds no set.
     fn record_offload_scan(&self, session: &str, ordinal: i64, sources: Vec<String>) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
         let thread = ThreadId::from(session.to_owned());
-        let current =
-            self.records(&thread).len() as i64 == ordinal && self.header_of(&thread).is_ok_and(|header| !mixdog_store::offload_sources::holds_set(&header));
+        let current = self.len_of(&thread) as i64 == ordinal && self.header_of(&thread).is_ok_and(|header| !mixdog_store::offload_sources::holds_set(&header));
         if current {
             lock(&self.scans).insert(session.to_owned(), (ordinal, sources));
         }
@@ -937,31 +964,23 @@ impl ThreadStore for MemStore {
     }
 
     fn context_io(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, _read: Option<ContextRead>) -> Result<ContextRead, CoreError> {
-        if self.fail_context.swap(false, Ordering::SeqCst) {
-            return Err(CoreError::Internal { incident_id: "context-read-failed".into() });
-        }
-        if lock(&self.damaged).contains(id.as_str()) {
-            return Err(Self::unreadable(id.as_str()));
-        }
-        Ok(ContextRead(Box::new((self.records(id), 0usize))))
+        self.context_from(id, 0)
     }
 
     /// One page: the last compaction's replacement, then the model rows after it, less the first `skip`.
     fn context_cpu(&self, _lane: &InLane<CpuInteractive>, read: ContextRead) -> Result<ContextStep, CoreError> {
-        let (records, skip) = *read.0.downcast::<(Vec<(u64, Record)>, usize)>().expect("MemStore context");
-        let mut rows = model_rows(records);
+        let (mut rows, skip) = *read.0.downcast::<(Vec<(ItemId, Value)>, usize)>().expect("MemStore context");
         rows.drain(..skip.min(rows.len()));
         Ok(ContextStep::Page { first: true, rows, next: None })
     }
 
-    fn context_len(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<usize, CoreError> {
-        let read = self.context_io(lane, id, None)?;
-        Ok(model_rows(read.0.downcast::<(Vec<(u64, Record)>, usize)>().expect("MemStore context").0).len())
+    fn context_len(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<usize, CoreError> {
+        self.context_readable(id)?;
+        Ok(live_model(&lock(&self.stored(id))).len())
     }
 
-    fn context_from_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, skip: usize) -> Result<ContextRead, CoreError> {
-        let (records, _) = *self.context_io(lane, id, None)?.0.downcast::<(Vec<(u64, Record)>, usize)>().expect("MemStore context");
-        Ok(ContextRead(Box::new((records, skip))))
+    fn context_from_io(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, skip: usize) -> Result<ContextRead, CoreError> {
+        self.context_from(id, skip)
     }
 
     fn open_log(&self, _lane: &InLane<DurabilityIo>, id: &ThreadId, _at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError> {
@@ -1039,17 +1058,19 @@ impl ThreadStore for MemStore {
 
     /// Rewinds cut the lineage, as the real store reads it.
     fn user_rows(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<ItemRecord>, CoreError> {
-        let mut rows: Vec<(u64, ItemRecord)> = Vec::new();
-        for (ordinal, record) in self.records(id) {
+        let log = self.stored(id);
+        let records = lock(&log);
+        let mut rows: Vec<(u64, &ItemRecord)> = Vec::new();
+        for (ordinal, record) in records.iter() {
             match record {
                 Record::Item(item) if item.role.as_ref().is_some_and(|r| r.as_str() == "user") => {
-                    rows.push((ordinal, item));
+                    rows.push((*ordinal, item));
                 }
                 Record::Rewind(rewind) => rows.retain(|(o, _)| *o < rewind.to_ordinal),
                 _ => {}
             }
         }
-        Ok(rows.into_iter().map(|(_, row)| row).collect())
+        Ok(rows.into_iter().map(|(_, row)| row.clone()).collect())
     }
 
     fn fenced_ops(&self, _lane: &InLane<InteractiveIo>, _id: &ThreadId) -> Result<Vec<String>, CoreError> {
@@ -1063,7 +1084,7 @@ impl ThreadStore for MemStore {
 
     /// Its log is its memory: the records it committed are read for the op.
     fn committed_op(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError> {
-        Ok(self.records(id).iter().find_map(|(at, record)| {
+        Ok(lock(&self.stored(id)).iter().find_map(|(at, record)| {
             let found = super::thread_ops::op_ref_of(record).filter(|found| found.id.as_str() == op)?;
             let state = match record {
                 Record::Op(r) => r.state,
@@ -1084,8 +1105,8 @@ impl ThreadStore for MemStore {
     /// The first record of the log that accepted the submission, as the index projects it (`projection::receipt`).
     fn submission(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, submission: &str) -> Result<Option<Value>, CoreError> {
         let mut inline_only = |_: &mixdog_store::schema::blob::BodyBlob| -> Result<Vec<u8>, String> { Err("the in-memory store holds bodies inline".into()) };
-        for (_, record) in self.records(id) {
-            if let Ok(Some(receipt)) = mixdog_store::projection::receipt(&record, &mut inline_only)
+        for (_, record) in lock(&self.stored(id)).iter() {
+            if let Ok(Some(receipt)) = mixdog_store::projection::receipt(record, &mut inline_only)
                 && receipt.submission == submission
             {
                 return Ok(Some(receipt.answer));
@@ -1102,9 +1123,8 @@ impl ThreadStore for MemStore {
         rows: usize,
     ) -> Result<(u64, Vec<ItemRecord>, Vec<super::seams::RowDecor>, bool), CoreError> {
         let (rev, records, complete) = self.history_tail(lane, id, rows)?;
-        let ends: HashMap<String, mixdog_store::schema::record::TurnEndForm> = self
-            .records(id)
-            .into_iter()
+        let ends: HashMap<String, mixdog_store::schema::record::TurnEndForm> = lock(&self.stored(id))
+            .iter()
             .filter_map(|(_, record)| match record {
                 Record::Run(run) => run.end.map(|end| (run.rid.as_str().to_owned(), end)),
                 _ => None,
@@ -1118,39 +1138,29 @@ impl ThreadStore for MemStore {
     }
 
     fn history_rows(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
-        let records = self.records(id);
+        let log = self.stored(id);
+        let records = lock(&log);
         if records.is_empty() {
             return Err(CoreError::ThreadNotFound { thread_id: id.clone() });
         }
-        let mut rows: Vec<(u64, ItemRecord)> = Vec::new();
-        let mut rev = 0;
-        for (ordinal, record) in records {
-            match record {
-                Record::Item(item) => rows.push((ordinal, item)),
-                Record::Amend(amend) => amend_row(&mut rows, &amend),
-                Record::Rewind(rewind) => {
-                    rev += 1;
-                    rows.retain(|(o, _)| *o < rewind.to_ordinal);
-                }
-                _ => {}
-            }
-        }
-        Ok((rev, rows.into_iter().map(|(_, row)| row).collect()))
+        let (rev, rows) = live_history(&records);
+        Ok((rev, rows.into_iter().map(|(_, row)| row.into_owned()).collect()))
     }
 
     fn undo_history(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
-        let records = self.records(id);
+        let log = self.stored(id);
+        let records = lock(&log);
         let observed_tail_ordinal = records.last().map_or(0, |(o, _)| o + 1);
-        let mut rows: Vec<(u64, ItemRecord, Option<u64>, usize)> = Vec::new();
-        let mut queue: Vec<(String, Option<Value>)> = Vec::new();
+        let mut rows: Vec<(u64, Cow<'_, ItemRecord>, Option<u64>, usize)> = Vec::new();
+        let mut queue: Vec<(String, Option<&Value>)> = Vec::new();
         let mut rev = 0u64;
-        for (ordinal, record) in records {
+        for (ordinal, record) in records.iter() {
             match record {
-                Record::Item(item) => rows.push((ordinal, item, None, 0)),
+                Record::Item(item) => rows.push((*ordinal, Cow::Borrowed(item), None, 0)),
                 Record::Amend(amend) => {
                     if let Some(slot) = rows.iter_mut().rev().find(|(_, row, _, _)| row.iid == amend.iid) {
-                        slot.1.body = amend.body;
-                        slot.2 = Some(ordinal);
+                        slot.1.to_mut().body = amend.body.clone();
+                        slot.2 = Some(*ordinal);
                         slot.3 += 1;
                     }
                 }
@@ -1160,7 +1170,7 @@ impl ThreadStore for MemStore {
                 }
                 Record::Queue(q) => match q.action {
                     mixdog_store::schema::record::QueueAction::Enqueue => {
-                        let body = q.entry.and_then(|slot| match slot {
+                        let body = q.entry.as_ref().and_then(|slot| match slot {
                             Slot::Inline(v) => Some(v),
                             Slot::Blob(_) => None,
                         });
@@ -1168,7 +1178,7 @@ impl ThreadStore for MemStore {
                     }
                     mixdog_store::schema::record::QueueAction::Update | mixdog_store::schema::record::QueueAction::Prioritize => {
                         if let Some(entry) = queue.iter_mut().find(|(qid, _)| qid == q.qid.as_str())
-                            && let Some(Slot::Inline(v)) = q.entry
+                            && let Some(Slot::Inline(v)) = &q.entry
                         {
                             entry.1 = Some(v);
                         }
@@ -1246,7 +1256,8 @@ impl ThreadStore for MemStore {
 
     /// The span as the real store's index picks it: an amend at or past it brings its older row back.
     fn own_messages(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, span: MessageSpan) -> Result<super::seams::StoredMessages, CoreError> {
-        let records = self.records(id);
+        let log = self.stored(id);
+        let records = lock(&log);
         let tail_ordinal = records.last().map_or(0, |(ordinal, _)| ordinal + 1);
         let amended: Vec<String> = records
             .iter()
@@ -1255,7 +1266,7 @@ impl ThreadStore for MemStore {
                 _ => None,
             })
             .collect();
-        let (history_rev, mut rows) = live_history(records);
+        let (history_rev, mut rows) = live_history(&records);
         rows.retain(|(_, row)| row.model && row.form == mixdog_store::schema::record::Form::Message);
         match span {
             MessageSpan::Below { before, limit } => {
@@ -1265,6 +1276,7 @@ impl ThreadStore for MemStore {
             }
             MessageSpan::Since(from) => rows.retain(|(ordinal, row)| *ordinal >= from || amended.iter().any(|iid| iid == row.iid.as_str())),
         }
+        let rows = rows.into_iter().map(|(ordinal, row)| (ordinal, row.into_owned())).collect();
         Ok(super::seams::StoredMessages { history_rev, tail_ordinal, rows })
     }
 
@@ -1280,7 +1292,9 @@ impl ThreadStore for MemStore {
         before: Option<u64>,
         limit: usize,
     ) -> Result<(u64, Vec<mixdog_store::sqlite::rewind::RewindTarget>), CoreError> {
-        let (rev, rows) = live_history(self.records(id));
+        let log = self.stored(id);
+        let records = lock(&log);
+        let (rev, rows) = live_history(&records);
         let targets =
             rows.iter().rev().filter(|(ordinal, _)| before.is_none_or(|before| *ordinal < before)).filter_map(|(ordinal, row)| prompt_target(*ordinal, row));
         Ok((rev, targets.take(limit).collect()))
@@ -1289,7 +1303,9 @@ impl ThreadStore for MemStore {
     /// The prompt an id names, as the real store resolves it: the oldest live prompt that shows it as its submission id,
     /// else the oldest whose record it names; with what the log holds from it on.
     fn rewind_target(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<Option<super::seams::StoredRewind>, CoreError> {
-        let (rev, rows) = live_history(self.records(id));
+        let log = self.stored(id);
+        let records = lock(&log);
+        let (rev, rows) = live_history(&records);
         let exact = super::reads::history_cursor_iid(shown);
         let ids: Vec<&str> = match exact {
             Some(iid) => vec![iid],
@@ -1304,18 +1320,18 @@ impl ThreadStore for MemStore {
             removed: from.clone().filter(|(_, row)| row.visible).count() as u64,
             messages: from.filter(|(_, row)| row.model).count() as u64,
         };
-        let previous = rows.iter().rev().find(|(ordinal, row)| *ordinal < target.ordinal && row.visible).map(|(_, row)| row.clone());
+        let previous = rows.iter().rev().find(|(ordinal, row)| *ordinal < target.ordinal && row.visible).map(|(_, row)| ItemRecord::clone(row));
         Ok(Some(super::seams::StoredRewind { rev, target, cut, previous }))
     }
 
     /// The newest compaction a rewind left live with the entry inline, as the real reader.
     fn compaction_entry(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, iid: &str) -> Result<Option<mixdog_store::sqlite::CompactionEntry>, CoreError> {
         let mut frames: Vec<mixdog_store::sqlite::CompactionEntry> = Vec::new();
-        for (ordinal, record) in self.records(id) {
+        for (ordinal, record) in lock(&self.stored(id)).iter() {
             match record {
                 Record::Compacted(c) => {
                     if matches!(&c.replacement, Slot::Inline(entries) if entries.iter().any(|e| e.iid == iid)) {
-                        frames.push(mixdog_store::sqlite::CompactionEntry { ordinal, cid: c.cid.as_str().to_owned() });
+                        frames.push(mixdog_store::sqlite::CompactionEntry { ordinal: *ordinal, cid: c.cid.as_str().to_owned() });
                     }
                 }
                 Record::Rewind(rewind) => frames.retain(|f| f.ordinal < rewind.to_ordinal),
@@ -1689,25 +1705,29 @@ impl SessionLog for EndingLog {
 }
 
 /// The model context of a log's records: the last compaction's replacement, then the model rows after it.
-fn model_rows(records: Vec<(u64, Record)>) -> Vec<(ItemId, Value)> {
-    // Each row with the ordinal of the record that wrote it, so a rewind drops what it rewinds past.
-    let mut out: Vec<(u64, ItemId, Value)> = Vec::new();
+fn model_rows(records: &[(u64, Record)]) -> Vec<(ItemId, Value)> {
+    live_model(records).into_iter().map(|(_, iid, body)| (ItemId::from(iid.to_owned()), body.clone())).collect()
+}
+
+/// The rows of [`model_rows`], each with the ordinal of the record that wrote it, so a rewind drops what it rewinds past.
+fn live_model(records: &[(u64, Record)]) -> Vec<(u64, &str, &Value)> {
+    let mut out: Vec<(u64, &str, &Value)> = Vec::new();
     for (ordinal, record) in records {
         match record {
             Record::Compacted(compacted) => {
-                out = match compacted.replacement {
-                    Slot::Inline(entries) => entries.into_iter().map(|e| (ordinal, ItemId::from(e.iid), e.body)).collect(),
+                out = match &compacted.replacement {
+                    Slot::Inline(entries) => entries.iter().map(|e| (*ordinal, e.iid.as_str(), &e.body)).collect(),
                     _ => Vec::new(),
                 };
             }
             Record::Item(item) if item.model => {
-                if let Slot::Inline(body) = item.body {
-                    out.push((ordinal, ItemId::from(item.iid.as_str().to_owned()), body));
+                if let Slot::Inline(body) = &item.body {
+                    out.push((*ordinal, item.iid.as_str(), body));
                 }
             }
             // An amended row reads as its amend body, as the real store's context rows do.
             Record::Amend(amend) => {
-                if let (Slot::Inline(body), Some(row)) = (amend.body, out.iter_mut().find(|(_, iid, _)| iid.as_str() == amend.iid.as_str())) {
+                if let (Slot::Inline(body), Some(row)) = (&amend.body, out.iter_mut().find(|(_, iid, _)| *iid == amend.iid.as_str())) {
                     row.2 = body;
                 }
             }
@@ -1716,17 +1736,17 @@ fn model_rows(records: Vec<(u64, Record)>) -> Vec<(ItemId, Value)> {
             _ => {}
         }
     }
-    out.into_iter().map(|(_, iid, body)| (iid, body)).collect()
+    out
 }
 
 /// The live item records of a log with their ordinals, amended, and the history revision its rewinds make.
-fn live_history(records: Vec<(u64, Record)>) -> (u64, Vec<(u64, ItemRecord)>) {
-    let mut rows: Vec<(u64, ItemRecord)> = Vec::new();
+fn live_history(records: &[(u64, Record)]) -> (u64, Vec<(u64, Cow<'_, ItemRecord>)>) {
+    let mut rows: Vec<(u64, Cow<'_, ItemRecord>)> = Vec::new();
     let mut rev = 0;
     for (ordinal, record) in records {
         match record {
-            Record::Item(item) => rows.push((ordinal, item)),
-            Record::Amend(amend) => amend_row(&mut rows, &amend),
+            Record::Item(item) => rows.push((*ordinal, Cow::Borrowed(item))),
+            Record::Amend(amend) => amend_row(&mut rows, amend),
             Record::Rewind(rewind) => {
                 rev += 1;
                 rows.retain(|(o, _)| *o < rewind.to_ordinal);
@@ -1745,8 +1765,9 @@ fn prompt_target(ordinal: u64, row: &ItemRecord) -> Option<mixdog_store::sqlite:
 
 /// An amend replaces the body (and blob refs) of its live row, or extends a completion card's body, as the real store's
 /// readers see it.
-fn amend_row(rows: &mut [(u64, ItemRecord)], amend: &mixdog_store::schema::record::AmendRecord) {
+fn amend_row(rows: &mut [(u64, Cow<'_, ItemRecord>)], amend: &mixdog_store::schema::record::AmendRecord) {
     if let Some((_, row)) = rows.iter_mut().find(|(_, row)| row.iid.as_str() == amend.iid.as_str()) {
+        let row = row.to_mut();
         match (&amend.body, &mut row.body) {
             (Slot::Inline(extension), Slot::Inline(body)) if super::transcript::is_extension(extension) => {
                 *body = super::transcript::amended_body(amend.iid.as_str(), std::mem::take(body), std::slice::from_ref(extension));
@@ -1759,23 +1780,26 @@ fn amend_row(rows: &mut [(u64, ItemRecord)], amend: &mixdog_store::schema::recor
 impl MemStore {
     /// The live item `iid` with its ordinal, its boundaries folded in as the real reader does.
     fn live_row(&self, id: &ThreadId, iid: &str) -> Option<(u64, ItemRecord)> {
-        let mut rows: Vec<(u64, ItemRecord)> = Vec::new();
+        let log = self.stored(id);
+        let records = lock(&log);
+        let mut rows: Vec<(u64, Cow<'_, ItemRecord>)> = Vec::new();
         let mut switches = Vec::new();
-        for (ordinal, record) in self.records(id) {
+        for (ordinal, record) in records.iter() {
             match record {
-                Record::Item(item) => rows.push((ordinal, item)),
-                Record::Amend(amend) => amend_row(&mut rows, &amend),
+                Record::Item(item) if item.iid.as_str() == iid => rows.push((*ordinal, Cow::Borrowed(item))),
+                Record::Amend(amend) if amend.iid.as_str() == iid => amend_row(&mut rows, amend),
                 Record::Rewind(rewind) => rows.retain(|(o, _)| *o < rewind.to_ordinal),
                 Record::ModelSwitch(switch) => switches.push(switch),
                 _ => {}
             }
         }
-        let (ordinal, mut row) = rows.into_iter().find(|(_, row)| row.iid.as_str() == iid)?;
+        let (ordinal, row) = rows.into_iter().next()?;
+        let mut row = row.into_owned();
         let entries: Vec<_> = switches
             .into_iter()
             .filter(|s| s.anchor.ordinal == ordinal && s.anchor.iid.as_str() == iid)
-            .filter_map(|s| match s.entry {
-                Slot::Inline(entry) => Some(entry),
+            .filter_map(|s| match &s.entry {
+                Slot::Inline(entry) => Some(entry.clone()),
                 Slot::Blob(_) => None,
             })
             .collect();
