@@ -693,7 +693,7 @@ test('the live status line picks up spinner.response transitions and clearing on
       { quiet: { since: Date.now() - 150_100, wait: 'model', warnMs: 600_000 } }
     )
   );
-  assert.equal(shimmer(), '새 응답 없음');
+  assert.equal(shimmer(), '계속 생각 중');
   assert.match(meta(), /^5분/);
   assert.doesNotMatch(meta(), /·/);
   assert.equal(document.querySelector('.live-activity-quiet'), null);
@@ -707,7 +707,7 @@ test('the live status line picks up spinner.response transitions and clearing on
     )
   );
   const quietEl = document.querySelector('.live-activity-quiet');
-  assert.equal(shimmer(), '새 응답 없음');
+  assert.equal(shimmer(), '계속 생각 중');
   assert.match(meta(), /^5분/);
   assert.doesNotMatch(meta(), /·/);
   assert.equal(quietEl?.dataset.escalated, 'true');
@@ -716,7 +716,7 @@ test('the live status line picks up spinner.response transitions and clearing on
   assert.deepEqual(aborted, ['lead-r']);
 
   await push('lead-r', frame('lead-r', { phase: 'streaming', since: Date.now() - 2_100 }, { quiet: null }));
-  assert.doesNotMatch(shimmer(), /응답 대기 중|새 응답 없음/);
+  assert.doesNotMatch(shimmer(), /응답 대기 중|계속 생각 중/);
   assert.match(meta(), /^5분/);
 
   // Clearing a stalled response on the lane does not fall back to a stale hint on the frozen outer snapshot.
@@ -728,9 +728,9 @@ test('the live status line picks up spinner.response transitions and clearing on
   defaultSessionLaneStore.apply({ sessionId: 'lead-r-clear', snapshot: stale });
   await act(async () => root.render(React.createElement(LiveActivity, { key: 'lead-r-clear', snapshot: stale })));
   const clearBand = document.querySelector('.live-activity');
-  assert.match(shimmer(), /새 응답 없음/);
+  assert.match(shimmer(), /계속 생각 중/);
   await push('lead-r-clear', { ...stale, spinner: { ...stale.spinner, response: null } });
   assert.equal(document.querySelector('.live-activity'), clearBand);
-  assert.doesNotMatch(shimmer(), /새 응답 없음/);
+  assert.doesNotMatch(shimmer(), /계속 생각 중/);
   assert.match(meta(), /^2분/);
 });

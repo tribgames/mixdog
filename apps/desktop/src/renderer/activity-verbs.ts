@@ -217,7 +217,7 @@ export function activityVerb({
   if (isResponsePhaseMode(mode) && response) {
     if (response.phase === 'waiting') return localizedOrFallback('Waiting for response', language);
     // Keep the verb fixed: changing it every second restarted its sweep.
-    if (response.phase === 'quiet') return localizedOrFallback('No new response', language);
+    if (response.phase === 'quiet') return localizedOrFallback('Still thinking', language);
   }
   if (mode === 'model-thinking') return localizedOrFallback(MODE_VERB_KEYS['model-thinking'], language);
   return localizedOrFallback(String(spinnerVerbFor(anchor, now, activityVerbPool(language))), language);

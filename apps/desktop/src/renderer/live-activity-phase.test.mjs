@@ -534,9 +534,9 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   // Stalled quiet phase holds one verb without a silence duration, keeping the turn-total clock and tokens.
   await show({ mode: 'responding', response: { phase: 'quiet', since: Date.now() - 45_000 } });
   const quietVerb = host.querySelector('.live-activity [data-slot="text-shimmer-char"]');
-  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 16초 · 420 토큰']);
+  assert.deepEqual([shimmer(), meta()], ['계속 생각 중', '5분 16초 · 420 토큰']);
   await act(async () => sleep(1_000));
-  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 17초 · 420 토큰']);
+  assert.deepEqual([shimmer(), meta()], ['계속 생각 중', '5분 17초 · 420 토큰']);
   assert.equal(
     host.querySelector('.live-activity [data-slot="text-shimmer-char"]'),
     quietVerb,
@@ -549,8 +549,8 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     response: { phase: 'quiet', since: Date.now() - 45_000 },
   });
   await countUp();
-  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 18초 · 1.2k 토큰']);
-  assert.doesNotMatch(status(), /생각 중/);
+  assert.deepEqual([shimmer(), meta()], ['계속 생각 중', '5분 18초 · 1.2k 토큰']);
+  assert.equal(status().match(/생각 중/g)?.length, 1, 'only the verb says it is thinking');
 
   // Stalled waiting (quiet cue active) shows "응답 대기 중", keeps turn-total clock, tokens and quiet cue, and suppresses stale
   // thinking.
@@ -585,7 +585,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     },
   });
   await act(async () => sleep(1_000));
-  assert.equal(shimmer(noStart.host), '새 응답 없음');
+  assert.equal(shimmer(noStart.host), '계속 생각 중');
   assert.equal(meta(noStart.host), '');
 
   // English equivalents, legacy dispatch-only model-thinking, malformed payload, compaction clock, and priority modes.
@@ -606,7 +606,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
       '5m',
       'waiting on provider for 2m',
     ],
-    ['en-quiet', { mode: 'responding', response: stalledQuiet }, {}, /^No new response$/, '5m'],
+    ['en-quiet', { mode: 'responding', response: stalledQuiet }, {}, /^Still thinking$/, '5m'],
     ['legacy-dispatch', { mode: 'model-thinking', startedAt: Date.now() - 15_000 }, {}, /^Model thinking$/, '15s'],
     [
       'malformed',
@@ -616,12 +616,12 @@ test('response phases preserve the turn-total clock and normal verbs until stall
       '15s',
     ],
     ['stopping', { mode: 'requesting', stopping: true, response: stalledQuiet }, {}, /Stopping…/, '5m'],
-    ['tool-use', { mode: 'tool-use', response: stalledQuiet }, {}, /^(?!No new response)/, '5m'],
+    ['tool-use', { mode: 'tool-use', response: stalledQuiet }, {}, /^(?!Still thinking)/, '5m'],
     [
       'approval',
       { mode: 'requesting', response: stalledQuiet },
       { toolApproval: { id: 'a1' } },
-      /^(?!No new response)/,
+      /^(?!Still thinking)/,
       '5m',
     ],
     [
