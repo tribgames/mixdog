@@ -1044,7 +1044,7 @@ jobs:
             # (its _NET_SUPPORTING_WM_CHECK is already set) has its MapRequest left unhandled on a quiet display.
             openbox --startup "sh -c \"echo started >$tmp/wm\"" &
             openbox_pid=$!
-            read -r -t 15 -u 4 wm_state || { echo '::error::openbox did not finish starting within 15 s' >&2; exit 1; }
+            read -r -t 15 -u 4 wm_state || { echo "::error::openbox did not finish starting within 15 s" >&2; exit 1; }
             exec 4<&-
             test "$wm_state" = started
             kill -0 "$openbox_pid"
