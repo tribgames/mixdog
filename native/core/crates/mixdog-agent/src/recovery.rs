@@ -6,6 +6,7 @@
 //! take is refused before sending, with local recovery actions the user picks).
 
 use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_protocol::JsonValue;
 
@@ -55,10 +56,10 @@ pub(crate) fn without_thinking_replay(message: &AgentMessage) -> Option<AgentMes
     next.assistant_blocks = message.message.assistant_blocks.clone();
     next.thinking_blocks = message.message.thinking_blocks.clone();
     for envelope in message.message.provider_replay() {
-        let mut envelope = envelope.clone();
+        let mut envelope = std::sync::Arc::clone(envelope);
         if let Some(items) = envelope.items.as_array().and_then(|i| kept_blocks(i)) {
             changed = true;
-            envelope.items = JsonValue::Array(items);
+            envelope = ProviderReplay { owner: envelope.owner.clone(), items: JsonValue::Array(items) }.into();
         }
         // An envelope with nothing left has nothing to replay verbatim; the
         // flattened content and tool calls take over.

@@ -141,7 +141,7 @@ fn message_out(m: &p::Message) -> w::ProxyMessage {
             p::MessageSource::TailReminder => w::ProxyMessageSource::TailReminder,
         }),
         turn_reminder: m.turn_reminder.clone(),
-        provider_replay: m.provider_replay().iter().map(replay_out).collect(),
+        provider_replay: m.provider_replay().iter().map(|replay| replay_out(replay)).collect(),
         account_routing: m.account_routing.as_ref().map(|r| w::ProxyAccountRouting {
             provider: r.provider.clone(),
             account_id: r.account_id.clone(),

@@ -378,61 +378,59 @@ fn continue_blocker(state: Option<&State>, account: &str, fingerprint: &str, mes
     (bad.then_some("delta"), Some((n, hash)))
 }
 
-fn object(body: &Value) -> Map<String, Value> {
-    body.as_object().cloned().unwrap_or_default()
+/// What a planned send changes of the full request the codec built.
+enum Form {
+    /// Nothing: the request goes out unthreaded.
+    Whole,
+    Create,
+    /// A cut continue replayed in place (`toCreate`).
+    Replay,
+    /// The messages from index `from` on, after the stored response `previous`.
+    Continue {
+        from: usize,
+        previous: String,
+    },
 }
 
-fn create_body(body: &Value) -> Value {
-    let mut wire = object(body);
-    wire.insert("thread".into(), json!({ "type": "create" }));
-    Value::Object(wire)
-}
-
-/// The body's fields a thread fixes at create time are left out of a continue, and moved behind `messages` on a replay.
-fn thread_free_fields(full: &Map<String, Value>) -> Map<String, Value> {
-    full.iter().filter(|(key, _)| !matches!(key.as_str(), "messages" | "system" | "tools")).map(|(key, value)| (key.clone(), value.clone())).collect()
-}
-
-/// A cut continue replayed in place (`toCreate`): the wire keeps the continue's key order, `messages` and `thread`
-/// are overwritten where they stand and `system` and `tools` come back after them.
-fn replay_body(body: &Value) -> Value {
-    let empty = Map::new();
-    let full = body.as_object().unwrap_or(&empty);
-    let mut wire = thread_free_fields(full);
-    wire.insert("messages".into(), full.get("messages").cloned().unwrap_or_else(|| Value::Array(Vec::new())));
-    wire.insert("thread".into(), json!({ "type": "create" }));
-    for key in ["system", "tools"] {
-        if let Some(value) = full.get(key) {
-            wire.insert(key.into(), value.clone());
-        }
+impl Form {
+    /// A continue leaves the fields its thread fixed at create time (`system`, `tools`) out and names `messages` last; a
+    /// replay keeps that key order, with `messages` whole and `system` and `tools` back after them.
+    fn apply(&self, wire: &mut Map<String, Value>) {
+        let previous = match self {
+            Self::Whole => return,
+            Self::Create => {
+                wire.insert("thread".into(), json!({ "type": "create" }));
+                return;
+            }
+            Self::Replay => None,
+            Self::Continue { from, previous } => Some((*from, previous)),
+        };
+        let [messages, system, tools] = ["messages", "system", "tools"].map(|key| wire.shift_remove(key));
+        let mut messages = messages.unwrap_or_else(|| Value::Array(Vec::new()));
+        let Some((from, previous)) = previous else {
+            wire.insert("messages".into(), messages);
+            wire.insert("thread".into(), json!({ "type": "create" }));
+            for (key, value) in [("system", system), ("tools", tools)] {
+                if let Some(value) = value {
+                    wire.insert(key.into(), value);
+                }
+            }
+            return;
+        };
+        let delta = messages.as_array_mut().map_or_else(Vec::new, |all| all.split_off(from));
+        wire.insert("messages".into(), Value::Array(delta));
+        wire.insert("thread".into(), json!({ "type": "continue", "previous_message_id": previous }));
     }
-    Value::Object(wire)
 }
 
-fn continue_body(body: &Value, state: &State) -> Value {
-    let empty = Map::new();
-    let full = body.as_object().unwrap_or(&empty);
-    let mut wire = thread_free_fields(full);
-    let delta = full.get("messages").and_then(Value::as_array).map_or_else(Vec::new, |all| all[state.prefix_count + 1..].to_vec());
-    wire.insert("messages".into(), Value::Array(delta));
-    wire.insert("thread".into(), json!({ "type": "continue", "previous_message_id": state.response_id }));
-    Value::Object(wire)
-}
-
-/// Breakpoints a request with `thread` carries: on a continue the create-time system/tools breakpoints count
-/// again; stored messages do not.
-fn breakpoint_count(wire: &Value, create: &Value) -> usize {
-    usize::from(wire.get("cache_control").is_some_and(truthy))
-        + create.get("system").map_or(0, count_controls)
-        + create.get("tools").map_or(0, count_controls)
-        + wire.get("messages").map_or(0, count_controls)
+/// Breakpoints a request with `thread` carries beside those of the messages it sends: on a continue the create-time
+/// system/tools breakpoints count again; stored messages do not.
+fn fixed_breakpoint_count(body: &Map<String, Value>) -> usize {
+    usize::from(body.get("cache_control").is_some_and(truthy)) + body.get("system").map_or(0, count_controls) + body.get("tools").map_or(0, count_controls)
 }
 
 fn map_breakpoint_count(body: &Map<String, Value>) -> usize {
-    usize::from(body.get("cache_control").is_some_and(truthy))
-        + body.get("system").map_or(0, count_controls)
-        + body.get("tools").map_or(0, count_controls)
-        + body.get("messages").map_or(0, count_controls)
+    fixed_breakpoint_count(body) + body.get("messages").map_or(0, count_controls)
 }
 
 /// Applies the create form directly to an already-built JSON body map, returning the updated beta names, or `None`
@@ -482,12 +480,12 @@ impl Threads {
         self.plan_impl(input, || {})
     }
 
-    /// Lock-minimal two-phase planning: Phase 1 snapshots small state under the mutex, hashing and wire body
-    /// construction run lock-free so concurrent sessions never serialize, and Phase 2 re-validates single-flight
+    /// Lock-minimal two-phase planning: Phase 1 snapshots small state under the mutex, hashing and the choice of the
+    /// wire form run lock-free so concurrent sessions never serialize, and Phase 2 re-validates single-flight
     /// and generation invariants before claiming the conversation.
     fn plan_impl(self: &Arc<Self>, input: PlanInput<'_>, between_phases: impl FnOnce()) -> Plan {
         if input.directive.is_some_and(|d| d.force == Force::None) {
-            return Plan::unthreaded(input.body, input.betas);
+            return Plan::unthreaded(input.betas);
         }
 
         // Phase 1: short lock to inspect disabled/in-flight flags and snapshot the small Retry/State handles.
@@ -509,10 +507,10 @@ impl Threads {
             }
         };
         let Some((prior_generation, prior_token, prior_forget_seq, retry, prior)) = snapshot else {
-            return Plan::unthreaded(input.body, input.betas);
+            return Plan::unthreaded(input.betas);
         };
 
-        // Lock-free phase: compute fingerprint, continue check, delta/create wire body, and full prefix hash.
+        // Lock-free phase: compute fingerprint, continue check, delta/create wire form, and full prefix hash.
         let betas = with_beta(input.betas);
         let fingerprint = fingerprint(input.body, &betas, input.cache_ttls);
         let messages: &[Value] = input.body.get("messages").and_then(Value::as_array).map_or(&[], Vec::as_slice);
@@ -526,22 +524,21 @@ impl Threads {
             // compaction between the attempts) and no longer extend what the stored response followed.
             continue_blocker(prior.as_ref(), input.account, &fingerprint, messages, input.now)
         };
-        let mut wire = None;
+        let fixed_breakpoints = input.body.as_object().map_or(0, fixed_breakpoint_count);
+        let over_limit = |sent: &[Value]| fixed_breakpoints + sent.iter().map(count_controls).sum::<usize>() > MAX_BREAKPOINTS;
+        let mut form = Form::Create;
         if let (None, Some(state)) = (blocker, prior.as_ref()) {
+            let from = state.prefix_count + 1;
             if resends >= RESENDS_BEFORE_REPLAY {
                 replayed = true;
-                wire = Some(replay_body(input.body));
-            } else {
-                let candidate = continue_body(input.body, state);
-                if breakpoint_count(&candidate, input.body) <= MAX_BREAKPOINTS {
-                    mode = Mode::Continue;
-                    wire = Some(candidate);
-                }
+                form = Form::Replay;
+            } else if !over_limit(&messages[from..]) {
+                mode = Mode::Continue;
+                form = Form::Continue { from, previous: state.response_id.clone() };
             }
         }
-        let wire = wire.unwrap_or_else(|| create_body(input.body));
-        if mode == Mode::Create && breakpoint_count(&wire, input.body) > MAX_BREAKPOINTS {
-            return Plan::unthreaded(input.body, input.betas);
+        if mode == Mode::Create && over_limit(messages) {
+            return Plan::unthreaded(input.betas);
         }
         let prefix_count = messages.len();
         let full_prefix_hash = match prefix_state {
@@ -581,7 +578,7 @@ impl Threads {
             }
         };
         let Some((generation_id, token, displaced)) = claimed else {
-            return Plan::unthreaded(input.body, input.betas);
+            return Plan::unthreaded(input.betas);
         };
 
         let replay = replayed || input.directive.is_some_and(|d| d.replay);
@@ -604,7 +601,7 @@ impl Threads {
             resends,
             group: input.send_group.map(str::to_owned),
         };
-        Plan { mode, body: wire, betas, blocker, after_replay, directive: input.directive, session: Some(ThreadSession::new(claim)), displaced }
+        Plan { mode, form, betas, blocker, after_replay, directive: input.directive, session: Some(ThreadSession::new(claim)), displaced }
     }
 
     /// Drops every thread record of a conversation scope (a new generation): the session closed, was deleted,
@@ -691,10 +688,10 @@ impl Claim {
     }
 }
 
-/// The wire plan of one send: what goes out, the beta names it sends, and the hold on the conversation.
+/// The wire plan of one send: the form its body goes out in, the beta names it sends, and the hold on the conversation.
 pub struct Plan {
     pub mode: Mode,
-    pub body: Value,
+    form: Form,
     pub betas: Vec<String>,
     /// Why a continue was not possible (`None` for a continue and for an unthreaded send).
     pub blocker: Option<&'static str>,
@@ -706,16 +703,14 @@ pub struct Plan {
 }
 
 impl Plan {
-    fn unthreaded(body: &Value, betas: &[String]) -> Self {
-        Self {
-            mode: Mode::None,
-            body: body.clone(),
-            betas: betas.to_vec(),
-            blocker: None,
-            after_replay: false,
-            directive: None,
-            session: None,
-            displaced: None,
+    fn unthreaded(betas: &[String]) -> Self {
+        Self { mode: Mode::None, form: Form::Whole, betas: betas.to_vec(), blocker: None, after_replay: false, directive: None, session: None, displaced: None }
+    }
+
+    /// Turns `body`, the full request this was planned from, into what goes out.
+    pub fn shape(&self, body: &mut Value) {
+        if let Value::Object(wire) = body {
+            self.form.apply(wire);
         }
     }
 
@@ -1180,7 +1175,9 @@ mod tests {
         let compacted = json!({ "model": "claude-sonnet-4-5", "messages": [text("user", "summary")] });
         let retried = input(&compacted, 2_100, Some("send-1"));
         assert_eq!(retried.mode, Mode::Create);
-        assert_eq!(retried.body["messages"], compacted["messages"]);
+        let mut sent = compacted.clone();
+        retried.shape(&mut sent);
+        assert_eq!(sent["messages"], compacted["messages"]);
     }
 
     #[test]

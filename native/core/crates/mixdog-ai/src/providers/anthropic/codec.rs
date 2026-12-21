@@ -37,6 +37,8 @@ use super::fast_mode;
 use super::fast_mode::FastMode;
 use super::reminders::split_tail_reminder;
 use super::threads;
+use super::threads::Mode;
+use super::threads::Plan;
 use super::threads::Threads;
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -328,32 +330,37 @@ fn header_beta_names(headers: &[(String, String)]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The wire request with its body and beta names replaced by a thread plan's, reusing `request` without cloning its
-/// headers or URL.
-pub(super) fn threaded_owned(mut request: WireRequest, body: &Value, betas: &[String]) -> WireRequest {
-    request.body = serde_json::to_vec(body).expect("a JSON value serialises");
-    set_beta_header(&mut request.headers, betas);
-    request
-}
-
 /// The `anthropic-beta` names a wire request sends.
 pub(super) fn beta_names(wire: &WireRequest) -> Vec<String> {
     header_beta_names(&wire.headers)
 }
 
-/// A request built for one attempt, before any thread plan.
+/// A request built for one attempt.
 pub(super) struct Plain {
     pub wire: WireRequest,
     /// The body's prefix fingerprint, recorded when the request is sent.
     pub prefix: super::prefix_trace::Fingerprint,
     /// The body's cache layout, for a request whose transcript a cache owner judges.
     pub manifest: Option<std::sync::Arc<mixdog_core_api::domain::cache_tail::WireManifest>>,
-    /// The already-built body JSON kept for thread planning when threading is enabled, avoiding a re-parse.
+    /// The full unthreaded body until [`Self::write`] puts it on the wire; `None` for a body that is there already.
     pub body: Option<Value>,
     /// The exact tool names offered by this request, for stream leak recovery without re-encoding.
     pub known_tools: HashSet<String>,
     /// `"fast"` when the body asks for fast-mode speed, else `""`.
     pub speed: &'static str,
+}
+
+impl Plain {
+    /// Writes the body, and the beta names it needs, in the form `plan` gives them; without a threaded plan the full
+    /// request. A request that kept its JSON for the plan is serialised here and nowhere before.
+    pub(super) fn write(&mut self, plan: Option<&Plan>) {
+        let Some(mut body) = self.body.take() else { return };
+        if let Some(plan) = plan.filter(|plan| plan.mode != Mode::None) {
+            plan.shape(&mut body);
+            set_beta_header(&mut self.wire.headers, &plan.betas);
+        }
+        self.wire.body = serde_json::to_vec(&body).expect("a JSON value serialises");
+    }
 }
 
 /// A built Messages request before JSON serialization so image fitting and thread create-form shaping can mutate

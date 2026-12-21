@@ -770,7 +770,8 @@ pub struct Message {
     /// session); empty when every part is at its stored position. Never part of any wire body: an image is named, and a choice
     /// addresses it, by where the transcript keeps it.
     pub stored_parts: Vec<u32>,
-    provider_replay: Vec<ProviderReplay>,
+    /// Shared between the clones of a message: a transcript is cloned for every request built from it. A write copies first.
+    provider_replay: Vec<Arc<ProviderReplay>>,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ScopedCacheSource {
@@ -884,7 +885,7 @@ impl Message {
     pub fn recorded_form_mut(&mut self) -> impl Iterator<Item = &mut JsonValue> {
         self.provider_replay
             .iter_mut()
-            .map(|r| &mut r.items)
+            .map(|r| &mut Arc::make_mut(r).items)
             .chain(&mut self.assistant_blocks)
             .chain(&mut self.thinking_blocks)
             .chain(&mut self.gemini_metadata)
@@ -899,25 +900,64 @@ impl Message {
         self.gemini_metadata = None;
     }
 
-    pub fn push_replay(&mut self, replay: ProviderReplay) {
-        self.provider_replay.push(replay);
+    pub fn push_replay(&mut self, replay: impl Into<Arc<ProviderReplay>>) {
+        self.provider_replay.push(replay.into());
     }
 
     /// Keeps only the envelopes `keep` accepts.
-    pub fn retain_replay(&mut self, keep: impl FnMut(&ProviderReplay) -> bool) {
-        self.provider_replay.retain(keep);
+    pub fn retain_replay(&mut self, mut keep: impl FnMut(&ProviderReplay) -> bool) {
+        self.provider_replay.retain(|replay| keep(replay));
     }
 
     /// The only read access to replay envelopes: a provider never replays
     /// another provider's envelope.
     pub fn replay_for<'a>(&'a self, owner: &'a ProviderId) -> impl Iterator<Item = &'a ProviderReplay> + 'a {
-        self.provider_replay.iter().filter(move |r| &r.owner == owner)
+        self.provider_replay.iter().map(|r| &**r).filter(move |r| &r.owner == owner)
     }
 
     /// Every envelope, for code that keeps or moves messages whole (storage,
     /// compaction). A request encoder reads [`Self::replay_for`] instead.
-    pub fn provider_replay(&self) -> &[ProviderReplay] {
+    pub fn provider_replay(&self) -> &[Arc<ProviderReplay>] {
         &self.provider_replay
+    }
+}
+
+#[cfg(test)]
+mod replay_sharing_tests {
+    use super::*;
+
+    fn turn() -> Message {
+        let mut message = Message::new(Role::Assistant, Content::Text("t".to_owned().into()));
+        for owner in ["anthropic", "openai"] {
+            message.push_replay(ProviderReplay { owner: owner.into(), items: serde_json::json!([{ "type": "thinking", "signature": owner }]) });
+        }
+        message
+    }
+
+    #[test]
+    fn a_clone_shares_the_replay_and_a_write_to_it_leaves_the_original() {
+        let original = turn();
+        let mut clone = original.clone();
+        assert!(original.provider_replay().iter().zip(clone.provider_replay()).all(|(a, b)| Arc::ptr_eq(a, b)));
+        for items in clone.recorded_form_mut() {
+            *items = serde_json::json!("rewritten");
+        }
+        assert_eq!(original, turn(), "the write copied first");
+        assert_ne!(clone, original);
+    }
+
+    /// Transcript fingerprints hash the `Debug` text of a message, so the sharing must not show in it.
+    #[test]
+    fn a_shared_replay_reads_and_compares_as_the_value_itself() {
+        let message = turn();
+        let values: Vec<ProviderReplay> = message.provider_replay().iter().map(|replay| (**replay).clone()).collect();
+        assert_eq!(format!("{:?}", message.provider_replay()), format!("{values:?}"));
+        assert!(format!("{message:?}").ends_with(&format!("provider_replay: {values:?} }}")));
+        assert_eq!(message, turn(), "equal by content, not by allocation");
+        let mut other = turn();
+        other.retain_replay(|replay| replay.owner.as_str() == "openai");
+        assert_ne!(message, other);
+        assert_eq!(other.replay_for(&"openai".into()).collect::<Vec<_>>(), [&values[1]]);
     }
 }
 /// The roster row an account pool sent an attempt on (`account`) and the row it attributed history and state without a

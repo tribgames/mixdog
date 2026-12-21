@@ -274,7 +274,7 @@ struct CachedMessageKey {
     tool_calls: Vec<ToolCall>,
     thinking_blocks: Option<Value>,
     assistant_blocks: Option<Value>,
-    provider_replay: Vec<ProviderReplay>,
+    provider_replay: Vec<Arc<ProviderReplay>>,
 }
 
 impl CachedMessageKey {

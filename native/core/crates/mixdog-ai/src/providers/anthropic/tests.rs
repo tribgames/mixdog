@@ -55,6 +55,7 @@ mod effort_pairs;
 mod fallback_rows;
 mod oauth_route;
 mod recoveries;
+mod request_bytes;
 mod warm;
 
 fn sonnet_caps() -> ModelCaps {

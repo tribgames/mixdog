@@ -109,7 +109,6 @@ use super::codec::Flavor;
 use super::codec::Plain;
 use super::codec::beta_names;
 use super::codec::layer_extra_headers;
-use super::codec::threaded_owned;
 use super::fast_mode;
 use super::fast_mode::CapacityError;
 use super::models::AnthropicModel;
@@ -458,7 +457,8 @@ impl CacheWarmSend for AnthropicAdapter {
             ));
         }
         // A warm never threads: Node builds its body with the plain request builder.
-        let plain = self.plain(&warm).await.map_err(|e| WarmFailure::new(e.into_message()))?;
+        let mut plain = self.plain(&warm).await.map_err(|e| WarmFailure::new(e.into_message()))?;
+        plain.write(None);
         let secret = self.credentials.current().await.map_err(|e| WarmFailure::new(e.into_message()))?;
         let wire = plain.wire;
         let manifest = plain.manifest;
@@ -604,7 +604,8 @@ impl ProviderAdapter for AnthropicAdapter {
             err.recovery_exhausted = true;
             err
         };
-        let plain = self.plain(&request).await.map_err(exhausted)?;
+        let mut plain = self.plain(&request).await.map_err(exhausted)?;
+        plain.write(None);
         let secret = self.credentials.current().await.map_err(exhausted)?;
         self.non_streaming(&request, plain.wire, &secret, plain.manifest.as_ref(), plain.speed).await
     }
@@ -1484,7 +1485,8 @@ impl AnthropicAdapter {
         }
     }
 
-    /// The request as `prepareAnthropicImages` leaves it: the lowered body with its images fitted.
+    /// The request as `prepareAnthropicImages` leaves it: the lowered body with its images fitted, still to be written
+    /// ([`Plain::write`]).
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn plain(&self, request: &ModelRequest) -> Result<Plain, ProviderError> {
         let request = self.prepare(request);
@@ -1502,26 +1504,17 @@ impl AnthropicAdapter {
         if let Some(fitter) = &self.images {
             fitter.fit_map(&request, &mut built.map).await?;
         }
-        let body_bytes = serde_json::to_vec(&built.map).map_err(|e| {
-            let mut err = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
-            err.message = format!("request body is not serialisable: {e}");
-            err
-        })?;
-        let need_layout = self.engine.is_none() && request.options.tail_gate.is_some();
-        let need_thread_body = self.codec.thread_scope(&request).is_some();
-        let (manifest, body) = if need_layout {
-            let (manifest, map) = self.manifest_of_map(built.map, need_thread_body).await?;
-            (Some(Arc::new(manifest)), map.map(Value::Object))
-        } else if need_thread_body {
-            (None, Some(Value::Object(built.map)))
+        let (manifest, map) = if self.engine.is_none() && request.options.tail_gate.is_some() {
+            let (manifest, map) = self.manifest_of_map(built.map).await?;
+            (Some(Arc::new(manifest)), map)
         } else {
-            (None, None)
+            (None, built.map)
         };
         Ok(Plain {
-            wire: WireRequest { transport: TransportKind::Http1, method: "POST".to_owned(), url: built.url, headers: built.headers, body: body_bytes },
+            wire: WireRequest { transport: TransportKind::Http1, method: "POST".to_owned(), url: built.url, headers: built.headers, body: Vec::new() },
             prefix: built.prefix,
             manifest,
-            body,
+            body: Some(Value::Object(map)),
             known_tools: built.known_tools,
             speed: built.speed,
         })
@@ -1530,11 +1523,7 @@ impl AnthropicAdapter {
     /// The cache layout of a body, read on the bulk CPU lane as compression is: hashing a long transcript (about 26 ms for a
     /// 2.3 MB body in a debug build) never runs on the async caller. Dropping the attempt cancels the wait or the job.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn manifest_of_map(
-        &self,
-        map: serde_json::Map<String, Value>,
-        keep_map: bool,
-    ) -> Result<(WireManifest, Option<serde_json::Map<String, Value>>), ProviderError> {
+    async fn manifest_of_map(&self, map: serde_json::Map<String, Value>) -> Result<(WireManifest, serde_json::Map<String, Value>), ProviderError> {
         let failure = |cause: &dyn std::fmt::Display| {
             let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
             err.message = format!("the request's cache layout could not be read: {cause}");
@@ -1546,7 +1535,7 @@ impl AnthropicAdapter {
             .gzip_lane
             .submit_wait(&cancel, move |_| {
                 let manifest = crate::cache_tail::manifest::of_body(&map);
-                (manifest, keep_map.then_some(map))
+                (manifest, map)
             })
             .await
             .map_err(|e| failure(&e))?;
@@ -1828,29 +1817,31 @@ impl AnthropicAdapter {
 
     /// The thread plan of a request, when it threads at all: a create, a continue of the conversation's stored
     /// response, or unthreaded.
-    fn plan(&self, request: &ModelRequest, plain: &Plain, secret: &Secret, directive: Option<Directive>) -> Option<Plan> {
+    fn plan(&self, request: &ModelRequest, plain: &mut Plain, secret: &Secret, directive: Option<Directive>) -> Option<Plan> {
         let scope = self.codec.thread_scope(request)?;
-        let parsed;
-        let body: &Value = match &plain.body {
+        let written = plain.body.is_none();
+        let body = match plain.body.take() {
             Some(body) => body,
-            None => {
-                parsed = serde_json::from_slice(&plain.wire.body).ok()?;
-                &parsed
-            }
+            None => serde_json::from_slice(&plain.wire.body).ok()?,
         };
         let config = self.codec.config();
         let provider = self.state_key();
-        Some(config.threads.plan(PlanInput {
+        let plan = config.threads.plan(PlanInput {
             provider,
             scope,
-            body,
+            body: &body,
             betas: &beta_names(&plain.wire),
             account: &self.credentials.thread_account(provider, &config.base_url, secret),
             cache_ttls: &self.codec.cache_ttls(request),
             now: super::oauth::now_ms(),
             directive,
             send_group: request.options.send_group.as_deref(),
-        }))
+        });
+        // A body on the wire already stays as its rewriter wrote it unless the plan threads it.
+        if !written || plan.mode != Mode::None {
+            plain.body = Some(body);
+        }
+        Some(plan)
     }
 
     /// `issueNonStreamingFallback` (anthropic-api-recovery.mjs:41-64): the request once more without streaming, under
@@ -2022,22 +2013,19 @@ impl AnthropicAdapter {
         let mut shrunk_max_tokens: Option<u64> = None;
         // A threaded request the API refuses over its thread is planned again, as a create or unthreaded.
         'plan: loop {
-            let plain = match next_plain.take() {
+            let mut plain = match next_plain.take() {
                 Some(plain) => plain,
                 None => self.plain(&request).await?,
             };
             // Diagnostic: per-block prefix hashes of exactly what is sent (`recordAnthropicPrefix(anthropicPrefixSessionId(opts), …)`).
             let options = &request.options;
             let session = options.usage_session_id.as_deref().filter(|s| !s.is_empty()).or(options.session_id.as_deref());
-            let mut plan = self.plan(&request, &plain, &secret, directive);
-            let Plain { wire: plain_wire, prefix, manifest, known_tools, mut speed, .. } = plain;
+            let mut plan = self.plan(&request, &mut plain, &secret, directive);
+            plain.write(plan.as_ref());
+            let Plain { mut wire, prefix, manifest, known_tools, mut speed, .. } = plain;
             if self.engine.is_none() {
                 super::prefix_trace::record_send(session, &options.send_identity, prefix);
             }
-            let mut wire = match &plan {
-                Some(plan) if plan.mode != Mode::None => threaded_owned(plain_wire, &plan.body, &plan.betas),
-                _ => plain_wire,
-            };
             if let Some(max) = shrunk_max_tokens
                 && let Some(body) = super::max_tokens::with_max_tokens(&wire.body, max)
             {

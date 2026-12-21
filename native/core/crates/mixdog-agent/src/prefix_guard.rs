@@ -226,7 +226,7 @@ pub(crate) fn tool_calls_eq_ordered(a: &[ToolCall], b: &[ToolCall]) -> bool {
             .all(|(ca, cb)| ca.id == cb.id && ca.name == cb.name && ca.native_type == cb.native_type && json_eq_ordered(&ca.arguments, &cb.arguments))
 }
 
-pub(crate) fn provider_replay_eq_ordered(a: &[ProviderReplay], b: &[ProviderReplay]) -> bool {
+pub(crate) fn provider_replay_eq_ordered(a: &[Arc<ProviderReplay>], b: &[Arc<ProviderReplay>]) -> bool {
     a.len() == b.len() && a.iter().zip(b.iter()).all(|(ra, rb)| ra.owner == rb.owner && json_eq_ordered(&ra.items, &rb.items))
 }
 

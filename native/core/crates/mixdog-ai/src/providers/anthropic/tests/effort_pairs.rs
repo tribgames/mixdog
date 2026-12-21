@@ -213,8 +213,8 @@ fn a_thread_continues_across_an_effort_change() {
         let requests = conversation(MODEL, true);
         let plan = |request: &ModelRequest| {
             let plain = codec.encode_plain(request).expect("the request encodes");
-            let body: Value = serde_json::from_slice(&plain.wire.body).expect("json");
-            threads.plan(PlanInput {
+            let mut body: Value = serde_json::from_slice(&plain.wire.body).expect("json");
+            let plan = threads.plan(PlanInput {
                 provider: flavor.provider_name(),
                 scope: "session-1",
                 body: &body,
@@ -224,19 +224,21 @@ fn a_thread_continues_across_an_effort_change() {
                 now: super::super::oauth::now_ms(),
                 directive: None,
                 send_group: None,
-            })
+            });
+            plan.shape(&mut body);
+            (plan, body)
         };
-        let mut first = plan(&requests[0]);
+        let (mut first, _) = plan(&requests[0]);
         assert_eq!(first.mode, Mode::Create, "{flavor:?}");
         let mut session = first.take_session().expect("a threaded send");
         session.feed(reply_stream("msg_1", "a1").as_bytes());
         session.complete(None);
         // The next turn runs at another effort: the stored conversation is continued, the change and the new turn its delta.
-        let second = plan(&requests[1]);
+        let (second, sent) = plan(&requests[1]);
         assert_eq!((second.mode, second.blocker), (Mode::Continue, None), "{flavor:?}");
-        assert_eq!(second.body["thread"], json!({ "type": "continue", "previous_message_id": "msg_1" }));
-        assert_eq!(second.body["output_config"], json!({ "effort": "low" }));
-        let delta = unmarked(&messages(&second.body));
+        assert_eq!(sent["thread"], json!({ "type": "continue", "previous_message_id": "msg_1" }));
+        assert_eq!(sent["output_config"], json!({ "effort": "low" }));
+        let delta = unmarked(&messages(&sent));
         assert_eq!(
             delta,
             [
