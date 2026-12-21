@@ -1860,7 +1860,8 @@ mod tests {
         assert!(!serialized.contains("leak=1"), "receiverOrigin query must not leak: {serialized}");
     }
 
-    #[tokio::test]
+    // Paused clock: the 50ms budget is measured on tokio time, so a descheduled test thread cannot expire it between the ready results.
+    #[tokio::test(start_paused = true)]
     async fn populate_upload_thumbnails_bounds_concurrency_and_drops_late_thumbnails() {
         let mut files: Vec<BrowserApprovalFile> = (0..10)
             .map(|i| BrowserApprovalFile { name: format!("photo-{i}.jpg"), path: format!("/proj/photo-{i}.jpg"), size: 1024, outside: false, thumbnail: None })
