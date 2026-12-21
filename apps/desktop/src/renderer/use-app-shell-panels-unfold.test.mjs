@@ -74,6 +74,18 @@ test('a window booted on the phone surface gets the saved sidebar once unfolded 
   }
 });
 
+// An ordinary phone turned sideways (412x915 to 915x412) leaves the narrow band but stays a phone.
+test('a phone turned sideways keeps its closed drawer', async () => {
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+  const harness = await mountAt(412, { phoneSurface: true });
+  try {
+    await act(async () => resizeTo(915));
+    assert.equal(harness.panels.sidebarOpen, false);
+  } finally {
+    await harness.unmount();
+  }
+});
+
 test('a narrow desktop or web boot keeps its folded sidebar when widened', async () => {
   window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
   const harness = await mountAt(600, { phoneSurface: false });
