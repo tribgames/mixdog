@@ -172,8 +172,9 @@ fn image(pid: u32) -> Option<PathBuf> {
     (len > 0).then(|| PathBuf::from(String::from_utf8_lossy(&buffer[..len as usize]).into_owned()))
 }
 
-/// `KERN_PROCARGS2`: argc, the exec path, padding NULs, then argv.
-fn command_line(pid: u32) -> Option<String> {
+/// The path `pid` was executed by, and its arguments with its own name first. `proc_pidpath` may name another hard link of the
+/// same file. From `KERN_PROCARGS2`: argc, the exec path, padding NULs, then argv.
+pub fn program_args(pid: u32) -> Option<(PathBuf, Vec<String>)> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as c_int];
     let mut size: libc::size_t = 0;
     // SAFETY: size query with a null buffer.
@@ -189,10 +190,15 @@ fn command_line(pid: u32) -> Option<String> {
     let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?) as usize;
     let mut rest = &buffer[4..];
     let exec_end = rest.iter().position(|b| *b == 0)?;
+    let executable = PathBuf::from(String::from_utf8_lossy(&rest[..exec_end]).into_owned());
     rest = &rest[exec_end..];
     let args_start = rest.iter().position(|b| *b != 0)?;
-    let args: Vec<String> = rest[args_start..].split(|b| *b == 0).take(argc).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect();
-    Some(args.join(" "))
+    let args = rest[args_start..].split(|b| *b == 0).take(argc).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect();
+    Some((executable, args))
+}
+
+fn command_line(pid: u32) -> Option<String> {
+    program_args(pid).map(|(_, args)| args.join(" "))
 }
 
 pub(super) fn query(pid: u32) -> io::Result<Option<ProcessInfo>> {

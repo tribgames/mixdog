@@ -37,6 +37,8 @@ pub use host::EnsureHost;
 pub use host::Launch;
 pub use host::ProcessImage;
 pub use host::ServerCore;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use host::lies_under;
 pub use install::GcReport;
 pub use install::InstallState;
 pub use install::running_build;
@@ -47,3 +49,5 @@ pub use report::CleanupResult;
 pub use report::Report;
 pub use report::Stopped;
 pub use report::result_line;
+#[cfg(all(windows, any(test, feature = "test-support")))]
+pub(crate) use winlist::processes;

@@ -48,13 +48,9 @@ fn pdf(content: &str, font: &str, extra: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// The dark pixels of the first image of the PDF rendered for a person.
-fn dark_pixels(name: &str, bytes: Vec<u8>) -> usize {
-    let dir = mixdog_testkit::target_tmpdir!().join("render-text").join(name);
-    if mixdog_testkit::exists(&dir) {
-        mixdog_testkit::remove_dir_all(&dir);
-    }
-    mixdog_testkit::create_dir_all(&dir);
-    let path = dir.join("doc.pdf");
+fn dark_pixels(bytes: Vec<u8>) -> usize {
+    let dir = tempfile::Builder::new().prefix("render-text-").tempdir_in(mixdog_testkit::target_tmpdir!()).expect("a folder");
+    let path = dir.path().join("doc.pdf");
     mixdog_testkit::write(&path, bytes);
     let rendered = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -68,8 +64,8 @@ fn dark_pixels(name: &str, bytes: Vec<u8>) -> usize {
 #[test]
 fn a_page_with_standard_font_text_is_not_blank() {
     let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
-    let text = dark_pixels("standard", pdf("BT /F1 36 Tf 30 100 Td (Review text) Tj ET", font, &[]));
-    let none = dark_pixels("empty", pdf("0 0 1 1 re W n", font, &[]));
+    let text = dark_pixels(pdf("BT /F1 36 Tf 30 100 Td (Review text) Tj ET", font, &[]));
+    let none = dark_pixels(pdf("0 0 1 1 re W n", font, &[]));
     assert_eq!(none, 0);
     assert!(text > 400, "the text is drawn: {text} dark pixels");
 }
@@ -84,6 +80,6 @@ fn a_page_with_an_embedded_true_type_subset_is_not_blank() {
                       /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 140 /FontFile2 7 0 R >>";
     let file = stream(&format!("/Length1 {}", face.len()), &face);
     let bytes = pdf("BT /F1 36 Tf 30 100 Td (Review text) Tj ET", font, &[descriptor.as_bytes().to_vec(), file]);
-    let drawn = dark_pixels("embedded", bytes);
+    let drawn = dark_pixels(bytes);
     assert!(drawn > 400, "the embedded glyphs are drawn: {drawn} dark pixels");
 }

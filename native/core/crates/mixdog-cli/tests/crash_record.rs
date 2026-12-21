@@ -15,6 +15,7 @@ use std::time::Duration;
 use mixdog_app_server_daemon::crash_record::PANIC_EXIT_CODE;
 use mixdog_app_server_daemon::crash_record::PANIC_EXIT_SIGNAL;
 use mixdog_app_server_daemon::crash_record::capture_dir;
+use mixdog_daemon_lifecycle::program_folder::ProgramFolder;
 use serde_json::Value;
 use serde_json::json;
 
@@ -47,8 +48,8 @@ fn terminate(pid: u32) {
 
 /// The binary under test, hard-linked into a folder of its own with no `js-runtime.json` beside it. The folder is removed
 /// with the guard: a link left behind keeps every later build's old binary on disk.
-fn binary() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::Builder::new().prefix("crash-record-").tempdir_in(mixdog_testkit::target_tmpdir!()).unwrap();
+fn binary() -> (ProgramFolder, PathBuf) {
+    let dir = ProgramFolder::new(&mixdog_testkit::target_tmpdir!(), "crash-record-");
     let exe = dir.path().join("mixdogd.exe");
     std::fs::hard_link(mixdog_testkit::bin_exe!("mixdogd"), &exe).unwrap();
     (dir, exe)

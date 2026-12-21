@@ -187,7 +187,9 @@ impl TuiSession {
 }
 
 impl Drop for TuiSession {
+    /// The child has ended once this returns, so it starts no core any more.
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

@@ -17,7 +17,8 @@ use super::host::ProcessImage;
 use crate::verdict::OsProcessTable;
 use crate::verdict::ProcessTable;
 
-fn pids() -> io::Result<Vec<u32>> {
+/// Every process, with the pid of the one that started it: that one may have ended, and its pid name another process since.
+pub(crate) fn processes() -> io::Result<Vec<(u32, u32)>> {
     // SAFETY: plain FFI call.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
@@ -26,24 +27,24 @@ fn pids() -> io::Result<Vec<u32>> {
     // SAFETY: an all-zero PROCESSENTRY32W is a valid value; `dwSize` is set before use.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut pids = Vec::new();
+    let mut processes = Vec::new();
     // SAFETY: `snapshot` is a valid snapshot handle and `entry` a correctly sized buffer.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
     while more {
-        pids.push(entry.th32ProcessID);
+        processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
     }
     // SAFETY: the handle was opened above and is closed once.
     unsafe { CloseHandle(snapshot) };
-    Ok(pids)
+    Ok(processes)
 }
 
 /// Every process whose executable path can be read. A process of another user whose image is
 /// denied is left out, as on Linux when `/proc/<pid>/exe` is unreadable.
 pub fn process_images() -> io::Result<Vec<ProcessImage>> {
     let mut images = Vec::new();
-    for pid in pids()? {
+    for (pid, _) in processes()? {
         if let Some(image) = OsProcessTable.query(u64::from(pid))?.and_then(|info| info.image) {
             images.push(ProcessImage { pid, image });
         }

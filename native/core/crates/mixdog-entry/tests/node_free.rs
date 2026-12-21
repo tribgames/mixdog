@@ -19,6 +19,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
 
+use mixdog_daemon_lifecycle::program_folder::ProgramFolder;
 use sandbox::Sandbox;
 use stand_in::StandIn;
 
@@ -81,6 +82,7 @@ impl Steps<'_> {
 /// of these scenarios runs a script, so the record stays absent; the process watcher alone (a sample every 25 ms) could miss a short
 /// run. On Windows the stand-in is a batch file: a start the system refuses outright leaves no record there.
 struct DaemonInstall {
+    folder: ProgramFolder,
     exe: std::path::PathBuf,
     record: std::path::PathBuf,
 }
@@ -93,8 +95,8 @@ impl DaemonInstall {
         let built = std::env::var_os("MIXDOGD_BIN")
             .filter(|bin| !bin.is_empty())
             .map_or_else(|| std::path::PathBuf::from(OsString::from(mixdog_testkit::bin_exe!("mixdog"))).with_file_name(name), std::path::PathBuf::from);
-        let dir = mixdog_testkit::target_tmpdir!().join(format!("node-free-daemon-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let folder = ProgramFolder::new(&mixdog_testkit::target_tmpdir!(), "node-free-daemon-");
+        let dir = folder.path();
         let exe = dir.join(name);
         std::fs::hard_link(&built, &exe)
             .or_else(|_| std::fs::copy(&built, &exe).map(drop))
@@ -109,7 +111,8 @@ impl DaemonInstall {
             std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::write(dir.join("js-runtime.json"), runtime_manifest(&interpreter)).unwrap();
-        Self { exe, record: dir.join(INTERPRETER_RECORD) }
+        let record = dir.join(INTERPRETER_RECORD);
+        Self { folder, exe, record }
     }
 
     /// Every invocation of the install's interpreter, a line each; empty when it never ran.
@@ -120,7 +123,7 @@ impl DaemonInstall {
     /// The terminal program laid out beside this `mixdogd`, as an install has them: its `exec` runs on this one.
     fn terminal(&self) -> std::path::PathBuf {
         let built = mixdog_testkit::bin_exe!("mixdog");
-        let exe = self.exe.with_file_name(if cfg!(windows) { "mixdog.exe" } else { "mixdog" });
+        let exe = self.folder.path().join(if cfg!(windows) { "mixdog.exe" } else { "mixdog" });
         std::fs::hard_link(&built, &exe).or_else(|_| std::fs::copy(&built, &exe).map(drop)).unwrap_or_else(|error| panic!("laying out {built}: {error}"));
         exe
     }

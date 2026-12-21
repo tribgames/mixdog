@@ -48,7 +48,6 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 tokio-rustls = { workspace = true, features = ["ring"] }
 regex = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
 
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).

@@ -20,6 +20,7 @@ use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use mixdog_daemon_lifecycle::program_folder::ProgramFolder;
 use sandbox::Sandbox;
 
 fn exe(name: &str) -> String {
@@ -33,8 +34,8 @@ fn place(from: &Path, dir: &Path, name: &str) -> PathBuf {
     to
 }
 
-fn scratch(prefix: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(prefix).tempdir_in(mixdog_testkit::target_tmpdir!()).unwrap()
+fn scratch(prefix: &str) -> ProgramFolder {
+    ProgramFolder::new(&mixdog_testkit::target_tmpdir!(), prefix)
 }
 
 fn terminal() -> PathBuf {

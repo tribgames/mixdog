@@ -130,8 +130,10 @@ fn rows(grid: &VtGrid) -> Vec<String> {
 }
 
 impl Drop for Pty {
+    /// The program has ended once this returns, so it starts no core any more.
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             drop(reader);
         }

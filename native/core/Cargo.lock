@@ -5900,7 +5900,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
- "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -6544,6 +6543,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",

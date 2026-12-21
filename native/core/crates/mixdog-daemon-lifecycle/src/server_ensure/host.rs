@@ -2,6 +2,7 @@
 //! these over the process table, the discovery file, the control client and the detached
 //! launcher; tests use recorders.
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,17 +21,22 @@ pub struct ProcessImage {
     pub image: PathBuf,
 }
 
+/// `path` lies under dir. Windows paths are case-insensitive and the OS may
+/// report the \\?\ form of the same path.
+pub(crate) fn lies_under(path: &Path, dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let plain = |path: &Path| PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase());
+        plain(path).starts_with(plain(dir))
+    }
+    #[cfg(not(windows))]
+    path.starts_with(dir)
+}
+
 impl ProcessImage {
-    /// The executable lives under dir. Windows paths are case-insensitive and the OS may
-    /// report the \\?\ form of the same path.
-    pub fn within(&self, dir: &std::path::Path) -> bool {
-        #[cfg(windows)]
-        {
-            let plain = |path: &std::path::Path| PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase());
-            plain(&self.image).starts_with(plain(dir))
-        }
-        #[cfg(not(windows))]
-        self.image.starts_with(dir)
+    /// The executable lives under dir ([`lies_under`]).
+    pub fn within(&self, dir: &Path) -> bool {
+        lies_under(&self.image, dir)
     }
 }
 

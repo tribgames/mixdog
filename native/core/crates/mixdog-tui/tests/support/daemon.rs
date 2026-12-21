@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mixdog_cli::exec::boundary::{Boundary, BoundaryRequest, HostCredentials};
+use mixdog_daemon_lifecycle::program_folder::ProgramFolder;
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
@@ -35,7 +36,7 @@ pub struct Setup {
 
 pub struct Workspace {
     boundary: Boundary,
-    install: tempfile::TempDir,
+    install: ProgramFolder,
     exe: PathBuf,
     pub cwd: PathBuf,
     pub provider: Provider,
@@ -77,8 +78,8 @@ fn point_config_at_stand_in(config_path: &Path, provider: &Provider) {
     std::fs::write(config_path, serde_json::to_string_pretty(&config).expect("config text")).expect("the config is written");
 }
 
-fn lay_out_install(tmp: &Path) -> (tempfile::TempDir, PathBuf) {
-    let install = tempfile::Builder::new().prefix("pty-install-").tempdir_in(tmp).expect("the install folder");
+fn lay_out_install(tmp: &Path) -> (ProgramFolder, PathBuf) {
+    let install = ProgramFolder::new(tmp, "pty-install-");
     let exe = install.path().join(if cfg!(windows) { "mixdogd.exe" } else { "mixdogd" });
     std::fs::hard_link(built_daemon(), &exe).or_else(|_| std::fs::copy(built_daemon(), &exe).map(|_| ())).expect("mixdogd is laid out");
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the package root");
@@ -91,6 +92,8 @@ impl Workspace {
         let provider = Provider::start();
         let tmp_dir = mixdog_testkit::target_tmpdir!();
         let tmp = tmp_dir.as_path();
+        // Before the private root, which has no guard until the workspace does: a `mixdogd` that is not built fails here.
+        let (install, exe) = lay_out_install(tmp);
         let host_env: BTreeMap<String, String> = std::env::vars().collect();
         let host_data = tmp.join("pty-no-host-data");
         let request = BoundaryRequest {
@@ -112,7 +115,6 @@ impl Workspace {
 
         // The config: the stand-in as the provider's endpoint, onboarding and the starter guide done.
         point_config_at_stand_in(&boundary.data_dir.join("mixdog-config.json"), &provider);
-        let (install, exe) = lay_out_install(tmp);
 
         let cwd = root.join("project");
         std::fs::create_dir_all(&cwd).expect("the working folder");
@@ -156,32 +158,21 @@ impl Workspace {
         command.env(CHILD_ENV, child_spec(&self.cwd.display().to_string(), PROVIDER, MODEL));
         command
     }
-
-    /// The pid of the core the child started, from the discovery file of the private runtime root.
-    fn core_pid(&self) -> Option<u32> {
-        let bytes = std::fs::read(self.boundary.runtime_root.join("daemon.json")).ok()?;
-        let document: Value = serde_json::from_slice(&bytes).ok()?;
-        document["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())
-    }
 }
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if let Some(pid) = self.core_pid() {
-            let pid = pid.to_string();
-            let _ = if cfg!(windows) {
-                std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).output()
-            } else {
-                std::process::Command::new("kill").args(["-9", &pid]).output()
-            };
-        }
-        // Windows releases a dead process's files a beat later.
+        // `install` reports a failure of its own when it is dropped after this.
+        let _ = self.install.end_programs();
+        // The processes the core had started end with it, a beat later; until then Windows keeps the folder they work in.
+        let root = &self.boundary.root_dir;
         for _ in 0..20 {
-            if std::fs::remove_dir_all(&self.boundary.root_dir).is_ok() || !self.boundary.root_dir.exists() {
-                break;
+            if std::fs::remove_dir_all(root).is_ok() || !root.exists() {
+                return;
             }
             std::thread::park_timeout(Duration::from_millis(150));
         }
+        assert!(std::thread::panicking(), "{} is left behind", root.display());
     }
 }
 

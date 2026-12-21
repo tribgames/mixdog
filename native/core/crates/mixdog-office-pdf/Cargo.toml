@@ -41,6 +41,7 @@ serde_json = { workspace = true }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 flate2 = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 zip = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "net", "io-util", "sync", "macros"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set

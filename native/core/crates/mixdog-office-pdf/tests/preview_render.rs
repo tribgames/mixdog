@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,23 +19,19 @@ fn block<F: Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime").block_on(future)
 }
 
-/// One test's folder under the target directory: the source document, and the cache root beside it.
+/// One test's folder under the target directory, gone with this: the source document, and the cache root beside it.
 struct Fixture {
     source: PathBuf,
     cache_root: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture(test: &str, name: &str, content: &[u8]) -> Fixture {
-    static NUMBER: AtomicUsize = AtomicUsize::new(0);
-    let dir = PathBuf::from(mixdog_testkit::target_tmpdir!()).join("preview-render").join(format!("{test}-{}", NUMBER.fetch_add(1, Ordering::SeqCst)));
-    if mixdog_testkit::exists(&dir) {
-        mixdog_testkit::remove_dir_all(&dir);
-    }
-    mixdog_testkit::create_dir_all(&dir);
-    let source = dir.join(name);
+    let dir = tempfile::Builder::new().prefix(&format!("preview-render-{test}-")).tempdir_in(mixdog_testkit::target_tmpdir!()).expect("a folder");
+    let source = dir.path().join(name);
     mixdog_testkit::write(&source, content);
-    let cache_root = dir.join("cache").to_string_lossy().into_owned();
-    Fixture { source, cache_root }
+    let cache_root = dir.path().join("cache").to_string_lossy().into_owned();
+    Fixture { source, cache_root, _dir: dir }
 }
 
 #[derive(Default)]
