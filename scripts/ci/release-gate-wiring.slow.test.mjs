@@ -567,6 +567,15 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
     slowInstall?.run ?? '',
     /if \[ "\$SHARD" = "1" \]; then node apps\/desktop\/node_modules\/electron\/install\.js; fi/
   );
+  // Chrome's first start on a runner builds its own font cache; done by the pool's launch before the lane, not in a test's.
+  const slowFonts = slowSteps.find((step) => step.name === 'Build the font cache of the Chrome the browser pool launches');
+  const slowLane = slowSteps.find((step) => /npm run test:slow/.test(step.run ?? ''));
+  assert.ok(slowFonts && slowSteps.indexOf(slowFonts) < slowSteps.indexOf(slowLane));
+  assert.equal(slowFonts['working-directory'], 'apps/desktop');
+  assert.match(slowFonts.run, /puppeteer\.launch\(\{ channel: 'chrome', headless: true, pipe: true,/);
+  assert.match(slowFonts.run, /, timeout: 0 \}\);/);
+  assert.doesNotMatch(slowFonts.run, /&\s*$|\bfc-cache\b/);
+  assert.doesNotMatch(slowInstall?.run ?? '', /\bfc-cache\b/);
 });
 
 test('release-gate.yml: desktop-computer builds the Computer Use helper once, before its suites', () => {

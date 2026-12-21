@@ -1018,7 +1018,7 @@ jobs:
             return 1
           }
           apt_retry 120 update -qq
-          apt_retry 300 install -y -qq --no-install-recommends xvfb openbox zenity at-spi2-core libatk-adaptor dbus-x11 xinput x11-utils
+          apt_retry 300 install -y -qq --no-install-recommends xvfb openbox zenity at-spi2-core libatk-adaptor dbus-x11 xinput
       - name: Drive a real X11 desktop through the backend
         if: runner.os == 'Linux'
         run: |
@@ -1038,16 +1038,15 @@ jobs:
             xvfb_pid=$!
             read -r -t 15 display_num <"$tmp/display"
             export DISPLAY=":$display_num"
-            openbox &
+            mkfifo "$tmp/wm"
+            exec 4<>"$tmp/wm"
+            # Openbox runs --startup only once it serves requests; a window mapped before that
+            # (its _NET_SUPPORTING_WM_CHECK is already set) has its MapRequest left unhandled on a quiet display.
+            openbox --startup "sh -c \"echo started >$tmp/wm\"" &
             openbox_pid=$!
-            wm_ready=0
-            # Every root property is watched: xprop drops a named one whose atom the window manager has not made yet.
-            while IFS= read -r line; do
-              case "$line" in
-                _NET_SUPPORTING_WM_CHECK*"window id #"*) wm_ready=1; break ;;
-              esac
-            done < <(timeout 15 xprop -root -spy)
-            test "$wm_ready" -eq 1
+            read -r -t 15 -u 4 wm_state || { echo '::error::openbox did not finish starting within 15 s' >&2; exit 1; }
+            exec 4<&-
+            test "$wm_state" = started
             kill -0 "$openbox_pid"
             dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null
             dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress >/dev/null
@@ -1644,16 +1643,20 @@ jobs:
           desktop_pid=$!
           npm_ci &
           root_pid=$!
-          # The first fontconfig reader on this image (ubuntu-22.04, fontconfig 2.13.1) writes .uuid files into the
-          # writable font dirs and cannot restore their mtimes ("Unable to revert mtime"), so every font cache under
-          # them goes stale and is rebuilt; left to the first pooled Chrome, that rebuild ran past its 30 s launch.
-          fc-cache &
-          fonts_pid=$!
           status=0
           wait "$desktop_pid" || status=1
           wait "$root_pid" || status=1
-          wait "$fonts_pid" || status=1
           exit "$status"
+      # Chrome reads fonts through its own bundled fontconfig, whose cache the image's fc-cache does not write: its first start
+      # on a runner rescans every font dir ("Unable to revert mtime" in its stderr), which ran past a pooled launch's 30 s.
+      # The browser pool's launch, once, before any test leases one.
+      - name: Build the font cache of the Chrome the browser pool launches
+        working-directory: apps/desktop
+        run: >-
+          node --input-type=module -e "import puppeteer from 'puppeteer-core';
+          const browser = await puppeteer.launch({ channel: 'chrome', headless: true, pipe: true,
+          args: ['--remote-debugging-pipe', '--remote-debugging-port=0'], timeout: 0 });
+          await browser.close();"
       # `npm ci` no longer stages the native tools (postinstall only prunes the
       # embedding runtime): stage the pinned graph, patch and spawn tools the
       # suites resolve in native-tools/.
