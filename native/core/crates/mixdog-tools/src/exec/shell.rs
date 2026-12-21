@@ -157,7 +157,6 @@ pub(super) struct Args {
     timeout_ms: Option<u64>,
     wait_ms: Option<u64>,
     background: Option<bool>,
-    include_in_report: Option<bool>,
 }
 
 /// `validateBuiltinArgs('shell', args)` (`arg-guard.mjs`): the null drops and list normalisation that come first, then
@@ -173,20 +172,18 @@ pub(super) fn guard_shell_args(args: JsonValue) -> Result<JsonValue, String> {
     };
     a.retain(|_, v| !v.is_null());
     normalize_string_list_args(&mut a);
-    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background" | "include_in_report")) {
-        return Err(format!("Error: shell arg \"{key}\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and include_in_report"));
+    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background")) {
+        return Err(format!("Error: shell arg \"{key}\" is unsupported; use only command, cwd, timeout_ms, wait_ms, and background"));
     }
     if let Some(cwd) = a.get("cwd")
         && !cwd.as_str().is_some_and(|s| !mixdog_js::js_trim(s).is_empty())
     {
         return Err(format!("Error: shell arg \"cwd\" must be a non-empty string (got {})", describe_type(cwd)));
     }
-    for flag in ["background", "include_in_report"] {
-        if let Some(value) = a.get(flag)
-            && !value.is_boolean()
-        {
-            return Err(format!("Error: shell arg \"{flag}\" must be a boolean (got {})", describe_type(value)));
-        }
+    if let Some(background) = a.get("background")
+        && !background.is_boolean()
+    {
+        return Err(format!("Error: shell arg \"background\" must be a boolean (got {})", describe_type(background)));
     }
     let whole = |v: &JsonValue| v.as_f64().filter(|n| n.is_finite() && n.fract() == 0.0);
     if let Some(wait) = a.get("wait_ms") {
@@ -271,10 +268,8 @@ impl Tool for ForeignShellTool {
             JsonValue::Object(given) if given.get("command").and_then(JsonValue::as_str).is_some_and(|command| !command.is_empty()) => given,
             _ => return Err(failed(ToolErrorCode::InvalidArgs { field: "command".into(), reason: "required".into() }, self.refusal(ctx))),
         };
-        let kept: serde_json::Map<String, JsonValue> = given
-            .into_iter()
-            .filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "workdir" | "timeout_ms" | "wait_ms" | "background" | "include_in_report"))
-            .collect();
+        let kept: serde_json::Map<String, JsonValue> =
+            given.into_iter().filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "workdir" | "timeout_ms" | "wait_ms" | "background")).collect();
         self.shell.call_as(ctx, JsonValue::Object(kept), self.posix).await
     }
 }
@@ -900,7 +895,7 @@ fn render_foreground_result(
 
 /// The result of a command that outlived the hold (`renderBackgroundedResult`).
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str, include_in_report: bool) -> ToolOutcome {
+fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> ToolOutcome {
     let block = job.render(true, None);
     let partial = job.read_output(ReadOptions { digest: true, initial: true, ..ReadOptions::default() });
     let mut lines = Vec::new();
@@ -913,10 +908,8 @@ fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str, inclu
         lines.push(format!("\n{partial}"));
     }
     let mut output = text_output(prepend_warning(command, lines.join("\n")));
-    // The task-report chain reads this meta to wait for the job's completion turn.
-    if include_in_report {
-        output.meta = Some(serde_json::json!({ "code": "shell-report", "executionId": job.id }));
-    }
+    // The task-report chain reads this meta: a reported turn's answer waits for this job's completion turn.
+    output.meta = Some(serde_json::json!({ "code": "shell-report", "executionId": job.id }));
     Ok(output)
 }
 
@@ -969,26 +962,6 @@ impl ShellTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `include_in_report` is offered only where background jobs are, says it is never for a job that does not end, and is a
-    /// boolean like `background`.
-    #[test]
-    fn include_in_report_is_a_background_flag_checked_as_a_boolean() {
-        for windows in [true, false] {
-            let flag = shell_spec(ShellKind::of(windows), true).input_schema["properties"]["include_in_report"].clone();
-            assert_eq!(flag["type"], "boolean");
-            assert!(flag["description"].as_str().is_some_and(|text| text.contains("Never for a server or watcher")), "{flag}");
-            assert!(shell_spec(ShellKind::of(windows), false).input_schema["properties"].get("include_in_report").is_none());
-        }
-        let args = serde_json::json!({"command": "x", "background": true, "include_in_report": true});
-        assert_eq!(guard_shell_args(args.clone()).unwrap(), args);
-        let parsed: Args = serde_json::from_value(args).unwrap();
-        assert_eq!(parsed.include_in_report, Some(true));
-        assert_eq!(
-            guard_shell_args(serde_json::json!({"command": "x", "include_in_report": "yes"})).unwrap_err(),
-            "Error: shell arg \"include_in_report\" must be a boolean (got string)"
-        );
-    }
 
     #[test]
     fn cancellation_reports_an_exit_confirmed_during_rendering() {
@@ -1377,7 +1350,6 @@ struct RunPlan {
     background_limit: u64,
     hold: u64,
     at_hold_end: Option<PromotionReason>,
-    include_in_report: bool,
 }
 
 struct QueuedShell {
@@ -1522,7 +1494,6 @@ async fn queue_saturated(
         job.hold(lease);
     }
     let command = plan.command.clone();
-    let include_in_report = plan.include_in_report;
     drop(mixdog_rt::spawn(
         "shell-queued",
         mixdog_rt::TaskClass::Work,
@@ -1542,7 +1513,7 @@ async fn queue_saturated(
         "shell admission wait exceeded {sat_ms}ms; queued as background task [task_id: {}] that starts when an execution slot frees. Completion arrives automatically as a notification that starts your next turn; do not poll it with task read.",
         job.id
     );
-    backgrounded(&job, &command, guard_note, &queued_msg, include_in_report)
+    backgrounded(&job, &command, guard_note, &queued_msg)
 }
 
 async fn discard(runtime: &ExecRuntime, unused: impl IntoIterator<Item = PathBuf>) {
@@ -1609,10 +1580,7 @@ impl ShellTool {
     async fn prepare_command(&self, ctx: &ToolContext, args: &Args, posix: bool) -> Result<PreparedCommand, ToolError> {
         let runtime = &self.runtime;
         let background_enabled = self.background_enabled;
-        if !background_enabled
-            && let Some(field) =
-                args.background.map(|_| "background").or(args.wait_ms.map(|_| "wait_ms")).or(args.include_in_report.map(|_| "include_in_report"))
-        {
+        if !background_enabled && let Some(field) = args.background.map(|_| "background").or(args.wait_ms.map(|_| "wait_ms")) {
             let reason = "background shell tasks are disabled";
             return Err(failed(
                 ToolErrorCode::InvalidArgs { field: field.into(), reason: reason.into() },
@@ -1840,22 +1808,7 @@ impl ShellTool {
             discard(runtime, hoist_path).await;
             return Err(admit_error_outcome(error));
         }
-        let include_in_report = args.include_in_report == Some(true);
-        let plan = RunPlan {
-            task_id,
-            command,
-            shell_program,
-            cwd,
-            vars,
-            scratch,
-            launcher_dir,
-            hoist_path,
-            time_limit,
-            background_limit,
-            hold,
-            at_hold_end,
-            include_in_report,
-        };
+        let plan = RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, hold, at_hold_end };
 
         let (lease, plan) = match take_shell_slot(runtime, ctx, plan, slot_wait, slot_answer_by, background_enabled, &guard_note).await {
             Ok(held) => held,
@@ -1880,19 +1833,7 @@ impl ShellTool {
         if let Some(path) = hoist_path {
             runtime.remove_when_settled(&job, path).await;
         }
-        let started = StartedCommand {
-            runtime,
-            ctx,
-            job,
-            command,
-            analysis_command,
-            rewrite_note,
-            guard_note,
-            tee_path,
-            time_limit,
-            background_limit,
-            include_in_report,
-        };
+        let started = StartedCommand { runtime, ctx, job, command, analysis_command, rewrite_note, guard_note, tee_path, time_limit, background_limit };
         let job = &started.job;
         // New user input (when the active caller can receive mid-turn steering) or a queued notification ends a foreground hold; an explicit `background: true` start is never labelled as ended by either.
         let wait = (hold > 0 && !background).then(|| runtime.config.wake.begin_with_options(&ctx.thread_id, None, !ctx.options.ignore_user_input_wake));
@@ -2144,7 +2085,6 @@ struct StartedCommand<'a> {
     tee_path: Option<PathBuf>,
     time_limit: u64,
     background_limit: u64,
-    include_in_report: bool,
 }
 
 impl StartedCommand<'_> {
@@ -2201,8 +2141,7 @@ impl StartedCommand<'_> {
             if let Some(tee) = self.tee_path.clone() {
                 runtime.remove_when_settled(job, tee).await;
             }
-            let message = background_message(reason, runtime.now_ms().saturating_sub(job.started_ms));
-            backgrounded(job, &self.command, &self.guard_note, &message, self.include_in_report)
+            backgrounded(job, &self.command, &self.guard_note, &background_message(reason, runtime.now_ms().saturating_sub(job.started_ms)))
         } else {
             drop(lease);
             runtime.release(job);

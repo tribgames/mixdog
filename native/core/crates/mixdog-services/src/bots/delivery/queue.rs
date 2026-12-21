@@ -469,21 +469,10 @@ fn with_folded_report(doc: &Doc, home: &str, item: &Value) -> Option<Doc> {
     Some(out)
 }
 
-/// The watch marks of one `add`: the progressed turn noted, the `unwatch` runs dropped. Whether any changed.
-fn update_watches(base: &mut Doc, options: &AddOptions) -> bool {
+/// Drops the watches of the runs `unwatch`. Whether any was stored.
+fn drop_watches(base: &mut Doc, unwatch: &[String]) -> bool {
     let mut changed = false;
-    if let Some((run_id, turn_id)) = options.progressed.as_ref().filter(|(_, turn)| !turn.is_empty())
-        && let Some(marked) = base.watches.get(run_id).filter(|w| truthy(w)).cloned()
-        && marked.get("progressed").and_then(Value::as_str) != Some(turn_id.as_str())
-    {
-        let mut updated = marked;
-        if let Some(map) = updated.as_object_mut() {
-            map.insert("progressed".into(), json!(turn_id));
-        }
-        base.watches.insert(run_id.clone(), updated);
-        changed = true;
-    }
-    for run_id in &options.unwatch {
+    for run_id in unwatch {
         if base.watches.get(run_id).is_some_and(truthy) {
             base.watches.shift_remove(run_id);
             changed = true;
@@ -516,12 +505,11 @@ fn counted_round_trip(doc: &Doc, home: &str, item: &Value, limit: usize, round_t
 /// Options of one `add`.
 #[derive(Clone, Default)]
 pub struct AddOptions {
-    /// Run ids whose watches are dropped in the same write.
+    /// Run ids of the watches the item's report ends, dropped in the same write. The item is queued only while one of them
+    /// is still stored, so it goes out once however many deliveries race for it.
     pub unwatch: Vec<String>,
     /// The thread holds the progress update a final report names.
     pub progress_posted: bool,
-    /// `(runId, turnId)`: watch `runId` reported turn `turnId` as progress.
-    pub progressed: Option<(String, String)>,
 }
 
 /// The persisted queue at one file.
@@ -758,11 +746,14 @@ impl RoutineResultQueue {
 
     /// Queues `item` for `home`; `options.unwatch` drops those watches in the same write, also
     /// when the item was queued or posted before (a task report of a row still queued folds into
-    /// it).
-    pub async fn add(&self, home: &str, item: Value, options: AddOptions) -> Result<(), String> {
+    /// it). Nothing is written when it names watches and none is still stored; whether it was queued.
+    pub async fn add(&self, home: &str, item: Value, options: AddOptions) -> Result<bool, String> {
         let home = home.to_string();
         let (limit, round_targets) = (self.limit, self.caps.round_targets);
         self.update(move |stored, now| {
+            if !options.unwatch.is_empty() && !options.unwatch.iter().any(|run_id| stored.watches.get(run_id).is_some_and(truthy)) {
+                return Ok((None, false));
+            }
             let (replaced, item) = without_repeated_progress(&stored, &home, &item, options.progress_posted);
             let doc_changed = replaced.is_some();
             let doc = replaced.unwrap_or_else(|| stored.clone());
@@ -780,8 +771,8 @@ impl RoutineResultQueue {
             };
             let base_changed = next.is_some() || doc_changed;
             let mut base = next.unwrap_or(doc);
-            let watches_changed = update_watches(&mut base, &options);
-            Ok(if base_changed || watches_changed { (Some(base), ()) } else { (None, ()) })
+            let watches_changed = drop_watches(&mut base, &options.unwatch);
+            Ok(if base_changed || watches_changed { (Some(base), true) } else { (None, true) })
         })
         .await
     }

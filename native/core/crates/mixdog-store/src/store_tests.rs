@@ -25,6 +25,7 @@ use crate::projection::FrameKind;
 use crate::projection::ProjectedFrame;
 use crate::projection::Projection;
 use crate::schema::checkpoint::FramePos;
+use crate::sqlite::rewind::MessageSpan;
 use crate::sqlite::*;
 use crate::title::PlaceholderLabels;
 
@@ -1751,6 +1752,40 @@ async fn a_rewind_past_an_amend_brings_the_earlier_version_back() {
     // The amend is frame 3; rewinding to it removes it and only it.
     let (_w, _) = env.commit(w, vec![rec(json!({"k":"rewind","to_ordinal":3,"reason":"edit"}))]).await;
     assert_eq!(row_counts(&env, "s1").await, (2, "one".into()));
+}
+
+/// The history revision, the tail and the rows of `span` in session `s1`'s own messages: each iid, and whether it is amended.
+async fn own_messages(env: &Env, span: MessageSpan) -> (u64, u64, Vec<(String, bool)>) {
+    let store = env.store.clone();
+    let read = tokens().interactive_io.submit(&CancellationToken::new(), move |l| store.own_messages_on_lane(l, "s1", span).unwrap()).unwrap().await.unwrap();
+    (read.history_rev, read.tail_ordinal, read.rows.into_iter().map(|row| (row.iid, row.amend.is_some())).collect())
+}
+
+/// A session's own messages are read whatever hides them or took them out of the model context: back from an ordinal, or those
+/// recorded or amended since one. A rewind takes rows away and moves the revision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn own_messages_outlast_a_compaction_the_hidden_ones_too() {
+    let named = |rows: &[(&str, bool)]| rows.iter().map(|(iid, amended)| ((*iid).to_owned(), *amended)).collect::<Vec<_>>();
+    let env = Env::new();
+    let w = env.create("s1", None).await;
+    let hidden = rec(json!({"k":"item","iid":"h","role":"user","form":"message","model":true,"visible":false,"refs":[],
+        "body":{"inline":{"content":"woken","role":"user"}}}));
+    let shown = rec(json!({"k":"item","iid":"z","form":"display","model":false,"visible":true,"refs":[],"body":{"inline":{"kind":"notice","id":"n"}}}));
+    let compacted = rec(json!({"k":"compacted","cid":"k1","dropped_count":3,"replacement":{"inline":[
+        {"iid":"sum","body":{"role":"user","content":"summary"}}]}}));
+    let (w, _) = env.commit(w, vec![user("a", "one"), hidden, shown, user("b", "two"), compacted]).await;
+    let (rev, tail, newest) = own_messages(&env, MessageSpan::Below { before: u64::MAX, limit: 2 }).await;
+    assert_eq!((tail, newest), (6, named(&[("b", false), ("h", false)])));
+    assert_eq!(own_messages(&env, MessageSpan::Below { before: 2, limit: 2 }).await, (rev, 6, named(&[("a", false)])));
+
+    let amend = rec(json!({"k":"amend","iid":"a","refs":[],"body":{"inline":{"role":"user","content":"changed"}}}));
+    let (w, _) = env.commit(w, vec![amend, user("c", "three")]).await;
+    assert_eq!(own_messages(&env, MessageSpan::Since(6)).await, (rev, 8, named(&[("a", true), ("c", false)])));
+    assert_eq!(own_messages(&env, MessageSpan::Since(8)).await, (rev, 8, Vec::new()));
+
+    let (_w, _) = env.commit(w, vec![rec(json!({"k":"rewind","to_ordinal":4,"reason":"edit"}))]).await;
+    let (after, _, left) = own_messages(&env, MessageSpan::Below { before: u64::MAX, limit: 8 }).await;
+    assert_eq!((after != rev, left), (true, named(&[("h", false), ("a", false)])));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

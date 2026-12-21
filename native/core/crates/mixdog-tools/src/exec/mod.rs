@@ -66,6 +66,7 @@ pub use jobs::Survivors;
 pub use jobs::TaskNotifier;
 pub use jobs::WaitedSilence;
 pub use jobs::check_in_interval_ms;
+pub use jobs::checked_in_job;
 pub use jobs::most_significant_duration;
 pub use jobs::signal_name;
 pub use shell::ForeignShellTool;

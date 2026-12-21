@@ -124,7 +124,7 @@ pub trait SessionPort: Send + Sync {
     /// `attachments` as stored prompt parts, resolved against the caller's conversation and
     /// folders; secret files are refused.
     async fn resolve_attachments(&self, thread: &ThreadId, names: &Value, cwd: &AbsPath, surface: &str) -> Result<Vec<Value>, PortError>;
-    /// list, bots, read, send, cancel, delete, create and status of a target.
+    /// list, bots, read, send, report, cancel, delete, create and status of a target.
     async fn control(&self, call: ControlCall) -> Result<Value, PortError>;
     async fn status(&self, thread: &ThreadId, cwd: &AbsPath) -> SessionStatus;
     async fn list_projects(&self) -> Vec<ProjectRow>;
@@ -221,7 +221,10 @@ impl SessionTool {
             && let Some(origin) = &caller.task_origin
             && self.port.is_task_origin(&resolved, origin)
         {
-            return Err(refused("task-origin", "session: a task session reports to its agent only through its result"));
+            return Err(refused(
+                "task-origin",
+                "session: a task session reports to its agent only through its result, or through action=report when it leaves work running on purpose",
+            ));
         }
         let mut rest = args.clone();
         let attachments = rest.as_object_mut().and_then(|o| o.shift_remove("attachments"));
@@ -265,7 +268,7 @@ fn check_control_arguments(args: &Value, action: &str, target: &str) -> Result<(
         return Err(invalid("session_id", format!("session: session_id is required for action={action}")));
     }
     let required_text = match action {
-        "send" => Some("prompt"),
+        "send" | "report" => Some("prompt"),
         "create" => Some("brief"),
         _ => None,
     };
@@ -346,6 +349,12 @@ impl Tool for SessionTool {
                 format!("a heartbeat turn only reads sessions and bots and records proposals; action={action} is refused")
             };
             return Err(refused("heartbeat", format!("session: {why}")));
+        }
+        if action == "report" {
+            if let Some(key) = ["session_id", "to"].into_iter().find(|key| !field(&args, key).is_empty()) {
+                return Err(invalid(key, "session: report goes to the agent waiting on this session; it takes no session_id or to"));
+            }
+            return self.control(ctx, &args, action, &target).await;
         }
         if CONTROL_ACTIONS.contains(&action) || (action == "status" && !target.is_empty()) {
             // Any session may start a new one; the other controls act on sessions and stay a top-level conversation's.

@@ -54,6 +54,7 @@ use mixdog_store::schema::record::Header;
 use mixdog_store::schema::record::ItemRecord;
 use mixdog_store::schema::record::MetaRecord;
 use mixdog_store::schema::record::Record;
+use mixdog_store::sqlite::rewind::MessageSpan;
 use mixdog_tools::policy::SessionSurface;
 use serde_json::Value;
 use serde_json::json;
@@ -1243,6 +1244,30 @@ impl ThreadStore for MemStore {
         Ok(super::seams::StoredUndoRead { history_rev: rev, base_cut: None, observed_tail_ordinal, lineage, target })
     }
 
+    /// The span as the real store's index picks it: an amend at or past it brings its older row back.
+    fn own_messages(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, span: MessageSpan) -> Result<super::seams::StoredMessages, CoreError> {
+        let records = self.records(id);
+        let tail_ordinal = records.last().map_or(0, |(ordinal, _)| ordinal + 1);
+        let amended: Vec<String> = records
+            .iter()
+            .filter_map(|(ordinal, record)| match (record, span) {
+                (Record::Amend(amend), MessageSpan::Since(from)) if *ordinal >= from => Some(amend.iid.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let (history_rev, mut rows) = live_history(records);
+        rows.retain(|(_, row)| row.model && row.form == mixdog_store::schema::record::Form::Message);
+        match span {
+            MessageSpan::Below { before, limit } => {
+                rows.retain(|(ordinal, _)| *ordinal < before);
+                rows.reverse();
+                rows.truncate(limit);
+            }
+            MessageSpan::Since(from) => rows.retain(|(ordinal, row)| *ordinal >= from || amended.iter().any(|iid| iid == row.iid.as_str())),
+        }
+        Ok(super::seams::StoredMessages { history_rev, tail_ordinal, rows })
+    }
+
     fn history_row(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, iid: &str) -> Result<Option<(u64, ItemRecord)>, CoreError> {
         Ok(self.live_row(id, iid))
     }
@@ -1419,6 +1444,7 @@ impl ThreadStore for CallCounted {
         fn user_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<ItemRecord>, CoreError>;
         fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError>;
         fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError>;
+        fn own_messages(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, span: MessageSpan) -> Result<super::seams::StoredMessages, CoreError>;
         fn thread_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError>;
         fn submission(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, submission: &str) -> Result<Option<Value>, CoreError>;
         fn fenced_ops(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;

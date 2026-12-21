@@ -15,8 +15,9 @@ use mixdog_core_session::session::agent_registry::flow::SessionCompletions;
 use mixdog_core_session::session::pending_read::PendingQueue;
 use mixdog_rt::DurabilityIo;
 use mixdog_services::task_reports::chain::{AgentTask, Owed};
-use mixdog_services::task_reports::follow::RuntimeView;
+use mixdog_services::task_reports::follow::{RuntimeView, SessionRecord};
 use mixdog_services::task_reports::host::{AgentRegistry, InFlight, SessionStore, TurnArtifacts};
+use mixdog_services::task_reports::rows::ChainRows;
 use serde_json::Value;
 
 use super::room_files::turn_files;
@@ -34,8 +35,13 @@ pub struct DirectoryReportSessions {
 
 #[async_trait]
 impl SessionStore for DirectoryReportSessions {
-    async fn load_messages(&self, session_id: &str) -> Option<Vec<Value>> {
-        self.directory.session_messages(&ThreadId::from(session_id)).await.ok().flatten()
+    async fn read_chain(&self, session_id: &str, rows: &mut ChainRows) -> Result<SessionRecord, String> {
+        match self.directory.read_chain(&ThreadId::from(session_id), rows).await {
+            Ok(true) => Ok(SessionRecord::Read),
+            Ok(false) => Ok(SessionRecord::Gone),
+            Err(mixdog_core_api::CoreError::StoreDamaged { .. }) => Ok(SessionRecord::Damaged),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn materialize(&self, session_id: &str) -> Result<Option<Arc<dyn RuntimeView>>, String> {
@@ -55,7 +61,7 @@ impl SessionStore for DirectoryReportSessions {
         self.completions.notify(session_id, text, meta)
     }
 
-    async fn turn_artifacts(&self, session_id: &str, run_id: &str, _runtime: Option<&Arc<dyn RuntimeView>>) -> Result<TurnArtifacts, String> {
+    async fn turn_artifacts(&self, session_id: &str, run_id: &str) -> Result<TurnArtifacts, String> {
         let found = turn_files(&self.directory, self.lane, &self.data_dir, &self.scopes, session_id, run_id).await?;
         Ok(TurnArtifacts {
             files: found.get("files").and_then(Value::as_array).cloned().unwrap_or_default(),

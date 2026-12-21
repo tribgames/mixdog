@@ -35,10 +35,6 @@
       "background": {
         "type": "boolean",
         "description": "Start independent long runs, servers, or watchers in background immediately; returns task_id."
-      },
-      "include_in_report": {
-        "type": "boolean",
-        "description": "For a background job whose result the requester waits for (a build or test run): a session reporting to another holds its final report until this job's completion turn ends. Never for a server or watcher that does not end."
       }
     },
     "required": [

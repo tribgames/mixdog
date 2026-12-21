@@ -174,6 +174,7 @@ test('goal, plan, reaction, handoff, terminal run and session close each read as
   assert.equal(header('terminal', { action: 'read', tab: 1 }), 'Read 1 terminal output');
   assert.equal(header('session', { action: 'close' }), 'Closed 1 session');
   assert.equal(header('session', { action: 'list-worktrees' }), 'Listed 1 worktree');
+  assert.equal(header('session', { action: 'report', prompt: 'The server is up.' }), 'Sent 1 report');
   assert.equal(summarizeToolArgs('todo', { op: 'advance', note: 'shot taken' }), 'advance · shot taken');
   assert.equal(summarizeToolArgs('react', { emoji: '👍' }), '👍');
 });

@@ -17,11 +17,16 @@ use mixdog_core::run_host::tool_pool::session_send::ModelRows;
 use mixdog_core::run_host::tool_pool::session_send::Rebind;
 use mixdog_core::run_host::tool_pool::session_send::SessionEffort;
 use mixdog_core::run_host::tool_pool::session_send::SessionSend;
+use mixdog_core_api::ids::ItemId;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::delegation::SessionLookup;
+use mixdog_core_session::session::run::Compaction;
 use mixdog_core_session::session::testing::Rig;
 use mixdog_core_session::session::thread_state::SessionThreads;
+use mixdog_core_session::session::turn_ops::CompactionCommit;
+use mixdog_services::task_reports::follow::FINAL_POLL;
 use mixdog_services::task_reports::host::TaskReportHost;
+use mixdog_services::task_reports::rearm::recover_task_watches;
 use mixdog_services::task_reports::send::Submission;
 use mixdog_services::task_reports::send::TaskSends;
 use mixdog_services::task_reports::send::TurnEnd;
@@ -45,9 +50,9 @@ struct Submitted {
     settled: bool,
 }
 
-/// Every turn submitted, ended at once with `done`.
+/// Every turn submitted, ended at once with `done`; or, once a test sets the second, kept open there.
 #[derive(Default)]
-struct Turns(Mutex<Vec<Submitted>>);
+struct Turns(Mutex<Vec<Submitted>>, Mutex<Option<Vec<tokio::sync::oneshot::Sender<TurnEnd>>>>);
 
 #[async_trait]
 impl TurnSubmit for Turns {
@@ -60,15 +65,19 @@ impl TurnSubmit for Turns {
             settled: submission.settled,
         });
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = tx.send(TurnEnd { status: "completed".into(), text: "done".into() });
+        match self.1.lock().expect("open turns").as_mut() {
+            Some(open) => open.push(tx),
+            None => drop(tx.send(TurnEnd { status: "completed".into(), text: "done".into() })),
+        }
         Ok(Some(rx))
     }
 }
 
-/// The bots' homes: the reports delivered and the watches kept.
+/// The bots' homes: the reports delivered (to whom, and their texts) and the watches kept.
 #[derive(Default)]
 struct Homes {
     reports: Mutex<Vec<String>>,
+    texts: Mutex<Vec<String>>,
     watches: Mutex<Vec<Value>>,
     disowned: Mutex<Vec<String>>,
     reported: tokio::sync::Notify,
@@ -76,16 +85,17 @@ struct Homes {
 
 #[async_trait]
 impl mixdog_services::task_reports::host::HomeQueue for Homes {
-    async fn enqueue_task(&self, agent_id: &str, _: &mixdog_services::bots::delivery::home::TaskReport) -> Result<(), String> {
+    async fn enqueue_task(&self, agent_id: &str, report: &mixdog_services::bots::delivery::home::TaskReport) -> Result<bool, String> {
         self.reports.lock().expect("reports").push(agent_id.to_owned());
+        self.texts.lock().expect("texts").push(report.text.clone());
         self.reported.notify_one();
-        Ok(())
+        Ok(true)
     }
     async fn disown(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn watches(&self) -> Result<Vec<Value>, String> {
-        Ok(Vec::new())
+        Ok(self.watches.lock().expect("watches").clone())
     }
     async fn owned(&self) -> Result<Vec<Value>, String> {
         Ok(Vec::new())
@@ -110,10 +120,15 @@ impl mixdog_services::task_reports::host::HomeQueue for Homes {
     }
 }
 
-struct NothingPending;
+/// No agent work: only the shell jobs a test says hold the session, and word of each time a chain's wait asked for them.
+#[derive(Default)]
+struct Shells {
+    held: Mutex<HashSet<String>>,
+    asked: tokio::sync::Notify,
+}
 
 #[async_trait]
-impl mixdog_services::task_reports::host::AgentRegistry for NothingPending {
+impl mixdog_services::task_reports::host::AgentRegistry for Shells {
     async fn owed_results(&self, _: &str) -> Vec<mixdog_services::task_reports::chain::Owed> {
         Vec::new()
     }
@@ -127,7 +142,8 @@ impl mixdog_services::task_reports::host::AgentRegistry for NothingPending {
         Vec::new()
     }
     fn shell_holds(&self, _: &str) -> HashSet<String> {
-        HashSet::new()
+        self.asked.notify_one();
+        self.held.lock().expect("held").clone()
     }
     async fn stored_workers(&self, _: &HashSet<String>) -> Vec<Value> {
         Vec::new()
@@ -278,6 +294,8 @@ struct Sending {
     host: Arc<Host>,
     chains: Arc<Chains>,
     runs: Arc<UnattendedRunRegistry>,
+    shells: Arc<Shells>,
+    reports: Arc<TaskReportHost>,
     _data: tempfile::TempDir,
 }
 
@@ -301,6 +319,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         directory.clone(),
         Arc::new(mixdog_core_session::session::delivered::DeliveredCompletions::new(rig.clock.clone())),
     ));
+    let shells = Arc::new(Shells::default());
     let host = TaskReportHost::new(
         homes.clone(),
         Arc::new(mixdog_core::run_host::task_report_store::DirectoryReportSessions {
@@ -311,20 +330,13 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
             data_dir: data.path().to_path_buf(),
             scopes: Vec::new(),
         }),
-        Arc::new(NothingPending),
+        shells.clone(),
         Arc::new(mixdog_services::task_reports::host::BotWork::new(Arc::new(|_: &str| {}))),
         Arc::new(mixdog_services::bots::delivery::env::SleepRetry),
     );
     let turns = Arc::new(Turns::default());
-    let tasks = TaskSends::with_timing(
-        host,
-        turns.clone(),
-        "process".into(),
-        Arc::new(|| 0),
-        std::time::Duration::ZERO,
-        mixdog_services::task_reports::follow::FINAL_POLL,
-        Vec::new(),
-    );
+    let reports = host.clone();
+    let tasks = TaskSends::with_timing(host, turns.clone(), "process".into(), Arc::new(|| 0), std::time::Duration::ZERO, FINAL_POLL, Vec::new());
     let mut create = Host {
         directory: directory.clone(),
         projects: vec![ProjectRow { name: "App".into(), path: "C:/work/app".into() }],
@@ -377,7 +389,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         bot_sources: Arc::new(LateBotSources::default()),
         io: mixdog_rt::testing::tokens().interactive_io,
     });
-    Sending { tool: SessionTool::new(Arc::new(port), callers()), turns, homes, efforts, host: create, chains, runs, _data: data }
+    Sending { tool: SessionTool::new(Arc::new(port), callers()), turns, homes, efforts, host: create, chains, runs, shells, reports, _data: data }
 }
 
 /// A folder the host sends sessions to, spelled as an absolute path of the system the test runs on.
@@ -449,6 +461,100 @@ impl Sending {
         .await
         .unwrap_or_else(|_| panic!("{what} within 10s"));
     }
+
+    /// The turns sent from now on stay open until the test ends them.
+    fn keep_turns_open(&self) {
+        *self.turns.1.lock().expect("open turns") = Some(Vec::new());
+    }
+
+    fn hold(&self, shells: &[&str]) {
+        *self.shells.held.lock().expect("held") = shells.iter().map(|id| (*id).to_owned()).collect();
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.homes.texts.lock().expect("texts").clone()
+    }
+
+    /// `method` asked of the target.
+    async fn request(&self, method: &'static str, params: Value) {
+        ThreadRequests::request(&*self.host.directory, &ThreadId::from(TARGET), method, params).await.unwrap_or_else(|error| panic!("{method}: {error:?}"));
+    }
+
+    /// Stores `messages` in the target's log.
+    async fn store(&self, messages: Vec<Value>) {
+        self.request("thread/inheritedRows/append", json!({ "messages": messages })).await;
+    }
+
+    /// A send to the target whose turn ended answering [`INTERIM`], its shell job `task-c1` left running; its follow waits.
+    async fn send_leaving_a_shell(&self) {
+        self.keep_turns_open();
+        self.hold(&["task-c1"]);
+        let sent = self.answer(json!({ "action": "send", "session_id": TARGET, "prompt": "Run the tests." })).await;
+        let mut turn = background_turn(sent["sendId"].as_str().expect("a send id"));
+        turn.push(answered(INTERIM));
+        self.store(turn).await;
+        let end = self.turns.1.lock().expect("open turns").as_mut().expect("open").remove(0);
+        drop(end.send(TurnEnd { status: "completed".into(), text: INTERIM.into() }));
+        self.still_waits().await;
+    }
+
+    /// Compacts the target: `summary` is all its model context then holds.
+    async fn compact(&self, summary: &str) {
+        let (directory, target) = (&self.host.directory, ThreadId::from(TARGET));
+        let snapshot = directory.model_context(&target).read().await.expect("the context").into_iter().map(|(iid, _)| iid).collect();
+        let replacement = vec![(ItemId::from(summary.to_owned()), json!({ "role": "user", "content": format!("[summary] {summary}") }))];
+        let compaction = Compaction { replacement, at: 9_000, dropped_count: 1, dropped: None };
+        assert_eq!(directory.commit_compaction(&target, snapshot, compaction, None).await.expect("answered"), CompactionCommit::Applied);
+        let left: Vec<ItemId> = directory.model_context(&target).read().await.expect("the context").into_iter().map(|(iid, _)| iid).collect();
+        assert_eq!(left.iter().map(ItemId::as_str).collect::<Vec<_>>(), [summary]);
+    }
+
+    /// Returns once a follow has read the log as it is now and still waits for the chain's shells: of three asks, the last one's
+    /// read began after this did.
+    async fn still_waits(&self) {
+        for _ in 0..3 {
+            tokio::select! {
+                biased;
+                () = self.homes.reported.notified() => panic!("an early report: {:?}", self.texts()),
+                () = self.shells.asked.notified() => {}
+            }
+        }
+    }
+
+    /// The send's shell ends and the turn it wakes answers [`VERDICT`], itself compacted before a follow reads it: that is the one
+    /// report.
+    async fn reports_the_verdict_once(&self) {
+        let transcript = json!({ "messageId": "msg_wake", "consumedExecutionIds": ["task-c1"] });
+        let execution = json!({ "surface": "shell", "id": "task-c1", "status": "completed" });
+        let wake = json!({ "role": "user", "content": "shell task completed", "meta": { "transcript": transcript, "source": "task-notification", "execution": execution } });
+        self.store(vec![wake, answered(VERDICT)]).await;
+        self.compact("after_the_verdict").await;
+        self.still_waits().await;
+        self.hold(&[]);
+        while self.texts().is_empty() {
+            self.homes.reported.notified().await;
+        }
+        mixdog_rt::time::sleep(FINAL_POLL * 4).await;
+        assert_eq!(self.texts(), [VERDICT]);
+    }
+}
+
+const INTERIM: &str = "The tests run in the background; I will report when they finish.";
+const VERDICT: &str = "All 812 tests passed.";
+
+fn answered(text: &str) -> Value {
+    json!({ "role": "assistant", "content": text, "meta": { "transcript": { "messageId": format!("msg_{}", text.len()), "at": 50, "completion": { "status": "done" } } } })
+}
+
+/// The prompt of `send` and the shell call its turn left running in the background as job `task-c1`.
+fn background_turn(send: &str) -> Vec<Value> {
+    let transcript = json!({ "messageId": "msg_1", "checkpointId": "item_1", "clientSubmissionId": send });
+    let call = json!({ "id": "c1", "name": "shell", "arguments": { "command": "cargo test --workspace", "background": true } });
+    vec![
+        json!({ "role": "user", "content": "Run the tests.", "meta": { "transcript": transcript } }),
+        json!({ "role": "assistant", "content": "", "toolCalls": [call] }),
+        json!({ "role": "tool", "content": "started in the background", "toolCallId": "c1", "toolMeta": { "code": "shell-report", "executionId": "task-c1" } }),
+    ]
 }
 
 /// `session: the contact agent "<target>" is already in this delegation chain (<path>); …`.
@@ -695,6 +801,88 @@ async fn the_task_sessions_end_is_reported_to_the_bots_home() {
     })
     .await
     .expect("the report reached the bot's home within 10s");
+}
+
+/// A task session's own report goes through the port to the bot whose send its running turn answers; in a session no agent waits
+/// on it is refused, and nothing is queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_sessions_own_report_reaches_the_waiting_bot_and_is_refused_where_none_waits() {
+    let world = sending(|_| {}).await;
+    let report = || json!({ "action": "report", "prompt": "The server is up on :3000." });
+    assert_eq!(
+        world.call(TARGET, SurfaceKind::Lead, report()).await,
+        (false, "session: report is only for a task session whose agent waits on its result; no agent waits on this session".to_owned())
+    );
+    assert!(world.homes.reports.lock().expect("reports").is_empty());
+
+    world.keep_turns_open();
+    let sent = world.answer(json!({ "action": "send", "session_id": TARGET, "prompt": "Start the server." })).await;
+    let transcript = json!({ "messageId": "msg_1", "checkpointId": "item_1", "clientSubmissionId": sent["sendId"] });
+    let prompt = json!({ "role": "user", "content": "Start the server.", "meta": { "transcript": transcript } });
+    world.store(vec![prompt]).await;
+    let (ok, text) = world.call(TARGET, SurfaceKind::Lead, report()).await;
+    assert!(ok, "{text}");
+    let answer: Value = serde_json::from_str(&text).expect("a JSON answer");
+    assert_eq!(answer, json!({ "action": "report", "reported": true, "sendIds": [sent["sendId"]] }));
+    assert_eq!(*world.homes.reports.lock().expect("reports"), vec!["botty".to_owned()]);
+}
+
+/// The target compacts while the send's shell runs: the send's prompt and shell call leave its model context. The leader hears
+/// nothing of the interim answer, then the woken turn's verdict once.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_while_a_sends_shell_runs_leaves_its_report_to_the_woken_turn() {
+    let world = sending(|_| {}).await;
+    world.send_leaving_a_shell().await;
+    world.compact("mid_send").await;
+    world.still_waits().await;
+    world.reports_the_verdict_once().await;
+}
+
+/// The target's user clears it while the send's shell runs: the send's rows leave its history, the shell runs on. The leader hears
+/// nothing of the interim answer, then the woken turn's verdict once.
+#[tokio::test(start_paused = true)]
+async fn a_clear_while_a_sends_shell_runs_leaves_its_report_to_the_woken_turn() {
+    let world = sending(|_| {}).await;
+    world.send_leaving_a_shell().await;
+    world.request("thread/clear", json!({ "threadId": TARGET, "opId": "op-clear" })).await;
+    let left = world.host.directory.model_context(&ThreadId::from(TARGET)).read().await.expect("the context");
+    assert!(left.is_empty(), "{left:?}");
+    world.still_waits().await;
+    world.reports_the_verdict_once().await;
+}
+
+/// The same after a restart: the send's prompt left the context before the watch was re-attached.
+#[tokio::test(start_paused = true)]
+async fn a_watch_re_attached_after_a_compaction_reports_the_woken_turns_verdict() {
+    let world = sending(|_| {}).await;
+    world.hold(&["task-c1"]);
+    let mut turn = background_turn("atask_1");
+    turn.push(answered(INTERIM));
+    world.store(turn).await;
+    world.compact("mid_send").await;
+    let watch = json!({
+        "runId": "atask_1", "agentId": "botty", "homeSessionId": BOT_HOME, "taskSessionId": TARGET, "title": "Run the tests", "owner": "last", "at": 1
+    });
+    world.homes.watches.lock().expect("watches").push(watch);
+    assert_eq!(recover_task_watches(world.reports.clone(), "process").await, 1);
+    world.still_waits().await;
+    world.reports_the_verdict_once().await;
+}
+
+/// A turn that compacted while it ran still reports explicitly for the send it answers.
+#[tokio::test(start_paused = true)]
+async fn a_sessions_own_report_finds_its_send_after_a_compaction() {
+    let world = sending(|_| {}).await;
+    world.keep_turns_open();
+    world.hold(&["task-c1"]);
+    let sent = world.answer(json!({ "action": "send", "session_id": TARGET, "prompt": "Start the server." })).await;
+    world.store(background_turn(sent["sendId"].as_str().expect("a send id"))).await;
+    world.compact("mid_turn").await;
+    let own = "The server is up on :3000.";
+    let (ok, text) = world.call(TARGET, SurfaceKind::Lead, json!({ "action": "report", "prompt": own })).await;
+    assert!(ok, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).expect("a JSON answer")["sendIds"], json!([sent["sendId"]]));
+    assert_eq!(world.texts(), [own]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

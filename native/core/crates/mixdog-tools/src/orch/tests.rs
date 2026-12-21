@@ -199,10 +199,19 @@ async fn session_actions_answer_with_their_json_or_their_refusal() {
         (json!({"action":"create"}), false, "session: brief is required for action=create".to_owned()),
         (json!({"action":"favorite"}), false, "session: value (boolean) is required for action=favorite".to_owned()),
         (json!({"action":"compact","session_id":"sess_other"}), false, "session: action=compact only applies to the current session".to_owned()),
+        (json!({"action":"report"}), false, "session: prompt is required for action=report".to_owned()),
+        (json!({"action":"report","prompt":"  "}), false, "session: prompt is required for action=report".to_owned()),
+        (
+            json!({"action":"report","prompt":"Server is up","session_id":"sess_home_ann"}),
+            false,
+            "session: report goes to the agent waiting on this session; it takes no session_id or to".to_owned(),
+        ),
+        (json!({"action":"report","prompt":"Server is up","to":"ann"}), false, "session: report goes to the agent waiting on this session; it takes no session_id or to".to_owned()),
+        (json!({"action":"report","prompt":"Server is up"}), true, "{\"ok\":true,\"action\":\"report\",\"sessionId\":null,\"items\":[]}".to_owned()),
         (
             json!({"action":"zap"}),
             false,
-            "session: unknown action \"zap\"; action must be one of: status, list, bots, read, send, cancel, delete, create, rename, compact, fork, set-project, list-projects, favorite, archive, suggest".to_owned(),
+            "session: unknown action \"zap\"; action must be one of: status, list, bots, read, send, cancel, delete, create, rename, compact, fork, set-project, list-projects, favorite, archive, suggest, report".to_owned(),
         ),
         (json!({"action":"set-project"}), false, "session: path is required for action=set-project".to_owned()),
     ];

@@ -108,14 +108,15 @@ const CASES = [
     '세션 생성',
   ],
   [
-    'session send, rename and status',
+    'session send, report, rename and status',
     [
       finished('session', { action: 'send', session_id: 'sess_a', prompt: 'hi' }),
+      finished('session', { action: 'report', prompt: 'done' }),
       finished('session', { action: 'rename', title: 'T' }),
       finished('session', { action: 'status' }),
     ],
-    'Session message, Session management, Session status',
-    '세션 메시지, 세션 관리, 세션 상태',
+    'Session message, Result delivery, Session management, Session status',
+    '세션 메시지, 결과 전달, 세션 관리, 세션 상태',
   ],
   [
     'a unit without a count phrase shows its count as ×N, in Korean N회 like the other labels',
@@ -306,6 +307,17 @@ const CASES = [
     [finished('web_search', { query: ['a', 'b', 'c'] })],
     'Search web 3 times',
     '웹 검색 3회',
+  ],
+  [
+    'a session report counts apart from agent calls and responses',
+    [
+      finished('agent', { type: 'spawn', agent: 'worker', prompt: 'p' }, 'a1'),
+      finished('session', { action: 'report', prompt: 'one' }, 'r1'),
+      finished('agent', { type: 'result', agent: 'worker', status: 'completed' }, 'a2'),
+      finished('session', { action: 'report', prompt: 'two' }, 'r2'),
+    ],
+    'Call agent, Result delivery ×2, Agent response',
+    '에이전트 호출, 결과 전달 2회, 에이전트 응답',
   ],
 ];
 
@@ -518,6 +530,82 @@ test('a provisional lookup leaves known counts in place until its own patterns a
     await i18n.changeLanguage('en');
     dom.close();
   }
+});
+
+const REPORT = '설정 페이지가 잘 뜹니다.\n\n- 주소: `http://localhost:5173/settings`\n- 콘솔 오류는 없습니다.';
+const REPORT_ARGS = { action: 'report', prompt: REPORT };
+const RECEIPT = '{"action":"report","reported":true,"sendIds":["send_1"]}';
+
+test('an opened session report reads its sent text in the body of an agent response', async () => {
+  const dom = installDom();
+  const open = async (item) => {
+    await act(async () =>
+      dom.root.render(React.createElement(ToolActivityGroup, { key: item.id, disclosureScope: item.id, items: [item] }))
+    );
+    const label = document.querySelector('.tool-activity-title').title;
+    for (const toggle of ['.tool-activity-header', '.tool-activity-item-toggle']) {
+      if (!document.querySelector('.tool-activity-item-body')) {
+        await act(async () => document.querySelector(toggle).click());
+      }
+    }
+    return {
+      label,
+      header: document.querySelector('.tool-activity-item-title').textContent,
+      body: document.querySelector('.tool-activity-item-body'),
+      output: document.querySelector('.tool-activity-item-result-block')?.outerHTML,
+    };
+  };
+  try {
+    await i18n.changeLanguage('ko');
+    const report = await open(answered('session', REPORT_ARGS, RECEIPT, 'report'));
+    assert.equal(report.label, '결과 전달');
+    assert.equal(report.header, '에이전트결과 전달');
+    assert.match(report.body.textContent, /콘솔 오류는 없습니다\./);
+    assert.doesNotMatch(report.body.textContent, /report|sendIds|프롬프트|인수/);
+    assert.equal(report.body.querySelector('dl'), null);
+    const reportOutput = report.output;
+    const response = await open(answered('agent', { type: 'result', agent: 'worker' }, REPORT, 'response'));
+    assert.equal(response.label, '에이전트 응답');
+    assert.ok(reportOutput);
+    assert.equal(reportOutput, response.output);
+  } finally {
+    await i18n.changeLanguage('en');
+    dom.close();
+  }
+});
+
+test('a session report shows its text while it runs and once it is sent, and its error when it was not', () => {
+  for (const item of [running('session', REPORT_ARGS), answered('session', REPORT_ARGS, RECEIPT)]) {
+    const row = desktopToolActivityItemPresentation(item);
+    assert.deepEqual([row.verb, row.subject, row.tone], ['Agent', 'Result delivery', 'neutral']);
+    assert.deepEqual([row.outputText, row.resultLabel, row.fields], [REPORT, '', []]);
+  }
+  const error = 'Error: this session has no send to report on';
+  const unsent = desktopToolActivityItemPresentation({ ...answered('session', REPORT_ARGS, error), isError: true });
+  assert.deepEqual([unsent.verb, unsent.subject, unsent.tone], ['Agent', 'Result delivery', 'error']);
+  assert.equal(unsent.resultLabel, 'this session has no send to report on');
+  assert.match(unsent.outputText, /no send to report on/);
+  assert.deepEqual(
+    unsent.fields.map((field) => field.value),
+    [REPORT]
+  );
+});
+
+test('the other session actions keep their rows beside a report', () => {
+  const row = (action, args = {}) => {
+    const { verb, subject, fields, outputText } = desktopToolActivityItemPresentation(
+      answered('session', { action, ...args }, '{"ok":true}')
+    );
+    assert.match(outputText, /"ok": true/, action);
+    return [verb, subject, fields.map((field) => field.key)];
+  };
+  assert.deepEqual(row('send', { prompt: 'hi' }), ['Session message', 'Send', ['prompt']]);
+  assert.deepEqual(row('create', { title: 'UI', prompt: 'hi' }), ['Session creation', 'UI', ['prompt']]);
+  assert.deepEqual(row('status'), ['Session status', '', []]);
+  assert.deepEqual(row('rename', { title: 'T' }), ['Session management', 'Rename session: T', []]);
+  assert.deepEqual(row('close'), ['Session management', 'Close', []]);
+  assert.deepEqual(row('fork'), ['Session management', 'Fork into new session', []]);
+  assert.deepEqual(row('cancel'), ['Session management', 'Cancel', []]);
 });
 
 test('a running explore group copies as its one summary line', async () => {

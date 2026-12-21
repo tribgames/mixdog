@@ -7,19 +7,20 @@
 //! report a payload becomes in the bot's home, the files of a turn, the bot-owned work registry
 //! and the watch records.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use serde_json::{Map, Value};
 
-use super::chain::{AgentTask, Owed, Pending, pending_work_of};
-use super::follow::{FollowHost, RuntimeView};
+use super::chain::{AgentTask, Outcome, Owed, Pending, pending_work_of};
+use super::follow::{DAMAGED_TEXT, FollowHost, RuntimeView, SessionRecord};
 use super::rearm::RearmHost;
+use super::rows::ChainRows;
 use crate::bots::delivery::env::RetryTimer;
 use crate::bots::delivery::home::{AgentHomeDelivery, TaskReport};
-use crate::bots::delivery::queue::WatchError;
+use crate::bots::delivery::queue::{Handoffs, WatchError};
 
 /// The files a turn produced (`turnArtifacts`): `omitted` counts those left out of the list.
 #[derive(Clone, Debug, Default)]
@@ -31,16 +32,16 @@ pub struct TurnArtifacts {
 /// The session directory: stored sessions, their live runtimes and the notification bus.
 #[async_trait]
 pub trait SessionStore: Send + Sync + 'static {
-    /// `loadSession(id)`'s `messages`; `None` when the session is gone.
-    async fn load_messages(&self, session_id: &str) -> Option<Vec<Value>>;
+    /// Brings `rows` up to date with the session's stored log (`loadSession(id)`); `Err` when it could not be read this time.
+    async fn read_chain(&self, session_id: &str, rows: &mut ChainRows) -> Result<SessionRecord, String>;
     /// `service().materializeSession`: the session's runtime; it fails when the session can never load.
     async fn materialize(&self, session_id: &str) -> Result<Option<Arc<dyn RuntimeView>>, String>;
     /// The submission ids still queued (durably) for the session after a restart.
     async fn queued_submission_ids(&self, session_id: &str) -> Vec<String>;
     /// `notifySessionCompletion`: whether a session runtime took the queued result.
     async fn notify_completion(&self, session_id: &str, text: &str, meta: &Value) -> bool;
-    /// The files turn `run_id` produced, from its live runtime when one is given, else its stored record.
-    async fn turn_artifacts(&self, session_id: &str, run_id: &str, runtime: Option<&Arc<dyn RuntimeView>>) -> Result<TurnArtifacts, String>;
+    /// The files turn `run_id` produced, from its stored record.
+    async fn turn_artifacts(&self, session_id: &str, run_id: &str) -> Result<TurnArtifacts, String>;
 }
 
 /// The agent registry and the process state `pendingWork` reads.
@@ -154,15 +155,15 @@ pub fn report_of(payload: &Value) -> TaskReport {
         watch_ids: payload.get("watchIds").and_then(Value::as_array).map(|ids| ids.iter().map(mixdog_js::value_to_string).collect()).unwrap_or_default(),
         progress_run_id: text("progressRunId"),
         from: text("from"),
-        progress_watch_id: text("progressWatchId"),
-        answer_id: text("answerId"),
     }
 }
 
 /// The bot home's delivery queue and the watch records it keeps (`agent-home-delivery.mjs`).
 #[async_trait]
 pub trait HomeQueue: Send + Sync + 'static {
-    async fn enqueue_task(&self, agent_id: &str, report: &TaskReport) -> Result<(), String>;
+    /// Whether the report was queued: one that ends a send is queued only while that send's watch is stored, and
+    /// consumes it in the same write.
+    async fn enqueue_task(&self, agent_id: &str, report: &TaskReport) -> Result<bool, String>;
     async fn disown(&self, run_id: &str) -> Result<(), String>;
     async fn watches(&self) -> Result<Vec<Value>, String>;
     async fn owned(&self) -> Result<Vec<Value>, String>;
@@ -181,8 +182,8 @@ pub trait HomeQueue: Send + Sync + 'static {
 
 #[async_trait]
 impl HomeQueue for Arc<AgentHomeDelivery> {
-    async fn enqueue_task(&self, agent_id: &str, report: &TaskReport) -> Result<(), String> {
-        AgentHomeDelivery::enqueue_task(self, agent_id, report).await.map(|_| ())
+    async fn enqueue_task(&self, agent_id: &str, report: &TaskReport) -> Result<bool, String> {
+        AgentHomeDelivery::enqueue_task(self, agent_id, report).await.map(|(_, queued)| queued)
     }
     async fn disown(&self, run_id: &str) -> Result<(), String> {
         self.disown_task(vec![run_id.to_owned()]).await
@@ -210,6 +211,101 @@ impl HomeQueue for Arc<AgentHomeDelivery> {
     }
 }
 
+/// What follows a stored watch in this process: its send's turn, or the watch re-attached after a restart.
+#[async_trait]
+pub trait LiveWatch: Send + Sync {
+    /// The watch left the store (its report had, the watch removed): the follow stops and lets go of the bot's work.
+    fn ended(&self);
+    /// Queues `text` as the watch's final report, the answer of turn `answer_id`, while the watch is stored; whether it was.
+    async fn report(&self, text: &str, answer_id: &str) -> Result<bool, String>;
+}
+
+/// The follows of this process's stored watches, by run id.
+#[derive(Default)]
+pub struct LiveWatches {
+    live: Mutex<HashMap<String, Weak<dyn LiveWatch>>>,
+}
+
+impl LiveWatches {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Weak<dyn LiveWatch>>> {
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn attach(&self, run_id: &str, watch: Weak<dyn LiveWatch>) {
+        self.lock().insert(run_id.to_owned(), watch);
+    }
+
+    pub fn detach(&self, run_id: &str) {
+        self.lock().remove(run_id);
+    }
+
+    pub fn get(&self, run_id: &str) -> Option<Arc<dyn LiveWatch>> {
+        self.lock().get(run_id).and_then(Weak::upgrade)
+    }
+
+    /// Watch `run_id` left the store: its follow, if one runs here, ends.
+    pub fn ended(&self, run_id: &str) {
+        let watch = self.lock().remove(run_id).and_then(|watch| watch.upgrade());
+        if let Some(watch) = watch {
+            watch.ended();
+        }
+    }
+}
+
+/// The watch store's hand-offs, which also end the follow of every watch a write removes.
+pub struct WatchEnds {
+    pub handoffs: Arc<dyn Handoffs>,
+    pub live: Arc<LiveWatches>,
+}
+
+impl Handoffs for WatchEnds {
+    fn note(&self, watch: &Value) {
+        self.handoffs.note(watch);
+    }
+    fn end(&self, run_id: &str) {
+        self.handoffs.end(run_id);
+        self.live.ended(run_id);
+    }
+    fn end_watch(&self, watch: &Value) {
+        self.handoffs.end_watch(watch);
+        if let Some(run_id) = watch.get("runId").and_then(Value::as_str) {
+            self.live.ended(run_id);
+        }
+    }
+}
+
+/// Why a task session's own report (`session action=report`) went nowhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnReportError {
+    /// No agent waits on a report of this session.
+    NoWatch,
+    /// The turn running answers no send an agent waits on.
+    NotOwed,
+    /// The session's record cannot tell which send the running turn answers.
+    Ambiguous,
+    /// The report of this result went out already.
+    Reported,
+    /// The session's record could not be read this time.
+    Unread(String),
+    Failed(String),
+}
+
+impl OwnReportError {
+    /// The refusal the model reads.
+    pub fn message(&self) -> String {
+        match self {
+            Self::NoWatch => "session: report is only for a task session whose agent waits on its result; no agent waits on this session".to_owned(),
+            Self::NotOwed => "session: this turn answers no message an agent waits on; its report already went out or was never owed".to_owned(),
+            Self::Ambiguous => {
+                "session: which message this turn answers cannot be told from the session's record; the report is left to the turn's end".to_owned()
+            }
+            Self::Reported => "session: the report of this result already went out".to_owned(),
+            Self::Unread(why) => format!("session: nothing was reported, this session's record could not be read just now ({why}); send the report again"),
+            Self::Failed(why) => format!("session: the report could not be queued ({why})"),
+        }
+    }
+}
+
 /// The host of the report watchers over one daemon's stores.
 pub struct TaskReportHost {
     home: Arc<dyn HomeQueue>,
@@ -217,6 +313,7 @@ pub struct TaskReportHost {
     agents: Arc<dyn AgentRegistry>,
     bot_work: Arc<BotWork>,
     timer: Arc<dyn RetryTimer>,
+    live: Arc<LiveWatches>,
 }
 
 impl TaskReportHost {
@@ -227,19 +324,81 @@ impl TaskReportHost {
         bot_work: Arc<BotWork>,
         timer: Arc<dyn RetryTimer>,
     ) -> Arc<Self> {
-        Arc::new(Self { home, sessions, agents, bot_work, timer })
+        Self::with_live(home, sessions, agents, bot_work, timer, Arc::default())
+    }
+
+    /// [`Self::new`] over the follows the watch store ends ([`WatchEnds`]).
+    pub fn with_live(
+        home: Arc<dyn HomeQueue>,
+        sessions: Arc<dyn SessionStore>,
+        agents: Arc<dyn AgentRegistry>,
+        bot_work: Arc<BotWork>,
+        timer: Arc<dyn RetryTimer>,
+        live: Arc<LiveWatches>,
+    ) -> Arc<Self> {
+        Arc::new(Self { home, sessions, agents, bot_work, timer, live })
     }
 
     /// The bot home's queue and watch records.
     pub fn home(&self) -> &Arc<dyn HomeQueue> {
         &self.home
     }
+
+    /// `session action=report`: task session `session_id`'s own final report, for work it leaves running on purpose.
+    /// It goes to every stored watch whose send the running turn answers, through that watch's follow, once: the watch
+    /// is consumed with it. The run ids of the sends it reported.
+    pub async fn report_own(&self, session_id: &str, text: &str) -> Result<Vec<String>, OwnReportError> {
+        if mixdog_js::js_trim(text).is_empty() {
+            return Err(OwnReportError::Failed("the report has no text".to_owned()));
+        }
+        let field = |watch: &Value, key: &str| watch.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let watches: Vec<Value> =
+            self.home.watches().await.map_err(OwnReportError::Failed)?.into_iter().filter(|watch| field(watch, "taskSessionId") == session_id).collect();
+        if watches.is_empty() {
+            return Err(OwnReportError::NoWatch);
+        }
+        let (mut owed, mut ambiguous) = (Vec::new(), false);
+        for watch in &watches {
+            let run_id = field(watch, "runId");
+            let follows = field(watch, "follows");
+            let mut rows = ChainRows::new(if follows.is_empty() { &run_id } else { &follows });
+            if self.sessions.read_chain(session_id, &mut rows).await.map_err(OwnReportError::Unread)? == SessionRecord::Damaged {
+                return Err(OwnReportError::Failed(DAMAGED_TEXT.to_owned()));
+            }
+            // A send still queued has no turn yet: this turn is not its.
+            let Some(chain) = rows.chain() else { continue };
+            // The latest turn known to be the chain's has no end yet: it is the turn running, this one, whatever else the
+            // record leaves open.
+            if chain.outcome == Some(Outcome::Open) {
+                owed.push((run_id, chain.id));
+            } else {
+                ambiguous |= chain.ambiguous;
+            }
+        }
+        if owed.is_empty() {
+            return Err(if ambiguous { OwnReportError::Ambiguous } else { OwnReportError::NotOwed });
+        }
+        let mut follows = Vec::new();
+        for (run_id, answer_id) in owed {
+            let Some(watch) = self.live.get(&run_id) else {
+                return Err(OwnReportError::Failed(format!("the watch of {run_id} is not followed in this process yet")));
+            };
+            follows.push((run_id, answer_id, watch));
+        }
+        let mut reported = Vec::new();
+        for (run_id, answer_id, watch) in follows {
+            if watch.report(text, &answer_id).await.map_err(OwnReportError::Failed)? {
+                reported.push(run_id);
+            }
+        }
+        if reported.is_empty() { Err(OwnReportError::Reported) } else { Ok(reported) }
+    }
 }
 
 #[async_trait]
 impl FollowHost for TaskReportHost {
-    async fn load_messages(&self, session_id: &str) -> Option<Vec<Value>> {
-        self.sessions.load_messages(session_id).await
+    async fn read_chain(&self, session_id: &str, rows: &mut ChainRows) -> Result<SessionRecord, String> {
+        self.sessions.read_chain(session_id, rows).await
     }
 
     async fn owed_results(&self, session_id: &str) -> Vec<Owed> {
@@ -275,12 +434,20 @@ impl FollowHost for TaskReportHost {
         pending.pool = self.agents.stored_workers(&pending.working).await;
         pending_work_of(session_id, &pending, task_ids)
     }
+
+    fn shells_held(&self, session_id: &str) -> bool {
+        !self.agents.shell_holds(session_id).is_empty()
+    }
 }
 
 #[async_trait]
 impl RearmHost for TaskReportHost {
-    async fn deliver(&self, agent_id: &str, payload: Value) -> Result<(), String> {
+    async fn deliver(&self, agent_id: &str, payload: Value) -> Result<bool, String> {
         self.home.enqueue_task(agent_id, &report_of(&payload)).await
+    }
+
+    fn live_watches(&self) -> &LiveWatches {
+        &self.live
     }
 
     async fn disown(&self, run_id: &str) -> Result<(), String> {
@@ -297,9 +464,9 @@ impl RearmHost for TaskReportHost {
 
     /// `artifactFields`: `{ files, omitted? }`, none when the turn produced no files; a failed
     /// collection is logged and reports none.
-    async fn artifact_fields(&self, session_id: &str, turn_id: &str, runtime: Option<&Arc<dyn RuntimeView>>) -> Map<String, Value> {
+    async fn artifact_fields(&self, session_id: &str, turn_id: &str) -> Map<String, Value> {
         let mut fields = Map::new();
-        match self.sessions.turn_artifacts(session_id, turn_id, runtime).await {
+        match self.sessions.turn_artifacts(session_id, turn_id).await {
             Ok(TurnArtifacts { files, omitted }) if !files.is_empty() => {
                 fields.insert("files".into(), Value::Array(files));
                 if omitted != 0.0 {

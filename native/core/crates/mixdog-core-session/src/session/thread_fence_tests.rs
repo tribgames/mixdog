@@ -166,6 +166,14 @@ impl super::ThreadStore for HeldStore {
     fn undo_history(&self, lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
         self.store.undo_history(lane, id, shown)
     }
+    fn own_messages(
+        &self,
+        lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>,
+        id: &ThreadId,
+        span: mixdog_store::sqlite::rewind::MessageSpan,
+    ) -> Result<super::seams::StoredMessages, CoreError> {
+        self.store.own_messages(lane, id, span)
+    }
     fn thread_op(&self, lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError> {
         self.store.thread_op(lane, id, op)
     }

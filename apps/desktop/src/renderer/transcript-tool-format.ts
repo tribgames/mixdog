@@ -1007,6 +1007,8 @@ function sessionSubject(args: Record<string, unknown>, fallback: string): string
       return args.value === false ? t('Remove from favorites') : t('Add to favorites');
     case 'archive':
       return args.value === false ? t('Unarchive session') : t('Archive session');
+    case 'report':
+      return t('Result delivery');
     default:
       return action ? toolActivityActionLabel(action) : fallback;
   }

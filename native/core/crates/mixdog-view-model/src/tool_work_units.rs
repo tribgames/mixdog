@@ -708,6 +708,7 @@ fn session_unit(a: &Value) -> WorkUnit {
     match picked_lower(a, &["action", "type"]).as_str() {
         "create" => setup_item("Creating", "Created", "session", true),
         "send" => setup_item("Sending to", "Sent to", "session", true),
+        "report" => setup_item("Sending", "Sent", "report", true),
         "cancel" => setup_item("Cancelling", "Cancelled", "session", true),
         "delete" => setup_item("Deleting", "Deleted", "session", true),
         "list" | "bots" | "read" | "suggest" => setup_item("Checking", "Checked", "session", false),
@@ -890,6 +891,14 @@ mod tests {
         assert_eq!(work("tidy", json!({ "action": "fix", "apply": true }))["effect"], true);
         assert_eq!(work("office", json!({ "action": "rollback" }))["active"], "Rolling back");
         assert_eq!(work("mcp__playwright__click", json!({ "name": "go" }))["noun"], "Playwright tool");
+    }
+
+    #[test]
+    fn a_session_report_reads_as_sending_a_report() {
+        assert_eq!(
+            work("session", json!({ "action": "report", "prompt": "The server is up." })),
+            json!({ "category": "Setup", "active": "Sending", "done": "Sent", "noun": "report", "pluralNoun": "reports", "count": 1, "effect": true })
+        );
     }
 
     #[test]

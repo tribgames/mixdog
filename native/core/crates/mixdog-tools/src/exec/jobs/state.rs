@@ -907,7 +907,7 @@ impl Job {
             out.push(format!("<output-file>{}</output-file>", escape_field(&shown_path(&self.stdout_log))));
         }
         let mut result = vec![format!(
-            "This is a check-in; the task is still running. Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is progressing or meant to keep running (a server, a watcher), leave it and end the turn. The next check-in comes after another {} minutes without output.",
+            "This is a check-in; the task is still running. Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is progressing, leave it and end the turn; the final answer goes out once the task ends. If it is meant to keep running (a server, a watcher), leave it running too, but if another session is waiting for this one's result, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs; then end the turn. The next check-in comes after another {} minutes without output.",
             self.id,
             next_ms / 60_000
         )];

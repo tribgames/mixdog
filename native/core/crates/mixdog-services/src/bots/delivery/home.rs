@@ -53,9 +53,6 @@ pub struct TaskReport {
     pub progress_run_id: String,
     /// The session the work was sent from (a room member's own work reports to its member session).
     pub from: String,
-    /// A progress update moves its send's watch mark to the turn it carries.
-    pub progress_watch_id: String,
-    pub answer_id: String,
 }
 
 /// The queued item of one task report (`taskReportItem`).
@@ -332,8 +329,9 @@ impl AgentHomeDelivery {
 
     /// Persists one report of a coding task session `agent_id` created for its home thread, then
     /// starts draining it. `started` and `blocked` only post a line; a turn's end also wakes the
-    /// agent.
-    pub async fn enqueue_task(self: &Arc<Self>, agent_id: &str, report: &TaskReport) -> Result<String, String> {
+    /// agent. The thread, and whether the report was queued: one that ends sends (`watch_id`, `watch_ids`) is
+    /// queued only while one of their watches is still stored, and consumes them in the same write.
+    pub async fn enqueue_task(self: &Arc<Self>, agent_id: &str, report: &TaskReport) -> Result<(String, bool), String> {
         let home = Self::home_of(agent_id);
         if report.run_id.is_empty() || report.task_session_id.is_empty() {
             return Err("task report: runId and taskSessionId required".into());
@@ -348,23 +346,22 @@ impl AgentHomeDelivery {
         }
         // A room member's own work reports to its member session, never its home.
         let target = if room_member_of_session(&report.from).is_some_and(|member| member.agent_id == agent_id) { report.from.clone() } else { home };
-        if report.progress_run_id.is_empty() {
-            // A progress update moves its send's watch mark to the turn it carries, in the same
-            // write: a restart never reports it again.
-            let progressed = (!report.progress_watch_id.is_empty()).then(|| (report.progress_watch_id.clone(), report.answer_id.clone()));
-            self.queue.add(&target, item, AddOptions { unwatch, progress_posted: false, progressed }).await?;
+        let queued = if report.progress_run_id.is_empty() {
+            self.queue.add(&target, item, AddOptions { unwatch, progress_posted: false }).await?
         } else {
             // Whether its answer already went out as that progress update is decided in the
             // thread's posting turn, against the thread itself: a row being posted (or posted
             // before a crash, not dequeued yet) counts as posted, never as still queued.
             let add = async {
                 let posted = self.posted_in(&target, &report.progress_run_id).await?;
-                self.queue.add(&target, item, AddOptions { unwatch, progress_posted: posted, progressed: None }).await
+                self.queue.add(&target, item, AddOptions { unwatch, progress_posted: posted }).await
             };
-            self.posting_for(&target, add).await?;
+            self.posting_for(&target, add).await?
+        };
+        if queued {
+            drop(self.drain(&target));
         }
-        drop(self.drain(&target));
-        Ok(target)
+        Ok((target, queued))
     }
 
     /// Persists `text`, the agent's own reply from turn `run_id` it ran outside its thread, for

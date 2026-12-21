@@ -5478,6 +5478,7 @@
   "restored over your edits": "직접 수정한 내용을 덮어쓰고 되돌림",
   "Restoring files…": "파일을 복원하는 중…",
   "Restoring it would overwrite other content": "복원하면 다른 내용을 덮어씀",
+  "Result delivery": "결과 전달",
   "Result limit reached.": "결과 한도에 도달했습니다.",
   "result not delivered": "결과가 전달되지 않았습니다",
   "Result of {{call}}": "{{call}} 결과",

@@ -39,6 +39,7 @@ use mixdog_store::schema::record::Record;
 use mixdog_store::schema::record::RunRecord;
 use mixdog_store::schema::record::TurnEndForm;
 use mixdog_store::sqlite::CompactionEntry;
+use mixdog_store::sqlite::rewind::MessageSpan;
 use mixdog_tools::policy::SessionSurface;
 use serde_json::Value;
 use tokio::sync::watch;
@@ -514,6 +515,14 @@ pub struct StoredUndoRead {
     pub target: StoredUndoTarget,
 }
 
+/// The rows [`ThreadStore::own_messages`] read, each with its ordinal, and the state of the index just before.
+pub struct StoredMessages {
+    pub history_rev: u64,
+    /// Every record below this ordinal was in the index.
+    pub tail_ordinal: u64,
+    pub rows: Vec<(u64, ItemRecord)>,
+}
+
 /// What [`ThreadStore::history_page`] answers.
 pub enum PageRead {
     Rows(PageRows),
@@ -666,6 +675,10 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// Intentionally has no default implementation so no store can silently fall back to
     /// visible-only reads.
     fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<StoredUndoRead, CoreError>;
+
+    /// The live model messages of `span` in thread `id`'s own log, **including hidden (`visible = false`) rows** and those a
+    /// compaction took out of the model context. No default, as [`undo_history`](Self::undo_history) has none.
+    fn own_messages(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, span: MessageSpan) -> Result<StoredMessages, CoreError>;
 
     /// A bounded scan of the same records as [`Self::history_rows`], newest first. `None` means the store cannot
     /// provide one consistent scan; the caller discards any partial result and uses the whole-history read.

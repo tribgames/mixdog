@@ -84,6 +84,7 @@ pub use checkin::CHECK_IN_LONGEST_MS;
 pub use checkin::CHECK_IN_STATUS;
 use checkin::CheckIns;
 pub use checkin::check_in_interval_ms;
+pub use checkin::checked_in_job;
 pub use registry::ExecRuntime;
 pub use registry::StartError;
 pub use state::Job;

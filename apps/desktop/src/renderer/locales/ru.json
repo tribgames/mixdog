@@ -5694,6 +5694,7 @@
   "restored over your edits": "возвращён поверх ваших правок",
   "Restoring files…": "Восстановление файлов…",
   "Restoring it would overwrite other content": "Восстановление перезапишет другое содержимое",
+  "Result delivery": "Передача результата",
   "Result limit reached.": "Достигнут лимит результатов.",
   "result not delivered": "результат не доставлен",
   "Result of {{call}}": "Результат {{call}}",

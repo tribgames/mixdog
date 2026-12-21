@@ -1,6 +1,7 @@
 //! `followTaskToFinal` (`agent-task-sessions.mjs`): waits for the final answer of a task turn - the
-//! end of the latest turn of its chain, once that chain has no turn running and no pending agent
-//! work for the settle period - and reports every other answer of the chain as a progress update.
+//! end of the latest turn of its chain, once that chain has no turn running and no pending work
+//! (its agents, its background shell jobs) for the settle period. An earlier answer of the chain is
+//! interim and goes nowhere: the agent sees the work as working until the final one.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -9,10 +10,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use super::chain::{Answer, Owed, owed_of, turn_chain};
+use super::chain::{Answer, Owed, owed_of};
+use super::rows::ChainRows;
 use crate::bots::delivery::env::RetryTimer;
 use crate::memory::cycles::requests::{spawn_work, wait};
 
@@ -23,20 +26,33 @@ pub const FINAL_SETTLE: Duration = Duration::from_millis(2500);
 pub const FINAL_POLL: Duration = Duration::from_millis(15_000);
 const OWED_WAKE_TRIES: u32 = 3;
 pub const GONE_TEXT: &str = "The session no longer exists.";
+pub const DAMAGED_TEXT: &str = "The session's record is damaged: its result cannot be read. Check that session.";
 pub const RESUME_FAILED_TEXT: &str =
     "The agent task session could not continue after the app restarted: its agents\u{2019} results never reached it. Check that session.";
+
+/// What a read of a session's record found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRecord {
+    Read,
+    /// The session is known to be gone.
+    Gone,
+    /// The record cannot be read, however often it is tried.
+    Damaged,
+}
 
 /// What the follow reads and does outside itself.
 #[async_trait]
 pub trait FollowHost: Send + Sync + 'static {
-    /// `loadSession(id)`'s `messages`; `None` when the session is gone.
-    async fn load_messages(&self, session_id: &str) -> Option<Vec<Value>>;
+    /// Brings `rows` up to date with the session's stored log (`loadSession(id)`); `Err` when it could not be read this time.
+    async fn read_chain(&self, session_id: &str, rows: &mut ChainRows) -> Result<SessionRecord, String>;
     /// The agent results queued for the session that no turn has taken yet.
     async fn owed_results(&self, session_id: &str) -> Vec<Owed>;
     /// Delivers a queued result through the notification bus; whether a session runtime took it.
     async fn deliver_completion(&self, session_id: &str, text: &str, meta: &Value) -> Result<bool, String>;
-    /// `pendingWork(sessionId, { taskIds })`.
+    /// `pendingWork(sessionId, { taskIds })`. Without `task_ids` it reads the session's agent work, not its shell jobs.
     async fn pending_work(&self, session_id: &str, task_ids: Option<&HashSet<String>>) -> bool;
+    /// Whether a background shell job of the session runs, or its completion is on its way or queued.
+    fn shells_held(&self, session_id: &str) -> bool;
     /// How the follow waits: the daemon's retry timer, a test's own.
     fn timer(&self) -> Arc<dyn RetryTimer>;
 }
@@ -55,7 +71,6 @@ pub trait RuntimeView: Send + Sync + 'static {
 }
 
 pub type FinishFn = Arc<dyn Fn(String, String, String) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
-pub type InterimFn = Arc<dyn Fn(Answer) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 /// Arguments of one follow.
 pub struct FollowArgs {
@@ -65,11 +80,8 @@ pub struct FollowArgs {
     /// `runId`'s own end, when this process saw it: `(status, text)`.
     pub immediate: Option<(String, String)>,
     pub wake_owed: bool,
-    /// Runs once: `(status, text, answerId)`.
+    /// Runs until it succeeds: `(status, text, answerId)`. A failure keeps the follow, which tries again a poll later.
     pub finish: FinishFn,
-    pub interim: Option<InterimFn>,
-    /// The last turn an earlier process reported (the watch's durable mark).
-    pub progressed_through: String,
 }
 
 struct End {
@@ -93,7 +105,6 @@ struct State {
     wakes: u32,
     other_wakes: u32,
     woke_at: Option<Instant>,
-    interim_ids: HashSet<String>,
 }
 
 enum Woke {
@@ -108,11 +119,13 @@ pub struct Follow {
     settle: Duration,
     poll: Duration,
     state: Mutex<State>,
+    rows: AsyncMutex<ChainRows>,
 }
 
 impl Follow {
     pub fn new(host: Arc<dyn FollowHost>, args: FollowArgs, settle: Duration, poll: Duration) -> Arc<Self> {
-        Arc::new(Self { host, args, settle, poll, state: Mutex::default() })
+        let rows = AsyncMutex::new(ChainRows::new(&args.run_id));
+        Arc::new(Self { host, args, settle, poll, state: Mutex::default(), rows })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -126,40 +139,6 @@ impl Follow {
         let mut answers = vec![Answer { id: first_id.clone(), status: status.clone(), text: text.clone() }];
         answers.extend(stored.iter().filter(|a| a.id != first_id).cloned());
         answers
-    }
-
-    /// Hands `answer` to `interim` once; false when that failed, so it is tried again at the next
-    /// check and no later answer goes out before it.
-    async fn report_interim(&self, answer: Option<&Answer>) -> bool {
-        let Some(answer) = answer.filter(|a| !a.id.is_empty() && !mixdog_js::js_trim(&a.text).is_empty()) else { return true };
-        let Some(interim) = &self.args.interim else { return true };
-        if self.lock().interim_ids.contains(&answer.id) {
-            return true;
-        }
-        if let Err(error) = interim(answer.clone()).await {
-            mixdog_rt::node_stderr!("mixdog task sessions: progress update of {} failed, retried at the next check: {error}", self.args.session_id);
-            return false;
-        }
-        self.lock().interim_ids.insert(answer.id.clone());
-        true
-    }
-
-    /// Reports, in order, every answer past the durable mark but `held` (the final candidate,
-    /// reported only when it proves not final); false, stopping there, at the first that could not
-    /// be queued.
-    async fn report_earlier(&self, answers: &[Answer], held: Option<&Answer>) -> bool {
-        // A mark stored before answers were named by their turn names runId for the first answer.
-        let mark =
-            if self.args.progressed_through == self.args.run_id { answers.first().map(|a| a.id.clone()) } else { Some(self.args.progressed_through.clone()) };
-        let through = mark.filter(|m| !m.is_empty()).and_then(|m| answers.iter().position(|a| a.id == m));
-        for (index, answer) in answers.iter().enumerate() {
-            if through.is_some_and(|t| index <= t) {
-                self.lock().interim_ids.insert(answer.id.clone());
-            } else if held != Some(answer) && !self.report_interim(Some(answer)).await {
-                return false;
-            }
-        }
-        true
     }
 
     fn unwoken(&self, why: &str) -> Woke {
@@ -219,6 +198,9 @@ impl Follow {
         // Held across the spawn and the store: the task cannot reach its own clear before its
         // handle is recorded.
         let mut state = self.lock();
+        if state.done {
+            return;
+        }
         state.timer_generation += 1;
         let generation = state.timer_generation;
         let timer = spawn_work("task-report-follow", async move {
@@ -248,20 +230,33 @@ impl Follow {
         }
     }
 
-    /// The end to report now, or none while the task still works.
+    /// The end to report now, or none while the task still works or its session could not be read.
     async fn ready(&self) -> Option<End> {
         let session = &self.args.session_id;
-        let stored = self.host.load_messages(session).await;
-        let latest = stored.as_deref().and_then(|messages| turn_chain(messages, &self.args.run_id));
-        // The chain's agent tasks; the whole session without its provenance.
+        let (read, latest) = {
+            let mut rows = self.rows.lock().await;
+            let read = self.host.read_chain(session, &mut rows).await;
+            (read, rows.chain())
+        };
+        match read {
+            Ok(SessionRecord::Read) => {}
+            // A closed session ends the wait, whatever work it left.
+            Ok(SessionRecord::Gone) => {
+                return Some(End { key: "gone".into(), status: "cancelled".into(), text: GONE_TEXT.into(), now: false, id: String::new() });
+            }
+            Ok(SessionRecord::Damaged) => {
+                return Some(End { key: "damaged".into(), status: "failed".into(), text: DAMAGED_TEXT.into(), now: true, id: String::new() });
+            }
+            Err(error) => {
+                mixdog_rt::node_stderr!("mixdog task sessions: reading {session} failed, it is read again later: {error}");
+                return None;
+            }
+        }
+        // The chain's tasks; the whole session when its provenance is missing or none of its rows is left.
         let task_ids = latest.as_ref().filter(|l| !l.ambiguous).map(|l| l.task_ids.clone());
         let answers = self.answers_of(latest.as_ref().map_or(&[][..], |l| &l.answers), latest.as_ref().map(|l| l.first.as_str()));
-        let latest_id = latest.as_ref().map_or(self.args.run_id.as_str(), |l| l.id.as_str());
+        let latest_id = latest.as_ref().map_or(self.args.run_id.as_str(), |l| l.last.as_str());
         let answer = answers.last().filter(|a| a.id == latest_id).cloned();
-        // An answer that could not be queued holds the chain until a later check queues it.
-        if !self.report_earlier(&answers, answer.as_ref()).await {
-            return None;
-        }
         // A busy session may run the chain's turn unless that turn is provably another's.
         let busy = self.args.runtime.as_ref().is_some_and(|r| r.busy());
         if busy && !(task_ids.is_some() && latest.as_ref().is_some_and(|l| l.busy_is_others)) {
@@ -274,16 +269,8 @@ impl Follow {
                 Woke::End(end) => return Some(end),
             }
         }
-        if self.host.pending_work(session, task_ids.as_ref()).await {
-            self.report_interim(answer.as_ref()).await;
-            return None;
-        }
-        if stored.is_none() && self.args.immediate.is_none() {
-            return Some(End { key: "gone".into(), status: "cancelled".into(), text: GONE_TEXT.into(), now: false, id: String::new() });
-        }
-        // Provenance the chain needs is missing: its answer may not be final.
-        if latest.as_ref().is_some_and(|l| l.ambiguous) {
-            self.report_interim(answer.as_ref()).await;
+        // Any work of the session may be that of an unknown chain.
+        if self.host.pending_work(session, task_ids.as_ref()).await || (task_ids.is_none() && self.host.shells_held(session)) {
             return None;
         }
         answer.map(|a| End { key: format!("{}:{}", a.id, a.status), status: a.status, text: a.text, now: false, id: a.id })
@@ -332,22 +319,27 @@ impl Follow {
                     Some(end) => match this.settle_wait(&end) {
                         Some(wait) => this.arm(wait),
                         None => {
-                            this.stop();
-                            if let Err(error) = (this.args.finish)(end.status, end.text, end.id).await {
-                                mixdog_rt::node_stderr!("mixdog task sessions: following {} to its final answer failed: {error}", this.args.session_id);
+                            // The follow ends only once the report is had; a failed one is tried again a poll later.
+                            match (this.args.finish)(end.status, end.text, end.id).await {
+                                Ok(()) => this.stop(),
+                                Err(error) => {
+                                    mixdog_rt::node_stderr!("mixdog task sessions: following {} to its final answer failed: {error}", this.args.session_id);
+                                    if !this.lock().done {
+                                        this.lock().candidate.clear();
+                                        this.arm(this.poll);
+                                    }
+                                }
                             }
                         }
                     },
                 }
-                let more = {
-                    let state = this.lock();
-                    state.again && !state.done
-                };
-                if !more {
+                // Decided under one lock: a check that comes in between would leave its mark to nobody.
+                let mut state = this.lock();
+                if !state.again || state.done {
+                    state.checking = false;
                     break;
                 }
             }
-            this.lock().checking = false;
         })
     }
 }

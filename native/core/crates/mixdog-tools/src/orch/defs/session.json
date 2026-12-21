@@ -31,9 +31,10 @@
           "list-projects",
           "favorite",
           "archive",
-          "suggest"
+          "suggest",
+          "report"
         ],
-        "description": "Omit for current status, or set-project if path is set. list pages visible sessions; bots shows bot activity or one bot's details; read pages transcript items. create starts a visible session from brief (bot chat's task session reports back; other callers are independent, reportsBack:false—follow via status/read). rename/compact/fork/set-project/favorite/archive target current session; compact runs after this turn; fork stays on current session. suggest records a proposal in Mixy's chat or heartbeat (value:false = declined)."
+        "description": "Omit for current status, or set-project if path is set. list pages visible sessions; bots shows bot activity or one bot's details; read pages transcript items. create starts a visible session from brief (bot chat's task session reports back; other callers are independent, reportsBack:false—follow via status/read). rename/compact/fork/set-project/favorite/archive target current session; compact runs after this turn; fork stays on current session. suggest records a proposal in Mixy's chat or heartbeat (value:false = declined). report: only in a task session whose agent waits on its result: delivers prompt as this turn's final report, once, when this work ends with something left running on purpose (a dev server, a watcher); never needed when nothing is left running, since the final answer reports itself once the background jobs end."
       },
       "title": {
         "type": "string",
@@ -49,7 +50,7 @@
       },
       "prompt": {
         "type": "string",
-        "description": "Required for send: nonblank message to enqueue; loads a cold session."
+        "description": "Required for send: nonblank message to enqueue; loads a cold session. Required for report: the final report."
       },
       "to": {
         "type": "string",

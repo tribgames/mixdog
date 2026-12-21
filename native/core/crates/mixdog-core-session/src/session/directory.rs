@@ -2008,16 +2008,22 @@ impl SessionDirectory {
     }
 
     /// What is known of a stored session (`storedSessionPresence`): `Some(true)` present, `Some(false)` known to be gone
-    /// (`threadNotFound`), `None` when its record could not be read or the read never ran — never proof it is gone.
+    /// (`threadNotFound`), `None` when its record could not be read, the read never ran or the session is still to arrive
+    /// ([`ArrivingThreads`]) — never proof it is gone.
     pub async fn stored_presence(&self, id: &ThreadId) -> Option<bool> {
+        self.try_stored_presence(id).await.ok()
+    }
+
+    /// [`stored_presence`](Self::stored_presence) with why nothing is known.
+    pub(super) async fn try_stored_presence(&self, id: &ThreadId) -> Result<bool, CoreError> {
         if self.inner.loaded(id).is_some() {
-            return Some(true);
+            return Ok(true);
         }
         let (store, thread) = (self.inner.deps.store.clone(), id.clone());
-        match mixdog_core_base::support::on_lane(self.inner.deps.lanes.io, &CancellationToken::new(), move |lane| store.read_header(lane, &thread)).await {
-            Ok(Ok(_)) => Some(true),
-            Ok(Err(CoreError::ThreadNotFound { .. })) => Some(false),
-            _ => None,
+        match mixdog_core_base::support::on_lane(self.inner.deps.lanes.io, &CancellationToken::new(), move |lane| store.read_header(lane, &thread)).await? {
+            Ok(_) => Ok(true),
+            Err(CoreError::ThreadNotFound { .. }) if self.inner.arriving.get().is_none_or(|arriving| arriving.arriving(id).is_none()) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
@@ -2640,6 +2646,19 @@ impl SessionDirectory {
     /// Opens (single-flight) and returns the concrete handle.
     pub async fn open_handle(&self, id: &ThreadId, ctx: &CallContext) -> Result<Arc<SessionHandle>, CoreError> {
         self.inner.open(id, ctx).await
+    }
+
+    /// The model messages session `id` holds in memory unsaved ([`SessionHandle::unsaved_rows`]), without loading it: an unload
+    /// stores all a session holds first, so one that is not loaded, or unloaded while it was asked, holds none.
+    pub(super) async fn unsaved_rows(&self, id: &ThreadId) -> Result<Vec<(String, Value, bool)>, CoreError> {
+        if let Some(handle) = self.inner.loaded(id) {
+            let held = handle.unsaved_rows().await;
+            if held.is_ok() || self.inner.loaded(id).is_some() {
+                return held;
+            }
+        }
+        // The shutdown lets go of sessions too, whatever they still hold.
+        self.inner.admitting(id).map(|()| Vec::new())
     }
 
     /// Opens a thread solely to read or update its record (not for use: no tool surface, no route, no image scan).

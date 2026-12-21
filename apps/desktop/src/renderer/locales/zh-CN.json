@@ -5478,6 +5478,7 @@
   "restored over your edits": "已覆盖你的修改并还原",
   "Restoring files…": "正在还原文件…",
   "Restoring it would overwrite other content": "恢复会覆盖其他内容",
+  "Result delivery": "结果交付",
   "Result limit reached.": "已达结果上限。",
   "result not delivered": "结果未送达",
   "Result of {{call}}": "{{call}} 的结果",

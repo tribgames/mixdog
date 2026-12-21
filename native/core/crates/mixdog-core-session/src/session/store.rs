@@ -50,6 +50,7 @@ use mixdog_store::sqlite::LineageLevel;
 use mixdog_store::sqlite::Retirement;
 use mixdog_store::sqlite::SqliteStore;
 use mixdog_store::sqlite::UnitRow;
+use mixdog_store::sqlite::rewind::MessageSpan;
 use mixdog_store::summary::CatalogHead;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -65,6 +66,7 @@ use super::seams::HeadRead;
 use super::seams::OpenedLog;
 use super::seams::RecordCodec;
 use super::seams::SessionLog;
+use super::seams::StoredMessages;
 use super::seams::StoredOp;
 use super::seams::ThreadStore;
 use super::seams::WindowRead;
@@ -3964,6 +3966,15 @@ impl ThreadStore for StoreThreads {
 
     fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
         self.read_undo_history(lane, id, shown)
+    }
+
+    fn own_messages(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, span: MessageSpan) -> Result<StoredMessages, CoreError> {
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let _gate = self.read_gate(id)?;
+        let read = self.index.own_messages_on_lane(lane, id.as_str(), span).map_err(|e| internal("own-messages", &e))?;
+        let mut reader = log::FrameReader::default();
+        let rows = read.rows.iter().map(|row| Ok((row.ordinal, self.history_item_with(lane, id, row, &mut reader)?)));
+        Ok(StoredMessages { history_rev: read.history_rev, tail_ordinal: read.tail_ordinal, rows: rows.collect::<Result<_, CoreError>>()? })
     }
 
     fn history_tail(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, want: usize) -> Result<(u64, Vec<ItemRecord>, bool), CoreError> {

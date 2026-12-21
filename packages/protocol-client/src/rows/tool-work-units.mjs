@@ -665,6 +665,9 @@ function sessionUnit(a) {
   if (effect) {
     return unitDescriptor('Setup', { active: effect[0], done: effect[1], noun: 'session', effect: true });
   }
+  if (action === 'report') {
+    return unitDescriptor('Setup', { active: 'Sending', done: 'Sent', noun: 'report', effect: true });
+  }
   if (action === 'list-worktrees') {
     return unitDescriptor('Setup', { active: 'Listing', done: 'Listed', noun: 'worktree' });
   }

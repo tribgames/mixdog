@@ -55,18 +55,17 @@ impl SessionFiles {
 
     /// `loadSession` + `turnSlice` + `collectTurnArtifacts(.., { cwd, roots: sessionRoots(session) })`.
     async fn collect(&self, session_id: &str, since: f64) -> Result<Vec<Value>, String> {
-        let (folders, messages) = session_turns(&self.directory, session_id).await?;
+        let folders = session_folders(&self.directory, session_id).await?;
+        let held = self.directory.model_context(&ThreadId::from(session_id)).read().await.map_err(|error| error.to_string())?;
+        let messages = Value::Array(held.into_iter().map(|(_, message)| message).collect());
         let found = collect_from(self.lane, &self.data_dir, &self.scopes, &folders, &messages, "", since).await?;
         Ok(found.get("files").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 }
 
-/// A stored session's folders and model messages (`loadSession(id)`).
-async fn session_turns(directory: &SessionDirectory, session_id: &str) -> Result<(Folders, Value), String> {
-    let thread = ThreadId::from(session_id);
-    let header = directory.stored_header(&thread).await.ok_or_else(|| format!("session {session_id} is not available"))?;
-    let held = directory.model_context(&thread).read().await.map_err(|error| error.to_string())?;
-    let messages = Value::Array(held.into_iter().map(|(_, message)| message).collect());
+/// A stored session's folders (`loadSession(id)`).
+async fn session_folders(directory: &SessionDirectory, session_id: &str) -> Result<Folders, String> {
+    let header = directory.stored_header(&ThreadId::from(session_id)).await.ok_or_else(|| format!("session {session_id} is not available"))?;
     let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or_default().to_owned();
     let cwd = text(header.get("cwd"));
     let workspace = header.get("workspace");
@@ -76,11 +75,12 @@ async fn session_turns(directory: &SessionDirectory, session_id: &str) -> Result
         text(workspace.and_then(|w| w.get("worktreePath"))),
         text(header.get("desktopSession").and_then(|d| d.get("projectPath"))),
     ];
-    Ok((Folders { cwd, candidates }, messages))
+    Ok(Folders { cwd, candidates })
 }
 
 /// `turnArtifacts(sessionId, runId)` (`agent-task-sessions.mjs`): the files the turn that took
-/// submission `run_id` produced, as `collectTurnArtifacts` answers them (`{ files, omitted? }`).
+/// submission `run_id` produced, a compaction since or not, as `collectTurnArtifacts` answers them
+/// (`{ files, omitted? }`); none when no turn took it or the session is gone.
 pub async fn turn_files(
     directory: &SessionDirectory,
     lane: DurabilityIo,
@@ -89,8 +89,12 @@ pub async fn turn_files(
     session_id: &str,
     run_id: &str,
 ) -> Result<Value, String> {
-    let (folders, messages) = session_turns(directory, session_id).await?;
-    collect_from(lane, data_dir, scopes, &folders, &messages, run_id, 0.0).await
+    let messages = directory.messages_since_submission(&ThreadId::from(session_id), run_id).await.map_err(|error| error.to_string())?;
+    if messages.is_empty() {
+        return Ok(json!({ "files": [] }));
+    }
+    let folders = session_folders(directory, session_id).await?;
+    collect_from(lane, data_dir, scopes, &folders, &Value::Array(messages), run_id, 0.0).await
 }
 
 /// A session's cwd and the folders its files may come from (`sessionRoots`' candidates).

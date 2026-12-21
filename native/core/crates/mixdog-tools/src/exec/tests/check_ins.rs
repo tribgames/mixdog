@@ -117,6 +117,11 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
         "{text}"
     );
     assert!(text.contains("cancel it (task cancel)") && text.contains("after another 20 minutes") && !text.contains("Other background shells"), "{text}");
+    assert!(
+        text.contains("If it is progressing, leave it and end the turn; the final answer goes out once the task ends.")
+            && text.contains("if another session is waiting for this one's result, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs; then end the turn."),
+        "{text}"
+    );
 
     *queue.held.lock().unwrap() = Some(id.clone());
     at(30);

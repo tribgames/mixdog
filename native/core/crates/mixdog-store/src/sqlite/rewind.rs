@@ -74,6 +74,24 @@ pub struct UndoIndexSnapshot {
     pub suffix: Vec<UndoHistoryRow>,
 }
 
+/// Which of a thread's own live model messages [`SqliteStore::own_messages_on_lane`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageSpan {
+    /// The newest `limit` recorded below the ordinal `before`, newest first.
+    Below { before: u64, limit: usize },
+    /// Every one recorded, or amended, at or above this ordinal.
+    Since(u64),
+}
+
+/// The rows of a [`MessageSpan`], and the state of the index just before they were read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnMessages {
+    pub history_rev: u64,
+    /// The index held every record below this ordinal.
+    pub tail_ordinal: u64,
+    pub rows: Vec<HistoryRow>,
+}
+
 const TARGET: &str = "SELECT p.ordinal, h.iid, p.text";
 const LIVE: &str = "h.ordinal < ?2 AND h.visible = 1 AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)";
 const UNDO_ROW_COLS: &str = "h.ordinal, h.iid, h.turn, h.form, h.model, h.file_no, h.frame_offset, h.frame_len,
@@ -209,6 +227,54 @@ fn undo_suffix_on(
     Ok(out)
 }
 
+fn own_messages_on(c: &Connection, own: &[LineageLevel], span: MessageSpan) -> Result<OwnMessages, DbError> {
+    // Omits `h.visible = 1` as the undo suffix does: a wake whose completion card stands is a hidden prompt.
+    const OWN: &str = "(h.superseded_rev IS NULL OR h.superseded_rev >= ?4) AND h.model = 1 AND h.form = 0";
+    let (history_rev, tail_ordinal) = history_state_on(c, own)?;
+    let (floor, amend_cap) = (level_bounds(own, None, 0, u64::MAX).1, amend_bound(own, None, 0));
+    let mut compactions = crate::archive_index::Compactions::new(c, own, None);
+    let mut out = Vec::new();
+    let mut read = |sql: &str, ordinal: u64, limit: usize| -> Result<(), DbError> {
+        let mut stmt = c.prepare_cached(sql)?;
+        let mut rows = stmt.query(params![own[0].session, clamp_i64(ordinal), clamp_i64(limit as u64), floor, amend_cap])?;
+        while let Some(r) = rows.next()? {
+            let (frame, _) = row_frame(r)?;
+            out.push(history_row(c, own, 0, floor, amend_cap, &mut compactions, r, frame)?);
+        }
+        Ok(())
+    };
+    match span {
+        MessageSpan::Below { before, limit } => read(
+            &format!(
+                "SELECT {UNDO_ROW_COLS} FROM history h {UNDO_AMEND_JOIN}
+                 WHERE h.session = ?1 AND h.ordinal < ?2 AND {OWN} ORDER BY h.ordinal DESC LIMIT ?3"
+            ),
+            before,
+            limit,
+        )?,
+        MessageSpan::Since(from) => {
+            read(
+                &format!(
+                    "SELECT {UNDO_ROW_COLS} FROM (SELECT DISTINCT target_ordinal FROM amends WHERE session = ?1 AND ordinal >= ?2) changed
+                     CROSS JOIN history h ON h.session = ?1 AND h.ordinal = changed.target_ordinal {UNDO_AMEND_JOIN}
+                     WHERE h.ordinal < ?2 AND {OWN} LIMIT ?3"
+                ),
+                from,
+                usize::MAX,
+            )?;
+            read(
+                &format!(
+                    "SELECT {UNDO_ROW_COLS} FROM history h {UNDO_AMEND_JOIN}
+                     WHERE h.session = ?1 AND h.ordinal >= ?2 AND {OWN} ORDER BY h.ordinal ASC LIMIT ?3"
+                ),
+                from,
+                usize::MAX,
+            )?;
+        }
+    }
+    Ok(OwnMessages { history_rev, tail_ordinal, rows: out })
+}
+
 /// The live prompts of the lineage older than `before`, newest first, at most `limit`.
 fn targets_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, before: Option<u64>, limit: usize) -> Result<Vec<RewindTarget>, DbError> {
     let sql = format!(
@@ -311,6 +377,13 @@ impl SqliteStore {
                 Ok(Some((history_rev_on(c, lineage)?, target, removed)))
             })
         })
+    }
+
+    /// The live model messages of `span` in the log of `session` alone, without what it inherits from a base: hidden ones
+    /// and those a compaction took out of the model context included.
+    pub fn own_messages_on_lane(&self, _lane: &InLane<InteractiveIo>, session: &str, span: MessageSpan) -> Result<OwnMessages, DbError> {
+        let own = [LineageLevel { session: session.to_owned(), end: None }];
+        self.with_of(&levels(&own), |c| counted(c, &own, |c| own_messages_on(c, &own, span)))
     }
 
     /// Resolve `alias` or one of `ids` across `lineage` against all live history rows (visible and

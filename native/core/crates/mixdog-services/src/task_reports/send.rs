@@ -1,9 +1,9 @@
 //! A bot's send in this process (`runAgentTurn`, `watchTurn`, `sendReporter`, `sendWork` of
 //! `agent-task-sessions.mjs`): the prompt is the origin agent's turn in the target session, its
 //! durable watch stored before the turn can start; when the turn ends its result (a completed one
-//! followed to the task's final answer) is reported to the agent's home. A send that reports
-//! nothing still keeps the bot's work and its durable record until the turn ends. The rearm side
-//! (`rearm.rs`) re-attaches the same watches after a restart.
+//! followed to the task's final answer) is reported to the agent's home, once: the report consumes
+//! the watch. A send that reports nothing still keeps the bot's work and its durable record until
+//! the turn ends. The rearm side (`rearm.rs`) re-attaches the same watches after a restart.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,13 +15,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
-use super::chain::Answer;
-use super::follow::{FINAL_POLL, FINAL_SETTLE, FinishFn, Follow, FollowArgs, FollowHost, InterimFn, RuntimeView};
-use super::host::TaskReportHost;
+use super::follow::{FINAL_POLL, FINAL_SETTLE, FinishFn, Follow, FollowArgs, FollowHost, RuntimeView};
+use super::host::{LiveWatch, TaskReportHost};
 use super::rearm::{REPORT_RETRY_DELAYS, RearmHost, deliver_with_retries};
 use super::{progress_run_id, turn_report_run_id};
 use crate::bots::delivery::queue::WatchError;
-use crate::memory::cycles::requests::spawn_work;
+use crate::memory::cycles::requests::{spawn_work, wait};
 
 /// Why a send of a task session created with `notify: false` reports nothing back.
 pub const NOTIFY_OFF_REASON: &str = "this agent task session was created with notify: false, so its turns do not report back";
@@ -142,8 +141,8 @@ pub struct Submission {
     pub meta: Map<String, Value>,
     /// The sender follows the turn's end (Node's `onSettled`); a send that reports nothing does not.
     pub settled: bool,
-    /// `follow(submissionId)`: the turn that answers runs under another submission id (a room's),
-    /// and the send's durable watch follows it; only a send that reports.
+    /// `follow(submissionId)`: the turn that answers runs under another submission id (a room's): the send, and the durable
+    /// watch of one that reports, follow it.
     pub follow: Option<SubmissionFollow>,
 }
 
@@ -214,7 +213,7 @@ impl TaskSends {
 
     /// `deliver(agentId, payload)` once, no retry (create's "Started" line).
     pub async fn deliver_once(&self, agent_id: &str, payload: Value) -> Result<(), String> {
-        RearmHost::deliver(&*self.host, agent_id, payload).await
+        RearmHost::deliver(&*self.host, agent_id, payload).await.map(|_| ())
     }
 
     /// `watchTurn`: stores the durable watch of turn `id` before it can start; a turn whose watch
@@ -301,6 +300,7 @@ impl TaskSends {
             sends: Arc::clone(self),
             session_id: session_id.to_owned(),
             id: id.clone(),
+            turn_id: Arc::new(Mutex::new(id.clone())),
             origin: origin.clone(),
             before_report,
             notify,
@@ -309,8 +309,12 @@ impl TaskSends {
             subscription: Mutex::new(None),
             owning: AtomicBool::new(true),
             recorded: AtomicBool::new(false),
+            done: AtomicBool::new(false),
             reported_approval: Mutex::new(None),
         });
+        if notify {
+            self.host.live_watches().attach(&id, Arc::<SendTurn>::downgrade(&turn));
+        }
         let accepted = match turn.submit(prompt, through).await {
             Ok(accepted) => accepted,
             Err(error) => {
@@ -339,6 +343,8 @@ struct SendTurn {
     sends: Arc<TaskSends>,
     session_id: String,
     id: String,
+    /// The submission whose turn answers: the send's own, or the one that took it ([`Submission::follow`]).
+    turn_id: Arc<Mutex<String>>,
     origin: Origin,
     /// `beforeReport`: reports wait until it reads true.
     before_report: Option<tokio::sync::watch::Receiver<bool>>,
@@ -350,6 +356,8 @@ struct SendTurn {
     owning: AtomicBool,
     /// The work's durable record was written (a send that reports nothing).
     recorded: AtomicBool,
+    /// The send's report is had (by its turn's end or the session's own report) or its watch is gone: it ends.
+    done: AtomicBool,
     /// The approval wait last reported.
     reported_approval: Mutex<Option<String>>,
 }
@@ -357,6 +365,10 @@ struct SendTurn {
 impl SendTurn {
     fn host(&self) -> &Arc<TaskReportHost> {
         &self.sends.host
+    }
+
+    fn turn_id(&self) -> String {
+        self.turn_id.lock().expect("send turn").clone()
     }
 
     /// The runtime and the intake: the runtime's state changes re-check the follow; the prompt
@@ -379,18 +391,33 @@ impl SendTurn {
                     }
                 }
             });
-            *self.subscription.lock().expect("send subscription") = Some(forward.abort_handle());
+            let mut subscription = self.subscription.lock().expect("send subscription");
+            // `release` marks the send done before it takes the subscription and the runtime under their locks.
+            if self.done.load(Ordering::SeqCst) {
+                forward.abort();
+            } else {
+                *subscription = Some(forward.abort_handle());
+            }
         }
-        *self.runtime.lock().expect("send runtime") = runtime;
+        {
+            let mut held = self.runtime.lock().expect("send runtime");
+            if !self.done.load(Ordering::SeqCst) {
+                *held = runtime;
+            }
+        }
         let origin = &self.origin;
-        let follow: Option<SubmissionFollow> = self.notify.then(|| {
-            let (home, id) = (self.host().home().clone(), self.id.clone());
-            Arc::new(move |submission_id: String| {
-                let (home, id) = (home.clone(), id.clone());
-                Box::pin(async move { home.follow(&id, &submission_id).await }) as BoxFuture<'static, Result<(), String>>
-            }) as SubmissionFollow
+        let (home, id, turn_id, notify) = (self.host().home().clone(), self.id.clone(), Arc::clone(&self.turn_id), self.notify);
+        let follow: SubmissionFollow = Arc::new(move |submission_id: String| {
+            let (home, id, turn_id) = (home.clone(), id.clone(), Arc::clone(&turn_id));
+            Box::pin(async move {
+                if notify {
+                    home.follow(&id, &submission_id).await?;
+                }
+                *turn_id.lock().expect("send turn") = submission_id;
+                Ok(())
+            })
         });
-        let submission = Submission { hop: origin.hop, bot_chain: origin.bot_chain.clone(), meta: sender_meta(origin), settled: true, follow };
+        let submission = Submission { hop: origin.hop, bot_chain: origin.bot_chain.clone(), meta: sender_meta(origin), settled: true, follow: Some(follow) };
         if let Some(through) = through {
             return through.submit(&self.session_id, prompt.clone(), &self.id, submission).await;
         }
@@ -412,28 +439,29 @@ impl SendTurn {
         };
         {
             let mut reported = self.reported_approval.lock().expect("reported approval");
-            if reported.as_deref() == Some(approval.as_str()) || runtime.queued_ids().contains(&self.id) {
+            if reported.as_deref() == Some(approval.as_str()) || runtime.queued_ids().contains(&self.turn_id()) {
                 return;
             }
             *reported = Some(approval.clone());
         }
-        self.report_with("blocked", "", &approval, "").await;
+        if let Err(error) = self.deliver_report_with("blocked", "", &approval, "").await {
+            mixdog_rt::node_stderr!("mixdog task sessions: report of {} failed: {error}", self.session_id);
+        }
     }
 
-    /// A check on the watcher itself must return to its receive loop instead of cancelling its own delivery.
-    fn unwatch(&self) -> bool {
-        if let Some(subscription) = self.subscription.lock().expect("send subscription").take() {
-            if tokio::task::try_id() == Some(subscription.id()) {
-                return true;
-            }
+    /// Ends the runtime subscription. A check on the watcher itself must return to its receive loop instead of cancelling its
+    /// own delivery.
+    fn unwatch(&self) {
+        if let Some(subscription) = self.subscription.lock().expect("send subscription").take()
+            && tokio::task::try_id() != Some(subscription.id())
+        {
             subscription.abort();
         }
-        false
     }
 
     async fn abandon(&self, notify: bool) {
         self.unwatch();
-        self.disown(std::slice::from_ref(&self.id)).await;
+        self.disown().await;
         if notify {
             self.drop_watch().await;
         }
@@ -467,27 +495,24 @@ impl SendTurn {
         }
     }
 
-    /// `work.disown(ids)`: the work of every send `ids` the turn answered ends; one write drops
-    /// their records.
-    async fn disown(&self, ids: &[String]) {
+    /// `work.disown(ids)`: the send's work ends, and its durable record with it.
+    async fn disown(&self) {
         self.owning.store(false, Ordering::SeqCst);
-        for done in ids {
-            self.host().end_bot_work(done);
-        }
-        if (self.recorded.load(Ordering::SeqCst) || ids.len() > 1)
-            && let Err(error) = self.host().home().disown_all(ids.to_vec()).await
+        self.host().end_bot_work(&self.id);
+        if self.recorded.load(Ordering::SeqCst)
+            && let Err(error) = self.host().home().disown_all(vec![self.id.clone()]).await
         {
             mixdog_rt::node_stderr!("mixdog task sessions: recording the work of {} failed: {error}", self.session_id);
         }
     }
 
-    /// The report of `status` (`sendReporter.deliverReport`): a progress update (`working`)
-    /// names its answer; an end names the watch and brings the turn's files unless text only.
-    async fn deliver_report(&self, status: &str, text: &str, answer_id: &str) -> Result<(), String> {
+    /// The report of `status` (`sendReporter.deliverReport`): an end names the watch, is queued only while that
+    /// watch is stored, and brings the turn's files unless text only. Whether it was queued.
+    async fn deliver_report(&self, status: &str, text: &str, answer_id: &str) -> Result<bool, String> {
         self.deliver_report_with(status, text, "", answer_id).await
     }
 
-    async fn deliver_report_with(&self, status: &str, text: &str, approval_id: &str, answer_id: &str) -> Result<(), String> {
+    async fn deliver_report_with(&self, status: &str, text: &str, approval_id: &str, answer_id: &str) -> Result<bool, String> {
         if let Some(mut ready) = self.before_report.clone() {
             // A gate dropped unopened (the create failed after the turn was taken) holds nothing back.
             let _ = ready.wait_for(|open| *open).await;
@@ -508,87 +533,104 @@ impl SendTurn {
         if self.host().is_room_member_session(&origin.session_id) {
             payload.insert("from".into(), json!(origin.session_id));
         }
-        if status == "working" {
-            payload.insert("progressWatchId".into(), json!(self.id));
-            payload.insert("answerId".into(), json!(answer_id));
-        } else if status != "blocked" {
+        if status != "blocked" {
             payload.insert("watchId".into(), json!(self.id));
             if !answer_id.is_empty() {
                 payload.insert("progressRunId".into(), json!(progress_run_id(session, answer_id)));
             }
             if !origin.text_only {
-                let runtime = self.runtime.lock().expect("send runtime").clone();
-                payload.extend(self.host().artifact_fields(session, &self.id, runtime.as_ref()).await);
+                payload.extend(self.host().artifact_fields(session, &self.turn_id()).await);
             }
         }
         deliver_with_retries(&**self.host(), &self.sends.retry_delays, &origin.agent_id, session, Value::Object(payload)).await
     }
 
-    /// `report`: [`Self::deliver_report`], its failure logged.
-    async fn report(&self, status: &str, text: &str, answer_id: &str) {
-        self.report_with(status, text, "", answer_id).await;
-    }
-
-    async fn report_with(&self, status: &str, text: &str, approval_id: &str, answer_id: &str) {
-        if let Err(error) = self.deliver_report_with(status, text, approval_id, answer_id).await {
-            mixdog_rt::node_stderr!("mixdog task sessions: report of {} failed: {error}", self.session_id);
+    /// The send's end `status` reported until it is had, a poll apart, or until the send ends otherwise.
+    async fn report_until_had(&self, status: &str, text: &str) {
+        while !self.done.load(Ordering::SeqCst) {
+            match self.deliver_report(status, text, "").await {
+                Ok(_) => return,
+                Err(error) => {
+                    mixdog_rt::node_stderr!("mixdog task sessions: report of {} failed, tried again later: {error}", self.session_id);
+                    wait(FollowHost::timer(&**self.host()).as_ref(), self.sends.poll).await;
+                }
+            }
         }
     }
 
-    /// `settleTurn`: a failed or cancelled turn ends at once; a completed one ends with the
-    /// task's final answer (`followToFinal`), each other answer of its chain a progress update.
+    /// The send ends: its follow stops, the runtime subscription and the runtime go, and the work is the agent's no
+    /// more. Its report is had, by this send or another delivery, or its watch is gone.
+    fn release(&self) {
+        self.done.store(true, Ordering::SeqCst);
+        // The follow's callbacks hold this send: taken here, the two do not keep each other, and the session's runtime, alive.
+        let follow = self.follow.lock().expect("send follow").take();
+        if let Some(follow) = follow {
+            follow.stop();
+        }
+        self.unwatch();
+        self.owning.store(false, Ordering::SeqCst);
+        self.host().end_bot_work(&self.id);
+        self.runtime.lock().expect("send runtime").take();
+        self.host().live_watches().detach(&self.id);
+    }
+
+    /// `settleTurn`: a failed or cancelled turn ends at once; a completed one ends with the task's final answer
+    /// (`followToFinal`).
     async fn settle(self: &Arc<Self>, end: TurnEnd) {
-        let ids = vec![self.id.clone()];
+        if self.done.load(Ordering::SeqCst) {
+            return;
+        }
         if end.status != "completed" {
-            self.unwatch();
-            self.disown(&ids).await;
             if self.notify {
-                self.report(&end.status, &end.text, "").await;
+                self.report_until_had(&end.status, &end.text).await;
             }
+            self.release();
+            self.disown().await;
             return;
         }
         let finished = Arc::clone(self);
         let finish: FinishFn = Arc::new(move |status, text, answer_id| {
             let this = Arc::clone(&finished);
             Box::pin(async move {
-                // The follow's callbacks hold this send: taken here, the two do not keep each other, and the session's runtime, alive.
-                this.follow.lock().expect("send follow").take();
-                let on_watcher = this.unwatch();
-                let deliver = async move {
-                    this.disown(std::slice::from_ref(&this.id)).await;
-                    if this.notify {
-                        this.report(&status, &text, &answer_id).await;
-                    }
-                    this.runtime.lock().expect("send runtime").take();
-                };
-                if on_watcher {
-                    drop(spawn_work("task-send-finish", deliver));
-                } else {
-                    deliver.await;
+                if this.notify {
+                    this.deliver_report(&status, &text, &answer_id).await?;
                 }
+                this.release();
+                this.disown().await;
                 Ok(())
             })
         });
-        let interim: Option<InterimFn> = self.notify.then(|| {
-            let this = Arc::clone(self);
-            Arc::new(move |answer: Answer| -> BoxFuture<'static, Result<(), String>> {
-                let this = Arc::clone(&this);
-                Box::pin(async move { this.deliver_report("working", &answer.text, &answer.id).await })
-            }) as InterimFn
-        });
         let args = FollowArgs {
             session_id: self.session_id.clone(),
-            run_id: self.id.clone(),
+            run_id: self.turn_id(),
             runtime: self.runtime.lock().expect("send runtime").clone(),
             immediate: Some((end.status, end.text)),
             wake_owed: false,
             finish,
-            interim,
-            progressed_through: String::new(),
         };
         let host: Arc<dyn FollowHost> = self.sends.host.clone();
         let follow = Follow::new(host, args, self.sends.settle, self.sends.poll);
-        *self.follow.lock().expect("send follow") = Some(Arc::clone(&follow));
+        {
+            let mut slot = self.follow.lock().expect("send follow");
+            // `release` marks the send done before it takes the follow under this lock.
+            if self.done.load(Ordering::SeqCst) {
+                return;
+            }
+            *slot = Some(Arc::clone(&follow));
+        }
         follow.check().await;
+    }
+}
+
+#[async_trait]
+impl LiveWatch for SendTurn {
+    fn ended(&self) {
+        self.release();
+    }
+
+    async fn report(&self, text: &str, answer_id: &str) -> Result<bool, String> {
+        let queued = self.deliver_report("completed", text, answer_id).await?;
+        self.release();
+        Ok(queued)
     }
 }

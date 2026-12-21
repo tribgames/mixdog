@@ -5550,6 +5550,7 @@
   "restored over your edits": "über Ihre Änderungen hinweg zurückgesetzt",
   "Restoring files…": "Dateien werden wiederhergestellt…",
   "Restoring it would overwrite other content": "Wiederherstellen würde andere Inhalte überschreiben",
+  "Result delivery": "Ergebnisübergabe",
   "Result limit reached.": "Ergebnislimit erreicht.",
   "result not delivered": "Ergebnis nicht zugestellt",
   "Result of {{call}}": "Ergebnis von {{call}}",

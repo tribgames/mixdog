@@ -139,7 +139,7 @@ async fn a_background_job_a_gone_runtime_left_running_ends_as_failed_and_its_own
 
 /// Every shell job an earlier runtime left holds its launcher's turn loop until the restart's reconcile has decided it: a lost
 /// one is told and let go, and one that waited for capacity and never started (no record of a process) is let go too. One still
-/// alive holds on until a later probe finds its process gone.
+/// alive holds on until a later probe finds its process gone: its owner is told as of a lost one, once, and then it is let go.
 #[tokio::test]
 async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_its_process_lives() {
     use mixdog_core_api::work_provenance::WorkProvenance;
@@ -192,6 +192,8 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
     rig.runtime.reconcile_lost_jobs(Arc::new(move |pid: u32| pid == live && probe.load(std::sync::atomic::Ordering::SeqCst))).await;
     assert_eq!(told.0.lock().unwrap().len(), 1, "the lost one is told");
     assert_eq!(holding(), ["task-elsewhere"], "the one still alive holds on");
+    let owner = ThreadId::from("t");
+    assert_eq!(rig.runtime.held_by(&owner).await, Some(vec!["task-elsewhere".to_owned()]), "its completion is still to come");
 
     elsewhere.store(false, std::sync::atomic::Ordering::SeqCst);
     tokio::time::pause();
@@ -200,6 +202,16 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
         released.notified().await;
     }
     assert_eq!(provenance.released_at("task-elsewhere"), Some(golden_ms()), "let go of when a probe found its process gone");
+    let told_of = || told.0.lock().unwrap().iter().map(|(owner, what, _)| format!("{owner} {what}")).collect::<Vec<_>>();
+    let both = ["t shell/task-lost/failed", "t shell/task-elsewhere/failed"];
+    assert_eq!(told_of(), both, "told before it was let go of");
+    let text = told.0.lock().unwrap()[1].2.clone();
+    assert!(text.contains("<summary>Shell task failed (exit n/a): sleep 9</summary>") && text.contains("its outcome was lost"), "{text}");
+    let read = body(rig.task.call(&ctx(&rig, "c1"), serde_json::json!({"action": "read", "task_id": "task-elsewhere"})).await);
+    assert!(read.contains("\nstatus: failed\n"), "{read}");
+    assert_eq!(rig.runtime.held_by(&owner).await, Some(Vec::new()));
+    rig.runtime.reconcile_lost_jobs(Arc::new(|_: u32| false)).await;
+    assert_eq!(told_of(), both, "its record says it ended: a later pass tells nothing");
 }
 
 /// A session lets go of a completion's receipt once no producer holds the execution, and the shell runtime lists what it

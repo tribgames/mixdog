@@ -326,6 +326,8 @@ function localizedToolActivityUnit(category: string, done: string, noun: string)
       return t('Session creation');
     case 'Setup|Sent to|session':
       return t('Session message');
+    case 'Setup|Sent|report':
+      return t('Result delivery');
     case 'Setup|Checked|session':
       return t('Session status');
     case 'Setup|Renamed|session':
@@ -563,6 +565,8 @@ function toolActivityRowVerb(category: string, done: string, noun: string, apply
     case 'Agent|Failed|agent':
     case 'Agent|Cancelled|agent':
     case 'Agent|Ended|agent':
+    // A session's report shares the verb only: it counts as its own unit, never as an agent call.
+    case 'Setup|Sent|report':
       return t('Agent');
     case 'Task|Checked|task':
     case 'Task|Waited for|task':

@@ -138,6 +138,9 @@ async fn the_send_reports_home() {
         let (sent_runtime, home_runtime) =
             (directory.report_runtime(&target).await.expect("the target's runtime"), directory.report_runtime(&caller).await.expect("the home's runtime"));
         let (mut sent_changes, mut home_changes) = (sent_runtime.subscribe(), home_runtime.subscribe());
+        let opened = mixdog_core_api::call::CallContext::internal("test");
+        let target_handle = directory.open_handle(&target, &opened).await.expect("the target");
+        let home_handle = directory.open_handle(&caller, &opened).await.expect("the home");
 
         let tool = core.real.tool_pool.iter().find(|tool| tool.spec().name == "session").expect("the composed core has the session tool");
         let ctx = ToolContext {
@@ -165,7 +168,7 @@ async fn the_send_reports_home() {
 
         // The sent turn runs to its end, on its final answer.
         loop {
-            let messages = directory.session_messages(&target).await.unwrap().unwrap_or_default();
+            let messages = target_handle.model_messages(None).await.unwrap();
             if !sent_runtime.busy() && messages.iter().any(|m| m["role"] == "assistant" && m["content"].to_string().contains(&final_text)) {
                 break;
             }
@@ -174,7 +177,7 @@ async fn the_send_reports_home() {
         }
         // Its report reaches the bot's home chat, carrying that final answer (the bot's own reply to it says something else).
         loop {
-            let home = directory.session_messages(&caller).await.unwrap().unwrap_or_default();
+            let home = home_handle.model_messages(None).await.unwrap();
             if home.iter().any(|m| m["content"].to_string().contains(&final_text)) {
                 break;
             }

@@ -362,7 +362,7 @@ async fn an_agent_message_needs_a_run_id_and_text() {
 #[tokio::test(start_paused = true)]
 async fn a_finished_task_report_posts_and_wakes_the_agent_once() {
     let r = rig();
-    assert_eq!(r.delivery.enqueue_task("critic", &report("t1", "done")).await.unwrap(), CRITIC);
+    assert_eq!(r.delivery.enqueue_task("critic", &report("t1", "done")).await.unwrap(), (CRITIC.to_owned(), true));
     r.quiesce(CRITIC).await;
     assert_eq!(r.posted(CRITIC), vec![message_id_of("t1")]);
     let wakes = r.wakes();
@@ -521,16 +521,37 @@ async fn the_users_own_message_in_a_home_starts_its_round_trips_over() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_add_notes_the_progressed_turn_and_drops_the_named_watches_in_one_write() {
+async fn an_add_drops_only_the_named_watches_in_the_same_write() {
     let r = rig();
     for run_id in ["w1", "w2"] {
         let watch = json!({"runId": run_id, "agentId": "critic", "homeSessionId": "home", "taskSessionId": "sess_a", "title": "Task"});
         r.queue.watch(watch, Vec::new()).await.unwrap();
     }
     let item = json!({"kind": "agent-message", "runId": "x", "text": "hi"});
-    let options = AddOptions { progressed: Some(("w1".to_owned(), "turn1".to_owned())), unwatch: vec!["w2".to_owned()], ..AddOptions::default() };
+    let options = AddOptions { unwatch: vec!["w2".to_owned()], ..AddOptions::default() };
     r.queue.add("home", item, options).await.unwrap();
     let watches = r.queue.watches().await.unwrap();
     assert_eq!(watches.len(), 1);
-    assert_eq!((watches[0]["runId"].as_str(), watches[0]["progressed"].as_str()), (Some("w1"), Some("turn1")));
+    assert_eq!(watches[0]["runId"], "w1");
+}
+
+/// A report that ends a send is queued only while that send's watch is stored, and consumes it in the same write: of two
+/// deliveries racing for one watch (the session's own report and its turn's end) exactly one is queued, and nothing after.
+#[tokio::test(start_paused = true)]
+async fn a_final_report_is_queued_once_while_its_watch_is_stored() {
+    let r = rig();
+    let watch = json!({"runId": "w1", "agentId": "critic", "homeSessionId": CRITIC, "taskSessionId": "sess_task_1", "title": "Task"});
+    r.queue.watch(watch, Vec::new()).await.unwrap();
+    let ending = |run_id: &str| TaskReport { watch_id: "w1".to_owned(), ..report(run_id, "completed") };
+    let (explicit, automatic) = (ending("sess_task_1_explicit_end"), ending("sess_task_1_turn_end"));
+    let (first, second) = tokio::join!(r.delivery.enqueue_task("critic", &explicit), r.delivery.enqueue_task("critic", &automatic));
+    let queued = [first.unwrap().1, second.unwrap().1];
+    assert_eq!(queued.iter().filter(|queued| **queued).count(), 1, "{queued:?}");
+    assert!(r.queue.watches().await.unwrap().is_empty(), "the queued one consumed the watch");
+    assert_eq!(r.delivery.enqueue_task("critic", &ending("sess_task_1_late_end")).await.unwrap(), (CRITIC.to_owned(), false));
+    assert_eq!(
+        r.delivery.enqueue_task("critic", &report("started", "started")).await.unwrap(),
+        (CRITIC.to_owned(), true),
+        "a report ending no send claims nothing"
+    );
 }

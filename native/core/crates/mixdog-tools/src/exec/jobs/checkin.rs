@@ -13,6 +13,14 @@ pub const CHECK_IN_FIRST_MS: u64 = 10 * 60_000;
 pub const CHECK_IN_LONGEST_MS: u64 = 80 * 60_000;
 /// The status a check-in's notification carries: the task is not over.
 pub const CHECK_IN_STATUS: &str = "check-in";
+/// Between the job's id and the time, in the execution id of its check-in.
+const CHECK_IN_MARK: &str = ":check-in:";
+
+/// The job whose check-in `execution_id` is; `None` for any other execution.
+pub fn checked_in_job(execution_id: &str) -> Option<&str> {
+    let (job, at) = execution_id.rsplit_once(CHECK_IN_MARK)?;
+    (!job.is_empty() && at.parse::<u64>().is_ok()).then_some(job)
+}
 
 /// The silence the next check-in waits for after `sent` check-ins since the owner's user last sent a turn.
 pub fn check_in_interval_ms(sent: u32) -> u64 {
@@ -178,7 +186,7 @@ impl ExecRuntime {
             return CheckInPass::Again(interval);
         }
         let Some((job, silent_ms, _)) = silent.iter().find(|(job, ..)| job.id == quietest.task_id) else { return CheckInPass::Done };
-        let task_id = format!("{}:check-in:{now}", job.id);
+        let task_id = format!("{}{CHECK_IN_MARK}{now}", job.id);
         {
             let mut state = job.state();
             if state.finished {

@@ -4688,12 +4688,17 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let live_slot = mixdog_services::bots::delivery::env::LiveSlot::new();
     live_slot.set(Some(live_surface.clone()));
     let scheduler_clock: Arc<dyn mixdog_services::scheduler::Clock> = Arc::new(mixdog_services::scheduler::SystemClock);
+    // The report follows of this process; the watch store ends the follow of every watch a write removes.
+    let live_watches = Arc::new(mixdog_services::task_reports::host::LiveWatches::default());
     let routine_queue = Arc::new(mixdog_services::bots::delivery::queue::RoutineResultQueue::new(
         mixdog_services::bots::state_json::StateJson::new(b.data_dir.join("routine-results.json"), b.tokens.durability_io),
         mixdog_services::bots::delivery::queue::HOME_QUEUE_LIMIT,
         mixdog_services::bots::delivery::queue::QUEUE_CAPS,
         scheduler_clock.clone(),
-        mixdog_core_session::session::delegated_host::HostHandoffs::new(delegated.clone()),
+        Arc::new(mixdog_services::task_reports::host::WatchEnds {
+            handoffs: mixdog_core_session::session::delegated_host::HostHandoffs::new(delegated.clone()),
+            live: live_watches.clone(),
+        }),
     ));
     // Node's `agentRoomHost()` registry: the delivery asks it on every relay, and it refuses with Node's text while no host is registered. The rooms stack below
     // registers its `MemberRelay` once the rooms are recovered, and `Real::runtime_stop_steps` unregisters it (the desktop service's dispose in Node).
@@ -5894,7 +5899,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // there; the watches an earlier process left are re-attached at start. The same `BotWork` the list overlay reads; the `session` tool's send reports through it.
     {
         let pending_queue = pending_rows(&directory, clock.clone()).queue;
-        let report_host = mixdog_services::task_reports::host::TaskReportHost::new(
+        let report_host = mixdog_services::task_reports::host::TaskReportHost::with_live(
             Arc::new(home_delivery.clone()),
             Arc::new(mixdog_core::run_host::task_report_store::DirectoryReportSessions {
                 directory: directory.clone(),
@@ -5914,6 +5919,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             }),
             bot_work.clone(),
             Arc::new(mixdog_services::bots::delivery::env::SleepRetry),
+            live_watches,
         );
         let process_token = uuid::Uuid::now_v7().to_string();
         let tasks = mixdog_services::task_reports::send::TaskSends::new(

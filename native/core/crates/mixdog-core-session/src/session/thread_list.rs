@@ -1729,6 +1729,14 @@ mod tests {
         fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<crate::session::seams::StoredUndoRead, CoreError> {
             self.inner.undo_history(lane, id, shown)
         }
+        fn own_messages(
+            &self,
+            lane: &InLane<InteractiveIo>,
+            id: &ThreadId,
+            span: mixdog_store::sqlite::rewind::MessageSpan,
+        ) -> Result<crate::session::seams::StoredMessages, CoreError> {
+            self.inner.own_messages(lane, id, span)
+        }
         fn thread_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<crate::session::seams::StoredOp>, CoreError> {
             self.inner.thread_op(lane, id, op)
         }

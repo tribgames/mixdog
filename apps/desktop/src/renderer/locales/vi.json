@@ -5478,6 +5478,7 @@
   "restored over your edits": "đã khôi phục đè lên chỉnh sửa của bạn",
   "Restoring files…": "Đang khôi phục tệp…",
   "Restoring it would overwrite other content": "Khôi phục sẽ ghi đè nội dung khác",
+  "Result delivery": "Gửi kết quả",
   "Result limit reached.": "Đã đạt giới hạn kết quả.",
   "result not delivered": "chưa gửi được kết quả",
   "Result of {{call}}": "Kết quả của {{call}}",

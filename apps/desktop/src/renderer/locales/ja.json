@@ -5478,6 +5478,7 @@
   "restored over your edits": "手動の変更を上書きして戻しました",
   "Restoring files…": "ファイルを復元中…",
   "Restoring it would overwrite other content": "復元すると他の内容を上書きします",
+  "Result delivery": "結果の送信",
   "Result limit reached.": "結果の上限に達しました。",
   "result not delivered": "結果を配信できませんでした",
   "Result of {{call}}": "{{call}} の結果",

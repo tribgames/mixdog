@@ -266,6 +266,122 @@ async fn a_turns_compaction_is_stored_with_its_fold_marked_owed() {
     assert_eq!(mark(&reopened), Some(json!(true)), "the stored compaction carries its mark");
 }
 
+/// A compaction takes a send's rows out of the model context, never out of the log its chain is read from: the rows followed
+/// through it and those read after it tell the same chain. A call's result amended below what was read, and the wake of its
+/// job's completion, are of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sends_chain_reads_the_same_through_a_compaction() {
+    use mixdog_services::task_reports::rows::ChainRows;
+    use mixdog_tools::exec::TaskNotifier;
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let result = |meta: Value| json!({ "role": "tool", "toolCallId": "c1", "content": "in the background", "toolMeta": meta });
+    let provisional = result(json!({}));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = runs.clone();
+    let ran = |count: usize| runs.load(std::sync::atomic::Ordering::SeqCst) == count;
+    rig.set_script(Arc::new(move |run| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let provisional = provisional.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let ends = |text: &str| json!({ "role": "assistant", "content": text, "meta": { "transcript": { "at": 50, "completion": { "status": "done" } } } });
+            if run.input_body["meta"]["source"] == "task-notification" {
+                run.port.commit_item(visible_row("verdict", "assistant", ends("It passed."))).await.expect("the verdict");
+            } else {
+                let call = json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "c1", "name": "shell", "arguments": {} }] });
+                run.port.commit_item(visible_row("call", "assistant", call)).await.expect("the call");
+                run.port.commit_item(visible_row("result", "tool", provisional)).await.expect("its result");
+                run.port.commit_item(visible_row("interim", "assistant", ends("It runs."))).await.expect("the answer");
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    let send = json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "run it", "options": { "clientSubmissionId": "r1" } } });
+    handle.request(request("turn/start", send, "op-1")).await.expect("turn/start");
+    eventually_on!(&[&handle.cell.stepped], || (ran(1) && settled_idle(&handle)).then_some(())).await;
+    let mut followed = ChainRows::new("r1");
+    assert!(directory.read_chain(&id, &mut followed).await.expect("the log"));
+    assert!(followed.chain().expect("the send's chain").task_ids.is_empty(), "its result names no job yet");
+
+    let named = result(json!({ "code": "shell-report", "executionId": "job-1" }));
+    let amend = CoreRequest {
+        method: Method("thread/reactions/apply"),
+        params: json!({ "threadId": id, "iid": "result", "refs": [], "body": named, "items": [] }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    handle.request(amend).await.expect("the result is amended");
+    let snapshot: Vec<ItemId> = directory.model_context(&id).read().await.expect("context").into_iter().map(|(iid, _)| iid).collect();
+    directory.commit_compaction(&id, snapshot, compaction_record("sum1", 9_000, 0), None).await.expect("a compaction between turns");
+    let context = directory.model_context(&id).read().await.expect("context");
+    assert_eq!(context.iter().map(|(iid, _)| iid.as_str()).collect::<Vec<_>>(), ["sum1"]);
+    directory.finished(&id, "shell", "job-1", "completed", "The shell finished.".into()).await;
+    eventually_on!(&[&handle.cell.stepped], || (ran(2) && settled_idle(&handle)).then_some(())).await;
+
+    let mut attached = ChainRows::new("r1");
+    for rows in [&mut followed, &mut attached] {
+        assert!(directory.read_chain(&id, rows).await.expect("the log"));
+        let chain = rows.chain().expect("the send's chain");
+        assert!(chain.task_ids.contains("job-1") && !chain.ambiguous, "{chain:?}");
+        assert_eq!(chain.answers.iter().map(|answer| answer.text.as_str()).collect::<Vec<_>>(), ["It runs.", "It passed."]);
+        assert_eq!(chain.answers.last().map(|answer| &answer.id), Some(&chain.last));
+    }
+    let messages = directory.messages_since_submission(&id, "r1").await.expect("the log");
+    assert_eq!((messages.len(), messages[2]["toolMeta"]["executionId"].as_str()), (6, Some("job-1")), "{messages:?}");
+}
+
+/// The report watchers read a session through its unload: its log is read whole without loading it again, and the runtime view
+/// made before is that of its next load. A deleted session is told gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_reads_an_unloaded_session_without_loading_it_and_tells_a_deleted_one() {
+    use mixdog_services::task_reports::rows::ChainRows;
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = Arc::new(SessionDirectory::new(rig.deps_on(real_store(data.path()).await)));
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    let send =
+        |op: &str| request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": "go", "options": { "clientSubmissionId": op } } }), op);
+    handle.request(send("r1")).await.expect("turn/start");
+    eventually_on!(&[&handle.cell.stepped], || (settled_idle(&handle) && rows(&handle).len() == 2).then_some(())).await;
+    let runtime = directory.report_runtime(&id).await.expect("the runtime");
+    subscribe(&handle);
+    left_idle(&handle).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&id).is_none().then_some(())).await;
+
+    let mut chain = ChainRows::new("r1");
+    assert!(directory.read_chain(&id, &mut chain).await.expect("the log"));
+    assert!(chain.named_at().is_some() && !runtime.busy());
+    assert_eq!(directory.messages_since_submission(&id, "r1").await.expect("the log").len(), 2);
+    assert!(directory.handle(&id).is_none(), "the reads loaded nothing");
+
+    let release: Arc<tokio::sync::Notify> = Arc::default();
+    let gate = release.clone();
+    rig.set_script(Arc::new(move |run| {
+        let gate = gate.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            gate.notified().await;
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let again = directory.open_handle(&id, &connection()).await.expect("loaded again");
+    again.request(send("r2")).await.expect("turn/start");
+    eventually_on!(&[&again.cell.stepped], || (!idle(&again)).then_some(())).await;
+    assert!(runtime.busy(), "the turn of the session loaded again");
+    release.notify_one();
+    eventually_on!(&[&again.cell.stepped], || settled_idle(&again).then_some(())).await;
+
+    again.request(request("thread/delete", json!({ "threadId": id, "opId": "op-delete" }), "op-delete")).await.expect("thread/delete");
+    assert!(!directory.read_chain(&id, &mut chain).await.expect("known gone"));
+    assert!(directory.messages_since_submission(&id, "r1").await.expect("known gone").is_empty());
+}
+
 /// What a run folds its prompt on: whether its compaction is on disk, which the record's own ack does not say (a failed
 /// save keeps the record in memory). While the store refuses writes the run is told the compaction has not landed, and
 /// nothing of it is in the log; once the store takes writes again the fresh save lands it and the run is told so.

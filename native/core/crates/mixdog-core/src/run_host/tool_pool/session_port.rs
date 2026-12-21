@@ -34,6 +34,7 @@ use mixdog_rt::LaneToken;
 use mixdog_services::bots::beat::Change;
 use mixdog_services::bots::beat::HeartbeatStores;
 use mixdog_services::bots::beat::state::{suggestion_key, suggestion_line};
+use mixdog_services::task_reports::host::OwnReportError;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::session::ControlCall;
 use mixdog_tools::orch::session::ProjectRow;
@@ -462,6 +463,16 @@ impl DirectorySessionPort {
         if action == "bots" {
             let own = session_control::scoped_bot(&self.parts.callers.scope(&call.caller_thread).await, call.caller_thread.as_str());
             return Ok(super::session_bots::status(self.parts.bot_sources.as_ref(), self.parts.listing.as_ref(), &call.args, own).await.map_err(failed)?);
+        }
+        // A task session's own final report: the send it answers is resolved from the caller's session, never named.
+        if action == "report" {
+            let text = call.args.get("prompt").and_then(Value::as_str).unwrap_or_default();
+            let send = self.parts.send.get().map_err(failed)?;
+            return match send.tasks.host().report_own(call.caller_thread.as_str(), text).await {
+                Ok(sends) => Ok(json!({ "action": "report", "reported": true, "sendIds": sends })),
+                Err(error @ (OwnReportError::Unread(_) | OwnReportError::Failed(_))) => Err(ControlError::Port(failed(error.message()))),
+                Err(refusal) => Err(ControlError::Port(PortError::Refused { rule: "task-report".to_owned(), message: refusal.message() })),
+            };
         }
         if !matches!(action, "list" | "read" | "send" | "cancel" | "delete" | "status") {
             return Err(ControlError::Port(PortError::Unavailable {
