@@ -365,6 +365,8 @@ async fn build(
     } else {
         settings
     };
+    #[cfg(test)]
+    let settings = settings.with_relay_acceptance_min_wait(config.hooks.relay_acceptance_wait);
     let settings = settings.build();
     let mut builder = PeerConnectionBuilder::new()
         .with_configuration(rtc_config)

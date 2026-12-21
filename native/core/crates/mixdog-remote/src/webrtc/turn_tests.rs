@@ -738,6 +738,8 @@ impl TurnServer {
         let mut config = PeerConfig::new(vec![server]);
         config.udp_bind = vec!["127.0.0.1:0".to_owned()];
         config.hooks.relay_only = true;
+        // No better kind of pair can answer here, so nothing is gained by holding a relayed one back.
+        config.hooks.relay_acceptance_wait = Some(Duration::ZERO);
         config.hooks.turn_tls = Some(Arc::clone(&self.roots));
         // The phone signals an IP candidate only; no mDNS socket is needed on either side.
         config.hooks.mdns_socket = Some(|| Err(std::io::Error::from(std::io::ErrorKind::HostUnreachable)));
@@ -1489,6 +1491,8 @@ async fn a_lost_udp_socket_retires_its_relay_and_the_desktop_moves_to_the_tcp_re
     let server = TurnServer::start(Script::default()).await;
     let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut config = server.desktop(&[&server.udp_url, &server.tcp_url]);
+    // The stack's own wait lets both relays answer before the better one, over UDP, is nominated.
+    config.hooks.relay_acceptance_wait = None;
     config.hooks.runtime = Some(Arc::new(BreakableUdp { inner: webrtc::runtime::TokioRuntime, broken: Arc::clone(&broken) }));
     let mut rig = Rig::start(config).await;
     rig.opened().await;

@@ -242,6 +242,8 @@ async fn exchange(gate: &Arc<GateHandler>, method: &str, target: &str, headers: 
     client.write_all(raw.as_bytes()).await.unwrap();
     let mut data = Vec::new();
     timeout(Duration::from_secs(10), client.read_to_end(&mut data)).await.expect("the connection answers").unwrap();
+    // The server's end lingers after its answer until the client closes.
+    drop(client);
     served.await.unwrap();
     let split = data.windows(4).position(|window| window == b"\r\n\r\n").expect("a head");
     let head = std::str::from_utf8(&data[..split]).unwrap();

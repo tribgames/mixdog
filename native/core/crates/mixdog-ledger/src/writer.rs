@@ -450,7 +450,7 @@ impl UsageWriter {
         build_budget: i64,
     ) -> Result<Arc<Self>> {
         let mut conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL")?;
+        conn.execute_batch(&format!("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous={}", mixdog_store::fsio::sqlite_synchronous()))?;
         prepare(&mut conn)?;
         bound_log(&conn)?;
         let (commands, receiver) = mpsc::sync_channel(QUEUE);

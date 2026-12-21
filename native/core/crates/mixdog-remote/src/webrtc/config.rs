@@ -64,6 +64,8 @@ pub(crate) struct PeerHooks {
     pub ice_timeouts: Option<(Option<std::time::Duration>, Option<std::time::Duration>, Option<std::time::Duration>)>,
     /// Gather relay candidates only, so a connection on one machine cannot open over a host pair.
     pub relay_only: bool,
+    /// How long a relayed pair that answered is held back from nomination (`None` keeps the stack's 2 s).
+    pub relay_acceptance_wait: Option<std::time::Duration>,
     /// How often an open carrier reads its pair's round trip and its SCTP counters (`None` keeps 2 s).
     pub stats_interval: Option<std::time::Duration>,
 }

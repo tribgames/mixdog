@@ -80,22 +80,24 @@ fn v3_ledger_with_split_routes() -> (tempfile::TempDir, PathBuf) {
     let path = dir.path().join("ledger.sqlite");
     {
         let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
         for script in mixdog_store::schema::sql::LEDGER_NEW_SCRIPTS {
-            conn.execute_batch(script).unwrap();
+            tx.execute_batch(script).unwrap();
         }
-        assert_eq!(classify(&conn).unwrap(), LedgerState::V3);
-        conn.execute("INSERT INTO usage_sessions(value) VALUES ('a'),('b')", []).unwrap();
+        assert_eq!(classify(&tx).unwrap(), LedgerState::V3);
+        tx.execute("INSERT INTO usage_sessions(value) VALUES ('a'),('b')", []).unwrap();
         // Routes 1..=3 carry counts 100, 200, 300; route 4 has none (the merged one already exists).
         for tokens in [Some(100), Some(200), Some(300), None] {
-            conn.execute("INSERT INTO usage_routes(signature) VALUES (?1)", [v3_route(tokens)]).unwrap();
+            tx.execute("INSERT INTO usage_routes(signature) VALUES (?1)", [v3_route(tokens)]).unwrap();
         }
         for i in 0..8u8 {
-            conn.execute(
+            tx.execute(
                 "INSERT INTO usage_events VALUES (?1, 1000, 20260101, ?2, ?3, 1,2,3,4,0.5,10)",
                 rusqlite::params![vec![0u8, i], 1 + i64::from(i % 4), 1 + i64::from(i % 2)],
             )
             .unwrap();
         }
+        tx.commit().unwrap();
         while !build_sums_step(&mut conn, 200).unwrap() {}
         assert_sums_match_events(&conn);
     }
@@ -170,16 +172,18 @@ fn dev_shape_upgrades_and_append_after_is_counted_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.sqlite");
     {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(LEDGER_V2_BASE).unwrap();
-        conn.execute_batch(LEDGER_V2_DEV).unwrap();
-        conn.execute_batch("PRAGMA user_version = 2").unwrap();
-        conn.execute("INSERT INTO usage_routes(signature) VALUES ('[\"p\",\"m\",\"k\",\"s\",\"provider\",null,\"live\",0]')", []).unwrap();
-        conn.execute("INSERT INTO usage_sessions(value) VALUES ('a'),('b')", []).unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(LEDGER_V2_BASE).unwrap();
+        tx.execute_batch(LEDGER_V2_DEV).unwrap();
+        tx.execute_batch("PRAGMA user_version = 2").unwrap();
+        tx.execute("INSERT INTO usage_routes(signature) VALUES ('[\"p\",\"m\",\"k\",\"s\",\"provider\",null,\"live\",0]')", []).unwrap();
+        tx.execute("INSERT INTO usage_sessions(value) VALUES ('a'),('b')", []).unwrap();
         for i in 0..5 {
-            conn.execute("INSERT INTO usage_events VALUES (?1, 1000, 20260101, 1, ?2, 1,2,3,4,0.5,10)", rusqlite::params![vec![1u8, i as u8], 1 + i % 2])
+            tx.execute("INSERT INTO usage_events VALUES (?1, 1000, 20260101, 1, ?2, 1,2,3,4,0.5,10)", rusqlite::params![vec![1u8, i as u8], 1 + i % 2])
                 .unwrap();
         }
+        tx.commit().unwrap();
     }
     let mut conn = upgrade_and_build(&path, Prepared::Upgraded(LedgerShape::Dev146));
     let record: UsageRecord = serde_json::from_value(serde_json::json!({
