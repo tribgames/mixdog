@@ -22,6 +22,19 @@ use super::whisper_owner::Os;
 
 pub(super) const WHISPER_PID: u32 = 2_147_480_001;
 
+/// OS-assigned ports `select_port` chose, still bound until the scripted server serves on one.
+static RESERVED: Mutex<Vec<std::net::TcpListener>> = Mutex::new(Vec::new());
+
+pub(super) fn hold_reserved(listener: std::net::TcpListener) {
+    RESERVED.lock().unwrap().push(listener);
+}
+
+fn take_reserved(port: u16) -> Option<std::net::TcpListener> {
+    let mut held = RESERVED.lock().unwrap();
+    let at = held.iter().position(|l| l.local_addr().is_ok_and(|a| a.port() == port))?;
+    Some(held.swap_remove(at))
+}
+
 fn stem(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
     name.strip_suffix(".exe").unwrap_or(name).to_owned()
@@ -233,7 +246,11 @@ impl ProcessManager for Scripted {
             let port: u16 = args[port_at.unwrap() + 1].parse().unwrap();
             let host = args[args.iter().position(|a| a == "--host").unwrap() + 1].clone();
             self.listener_port.store(u32::from(port), Ordering::SeqCst);
-            let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|e| ProcessError::Io { os_code: e.raw_os_error() })?;
+            let listener = match take_reserved(port) {
+                Some(held) => held.set_nonblocking(true).and_then(|()| tokio::net::TcpListener::from_std(held)),
+                None => tokio::net::TcpListener::bind((host.as_str(), port)).await,
+            }
+            .map_err(|e| ProcessError::Io { os_code: e.raw_os_error() })?;
             let task = tokio::spawn(serve(
                 listener,
                 self.requests_shared.clone(),

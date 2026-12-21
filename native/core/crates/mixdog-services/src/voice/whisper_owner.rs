@@ -38,7 +38,13 @@ pub fn select_port(host: &str, preferred: u16) -> Result<u16, String> {
     let reserve = |port: u16| -> std::io::Result<u16> {
         let ip = host.parse().map_err(std::io::Error::other)?;
         let listener = TcpListener::bind(SocketAddr::new(ip, port))?;
-        Ok(listener.local_addr()?.port())
+        let assigned = listener.local_addr()?.port();
+        // Test seam: the scripted server takes over an OS-assigned port still bound, so no parallel test can claim it in between.
+        #[cfg(test)]
+        if port == 0 {
+            super::whisper_test_support::hold_reserved(listener);
+        }
+        Ok(assigned)
     };
     match reserve(preferred) {
         Ok(port) => Ok(port),
