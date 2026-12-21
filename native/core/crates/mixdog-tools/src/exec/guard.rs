@@ -106,15 +106,17 @@ fn command_texts(command: &str) -> Vec<String> {
     texts
 }
 
-/// `text` without what the shell reads as data, read in one pass in source order: heredoc and here-string bodies, a `#` that
-/// starts a word (to the end of its line), and a PowerShell block comment (`<#` to `#>`, across lines), which reads as one space.
-/// None of them starts inside quotes or at an escaped character (a backslash escapes outside single quotes; for `powershell` a
-/// backtick does, and there is no heredoc), a comment's text opens no quote and no heredoc, and a heredoc body starts on the line
-/// after its `<<`. An unclosed one runs to the end.
+/// `text` without what the shell reads as data, read in one pass in source order: a `#` that starts a word (to the end of its
+/// line), and heredoc bodies for a POSIX shell or here-string bodies and block comments (`<#` to `#>`, across lines, read as one
+/// space) for `powershell`. None of them starts inside quotes or at an escaped character (a backslash escapes outside single
+/// quotes; for PowerShell a backtick does), and a comment's text opens no quote and no heredoc. A heredoc is opened by a `<<`
+/// outside arithmetic, its delimiter the word after it with quotes and escapes removed, and its body runs from the next line to a
+/// line that is exactly that word (after leading tabs for `<<-`); a here-string's ends at a line starting with its quote and `@`.
+/// An unclosed one runs to the end.
 fn without_data(text: &str, powershell: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<String>::new());
-    let (mut i, mut escaped, mut last_literal) = (0, false, false);
+    let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<(String, bool)>::new());
+    let (mut i, mut escaped, mut last_literal, mut arithmetic) = (0, false, false, 0usize);
     while i < chars.len() {
         let ch = chars[i];
         let literal = std::mem::take(&mut escaped);
@@ -132,49 +134,72 @@ fn without_data(text: &str, powershell: bool) -> String {
         } else if ch == '\n' && !heredocs.is_empty() {
             out.push(ch);
             i += 1;
-            for delimiter in heredocs.drain(..) {
+            for (delimiter, strip_tabs) in heredocs.drain(..) {
                 while i < chars.len() {
                     let end = (i..chars.len()).find(|&k| chars[k] == '\n').unwrap_or(chars.len());
                     let line: String = chars[i..end].iter().collect();
                     i = end + 1;
-                    if line.trim() == delimiter {
+                    if (if strip_tabs { line.trim_start_matches('\t') } else { line.as_str() }) == delimiter {
                         break;
                     }
                 }
             }
             continue;
-        } else if ch == '@'
+        } else if powershell
+            && ch == '@'
             && let Some(&q @ ('\'' | '"')) = chars.get(i + 1)
             && let Some(open_end) = (i + 2..chars.len()).find(|&k| chars[k] == '\n')
             && chars[i + 2..open_end].iter().all(|c| c.is_whitespace())
         {
-            let close = (open_end + 1..chars.len().saturating_sub(1))
-                .find(|&k| chars[k] == q && chars[k + 1] == '@' && chars[..k].iter().rev().take_while(|&&c| c != '\n').all(|&c| c == ' ' || c == '\t'));
+            let close = (open_end + 1..chars.len().saturating_sub(1)).find(|&k| chars[k - 1] == '\n' && chars[k] == q && chars[k + 1] == '@');
             out.extend(['@', q, q, '@']);
             i = close.map_or(chars.len(), |k| k + 2);
             continue;
         } else if ch == '\'' || ch == '"' {
             quote = Some(ch);
             out.push(ch);
-        } else if ch == '<' && chars.get(i + 1) == Some(&'#') {
+        } else if powershell && ch == '<' && chars.get(i + 1) == Some(&'#') {
             let Some(end) = (i + 2..chars.len().saturating_sub(1)).find(|&k| chars[k] == '#' && chars[k + 1] == '>') else { break };
             out.push(' ');
             i = end + 2;
             continue;
-        } else if !powershell && ch == '<' && chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') {
+        } else if !powershell && (ch == '(' || ch == ')') && chars.get(i + 1) == Some(&ch) && (ch == '(' || arithmetic > 0) {
+            arithmetic = if ch == '(' { arithmetic + 1 } else { arithmetic - 1 };
+            out.extend([ch, ch]);
+            i += 2;
+            continue;
+        } else if !powershell
+            && arithmetic == 0
+            && ch == '<'
+            && chars.get(i + 1) == Some(&'<')
+            && chars.get(i + 2) != Some(&'<')
+            && (i == 0 || chars[i - 1] != '<')
+        {
             let mut k = i + 2;
-            if chars.get(k) == Some(&'-') {
+            let strip_tabs = chars.get(k) == Some(&'-');
+            if strip_tabs {
                 k += 1;
             }
             while chars.get(k).is_some_and(|&c| c == ' ' || c == '\t') {
                 k += 1;
             }
-            if chars.get(k).is_some_and(|&c| c == '\'' || c == '"') {
+            let (mut delimiter, mut open) = (String::new(), None::<char>);
+            while let Some(&c) = chars.get(k) {
+                match open {
+                    Some(q) if c == q => open = None,
+                    Some(_) => delimiter.push(c),
+                    None if c == '\'' || c == '"' => open = Some(c),
+                    None if c == '\\' => {
+                        k += 1;
+                        delimiter.extend(chars.get(k));
+                    }
+                    None if c.is_whitespace() || ";&|<>()".contains(c) => break,
+                    None => delimiter.push(c),
+                }
                 k += 1;
             }
-            let delimiter: String = chars[k..].iter().take_while(|&&c| c.is_ascii_alphanumeric() || c == '_').collect();
-            if delimiter.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-                heredocs.push(delimiter);
+            if !delimiter.is_empty() {
+                heredocs.push((delimiter, strip_tabs));
             }
             out.push_str("<<");
             i += 2;
@@ -952,6 +977,16 @@ mod tests {
             ("gh pr comment 7 -b \"a\\\\\" && echo \"\\\\\"", Comment),
             ("gh -R --help pr merge 7", Delete),
             ("gh pr merge 7 -- --help", Delete),
+            ("echo @\"\n\"; gh pr merge 7", Delete),
+            ("true <# || gh pr merge 7", Delete),
+            ("cat <<EOF\n  EOF\necho \"\nEOF\ngh pr merge 7", Delete),
+            ("cat <<-EOF\n  EOF\n\tEOF\ngh pr merge 7", Delete),
+            ("cat <<EOF-1\nEOF\nEOF-1\ngh pr merge 7", Delete),
+            ("cat <<\\EOF\nx\nEOF\ngh pr merge 7", Delete),
+            ("cat <<\"EOF\"\nx\nEOF\ngh pr merge 7", Delete),
+            ("echo $((1<<2))\ngh pr merge 7", Delete),
+            ("gh pr comment 7 -b \\\\\"hi\"", Comment),
+            ("gh p\\r merge 7", Delete),
         ] {
             assert_eq!(gh_outbound_kind(command), Some(kind), "{command:?}");
         }
@@ -980,6 +1015,7 @@ mod tests {
             ("echo \"a\\\" ; gh pr merge 7 #\"", Delete),
             ("Write-Host 'it''s'; gh pr comment 3 -b `\"hi`\"", Comment),
             ("$m = @\"\ngh pr view 7\n\"@\ngh pr merge 7", Delete),
+            ("$x = @\"\n  \"@\n<#\n\"@\ngh pr merge 7", Delete),
         ] {
             assert_eq!(powershell(command), Some(kind), "{command:?}");
         }
@@ -995,6 +1031,7 @@ mod tests {
     /// text in quotes is a string.
     #[test]
     fn a_powershell_block_comment_is_data() {
+        let gh_outbound_kind = |command: &str| super::gh_outbound_kind(command, &[true]);
         for command in [
             "<# gh pr merge 7 #>",
             "<#\nRelease steps:\ngh release delete v1 --yes\ngit worktree add ../x\n#>\nGet-Date",
@@ -1013,6 +1050,7 @@ mod tests {
     /// after it is still data, and a `<#` inside a line comment opens no block, so the next line still runs.
     #[test]
     fn line_and_block_comments_are_read_in_source_order() {
+        let gh_outbound_kind = |command: &str| super::gh_outbound_kind(command, &[true]);
         for command in
             ["# don't run these examples\n<#\ngh pr merge 7\n#>\nGet-Date", "Get-Date # it's fine\n<# gh repo delete o/r --yes\ngit worktree add ../x #>"]
         {

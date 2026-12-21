@@ -132,3 +132,27 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
         assert_eq!(tool.bot_outbound_kind(&serde_json::json!({})), None, "{name}");
     }
 }
+
+/// On a Windows PowerShell host the shell and its `run` name read the command as PowerShell does; its `bash` name, which runs in
+/// bash only where one resolves, counts a write either reading finds.
+#[tokio::test]
+async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
+    use mixdog_core_api::domain::approval::ActionKind::Delete;
+    let rig = rig();
+    let mut config = rig.runtime.config.clone_for_test();
+    config.windows = true;
+    config.powershell = true;
+    let shell = Arc::new(ShellTool::new(ExecRuntime::new(config)));
+    let foreign = ForeignShellTool::of(&shell);
+    let (bash, run) = (&foreign[0], &foreign[1]);
+    assert_eq!((bash.spec().name.as_str(), run.spec().name.as_str()), ("bash", "run"));
+    let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kind(&serde_json::json!({ "command": command }));
+    let powershell_only = "echo \"a`\" # \"; gh pr merge 7";
+    let posix_only = "echo \"\\\" #\"; gh pr merge 7";
+    for (tool, posix_kind) in [(shell.as_ref() as &dyn Tool, None), (run.as_ref(), None), (bash.as_ref(), Some(Delete))] {
+        let name = tool.spec().name.clone();
+        assert_eq!(kind(tool, powershell_only), Some(Delete), "{name}");
+        assert_eq!(kind(tool, posix_only), posix_kind, "{name}");
+        assert_eq!(kind(tool, "Write-Host 'it''s # x; gh pr merge 7'"), None, "{name}");
+    }
+}

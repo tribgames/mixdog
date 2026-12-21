@@ -89,14 +89,28 @@ pub(super) fn split_pipeline_segments_as(segment: &str, powershell: bool) -> Vec
 
 static ESCAPABLE: LazyLock<JsRegex> = LazyLock::new(|| cs(r#"^[\s"'$`;&|<>()*?]$"#));
 
-/// `shellTokenize`; `None` for unbalanced quotes.
-pub fn tokenize(segment: &str) -> Option<Vec<String>> {
-    tokenize_as(segment, false)
+/// How [`tokenize_with`] reads a backslash outside quotes and a backtick.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escapes {
+    /// A backslash escapes only a shell metacharacter, so a Windows path keeps its backslashes.
+    Lenient,
+    /// A backslash escapes any character, as a POSIX shell reads it.
+    Posix,
+    /// A backtick outside single quotes escapes the character after it and a backslash is literal.
+    PowerShell,
 }
 
-/// [`tokenize`], reading PowerShell's escapes when `powershell`: a backtick outside single quotes escapes the character after
-/// it and a backslash is literal.
+/// `shellTokenize`; `None` for unbalanced quotes.
+pub fn tokenize(segment: &str) -> Option<Vec<String>> {
+    tokenize_with(segment, Escapes::Lenient)
+}
+
+/// [`tokenize`] as the shell that runs `segment` reads it: PowerShell when `powershell`, a POSIX shell otherwise.
 pub(super) fn tokenize_as(segment: &str, powershell: bool) -> Option<Vec<String>> {
+    tokenize_with(segment, if powershell { Escapes::PowerShell } else { Escapes::Posix })
+}
+
+fn tokenize_with(segment: &str, escapes: Escapes) -> Option<Vec<String>> {
     let chars: Vec<char> = segment.chars().collect();
     let (mut tokens, mut current) = (Vec::new(), String::new());
     let mut quote: Option<char> = None;
@@ -108,15 +122,18 @@ pub(super) fn tokenize_as(segment: &str, powershell: bool) -> Option<Vec<String>
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
-        if powershell && escape_at(&chars, i, quote, true) {
+        if escapes == Escapes::PowerShell && escape_at(&chars, i, quote, true) {
             if let Some(&n) = chars.get(i + 1) {
                 current.push(n);
                 i += 1;
             }
-        } else if !powershell && ch == '\\' && quote != Some('\'') {
+        } else if escapes != Escapes::PowerShell && ch == '\\' && quote != Some('\'') {
             let next = chars.get(i + 1).copied();
-            let escapes = if quote == Some('"') { matches!(next, Some('"' | '\\')) } else { next.is_some_and(|n| ESCAPABLE.is_match(&n.to_string())) };
-            if !escapes {
+            let escaping = match quote {
+                Some(_) => matches!(next, Some('"' | '\\')),
+                None => escapes == Escapes::Posix || next.is_some_and(|n| ESCAPABLE.is_match(&n.to_string())),
+            };
+            if !escaping {
                 current.push(ch);
             } else if let Some(n) = next {
                 current.push(n);
