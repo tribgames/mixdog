@@ -492,6 +492,11 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+/* The height eases to a newly picked model's rows; a scrollbar in between would
+   narrow every row and give the width back. */
+.route-sheet:not([data-capped]) {
+  overflow: hidden;
+}
 .route-sheet-flyout--model {
   overflow: hidden;
   padding: 0;

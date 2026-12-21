@@ -421,6 +421,7 @@ export function RouteEditor({
             data-placement={panelBox.placement}
             data-align={align}
             data-drilled={drilled ? '' : undefined}
+            data-capped={panelBox.capped ? '' : undefined}
             data-dropdown={dropdown ? '' : undefined}
             data-state={closing ? 'closing' : 'open'}
             data-phone-sheet={phoneSheet ? (drilled && pane === 'model' ? 'tall' : '') : undefined}

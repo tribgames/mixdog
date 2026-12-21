@@ -16,6 +16,8 @@ export interface RoutePanelBox {
   width: number;
   height: number;
   maxHeight: number;
+  /** The surface has less room than the panel's content needs: the panel scrolls. */
+  capped?: boolean;
   placement?: 'above' | 'below' | 'left' | 'right';
   /** The trigger edge an anchored sheet lines up with; a drilled pane that
    *  widens keeps that edge. */
@@ -137,6 +139,7 @@ function anchoredRouteBox(
     width,
     height,
     maxHeight: height,
+    capped: preferredHeight > geometry.maxHeight,
     placement: geometry.placement,
     align: geometry.align,
   };

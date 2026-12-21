@@ -38,6 +38,15 @@ test('a dialog field sheet flips above only when below cannot hold it and above 
   assert.equal(box.top + box.height, 820 - 6);
 });
 
+test('a sheet is capped only where neither side holds all its rows', () => {
+  const field = { left: 900, right: 1100, top: 400, bottom: 432 };
+  assert.equal(routeSheetBox(field, 224, viewport, 224, 'above', 'end').capped, false);
+  const short = { left: 0, top: 0, width: 1400, height: 200 };
+  const low = { left: 900, right: 1100, top: 100, bottom: 132 };
+  assert.equal(routeSheetBox(low, 224, short, 224, 'above', 'end').capped, true);
+  assert.equal(routeDropdownBox(low, 224, short, 130).capped, true);
+});
+
 test('a dropdown in a wide dialog lane is chip-anchored and content-sized, not lane-wide', () => {
   // Chip 130px at x=900; the lane runs 570px from the chip's left edge.
   const lane = { left: 900, right: 1470 - 70, top: 400, bottom: 432 };
