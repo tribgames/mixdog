@@ -652,9 +652,7 @@ fn collect_picker_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot, mut
     }
     rows
 }
-/// The listings a load asks for: every due provider on an unloaded cache, else a revalidation on open; and behind either,
-/// what [`ask_in_background`] asks. The load's rows go to the route memo while `current` holds (`catalog-load.mjs`
-/// `remember`).
+/// The load's rows go to the route memo while `current` holds (`catalog-load.mjs` `remember`).
 async fn list_due(catalog: &CatalogService, loaded: bool, current: impl FnOnce() -> bool) {
     if !loaded {
         catalog.refresh_due().await;
@@ -666,10 +664,9 @@ async fn list_due(catalog: &CatalogService, loaded: bool, current: impl FnOnce()
     }
 }
 
-/// What a read of a listed catalog asks without waiting for it: the overdue providers and the aged ones.
 fn ask_in_background(catalog: &CatalogService) {
     ask_overdue_non_codex(catalog);
-    drop(catalog.revalidate_aged());
+    catalog.revalidate_aged();
 }
 
 /// Claims overdue non-Codex providers for background refresh; Codex is revalidated on picker open through

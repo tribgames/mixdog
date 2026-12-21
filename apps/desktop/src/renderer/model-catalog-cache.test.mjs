@@ -439,6 +439,55 @@ test('a partial full catalog expires at its retry time, wakes consumers, and ref
   assert.equal(requestModelCatalog(api), next, 'a complete answer is shared again');
 });
 
+test('a partial catalog taken behind the held one expires at its retry time, whatever reads behind it are not taken', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000_000 });
+  const settle = async () => {
+    for (let round = 0; round < 10; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const partialRows = () =>
+    CATALOG.map((row) => ({ ...row, catalogPartial: true, catalogRetryAt: Date.now() + 30_000 }));
+  let rows = CATALOG;
+  const api = stubApi();
+  api.listProviderModels = async () => rows;
+  let woken = 0;
+  t.after(
+    subscribeModelCatalogInvalidation(() => {
+      woken += 1;
+    })
+  );
+  const complete = requestModelCatalog(api);
+  await settle();
+  rows = partialRows();
+  revalidateSharedModelCatalog();
+  await settle();
+  const held = requestModelCatalog(api);
+  assert.notEqual(held, complete, 'the partial catalog is taken');
+  woken = 0;
+
+  t.mock.timers.tick(10_000);
+  rows = [];
+  revalidateSharedModelCatalog();
+  await settle();
+  assert.equal(requestModelCatalog(api), held, 'an empty answer is not taken');
+
+  t.mock.timers.tick(10_000);
+  rows = partialRows();
+  api.invokeCapability = async () => {
+    throw new Error('setup boom');
+  };
+  revalidateSharedModelCatalog();
+  await settle();
+  assert.equal(requestModelCatalog(api), held, 'nor is one whose setup read failed');
+
+  t.mock.timers.tick(9_999);
+  await settle();
+  assert.equal(woken, 0);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(woken, 1, "mounted pickers are woken at the held catalog's retry time");
+  assert.notEqual(requestModelCatalog(api), held);
+});
+
 test('a completed catalog fetch survives in browser storage', async () => {
   const api = stubApi();
   await requestModelCatalog(api).full;

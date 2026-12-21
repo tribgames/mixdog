@@ -613,6 +613,8 @@ type SharedModelCatalogRequest = {
   startedAt: number;
   /** A complete catalog is shared for a day; a partial one until its retry. */
   expiresAt: number;
+  /** The full answer was partial or empty. */
+  partial: boolean;
   /** Both the full catalog and the setup have answered or failed. */
   settled: boolean;
   quick: Promise<DesktopModelOption[]>;
@@ -681,13 +683,20 @@ function expirePartialModelCatalog(request: SharedModelCatalogRequest, models: r
   const expiresAt = partialModelCatalogExpiry(models);
   if (expiresAt === null) return;
   request.expiresAt = expiresAt;
+  request.partial = true;
+  if (sharedModelCatalogRequest === request) armPartialExpiry(request);
+}
+
+/** The timer is the held catalog's: a read behind it takes it over only once its own catalog is held. */
+function armPartialExpiry(held: SharedModelCatalogRequest): void {
   clearPartialExpiry();
+  if (!held.partial) return;
   partialExpiryTimer = setTimeout(() => {
     partialExpiryTimer = null;
-    if (sharedModelCatalogRequest !== request) return;
+    if (sharedModelCatalogRequest !== held) return;
     sharedModelCatalogRequest = null;
     notifyModelCatalogListeners();
-  }, expiresAt - Date.now());
+  }, held.expiresAt - Date.now());
 }
 
 /** Opening a model picker asks the daemon again: which models a subscription
@@ -768,7 +777,7 @@ export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest 
 
 /** The age past which a read of the shared catalog is answered with it and has it read again behind it. */
 export const SHARED_MODEL_CATALOG_REVALIDATE_MS = 5 * 60_000;
-let revalidatingModelCatalog: SharedModelCatalogRequest | null = null;
+let revalidatingModelCatalog = false;
 /** The rows changed after a read of the held catalog began: one more is owed once no read of it is on its way. */
 let modelCatalogReadOwed = false;
 
@@ -794,12 +803,13 @@ function readOwedModelCatalog(): void {
 function readModelCatalogBehind(held: SharedModelCatalogRequest): void {
   if (held.scope !== catalogStorageScope()) return;
   const next = startModelCatalogRequest(held.api, held.scope, catalogGeneration, false);
-  revalidatingModelCatalog = next;
+  revalidatingModelCatalog = true;
   void Promise.allSettled([next.full, next.setup]).then(([full, setup]) => {
-    revalidatingModelCatalog = null;
+    revalidatingModelCatalog = false;
     const answered = full.status === 'fulfilled' && full.value.length > 0 && setup.status === 'fulfilled';
     if (answered && sharedModelCatalogRequest === held && next.isCurrent()) {
       sharedModelCatalogRequest = next;
+      armPartialExpiry(next);
       notifyModelCatalogListeners();
       tellModelRowsReread();
     }
@@ -835,6 +845,7 @@ function startModelCatalogRequest(
     isCurrent,
     startedAt: Date.now(),
     expiresAt: Date.now() + SHARED_MODEL_CATALOG_MAX_AGE_MS,
+    partial: false,
     settled: false,
     quick,
     full,

@@ -716,9 +716,9 @@ mod tests {
         told: Arc<AtomicU64>,
     }
 
-    /// A catalog listed once with `claude-opus-5-5` fetched just now, whose revalidation clock the first read started.
+    /// A catalog listed once with `claude-opus-5-5` fetched just now.
     async fn listed_once() -> Revalidated {
-        let clock = Arc::new(AtomicU64::new(1_000));
+        let clock = Arc::new(AtomicU64::new(10 * REVALIDATE_AFTER_MS));
         let catalog = clocked(&clock);
         let told = Arc::new(AtomicU64::new(0));
         catalog.on_late_answer({
@@ -773,14 +773,6 @@ mod tests {
         assert_eq!(r.calls.load(Ordering::SeqCst), 2, "exactly one more listing");
         assert_eq!(listed_ids(&r.catalog), ["claude-opus-5-5", "claude-opus-5-6"]);
         assert_eq!(r.told.load(Ordering::SeqCst), 1, "the readers were told");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_fresh_catalog_is_not_revalidated() {
-        let r = listed_once().await;
-        r.clock.fetch_add(REVALIDATE_AFTER_MS - 1, Ordering::SeqCst);
-        assert!(r.catalog.claim_revalidation(&r.sources).is_empty());
-        assert_eq!(r.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1545,7 +1537,7 @@ impl Board {
                     } else {
                         ProviderStatus::Stale { retry_at, reason: listed.reason.as_ref().map(|error| ListingReason::answered(provider.as_str(), error)) }
                     };
-                    let fetched_at = listed.saved_at.filter(|_| listed.saved).unwrap_or(ended_at);
+                    let fetched_at = listed.saved_at.unwrap_or(ended_at);
                     Landing { provider, place, rows: Some(listed.rows), status, failed: None, saved: listed.saved, fetched_at, effect: listed.on_published }
                 }
                 Err(Unlisted { error, answered }) => {

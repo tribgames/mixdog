@@ -178,15 +178,15 @@ impl CatalogService {
 
     /// A read of the listed catalog: the providers whose answers grew older than [`super::store::REVALIDATE_AFTER_MS`] are
     /// asked again in the background, the read keeps the rows it has, and the change is told once it lands.
-    pub fn revalidate_aged(&self) -> Option<tokio::task::JoinHandle<()>> {
+    pub fn revalidate_aged(&self) {
         let claimed = self.catalog.claim_revalidation(&self.sources());
         if claimed.is_empty() {
-            return None;
+            return;
         }
         let catalog = self.catalog.clone();
-        Some(mixdog_rt::spawn("catalog.revalidate", mixdog_rt::TaskClass::Work, async move {
+        drop(mixdog_rt::spawn("catalog.revalidate", mixdog_rt::TaskClass::Work, async move {
             catalog.revalidate(&claimed).await;
-        }))
+        }));
     }
 
     /// `reg().getProvider(name)`; `None` when none is registered (or none is bound).
