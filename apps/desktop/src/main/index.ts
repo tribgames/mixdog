@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, watch as watchDirectory, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, watch as watchDirectory, writeFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -137,6 +137,7 @@ import {
 } from './protocol/local-core';
 import { coreLaunches, createCoreControl, ctlWaitExit } from './updater-core';
 import { adoptServingCore, DESKTOP_INSTANCE_FILE, handOffCore } from './core-handoff';
+import { watchQuitRequest } from './quit-request-watch';
 import { watchCore } from '../../../../packages/protocol-client/src/launch/ensure-core.mjs';
 import { createOpenRequestedHandler } from './protocol/open-requested';
 import { createVisualizePublisher } from './protocol/visualize-publish';
@@ -299,8 +300,7 @@ if (!holdsSingleInstanceLock) {
 // It holds the pid of the app asked to quit, if any, and `release-core` after it for a deploy that replaces only this app
 // (dev-update-windows.ps1): the quit hands the core off to the next app instead of stopping it (core-handoff.ts).
 // `desktop-instance.json` tells the deploy this app can, and how to ask.
-const QUIT_REQUEST_RELEASES_CORE = 'release-core';
-let quitRequestTimer: ReturnType<typeof setInterval> | null = null;
+let stopQuitRequestWatch: (() => void) | null = null;
 let releaseCoreAtQuit = false;
 if (holdsSingleInstanceLock) {
   const quitRequestPath = join(desktopUserData, 'quit-request');
@@ -311,40 +311,17 @@ if (holdsSingleInstanceLock) {
       `${JSON.stringify({ pid: process.pid, releasesCoreBy: 'quit-request' })}\n`
     );
   } catch {}
-  // The request last read and not yet taken: one is taken only once two reads in a row agree, so a writer that does not
-  // rename it into place is never read mid-write (empty, or the pid without `release-core`) as an ordinary quit.
-  let unsettledRequest: string | null = null;
-  quitRequestTimer = setInterval(() => {
-    if (!existsSync(quitRequestPath)) {
-      unsettledRequest = null;
-      return;
-    }
-    let releasing = false;
-    try {
-      const raw = readFileSync(quitRequestPath, 'utf8');
-      if (raw !== unsettledRequest) {
-        unsettledRequest = raw;
-        return;
-      }
-      const [pid = '', mode] = raw.trim().split(/\s+/);
-      if (/^\d+$/.test(pid) && Number(pid) !== process.pid) return;
-      releasing = mode === QUIT_REQUEST_RELEASES_CORE;
-    } catch {
-      return;
-    }
-    try {
-      rmSync(quitRequestPath, { force: true });
-    } catch {}
-    if (quitRequestTimer) {
-      clearInterval(quitRequestTimer);
-      quitRequestTimer = null;
-    }
-    releaseCoreAtQuit = releasing;
-    noteQuitCause(releasing ? 'quit-request-file-release-core' : 'quit-request-file');
-    quitApproved = true;
-    app.quit();
-  }, 150);
-  quitRequestTimer.unref();
+  stopQuitRequestWatch = watchQuitRequest({
+    path: quitRequestPath,
+    pid: process.pid,
+    onQuit: (releasesCore) => {
+      stopQuitRequestWatch = null;
+      releaseCoreAtQuit = releasesCore;
+      noteQuitCause(releasesCore ? 'quit-request-file-release-core' : 'quit-request-file');
+      quitApproved = true;
+      app.quit();
+    },
+  });
 }
 
 let crashReporterStatus = process.platform === 'win32' ? 'start-failed' : 'not-required';
@@ -3812,10 +3789,8 @@ app.on('before-quit', (event) => {
   // Every quit entry (menu, tray, Cmd+Q, last window) quits without asking;
   // the flag lets a window hidden to the tray close for real.
   quitApproved = true;
-  if (quitRequestTimer) {
-    clearInterval(quitRequestTimer);
-    quitRequestTimer = null;
-  }
+  stopQuitRequestWatch?.();
+  stopQuitRequestWatch = null;
   // The handler outlives a quitting main process; its normal exit is not a loss.
   stopCrashHandlerWatch?.();
   stopCrashHandlerWatch = null;
