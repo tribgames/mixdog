@@ -111,7 +111,8 @@ async fn foreign_shells_reject_workdir_before_spawn_and_honor_cwd() {
 }
 
 /// The shell and its foreign names (`bash`, `run`) classify a GitHub write the command runs with `gh` for the outbound gate of
-/// bots and runs alone (never for every session), and no other command: a read, a mention as data, a call without a command.
+/// bots and runs alone (never for every session), failing closed so a mention of one asks too, and no other command: a read,
+/// a call without a command.
 #[tokio::test]
 async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_gate() {
     use mixdog_core_api::domain::approval::ActionKind;
@@ -126,15 +127,17 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
         assert_eq!(kind("gh pr review 7 --approve"), Some(ActionKind::Review), "{name}");
         assert_eq!(kind("gh pr merge 7 --squash"), Some(ActionKind::Delete), "{name}");
         assert_eq!(kind("gh api -X DELETE repos/o/r/releases/5"), Some(ActionKind::Delete), "{name}");
-        for other in ["gh pr view 7", "gh run list", "git status", "npm test", "echo 'gh pr merge 7'"] {
+        for other in ["gh pr view 7", "gh run list", "git status", "npm test"] {
             assert_eq!(kind(other), None, "{name}: {other}");
         }
+        assert_eq!(kind("echo 'gh pr merge 7'"), Some(ActionKind::Delete), "{name}: a mention asks");
         assert_eq!(tool.bot_outbound_kind(&serde_json::json!({})), None, "{name}");
     }
 }
 
 /// On a Windows PowerShell host the shell and its `run` name read the command as PowerShell does; its `bash` name, which runs in
-/// bash only where one resolves, counts a write either reading finds.
+/// bash only where one resolves, reads it both ways. A write hidden from either reading is outbound everywhere; a help request
+/// excuses one only where every reading sees it.
 #[tokio::test]
 async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     use mixdog_core_api::domain::approval::ActionKind::Delete;
@@ -147,12 +150,13 @@ async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     let (bash, run) = (&foreign[0], &foreign[1]);
     assert_eq!((bash.spec().name.as_str(), run.spec().name.as_str()), ("bash", "run"));
     let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kind(&serde_json::json!({ "command": command }));
-    let powershell_only = "echo \"a`\" # \"; gh pr merge 7";
-    let posix_only = "echo \"\\\" #\"; gh pr merge 7";
-    for (tool, posix_kind) in [(shell.as_ref() as &dyn Tool, None), (run.as_ref(), None), (bash.as_ref(), Some(Delete))] {
+    // PowerShell passes `--help` to gh as a flag of its own; a POSIX shell reads the backtick as a substitution.
+    let powershell_help = "gh pr merge 7 `--help";
+    for (tool, help_kind) in [(shell.as_ref() as &dyn Tool, None), (run.as_ref(), None), (bash.as_ref(), Some(Delete))] {
         let name = tool.spec().name.clone();
-        assert_eq!(kind(tool, powershell_only), Some(Delete), "{name}");
-        assert_eq!(kind(tool, posix_only), posix_kind, "{name}");
-        assert_eq!(kind(tool, "Write-Host 'it''s # x; gh pr merge 7'"), None, "{name}");
+        assert_eq!(kind(tool, powershell_help), help_kind, "{name}");
+        assert_eq!(kind(tool, "echo \"a`\" # \"; gh pr merge 7"), Some(Delete), "{name}");
+        assert_eq!(kind(tool, "echo \"\\\" #\"; gh pr merge 7"), Some(Delete), "{name}");
+        assert_eq!(kind(tool, "gh pr view 7"), None, "{name}");
     }
 }

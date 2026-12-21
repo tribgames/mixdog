@@ -12,8 +12,8 @@
 //!      Only git as a stage's program counts, so quoted text, heredoc bodies and arguments are
 //!      data; best effort, and what it cannot tell runs.
 //!
-//! The same reading of a stage's program classifies the GitHub writes a command runs with `gh`
-//! for the outbound gate ([`gh_outbound_kind`]).
+//! The same reading of a stage's program, with a loose scan that fails closed, classifies the GitHub
+//! writes a command runs with `gh` for the outbound gate ([`gh_outbound_kind`]).
 
 use std::sync::LazyLock;
 
@@ -419,9 +419,10 @@ fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
     }
 }
 
-/// What the `gh` a stage's `words` run does outside the machine: an issue or pull-request comment, a review, or a merge or
-/// deletion, which takes the kind schedule and webhook runs never do. Any other form, a help page among them, is none.
-fn gh_outbound_of(words: &[String]) -> Option<ActionKind> {
+/// What the `gh` a stage's `words` run would do outside the machine, whether or not it only asks for its help page: an issue or
+/// pull-request comment, a review, or a merge or deletion, which takes the kind schedule and webhook runs never do; and whether
+/// a standalone `-h`/`--help` makes it a help request. Any other form is none.
+fn gh_write_of(words: &[String]) -> Option<(ActionKind, bool)> {
     if program_name(words.first()?) != "gh" {
         return None;
     }
@@ -433,9 +434,6 @@ fn gh_outbound_of(words: &[String]) -> Option<ActionKind> {
         .enumerate()
         .take_while(|(_, arg)| *arg != "--")
         .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])));
-    if help {
-        return None;
-    }
     let mut plain: Vec<(usize, &str)> = Vec::new();
     let mut index = 0;
     while let Some(word) = args.get(index) {
@@ -447,23 +445,78 @@ fn gh_outbound_of(words: &[String]) -> Option<ActionKind> {
             }
         }
     }
-    match plain.as_slice() {
+    let kind = match plain.as_slice() {
         [(after, "api")] => gh_api_kind(args.get(*after..).unwrap_or_default()),
         [(_, "issue" | "pr"), (_, "comment")] => Some(ActionKind::Comment),
         [(_, "pr"), (_, "review")] => Some(ActionKind::Review),
         [(_, "pr"), (_, "merge")] | [(_, "cache" | "release" | "repo"), (_, "delete")] => Some(ActionKind::Delete),
         _ => None,
-    }
+    };
+    kind.map(|kind| (kind, help))
 }
 
-/// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`): only `gh` as a stage's
-/// program counts, so quoted text, heredoc bodies, comments and other programs' arguments are data. The command is read the way
-/// each of `shells` reads it (`true`: PowerShell, `false`: a POSIX shell), every shell it may run in, and a write any reading
-/// finds counts. A merge or deletion wins over a comment or a review in the same command. Best effort: `gh` run by a script,
-/// an alias, an extension, a variable or a command substitution is not seen, and the command is then classified as any other.
+/// A write `gh` would make ([`gh_write_of`]): its kind, whether the command only asks for its help page, and its arguments.
+type GhWrite = (ActionKind, bool, Vec<String>);
+
+/// The writes of the `gh` that is a stage's program when `command` is read as PowerShell (`powershell`) or a POSIX shell reads
+/// it: quoted text, heredoc bodies, comments and other programs' arguments are data.
+fn precise_writes(command: &str, powershell: bool) -> Vec<GhWrite> {
+    program_stages(command, "gh", powershell)
+        .into_iter()
+        .filter_map(|words| gh_write_of(&words).map(|(kind, help)| (kind, help, words[1..].to_vec())))
+        .collect()
+}
+
+/// The writes any `gh` word in `command` would make, read without the shell's grammar so that no quoting, escape, comment,
+/// heredoc or substitution the precise reading misreads hides one: in each text ([`command_texts`]) with its line continuations
+/// joined, a CR read as a line end and its quotes and backticks removed, a `gh` word (also with its backslashes or a leading `$`
+/// removed) starts a command whose words, without backslashes, run to the next separator (`;`, `&`, `|`, a parenthesis or
+/// brace, `<`, `>`, a line end). A mention of a write is read as the write.
+fn loose_writes(command: &str) -> Vec<GhWrite> {
+    let mut writes = Vec::new();
+    for text in command_texts(command) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n").replace("\\\n", "").replace("`\n", "");
+        let text: String = text.chars().filter(|c| !matches!(c, '\'' | '"' | '`')).collect();
+        for segment in text.split(|c: char| matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '\n')) {
+            let words: Vec<String> = segment.split_whitespace().map(|word| word.trim_start_matches('$').to_owned()).collect();
+            for (at, word) in words.iter().enumerate() {
+                if program_name(word) == "gh" || program_name(&word.replace('\\', "")) == "gh" {
+                    let args: Vec<String> = words[at + 1..].iter().map(|arg| arg.replace('\\', "")).collect();
+                    let gh: Vec<String> = std::iter::once("gh".to_owned()).chain(args.iter().cloned()).collect();
+                    writes.extend(gh_write_of(&gh).map(|(kind, help)| (kind, help, args)));
+                }
+            }
+        }
+    }
+    writes
+}
+
+/// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`), failing
+/// closed: a write the precise reading finds in any shell of `shells` the command may run in (`true`: PowerShell, `false`: a
+/// POSIX shell), and every write the loose scan ([`loose_writes`]) finds, except a help request the precise reading finds with
+/// the same arguments in every shell, so a `-h` that is only text excuses none. A command that only mentions a write (a commit
+/// message, a heredoc writing a script) asks too; read-only `gh` and a standalone `--help` do not. A merge or deletion wins over
+/// a comment or a review in the same command. Best effort: `gh` run by a script, an alias, an extension or a variable is not seen.
 pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
-    let kinds: Vec<ActionKind> =
-        shells.iter().flat_map(|&powershell| program_stages(command, "gh", powershell)).filter_map(|words| gh_outbound_of(&words)).collect();
+    let mut precise: Vec<Vec<GhWrite>> = shells.iter().map(|&powershell| precise_writes(command, powershell)).collect();
+    let mut kinds: Vec<ActionKind> = precise.iter().flatten().filter(|(_, help, _)| !help).map(|(kind, ..)| *kind).collect();
+    for (kind, help, args) in loose_writes(command) {
+        if help && precise.iter().all(|writes| writes.iter().any(|(_, precise_help, with)| *precise_help && *with == args)) {
+            for writes in &mut precise {
+                if let Some(at) = writes.iter().position(|(_, precise_help, with)| *precise_help && *with == args) {
+                    writes.remove(at);
+                }
+            }
+        } else {
+            kinds.push(kind);
+        }
+    }
+    strictest(kinds)
+}
+
+/// A merge or deletion over a comment or a review; otherwise the first kind.
+fn strictest(kinds: impl IntoIterator<Item = ActionKind>) -> Option<ActionKind> {
+    let kinds: Vec<ActionKind> = kinds.into_iter().collect();
     kinds.iter().copied().find(|kind| *kind == ActionKind::Delete).or_else(|| kinds.first().copied())
 }
 
@@ -736,9 +789,17 @@ mod tests {
         assert_eq!(guard_call(&ctx, "cat small.txt", Some("d"), false, false).await, run("cat small.txt", Some("d")));
     }
 
-    /// The kind `command` has read as a POSIX shell reads it.
-    fn gh_outbound_kind(command: &str) -> Option<ActionKind> {
-        super::gh_outbound_kind(command, &[false])
+    /// The strictest write the precise reading alone finds in `command`, read as PowerShell (`powershell`) or a POSIX shell reads it.
+    fn precise(command: &str, powershell: bool) -> Option<ActionKind> {
+        strictest(precise_writes(command, powershell).into_iter().filter(|(_, help, _)| !help).map(|(kind, ..)| kind))
+    }
+
+    fn precise_posix(command: &str) -> Option<ActionKind> {
+        precise(command, false)
+    }
+
+    fn precise_powershell(command: &str) -> Option<ActionKind> {
+        precise(command, true)
     }
 
     fn guarded(command: &str, cwd: Option<&str>, background: bool, powershell: bool) -> Guarded {
@@ -926,13 +987,13 @@ mod tests {
             ("gh api --method DELETE 'repos/o/r/actions/caches?key=abc'", Delete),
             ("gh pr comment 1 -b done && gh pr merge 1", Delete),
         ] {
-            assert_eq!(gh_outbound_kind(command), Some(kind), "{command:?}");
+            assert_eq!(precise_posix(command), Some(kind), "{command:?}");
         }
     }
 
-    /// Every other command is classified as any shell command is: `gh` reads, writes this does not recognise, help pages, and
-    /// every mention of a write as data (a quoted string, an argument of another program, a heredoc or here-string body, a
-    /// comment), as well as git, npm and the rest.
+    /// The precise reading classifies every other command as any shell command is: `gh` reads, writes this does not recognise,
+    /// help pages, and every mention of a write as data (a quoted string, an argument of another program, a heredoc or
+    /// here-string body, a comment), as well as git, npm and the rest. The loose scan still counts the mentions.
     #[test]
     fn gh_reads_and_mentions_of_a_gh_write_as_data_are_not_outbound() {
         for command in [
@@ -957,7 +1018,7 @@ mod tests {
             "$m = @'\ngh release delete v1\n'@",
             "ls # gh pr merge 7",
         ] {
-            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+            assert_eq!(precise_posix(command), None, "{command:?}");
         }
     }
 
@@ -988,7 +1049,7 @@ mod tests {
             ("gh pr comment 7 -b \\\\\"hi\"", Comment),
             ("gh p\\r merge 7", Delete),
         ] {
-            assert_eq!(gh_outbound_kind(command), Some(kind), "{command:?}");
+            assert_eq!(precise_posix(command), Some(kind), "{command:?}");
         }
         for command in [
             "gh pr merge 7 --help",
@@ -1000,7 +1061,7 @@ mod tests {
             "cat <<'EOF' > notes.md\ngh pr merge 7 # it's done\nEOF",
             "cat <<-EOF\n\tgh repo delete o/r --yes\n\tEOF",
         ] {
-            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+            assert_eq!(precise_posix(command), None, "{command:?}");
         }
     }
 
@@ -1009,7 +1070,7 @@ mod tests {
     #[test]
     fn a_powershell_command_is_read_with_powershell_escapes() {
         use ActionKind::{Comment, Delete};
-        let powershell = |command: &str| super::gh_outbound_kind(command, &[true]);
+        let powershell = precise_powershell;
         for (command, kind) in [
             ("echo \"a`\" # \"; gh pr merge 7", Delete),
             ("echo \"a\\\" ; gh pr merge 7 #\"", Delete),
@@ -1019,7 +1080,7 @@ mod tests {
         ] {
             assert_eq!(powershell(command), Some(kind), "{command:?}");
         }
-        assert_eq!(gh_outbound_kind("echo \"a\\\" ; gh pr merge 7 #\""), None);
+        assert_eq!(precise_posix("echo \"a\\\" ; gh pr merge 7 #\""), None);
         assert_eq!(super::gh_outbound_kind("echo \"a\\\" ; gh pr merge 7 #\"", &[true, false]), Some(Delete));
         for command in ["echo \"a`\" ; gh pr merge 7\"", "Write-Host 'it''s # x; gh pr merge 7'", "echo a`; gh pr merge 7", "$m = @'\ngh pr merge 7\n'@"] {
             assert_eq!(powershell(command), None, "{command:?}");
@@ -1031,18 +1092,17 @@ mod tests {
     /// text in quotes is a string.
     #[test]
     fn a_powershell_block_comment_is_data() {
-        let gh_outbound_kind = |command: &str| super::gh_outbound_kind(command, &[true]);
         for command in [
             "<# gh pr merge 7 #>",
             "<#\nRelease steps:\ngh release delete v1 --yes\ngit worktree add ../x\n#>\nGet-Date",
             "Get-Date <# then: gh repo delete o/r #>; npm test",
             "<# unclosed\ngh pr merge 7",
         ] {
-            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+            assert_eq!(precise_powershell(command), None, "{command:?}");
             assert!(matches!(guarded(command, None, false, true), Guarded::Run { .. }), "{command:?}");
         }
-        assert_eq!(gh_outbound_kind("<# merge it #>\ngh pr merge 7"), Some(ActionKind::Delete));
-        assert_eq!(gh_outbound_kind("Write-Host '<#' ; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
+        assert_eq!(precise_powershell("<# merge it #>\ngh pr merge 7"), Some(ActionKind::Delete));
+        assert_eq!(precise_powershell("Write-Host '<#' ; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
         assert!(matches!(guarded("<# note #> git worktree add ../x", None, false, true), Guarded::Refused(_)));
     }
 
@@ -1050,14 +1110,83 @@ mod tests {
     /// after it is still data, and a `<#` inside a line comment opens no block, so the next line still runs.
     #[test]
     fn line_and_block_comments_are_read_in_source_order() {
-        let gh_outbound_kind = |command: &str| super::gh_outbound_kind(command, &[true]);
         for command in
             ["# don't run these examples\n<#\ngh pr merge 7\n#>\nGet-Date", "Get-Date # it's fine\n<# gh repo delete o/r --yes\ngit worktree add ../x #>"]
         {
-            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+            assert_eq!(precise_powershell(command), None, "{command:?}");
             assert!(matches!(guarded(command, None, false, true), Guarded::Run { .. }), "{command:?}");
         }
-        assert_eq!(gh_outbound_kind("# see <# below\ngh pr merge 7"), Some(ActionKind::Delete));
-        assert_eq!(gh_outbound_kind("# don't\nWrite-Host '<# x #>'; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
+        assert_eq!(precise_powershell("# see <# below\ngh pr merge 7"), Some(ActionKind::Delete));
+        assert_eq!(precise_powershell("# don't\nWrite-Host '<# x #>'; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
+    }
+
+    /// The classification fails closed: whatever grammar the precise reading misreads (quotes and their escapes, comments,
+    /// heredoc and here-string forms, substitutions, continuations, CRs, an escaped program name), a write any `gh` word in the
+    /// text spells is outbound in every shell, and a `-h` that is only text excuses none. Read-only `gh`, a standalone `--help`
+    /// and commands without `gh` stay allowed; a command that only mentions a write asks too.
+    #[test]
+    fn a_gh_write_the_precise_reading_misreads_is_still_outbound() {
+        use ActionKind::{Comment, Delete};
+        let shells: [&[bool]; 3] = [&[false], &[true], &[true, false]];
+        for (command, kind) in [
+            ("echo \"\\\" #\"; gh pr merge 7", Delete),
+            ("echo hi # <<EOF\ngh pr merge 7", Delete),
+            ("gh pr comment 7 -b --help", Comment),
+            ("gh pr merge 7 \"\\\\\"", Delete),
+            ("echo \"a`\" # \"; gh pr merge 7", Delete),
+            ("echo @\"\n\"; gh pr merge 7", Delete),
+            ("true <# || gh pr merge 7", Delete),
+            ("cat <<EOF\n  EOF\necho \"\nEOF\ngh pr merge 7", Delete),
+            ("$x = @\"\n  \"@\n<#\n\"@\ngh pr merge 7", Delete),
+            ("cat <<EOF-1\nx\nEOF-1\ngh pr merge 7", Delete),
+            ("cat <<\\EOF\nx\nEOF\ngh pr merge 7", Delete),
+            ("gh pr comment 7 -b \\\\\"hi\"", Comment),
+            ("gh p\\r merge 7", Delete),
+            ("echo \"a\\\n\" # \"\ngh pr merge 7", Delete),
+            ("echo $'\\' #'; gh pr merge 7", Delete),
+            ("gh pr \\\nmerge 7", Delete),
+            ("gh pr `\nmerge 7", Delete),
+            ("(true)#\"\ngh pr merge 7", Delete),
+            ("{ true; }#'\ngh pr merge 7", Delete),
+            ("cat <<\"E\\\"OF\"\nx\nE\"OF\ngh pr merge 7", Delete),
+            ("cat <<''\n\ngh pr merge 7", Delete),
+            ("cat <<$'EOF'\nx\nEOF\ngh pr merge 7", Delete),
+            ("cat <<EOF > out; gh pr merge 7\nx\nEOF", Delete),
+            ("echo $(( 1<<EOF ))\ngh pr merge 7", Delete),
+            ("(( x <<EOF ))\ngh pr merge 7", Delete),
+            ("Write-Host a<#b\ngh pr merge 7", Delete),
+            ("echo \"$(echo \")\"; gh pr merge 7)\"", Delete),
+            ("echo \"`gh pr merge 7`\"", Delete),
+            ("cat <<EOF\r\nx\r\nEOF\r\ngh pr merge 7", Delete),
+            ("g\\h pr merge 7", Delete),
+            ("g`h pr merge 7", Delete),
+            ("gh pr merge 7 --subject \"x -h\"", Delete),
+            ("echo \"$(echo \")\"; gh pr merge 7 -t \"a -h\")\"", Delete),
+            ("gh -R \"o/r;x\" pr merge --help; echo \"$(echo \")\"; gh pr merge 7)\"", Delete),
+            // A mention asks too: a commit message, a heredoc writing a script.
+            ("git commit -m \"docs: merge with gh pr merge 7 after review\"", Delete),
+            ("cat <<'EOF' > release.sh\ngh release delete v1 --yes\nEOF", Delete),
+        ] {
+            for shells in shells {
+                assert_eq!(gh_outbound_kind(command, shells), Some(kind), "{command:?} {shells:?}");
+            }
+        }
+        for command in [
+            "git status",
+            "git log --oneline -n 5",
+            "git commit -m \"fix\"",
+            "npm test",
+            "cargo build",
+            "gh pr view 7",
+            "gh pr list",
+            "gh pr status",
+            "gh pr merge --help",
+            "gh pr checks 7 && gh run view 99 --log-failed",
+            "gh api repos/o/r/issues/3/comments",
+        ] {
+            for shells in shells {
+                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
+            }
+        }
     }
 }
