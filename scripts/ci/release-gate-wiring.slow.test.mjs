@@ -3217,12 +3217,13 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
       .sort();
     assert.deepEqual(targets, expected, `build with ${platforms}`);
   }
-  // The warm-up builds both darwin legs, each on its own runner only, into the kept folders the release reuses, uploads nothing,
-  // and a gate of a push to main cancels it (its group).
+  // The warm-up builds both darwin legs, each on its own runner only, into the kept folders the release reuses, and uploads
+  // nothing. It starts only while the three M4 runners are idle and no run that takes them is queued or running, and cancels
+  // itself when one is; its concurrency group is its own, so it never replaces or cancels another workflow's run.
   const warmWorkflow = parse(read('.github/workflows/mixdogd-warm.yml'));
   const warm = warmWorkflow.jobs.warm;
   assert.equal(warm.uses, './.github/workflows/mixdogd-build.yml');
-  assert.deepEqual(warm.with, { online_runners: '${{ needs.probe.outputs.online }}', platforms: 'macos', warm: true });
+  assert.deepEqual(warm.with, { online_runners: ',mixdog-m4-build,mixdog-m4-build2,', platforms: 'macos', warm: true });
   assert.deepEqual(Object.keys(warm.secrets).sort(), ['MIXDOG_GOOGLE_OAUTH_CLIENT_ID', 'MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET']);
   const warmLegs = Object.values(mixdogdBuild.jobs).filter(
     (build) => build.strategy && evalGha(build.if, { inputs: { platforms: 'macos' }, needs: { runners: { result: 'skipped' } } })
@@ -3232,19 +3233,64 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     ['aarch64-apple-darwin', 'mixdog-m4-build2'],
     ['x86_64-apple-darwin', 'mixdog-m4-build'],
   ]);
+  const m4 = new RegExp(warmWorkflow.env.M4);
   for (const [, own] of owns) {
     assert.equal(
       evalGha(warmLegs[0]['runs-on'], { inputs: { warm: true, online_runners: ',,' }, needs: {}, matrix: { own, runner: 'macos-15' } }),
       own,
       `the warm leg of ${own} never falls back to a hosted runner`
     );
-    assert.match(warmWorkflow.jobs.probe.steps[0].run, new RegExp(`for own in .*\\b${own}\\b`), `warms only while ${own} is online`);
+    assert.match(own, m4, `the probe waits for ${own} to be idle`);
   }
-  const pushOnMain = { github: { event_name: 'push', ref: 'refs/heads/main' } };
-  assert.equal(evalGha(gate.concurrency.group, pushOnMain), warm.concurrency.group);
-  assert.equal(evalGha(gate.concurrency['cancel-in-progress'], pushOnMain), true);
-  assert.equal(warm.concurrency['cancel-in-progress'], false, 'the warm-up cancels no gate');
-  assert.equal(warmWorkflow.concurrency['cancel-in-progress'], true);
+  assert.match('mixdog-m4-gate', m4, 'the probe waits for the gate runner on the same Mac to be idle');
+  const probeRun = warmWorkflow.jobs.probe.steps[0].run;
+  assert.match(probeRun, /\(\.busy \| not\)\)\] \| length"\)\n\s*if \[ "\$idle" -ne 3 \]; then .*exit 0; fi/);
+  assert.ok(probeRun.indexOf('--jq "$BUSY"') < probeRun.indexOf('echo "warm=true"'), 'the probe reads the busy runs before it warms');
+  // Every workflow whose runs can put a job on an M4 runner, directly or through the workflows it calls, keeps the warm-up from
+  // starting and stops it; a workflow that is only called runs under its caller's name.
+  const workflowTexts = Object.fromEntries(
+    readdirSync(new URL('.github/workflows/', ROOT))
+      .filter((name) => name.endsWith('.yml') && name !== 'mixdogd-warm.yml')
+      .map((name) => [name, read(`.github/workflows/${name}`)])
+  );
+  const onM4 = new Set(Object.keys(workflowTexts).filter((name) => /mixdog-m4|macos_build|macos_side/.test(workflowTexts[name])));
+  for (let grown = true; grown; ) {
+    grown = false;
+    for (const [name, text] of Object.entries(workflowTexts))
+      if (!onM4.has(name) && [...onM4].some((callee) => text.includes(`uses: ./.github/workflows/${callee}`))) {
+        onM4.add(name);
+        grown = true;
+      }
+  }
+  const busyPattern = /test\("((?:[^"\\]|\\.)*)"\)/.exec(warmWorkflow.env.BUSY);
+  assert.ok(busyPattern, 'BUSY selects the runs by their workflow path');
+  const busy = new RegExp(JSON.parse(`"${busyPattern[1]}"`));
+  for (const name of onM4) {
+    const triggers = Object.keys(parse(workflowTexts[name]).on ?? {});
+    if (triggers.length === 1 && triggers[0] === 'workflow_call') continue;
+    assert.match(`.github/workflows/${name}`, busy, `a run of ${name} keeps the warm-up off the Macs`);
+  }
+  for (const name of ['release-gate.yml', 'deploy.yml', 'mixdogd-build.yml', 'mobile-ios.yml']) assert.ok(onM4.has(name), name);
+  // Its own group, which no other workflow or job names; no job of it enters another group.
+  assert.deepEqual(warmWorkflow.concurrency, { group: 'mixdogd-warm', 'cancel-in-progress': true });
+  for (const [name, job] of Object.entries(warmWorkflow.jobs)) assert.equal(job.concurrency, undefined, name);
+  for (const [name, text] of Object.entries(workflowTexts)) {
+    const doc = parse(text);
+    for (const owner of [doc, ...Object.values(doc.jobs ?? {})]) {
+      const group = typeof owner.concurrency === 'string' ? owner.concurrency : owner.concurrency?.group;
+      assert.doesNotMatch(String(group ?? ''), /mixdogd-warm/i, name);
+    }
+  }
+  // `yield` cancels its own run the moment the Macs are wanted, and on any failure of its watch.
+  const yieldJob = warmWorkflow.jobs.yield;
+  assert.deepEqual(needsOf(yieldJob), ['probe']);
+  assert.equal(yieldJob.if, warm.if);
+  const yieldRun = yieldJob.steps[0].run;
+  assert.match(yieldRun, /trap '\[ "\$ended" = true \] \|\| gh run cancel "\$GITHUB_RUN_ID" -R "\$repo"' EXIT/);
+  assert.match(yieldRun, /--jq "\$BUSY"\)\n.*mixdog-m4-gate" and \.busy[\s\S]*if \[ -n "\$busy" \] \|\| \[ "\$gate" -ne 0 \]; then[\s\S]*?exit 0/);
+  assert.match(yieldRun, /if \[ "\$legs" -ge 2 \]; then ended=true; exit 0; fi\n\s*sleep 15\n/);
+  const yieldStart = yieldRun.indexOf('--jq "$BUSY"');
+  assert.ok(yieldStart > 0 && yieldStart < yieldRun.indexOf('sleep 15'), 'the first read comes before the first wait');
   const uploads = stepsOf(mixdogdBuild.jobs.build).filter(
     (step) => step.uses?.startsWith('actions/upload-artifact@') || /relay-artifact\.mjs record/.test(step.run ?? '')
   );
@@ -3487,10 +3533,23 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
   const workflowFiles = readdirSync(workflowsDir).filter((f) => f.endsWith('.yml'));
   const workflows = Object.fromEntries(workflowFiles.map((f) => [f, parse(read(`.github/workflows/${f}`))]));
 
-  // 1. Token exposure: ONLY cache-prune.yml#prune may hold `actions: write`.
+  // 1. Token exposure: ONLY cache-prune.yml#prune and mixdogd-warm.yml#yield may hold `actions: write`. The warm-up's watch runs
+  //    on the default branch alone, never on a push or pull request, with no checkout, no action, and no command but gh, and
+  //    the only run it cancels is its own.
   for (const [file, doc] of Object.entries(workflows)) {
     assert.notEqual(doc.permissions?.actions, 'write', `${file} must not request workflow-level actions: write`);
     for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      if (file === 'mixdogd-warm.yml' && jobName === 'yield') {
+        assert.deepEqual(job.permissions, { actions: 'write' });
+        assert.deepEqual(Object.keys(doc.on).sort(), ['schedule', 'workflow_dispatch', 'workflow_run']);
+        assert.match(doc.jobs.probe.if, /github\.ref == 'refs\/heads\/main'/);
+        assert.deepEqual(needsOf(job), ['probe']);
+        assert.equal(job.steps.length, 1);
+        assert.equal(job.steps[0].uses, undefined);
+        const commands = job.steps[0].run.match(/\bgh run \w+[^\n]*/g);
+        assert.deepEqual(commands, ['gh run cancel "$GITHUB_RUN_ID" -R "$repo"\' EXIT']);
+        continue;
+      }
       const allowed = file === 'cache-prune.yml' && jobName === 'prune';
       if (allowed) {
         assert.deepEqual(job.permissions, { contents: 'read', actions: 'write' });

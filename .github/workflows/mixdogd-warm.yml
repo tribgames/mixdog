@@ -3,8 +3,10 @@
 # builds them on, so the release compiles only what its version bump changes there (run 50656277864 compiled every workspace
 # crate in 13 minutes; run 50661169444, with nothing changed, built in 2 seconds). Nothing is uploaded or shipped, and no leg
 # takes a hosted runner (`warm`).
-# The Macs belong to the gate and the release first: nothing starts while a run of a workflow that uses them is queued or in
-# progress, and a gate of a push to main cancels the build when it starts (a cancelled build keeps every crate it finished).
+# The Macs belong to every gate and release first. GitHub has no priority among a runner's jobs, so the warm-up starts only
+# while the three M4 runners are idle and no run that takes them is queued or in progress, and `yield` cancels it as soon as
+# one is (a cancelled build keeps every crate it finished). Its concurrency group is its own: it never enters, replaces or
+# cancels another workflow's.
 name: mixdogd-warm
 
 on:
@@ -28,6 +30,16 @@ defaults:
   run:
     shell: bash
 
+env:
+  # The runs that hold or will take an M4 runner: every gate (push, pull request, dispatch, and the workflows that call it), the
+  # release (deploy.yml), the iOS build, and the core builds run by hand or for the Linux desktop check.
+  BUSY: >-
+    [.workflow_runs[] | select(.status != "completed")
+    | select(.path | test("^\\.github/workflows/(release-gate|deploy|refresh-runtime-manifest|tidy-engines-mirror|recover-relay|mobile-ios|mixdogd-build|linux-desktop-verify)\\.yml"))
+    | "\(.name) #\(.run_number) (\(.status))"] | join(", ")
+  # The project's own runners on the M4: the two the darwin legs build on (matrix.own in mixdogd-build.yml) and the gate's.
+  M4: ^mixdog-m4-(build|build2|gate)$
+
 jobs:
   probe:
     if: >-
@@ -39,22 +51,19 @@ jobs:
       actions: read
       contents: read
     outputs:
-      online: ${{ steps.probe.outputs.online }}
       warm: ${{ steps.probe.outputs.warm }}
     steps:
       - id: probe
         env:
           GH_TOKEN: ${{ github.token }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-          # The runs that hold or will take the M4 runners: the gate and the workflows that call it, and the release (deploy.yml).
-          BUSY: >-
-            [.workflow_runs[] | select(.status != "completed")
-            | select(.path | test("^\\.github/workflows/(deploy|release-gate|refresh-runtime-manifest|tidy-engines-mirror|recover-relay)\\.yml"))
-            | "\(.name) #\(.run_number) (\(.status))"] | join(", ")
         run: |
           repo=$GITHUB_REPOSITORY
           busy=$(gh api "repos/$repo/actions/runs?per_page=100" --jq "$BUSY")
           if [ -n "$busy" ]; then echo "::notice::the Macs are taken: $busy"; exit 0; fi
+          if [ -z "$RUNNER_STATUS_TOKEN" ]; then echo "::notice::no RUNNER_STATUS_TOKEN: the M4 runners cannot be read"; exit 0; fi
+          idle=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100" --jq "[.runners[] | select((.name | test(env.M4)) and .status == \"online\" and (.busy | not))] | length")
+          if [ "$idle" -ne 3 ]; then echo "::notice::$idle of the three M4 runners are online and idle"; exit 0; fi
           # The newest run of this workflow that built both targets, and what changed since in the build's inputs.
           last=""
           for run in $(gh api "repos/$repo/actions/workflows/mixdogd-warm.yml/runs?status=success&per_page=20" --jq '.workflow_runs[] | "\(.id):\(.head_sha)"'); do
@@ -69,34 +78,52 @@ jobs:
               exit 0
             fi
           fi
-          online=""
-          if [ -n "$RUNNER_STATUS_TOKEN" ]; then
-            online=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100" --jq '[.runners[] | select(.status == "online") | .name] | join(",")') || online=""
-          fi
-          echo "own machines online: ${online:-none}"
-          # The own runners of the two darwin legs (matrix.own in mixdogd-build.yml), on one Mac: a warm leg waits for its runner.
-          for own in mixdog-m4-build mixdog-m4-build2; do
-            case ",$online," in *",$own,"*) ;; *) echo "::notice::$own is off"; exit 0 ;; esac
-          done
-          echo "online=,$online," >> "$GITHUB_OUTPUT"
           echo "warm=true" >> "$GITHUB_OUTPUT"
 
   warm:
     needs: probe
     if: ${{ needs.probe.outputs.warm == 'true' }}
-    # The group of the gate of a push to main (release-gate.yml, `concurrency`): that gate cancels the build when it starts, and
-    # waits for nothing. GitHub has no priority among a runner's jobs, and this run may not cancel itself (no actions: write).
-    concurrency:
-      group: release-gate-refs/heads/main
-      cancel-in-progress: false
     uses: ./.github/workflows/mixdogd-build.yml
     permissions:
       contents: read
     with:
-      online_runners: ${{ needs.probe.outputs.online }}
+      # Any value skips the build's own runners probe; a warm leg takes its own runner whatever this lists.
+      online_runners: ",mixdog-m4-build,mixdog-m4-build2,"
       platforms: macos
       warm: true
     # The same client as the release: the core's build script runs again, and every crate after it compiles, when it changes.
     secrets:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
+
+  # Beside the legs from their start (the probe's check is minutes old by then) to their end: the run cancels itself the moment a
+  # run that takes an M4 runner is queued, before that run's first job reaches a Mac (each such run starts on a hosted runner:
+  # the gate's `changes`, the release's `identity`), or when the gate's M4 runner takes a job. A read that fails, or an end of
+  # this job before both legs ended, cancels too. Like cache-prune.yml#prune it runs no code of the repository: no checkout, no
+  # action, only the GitHub API through gh, and the only run it can act on is its own.
+  yield:
+    needs: probe
+    if: ${{ needs.probe.outputs.warm == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          ended=false
+          trap '[ "$ended" = true ] || gh run cancel "$GITHUB_RUN_ID" -R "$repo"' EXIT
+          while true; do
+            busy=$(gh api "repos/$repo/actions/runs?per_page=100" --jq "$BUSY")
+            gate=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100" --jq '[.runners[] | select(.name == "mixdog-m4-gate" and .busy)] | length')
+            if [ -n "$busy" ] || [ "$gate" -ne 0 ]; then
+              echo "::notice::yielding the Macs to ${busy:-the job on mixdog-m4-gate}"
+              exit 0
+            fi
+            legs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select((.name | test("apple-darwin")) and .status == "completed")] | length')
+            if [ "$legs" -ge 2 ]; then ended=true; exit 0; fi
+            sleep 15
+          done
