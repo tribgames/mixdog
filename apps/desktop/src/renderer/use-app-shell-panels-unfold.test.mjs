@@ -43,21 +43,44 @@ function resizeTo(next) {
 
 const { useAppShellPanels } = await import('./use-app-shell-panels.ts');
 const { SIDEBAR_OPEN_KEY } = await import('./side-panel-preferences.ts');
-
-test('unfolding a phone booted folded opens the sidebar per the saved preference', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-  let panels;
+async function mountAt(bootWidth, { phoneSurface }) {
+  width = bootWidth;
+  if (phoneSurface) document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  else document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
+  const harness = { panels: null };
   function Harness() {
-    panels = useAppShellPanels('pane-1');
+    harness.panels = useAppShellPanels('pane-1');
     return null;
   }
   const root = createRoot(document.getElementById('root'));
   await act(async () => root.render(React.createElement(Harness)));
+  harness.unmount = () => act(async () => root.unmount());
+  return harness;
+}
+
+// Galaxy Z Fold 5 in CSS px: cover 344 wide, inner 690 portrait / 829 landscape.
+test('a window booted on the phone surface gets the saved sidebar once unfolded wide enough to dock it', async () => {
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+  const harness = await mountAt(344, { phoneSurface: true });
   try {
-    assert.equal(panels.sidebarOpen, false, 'folded: the drawer starts closed');
-    await act(async () => resizeTo(1024));
-    assert.equal(panels.sidebarOpen, true, 'unfolded: the saved open sidebar is back');
+    assert.equal(harness.panels.sidebarOpen, false, 'folded: the drawer starts closed');
+    document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
+    await act(async () => resizeTo(690));
+    assert.equal(harness.panels.sidebarOpen, false, 'unfolded portrait is still the narrow band: drawer');
+    await act(async () => resizeTo(829));
+    assert.equal(harness.panels.sidebarOpen, true, 'unfolded landscape: the saved open sidebar is back');
   } finally {
-    await act(async () => root.unmount());
+    await harness.unmount();
+  }
+});
+
+test('a narrow desktop or web boot keeps its folded sidebar when widened', async () => {
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+  const harness = await mountAt(600, { phoneSurface: false });
+  try {
+    await act(async () => resizeTo(1024));
+    assert.equal(harness.panels.sidebarOpen, false);
+  } finally {
+    await harness.unmount();
   }
 });

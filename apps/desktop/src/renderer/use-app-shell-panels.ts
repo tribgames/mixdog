@@ -34,6 +34,7 @@ import {
 } from './app-shell-components';
 import { useSidePanelOpenFlip } from './app-side-panel-flip';
 import { usePageHideFlush } from './layout-persistence';
+import { isPhoneSurfaceMarked } from './mobile-surface';
 import { NEW_SCHEDULE_REQUEST_EVENT } from './routine-editor-request';
 import { BOTTOM_SHEET_QUERY, NARROW_SHELL_QUERY, useResponsiveShellBands } from './use-responsive-shell-bands';
 
@@ -238,11 +239,13 @@ export function useAppShellPanels(activeBottomPanelPaneId: string) {
     if (activeSidePanelLayout.sidebarLockedOpen) return true;
     return !responsiveSidePanels && readSidebarOpen();
   });
-  // A narrow boot (a folded phone) still remembers the wide-window preference to restore once it widens.
-  const [bootDesktopSidebarOpen] = useState(
-    () =>
-      desktopFeatureEnabled('sessions') &&
-      (sidePanelLayout(preferredSidePanelMode).sidebarLockedOpen || readSidebarOpen())
+  // A window booted on the phone surface (a folded foldable) has no wide-window
+  // state yet: unfolding to the larger layout restores the saved preference.
+  const [bootDesktopSidebarOpen] = useState(() =>
+    responsiveSidePanels && isPhoneSurfaceMarked()
+      ? desktopFeatureEnabled('sessions') &&
+        (sidePanelLayout(preferredSidePanelMode).sidebarLockedOpen || readSidebarOpen())
+      : sidebarOpen
   );
   const desktopSidebarOpen = useRef(bootDesktopSidebarOpen);
   const persistSidebarState = useCallback(() => {
