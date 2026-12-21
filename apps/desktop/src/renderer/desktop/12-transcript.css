@@ -939,7 +939,9 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font: inherit;
   cursor: pointer;
 }
+/* Its padding hangs past the bubble's right edge, so the text ends there as a sent message's time does. */
 .message-steer-action {
+  margin-inline-end: -6px;
   padding: 1px 6px;
 }
 .message-steer-cancel {

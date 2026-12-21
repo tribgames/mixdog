@@ -681,7 +681,7 @@ test('a reply footer at the largest UI size and chat text keeps every part insid
   assert.equal(seen.timeWhole, true, 'the time keeps its width');
 });
 
-test('a waiting message’s ✕ and “Send now” keep a sent message’s measure: icon gap, distance to the text, text size', async (t) => {
+test('a waiting message’s ✕ and “Send now” keep a sent message’s measure: icon gap, distance to the text, its end, text size', async (t) => {
   const css = await appStyles();
   const browser = await launchPuppeteerBrowser(puppeteer, {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
@@ -705,11 +705,14 @@ test('a waiting message’s ✕ and “Send now” keep a sent message’s measu
       const action = waiting.querySelector('.message-steer-action');
       const text = document.createRange();
       text.selectNodeContents(action);
+      const end = (row, rect) => round(row.querySelector('.message-body').getBoundingClientRect().right - rect.right);
       return {
         sentApart: round(middle(sentIcons[1]) - middle(sentIcons[0])),
         waitingApart: round(middle(cancel) - middle(copy)),
         sentTextFromGlyph: round(time.getBoundingClientRect().left - sentIcons.at(-1).right),
         waitingTextFromGlyph: round(text.getBoundingClientRect().left - cancel.right),
+        sentTextEnd: end(sent, time.getBoundingClientRect()),
+        waitingTextEnd: end(waiting, text.getBoundingClientRect()),
         sentSize: getComputedStyle(time).fontSize,
         waitingSize: getComputedStyle(action).fontSize,
       };
@@ -717,6 +720,7 @@ test('a waiting message’s ✕ and “Send now” keep a sent message’s measu
   const same = (seen, where) => {
     assert.equal(seen.waitingApart, seen.sentApart, `${where}: the ✕ sits from the copy icon as the undo does`);
     assert.equal(seen.waitingTextFromGlyph, seen.sentTextFromGlyph, `${where}: “Send now” starts where the time would`);
+    assert.equal(seen.waitingTextEnd, seen.sentTextEnd, `${where}: “Send now” ends on the bubble’s edge as the time does`);
     assert.equal(seen.waitingSize, seen.sentSize, `${where}: “Send now” is the time’s size`);
   };
 
