@@ -1047,18 +1047,18 @@ button.session-rail-row:focus-visible {
   overflow: visible;
   overscroll-behavior: auto;
 }
-/* An agent's state column is as wide as its widest clock and the widest word
-   of its states (the size-holder, session-rail-jobs.tsx), whatever the rows
-   show: a row's state adds nothing to it (contained), and one longer than
-   the column wraps inside it, read whole, taking nothing from the names. A
-   shell's is as wide as a clock under an hour, so a running command keeps
-   the room; a longer run or an end state shown is as wide as it reads. */
+/* An agent's state column is as wide as its widest clock and its widest state
+   on one line (the size-holder, session-rail-jobs.tsx), whatever the rows
+   show: a row's state adds nothing to it (contained) and never wraps, so a
+   word is never split across lines. A shell's is as wide as a clock under an
+   hour, so a running command keeps the room; a longer run or an end state
+   shown is as wide as it reads. */
 .session-rail .session-rail-state-col {
   width: min-content;
   max-width: none;
 }
 .session-rail .composer-island-agents .agent-activity-elapsed {
-  white-space: normal;
+  white-space: nowrap;
 }
 .session-rail .composer-island-jobs .agent-activity-elapsed[data-clock] {
   white-space: nowrap;
