@@ -18,6 +18,8 @@ use mixdog_core_base::support::testing::scopes;
 use mixdog_core_base::support::testing::value;
 use mixdog_core_base::support::testing::with_op;
 
+mod setup_actions;
+
 struct Modes(Mutex<String>);
 
 #[async_trait]

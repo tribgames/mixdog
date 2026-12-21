@@ -13,6 +13,7 @@ use std::sync::PoisonError;
 
 use mixdog_core_api::CoreError;
 use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
+use mixdog_core_base::support::coded;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::holds_no_data;
 use mixdog_core_base::support::io_failure;
@@ -22,6 +23,7 @@ use mixdog_core_base::support::path_lock;
 use mixdog_core_base::support::remove_file_forced;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigError;
+use mixdog_core_config::config::harness::instruction_revision;
 use mixdog_core_config::config::harness::normalize_rule_text;
 use mixdog_core_config::workflow::ids::clean;
 use mixdog_core_config::workflow::ids::one_line;
@@ -47,6 +49,22 @@ const NAME_MAX_UTF16: usize = 64;
 
 pub(super) fn mixy_rule_paths(shipped: &Path, data: &Path) -> (PathBuf, PathBuf) {
     (shipped.join("rules").join(MIXY_RULE_REL), data.join("rules").join(MIXY_RULE_REL))
+}
+
+/// The revision of one of Mixy's texts as it reads, in the `instructions` domain's scheme.
+#[must_use]
+pub fn lead_text_revision(text: &str) -> String {
+    instruction_revision(!text.is_empty(), None, text)
+}
+
+/// A save made against a revision the text no longer has is refused.
+fn assert_current(file: &str, expected: Option<&str>, current: &str) -> Result<(), CoreError> {
+    match expected {
+        Some(expected) if expected != lead_text_revision(current) => {
+            Err(coded("agent", "INSTRUCTION_FILE_CONFLICT", format!("INSTRUCTION_FILE_CONFLICT: \"{file}\" changed since it was loaded")))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn decode_rule_bytes(bytes: &[u8]) -> Result<String, &'static str> {
@@ -118,8 +136,9 @@ impl AgentDefinitions {
         self.job(|folders, _| effective_mixy_rule(&folders.shipped, &folders.data)).await
     }
 
-    /// `saveLeadPersona`: saved empty, the file goes. The answer is what the file now reads as.
-    pub async fn save_lead_file(&self, file: &'static str, text: &Value) -> Result<String, AgentsError> {
+    /// `saveLeadPersona`: saved empty, the file goes. The answer is what the file now reads as. With `expected`, the
+    /// save is refused unless the file still reads at that revision ([`lead_text_revision`]).
+    pub async fn save_lead_file(&self, file: &'static str, text: &Value, expected: Option<String>) -> Result<String, AgentsError> {
         let writes = self.writes()?;
         let value = clean(Some(text));
         if value.len() > LEAD_FILE_MAX_BYTES {
@@ -130,6 +149,7 @@ impl AgentDefinitions {
         let (done, _turn) = self
             .write_job(&writes, turn, move |_, lane| -> Result<(), CoreError> {
                 let target = dir.join(file);
+                assert_current(file, expected.as_deref(), &read_text_safe(&target))?;
                 if value.is_empty() {
                     // `rmSync(file, { force: true })`: an absent file is fine; a directory there
                     // is `ERR_FS_EISDIR`, and nothing is published.
@@ -147,8 +167,9 @@ impl AgentDefinitions {
     }
 
     /// `saveLeadAgentBody`: writes `<data>/rules/bot-mode/MIXY.md`, or removes the override when
-    /// saved empty or equal to the shipped default. Answers the effective `MIXY.md` text.
-    pub async fn save_lead_agent_body(&self, text: &Value) -> Result<String, AgentsError> {
+    /// saved empty or equal to the shipped default. Answers the effective `MIXY.md` text. With `expected`, the save is
+    /// refused unless the effective text still reads at that revision ([`lead_text_revision`]).
+    pub async fn save_lead_agent_body(&self, text: &Value, expected: Option<String>) -> Result<String, AgentsError> {
         let writes = self.writes()?;
         let value = js_trim(&clean(Some(text)).replace("\r\n", "\n")).to_owned();
         if value.contains('\0') {
@@ -164,6 +185,8 @@ impl AgentDefinitions {
                 let (shipped, user) = mixy_rule_paths(&folders.shipped, &folders.data);
                 lock_rule(&user, || {
                     let default_body = read_rule_file(&shipped).unwrap_or_default();
+                    let current = read_rule_file(&user).unwrap_or_else(|| default_body.clone());
+                    assert_current("MIXY.md", expected.as_deref(), &current)?;
                     if value.is_empty() || normalize_rule_text(&value) == normalize_rule_text(&default_body) {
                         return remove_with_backup(&user);
                     }

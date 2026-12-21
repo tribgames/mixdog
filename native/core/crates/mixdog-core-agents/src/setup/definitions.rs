@@ -24,6 +24,8 @@ use serde_json::json;
 
 use crate::agents::AgentDefinitions;
 use crate::agents::AgentsError;
+use crate::agents::PERSONA_FILE;
+use crate::agents::lead_text_revision;
 use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use mixdog_core_config::workflow::ids::clean;
 use mixdog_core_config::workflow::ids::has_own;
@@ -236,6 +238,57 @@ impl DefinitionSetup {
         self.agents.restore(&name).await.map_err(|error| error.to_string())?;
         Ok(json!({ "restored": name, "note": "Its chat is back, and its routines run again as they were." }))
     }
+
+    /// Whether `name` is Mixy: her id, `mixy`, or her name.
+    async fn names_mixy(&self, name: &str) -> bool {
+        let name = mixdog_js::js_trim(name).to_lowercase();
+        name == MIXY_AGENT_ID || name == "mixy" || name == mixdog_js::js_trim(&self.callers.mixy_name().await).to_lowercase()
+    }
+
+    /// Mixy has no agent definition: her way of working (`MIXY.md`) and her persona, each with the revision a save
+    /// must name.
+    async fn read_mixy(&self) -> Result<Value, String> {
+        let body = self.agents.lead_agent_body().await.map_err(agents_message)?;
+        let persona = self.agents.lead_file(PERSONA_FILE).await.map_err(agents_message)?;
+        Ok(json!({
+            "id": MIXY_AGENT_ID,
+            "name": self.callers.mixy_name().await,
+            "body": body,
+            "revision": lead_text_revision(&body),
+            "persona": persona,
+            "personaRevision": lead_text_revision(&persona),
+        }))
+    }
+
+    /// One of Mixy's texts per save (`body` or `persona`), against the revision `read_definition` answered for it.
+    async fn save_mixy(&self, input: &Map<String, Value>) -> Result<Value, String> {
+        if let Some(unexpected) = input.keys().find(|key| !["id", "originalName", "name", "body", "persona", "expectedRevision"].contains(&key.as_str())) {
+            return Err(format!("{unexpected} is not a field of Mixy's definition (body or persona, with expectedRevision)"));
+        }
+        let expected = clean(input.get("expectedRevision"));
+        if expected.is_empty() {
+            return Err("definition.expectedRevision is required: read Mixy with read_definition and save against the revision of the text".into());
+        }
+        match (input.get("body"), input.get("persona")) {
+            (Some(body), None) => {
+                let body = self.agents.save_lead_agent_body(body, Some(expected)).await.map_err(agents_message)?;
+                Ok(json!({ "id": MIXY_AGENT_ID, "body": body, "revision": lead_text_revision(&body) }))
+            }
+            (None, Some(persona)) => {
+                let persona = self.agents.save_lead_file(PERSONA_FILE, persona, Some(expected)).await.map_err(agents_message)?;
+                Ok(json!({ "id": MIXY_AGENT_ID, "persona": persona, "personaRevision": lead_text_revision(&persona) }))
+            }
+            _ => Err("Save one of Mixy's texts per call: definition.body or definition.persona".into()),
+        }
+    }
+}
+
+/// The message of an agent store refusal, without the domain's framing.
+fn agents_message(error: AgentsError) -> String {
+    match error {
+        AgentsError::Lane(error) => message_of(error),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +316,30 @@ impl SetupActions for DefinitionSetup {
         // a number, boolean, array or object is its JavaScript text.
         if kind == "agent" && matches!(call.action, "read_definition" | "delete_definition") && call.args.get("name").is_none_or(Value::is_null) {
             return Err(failed(format!("unknown agent \"{}\"", text_arg(call.args, "name"))));
+        }
+        if kind == "agent" {
+            let input = call.args.get("definition").and_then(Value::as_object).cloned().unwrap_or_default();
+            let named = match call.action {
+                "create_definition" | "save_definition" => [input.get("originalName"), input.get("id"), input.get("name")]
+                    .into_iter()
+                    .find(|v| truthy(*v))
+                    .flatten()
+                    .map(js_string)
+                    .unwrap_or_default(),
+                _ => clean(call.args.get("name")),
+            };
+            if self.names_mixy(&named).await {
+                return match call.action {
+                    "read_definition" => self.read_mixy().await,
+                    "save_definition" => self.save_mixy(&input).await,
+                    _ => Err(format!(
+                        "{} (the representative agent) cannot be created, deleted or restored (setup {}); only her body and persona are read and saved",
+                        self.callers.mixy_name().await,
+                        call.action
+                    )),
+                }
+                .map_err(failed);
+            }
         }
         match call.action {
             "read_definition" => self.read_kind(kind, &text_arg(call.args, "name")).await,

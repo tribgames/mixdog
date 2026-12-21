@@ -25,6 +25,8 @@ impl SetupActions for Accepts {
             "save_automation",
             "read_definition",
             "connect_connector",
+            "read_harness_text",
+            "save_harness_text",
         ]
     }
     async fn run(&self, call: &SetupCall<'_>) -> Result<Value, PortError> {
@@ -139,6 +141,38 @@ async fn an_agent_definition_changes_only_from_mixy_the_person_or_a_session_acti
     // A room member and a background run are told what they are, not what Mixy is.
     as_caller(&world, "room");
     assert_eq!(settings_call(&service, &create).await.unwrap_err(), "A group-room member cannot change settings (setup create_definition)");
+}
+
+#[tokio::test]
+async fn a_harness_text_is_saved_only_from_mixy_or_the_persons_own_session_and_read_by_any() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::default());
+    let service = gate(dir.path(), &world).await;
+    let save = json!({ "action": "save_harness_text", "harnessText": { "group": "role", "id": "lead", "body": "b", "expectedRevision": "r" } });
+    let denied = "Only Mixy (the representative agent) or the user's own session can change harness instruction texts (setup save_harness_text); ask the user to do it with Mixy or in Settings → Harness configuration";
+    for (who, refusal) in [
+        ("human", None),
+        ("mixy_acting", None),
+        // Another bot's chat, and an agent's thread (a bot or a sub-agent).
+        ("acting", Some(denied.to_owned())),
+        ("agent", Some(denied.to_owned())),
+        ("unattended", Some("An unattended run cannot change settings (setup save_harness_text)".to_owned())),
+        ("room", Some("A group-room member cannot change settings (setup save_harness_text)".to_owned())),
+        ("headless", Some("A background run cannot change settings (setup save_harness_text)".to_owned())),
+        // The heartbeat of this world runs as an agent's thread: the editor rule refuses it before the heartbeat rule.
+        ("heartbeat", Some(denied.to_owned())),
+    ] {
+        as_caller(&world, who);
+        match (settings_call(&service, &save).await, refusal) {
+            (Ok(saved), None) => assert_eq!(saved["ran"], "save_harness_text", "{who}"),
+            (Err(error), Some(refusal)) => assert_eq!(error, refusal, "{who}"),
+            (other, refusal) => panic!("{who}: {other:?}, expected {refusal:?}"),
+        }
+    }
+    // Reading changes nothing: an agent's thread may read.
+    as_caller(&world, "agent");
+    let read = settings_call(&service, &json!({ "action": "read_harness_text", "harnessText": { "group": "role", "id": "lead" } })).await.unwrap();
+    assert_eq!(read, json!({ "ran": "read_harness_text" }));
 }
 
 #[tokio::test]

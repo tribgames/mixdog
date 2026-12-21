@@ -116,7 +116,7 @@ const DESKTOP_HOSTED: [&str; 2] = ["browser", "computer"];
 /// A request no window takes keeps the runtime-only install.
 const DESKTOP_PREPARED: [&str; 2] = ["git", "office"];
 
-const READ_ONLY: [&str; 11] = [
+const READ_ONLY: [&str; 13] = [
     "status",
     "open",
     "list_models",
@@ -128,6 +128,8 @@ const READ_ONLY: [&str; 11] = [
     "local_model_details",
     "read_agent_settings",
     "read_project_connectors",
+    "list_harness_texts",
+    "read_harness_text",
 ];
 /// Actions that start or steer work rather than saving a setting.
 const BACKGROUND: [&str; 9] = [
@@ -143,6 +145,8 @@ const BACKGROUND: [&str; 9] = [
 ];
 /// `AGENT_DEFINITION_ACTIONS`.
 const AGENT_DEFINITION: [&str; 4] = ["create_definition", "save_definition", "delete_definition", "restore_definition"];
+/// The harness instruction texts every conversation is prompted with: changed only from Mixy or the human's own session.
+const HARNESS_TEXT_WRITE: &str = "save_harness_text";
 /// `OWN_AGENT_ACTIONS`: actions on one agent's own settings.
 const OWN_AGENT: [&str; 4] = ["set_agent_route", "set_agent_permission", "set_agent_connector", "set_agent_connector_tool"];
 /// What an unattended run may still change.
@@ -267,6 +271,7 @@ fn applies_to(action: &str) -> &'static str {
             "extensions now; running conversations see tool changes from their next turn"
         }
         "create_definition" | "save_definition" | "delete_definition" => "that definition now; running conversations see changes from their next turn",
+        "save_harness_text" => "every conversation the text is part of, this one included, from its next turn",
         "set_desktop_settings" => "the Desktop app now",
         "set_appearance" => "the Desktop UI now",
         "save_project" | "remove_project" => "the Projects list now",
@@ -513,20 +518,26 @@ impl SetupService {
         self
     }
 
-    /// `assertAgentEditorAccess`: agent definitions change only from Mixy, the human's own session or one
-    /// acting as her.
+    /// `assertAgentEditorAccess`: agent definitions and the harness texts change only from Mixy, the human's own session
+    /// or one acting as her.
     async fn check_agent_editor(&self, scope: &CallerScope, acting: &str, action: &str, args: &Value) -> Result<(), PortError> {
-        if AGENT_DEFINITION.contains(&action)
-            && args.get("definitionKind").and_then(Value::as_str) == Some("agent")
+        let agent_definition = AGENT_DEFINITION.contains(&action) && args.get("definitionKind").and_then(Value::as_str) == Some("agent");
+        if (agent_definition || action == HARNESS_TEXT_WRITE)
             && !matches!(scope, CallerScope::RoomMember | CallerScope::Headless)
             && !matches!(scope, CallerScope::Agent { unattended: true, .. })
         {
             let acting = mixdog_js::js_trim(acting);
             if !(*scope == CallerScope::Human && (acting.is_empty() || acting == MIXY_AGENT_ID)) {
                 let name = self.callers.mixy_name().await;
-                return Err(PortError::Denied(format!(
-                    "Only {name} (the representative agent) can create, edit or delete agents (setup {action}); ask the user to do it with {name} or in the Agents settings"
-                )));
+                return Err(PortError::Denied(if agent_definition {
+                    format!(
+                        "Only {name} (the representative agent) can create, edit or delete agents (setup {action}); ask the user to do it with {name} or in the Agents settings"
+                    )
+                } else {
+                    format!(
+                        "Only {name} (the representative agent) or the user's own session can change harness instruction texts (setup {action}); ask the user to do it with {name} or in Settings → Harness configuration"
+                    )
+                }));
             }
         }
         Ok(())

@@ -3143,6 +3143,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 // where the route service and the directory exist.
                 owners.push(route_setup_actions.clone());
                 owners.push(agent_settings_actions.clone());
+                // `list_harness_texts`, `read_harness_text`, `save_harness_text`: over the instructions service the Harness configuration page uses.
+                owners.push(Arc::new(mixdog_core_domains::domains::instructions::setup_actions::HarnessTextSetup::new(
+                    crate::late_setup_actions::DomainCoreCalls(pre.late.clone()),
+                )));
                 owners
             },
             automation: channel_admin.clone(), // `schedules` / `webhooks` status and actions (`AutomationActions`)

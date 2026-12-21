@@ -337,3 +337,58 @@ async fn a_built_in_skill_accepts_only_its_tool_dependencies() {
         ("skills/saveSkill".to_owned(), json!({ "input": { "originalName": "tidy", "dependenciesOnly": true, "toolDependencies": ["a"] } }))
     );
 }
+
+fn read_mixy(name: &str) -> Value {
+    json!({ "action": "read_definition", "definitionKind": "agent", "name": name })
+}
+
+/// Mixy has no definition: her instructions (`MIXY.md`) and persona are read with their revisions and saved one per call
+/// against them; a save against a moved-on or missing revision writes nothing.
+#[tokio::test]
+async fn mixys_instructions_and_persona_round_trip_against_their_revisions() {
+    let rig = rig().await;
+    let before = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
+    assert_eq!((before["id"].clone(), before["body"].clone(), before["persona"].clone()), (json!("lead"), json!(""), json!("")));
+    assert_eq!(act(&rig, MIXY, read_mixy(" Mixy ")).await.unwrap(), before, "her name reads her too");
+
+    let body =
+        act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "body": "Keep it short.", "expectedRevision": before["revision"] }))).await.unwrap();
+    assert_eq!(body["body"], "Keep it short.");
+    let persona =
+        act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "persona": "Warm.", "expectedRevision": before["personaRevision"] }))).await.unwrap();
+    assert_eq!(persona["persona"], "Warm.");
+    let after = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
+    assert_eq!((after["body"].clone(), after["persona"].clone()), (json!("Keep it short."), json!("Warm.")));
+    assert_eq!((after["revision"].clone(), after["personaRevision"].clone()), (body["revision"].clone(), persona["personaRevision"].clone()));
+    assert_ne!(after["revision"], before["revision"]);
+    assert_eq!(rig.agents.lead_agent_body().await.unwrap(), "Keep it short.");
+
+    // Saved against the texts as they read before: refused, and nothing changes.
+    let stale = act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "body": "Ramble.", "expectedRevision": before["revision"] }))).await;
+    assert_eq!(stale.unwrap_err(), "INSTRUCTION_FILE_CONFLICT: \"MIXY.md\" changed since it was loaded");
+    let stale = act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "persona": "Cold.", "expectedRevision": before["personaRevision"] }))).await;
+    assert_eq!(stale.unwrap_err(), "INSTRUCTION_FILE_CONFLICT: \"PERSONA.md\" changed since it was loaded");
+    let missing = act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "body": "Ramble." }))).await.unwrap_err();
+    assert!(missing.starts_with("definition.expectedRevision is required"), "{missing}");
+    let both = json!({ "id": "lead", "body": "a", "persona": "b", "expectedRevision": after["revision"] });
+    assert_eq!(act(&rig, MIXY, agent("save_definition", both)).await.unwrap_err(), "Save one of Mixy's texts per call: definition.body or definition.persona");
+    let unchanged = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
+    assert_eq!((unchanged["body"].clone(), unchanged["persona"].clone()), (json!("Keep it short."), json!("Warm.")));
+}
+
+#[tokio::test]
+async fn mixy_cannot_be_created_deleted_or_restored() {
+    let rig = rig().await;
+    let refused = |action: &str| {
+        format!("Mixy (the representative agent) cannot be created, deleted or restored (setup {action}); only her body and persona are read and saved")
+    };
+    let create = agent("create_definition", json!({ "name": "Mixy", "body": "b" }));
+    assert_eq!(act(&rig, MIXY, create).await.unwrap_err(), refused("create_definition"));
+    let create_id = agent("create_definition", json!({ "id": "lead", "name": "Other", "body": "b" }));
+    assert_eq!(act(&rig, MIXY, create_id).await.unwrap_err(), refused("create_definition"));
+    for (action, name) in [("delete_definition", "lead"), ("restore_definition", "mixy")] {
+        let args = json!({ "action": action, "definitionKind": "agent", "name": name });
+        assert_eq!(act(&rig, MIXY, args).await.unwrap_err(), refused(action));
+    }
+    assert!(rig.agents.rows().await.unwrap().iter().all(|row| row.id != "lead"));
+}

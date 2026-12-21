@@ -51,6 +51,8 @@ pub use contact_ids::ContactIds;
 pub use greetings::{AgentGreetings, GreetAgent, GreetingDeps, agent_greeting_kickoff};
 pub use home_api::{AgentHomeService, AgentHomeSessions, AgentMemoryHost, DepError, HOME_METHODS, HomeDeps, MemoryRuntime};
 pub use lead::LeadAppearance;
+pub use lead::PERSONA_FILE;
+pub use lead::lead_text_revision;
 pub use lead_service::DesktopLeadStatus;
 pub use lead_service::LEAD_METHODS;
 pub use lead_service::LeadService;

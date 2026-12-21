@@ -114,8 +114,8 @@ impl LeadService {
             // The arguments go to Node's functions as the caller sent them: `String(text ?? '')`,
             // `typeof created !== 'boolean'` and `oneLine(description)` judge them, not a typed
             // decode (a number is a persona text, a string is not a `created`).
-            "agent/saveLeadPersona" => self.agents.save_lead_file(PERSONA_FILE, arg(req, "text")).await.map(Value::String).map_err(refused),
-            "agent/saveLeadAgentBody" => self.agents.save_lead_agent_body(arg(req, "text")).await.map(Value::String).map_err(refused),
+            "agent/saveLeadPersona" => self.agents.save_lead_file(PERSONA_FILE, arg(req, "text"), None).await.map(Value::String).map_err(refused),
+            "agent/saveLeadAgentBody" => self.agents.save_lead_agent_body(arg(req, "text"), None).await.map(Value::String).map_err(refused),
             "agent/setLeadCreated" => self.agents.set_lead_created(arg(req, "created"), arg(req, "description")).await.map_err(refused),
             "agent/saveLeadIdentity" => {
                 // `saveLeadIdentity(payload = {})`: only an absent payload defaults.

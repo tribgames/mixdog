@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use mixdog_core_api::CoreError;
+use mixdog_core_domains::domains::instructions::setup_actions::InstructionCalls;
 use mixdog_core_ports::ports::setup_actions::SetupActions;
 use mixdog_core_ports::ports::setup_actions::SetupCall;
 use mixdog_core_session::session::route_setup::CoreCalls;
@@ -52,6 +53,14 @@ pub struct DomainCoreCalls(pub Arc<LateDomains>);
 
 #[async_trait]
 impl CoreCalls for DomainCoreCalls {
+    async fn call(&self, method: &'static str, params: Value) -> Result<Value, CoreError> {
+        self.0.call(method, params).await
+    }
+}
+
+/// The harness text actions reach the instructions service, built after the setup service, the same way.
+#[async_trait]
+impl InstructionCalls for DomainCoreCalls {
     async fn call(&self, method: &'static str, params: Value) -> Result<Value, CoreError> {
         self.0.call(method, params).await
     }

@@ -277,6 +277,7 @@ mod tests {
                 "localContextWindow" => json!(32768),
                 "mode" => json!("balanced"),
                 "definition" => json!({"name": "helper", "body": "be helpful"}),
+                "harnessText" => json!({"group": "role", "id": "lead"}),
                 "automationKind" => json!("schedule"),
                 "entry" => json!({"name": "daily", "time": "0 9 * * *", "instructions": "check"}),
                 "webhook" => json!({"enabled": false}),

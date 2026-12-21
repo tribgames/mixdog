@@ -1780,5 +1780,7 @@ impl DomainService for InstructionsService {
     }
 }
 
+pub mod setup_actions;
+
 #[cfg(test)]
 mod tests;

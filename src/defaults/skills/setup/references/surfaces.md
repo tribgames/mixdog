@@ -99,11 +99,12 @@ An attached Desktop may navigate and return `opened:true`. There is no dedicated
     `read/create/save/delete_definition`; inline edit/add/delete). No
     new-task/current-session toggle here.
   - `Agent roles`: four expanded groups (`Lead`, `Bots`, `Mixy`, `Sub-agents`)
-    with shared role Markdown files (On/Off, edit, reset; no delete — UI-only)
-    plus agent/bot/Mixy/sub-agent definitions (edit persona/body, reset shipped
-    starter to default — UI-only — and add/delete custom sub-agents; also
-    editable via `read/create/save/delete/restore_definition` and Workflows /
-    Agent profile).
+    with shared role Markdown files (On/Off, reset; no delete — UI-only; text
+    via `save_harness_text`) plus agent/bot/Mixy/sub-agent definitions (edit
+    persona/body, reset shipped starter to default — UI-only — and add/delete
+    custom sub-agents; also editable via
+    `read/create/save/delete/restore_definition`, Mixy as agent `lead` with
+    body/persona only, and Workflows / Agent profile).
 - Settings → Authentication (desktop only): every saved login Browser Use may
   use, with imports and the auto sign-in, save-chat-logins and HID switches.
   Passwords and authenticator keys are entered only here.
@@ -199,15 +200,14 @@ The setup tool does not mutate:
 - MCP server OAuth sign-in and sign-out (Desktop MCP list/editor; remote
   windows paste the redirect address);
 - Harness configuration UI-only controls (Settings → Harness configuration):
-  editing, toggling, reordering, or resetting shared system rules (plus
-  add/delete the user's own system rules), shared role files, model
-  instructions (plus add/delete custom), and Output style /
-  Delegation mode instruction texts (revision-checked; `set_output_style` and
-  `set_orchestration_mode` only choose the active value); editing, toggling,
-  clearing `common`, or adding/deleting per-project `<slug>` instructions (no
-  built-in default); per-tool exclusions
+  toggling, reordering, or resetting shared system rules (plus add/delete the
+  user's own system rules), shared role files and model instructions (plus
+  add/delete custom); toggling, clearing `common`, or adding/deleting
+  per-project `<slug>` instructions (no built-in default); per-tool exclusions
   (Tool use); prompt preview; and resetting a shipped starter agent definition
-  to default;
+  to default. Editing an existing text (and Mixy's instructions or persona) is
+  also `save_harness_text` / `save_definition`, only when the user explicitly
+  asked for that change;
 - notification permission and subscription on the receiving device;
 - web-app pairing credentials and OS permission dialogs;
 - importing, exporting or removing a JSON color theme file, choosing a skin or
