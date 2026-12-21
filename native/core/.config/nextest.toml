@@ -247,7 +247,9 @@ priority = 90
 # Known long tests start first in each partition so they do not form a tail at the end of a leg (ordering only).
 [[profile.default.overrides]]
 filter = '''
-    (package(mixdog-xlsx-formula) & binary(=features))
+    (package(mixdog-tui) & binary(=it))
+  | (package(mixdog-imaging) & binary(=features))
+  | (package(mixdog-xlsx-formula) & binary(=features))
   | (package(mixdog-exthost-worker) & binary(=it) & test(/^office_run::/))
   | (package(mixdog-core-session) & test(/^session::agent_registry::tests::a_status_signal_/))
   | (package(mixdog-core-session) & test(/^session::isolated_workers::tests::/))

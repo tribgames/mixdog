@@ -99,7 +99,7 @@
       ]
     },
     {
-      "id": "windows/desktop-computer/1of1",
+      "id": "windows/desktop-computer/1of2",
       "os": "windows",
       "workflow": "release-gate.yml",
       "job": "desktop-computer",
@@ -109,19 +109,23 @@
           "producer": "node"
         },
         {
+          "id": "computer-electron",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "windows/desktop-computer/2of2",
+      "os": "windows",
+      "workflow": "release-gate.yml",
+      "job": "desktop-computer",
+      "slots": [
+        {
           "id": "computer-slow",
           "producer": "node"
         },
         {
-          "id": "computer-electron",
-          "producer": "node"
-        },
-        {
-          "id": "computer-compact-chrome",
-          "producer": "node"
-        },
-        {
-          "id": "computer-live-activity",
+          "id": "windows-slow",
           "producer": "node"
         },
         {
@@ -129,11 +133,19 @@
           "producer": "node"
         },
         {
-          "id": "windows-only-slow",
-          "producer": "node"
-        },
-        {
           "id": "windows-only-root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "windows/desktop-computer-boot/1of1",
+      "os": "windows",
+      "workflow": "release-gate.yml",
+      "job": "desktop-computer-boot",
+      "slots": [
+        {
+          "id": "app-start",
           "producer": "node"
         }
       ]
@@ -894,7 +906,7 @@
       ],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#computer-fast"]
+          "anyOf": ["windows/desktop-computer/1of2#computer-fast"]
         }
       ]
     },
@@ -953,7 +965,7 @@
       "include": ["apps/desktop/src/main/computer/**/*.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#computer-slow"]
+          "anyOf": ["windows/desktop-computer/2of2#computer-slow"]
         }
       ]
     },
@@ -964,7 +976,7 @@
       "include": ["apps/desktop/src/renderer/compact-chrome-layout.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#computer-compact-chrome"]
+          "anyOf": ["windows/desktop-computer/2of2#windows-slow"]
         }
       ]
     },
@@ -978,7 +990,7 @@
       ],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#computer-live-activity"]
+          "anyOf": ["windows/desktop-computer/2of2#windows-slow"]
         }
       ]
     },
@@ -993,9 +1005,21 @@
         "apps/desktop/lib/**/*.electron.test.mjs",
         "apps/desktop/deploy/**/*.electron.test.mjs"
       ],
+      "exclude": ["apps/desktop/src/main/app-start.electron.test.mjs"],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#computer-electron"]
+          "anyOf": ["windows/desktop-computer/1of2#computer-electron"]
+        }
+      ]
+    },
+    {
+      "name": "desktop-app-start",
+      "family": "node",
+      "owner": "release-engineering",
+      "include": ["apps/desktop/src/main/app-start.electron.test.mjs"],
+      "requires": [
+        {
+          "anyOf": ["windows/desktop-computer-boot/1of1#app-start"]
         }
       ]
     },
@@ -1167,7 +1191,7 @@
       "include": ["apps/desktop/scripts/direct-e2e-isolation.test.mjs"],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#windows-only"]
+          "anyOf": ["windows/desktop-computer/2of2#windows-only"]
         }
       ]
     },
@@ -1183,7 +1207,7 @@
       ],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#windows-only-slow"]
+          "anyOf": ["windows/desktop-computer/2of2#windows-slow"]
         }
       ]
     },
@@ -1194,7 +1218,7 @@
       "include": ["src/runtime/shared/file-permissions.test.mjs"],
       "requires": [
         {
-          "anyOf": ["windows/desktop-computer/1of1#windows-only-root"]
+          "anyOf": ["windows/desktop-computer/2of2#windows-only-root"]
         }
       ]
     },
@@ -1825,7 +1849,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "4d69b206cf3e3d4b3ace0c9fbde21ed3415cc1c3c27c647aac239376dc4be0e2"
+        "digest": "151af3de34c7e8e9b1871f9aef21de266b6b5502b6ac94e0244788b41610af18"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",

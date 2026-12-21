@@ -6,7 +6,15 @@ import test from 'node:test';
 
 import { parse } from 'yaml';
 
-import { devTestSources, gateRunners, SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
+import {
+  devTestSources,
+  gateRunners,
+  SYSTEMS,
+  STORE_BUILDS,
+  selectCore,
+  TESTS_PER_LEG,
+  WINDOWS_DEV_STORE,
+} from './core-select.mjs';
 import { devStoreProblem } from './dev-store.mjs';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'core-select-')));
@@ -340,6 +348,23 @@ test("a stored program's key moves with the inputs its build compiles, and with 
     );
     assert.equal(keys('native/core/crates/alpha/src/lib.rs').store_key_relay, base.store_key_relay);
     assert.equal(select([]).store_key_mixdogd, undefined, 'no key without the tracked files');
+    // the build spec is in the key: a build given another profile or features is another program
+    for (const [field, value] of [
+      ['profile', 'release-lto'],
+      ['features', ['extra']],
+      ['wrapper', 'sccache'],
+    ]) {
+      const kept = STORE_BUILDS.mixdogd[field];
+      STORE_BUILDS.mixdogd[field] = value;
+      try {
+        const changed = keys();
+        assert.notEqual(changed.store_key_mixdogd, base.store_key_mixdogd, field);
+        assert.equal(changed.store_key_relay, base.store_key_relay, field);
+      } finally {
+        STORE_BUILDS.mixdogd[field] = kept;
+      }
+    }
+    assert.notEqual(base.store_key_mixdogd_nonshipping, base.store_key_mixdogd, 'the dev profile is not the release one');
   } finally {
     rmSync(where, { recursive: true, force: true });
   }

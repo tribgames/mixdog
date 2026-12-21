@@ -547,9 +547,10 @@ consumes it (the test runs the selection over a table of paths).
   `tests/no_polling.rs` (it counts every lane job of its process) stay binaries of their own, which
   need a process of their own under a plain `cargo test` too. The development `mixdogd` (dev controls, with the `mixdog` terminal
   program and the ssh helper) is built by `mixdogd-linux` when a slow Node lane or the entry scenarios need it, and by
-  `mixdogd-windows` for the app boot in `desktop-computer`: runners of their own beside the archive builds, checking their
+  `mixdogd-windows` for the app boot in `desktop-computer-boot`: runners of their own beside the archive builds, checking their
   checkout the same way, so `desktop-slow`, `runtime-slow` and `core-entry` start when the Linux daemon is done and
-  `desktop-computer` when the Windows one is, not when the slowest system's archive or the other system's daemon is. The archive
+  `desktop-computer-boot` when the Windows one is, not when the slowest system's archive or the other system's daemon is (the two
+  `desktop-computer` shards, the Windows Computer Use, Electron and Windows-only suites, wait for no daemon). The archive
   builds alone compile the workspace crates with rustc's parallel front end (`.github/actions/rustc-threads`,
   `scripts/ci/rustc-threads.rs`, the CI form of the local `rustc-slot` wrapper): `-Zthreads=4` with `RUSTC_BOOTSTRAP` for that
   compiler process alone, which would therefore accept a `#![feature]`; the dependencies and every build-script probe on the

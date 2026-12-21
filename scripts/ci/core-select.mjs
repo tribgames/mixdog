@@ -15,6 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { canonical } from './coverage/ids.mjs';
 import { buildScriptReads, codeMap, isCoreInput, reachesOf, REVIEWED } from './core-inputs.mjs';
 
 // A leg takes about this many tests (about 4,370 s of summed test time over 15,902 tests is 0.27 s a test: a leg of this size is
@@ -491,8 +492,8 @@ function jobMatrices({
     }));
   }
   // The dev daemon is its own job per system (`mixdogd-linux`, `mixdogd-windows`), beside the archive build rather than after it. The Linux entry scenarios
-  // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
-  // app against this run's Windows dev daemon.
+  // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer-boot) starts the
+  // app against this run's Windows dev daemon; the desktop-computer shards take no daemon.
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
   // in parallel instead of queueing behind each other on the one machine. On release calls, keep the dev builds off
   // the PC while it builds the Windows release and Linux test archive. A Windows daemon whose programs
@@ -532,12 +533,51 @@ const ownerOf = (crates) => (path) =>
     .sort((a, b) => b.dir.length - a.dir.length)[0];
 
 // The programs a job keeps in a store keyed by their inputs instead of building them again (release-gate.yml): the development
-// mixdogd with the two programs built beside it (jobs mixdogd-<os>), the release mixdogd (core-real), the relay (relay-rust).
-export const STORES = {
-  mixdogd_dev: ['mixdog-cli', 'mixdog-entry', 'mixdog-askpass'],
-  mixdogd: ['mixdog-cli'],
-  relay: ['mixdog-relay'],
+// mixdogd with the two programs built beside it (jobs mixdogd-<os>), the release mixdogd and the non-shipping one (core-real),
+// the relay (relay-rust). Each key hashes its build spec: what the job's `cargo build` is given (the cargo profile, the
+// features, extra RUSTFLAGS, the target, and the rustc wrapper: `rustc-threads` is the action's RUSTC_WORKSPACE_WRAPPER). The
+// wiring test holds every build step of release-gate.yml to its spec, so the static labels of the keys never stand for a build
+// that changed. `windowsSelfHostedFeatures` is the PC's `codegen` of mixdogd-windows (no behaviour, a shared compile cache).
+export const STORE_BUILDS = {
+  mixdogd_dev: {
+    packages: ['mixdog-cli', 'mixdog-entry', 'mixdog-askpass'],
+    bins: ['mixdogd', 'mixdog', 'mixdog-askpass'],
+    profile: 'dev',
+    features: ['dev-controls'],
+    windowsSelfHostedFeatures: ['mixdog-protocol/codegen', 'mixdog-app-protocol/codegen'],
+    rustflags: '',
+    target: 'host',
+    wrapper: 'rustc-threads',
+  },
+  mixdogd: {
+    packages: ['mixdog-cli'],
+    bins: ['mixdogd'],
+    profile: 'release',
+    features: [],
+    rustflags: '',
+    target: 'host',
+    wrapper: 'none',
+  },
+  mixdogd_nonshipping: {
+    packages: ['mixdog-cli'],
+    bins: ['mixdogd'],
+    profile: 'dev',
+    features: [],
+    rustflags: '',
+    target: 'host',
+    wrapper: 'rustc-threads',
+  },
+  relay: {
+    packages: ['mixdog-relay'],
+    bins: [],
+    profile: 'release-relay',
+    features: [],
+    rustflags: '',
+    target: 'host',
+    wrapper: 'none',
+  },
 };
+export const STORES = Object.fromEntries(Object.entries(STORE_BUILDS).map(([name, spec]) => [name, spec.packages]));
 // Only a hosted-compatible entry can turn the Windows daemon build into a hand-off.
 export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-zstd-dev-controls-';
 
@@ -679,10 +719,10 @@ function programKeys({ root, crates, stage }) {
   const keys = {};
   const paths = stagePaths(stage);
   const devTestSource = devTestSources({ root, crates });
-  for (const [name, packages] of Object.entries(STORES)) {
-    const { inputs } = storeInputs({ root, crates, paths, packages });
+  for (const [name, spec] of Object.entries(STORE_BUILDS)) {
+    const { inputs } = storeInputs({ root, crates, paths, packages: spec.packages });
     const key = (dev) => {
-      const hash = createHash('sha256').update(`${packages.join(',')}\n`);
+      const hash = createHash('sha256').update(`${canonical(spec)}\n`);
       for (const index of inputs) {
         const entry = stage[index];
         const path = paths[index];
@@ -693,7 +733,6 @@ function programKeys({ root, crates, stage }) {
     };
     // Every key but relay's leaves test sources out: dev-store.mjs refuses to save a build whose dep-info names one.
     keys[`store_key_${name}`] = key(name !== 'relay');
-    if (name === 'mixdogd') keys.store_key_mixdogd_nonshipping = keys.store_key_mixdogd;
   }
   return keys;
 }

@@ -10,7 +10,7 @@ import { PROTOCOL_CLIENT_TEST_PATH } from './node-shards.mjs';
 import { SHIPPED_MIXDOGD, SHIPPED_RELAY } from './coverage/wiring.mjs';
 import { fileURLToPath } from 'node:url';
 import { buildScriptReads, inputProblems, isCoreInput, outsideReads } from './core-inputs.mjs';
-import { readWorkspace, selectCore, STORES, storeInputs } from './core-select.mjs';
+import { readWorkspace, selectCore, STORE_BUILDS, STORES, storeInputs } from './core-select.mjs';
 import { LANES, laneReadProblems, laneSources, WHOLE_CORE_READERS } from './lane-core-reads.mjs';
 import { familyOfKey } from './prune-predecessor-cache.mjs';
 
@@ -602,11 +602,20 @@ test('release-gate.yml: desktop-computer builds the Computer Use helper once, be
   assert.doesNotMatch(JSON.stringify(helper), /MIXDOGD_BIN/);
 });
 
-test("release-gate.yml: desktop-computer takes this run's Windows daemon and the desktop bundle before its suites", () => {
+test("release-gate.yml: desktop-computer-boot takes this run's Windows daemon and the desktop bundle, and the shards wait for neither", () => {
   const { desktop, suite } = computerSteps();
-  assert.equal(suite.env.MIXDOGD_BIN, '${{ github.workspace }}/mixdogd-dev/mixdogd.exe');
-  assert.deepEqual(desktop.needs, ['changes', 'desktop', 'mixdogd-windows']);
-  const fetched = desktop.steps.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.deepEqual(desktop.needs, ['changes']);
+  assert.equal(suite.env.MIXDOGD_BIN, undefined);
+  assert.ok(!desktop.steps.some((step) => step.uses?.startsWith('actions/download-artifact@')));
+  const boot = gate.jobs['desktop-computer-boot'];
+  const bootRun = boot.steps.find((step) => step.name === 'Run the app boot on Windows');
+  assert.equal(bootRun.env.MIXDOGD_BIN, '${{ github.workspace }}/mixdogd-dev/mixdogd.exe');
+  assert.equal(bootRun.run, 'npm run test:electron --prefix apps/desktop --ignore-scripts -- src/main/app-start.electron.test.mjs');
+  assert.match(suite.run, /--exclude-path src\/main\/app-start\.electron\.test\.mjs/);
+  assert.deepEqual(boot.needs, ['changes', 'desktop', 'mixdogd-windows']);
+  assert.equal(boot.if, desktop.if);
+  assert.ok(!boot.steps.some((step) => /rust-toolchain|\bcargo\s/.test(`${step.uses ?? ''} ${step.run ?? ''}`)));
+  const fetched = boot.steps.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
   assert.deepEqual(
     fetched.map((step) => [step.with.name, step.with.path]),
     [
@@ -614,21 +623,44 @@ test("release-gate.yml: desktop-computer takes this run's Windows daemon and the
       ['desktop-out-${{ env.GATE_KEY }}', 'apps/desktop/out'],
     ]
   );
-  assert.ok(fetched.every((step) => desktop.steps.indexOf(step) < desktop.steps.indexOf(suite)));
+  assert.ok(fetched.every((step) => boot.steps.indexOf(step) < boot.steps.indexOf(bootRun)));
+});
+
+test('release-gate.yml: desktop-computer skips the Rust toolchain and both builds when its caches hold them', () => {
+  const { desktop, helper } = computerSteps();
+  const steps = desktop.steps;
+  const exe = steps.find((step) => step.id === 'computer-exe');
+  assert.equal(exe.with.path, 'native/mixdog-computer/target/debug/mixdog-computer.exe');
+  assert.equal(helper.if, "steps.computer-exe.outputs.cache-hit != 'true'");
+  assert.equal(steps.find((step) => step.id === 'computer-cargo').if, helper.if);
+  const ready = steps.find((step) => step.id === 'main-native-ready');
+  assert.match(ready.run, /touch native\/mixdog-main-native\/target\/release\/mixdog_main_native\.dll/);
+  const toolchain = steps.find((step) => step.uses?.startsWith('dtolnay/rust-toolchain@'));
+  assert.equal(
+    toolchain.if,
+    "steps.computer-exe.outputs.cache-hit != 'true' || steps.main-native-ready.outputs.ready != 'true'"
+  );
+  assert.match(steps.find((step) => step.id === 'rust-pin').run, /RUSTUP_TOOLCHAIN=\$version" >> "\$GITHUB_ENV"/);
+  const save = steps.find((step) => step.with?.key === '${{ steps.computer-exe.outputs.cache-primary-key }}');
+  assert.equal(save.with.path, exe.with.path);
+  assert.match(save.if, /inputs\.gate != 'release'/);
 });
 
 test('release-gate.yml: desktop-computer installs and stages the root packages before its suites', () => {
   const { desktop, suite } = computerSteps();
-  const install = desktop.steps.find((step) => step.name === 'Install dependencies');
-  const stage = desktop.steps.find((step) => step.name?.startsWith('Stage the root packages'));
-  assert.match(install.run, /lock-subset\.mjs ci-boot-subset onnxruntime-node pptxgenjs jszip strip-ansi unpdf tsx/);
-  // scripts/test.mjs always loads tsx (scripts/test-tsx.mjs): the root-tree invocation fails without it
-  assert.match(stage.run, /test -f node_modules\/tsx\/package\.json/);
-  assert.match(stage.run, /copyPptxgenjsData/);
-  assert.ok(
-    desktop.steps.indexOf(install) < desktop.steps.indexOf(stage) &&
-      desktop.steps.indexOf(stage) < desktop.steps.indexOf(suite)
-  );
+  const boot = gate.jobs['desktop-computer-boot'];
+  for (const [job, run] of [
+    [desktop, suite],
+    [boot, boot.steps.find((step) => step.name === 'Run the app boot on Windows')],
+  ]) {
+    const install = job.steps.find((step) => step.name === 'Install dependencies');
+    const stage = job.steps.find((step) => step.name?.startsWith('Stage the root packages'));
+    assert.match(install.run, /lock-subset\.mjs ci-boot-subset onnxruntime-node pptxgenjs jszip strip-ansi unpdf tsx/);
+    // scripts/test.mjs always loads tsx (scripts/test-tsx.mjs): the root-tree invocation fails without it
+    assert.match(stage.run, /test -f node_modules\/tsx\/package\.json/);
+    assert.match(stage.run, /copyPptxgenjsData/);
+    assert.ok(job.steps.indexOf(install) < job.steps.indexOf(stage) && job.steps.indexOf(stage) < job.steps.indexOf(run));
+  }
 });
 
 test('release-gate.yml: the desktop job runs for desktop or computer changes and uploads its bundle', () => {
@@ -2231,6 +2263,68 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
     assert.match(save.if, /steps\.store\.outputs\.cache-hit != 'true'/, job);
     assert.equal(save.with.path, steps[restore].with.path, job);
   }
+  // Each store key hashes its build spec (core-select.mjs STORE_BUILDS): every build that saves under it is that spec.
+  // Flags that select what the build is take part in the spec; the rest change no program. Any other flag fails.
+  const NEUTRAL_FLAGS = new Set(['--locked', '--timings']);
+  const cargoBuildOf = (run) => {
+    const line = run.split('\n').find((text) => /\bcargo build\b/.test(text));
+    const tokens = line.slice(line.indexOf('cargo build') + 'cargo build'.length).trim().split(/\s+/);
+    const built = { packages: [], bins: [], profile: 'dev', features: [], target: 'host' };
+    for (let at = 0; at < tokens.length; at++) {
+      const token = tokens[at];
+      if (token === '-p') built.packages.push(tokens[++at]);
+      else if (token === '--bin') built.bins.push(tokens[++at]);
+      else if (token === '--release') built.profile = 'release';
+      else if (token === '--profile') built.profile = tokens[++at];
+      else if (token === '--target') built.target = tokens[++at];
+      else if (token === '--manifest-path') at++;
+      else if (token === '--features') {
+        const value = tokens[++at];
+        built.features =
+          value === '"$features"' ? run.match(/^features=(\S+)$/m)[1].split(',') : value.split(',').filter(Boolean);
+      } else assert.ok(NEUTRAL_FLAGS.has(token), `cargo build flag ${token} is not modelled in STORE_BUILDS: ${line}`);
+    }
+    return built;
+  };
+  const BUILD_ENV = /RUSTFLAGS|RUSTC_WRAPPER|CARGO_PROFILE_/;
+  const builds = [
+    ['mixdogd-linux', /Build the mixdogd the desktop replays drive/, 'mixdogd_dev'],
+    ['mixdogd-windows', /Build the mixdogd the desktop replays drive/, 'mixdogd_dev'],
+    ['core-real', /^Build mixdogd as it ships$/, 'mixdogd'],
+    ['core-real', /^Build mixdogd \(dev, non-shipping\)$/, 'mixdogd_nonshipping'],
+    ['relay-rust', /^Build the relay as it ships$/, 'relay'],
+  ];
+  assert.deepEqual(
+    [...new Set(builds.map(([, , store]) => store))].sort(),
+    Object.keys(STORE_BUILDS).sort(),
+    'every store has its build checked'
+  );
+  for (const [job, named, store] of builds) {
+    const spec = STORE_BUILDS[store];
+    const steps = stepsOf(gate.jobs[job]);
+    const at = steps.findIndex((step) => named.test(step.name ?? ''));
+    assert.ok(at >= 0, `${job}: ${named}`);
+    const built = cargoBuildOf(steps[at].run);
+    assert.deepEqual(built.packages, spec.packages, `${job} ${store}: packages`);
+    assert.deepEqual(built.bins, spec.bins, `${job} ${store}: bins`);
+    assert.equal(built.profile, spec.profile, `${job} ${store}: profile`);
+    assert.deepEqual(built.features, spec.features, `${job} ${store}: features`);
+    assert.equal(built.target, spec.target, `${job} ${store}: target`);
+    const selfHosted = steps[at].run.match(/^if \[\[ "\$RUNNER_ENV" == self-hosted \]\]; then features\+=,(\S+); fi$/m);
+    assert.deepEqual(
+      selfHosted ? selfHosted[1].split(',') : [],
+      job === 'mixdogd-windows' ? spec.windowsSelfHostedFeatures : [],
+      `${job} ${store}: self-hosted features`
+    );
+    const flags = [gate.env, gate.jobs[job].env, steps[at].env, steps[at].run].map((value) => JSON.stringify(value ?? ''));
+    for (const text of flags) assert.doesNotMatch(text, BUILD_ENV, `${job} ${store}: rustflags`);
+    // what an earlier step of the job leaves in $GITHUB_ENV reaches the build too
+    for (const step of steps.slice(0, at).filter((earlier) => /GITHUB_ENV/.test(earlier.run ?? '')))
+      assert.doesNotMatch(step.run, BUILD_ENV, `${job} ${store}: ${step.name} writes build flags to $GITHUB_ENV`);
+    assert.equal(spec.rustflags, '', `${job} ${store}: rustflags`);
+    const wrapper = steps.findIndex((step) => step.uses === './.github/actions/rustc-threads');
+    assert.equal(wrapper >= 0 && wrapper < at ? 'rustc-threads' : 'none', spec.wrapper, `${job} ${store}: wrapper`);
+  }
   // The development mixdogd gets its controls as the selected mixdog-cli's own feature: `mixdog-cli/dev-controls` reaches only
   // mixdog-cli's dev-dependency on itself, and the mixdogd of run 46145354382 was built without them. The store key names them.
   for (const job of ['mixdogd-linux', 'mixdogd-windows']) {
@@ -3572,7 +3666,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.equal(winRunTestsStep.env?.RUNNER_ENV, '${{ runner.environment }}');
   assert.match(
     winRunTestsStep.run,
-    /if \[\[ "\$RUNNER_ENV" == "self-hosted" \]\]; then\s+if \[\[ "\$FILTER" == "all\(\)" \]\]; then parallel=\(--parallel-partitions 10\); else parallel=\(--parallel-partitions 9\); fi\s+fi/
+    /if \[\[ "\$RUNNER_ENV" == "self-hosted" \]\]; then\s+if \[\[ "\$FILTER" == "all\(\)" \]\]; then parallel=\(--parallel-partitions 4\); else parallel=\(--parallel-partitions 9\); fi\s+fi/
   );
   assert.match(
     winRunTestsStep.run,

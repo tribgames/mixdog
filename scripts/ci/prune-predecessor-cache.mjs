@@ -26,6 +26,7 @@ const HEX_HASH = '[0-9a-f]{16,}';
 export const CACHE_FAMILIES = [
   // release-gate.yml
   /^(computer-cargo-(?:Linux|macOS|Windows)-)/i,
+  /^(computer-exe-(?:Linux|macOS|Windows)-)/i,
   /^(desktop-out-v8-)/i,
   /^(electron-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(main-native-cargo-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
