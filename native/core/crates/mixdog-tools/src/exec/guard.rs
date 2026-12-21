@@ -467,7 +467,7 @@ fn precise_writes(command: &str, powershell: bool) -> Vec<GhWrite> {
         .collect()
 }
 
-/// `text` with its ANSI-C escapes (`\xHH`, `\uHHHH`, `\NNN`) read as the characters they stand for.
+/// `text` with its ANSI-C escapes (`\xHH`, `\uHHHH`, `\UHHHHHHHH`, `\NNN`) read as the characters they stand for.
 fn ansi_c_decoded(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -478,6 +478,7 @@ fn ansi_c_decoded(text: &str) -> String {
             let (skip, len, radix) = match chars.get(at + 1) {
                 Some('x') => (2, digits(at + 2, 2, 16), 16),
                 Some('u') => (2, digits(at + 2, 4, 16), 16),
+                Some('U') => (2, digits(at + 2, 8, 16), 16),
                 Some('0'..='7') => (1, digits(at + 1, 3, 8), 8),
                 _ => (0, 0, 0),
             };
@@ -494,15 +495,51 @@ fn ansi_c_decoded(text: &str) -> String {
     out
 }
 
+/// What a `gh api` whose following words are `args` would write, failing closed: every method it names (`-X`, `--method`, also
+/// attached) other than GET, and POST when it sends fields and names no GET, against every word that reads as a repository
+/// endpoint; a DELETE, PUT or PATCH on no endpoint known here still counts as a deletion.
+fn loose_api_kind(args: &[String]) -> Option<ActionKind> {
+    let (mut methods, mut fields, mut get) = (Vec::new(), false, false);
+    for (at, word) in args.iter().enumerate() {
+        let (flag, attached) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
+            _ if !word.starts_with("--") && word.starts_with('-') && word.len() > 2 && word.is_char_boundary(2) => (&word[..2], Some(word[2..].to_owned())),
+            _ => (word.as_str(), None),
+        };
+        if flag == "-X" || flag == "--method" {
+            let method = attached.or_else(|| args.get(at + 1).cloned()).unwrap_or_default().trim_start_matches('=').to_uppercase();
+            if method == "GET" {
+                get = true;
+            } else {
+                methods.push(method);
+            }
+        }
+        fields |= GH_API_FIELD_FLAGS.contains(&flag);
+    }
+    if fields && !get {
+        methods.push("POST".to_owned());
+    }
+    let mut kinds = Vec::new();
+    for endpoint in args.iter().filter(|word| word.contains("repos/")) {
+        for method in &methods {
+            kinds.extend(gh_api_kind(&["-X".to_owned(), method.clone(), endpoint.clone()]));
+        }
+    }
+    if kinds.is_empty() && methods.iter().any(|method| matches!(method.as_str(), "DELETE" | "PUT" | "PATCH")) {
+        kinds.push(ActionKind::Delete);
+    }
+    strictest(kinds)
+}
+
 /// The write a `gh` whose following words are `args` would make, read from the words present in order rather than their
-/// positions: an issue or pull-request comment, a review, a merge or deletion, or a `gh api` write.
+/// positions: an issue or pull-request comment, a review, a merge or deletion, or a `gh api` write ([`loose_api_kind`]).
 fn loose_kind(args: &[String]) -> Option<ActionKind> {
     let later = |first: &[&str], second: &str| {
         args.iter().position(|arg| first.contains(&arg.as_str())).is_some_and(|at| args[at + 1..].iter().any(|arg| arg == second))
     };
     let mut kinds = Vec::new();
     if let Some(at) = args.iter().position(|arg| arg == "api") {
-        kinds.extend(gh_api_kind(&args[at + 1..]));
+        kinds.extend(loose_api_kind(&args[at + 1..]));
     }
     if later(&["issue", "pr"], "comment") {
         kinds.push(ActionKind::Comment);
@@ -516,51 +553,68 @@ fn loose_kind(args: &[String]) -> Option<ActionKind> {
     strictest(kinds)
 }
 
+/// Quoting and escape characters the loose scan drops: ASCII quotes, backslash, backtick and the Unicode quotation marks
+/// PowerShell also reads as quotes.
+fn is_loose_quote(c: char) -> bool {
+    matches!(c, '\'' | '"' | '`' | '\\' | '\u{AB}' | '\u{BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}' | '\u{FF02}' | '\u{FF07}')
+}
+
 /// The writes any `gh` word in `command` would make, read without the shell's grammar so that no quoting, escape, comment,
-/// heredoc, redirection or substitution the precise reading misreads hides one: in each text ([`command_texts`]) with its
-/// ANSI-C escapes decoded, its quotes, backslashes and backticks removed and every separator, redirection and line end read as a
-/// space, a `gh` word (also with a leading `$`) is followed by every later word of the text ([`loose_kind`]). A mention of a write
-/// is read as the write; whether it asks for help is whether `-h` or `--help` is among those words.
-fn loose_writes(command: &str) -> Vec<(ActionKind, bool)> {
-    let mut writes = Vec::new();
+/// heredoc, redirection or substitution the precise reading misreads hides one. Each text ([`command_texts`]) is read with its
+/// ANSI-C escapes decoded, both with its line continuations (backslash or backtick before a line end) joined and with them read
+/// as a line end, and both with braces as separators and as part of words; in every such reading the quotes ([`is_loose_quote`])
+/// are removed and every separator, redirection and line end is a space, and a `gh` word (also with a leading `$`) is followed by
+/// every later word ([`loose_kind`]). One list per reading; a mention of a write is read as the write, and it asks for help when
+/// `-h` or `--help` is among those words.
+fn loose_writes(command: &str) -> Vec<Vec<(ActionKind, bool)>> {
+    let mut readings = Vec::new();
     for text in command_texts(command) {
-        let text: String = ansi_c_decoded(&text)
-            .chars()
-            .filter(|c| !matches!(c, '\'' | '"' | '`' | '\\' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}'))
-            .map(|c| if matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '\r' | '\n') { ' ' } else { c })
-            .collect();
-        let words: Vec<String> = text.split_whitespace().map(|word| word.trim_start_matches('$').to_owned()).filter(|word| !word.is_empty()).collect();
-        for (at, word) in words.iter().enumerate() {
-            if program_name(word) == "gh" {
-                let args = &words[at + 1..];
-                let help = args.iter().any(|arg| arg == "-h" || arg == "--help");
-                writes.extend(loose_kind(args).map(|kind| (kind, help)));
+        let text = ansi_c_decoded(&text);
+        let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
+        for (variant, braces) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
+            let spaced: String = variant
+                .chars()
+                .filter(|c| !is_loose_quote(*c))
+                .map(|c| if matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '\r' | '\n') || (braces && matches!(c, '{' | '}')) { ' ' } else { c })
+                .collect();
+            let words: Vec<String> = spaced.split_whitespace().map(|word| word.trim_start_matches('$').to_owned()).filter(|word| !word.is_empty()).collect();
+            let mut writes = Vec::new();
+            for (at, word) in words.iter().enumerate() {
+                if program_name(word) == "gh" {
+                    let args = &words[at + 1..];
+                    let help = args.iter().any(|arg| arg == "-h" || arg == "--help");
+                    writes.extend(loose_kind(args).map(|kind| (kind, help)));
+                }
             }
+            readings.push(writes);
         }
     }
-    writes
+    readings
 }
 
 /// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`), failing
 /// closed: a write the precise reading finds in any shell of `shells` the command may run in (`true`: PowerShell, `false`: a
-/// POSIX shell), and every write the loose scan ([`loose_writes`]) finds, except one that asks for help where the precise reading
-/// finds a help request of the same kind in every shell, so a `-h` that is only text excuses none. A command that only mentions a
-/// write (a commit message, a heredoc writing a script, another program's words after a `gh`) asks too; read-only `gh` does not.
-/// A merge or deletion wins over a comment or a review in the same command. Best effort: `gh` run by a script, an alias, an
-/// extension or a variable is not seen.
+/// POSIX shell), and every write any loose reading ([`loose_writes`]) finds, except one that asks for help where the precise
+/// reading finds a help request of the same kind in every shell, each excusing one, so a `-h` that is only text excuses none. A
+/// command that only mentions a write (a commit message, a heredoc writing a script, another program's words after a `gh`, a
+/// search term) asks too. A merge or deletion wins over a comment or a review in the same command. Best effort: `gh` run by a
+/// script, an alias, an extension or a variable is not seen.
 pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
-    let mut precise: Vec<Vec<GhWrite>> = shells.iter().map(|&powershell| precise_writes(command, powershell)).collect();
+    let precise: Vec<Vec<GhWrite>> = shells.iter().map(|&powershell| precise_writes(command, powershell)).collect();
     let mut kinds: Vec<ActionKind> = precise.iter().flatten().filter(|(_, help, _)| !help).map(|(kind, ..)| *kind).collect();
-    for (kind, help) in loose_writes(command) {
-        let helped = |writes: &Vec<GhWrite>| writes.iter().position(|(precise_kind, precise_help, _)| *precise_help && *precise_kind == kind);
-        if help && precise.iter().all(|writes| helped(writes).is_some()) {
-            for writes in &mut precise {
-                if let Some(at) = helped(writes) {
-                    writes.remove(at);
+    for reading in loose_writes(command) {
+        let mut excusing = precise.clone();
+        for (kind, help) in reading {
+            let helped = |writes: &Vec<GhWrite>| writes.iter().position(|(precise_kind, precise_help, _)| *precise_help && *precise_kind == kind);
+            if help && excusing.iter().all(|writes| helped(writes).is_some()) {
+                for writes in &mut excusing {
+                    if let Some(at) = helped(writes) {
+                        writes.remove(at);
+                    }
                 }
+            } else {
+                kinds.push(kind);
             }
-        } else {
-            kinds.push(kind);
         }
     }
     strictest(kinds)
@@ -1225,6 +1279,16 @@ mod tests {
             ("gh \u{2018}pr\u{2019} merge 7", Delete),
             ("echo a``\ng`h pr merge 7", Delete),
             ("gh $'p\\x72' merge 7", Delete),
+            ("gh p\\\nr merge 7", Delete),
+            ("gh \"p\\\nr\" merge 7", Delete),
+            ("g\\\nh pr merge 7", Delete),
+            ("echo $(gh api -H \"Accept: application/vnd.github+json\" -X DELETE repos/o/r)", Delete),
+            ("gh api 0</dev/null -X DELETE repos/o/r", Delete),
+            ("echo $(gh api -X DELETE repos/o/r) # -X GET", Delete),
+            ("&{ gh pr merge}", Delete),
+            ("echo $(gh pr merge 7); &{gh pr merge --help }", Delete),
+            ("gh $'p\\U00000072' merge 7", Delete),
+            ("gh \u{201A}pr\u{201B} merge 7", Delete),
             // A mention asks too: a commit message, a heredoc writing a script.
             ("git commit -m \"docs: merge with gh pr merge 7 after review\"", Delete),
             ("cat <<'EOF' > release.sh\ngh release delete v1 --yes\nEOF", Delete),
