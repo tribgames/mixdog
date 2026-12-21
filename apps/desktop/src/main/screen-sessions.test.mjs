@@ -2,14 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { DESKTOP_IPC } from '../shared/contract-ipc.ts';
-import { isSessionOnScreen, registerScreenSessions, reportScreenSessions } from './screen-sessions.ts';
+import {
+  isSessionOnScreen,
+  registerScreenSessions,
+  reportScreenSessions,
+  windowHasSessionOpen,
+} from './screen-sessions.ts';
 
 function wired() {
   const webContents = new EventEmitter();
   const ipcMain = new EventEmitter();
   const window = { ...windowState(), webContents };
   const dispose = registerScreenSessions(window, ipcMain);
-  const report = (ids, sender = webContents) => ipcMain.emit(DESKTOP_IPC.reportScreenSessions, { sender }, ids);
+  const report = (ids, covered, sender = webContents) =>
+    ipcMain.emit(DESKTOP_IPC.reportScreenSessions, { sender }, ids, covered);
   return { window, webContents, ipcMain, dispose, report };
 }
 
@@ -82,9 +88,24 @@ test('an empty report (a covered workspace) puts the session off screen, a later
   assert.equal(isSessionOnScreen(h.window, 'a'), true);
 });
 
+test('a session a modal or a sheet covers is off screen but still open in its window, as in a minimized one', () => {
+  const h = wired();
+  h.report([], ['a']);
+  assert.equal(isSessionOnScreen(h.window, 'a'), false);
+  assert.equal(windowHasSessionOpen(h.window, 'a'), true);
+  h.report(['b'], []);
+  assert.equal(windowHasSessionOpen(h.window, 'a'), false);
+  assert.equal(windowHasSessionOpen(h.window, 'b'), true);
+  h.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  assert.equal(windowHasSessionOpen(h.window, 'b'), false);
+  const minimized = windowState({ isMinimized: () => true });
+  reportScreenSessions(minimized, ['a']);
+  assert.equal(windowHasSessionOpen(minimized, 'a'), true);
+});
+
 test('only this window’s own page can report', () => {
   const h = wired();
-  h.report(['a'], new EventEmitter());
+  h.report(['a'], [], new EventEmitter());
   assert.equal(isSessionOnScreen(h.window, 'a'), false);
 });
 

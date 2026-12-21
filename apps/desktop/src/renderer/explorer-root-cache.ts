@@ -82,6 +82,14 @@ export function refreshExplorerRoot(api: ListingApi, projectPath: string): Promi
   return track(projectPath, (cache) => cache.refresh('', rootReader(api, projectPath)));
 }
 
+/** The next read of the root no longer waits for, nor shares, the one in flight, which a folder that stopped answering
+ *  never ends. The newest listing stays. */
+export function forgetExplorerRootRead(projectPath: string): void {
+  const entries = peekExplorerRoot(projectPath);
+  roots.delete(projectIdentity(projectPath));
+  if (entries) cacheFor(projectPath).write('', entries);
+}
+
 /** Warms the cache before a tree opens. */
 export async function prefetchExplorerRoot(api: ListingApi, projectPath: string): Promise<void> {
   if (projectPath) await loadExplorerRoot(api, projectPath);
@@ -103,7 +111,10 @@ export function retainExplorerRoot(projectPath: string): () => void {
     released = true;
     const count = (readers.get(key) ?? 0) - 1;
     if (count > 0) readers.set(key, count);
-    else readers.delete(key);
+    else {
+      readers.delete(key);
+      forgetExplorerRootRead(projectPath);
+    }
     sweep();
   };
 }

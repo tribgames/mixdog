@@ -428,7 +428,7 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
     agent?: DesktopActiveToolState;
   } | null;
   shellJobs?: DesktopShellJobsState;
-  /** Host-wide background shell totals (keep-awake). `shellJobs` above is the
+  /** Host-wide background shell totals. `shellJobs` above is the
    *  pane's OWN session bucket and must stay that way. */
   hostShellJobs?: DesktopShellJobsState;
   workflow?: DesktopWorkflowState | null;

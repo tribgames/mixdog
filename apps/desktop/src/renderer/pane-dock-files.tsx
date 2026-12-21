@@ -71,7 +71,7 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
       label: t('Refresh Explorer'),
       icon: RefreshCw,
       onSelect: () => controls?.refresh(),
-      disabled: !controls || controls.refreshing,
+      disabled: !controls,
     },
   ];
   // The folder in this PC's file manager; a paired device has none to show,

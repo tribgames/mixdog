@@ -1,8 +1,11 @@
+/** What changed, as the carrier names it; null when it does not say. */
+export type ChangedPaths = readonly string[] | null;
+
 export interface ProjectWatchTarget {
   readonly path: string;
   readonly recursive: boolean;
   /** Tells every subscriber of this watch that something under it changed. */
-  changed(): void;
+  changed(paths?: ChangedPaths): void;
   /** Tells the registry that the backing watch is gone so a later ready or subscribe starts a fresh one. */
   lost(): void;
   /** True once the last subscriber has left: a start that is still under way must not leave anything behind. */
@@ -19,7 +22,7 @@ export interface ProjectWatchRegistryOptions {
 }
 
 interface ListenerSlot {
-  readonly listener: () => void;
+  readonly listener: (paths: ChangedPaths) => void;
 }
 
 interface Entry {
@@ -32,7 +35,7 @@ interface Entry {
 
 export interface ProjectWatchRegistry {
   /** Returns the removal of this subscription. */
-  subscribe(path: string, listener: () => void, recursive?: boolean): () => void;
+  subscribe(path: string, listener: (paths: ChangedPaths) => void, recursive?: boolean): () => void;
   /** A change reported by path (a carrier that names the watched path, not a watch id). */
   changed(path: string, recursive?: boolean): void;
   /** Starts every live entry that currently holds no backing watch. */
@@ -52,8 +55,8 @@ export function createProjectWatchRegistry({ keyOf, start, idle }: ProjectWatchR
       raw = start({
         path: entry.path,
         recursive: entry.recursive,
-        changed: () => {
-          for (const each of [...entry.listeners]) each.listener();
+        changed: (paths = null) => {
+          for (const each of [...entry.listeners]) each.listener(paths);
         },
         lost: () => {
           isLost = true;
@@ -104,7 +107,7 @@ export function createProjectWatchRegistry({ keyOf, start, idle }: ProjectWatchR
     },
     changed(path, recursive = true) {
       const entry = entries.get(entryKey(path, recursive));
-      if (entry) for (const each of [...entry.listeners]) each.listener();
+      if (entry) for (const each of [...entry.listeners]) each.listener(null);
     },
     restart() {
       for (const entry of [...entries.values()]) ensureStarted(entry);

@@ -49,44 +49,46 @@ export function subscribeVisibleSessionIds(listener: (sessionIds: ReadonlySet<st
   };
 }
 
-interface RegistrationHolder {
-  ids: readonly string[];
+interface RegistrationHolder<T> {
+  value: T;
 }
 
-/** One window-wide set held by several hook instances: the newest registration
- *  is the set, and a leaving instance withdraws only its own. */
-function createSharedRegistration(apply: (ids: readonly string[]) => void) {
+/** One window-wide value held by several hook instances: the newest registration
+ *  is the value, and a leaving instance withdraws only its own. */
+function createSharedRegistration<T>(none: T, apply: (value: T) => void) {
   // Mounted holders in registration order, the newest last.
-  const holders: RegistrationHolder[] = [];
+  const holders: RegistrationHolder<T>[] = [];
   return {
+    none,
     active(): boolean {
       return holders.length > 0;
     },
-    hold(holder: RegistrationHolder, ids: readonly string[]): void {
+    hold(holder: RegistrationHolder<T>, value: T): void {
       const index = holders.indexOf(holder);
       if (index >= 0) holders.splice(index, 1);
-      holder.ids = ids;
+      holder.value = value;
       holders.push(holder);
-      apply(ids);
+      apply(value);
     },
-    release(holder: RegistrationHolder): void {
+    release(holder: RegistrationHolder<T>): void {
       const index = holders.indexOf(holder);
       if (index < 0) return;
       holders.splice(index, 1);
-      if (index === holders.length) apply(holders.at(-1)?.ids ?? []);
+      if (index === holders.length) apply(holders.at(-1)?.value ?? none);
     },
   };
 }
 
-function useSharedRegistration(
-  registration: ReturnType<typeof createSharedRegistration>,
-  sessionIds: readonly string[]
+/** `key` is the content signature of `value`. */
+function useSharedRegistration<T>(
+  registration: ReturnType<typeof createSharedRegistration<T>>,
+  value: T,
+  key: string
 ): void {
-  const [holder] = useState<RegistrationHolder>(() => ({ ids: [] }));
-  const key = sessionIds.join('\0');
-  // biome-ignore lint/correctness/useExhaustiveDependencies: key is the content signature of sessionIds, so a new array with the same ids does not re-register
+  const [holder] = useState<RegistrationHolder<T>>(() => ({ value: registration.none }));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: key is the content signature of value, so a new value with the same ids does not re-register
   useLayoutEffect(() => {
-    registration.hold(holder, sessionIds);
+    registration.hold(holder, value);
   }, [key]);
   useEffect(() => () => registration.release(holder), [registration, holder]);
 }
@@ -137,18 +139,24 @@ function registerVisibleSessions(sessionIds: readonly string[]): void {
   void run();
 }
 
-const visibleRegistration = createSharedRegistration(registerVisibleSessions);
+const visibleRegistration = createSharedRegistration<readonly string[]>([], registerVisibleSessions);
+
+/** The sessions of the panes: painted, or covered by a modal or an expanded sheet. */
+interface PaneSessions {
+  painted: readonly string[];
+  covered: readonly string[];
+}
 
 let screenSessionIds: readonly string[] = [];
 const screenSessionListeners = new Set<() => void>();
 
-function publishScreenSessions(sessionIds: readonly string[]): void {
-  screenSessionIds = sessionIds;
+function publishScreenSessions({ painted, covered }: PaneSessions): void {
+  screenSessionIds = [...painted];
   for (const listener of screenSessionListeners) listener();
-  window.mixdogDesktop?.reportScreenSessions?.([...sessionIds]);
+  window.mixdogDesktop?.reportScreenSessions?.([...painted], [...covered]);
 }
 
-const screenRegistration = createSharedRegistration((ids) => publishScreenSessions([...ids]));
+const screenRegistration = createSharedRegistration<PaneSessions>({ painted: [], covered: [] }, publishScreenSessions);
 
 function subscribeScreenSessions(listener: () => void): () => void {
   screenSessionListeners.add(listener);
@@ -172,12 +180,14 @@ export function useScreenSessionIds(): readonly string[] {
 
 /** Tell main which sessions this window actually shows (pane-active sessions
  *  only), so a completion elsewhere still notifies while this window is focused. Nothing is shown while a modal or an
- *  expanded sheet covers the workspace; the report follows those transitions. */
+ *  expanded sheet covers the workspace; the report follows those transitions and names the covered ones apart. */
 export function useScreenSessions(sessionIds: readonly string[]): void {
-  const covered = useWorkspaceCovered();
-  useSharedRegistration(screenRegistration, covered ? [] : sessionIds);
+  const isCovered = useWorkspaceCovered();
+  const painted = isCovered ? [] : sessionIds;
+  const covered = isCovered ? sessionIds : [];
+  useSharedRegistration(screenRegistration, { painted, covered }, `${painted.join('\0')}\x01${covered.join('\0')}`);
 }
 
 export function useVisibleSessions(sessionIds: string[]): void {
-  useSharedRegistration(visibleRegistration, sessionIds);
+  useSharedRegistration(visibleRegistration, sessionIds, sessionIds.join('\0'));
 }

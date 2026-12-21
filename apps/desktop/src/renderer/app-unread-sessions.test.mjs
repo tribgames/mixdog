@@ -395,6 +395,100 @@ test('focus coming back reads the shown chats without re-rendering the window', 
   }
 });
 
+/** A focused window showing `lead`, whose host answers each read mark with `answer()`. */
+async function readingLead(t, answer = async () => true) {
+  const dom = installDom();
+  const reads = [];
+  window.mixdogDesktop = {
+    markSessionRead: (_id, count, consumed) => {
+      reads.push([count, consumed]);
+      return answer();
+    },
+  };
+  const api = {};
+  function Harness() {
+    const viewedSessionRef = useRef('lead');
+    Object.assign(api, useUnreadSessions({ viewedSessionRef }));
+    return null;
+  }
+  await act(async () => dom.root.render(React.createElement(Harness)));
+  t.after(async () => {
+    await act(async () => dom.root.unmount());
+    dom.close();
+  });
+  /** One catalog as the window takes it: reconciled, then consumed by the shown session. */
+  const catalog = (fields) =>
+    act(async () => {
+      const rows = [{ ...row, id: 'lead', readMessageCount: 2, compactCount: 0, ...fields }];
+      api.reconcileUnreadSessions(rows);
+      api.consumeUnread('lead', rows);
+    });
+  return { catalog, sent: () => reads.splice(0) };
+}
+
+test('a read mark is sent once for a count, however many catalogs come before the shared cursor moves', async (t) => {
+  const { catalog, sent } = await readingLead(t);
+  await catalog({ messageCount: 4 });
+  assert.deepEqual(sent(), [[4, false]]);
+  await catalog({ messageCount: 4, title: 'Renamed' });
+  await catalog({ messageCount: 4 });
+  assert.deepEqual(sent(), []);
+  await catalog({ messageCount: 5 });
+  assert.deepEqual(sent(), [[5, false]]);
+  // A compaction restarts the numbering: the same count is another place.
+  await catalog({ messageCount: 5, readMessageCount: 0, compactCount: 1 });
+  assert.deepEqual(sent(), [[5, false]]);
+  // The cursor confirmed and then restarted by the host is behind again.
+  await catalog({ messageCount: 5, readMessageCount: 5, compactCount: 1 });
+  await catalog({ messageCount: 5, readMessageCount: 3, compactCount: 1 });
+  assert.deepEqual(sent(), [[5, false]]);
+});
+
+test('a turn that ends at a count already sent still tells the other surfaces its dot was read', async (t) => {
+  const { catalog, sent } = await readingLead(t);
+  await catalog({ messageCount: 4, working: true });
+  await catalog({ messageCount: 4, working: false });
+  await catalog({ messageCount: 4, working: false });
+  assert.deepEqual(sent(), [
+    [4, false],
+    [4, true],
+  ]);
+});
+
+test('a read mark that failed is sent again with the next catalog', async (t) => {
+  const answers = [
+    async () => {
+      throw new Error('connection lost');
+    },
+    () => {
+      throw new Error('no lane');
+    },
+  ];
+  const { catalog, sent } = await readingLead(t, () => (answers.shift() ?? (async () => true))());
+  await act(async () => catalog({ messageCount: 4 }));
+  await catalog({ messageCount: 4 });
+  await catalog({ messageCount: 4 });
+  await catalog({ messageCount: 4 });
+  assert.deepEqual(sent(), [
+    [4, false],
+    [4, false],
+    [4, false],
+  ]);
+  // A dot read at a count the other surfaces already have: only the mark tells them, so it is still a dot's.
+  const settled = { messageCount: 4, readMessageCount: 4 };
+  answers.push(async () => {
+    throw new Error('connection lost');
+  });
+  await catalog({ ...settled, working: true });
+  await catalog(settled);
+  await catalog(settled);
+  await catalog(settled);
+  assert.deepEqual(sent(), [
+    [4, true],
+    [4, true],
+  ]);
+});
+
 test('reading along follows a readWith chain of any length and stops at a cycle', () => {
   const chain = new Map(Array.from({ length: 30 }, (_, index) => [`s${index}`, `s${index + 1}`]));
   assert.equal(

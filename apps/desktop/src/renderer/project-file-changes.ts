@@ -1,13 +1,19 @@
-import { createProjectWatchRegistry, type ProjectWatchTarget } from '../shared/project-watch-registry';
+import {
+  createProjectWatchRegistry,
+  type ChangedPaths,
+  type ProjectWatchTarget,
+} from '../shared/project-watch-registry';
 
-type ProjectFileChangeListener = () => void;
+/** Hears each batch of changes with the `projectWatchKey` of every changed path in the project, or null when the batch
+ *  does not say what changed (an overflow, the Node host's watcher): anything may have. */
+type ProjectFileChangeListener = (changed: ChangedPaths) => void;
 type Bridge = NonNullable<typeof window.mixdogDesktop>;
 
 let unsubscribeBridge: (() => void) | null = null;
 // A window on a core connection watches through the core's `fs/watch` (the
 // Node host's folder watcher does not exist there: `folderWatch` is an
 // operation the core connection does not carry), one watch id per project.
-const coreWatches = new Map<string, Pick<ProjectWatchTarget, 'changed' | 'lost'>>();
+const coreWatches = new Map<string, Pick<ProjectWatchTarget, 'path' | 'changed' | 'lost'>>();
 const legacyWatches = new Set<ProjectWatchTarget>();
 let unsubscribeFsChanged: (() => void) | null = null;
 let unsubscribeCoreStatus: (() => void) | null = null;
@@ -19,6 +25,18 @@ const coreOfSections = new WeakMap<object, Promise<boolean>>();
 export function projectWatchKey(path: string): string {
   const normalized = path.replace(/[\\/]+$/, '').replace(/\\/g, '/');
   return navigator.platform.toLowerCase().includes('win') ? normalized.toLocaleLowerCase() : normalized;
+}
+
+function changedInProject(
+  projectPath: string,
+  change: { readonly changedPaths?: readonly string[]; readonly kind?: string }
+): ChangedPaths {
+  if (!change.changedPaths?.length) return null;
+  const root = projectWatchKey(projectPath);
+  const changed = change.changedPaths.map(projectWatchKey);
+  const inside = changed.filter((key) => key === root || key.startsWith(`${root}/`));
+  // A linked checkout's git dir lies outside its folder. Any other path outside is a spelling that cannot be placed.
+  return inside.length < changed.length && change.kind !== 'git' ? null : inside;
 }
 
 function isCoreWindow(sections: NonNullable<Bridge['sections']>): Promise<boolean> {
@@ -83,7 +101,7 @@ async function startWatch(api: Bridge, target: ProjectWatchTarget): Promise<(() 
     if (target.released()) return;
     ensureCoreStatus(sections);
     const watchId = `project-${nextWatchId++}`;
-    coreWatches.set(watchId, { changed: target.changed, lost: target.lost });
+    coreWatches.set(watchId, target);
     unsubscribeFsChanged ??= sections.subscribeFsChanged((change) => {
       const watch = coreWatches.get(change.watchId);
       if (!watch) return;
@@ -92,7 +110,7 @@ async function startWatch(api: Bridge, target: ProjectWatchTarget): Promise<(() 
         watch.lost();
         return;
       }
-      watch.changed();
+      watch.changed(changedInProject(watch.path, change));
     });
     const release = () => {
       leaveCore(watchId);

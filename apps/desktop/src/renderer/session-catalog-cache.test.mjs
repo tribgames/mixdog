@@ -20,13 +20,16 @@ globalThis.window = {
 };
 const { readCachedSessionCatalog, scheduleCachedSessionCatalogWrite } = await import('./session-catalog-cache.ts');
 
-test('the desktop hands each catalog to main at once, and unchanged rows are unchanged bytes', (t) => {
+test('the desktop hands a changed catalog to main at once, and one that changes no kept field not at all', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const rows = [{ id: 's1', title: 'A', activityAt: 7 }];
-  scheduleCachedSessionCatalogWrite(rows);
+  const row = { id: 's1', title: 'A', activityAt: 7 };
+  scheduleCachedSessionCatalogWrite([row]);
   assert.equal(writes.length, 1, 'nothing waits in the renderer for a quit to lose');
   t.mock.timers.tick(60_000);
-  scheduleCachedSessionCatalogWrite(rows);
-  assert.equal(writes[1], writes[0], 'the clock moving changes no byte');
-  assert.equal(readCachedSessionCatalog()[0].title, 'A');
+  scheduleCachedSessionCatalogWrite([row]);
+  scheduleCachedSessionCatalogWrite([{ ...row, working: true }]);
+  assert.equal(writes.length, 1, 'neither the clock nor a live flag the cache does not keep is a change');
+  scheduleCachedSessionCatalogWrite([{ ...row, title: 'B' }]);
+  assert.equal(writes.length, 2);
+  assert.equal(readCachedSessionCatalog()[0].title, 'B');
 });

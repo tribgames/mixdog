@@ -166,6 +166,15 @@ function createSeenStore() {
   };
 }
 
+/** The last read mark sent for a session, kept until it is answered and a catalog's shared cursor reaches it. */
+interface SentReadMark {
+  readonly count: number;
+  /** The compaction count `count` was numbered under. */
+  readonly epoch: number | undefined;
+  readonly consumed: boolean;
+  state: 'sent' | 'answered' | 'failed';
+}
+
 export function useUnreadSessions({
   viewedSessionRef,
   screenSessionIdsRef,
@@ -181,6 +190,7 @@ export function useUnreadSessions({
   // message-count update: track working -> settled transitions too.
   const previousWorkingSessionIds = useRef<ReadonlySet<string>>(new Set());
   const sharedReadRevisions = useRef<Map<string, number>>(new Map());
+  const readMarks = useRef<Map<string, SentReadMark>>(new Map());
   const [seenStore] = useState(createSeenStore);
 
   const commitUnread = useCallback((next: ReadonlySet<string>) => {
@@ -198,11 +208,31 @@ export function useUnreadSessions({
 
   const publishRead = useCallback((row: DesktopSessionSummary, messageCount: number, consumedUnread: boolean) => {
     const markSessionRead = window.mixdogDesktop?.markSessionRead;
-    if (typeof markSessionRead !== 'function' || !shouldPublishSessionRead(row, messageCount, consumedUnread)) return;
+    const last = readMarks.current.get(row.id);
+    const consumed = consumedUnread || (last?.state === 'failed' && last.consumed);
+    if (typeof markSessionRead !== 'function' || !shouldPublishSessionRead(row, messageCount, consumed)) return;
+    // A dot read at a count already sent is news to the other surfaces; the count alone is not.
+    if (
+      !consumed &&
+      last &&
+      last.state !== 'failed' &&
+      last.count === messageCount &&
+      last.epoch === row.compactCount
+    )
+      return;
+    const mark: SentReadMark = { count: messageCount, epoch: row.compactCount, consumed, state: 'sent' };
+    readMarks.current.set(row.id, mark);
+    const settle = (state: 'answered' | 'failed') => {
+      mark.state = state;
+    };
     try {
-      void Promise.resolve(markSessionRead(row.id, messageCount, consumedUnread)).catch(() => undefined);
+      void Promise.resolve(markSessionRead(row.id, messageCount, consumed)).then(
+        () => settle('answered'),
+        () => settle('failed')
+      );
     } catch {
-      // The local cursor remains the fallback when the host lane is unavailable.
+      // The local cursor remains the fallback until the mark is sent again.
+      settle('failed');
     }
   }, []);
 
@@ -234,6 +264,8 @@ export function useUnreadSessions({
         }
         if (sharedReadClearsUnread(row, priorRevision)) remotelyReadIds.add(row.id);
         const sharedCount = sharedReadCount(row);
+        const mark = readMarks.current.get(row.id);
+        if (mark?.state === 'answered' && sharedCount >= mark.count) readMarks.current.delete(row.id);
         let last = seen.get(row.id);
         if (settleSeen(seen, seenStore.epochs, row, sharedCount)) {
           dirty = true;
@@ -289,6 +321,7 @@ export function useUnreadSessions({
   const forgetUnreadSession = useCallback(
     (sessionId: string) => {
       sharedReadRevisions.current.delete(sessionId);
+      readMarks.current.delete(sessionId);
       const seen = seenStore.load();
       const epochsChanged = seenStore.epochs.delete(sessionId);
       if (seen.delete(sessionId) || epochsChanged) seenStore.persist(seen, epochsChanged);

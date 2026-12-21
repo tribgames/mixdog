@@ -157,6 +157,47 @@ test('on a core connection project file-change subscriptions share one fs/watch 
   }
 });
 
+test('a project subscriber is told the changed paths, and null when a batch does not say what changed', async () => {
+  const originalWindow = globalThis.window;
+  let watchId = '';
+  let push = () => {};
+  globalThis.window = {
+    mixdogDesktop: {
+      sections: {
+        core: async () => true,
+        call: async (method, params) => {
+          if (method === 'fs/watch') watchId = params.watchId;
+        },
+        subscribeFsChanged: (listener) => {
+          push = listener;
+          return () => {};
+        },
+      },
+    },
+  };
+  try {
+    const { projectWatchKey, subscribeProjectFileChanges } = await import('./project-file-changes.ts');
+    const told = [];
+    const release = subscribeProjectFileChanges('/work/told', (changed) => told.push(changed));
+    await waitForTurn();
+    const change = (kind, changedPaths) => push({ watchId, kind, changedPaths });
+    change('modified', ['/work/told/src/A.ts', '/work/told']);
+    change('overflow', []);
+    // A linked checkout's git dir is watched with the project but holds nothing of its folder.
+    change('git', ['/work/main/.git/worktrees/told/HEAD', '/work/told/.git/index']);
+    change('modified', ['/elsewhere/b.ts']);
+    release();
+    assert.deepEqual(told, [
+      [projectWatchKey('/work/told/src/A.ts'), projectWatchKey('/work/told')],
+      null,
+      [projectWatchKey('/work/told/.git/index')],
+      null,
+    ]);
+  } finally {
+    globalThis.window = originalWindow;
+  }
+});
+
 // The last subscriber can leave while the window is still asking whether it is on a core connection. Nothing may outlive it: no
 // fs/changed listener, and no watch left started.
 test('a project watch released while it is still starting leaves no listener and no watch behind', async () => {

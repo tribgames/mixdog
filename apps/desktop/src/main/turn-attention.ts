@@ -1,10 +1,11 @@
-// Taskbar attention: when the active turn finishes while the
+// Taskbar attention: when a turn of a session open in the window finishes while the
 // window is unfocused, flash the taskbar button (Windows/Linux urgency hint)
 // or bounce the dock (macOS). Focusing the window clears the signal.
-import type { SessionSnapshot } from '../shared/contract';
 
 interface TurnAttentionHooks {
   isFocused(): boolean;
+  /** Whether the session is open in one of the window's panes (screen-sessions.ts windowHasSessionOpen). */
+  shows(sessionId: string): boolean;
   flashFrame(flag: boolean): void;
   bounceDock?(): void;
   /** This PC's taskbar-flash switch, quiet hours and the session's
@@ -13,32 +14,21 @@ interface TurnAttentionHooks {
 }
 
 export interface TurnAttention {
-  onSnapshot(snapshot: SessionSnapshot): void;
+  onTurnEnd(sessionId: string): void;
   onFocus(): void;
 }
 
-export function turnInProgress(snapshot: SessionSnapshot): boolean {
-  if (!snapshot || typeof snapshot !== 'object') return false;
-  const state = snapshot as { busy?: unknown; commandBusy?: unknown };
-  return Boolean(state.busy || state.commandBusy);
-}
-
 export function createTurnAttention(hooks: TurnAttentionHooks): TurnAttention {
-  let wasBusy = false;
   let signaled = false;
   return {
-    onSnapshot(snapshot) {
-      const busy = turnInProgress(snapshot);
-      const finished = wasBusy && !busy;
-      wasBusy = busy;
-      if (!finished) return;
+    onTurnEnd(sessionId) {
       let focused = true;
       try {
         focused = hooks.isFocused();
       } catch {
         return;
       }
-      if (focused || !hooks.allows(String(snapshot?.sessionId ?? ''))) return;
+      if (focused || !hooks.shows(sessionId) || !hooks.allows(sessionId)) return;
       signaled = true;
       try {
         hooks.flashFrame(true);

@@ -1,5 +1,6 @@
 import type { DesktopDirEntry, DesktopGitStatus } from '../shared/contract';
 import { sortExplorerEntries } from './explorer-logic';
+import { projectWatchKey } from './project-file-changes';
 
 /** Git decorations for the tree: each changed file's one-letter badge, and
  *  every ancestor folder of a change. Outside a repository both stay empty. */
@@ -76,40 +77,64 @@ export function explorerAbsolutePath(projectPath: string, rel: string): string {
   return `${projectPath.replace(/[\\/]+$/, '')}${separator}${rel.replace(/[\\/]+/g, separator)}`;
 }
 
-/** Merge a partial state into one directory; unseen directories start collapsed. */
+/** Merge a partial state into one directory; unseen directories start collapsed, the root open. */
 export function patchExplorerDir(dirs: ExplorerDirs, rel: string, next: Partial<ExplorerDirState>): ExplorerDirs {
   const map = new Map(dirs);
-  map.set(rel, { expanded: false, ...map.get(rel), ...next });
+  map.set(rel, { expanded: rel === '', ...map.get(rel), ...next });
   return map;
 }
 
-/** Refresh apply: fresh listings replace the directories the tree still knows.
+/** Refresh apply: fresh listings replace the directories the tree still knows,
+ *  an earlier failure's error included, and the root even before it is known.
  *  A directory that disappeared while the listings were in flight is skipped
  *  instead of being resurrected without its expansion state. */
 export function withExplorerDirEntries(dirs: ExplorerDirs, listings: readonly ExplorerDirListing[]): ExplorerDirs {
   const next = new Map(dirs);
-  for (const listing of listings) {
-    const existing = next.get(listing.rel);
-    if (existing) next.set(listing.rel, { ...existing, entries: listing.entries });
+  for (const { rel, entries } of listings) {
+    const expanded = next.get(rel)?.expanded ?? (rel === '' ? true : undefined);
+    if (expanded !== undefined) next.set(rel, { expanded, entries });
   }
   return next;
 }
 
 /** Watcher apply: only a directory that was already listed and whose contents
- *  really changed repaints, so a quiet poll never re-renders the tree. */
+ *  really changed (or whose last listing failed) repaints, so a quiet poll never
+ *  re-renders the tree. */
 export function withChangedExplorerDirEntries(
   dirs: ExplorerDirs,
   rel: string,
   entries: DesktopDirEntry[]
 ): ExplorerDirs {
   const existing = dirs.get(rel);
-  if (!existing?.entries || JSON.stringify(existing.entries) === JSON.stringify(entries)) return dirs;
+  if (!existing?.entries) return dirs;
+  if (!existing.error && JSON.stringify(existing.entries) === JSON.stringify(entries)) return dirs;
   return withExplorerDirEntries(dirs, [{ rel, entries }]);
 }
 
-/** Directories a full refresh re-lists: the root plus everything expanded. */
+/** Directories a full refresh re-lists: the root, listed yet or not, plus everything expanded. */
 export function explorerRefreshTargets(dirs: ExplorerDirs): string[] {
-  return [...dirs.entries()].filter(([rel, state]) => rel === '' || state.expanded).map(([rel]) => rel);
+  return ['', ...[...dirs.entries()].filter(([rel, state]) => rel && state.expanded).map(([rel]) => rel)];
+}
+
+/** The listed directories a batch of changes touches: the one that holds a changed entry, a changed directory itself,
+ *  and the levels under it (a renamed or removed folder takes them along). `changed` holds `projectWatchKey`s; null is a
+ *  batch that does not say what changed and touches every one. */
+export function explorerTouchedDirs(
+  dirs: ExplorerDirs,
+  projectPath: string,
+  changed: readonly string[] | null
+): string[] {
+  const listed = [...dirs.entries()].filter(([, state]) => state.entries).map(([rel]) => rel);
+  if (!changed) return listed;
+  const entries = new Set(changed);
+  const holders = new Set(changed.map(explorerParentRel));
+  const root = projectWatchKey(projectPath);
+  return listed.filter((rel) => {
+    const key = rel ? projectWatchKey(`${root}/${rel}`) : root;
+    if (holders.has(key)) return true;
+    for (let at = key; at.length >= root.length && at; at = explorerParentRel(at)) if (entries.has(at)) return true;
+    return false;
+  });
 }
 
 /** Collapse All enablement: some non-root directory is currently expanded. */

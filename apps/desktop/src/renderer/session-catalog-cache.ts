@@ -132,13 +132,21 @@ export function readCachedSessionCatalog(): DesktopSessionSummary[] {
   }
 }
 
+/** The text this window last handed to the main process, which alone keeps it (the window's own file). */
+let handedToMain = '';
+
 export function writeCachedSessionCatalog(rows: DesktopSessionSummary[], scope = catalogStorageScope()): void {
   const normalized = normalizeCachedSessionCatalog({ version: SESSION_CATALOG_VERSION, updatedAt: 0, rows }).rows;
-  // Derived from the rows, never the clock: unchanged rows are unchanged bytes, which the desktop's file never rewrites.
+  // Derived from the rows, never the clock: unchanged rows are unchanged bytes, which are not handed over again.
   const updatedAt = normalized.reduce((latest, row) => Math.max(latest, row.activityAt ?? 0, row.updatedAt), 0);
   const catalog: CachedSessionCatalog = { version: SESSION_CATALOG_VERSION, updatedAt, rows: normalized };
   try {
-    catalogStorage().setItem(catalogStorageKey(SESSION_CATALOG_STORAGE_KEY, scope), JSON.stringify(catalog));
+    const text = JSON.stringify(catalog);
+    if (profileCacheStorage('session-catalog')) {
+      if (text === handedToMain) return;
+      handedToMain = text;
+    }
+    catalogStorage().setItem(catalogStorageKey(SESSION_CATALOG_STORAGE_KEY, scope), text);
   } catch {
     // The authoritative live catalog remains usable when storage is unavailable.
   }

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopApi } from '../shared/contract';
+import type { DesktopApi, DesktopDirEntry } from '../shared/contract';
+import type { ChangedPaths } from '../shared/project-watch-registry';
 import { errorMessage } from './editor-pane-session-errors';
 import {
+  forgetExplorerRootRead,
   loadExplorerRoot,
   peekExplorerRoot,
   peekExplorerRootFailure,
@@ -15,11 +17,11 @@ import {
   explorerHasExpandedDirs,
   explorerRefreshTargets,
   explorerRevealStep,
+  explorerTouchedDirs,
   explorerVisibleRows,
   patchExplorerDir,
   withChangedExplorerDirEntries,
   withExplorerDirEntries,
-  type ExplorerDirListing,
   type ExplorerDirs,
   type ExplorerDirState,
   type ExplorerRow,
@@ -35,6 +37,13 @@ function seededExplorerDirs(projectPath: string): ExplorerDirs {
   if (entries) return new Map([['', { expanded: true, entries }]]);
   const failure = projectPath ? peekExplorerRootFailure(projectPath) : undefined;
   return failure ? new Map([['', { expanded: true, entries: [], error: errorMessage(failure.reason) }]]) : new Map();
+}
+
+/** A failed read keeps the rows the folder has; a folder shown without any says why. */
+function withFailedExplorerDirRead(dirs: ExplorerDirs, rel: string, reason: unknown): ExplorerDirs {
+  const held = dirs.get(rel);
+  if (held?.entries || (rel && !held)) return dirs;
+  return patchExplorerDir(dirs, rel, { entries: [], error: errorMessage(reason) });
 }
 
 interface ExplorerDirTree {
@@ -71,6 +80,8 @@ export function useExplorerDirs(input: {
   const { api, projectPath, active, readinessKey, onReadyChange } = input;
   const [dirs, setDirs] = useState<ExplorerDirs>(() => seededExplorerDirs(projectPath));
   const [refreshing, setRefreshing] = useState(false);
+  /** The newest full refresh: an answer to an older one is dropped. */
+  const refreshes = useRef(0);
   // The watcher refresh reads the tree from here: React may run a state
   // updater more than once, so its listings must not be issued from one.
   const dirsRef = useRef(dirs);
@@ -80,9 +91,14 @@ export function useExplorerDirs(input: {
   // re-render can never cancel an in-flight root listing.
   const resetPaneState = useRef(input.onProjectReset);
   resetPaneState.current = input.onProjectReset;
-  const patch = useCallback((rel: string, next: Partial<ExplorerDirState>) => {
-    setDirs((current) => patchExplorerDir(current, rel, next));
-  }, []);
+  /** The project whose tree this is, and the newest read begun of each of its folders. */
+  const shown = useRef({ projectPath, reads: new Map<string, object>() });
+  const patch = useCallback(
+    (rel: string, next: Partial<ExplorerDirState>) => {
+      if (shown.current.projectPath === projectPath) setDirs((current) => patchExplorerDir(current, rel, next));
+    },
+    [projectPath]
+  );
   // A mounted tree holds its project's cached root listing.
   useEffect(() => (projectPath ? retainExplorerRoot(projectPath) : undefined), [projectPath]);
   // The root listing rides the shared cache the next open paints from.
@@ -90,24 +106,44 @@ export function useExplorerDirs(input: {
     (rel: string) => (rel ? api?.listProjectDir?.(projectPath, rel) : refreshExplorerRoot(api, projectPath)),
     [api, projectPath]
   );
+  /** The one way a folder is listed: `listed` (or `failed`) writes the answer only while no newer read of the folder has
+   *  begun and the tree is still this project's. Resolves once the read is over. */
+  const readDir = useCallback(
+    async (
+      rel: string,
+      listed: (current: ExplorerDirs, entries: DesktopDirEntry[]) => ExplorerDirs,
+      failed = (current: ExplorerDirs, reason: unknown) => withFailedExplorerDirRead(current, rel, reason),
+      list: (rel: string) => Promise<DesktopDirEntry[]> | undefined = listDir
+    ): Promise<void> => {
+      const { projectPath: shownProject, reads } = shown.current;
+      if (shownProject !== projectPath) return;
+      const read = {};
+      reads.set(rel, read);
+      const newest = () => shown.current.reads === reads && reads.get(rel) === read;
+      try {
+        const entries = (await list(rel)) ?? [];
+        if (newest()) setDirs((current) => listed(current, entries));
+      } catch (reason) {
+        if (newest()) setDirs((current) => failed(current, reason));
+      }
+    },
+    [listDir, projectPath]
+  );
   const load = useCallback(
     (rel: string) => {
       patch(rel, { expanded: true, error: undefined });
-      void listDir(rel)
-        ?.then((entries) => patch(rel, { entries: entries ?? [] }))
-        .catch((reason) => patch(rel, { entries: [], error: errorMessage(reason) }));
+      void readDir(
+        rel,
+        (current, entries) => patchExplorerDir(current, rel, { entries }),
+        (current, reason) => patchExplorerDir(current, rel, { entries: [], error: errorMessage(reason) })
+      );
     },
-    [listDir, patch]
+    [patch, readDir]
   );
   const refreshDir = useCallback(
-    (rel: string) => {
-      void listDir(rel)
-        ?.then((entries) => patch(rel, { entries: entries ?? [] }))
-        .catch(() => {
-          /* gone — collapsed on next interaction */
-        });
-    },
-    [listDir, patch]
+    (rel: string) =>
+      void readDir(rel, (current, entries) => patchExplorerDir(current, rel, { entries, error: undefined })),
+    [readDir]
   );
   const loadedTreeSignature = useRef('');
   useEffect(() => {
@@ -118,7 +154,11 @@ export function useExplorerDirs(input: {
     onReadyChange(readinessKey, false);
     // The cached root keeps the tree populated while this activation
     // revalidates it; nothing cached opens empty until the first listing.
+    shown.current = { projectPath, reads: new Map() };
     setDirs(seededExplorerDirs(projectPath));
+    // The refresh of the tree this one replaces ends with it.
+    refreshes.current += 1;
+    setRefreshing(false);
     resetPaneState.current();
     if (!projectPath) {
       onReadyChange(readinessKey, true);
@@ -126,89 +166,72 @@ export function useExplorerDirs(input: {
         live = false;
       };
     }
-    void loadExplorerRoot(api, projectPath)
-      .then((entries) => {
-        // Folders opened on the cached rows stay open: a listing that matches
-        // them changes nothing, a changed one replaces only the root level.
-        if (live)
-          setDirs((current) =>
-            current.get('')?.entries && !current.get('')?.error
-              ? withChangedExplorerDirEntries(current, '', entries)
-              : new Map([['', { expanded: true, entries }]])
-          );
-      })
-      .catch((reason) => {
-        if (live)
-          setDirs(
-            new Map([
-              [
-                '',
-                {
-                  expanded: true,
-                  entries: [],
-                  error: errorMessage(reason),
-                },
-              ],
-            ])
-          );
-      })
-      .finally(() => {
-        if (live) onReadyChange(readinessKey, true);
-      });
+    void readDir(
+      '',
+      // Folders opened on the cached rows stay open: a listing that matches
+      // them changes nothing, a changed one replaces only the root level.
+      (current, entries) =>
+        current.get('')?.entries && !current.get('')?.error
+          ? withChangedExplorerDirEntries(current, '', entries)
+          : new Map([['', { expanded: true, entries }]]),
+      (_current, reason) => new Map([['', { expanded: true, entries: [], error: errorMessage(reason) }]]),
+      () => loadExplorerRoot(api, projectPath)
+    ).then(() => {
+      if (live) onReadyChange(readinessKey, true);
+    });
     return () => {
       live = false;
     };
-  }, [active, api, onReadyChange, projectPath, readinessKey]);
+  }, [active, api, onReadyChange, projectPath, readDir, readinessKey]);
   // Agent/external edits arrive through the shared recursive project watcher.
   useEffect(() => {
     if (!active || !projectPath) return undefined;
-    const refreshExpanded = () => {
-      for (const [rel, state] of dirsRef.current) {
-        if (!state.expanded || !state.entries) continue;
-        void listDir(rel)
-          ?.then((entries) => {
-            if (!entries) return;
-            setDirs((latest) => withChangedExplorerDirEntries(latest, rel, entries));
-          })
-          .catch(() => {
-            /* dir removed — next expand reloads */
-          });
+    let live = true;
+    // Changed since they were last listed. A folded one waits here until it is open again, and what changed while
+    // nothing watched is not known: every folder listed before now waits for the first batch.
+    const touched = new Set(explorerTouchedDirs(dirsRef.current, projectPath, null));
+    // The folders whose listing is not answered yet. Each has one at a time, and what is touched meanwhile is its next
+    // one; no folder waits for another's, which a share that stopped answering would never end.
+    const listing = new Set<string>();
+    const relist = async (rel: string) => {
+      if (listing.has(rel)) return;
+      listing.add(rel);
+      while (live && touched.has(rel) && dirsRef.current.get(rel)?.expanded) {
+        touched.delete(rel);
+        await readDir(rel, (current, entries) => withChangedExplorerDirEntries(current, rel, entries));
       }
+      listing.delete(rel);
     };
-    const unsubscribeProject = subscribeProjectFileChanges(projectPath, refreshExpanded);
+    const refresh = (changed: ChangedPaths) => {
+      for (const rel of explorerTouchedDirs(dirsRef.current, projectPath, changed)) touched.add(rel);
+      for (const rel of [...touched]) void relist(rel);
+    };
+    const unsubscribeProject = subscribeProjectFileChanges(projectPath, refresh);
     // A hidden window owns no safety timer; returning refreshes once.
     const stopSafety = startVisibleRefreshCadence({
       win: window,
       intervalMs: SAFETY_REFRESH_MS,
-      refresh: refreshExpanded,
+      refresh: () => refresh(null),
     });
     return () => {
+      live = false;
       unsubscribeProject();
       stopSafety();
     };
-  }, [active, listDir, projectPath]);
+  }, [active, projectPath, readDir]);
   const refreshTree = useCallback(async () => {
-    if (!projectPath || refreshing) return;
+    if (!projectPath) return;
+    const mine = ++refreshes.current;
     setRefreshing(true);
-    const targets = explorerRefreshTargets(dirs);
-    try {
-      // One batch, applied together: a directory that failed to list keeps the
-      // rows it already had instead of blinking empty mid-refresh.
-      const refreshed = await Promise.all(
-        targets.map(async (rel): Promise<ExplorerDirListing | null> => {
-          try {
-            return { rel, entries: await Promise.resolve(listDir(rel) ?? []) };
-          } catch {
-            return null;
-          }
-        })
-      );
-      const listings = refreshed.filter((listing): listing is ExplorerDirListing => listing !== null);
-      setDirs((current) => withExplorerDirEntries(current, listings));
-    } finally {
-      setRefreshing(false);
-    }
-  }, [dirs, listDir, projectPath, refreshing]);
+    // Asked afresh, whatever is still unanswered: each folder shows as it answers, and one that never does keeps its rows.
+    forgetExplorerRootRead(projectPath);
+    await Promise.all(
+      explorerRefreshTargets(dirs).map((rel) =>
+        readDir(rel, (current, entries) => withExplorerDirEntries(current, [{ rel, entries }]))
+      )
+    );
+    if (refreshes.current === mine) setRefreshing(false);
+  }, [dirs, projectPath, readDir]);
   const collapseAll = useCallback(() => {
     setDirs((current) => collapseExplorerDirs(current));
   }, []);

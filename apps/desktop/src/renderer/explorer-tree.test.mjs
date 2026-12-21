@@ -55,7 +55,7 @@ function fixture(t, { listings, failing = new Set(), api = {}, strict = false })
   const host = document.createElement('main');
   const header = document.createElement('div');
   document.body.append(host, header);
-  const root = createRoot(host);
+  let root = createRoot(host);
   t.after(async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -66,6 +66,10 @@ function fixture(t, { listings, failing = new Set(), api = {}, strict = false })
     opened,
     readiness,
     header,
+    close: async () => {
+      await act(async () => root.unmount());
+      root = createRoot(host);
+    },
     render: (props = {}) => {
       const pane = React.createElement(FilesRootPane, {
         projectPath: 'C:/demo',
@@ -206,6 +210,339 @@ test('a watched project change re-lists each expanded folder once, even when Rea
 
   await act(async () => notify('C:/demo'));
   assert.deepEqual(view.calls, ['', 'src']);
+});
+
+/** A core window's tree with `src`, `src/deep` and `docs` open; `change` delivers one `fs/changed` batch of its watch. */
+async function watchedTree(t) {
+  let watchId = '';
+  let push = () => {};
+  const listings = {
+    '': [
+      { name: 'docs', dir: true },
+      { name: 'src', dir: true },
+    ],
+    src: [
+      { name: 'deep', dir: true },
+      { name: 'main.ts', dir: false },
+    ],
+    'src/deep': [{ name: 'low.ts', dir: false }],
+    docs: [{ name: 'guide.md', dir: false }],
+  };
+  const failing = new Set();
+  const view = fixture(t, {
+    listings,
+    failing,
+    api: {
+      sections: {
+        core: async () => true,
+        call: async (method, params) => {
+          if (method === 'fs/watch') watchId = params.watchId;
+        },
+        subscribeFsChanged: (listener) => {
+          push = listener;
+          return () => {};
+        },
+      },
+    },
+  });
+  await view.render();
+  for (const name of ['src', 'deep', 'docs']) await click(rowFor(name));
+  view.calls.length = 0;
+  const change = (kind, ...rels) =>
+    act(async () => push({ watchId, kind, changedPaths: rels.map((rel) => `C:\\demo\\${rel.replaceAll('/', '\\')}`) }));
+  const listed = () => view.calls.splice(0).sort();
+  return { ...view, listings, failing, change, listed };
+}
+
+test('a watched change re-lists only the open folders it touches', async (t) => {
+  const { listings, failing, change, listed } = await watchedTree(t);
+  listings.src.push({ name: 'new.ts', dir: false });
+  await change('modified', 'src/new.ts', 'src/closed/x.ts');
+  assert.deepEqual(listed(), ['src']);
+  assert.ok(rowFor('new.ts'));
+  await change('git', '.git/index');
+  await change('modified', 'other/closed.ts');
+  assert.deepEqual(listed(), [], 'nothing open holds them');
+
+  // A renamed folder: its parent, and the open levels its name takes along.
+  listings[''] = [
+    { name: 'docs', dir: true },
+    { name: 'lib', dir: true },
+  ];
+  failing.add('src').add('src/deep');
+  await change('renamed', 'src', 'lib');
+  assert.deepEqual(listed(), ['', 'src', 'src/deep']);
+  assert.deepEqual(rowNames(), ['docs', 'guide.md', 'lib']);
+
+  // A deleted open folder leaves its parent's rows.
+  listings[''] = [{ name: 'lib', dir: true }];
+  failing.add('docs');
+  await change('removed', 'docs');
+  assert.deepEqual(listed(), ['', 'docs']);
+  assert.deepEqual(rowNames(), ['lib']);
+
+  await change('overflow');
+  assert.deepEqual(listed(), ['', 'docs', 'src', 'src/deep'], 'an overflow names no path: every open folder');
+});
+
+test('changes arriving while the tree lists lead to one more run, not one each', async (t) => {
+  const { listings, change, listed } = await watchedTree(t);
+  const list = window.mixdogDesktop.listProjectDir;
+  const held = Promise.withResolvers();
+  let running = 0;
+  let most = 0;
+  window.mixdogDesktop.listProjectDir = async (project, rel) => {
+    running += 1;
+    most = Math.max(most, running);
+    const entries = list(project, rel);
+    await held.promise;
+    running -= 1;
+    return entries;
+  };
+  await change('modified', 'src/a.ts');
+  for (let index = 0; index < 5; index += 1) await change('modified', 'src/a.ts');
+  assert.deepEqual(listed(), ['src'], 'one run at a time');
+  listings.src.push({ name: 'late.ts', dir: false });
+  await act(async () => held.resolve());
+  assert.deepEqual(listed(), ['src'], 'the five batches are one more run');
+  assert.equal(most, 1);
+  assert.ok(rowFor('late.ts'), 'what changed meanwhile is shown');
+});
+
+/** Leaves every listing of `rels` unanswered; `answer(rel)` answers its newest one with what the folder holds then. */
+function unanswered(listings, ...rels) {
+  const list = window.mixdogDesktop.listProjectDir;
+  const asked = new Map();
+  window.mixdogDesktop.listProjectDir = async (project, rel) => {
+    const entries = list(project, rel);
+    if (!rels.includes(rel)) return entries;
+    const reply = Promise.withResolvers();
+    asked.set(rel, reply);
+    return reply.promise;
+  };
+  return (rel) => act(async () => asked.get(rel).resolve(listings[rel].map((entry) => ({ ...entry }))));
+}
+
+test('a folder whose listing is never answered holds back no other folder', async (t) => {
+  const { listings, change, listed } = await watchedTree(t);
+  const answer = unanswered(listings, '', 'src');
+  await change('modified', 'src/a.ts', 'top.ts');
+  assert.deepEqual(listed(), ['', 'src']);
+
+  listings.docs.push({ name: 'added.md', dir: false });
+  await change('modified', 'docs/added.md');
+  assert.deepEqual(listed(), ['docs']);
+  assert.ok(rowFor('added.md'));
+  listings['src/deep'].push({ name: 'deeper.ts', dir: false });
+  await change('overflow');
+  assert.deepEqual(listed(), ['docs', 'src/deep'], 'the two still owed an answer are not asked again meanwhile');
+  assert.ok(rowFor('deeper.ts'));
+
+  listings.src.push({ name: 'late.ts', dir: false });
+  await answer('src');
+  assert.ok(rowFor('late.ts'));
+  assert.deepEqual(listed(), ['src'], 'what changed meanwhile is its next listing');
+});
+
+test('Refresh shows every folder that answers and can be asked for again while one does not', async (t) => {
+  const { header, listings, listed } = await watchedTree(t);
+  const answer = unanswered(listings, '', 'src');
+  const refresh = header.querySelector('[aria-label="Refresh files"]');
+  listings.docs.push({ name: 'added.md', dir: false });
+  await click(refresh);
+  assert.deepEqual(listed(), ['', 'docs', 'src', 'src/deep']);
+  assert.ok(rowFor('added.md'));
+  assert.ok(refresh.querySelector('.spin'), 'still under way');
+
+  await click(refresh);
+  assert.deepEqual(listed(), ['', 'docs', 'src', 'src/deep'], 'the user asks every folder afresh');
+  listings[''].push({ name: 'top.ts', dir: false });
+  listings.src.push({ name: 'late.ts', dir: false });
+  await answer('');
+  await answer('src');
+  assert.ok(rowFor('top.ts'));
+  assert.ok(rowFor('late.ts'));
+  assert.equal(refresh.querySelector('.spin'), null);
+});
+
+/** Leaves every listing unanswered from now on; `answer(read, ...names)` answers one (a name without a dot is a folder). */
+function heldListings() {
+  const asked = [];
+  window.mixdogDesktop.listProjectDir = (project, rel) =>
+    new Promise((resolve, reject) => asked.push({ project, rel, resolve, reject }));
+  return {
+    asked,
+    of: (rel, project = 'C:/demo') => asked.filter((read) => read.rel === rel && read.project === project),
+    answer: (read, ...names) => act(async () => read.resolve(names.map((name) => ({ name, dir: !name.includes('.') })))),
+    refuse: (read) => act(async () => read.reject(new Error('EACCES: not readable'))),
+  };
+}
+
+test('of a watched listing and a Refresh of one folder, only the one asked last is shown', async (t) => {
+  const { header, change } = await watchedTree(t);
+  const refresh = header.querySelector('[aria-label="Refresh files"]');
+  const held = heldListings();
+  await change('modified', 'src/a.ts', 'top.ts');
+  await click(refresh);
+  for (const [rel, ...folders] of [['src', 'deep'], ['', 'docs', 'src']]) {
+    const [watched, refreshed] = held.of(rel);
+    await held.answer(refreshed, ...folders, `new-${rel}.ts`);
+    await held.answer(watched, ...folders, `old-${rel}.ts`);
+    assert.ok(rowFor(`new-${rel}.ts`), `the Refresh asked last: "${rel}"`);
+    assert.equal(rowFor(`old-${rel}.ts`), undefined);
+  }
+
+  await change('modified', 'docs/b.md');
+  const [refreshed, watched] = held.of('docs');
+  await held.answer(watched, 'new-docs.md');
+  await held.answer(refreshed, 'old-docs.md');
+  assert.ok(rowFor('new-docs.md'), 'the watched listing asked last');
+  assert.equal(rowFor('old-docs.md'), undefined);
+});
+
+test('an expanded folder’s late first listing does not replace a newer Refresh, whose failure shows when there are no rows', async (t) => {
+  const view = fixture(t, {
+    listings: {
+      '': [
+        { name: 'docs', dir: true },
+        { name: 'src', dir: true },
+      ],
+    },
+  });
+  await view.render();
+  const held = heldListings();
+  await click(rowFor('src'));
+  await click(rowFor('docs'));
+  await click(view.header.querySelector('[aria-label="Refresh files"]'));
+  const [srcOpened, srcRefreshed] = held.of('src');
+  await held.answer(srcRefreshed, 'new.ts');
+  await held.answer(srcOpened, 'old.ts');
+  assert.deepEqual(rowNames().filter((name) => name.endsWith('.ts')), ['new.ts']);
+
+  const [docsOpened, docsRefreshed] = held.of('docs');
+  await held.refuse(docsRefreshed);
+  await held.answer(docsOpened, 'old.md');
+  assert.equal(rowFor('old.md'), undefined);
+  const tree = document.querySelector('.dock-files-tree');
+  assert.match(tree.textContent, /Couldn't list this folder\./, 'the folder does not stay blank');
+});
+
+test('a folder that failed to list loses its error with the next listing that answers', async (t) => {
+  const { header, listings, failing, change } = await watchedTree(t);
+  const refresh = header.querySelector('[aria-label="Refresh files"]');
+  const text = () => document.querySelector('.dock-files-tree').textContent;
+  for (const [name, listAgain] of [
+    ['one', () => click(refresh)],
+    ['two', () => change('modified', 'two/x.ts')],
+  ]) {
+    listings[''].push({ name, dir: true });
+    failing.add(name);
+    await click(refresh);
+    await click(rowFor(name));
+    assert.match(text(), /Couldn't list this folder\./);
+    failing.delete(name);
+    await listAgain();
+    assert.doesNotMatch(text(), /Couldn't list this folder\./, 'an empty folder, not a failed one');
+    listings[name] = [{ name: `${name}.ts`, dir: false }];
+    await click(refresh);
+    assert.ok(rowFor(`${name}.ts`));
+  }
+});
+
+test('Refresh asks for the root when its first listing was never answered', async (t) => {
+  const view = fixture(t, { listings: {} });
+  const held = heldListings();
+  await view.render({ projectPath: 'C:/hung' });
+  await click(view.header.querySelector('[aria-label="Refresh files"]'));
+  const [first, asked] = held.of('', 'C:/hung');
+  assert.ok(asked, 'asked again');
+  await held.answer(asked, 'src', 'readme.md');
+  assert.deepEqual(rowNames(), ['src', 'readme.md']);
+  await held.answer(first, 'old.md');
+  assert.deepEqual(rowNames(), ['src', 'readme.md']);
+});
+
+test('late listings and changes of the project left behind never reach the tree of the next one', async (t) => {
+  const created = Promise.withResolvers();
+  const view = fixture(t, {
+    listings: {
+      '': [
+        { name: 'docs', dir: true },
+        { name: 'src', dir: true },
+      ],
+    },
+    api: { createProjectEntry: () => created.promise },
+  });
+  await view.render();
+  const held = heldListings();
+  await click(rowFor('src'));
+  await click(rowFor('docs'));
+  await click(view.header.querySelector('[aria-label="New file"]'));
+  const input = document.querySelector('.explorer-edit-row input');
+  await type(input, 'src/made.ts');
+  await press(input, 'Enter');
+
+  await view.render({ projectPath: 'C:/other', readinessKey: 'other' });
+  await held.answer(held.of('', 'C:/other')[0], 'docs', 'src', 'b.ts');
+  await click(rowFor('src'));
+  await held.answer(held.of('src', 'C:/other')[0], 'b-src.ts');
+  await click(rowFor('docs'));
+  const shown = ['docs', 'src', 'b-src.ts', 'b.ts'];
+  assert.deepEqual(rowNames(), shown);
+
+  await held.answer(held.of('src')[0], 'a-src.ts');
+  await held.refuse(held.of('docs')[0]);
+  assert.deepEqual(rowNames(), shown);
+  assert.doesNotMatch(document.querySelector('.dock-files-tree').textContent, /Couldn't list this folder\./);
+
+  const before = held.asked.length;
+  await act(async () => created.resolve());
+  assert.equal(held.asked.length, before, 'the former project is not listed any more');
+  assert.deepEqual(rowNames(), shown);
+  await held.answer(held.of('docs', 'C:/other')[0], 'b-docs.md');
+  assert.ok(rowFor('b-docs.md'), 'its own listing still arrives');
+});
+
+test('a tree opened again asks for the root its last tree never got', async (t) => {
+  const { resetExplorerRootCache, setCurrentExplorerProject } = await import('./explorer-root-cache.ts');
+  setCurrentExplorerProject('C:/demo');
+  t.after(resetExplorerRootCache);
+  const listings = { '': [{ name: 'readme.md', dir: false }] };
+  const view = fixture(t, { listings });
+  const list = window.mixdogDesktop.listProjectDir;
+  unanswered(listings, '');
+  await view.render();
+  assert.deepEqual(view.calls, ['']);
+  await view.close();
+
+  window.mixdogDesktop.listProjectDir = list;
+  await view.render();
+  assert.deepEqual(view.calls, ['', '']);
+  assert.deepEqual(rowNames(), ['readme.md']);
+});
+
+test('a tree shown again re-lists every open folder with the first change: it watched nothing while hidden', async (t) => {
+  const { render, listings, change, listed } = await watchedTree(t);
+  await render({ active: false });
+  listings.docs.push({ name: 'missed.md', dir: false });
+  await render({ active: true });
+  await change('modified', 'src/main.ts');
+  assert.deepEqual(listed(), ['', 'docs', 'src', 'src/deep']);
+  assert.ok(rowFor('missed.md'));
+  await change('modified', 'src/main.ts');
+  assert.deepEqual(listed(), ['src']);
+});
+
+test('a folder changed while folded is re-listed once it is open again', async (t) => {
+  const { listings, change, listed } = await watchedTree(t);
+  await click(rowFor('docs'));
+  listings.docs.push({ name: 'added.md', dir: false });
+  await change('modified', 'docs/added.md');
+  assert.deepEqual(listed(), [], 'a folded folder is not listed');
+  await click(rowFor('docs'));
+  await change('modified', 'src/main.ts');
+  assert.deepEqual(listed(), ['docs', 'src']);
+  assert.ok(rowFor('added.md'));
 });
 
 test('a failed delete keeps exactly the failed entry selected and surfaces the message', async (t) => {

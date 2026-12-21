@@ -149,7 +149,8 @@ export function createHostApi({
     openConnectionSettings: () => invokeIpc(DESKTOP_IPC.connectionOpenSettings),
     subscribeHostListsChanged: (listener) => subscribeIpc(DESKTOP_IPC.hostListsChanged, () => listener()),
     // A failed report leaves a completion on screen still announced.
-    reportScreenSessions: (sessionIds) => sendQuietly(DESKTOP_IPC.reportScreenSessions, sessionIds),
+    reportScreenSessions: (sessionIds, coveredSessionIds) =>
+      sendQuietly(DESKTOP_IPC.reportScreenSessions, sessionIds, coveredSessionIds),
     // The desktop pet (main/desktop-pet-window.ts), on this window's own channels.
     getDesktopPetConfig: () => invokeIpc(DESKTOP_PET_IPC.getConfig),
     setDesktopPetEnabled: (enabled) => invokeIpc(DESKTOP_PET_IPC.setEnabled, enabled === true),

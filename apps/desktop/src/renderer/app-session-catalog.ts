@@ -16,6 +16,7 @@ import { publishAgentModeSessions, seedAgentModeSessions } from './agent-chat-mo
 import { publishCatalogApprovalSessions } from './session-catalog-approvals';
 import { publishSessionGlances, seedSessionGlances } from './session-glance-store';
 import { readCachedSessionCatalog, scheduleCachedSessionCatalogWrite } from './session-catalog-cache';
+import { readShowAgents } from './session-sidebar-show-agents';
 
 /** Sessions the core announced deleted (`thread/deleted`) and no catalog since has listed again: not openable. */
 const deletedSessions = new Set<string>();
@@ -35,6 +36,13 @@ const unlistedSessions = new Map<string, DesktopSessionRecord>();
 let openSessionViews: ReadonlySet<string> = new Set();
 /** The rows the catalog last published: what `publishSessionStores` lays the held ones beside outside a catalog commit. */
 let listedSessions: readonly DesktopSessionSummary[] = [];
+/** Writes the startup cache from the catalog now held; the mounted catalog owner's. */
+let persistHeldCatalog: (() => void) | null = null;
+
+/** Which of the held rows the next start can show changed without a catalog: the sidebar's agent filter, or the tabs. */
+export function persistStartupRows(): void {
+  persistHeldCatalog?.();
+}
 
 function publishSessionStores(rows: readonly DesktopSessionSummary[]): void {
   listedSessions = rows;
@@ -56,7 +64,10 @@ function pruneHostListedSessions(listed: ReadonlySet<string>): void {
 
 /** The sessions every pane's tabs show now: what is held for a session goes with its last view. */
 export function setOpenSessionViews(sessionIds: Iterable<string>): void {
+  const shownBefore = openSessionViews;
   openSessionViews = new Set(sessionIds);
+  if (listedSessions.some((row) => row.agentSession && shownBefore.has(row.id) !== openSessionViews.has(row.id)))
+    persistStartupRows();
   let released = false;
   for (const id of [...unlistedSessions.keys()]) {
     if (!openSessionViews.has(id)) released = unlistedSessions.delete(id) || released;
@@ -138,11 +149,25 @@ export function useSessionCatalog(
   const pendingCreates = useRef(new Map<string, DesktopSessionSummary>());
   const refreshVersion = useRef(0);
   const removalListeners = useRef(new Set<(sessionIds: string[]) => void>());
-  /** The rows the next startup paints first: never a renderer-staged create, which is presentation state until a host
-   *  catalog confirms the id. */
+  /** The rows the next startup can paint: an agent's worker session only where a tab shows it (its title) or the sidebar
+   *  lists agents, and never a renderer-staged create, which is presentation state until a host catalog confirms the id. */
   const persistCatalog = useCallback((rows: readonly DesktopSessionSummary[]) => {
-    scheduleCachedSessionCatalogWrite(rows.filter((session) => !pendingCreates.current.has(session.id)));
+    const showAgents = readShowAgents();
+    scheduleCachedSessionCatalogWrite(
+      rows.filter(
+        (session) =>
+          !pendingCreates.current.has(session.id) &&
+          (!session.agentSession || showAgents || openSessionViews.has(session.id))
+      )
+    );
   }, []);
+  useEffect(() => {
+    const persistHeld = () => persistCatalog(sessionsRef.current);
+    persistHeldCatalog = persistHeld;
+    return () => {
+      if (persistHeldCatalog === persistHeld) persistHeldCatalog = null;
+    };
+  }, [persistCatalog]);
   const invalidateInFlight = useCallback(() => {
     refreshVersion.current += 1;
   }, []);

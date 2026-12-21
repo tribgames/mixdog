@@ -3,7 +3,7 @@ import test, { after } from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { isDeletedSession, useSessionCatalog } from './app-session-catalog.ts';
+import { isDeletedSession, setOpenSessionViews, useSessionCatalog } from './app-session-catalog.ts';
 import { useUnreadSessions } from './app-unread-sessions.ts';
 import {
   catalogApprovalSessionIds,
@@ -16,6 +16,7 @@ import {
   readCachedSessionCatalog,
   writeCachedSessionCatalog,
 } from './session-catalog-cache.ts';
+import { useSidebarSessionFilter } from './session-sidebar-state.ts';
 import { markPartialCatalog } from '../shared/session-catalog.ts';
 
 const { dom } = installTestDom(null, {
@@ -235,6 +236,50 @@ test('a deletion leaves the next startup cache at once: a write still pending an
   assert.deepEqual(
     readCachedSessionCatalog().map((s) => s.id),
     ['cache-a']
+  );
+});
+
+test('the startup cache keeps an agent row only while a tab shows it or the sidebar lists agents', async (t) => {
+  const host = await deletionHarness(t, { publishFirst: false });
+  let filter;
+  function Sidebar() {
+    filter = useSidebarSessionFilter();
+    return null;
+  }
+  const sidebar = createRoot(document.createElement('aside'));
+  await act(async () => sidebar.render(React.createElement(Sidebar)));
+  t.after(async () => {
+    setOpenSessionViews([]);
+    await act(async () => sidebar.unmount());
+    window.localStorage.clear();
+  });
+  const agentRow = (id) => ({ ...plainRow(id), agentSession: true });
+  const cached = () => {
+    flushCachedSessionCatalogWrite();
+    return readCachedSessionCatalog().map((s) => s.id);
+  };
+  setOpenSessionViews(['tab-agent']);
+  await host.refresh([agentRow('tab-agent'), agentRow('worker'), plainRow('lead')]);
+  assert.deepEqual(cached(), ['tab-agent', 'lead']);
+  // No catalog follows: the tab opened last is still named at the next start.
+  setOpenSessionViews(['tab-agent', 'worker']);
+  assert.deepEqual(cached(), ['tab-agent', 'worker', 'lead']);
+  setOpenSessionViews([]);
+  assert.deepEqual(cached(), ['lead']);
+  await act(async () => filter.updateShowAgents(true));
+  assert.deepEqual(cached(), ['tab-agent', 'worker', 'lead']);
+  await act(async () => filter.updateShowAgents(false));
+  assert.deepEqual(cached(), ['lead']);
+});
+
+test('hidden agent rows never crowd a listed session out of the startup cache', async (t) => {
+  const host = await deletionHarness(t, { publishFirst: false });
+  const workers = Array.from({ length: 500 }, (_, index) => ({ ...plainRow(`worker-${index}`), agentSession: true }));
+  await host.refresh([...workers, plainRow('older-lead')]);
+  flushCachedSessionCatalogWrite();
+  assert.deepEqual(
+    readCachedSessionCatalog().map((s) => s.id),
+    ['older-lead']
   );
 });
 

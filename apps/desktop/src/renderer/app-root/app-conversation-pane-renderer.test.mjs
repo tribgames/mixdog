@@ -305,6 +305,56 @@ test("a draft pane's pickers stage its own draft whether or not the pane has foc
   ]);
 });
 
+test('a catalog commit hands a session pane and a draft pane the conversation props they had', () => {
+  const { baseOptions } = setupPaneRenderer();
+  const submit = async () => undefined;
+  const draftPrefs = {
+    projectPath: '/projects/draft',
+    modelSelection: { provider: 'p', model: 'm' },
+    workflow: { id: 'w', name: 'W' },
+    orchestrationMode: 'none',
+  };
+  const options = {
+    ...baseOptions,
+    resolvedDraftPrefsFor: () => draftPrefs,
+    paneSubmitFor: () => submit,
+    paneDraftSubmitFor: () => submit,
+  };
+  const focusPane = () => {};
+  for (const selection of [
+    { kind: 'session', id: 'session-123' },
+    { kind: 'new', draftId: 'draft-memo' },
+  ]) {
+    const propsWith = (sessions) =>
+      createPaneConversationRenderer({ ...options, sessions })(selection, true, focusPane, 'leaf-memo').props
+        .conversationProps;
+    const before = propsWith(options.sessions);
+    const after = propsWith(options.sessions.map((row) => ({ ...row, working: true })));
+    assert.deepEqual(
+      Object.keys(after).filter((name) => !Object.is(before[name], after[name])),
+      [],
+      `${selection.kind}: the memoized conversation skips the commit`
+    );
+  }
+});
+
+test("one pane's drafts each keep their own pickers", () => {
+  const { baseOptions } = setupPaneRenderer();
+  const calls = [];
+  const renderer = createPaneConversationRenderer({
+    ...baseOptions,
+    conversationSelectProject: (...args) => calls.push(args),
+  });
+  const draft = (draftId) => renderer({ kind: 'new', draftId }, true, () => {}, 'leaf-drafts').props.conversationProps;
+  const first = draft('draft-1');
+  draft('draft-2').onSelectProject('C:/two');
+  first.onSelectProject('C:/one');
+  assert.deepEqual(calls, [
+    ['C:/two', 'draft-2'],
+    ['C:/one', 'draft-1'],
+  ]);
+});
+
 test("a draft pane draws nothing into its pane's session panel and keeps its pickers under the composer", async () => {
   const { dom, root, renderer } = setupPaneRenderer();
   const { publishSessionRailSlot } = await import('../session-rail-layout.ts');

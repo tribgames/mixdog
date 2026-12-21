@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { ComponentProps } from 'react';
-import type { DesktopModelSelection } from '../../shared/contract';
+import type { DesktopModelSelection, DesktopOrchestrationMode, DesktopWorkflowState } from '../../shared/contract';
 import type { PaneConversation } from '../app-snapshot-views';
 import { displaySessionTitle, sessionDisplayTitle } from '../session-display-title';
 import { t } from '../i18n';
@@ -104,6 +104,8 @@ interface PaneRouteTarget {
   options: PaneConversationRendererOptions;
   leafId: string;
   paneSessionId: string;
+  /** The draft the pane shows; empty for a session. */
+  draftKey: string;
   focusPane: () => void;
 }
 
@@ -117,6 +119,11 @@ interface PaneRoutes {
   openFolder: (project: string, rel: string) => void;
   openSessionDiff: () => void;
   openAgentSession: (sessionId: string, title: string, ownerSessionId: string) => void;
+  clearProject: () => void;
+  selectProject: (path: string) => void;
+  stageModelSelection: (selection: DesktopModelSelection) => void;
+  stageWorkflow: (workflow: DesktopWorkflowState) => void;
+  stageOrchestrationMode: (mode: DesktopOrchestrationMode) => void;
 }
 
 const paneRoutes = new Map<string, WeakRef<PaneRoutes>>();
@@ -129,9 +136,9 @@ const paneRoutesCleanup =
 const PANE_ROUTES_MAX = 64;
 
 function paneRoutesFor(target: PaneRouteTarget): PaneRoutes {
-  // Per pane AND session: a pane may draw retained sessions beside its shown
-  // one, each with its own routes.
-  const key = `${target.leafId}\u0000${target.paneSessionId}`;
+  // Per pane AND conversation: a pane may draw retained sessions beside its
+  // shown one, each with its own routes, and a draft's pickers stage that draft.
+  const key = `${target.leafId}\u0000${target.paneSessionId}\u0000${target.draftKey}`;
   const knownRef = paneRoutes.get(key);
   const known = knownRef?.deref();
   if (known && knownRef) {
@@ -180,6 +187,28 @@ function paneRoutesFor(target: PaneRouteTarget): PaneRoutes {
       const { options, focusPane } = routes.target;
       focusPane();
       options.openAgentSession(sessionId, title, ownerSessionId);
+    },
+    clearProject: () => {
+      const { options, draftKey } = routes.target;
+      options.conversationClearProject(draftKey || undefined);
+    },
+    selectProject: (path) => {
+      const { options, draftKey } = routes.target;
+      options.conversationSelectProject(path, draftKey || undefined);
+    },
+    // Each pane's pickers stage its own draft, focused or not: a pane's
+    // controls are operated without the pane taking focus.
+    stageModelSelection: (selection) => {
+      const { options, draftKey } = routes.target;
+      options.stageNewTaskModelSelection(selection, draftKey);
+    },
+    stageWorkflow: (workflow) => {
+      const { options, draftKey } = routes.target;
+      options.stageNewTaskWorkflow(workflow, draftKey);
+    },
+    stageOrchestrationMode: (mode) => {
+      const { options, draftKey } = routes.target;
+      options.stageNewTaskOrchestrationMode(mode, draftKey);
     },
   };
   const ref = new WeakRef(routes);
@@ -233,7 +262,7 @@ export function createPaneConversationRenderer(options: PaneConversationRenderer
     }
     const focusedSession = focused && Boolean(paneSessionId);
 
-    const routes = paneRoutesFor({ options, leafId, paneSessionId, focusPane });
+    const routes = paneRoutesFor({ options, leafId, paneSessionId, draftKey, focusPane });
     let submit = options.submit;
     if (paneSessionId) {
       submit = options.paneSubmitFor(paneSessionId);
@@ -278,7 +307,7 @@ export function createPaneConversationRenderer(options: PaneConversationRenderer
           composerFocusRequest: focused ? options.composerFocusRequest : 0,
           onNewTask: options.conversationNewTask,
           onClearToNewTask: options.conversationClearToNewTask,
-          onClearProject: () => options.conversationClearProject(draftKey || undefined),
+          onClearProject: routes.clearProject,
           onResumeSession: options.conversationResumeSession,
           onOpenSessions: routes.openSessions,
           onOpenProjects: options.conversationOpenProjects,
@@ -290,19 +319,13 @@ export function createPaneConversationRenderer(options: PaneConversationRenderer
           draftModelSelection: draftKey ? prefs.modelSelection : undefined,
           draftWorkflow: draftKey ? prefs.workflow : undefined,
           draftOrchestrationMode: draftKey ? prefs.orchestrationMode : undefined,
-          // Each pane's pickers stage its own draft, focused or not: a
-          // pane's controls are operated without the pane taking focus.
-          onDraftModelSelection: draftKey
-            ? (selection) => options.stageNewTaskModelSelection(selection, draftKey)
-            : undefined,
+          onDraftModelSelection: draftKey ? routes.stageModelSelection : undefined,
           onRoutePreferenceApplied: options.rememberSessionRouteForNextTask,
-          onDraftWorkflow: draftKey ? (workflow) => options.stageNewTaskWorkflow(workflow, draftKey) : undefined,
-          onDraftOrchestrationMode: draftKey
-            ? (mode) => options.stageNewTaskOrchestrationMode(mode, draftKey)
-            : undefined,
+          onDraftWorkflow: draftKey ? routes.stageWorkflow : undefined,
+          onDraftOrchestrationMode: draftKey ? routes.stageOrchestrationMode : undefined,
           activeProjectPath: paneProjectPath,
           activeProjectLabel: paneProjectLabel,
-          onSelectProject: (path) => options.conversationSelectProject(path, draftKey || undefined),
+          onSelectProject: routes.selectProject,
           onOpenCommandSurface: routes.openCommandSurface,
           onOpenFile: routes.openFile,
           onOpenFolder: options.openFolderInSideDock ? routes.openFolder : undefined,

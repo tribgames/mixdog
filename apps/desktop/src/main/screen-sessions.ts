@@ -13,12 +13,17 @@ export interface ScreenWindow {
 
 /** Session ids each renderer last reported as painted (one active tab per pane). */
 const reported = new WeakMap<object, ReadonlySet<string>>();
+/** Session ids in its panes that a modal or an expanded sheet covers. */
+const covered = new WeakMap<object, ReadonlySet<string>>();
 
-/** Store a window's painted sessions; anything but an array of ids is ignored
- *  down to the valid ids, never widened. */
-export function reportScreenSessions(window: object, value: unknown): void {
-  const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id !== '') : [];
-  reported.set(window, new Set(ids));
+const sessionIdSet = (value: unknown): ReadonlySet<string> =>
+  new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id !== '') : []);
+
+/** Store a window's painted and covered sessions; anything but an array of ids is
+ *  ignored down to the valid ids, never widened. */
+export function reportScreenSessions(window: object, value: unknown, coveredValue?: unknown): void {
+  reported.set(window, sessionIdSet(value));
+  covered.set(window, sessionIdSet(coveredValue));
   const set = watchers.get(window);
   if (set) for (const listener of [...set]) listener();
 }
@@ -26,6 +31,7 @@ export function reportScreenSessions(window: object, value: unknown): void {
 /** Forget what a window reported: its page is gone, so nothing is painted. */
 export function clearScreenSessions(window: object): void {
   reported.delete(window);
+  covered.delete(window);
   const set = watchers.get(window);
   if (set) for (const listener of [...set]) listener();
 }
@@ -67,8 +73,8 @@ interface ScreenWindowContents {
 }
 
 interface ScreenWindowIpc {
-  on(channel: string, listener: (event: { sender: unknown }, sessionIds: unknown) => void): unknown;
-  removeListener(channel: string, listener: (event: { sender: unknown }, sessionIds: unknown) => void): unknown;
+  on(channel: string, listener: (event: { sender: unknown }, ...reports: unknown[]) => void): unknown;
+  removeListener(channel: string, listener: (event: { sender: unknown }, ...reports: unknown[]) => void): unknown;
 }
 
 /** Wires one window's report channel. A report describes the page that sent
@@ -79,8 +85,8 @@ export function registerScreenSessions(
   ipcMain: ScreenWindowIpc
 ): () => void {
   const { webContents } = window;
-  const onReport = (event: { sender: unknown }, sessionIds: unknown): void => {
-    if (event.sender === webContents) reportScreenSessions(window, sessionIds);
+  const onReport = (event: { sender: unknown }, sessionIds?: unknown, coveredIds?: unknown): void => {
+    if (event.sender === webContents) reportScreenSessions(window, sessionIds, coveredIds);
   };
   const onNavigation = (details: { isMainFrame?: boolean; isSameDocument?: boolean }): void => {
     if (details.isMainFrame && !details.isSameDocument) clearScreenSessions(window);
@@ -103,4 +109,9 @@ export function isSessionOnScreen(window: ScreenWindow | null | undefined, sessi
     return false;
   }
   return reported.get(window)?.has(sessionId) === true;
+}
+
+/** Whether a pane of the window has `sessionId` open: covered, minimized or behind another app included. */
+export function windowHasSessionOpen(window: object, sessionId: string): boolean {
+  return reported.get(window)?.has(sessionId) === true || covered.get(window)?.has(sessionId) === true;
 }

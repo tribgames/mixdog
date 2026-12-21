@@ -826,8 +826,9 @@ export interface DesktopApi {
   subscribeState(listener: (snapshot: SessionSnapshot) => void): () => void;
   /** Fire-and-forget: the sessions this window paints right now (one active
    *  tab per pane). A completion in one of them is not notified while the
-   *  window is focused; every other session still notifies. */
-  reportScreenSessions?(sessionIds: string[]): void;
+   *  window is focused; every other session still notifies. `coveredSessionIds`
+   *  are the panes' sessions a modal or an expanded sheet covers. */
+  reportScreenSessions?(sessionIds: string[], coveredSessionIds?: string[]): void;
   /** Desktop pet (this PC's app window only): the setting, its changes from
    *  the pet's own menu, and the followed session's state for the pet. */
   getDesktopPetConfig?(): Promise<DesktopPetConfig>;

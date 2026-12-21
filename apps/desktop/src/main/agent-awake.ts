@@ -1,98 +1,45 @@
-import type { SessionSnapshot } from '../shared/contract';
-
-// A crashed engine can freeze the last snapshot on "working". Never hold the
-// machine awake on a signal older than this window (staleness guard).
-const AWAKE_STALE_AFTER_MS = 2 * 60 * 60 * 1000;
-
 interface PowerSaveBlockerLike {
   start(type: 'prevent-app-suspension' | 'prevent-display-sleep'): number;
   stop(id: number): void;
   isStarted(id: number): boolean;
 }
 
-function snapshotHasActiveWork(snapshot: SessionSnapshot): boolean {
-  if (!snapshot || typeof snapshot !== 'object') return false;
-  const state = snapshot as Record<string, unknown>;
-  // Mirrors the renderer's hasActiveSnapshotWork, plus background shell jobs:
-  // an async command keeps running after the turn goes idle and dies with the
-  // machine just the same.
-  const active = (value: unknown): boolean =>
-    Boolean(value && typeof value === 'object' && (value as { active?: unknown }).active !== false);
-  // `shellJobs` is PANE-scoped (one session's own jobs); keep-awake is a
-  // machine-wide concern, so the host-wide aggregate wins when present and the
-  // pane field is only the fallback for older/remote frames.
-  const shellJobs = (state.hostShellJobs ?? state.shellJobs) as { count?: unknown } | null | undefined;
-  return Boolean(
-    state.busy ||
-      state.commandBusy ||
-      state.thinking ||
-      active(state.spinner) ||
-      active(state.commandStatus) ||
-      (shellJobs && Number(shellJobs.count) > 0)
-  );
-}
-
+/** Holds the PC awake while work runs on its core (core-work.ts) and the setting allows it. */
 export class AgentAwakeService {
   private enabled = true;
-  private working = false;
-  private lastWorkSignalAt = 0;
+  private until = 0;
+  private limitTimer: NodeJS.Timeout | undefined;
   private blockerId: number | null = null;
-  private staleTimer: NodeJS.Timeout | null = null;
 
-  constructor(
-    private readonly blocker: PowerSaveBlockerLike,
-    private readonly now: () => number = Date.now
-  ) {}
+  constructor(private readonly blocker: PowerSaveBlockerLike) {}
 
   setEnabled(enabled: boolean): void {
-    if (this.enabled === enabled) return;
     this.enabled = enabled;
-    this.refresh();
+    this.reevaluate();
   }
 
-  onSnapshot(snapshot: SessionSnapshot): void {
-    this.working = snapshotHasActiveWork(snapshot);
-    if (this.working) this.lastWorkSignalAt = this.now();
-    this.refresh();
+  /** Holds until `until` (epoch ms): `Infinity` for work without a limit, 0 for none. The newest call decides alone. */
+  holdUntil(until: number): void {
+    this.until = until;
+    this.reevaluate();
   }
 
-  /** Re-check without new input (system resume, periodic safety). */
+  /** Re-check without new input (the limit reached, system resume). */
   reevaluate(): void {
-    this.refresh();
+    clearTimeout(this.limitTimer);
+    const left = this.until - Date.now();
+    if (!this.enabled || left <= 0) {
+      this.stopBlocker();
+      return;
+    }
+    this.startBlocker();
+    if (left === Infinity) return;
+    this.limitTimer = setTimeout(() => this.reevaluate(), left);
+    this.limitTimer.unref?.();
   }
 
   dispose(): void {
-    if (this.staleTimer) {
-      clearTimeout(this.staleTimer);
-      this.staleTimer = null;
-    }
-    this.working = false;
-    this.stopBlocker();
-  }
-
-  private shouldBlock(): boolean {
-    return this.enabled && this.working && this.now() - this.lastWorkSignalAt <= AWAKE_STALE_AFTER_MS;
-  }
-
-  private refresh(): void {
-    this.scheduleStaleRelease();
-    if (this.shouldBlock()) this.startBlocker();
-    else this.stopBlocker();
-  }
-
-  private scheduleStaleRelease(): void {
-    if (this.staleTimer) {
-      clearTimeout(this.staleTimer);
-      this.staleTimer = null;
-    }
-    if (!this.enabled || !this.working) return;
-    const remaining = this.lastWorkSignalAt + AWAKE_STALE_AFTER_MS - this.now();
-    if (remaining <= 0) return;
-    this.staleTimer = setTimeout(() => {
-      this.staleTimer = null;
-      this.refresh();
-    }, remaining);
-    this.staleTimer.unref?.();
+    this.holdUntil(0);
   }
 
   private startBlocker(): void {

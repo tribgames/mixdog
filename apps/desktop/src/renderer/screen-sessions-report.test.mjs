@@ -19,13 +19,19 @@ const { DockHeaderRow } = await import('./pane-dock-chrome.tsx');
 
 function setup(t) {
   const reports = [];
-  window.mixdogDesktop = { reportScreenSessions: (ids) => reports.push(ids) };
+  const covered = [];
+  window.mixdogDesktop = {
+    reportScreenSessions: (ids, coveredIds) => {
+      reports.push(ids);
+      covered.push(coveredIds);
+    },
+  };
   const host = document.getElementById('root');
   const root = createRoot(host);
   t.after(async () => {
     await act(async () => root.unmount());
   });
-  return { reports, root };
+  return { reports, covered, root };
 }
 
 function Pane({ ids, children }) {
@@ -61,7 +67,7 @@ test('a remounted workspace stays reported: the removed instance does not clear 
 });
 
 test('an open modal (settings, onboarding) covers the chat: empty while open, restored on close', async (t) => {
-  const { reports, root } = setup(t);
+  const { reports, covered, root } = setup(t);
   await act(async () => root.render(React.createElement(Pane, { ids: ['a'] })));
   let closeModal = () => {};
   await act(async () => {
@@ -71,16 +77,18 @@ test('an open modal (settings, onboarding) covers the chat: empty while open, re
   await act(async () => closeModal());
   assert.deepEqual(reports.at(-1), ['a'], 'visible again once the modal closes');
   assert.deepEqual(reports, [['a'], [], ['a']]);
+  assert.deepEqual(covered, [[], ['a'], []], 'main still learns which session the modal covers');
 });
 
 test('a session opened while a modal covers the workspace is not reported until it closes', async (t) => {
-  const { reports, root } = setup(t);
+  const { reports, covered, root } = setup(t);
   let closeModal = () => {};
   await act(async () => {
     closeModal = mountModal();
   });
   await act(async () => root.render(React.createElement(Pane, { ids: ['a'] })));
   assert.deepEqual(reports.at(-1), []);
+  assert.deepEqual(covered.at(-1), ['a']);
   await act(async () => closeModal());
   assert.deepEqual(reports.at(-1), ['a']);
 });

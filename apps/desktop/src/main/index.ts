@@ -38,6 +38,7 @@ import { createPcNotificationView } from './pc-notification-view';
 import { captureTakeoverOrDecline } from './takeover-capture';
 import { createTakeoverFeed } from './takeover-feed';
 import { observeCoreForMain } from './core-observers';
+import { observeCoreWork } from './core-work';
 import { createTakeoverStateHandler } from './takeover-state';
 import { createComputerStart, createLoginPopupStart, createVisualizeIpcProxy } from './lazy-start';
 import { electronWindowForNativeId } from './computer/observation/window-handles';
@@ -68,7 +69,7 @@ import { createDesktopQuitSequence, stopCoreForQuit } from './quit-sequence';
 import { loginShellOverrides, readLoginShellEnvironment, withHomebrewPath } from './login-shell-environment';
 import { createTurnAttention, type TurnAttention } from './turn-attention';
 import type { InitializeResponse, WindowFocusEntry } from '../../../../packages/protocol/src/index.ts';
-import { paintedSessionIds, screenSessionIds, watchScreenSessions } from './screen-sessions';
+import { paintedSessionIds, screenSessionIds, watchScreenSessions, windowHasSessionOpen } from './screen-sessions';
 import { micaLibraryPath } from './window-mica';
 import { onProtocolAttached, publishScreenSessions } from './protocol/screen-sessions-publish';
 import { adoptProfileIfBehind } from './protocol/profile-adopt';
@@ -968,7 +969,7 @@ function refreshCorePageOrigin(): void {
 // while the window is closed on macOS and through renderer reloads.
 const awakeService = new AgentAwakeService(powerSaveBlocker);
 let turnAttention: TurnAttention | null = null;
-let unsubscribeAwake: (() => void) | null = null;
+let unsubscribeCoreWork: (() => void) | null = null;
 let unsubscribeServiceSettings: (() => void) | null = null;
 let unsubscribeTakeovers: (() => void) | null = null;
 let unsubscribeUpdaterRelay: (() => void) | null = null;
@@ -1900,8 +1901,8 @@ function disposeDesktopResources(): Promise<void> {
     diagnosticsEventLoopTimer = null;
   }
   windowIdleReclaims.dispose();
-  unsubscribeAwake?.();
-  unsubscribeAwake = null;
+  unsubscribeCoreWork?.();
+  unsubscribeCoreWork = null;
   unsubscribeSessionSources?.();
   unsubscribeSessionSources = null;
   unsubscribeServiceSettings?.();
@@ -3082,6 +3083,7 @@ function createLocalBrowserHost(
       screens: process.platform === 'win32' ? windowsRemoteScreens(mod) : undefined,
     },
   });
+    shows: (sessionId) => windowHasSessionOpen(window, sessionId),
 }
 
 function attachLocalWindowLifecycle(
@@ -3089,8 +3091,8 @@ function attachLocalWindowLifecycle(
   target: LocalWindowTarget,
   stopScreenSessions: () => void
 ): void {
-  // Taskbar attention: flash/bounce when the active turn finishes while this
-  // window is unfocused; focusing it clears the signal.
+  // Taskbar attention: flash/bounce when a turn this window has open finishes while
+  // it is unfocused; focusing it clears the signal.
   turnAttention = createTurnAttention({
     isFocused: () => !window.isDestroyed() && window.isFocused(),
     allows: (sessionId) => allowsTaskbarFlash(pcNotificationView(), notificationConversation(sessionId), Date.now()),
@@ -3589,12 +3591,13 @@ function startDesktopDiagnostics(appReadyAt: number): void {
 }
 
 /** Keep-awake, taskbar attention and the turn notifier feed on
- *  the session state, roster and agent pool lanes. */
+ *  the core's session rows, roster and background jobs. */
 function subscribeSessionLanes(): void {
-  // Keep-awake + taskbar attention feed on the same session state lane.
-  unsubscribeAwake = localService.subscribe((snapshot) => {
-    awakeService.onSnapshot(snapshot);
-    turnAttention?.onSnapshot(snapshot);
+  unsubscribeCoreWork = observeCoreWork({
+    connection: localProtocol,
+    subscribeSessions: (listener) => localService.subscribeSessions(listener),
+    holdUntil: (until) => awakeService.holdUntil(until),
+    turnEnded: (sessionId) => turnAttention?.onTurnEnd(sessionId),
   });
   // Every session's roster, not just the active pane:
   // the final-answer rule needs background work as well as turn state.
