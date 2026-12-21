@@ -3149,6 +3149,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 )));
                 owners
             },
+            instructions: Arc::new(crate::late_setup_actions::DomainCoreCalls(pre.late.clone())),
             automation: channel_admin.clone(), // `schedules` / `webhooks` status and actions (`AutomationActions`)
             // wp-config's `ConfigStatus` (the config-backed domains) first, then each other owner's reader; one reader per domain.
             other_status: {

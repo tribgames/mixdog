@@ -10,14 +10,20 @@ use serde_json::json;
 
 use super::*;
 
-/// The workflow and skills services: a canned world, every call logged.
+/// The workflow, skills and instructions services: a canned world, every call logged. Mixy's instructions read at the
+/// revision `rev:<text>`.
 struct Services {
     workflows: Value,
     skills: Value,
+    mixy: Mutex<String>,
     log: Mutex<Vec<(String, Value, Option<String>)>>,
 }
 
 impl Services {
+    fn mixy_state(&self) -> Value {
+        let body = self.mixy.lock().unwrap().clone();
+        json!({ "group": "role", "id": "mixy", "body": body, "revision": format!("rev:{body}") })
+    }
     fn calls(&self) -> Vec<String> {
         self.log.lock().unwrap().iter().map(|(method, _, _)| method.clone()).collect()
     }
@@ -62,6 +68,21 @@ impl DomainService for Services {
                 json!({ "content": skill["content"] })
             }
             "skills/skillsStatus" => json!({ "skills": self.skills.as_object().unwrap().values().map(|s| s["row"].clone()).collect::<Vec<_>>() }),
+            "instructions/getInstructionFile" => self.mixy_state(),
+            "instructions/saveInstructionFile" => {
+                let input = &p["input"];
+                if input["expectedRevision"] != self.mixy_state()["revision"] {
+                    let message = "INSTRUCTION_FILE_CONFLICT: \"mixy\" changed since it was loaded";
+                    return Err(CoreError::DomainError {
+                        domain: "instructions".into(),
+                        code: Some("INSTRUCTION_FILE_CONFLICT".into()),
+                        message: Some(message.into()),
+                        detail: None,
+                    });
+                }
+                *self.mixy.lock().unwrap() = input["body"].as_str().unwrap().to_owned();
+                self.mixy_state()
+            }
             other => panic!("{other}"),
         };
         Ok(Reply::Value(value))
@@ -81,6 +102,7 @@ fn world_services() -> Arc<Services> {
             "tidy": { "content": "Tidy body", "row": { "name": "tidy", "description": "Cleans", "whenToUse": "after edits", "toolDependencies": ["shell"], "editable": false } },
             "mine": { "content": "Mine body", "row": { "name": "mine", "description": "Mine d", "whenToUse": "w", "toolDependencies": ["shell"], "editable": true } },
         }),
+        mixy: Mutex::new("Shipped way.".into()),
         log: Mutex::default(),
     })
 }
@@ -110,7 +132,7 @@ async fn rig() -> Rig {
         .with_writes(tokens.durability_io, Arc::new(NoEffects::default()), Arc::new(String::new)),
     );
     let services = world_services();
-    let setup = DefinitionSetup::new(agents.clone(), Arc::new(Callers), services.clone(), services.clone());
+    let setup = DefinitionSetup::new(agents.clone(), Arc::new(Callers), services.clone(), services.clone(), services.clone());
     Rig { _dir: dir, setup, agents, services }
 }
 
@@ -342,30 +364,37 @@ fn read_mixy(name: &str) -> Value {
     json!({ "action": "read_definition", "definitionKind": "agent", "name": name })
 }
 
-/// Mixy has no definition: her instructions (`MIXY.md`) and persona are read with their revisions and saved one per call
-/// against them; a save against a moved-on or missing revision writes nothing.
+/// Mixy has no definition: her instructions (`MIXY.md`, the instructions service's `role`/`mixy` text) and persona are
+/// read with their revisions and saved one per call against them; a save against a moved-on or missing revision writes
+/// nothing.
 #[tokio::test]
 async fn mixys_instructions_and_persona_round_trip_against_their_revisions() {
     let rig = rig().await;
     let before = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
-    assert_eq!((before["id"].clone(), before["body"].clone(), before["persona"].clone()), (json!("lead"), json!(""), json!("")));
-    assert_eq!(act(&rig, MIXY, read_mixy(" Mixy ")).await.unwrap(), before, "her name reads her too");
+    assert_eq!((before["id"].clone(), before["body"].clone(), before["persona"].clone()), (json!("lead"), json!("Shipped way."), json!("")));
+    assert_eq!(before["revision"], "rev:Shipped way.", "the instructions service's revision");
+    assert_eq!(act(&rig, MIXY, read_mixy(" Mixy ")).await.unwrap(), before, "her other stable id reads her too");
 
     let body =
         act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "body": "Keep it short.", "expectedRevision": before["revision"] }))).await.unwrap();
-    assert_eq!(body["body"], "Keep it short.");
+    assert_eq!(
+        rig.services.last_mutation(),
+        (
+            "instructions/saveInstructionFile".to_owned(),
+            json!({ "input": { "group": "role", "id": "mixy", "body": "Keep it short.", "expectedRevision": "rev:Shipped way." } })
+        )
+    );
+    assert_eq!((body["body"].clone(), body["revision"].clone()), (json!("Keep it short."), json!("rev:Keep it short.")));
     let persona =
         act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "persona": "Warm.", "expectedRevision": before["personaRevision"] }))).await.unwrap();
     assert_eq!(persona["persona"], "Warm.");
     let after = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
     assert_eq!((after["body"].clone(), after["persona"].clone()), (json!("Keep it short."), json!("Warm.")));
     assert_eq!((after["revision"].clone(), after["personaRevision"].clone()), (body["revision"].clone(), persona["personaRevision"].clone()));
-    assert_ne!(after["revision"], before["revision"]);
-    assert_eq!(rig.agents.lead_agent_body().await.unwrap(), "Keep it short.");
 
     // Saved against the texts as they read before: refused, and nothing changes.
     let stale = act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "body": "Ramble.", "expectedRevision": before["revision"] }))).await;
-    assert_eq!(stale.unwrap_err(), "INSTRUCTION_FILE_CONFLICT: \"MIXY.md\" changed since it was loaded");
+    assert_eq!(stale.unwrap_err(), "INSTRUCTION_FILE_CONFLICT: \"mixy\" changed since it was loaded");
     let stale = act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "persona": "Cold.", "expectedRevision": before["personaRevision"] }))).await;
     assert_eq!(stale.unwrap_err(), "INSTRUCTION_FILE_CONFLICT: \"PERSONA.md\" changed since it was loaded");
     let missing = act(&rig, MIXY, agent("save_definition", json!({ "id": "lead", "body": "Ramble." }))).await.unwrap_err();
@@ -374,6 +403,46 @@ async fn mixys_instructions_and_persona_round_trip_against_their_revisions() {
     assert_eq!(act(&rig, MIXY, agent("save_definition", both)).await.unwrap_err(), "Save one of Mixy's texts per call: definition.body or definition.persona");
     let unchanged = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
     assert_eq!((unchanged["body"].clone(), unchanged["persona"].clone()), (json!("Keep it short."), json!("Warm.")));
+}
+
+/// Mixy renamed after an agent: her chosen name is not one of her ids.
+struct Renamed;
+
+#[async_trait]
+impl SetupCallers for Renamed {
+    async fn scope(&self, _: &ThreadId) -> CallerScope {
+        CallerScope::Human
+    }
+    async fn is_heartbeat(&self, _: &ThreadId) -> bool {
+        false
+    }
+    async fn acting_agent(&self, _: &ThreadId) -> Result<String, CoreError> {
+        Ok("lead".into())
+    }
+    async fn agent_mode(&self, _: &ThreadId) -> bool {
+        true
+    }
+    async fn mixy_name(&self) -> String {
+        "Reviewer".into()
+    }
+}
+
+#[tokio::test]
+async fn an_agent_named_as_mixy_is_still_that_agent() {
+    let rig = rig().await;
+    rig.agents.save(json!({ "id": "reviewer", "name": "Reviewer", "body": "Review the diff" }).as_object().unwrap()).await.unwrap();
+    let setup = DefinitionSetup::new(rig.agents.clone(), Arc::new(Renamed), rig.services.clone(), rig.services.clone(), rig.services.clone());
+    let thread = ThreadId::from(MIXY);
+    let run = |args: Value| {
+        let setup = &setup;
+        let thread = &thread;
+        async move { setup.run(&SetupCall { action: args["action"].as_str().unwrap(), args: &args, thread }).await }
+    };
+    let read = run(read_mixy("reviewer")).await.unwrap();
+    assert_eq!((read["id"].clone(), read["body"].clone()), (json!("reviewer"), json!("Review the diff")));
+    run(agent("save_definition", json!({ "id": "reviewer", "body": "Review closely" }))).await.unwrap();
+    assert_eq!(rig.agents.get("reviewer").await.unwrap()["body"], "Review closely");
+    assert!(!rig.services.calls().iter().any(|method| method.starts_with("instructions/")), "Mixy's instructions were not touched");
 }
 
 #[tokio::test]

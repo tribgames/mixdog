@@ -39,6 +39,8 @@ const ACTIONS: &[&str] = &["create_definition", "save_definition", "delete_defin
 /// The keys of `SETUP_EXTENDED_PROPERTIES.definition`, in order: what an edit keeps of the stored
 /// definition.
 const DEFINITION_KEYS: [&str; 8] = ["id", "originalName", "name", "description", "body", "kind", "whenToUse", "toolDependencies"];
+/// Mixy's other stable id, and the `role` id of her instructions in the instructions service.
+const MIXY_INSTRUCTIONS: &str = "mixy";
 
 /// The message of a failed call, as Node's `Error.message`.
 fn message_of(error: CoreError) -> String {
@@ -55,11 +57,19 @@ pub struct DefinitionSetup {
     callers: Arc<dyn SetupCallers>,
     workflow: Arc<dyn DomainService>,
     skills: Arc<dyn DomainService>,
+    instructions: Arc<dyn DomainService>,
 }
 
 impl DefinitionSetup {
-    pub fn new(agents: Arc<AgentDefinitions>, callers: Arc<dyn SetupCallers>, workflow: Arc<dyn DomainService>, skills: Arc<dyn DomainService>) -> Self {
-        Self { agents, callers, workflow, skills }
+    /// `instructions` serves Mixy's instructions (`MIXY.md`); her persona is the agent store's.
+    pub fn new(
+        agents: Arc<AgentDefinitions>,
+        callers: Arc<dyn SetupCallers>,
+        workflow: Arc<dyn DomainService>,
+        skills: Arc<dyn DomainService>,
+        instructions: Arc<dyn DomainService>,
+    ) -> Self {
+        Self { agents, callers, workflow, skills, instructions }
     }
 
     /// `rt.<method>(..)` over a service: its answer, or the message of its failure. A method that changes something
@@ -239,22 +249,23 @@ impl DefinitionSetup {
         Ok(json!({ "restored": name, "note": "Its chat is back, and its routines run again as they were." }))
     }
 
-    /// Whether `name` is Mixy: her id, `mixy`, or her name.
-    async fn names_mixy(&self, name: &str) -> bool {
-        let name = mixdog_js::js_trim(name).to_lowercase();
-        name == MIXY_AGENT_ID || name == "mixy" || name == mixdog_js::js_trim(&self.callers.mixy_name().await).to_lowercase()
+    /// Mixy's instructions (`MIXY.md`): the instructions service's `role`/`mixy` text, so `read_harness_text` and
+    /// `read_definition` answer one revision and either save takes it.
+    async fn mixy_instructions(&self, method: &'static str, params: Value) -> Result<(Value, Value), String> {
+        let state = self.service_call(self.instructions.as_ref(), method, params).await?;
+        Ok((state["body"].clone(), state["revision"].clone()))
     }
 
     /// Mixy has no agent definition: her way of working (`MIXY.md`) and her persona, each with the revision a save
     /// must name.
     async fn read_mixy(&self) -> Result<Value, String> {
-        let body = self.agents.lead_agent_body().await.map_err(agents_message)?;
+        let (body, revision) = self.mixy_instructions("instructions/getInstructionFile", json!({ "group": "role", "id": MIXY_INSTRUCTIONS })).await?;
         let persona = self.agents.lead_file(PERSONA_FILE).await.map_err(agents_message)?;
         Ok(json!({
             "id": MIXY_AGENT_ID,
             "name": self.callers.mixy_name().await,
             "body": body,
-            "revision": lead_text_revision(&body),
+            "revision": revision,
             "persona": persona,
             "personaRevision": lead_text_revision(&persona),
         }))
@@ -271,8 +282,9 @@ impl DefinitionSetup {
         }
         match (input.get("body"), input.get("persona")) {
             (Some(body), None) => {
-                let body = self.agents.save_lead_agent_body(body, Some(expected)).await.map_err(agents_message)?;
-                Ok(json!({ "id": MIXY_AGENT_ID, "body": body, "revision": lead_text_revision(&body) }))
+                let saved = json!({ "group": "role", "id": MIXY_INSTRUCTIONS, "body": body, "expectedRevision": expected });
+                let (body, revision) = self.mixy_instructions("instructions/saveInstructionFile", json!({ "input": saved })).await?;
+                Ok(json!({ "id": MIXY_AGENT_ID, "body": body, "revision": revision }))
             }
             (None, Some(persona)) => {
                 let persona = self.agents.save_lead_file(PERSONA_FILE, persona, Some(expected)).await.map_err(agents_message)?;
@@ -281,6 +293,12 @@ impl DefinitionSetup {
             _ => Err("Save one of Mixy's texts per call: definition.body or definition.persona".into()),
         }
     }
+}
+
+/// Whether `name` is one of Mixy's stable ids; her display name is not, since a user may give her any agent's name.
+fn names_mixy(name: &str) -> bool {
+    let name = mixdog_js::js_trim(name).to_lowercase();
+    name == MIXY_AGENT_ID || name == MIXY_INSTRUCTIONS
 }
 
 /// The message of an agent store refusal, without the domain's framing.
@@ -328,7 +346,7 @@ impl SetupActions for DefinitionSetup {
                     .unwrap_or_default(),
                 _ => clean(call.args.get("name")),
             };
-            if self.names_mixy(&named).await {
+            if names_mixy(&named) {
                 return match call.action {
                     "read_definition" => self.read_mixy().await,
                     "save_definition" => self.save_mixy(&input).await,

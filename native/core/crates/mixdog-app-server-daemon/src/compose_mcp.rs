@@ -561,6 +561,8 @@ pub struct SetupSeams {
     /// one `SetupService::with_status` each. A domain is served by one reader, so none repeats a
     /// domain `mcp_services` registers itself.
     pub other_status: Vec<Arc<dyn StatusReader>>,
+    /// The instructions service, for Mixy's instructions in `read_definition`/`save_definition` (built after this one).
+    pub instructions: Arc<dyn DomainService>,
 }
 
 pub struct McpInputs {
@@ -698,7 +700,7 @@ pub fn mcp_services(inputs: McpInputs) -> McpComposed {
         .with_actions(Arc::new(HookRuleSetup::new(hook_rules_path(env, data_dir), tokens.maintenance_io, inputs.hooks.clone(), inputs.hook_observer.clone())))
         .with_actions(automation.clone())
         .with_status(automation)
-        .with_actions(Arc::new(DefinitionSetup::new(agents.clone(), callers.clone(), workflow.clone(), skills.clone())))
+        .with_actions(Arc::new(DefinitionSetup::new(agents.clone(), callers.clone(), workflow.clone(), skills.clone(), inputs.setup.instructions.clone())))
         .with_status(Arc::new(ServiceStatus::new(mcp.clone(), skills.clone(), plugins.clone(), inputs.hooks.clone())));
     let callers_out: Arc<dyn SetupCallers> = callers;
     for owner in &inputs.setup.other_actions {
@@ -1203,6 +1205,7 @@ mod tests {
                 automation: quiet,
                 other_actions: Vec::new(),
                 other_status: Vec::new(),
+                instructions: Arc::new(mixdog_core_api::mock::MockDomain::serving(&[])),
             },
         });
         Composed { composed, extensions, dir, data, feeds }

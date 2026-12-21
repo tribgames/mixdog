@@ -657,7 +657,7 @@ async fn workflow_definitions_are_created_saved_and_deleted_through_the_setup_to
     let callers = Arc::new(Callers(world));
     let workflow_service: Arc<dyn mixdog_core_api::service::DomainService> = workflow.clone();
     let setup = service
-        .with_actions(Arc::new(DefinitionSetup::new(agents, callers, workflow_service, Arc::new(UnusedDomainService))))
+        .with_actions(Arc::new(DefinitionSetup::new(agents, callers, workflow_service, Arc::new(UnusedDomainService), Arc::new(UnusedDomainService))))
         .with_status(Arc::new(WorkflowStatus::new(Arc::new(LiveWorkflowFacts(workflow.clone())), Arc::new(UnusedDomainCalls))));
     let tool = mixdog_tools::orch::service::ServiceTool::setup(Arc::new(setup));
 

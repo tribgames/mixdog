@@ -140,7 +140,7 @@ async fn a_name_that_is_no_text_is_an_unknown_agent_not_the_id_undefined() {
     for id in ["undefined", "null"] {
         agents.save(json!({ "id": id, "body": "Body" }).as_object().unwrap()).await.unwrap();
     }
-    let setup = DefinitionSetup::new(agents, Arc::new(Callers), Arc::new(Unused), Arc::new(Unused));
+    let setup = DefinitionSetup::new(agents, Arc::new(Callers), Arc::new(Unused), Arc::new(Unused), Arc::new(Unused));
     let thread = ThreadId::from("sess_task_1");
     for (action, args, text) in [
         ("read_definition", json!({ "definitionKind": "agent" }), "undefined"),

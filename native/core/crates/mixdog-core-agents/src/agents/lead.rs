@@ -51,7 +51,7 @@ pub(super) fn mixy_rule_paths(shipped: &Path, data: &Path) -> (PathBuf, PathBuf)
     (shipped.join("rules").join(MIXY_RULE_REL), data.join("rules").join(MIXY_RULE_REL))
 }
 
-/// The revision of one of Mixy's texts as it reads, in the `instructions` domain's scheme.
+/// The revision of Mixy's persona as it reads, in the `instructions` domain's scheme.
 #[must_use]
 pub fn lead_text_revision(text: &str) -> String {
     instruction_revision(!text.is_empty(), None, text)
@@ -167,9 +167,8 @@ impl AgentDefinitions {
     }
 
     /// `saveLeadAgentBody`: writes `<data>/rules/bot-mode/MIXY.md`, or removes the override when
-    /// saved empty or equal to the shipped default. Answers the effective `MIXY.md` text. With `expected`, the save is
-    /// refused unless the effective text still reads at that revision ([`lead_text_revision`]).
-    pub async fn save_lead_agent_body(&self, text: &Value, expected: Option<String>) -> Result<String, AgentsError> {
+    /// saved empty or equal to the shipped default. Answers the effective `MIXY.md` text.
+    pub async fn save_lead_agent_body(&self, text: &Value) -> Result<String, AgentsError> {
         let writes = self.writes()?;
         let value = js_trim(&clean(Some(text)).replace("\r\n", "\n")).to_owned();
         if value.contains('\0') {
@@ -185,8 +184,6 @@ impl AgentDefinitions {
                 let (shipped, user) = mixy_rule_paths(&folders.shipped, &folders.data);
                 lock_rule(&user, || {
                     let default_body = read_rule_file(&shipped).unwrap_or_default();
-                    let current = read_rule_file(&user).unwrap_or_else(|| default_body.clone());
-                    assert_current("MIXY.md", expected.as_deref(), &current)?;
                     if value.is_empty() || normalize_rule_text(&value) == normalize_rule_text(&default_body) {
                         return remove_with_backup(&user);
                     }
