@@ -798,9 +798,22 @@ impl SessionHandle {
         rx.await.map_err(|_| self.closing())
     }
 
+    /// The acked view with everything published so far. While a reply streams the feed runs ahead of the view: a client on the
+    /// feed is given the frames between, and for a reader that is not the actor brings the view up to them.
+    pub(super) async fn current_view(&self) -> Arc<super::view::SessionView> {
+        if self.cell.view_behind.load(std::sync::atomic::Ordering::SeqCst) {
+            let (tx, rx) = oneshot::channel();
+            self.cell.deliver(Ctl::View(tx));
+            if let Ok(view) = rx.await {
+                return view;
+            }
+        }
+        self.cell.view.load_full()
+    }
+
     /// `thread/read`: the acked view, encoded on cpu-interactive (it can be a 2 MiB window).
     async fn read(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
-        let view = self.cell.view.load_full();
+        let view = self.current_view().await;
         let viewer_device = match &req.ctx.caller {
             Caller::Connection(connection) => Some(self.deps.devices.describe(*connection).device),
             Caller::Internal(_) => None,

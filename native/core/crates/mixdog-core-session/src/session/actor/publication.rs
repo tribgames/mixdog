@@ -368,7 +368,7 @@ impl SessionActor {
         let structure_changed = structure_changed || !previews.is_empty();
         notes.extend(previews);
         let params = mixdog_app_protocol::v2::thread::ThreadFrameParams { thread_id: self.id.clone(), structure_changed };
-        notes.push(Note::new("thread/frame", &params));
+        notes.push(Note::new(FRAME_NOTE, &params));
     }
 
     /// The provisional cards whose streamed arguments changed since the last frame, each as its `item/started` with a bounded
@@ -441,22 +441,23 @@ impl SessionActor {
             .collect();
         self.seq += frames.len() as u64;
         let now = self.deps.clock.now_ms();
-        let streaming_only = !notes.is_empty() && notes.iter().all(|note| STREAMING_DELTAS.contains(&note.method));
+        let streaming_only = !notes.is_empty() && notes.iter().all(|note| STREAMING_NOTES.contains(&note.method));
         if streaming_only
             && self.feed.defers()
             && self.deferred_frames + frames.len() <= VIEW_DEFER_FRAMES
             && now.saturating_sub(self.view_built_ms) < VIEW_DEFER_MS
         {
             self.deferred_frames += frames.len();
+            // Before the text is out: a client that read it finds it in the view it asks for next.
+            if notes.iter().any(|note| note.method != FRAME_NOTE) {
+                self.cell.view_behind.store(true, SeqCst);
+            }
             // The actor is the feed's only producer and assigns contiguous seqs.
             let _ = self.feed.publish_deferred(&frames);
         } else {
-            let view = Arc::new(self.view());
-            self.cell.view.store(view.clone());
+            let view = self.swap_view();
             // The actor is the feed's only producer and assigns contiguous seqs.
             let _ = self.feed.publish(&frames, Some(view));
-            self.deferred_frames = 0;
-            self.view_built_ms = now;
             // The history change is out: no frame of the new lineage is delivered by a grant of the old one.
             if let Some(cut) = self.rebase_cut.take() {
                 self.rebase_grants(cut);

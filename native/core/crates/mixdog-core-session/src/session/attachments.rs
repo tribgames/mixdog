@@ -25,7 +25,7 @@ impl DesktopAttachmentHost {
 impl mixdog_core_domains::domains::desktop_residual::AttachmentHost for DesktopAttachmentHost {
     async fn session_transcript(&self, session_id: &str) -> Option<serde_json::Value> {
         let handle = self.directory.handle(&ThreadId::from(session_id))?;
-        let view = handle.cell.view.load_full();
+        let view = handle.current_view().await;
         let rows: Vec<serde_json::Value> = view.items.iter().map(|item| super::reads::display_row(item)).collect();
         Some(serde_json::json!({ "items": rows }))
     }

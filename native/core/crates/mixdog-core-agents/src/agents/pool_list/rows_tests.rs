@@ -19,6 +19,12 @@ struct Rig {
     settled: Arc<Mutex<HashMap<String, (u64, Value)>>>,
     delivered: HashSet<String>,
     undeliverable: HashSet<String>,
+    leads: Vec<Value>,
+    /// The ids whose headers were asked for, in order.
+    asked: Mutex<Vec<String>>,
+    /// The sessions a turn starts on while the headers are read.
+    starting: HashSet<String>,
+    started: Mutex<HashSet<String>>,
 }
 
 #[async_trait]
@@ -27,9 +33,11 @@ impl PoolStore for Rig {
         Some(json!({ "workers": self.workers }))
     }
     async fn lead_index(&self) -> Option<Value> {
-        None
+        Some(json!({ "workers": self.leads }))
     }
     async fn headers(&self, ids: &[String]) -> Vec<Option<Row>> {
+        self.asked.lock().unwrap().extend_from_slice(ids);
+        self.started.lock().unwrap().extend(self.starting.iter().cloned());
         ids.iter().map(|id| self.headers.get(id).cloned()).collect()
     }
     async fn settle_identities(&self, fixes: &[SettleFix]) -> Vec<Value> {
@@ -52,7 +60,7 @@ impl PoolLive for Rig {
         NOW
     }
     fn running(&self) -> HashSet<String> {
-        self.running.clone()
+        self.running.union(&self.started.lock().unwrap()).cloned().collect()
     }
     fn awaiting_shell(&self) -> HashSet<String> {
         self.awaiting.clone()
@@ -139,6 +147,65 @@ async fn a_working_agent_shows_running_and_a_finished_one_stays_listed_for_an_ho
     let rows = list(rig).await;
     let shown: Vec<(&str, &str)> = rows.iter().map(|row| (row["tag"].as_str().unwrap(), row["status"].as_str().unwrap())).collect();
     assert_eq!(shown, [("a1", "completed"), ("a3", "running")]);
+}
+
+/// A listing reads the headers of the rows it can still show and of their owners alone: a row that ended more than an hour
+/// ago, a Lead's too, costs no read, unless a turn runs on it, it reads as working, or its cancel is not confirmed.
+#[tokio::test]
+async fn a_row_long_over_costs_no_header_read() {
+    const OLD: f64 = NOW - AGENT_PANE_VISIBLE_MS - 1.0;
+    let ended = |mut row: Value, key: &str, at: f64| {
+        row[key] = json!(at);
+        row
+    };
+    let lead = |id: &str, at: f64| json!({ "sessionId": id, "agent": "lead", "status": "idle", "updatedAt": at });
+    let mut orphan = ended(worker("orphan", "a7", "completed"), "finishedAt", NOW - 1_000.0);
+    orphan["ownerSessionId"] = json!("lead_old");
+    let rig = Arc::new(Rig {
+        workers: vec![
+            ended(worker("old_done", "a1", "completed"), "finishedAt", OLD),
+            ended(worker("old_idle", "a2", "idle"), "updatedAt", OLD),
+            ended(worker("old_cancelled", "a3", "cancelled"), "cancelledAt", OLD),
+            ended(worker("old_unconfirmed", "a4", "cancel-unconfirmed"), "cancelledAt", OLD),
+            ended(worker("old_working", "a5", "running"), "updatedAt", OLD),
+            ended(worker("old_resumed", "a6", "idle"), "finishedAt", OLD),
+            orphan,
+        ],
+        leads: vec![lead("lead_old", OLD), lead("lead_busy", OLD), lead("lead_new", NOW - 1_000.0)],
+        headers: HashMap::from([("lead_old".into(), object(json!({ "agent": "lead", "owner": "user" })))]),
+        running: HashSet::from(["old_resumed".into(), "lead_busy".into()]),
+        ..Rig::default()
+    });
+    let rows = AgentPool::new(rig.clone(), rig.clone()).list().await.unwrap();
+    let mut shown: Vec<&str> = rows.iter().map(|row| row["sessionId"].as_str().unwrap()).collect();
+    shown.sort_unstable();
+    assert_eq!(shown, ["lead_busy", "lead_new", "old_resumed", "old_unconfirmed", "old_working"], "the ended agent of a Lead no longer listed goes with it");
+    let mut asked = rig.asked.lock().unwrap().clone();
+    asked.sort_unstable();
+    assert_eq!(asked, ["lead_busy", "lead_new", "lead_old", "old_resumed", "old_unconfirmed", "old_working", "orphan", "owner"]);
+}
+
+/// A turn that starts on a long-ended session while a listing reads its headers shows in the next listing, with all its
+/// header tells: this one, which read no header of it, has no row of it.
+#[tokio::test]
+async fn a_turn_that_starts_while_the_headers_are_read_shows_in_the_next_listing() {
+    const OLD: f64 = NOW - AGENT_PANE_VISIBLE_MS - 1.0;
+    let mut child = worker("child", "a1", "completed");
+    child["finishedAt"] = json!(OLD);
+    let counted = |agent: &str| object(json!({ "agent": agent, "totalInputTokens": 7, "totalOutputTokens": 1 }));
+    let rig = Arc::new(Rig {
+        workers: vec![child],
+        leads: vec![json!({ "sessionId": "lead", "agent": "lead", "status": "idle", "updatedAt": OLD })],
+        headers: HashMap::from([("child".into(), counted("worker")), ("lead".into(), counted("lead"))]),
+        starting: HashSet::from(["child".into(), "lead".into()]),
+        ..Rig::default()
+    });
+    let pool = AgentPool::new(rig.clone(), rig.clone());
+    assert_eq!(pool.list().await.unwrap(), Vec::<Value>::new());
+    let rows = pool.list().await.unwrap();
+    let mut shown: Vec<(&str, f64)> = rows.iter().map(|row| (row["sessionId"].as_str().unwrap(), number(&row["usage"]["totalTokens"]))).collect();
+    shown.sort_by(|a, b| a.0.cmp(b.0));
+    assert_eq!(shown, [("child", 8.0), ("lead", 8.0)]);
 }
 
 #[tokio::test]

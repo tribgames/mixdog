@@ -15,6 +15,7 @@ use mixdog_core_api::call::CoreRequest;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::OpId;
+use mixdog_core_ports::ports::threads::Section;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::CancellationToken;
 use mixdog_store::schema::blob::Slot;
@@ -26,6 +27,7 @@ use serde_json::json;
 use super::SessionDirectory;
 use super::SessionHandle;
 use super::actor::Inbox;
+use super::run::ProducerMsg;
 use super::seams::RunOutcome;
 use super::testing::Rig;
 use super::testing::lock;
@@ -259,6 +261,43 @@ async fn a_user_prompt_dropping_the_closeout_marks_the_reminder() {
     gate.notify_one();
     gate.notify_one();
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+}
+
+/// An active Goal that waited on a shell goes on when the strip says the shell ended and its report reaches nobody: no
+/// completion wakes the thread.
+#[tokio::test(start_paused = true)]
+async fn a_shell_that_ends_unreported_lets_a_waiting_goal_go_on() {
+    let rig = Rig::new();
+    rig.work.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (gate, seen) = recording(&rig);
+    gate.notify_one();
+    let spy = Spy::new(&rig);
+    let directory = directory(&rig, &spy);
+    let handle = start_thread(&directory).await;
+    spy.inner.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship the feature" })).await.expect("create");
+    eventually_on!(&[&spy.called, &handle.cell.stepped], || (!lock(&spy.inputs).is_empty()).then_some(())).await;
+    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+    assert!(sources(&seen).is_empty(), "the Goal waits on the shell");
+
+    rig.work.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let strip = json!({ "count": 0, "elapsedLabel": "", "jobs": [], "finished": [{ "taskId": "task-1", "status": "cancelled", "undeliverable": true }] });
+    handle.producers.send(ProducerMsg::Section(Section::ShellJobs(strip))).await.expect("the actor is running");
+    eventually_on!(&[&spy.called, &handle.cell.stepped], || (!lock(&seen).is_empty()).then_some(())).await;
+    assert_eq!(sources(&seen)[0], "goal-continuation");
+}
+
+/// Only an ended shell whose report reaches nobody, new to the strip shown, counts: one still running, one reported and one
+/// already shown so do not.
+#[test]
+fn a_strip_names_a_shell_that_ended_unreported_once() {
+    use super::goal_lane::shell_ended_unreported;
+    let strip = |finished: Value| json!({ "count": 1, "jobs": [{ "taskId": "task-0" }], "finished": finished });
+    let unreported = strip(json!([{ "taskId": "task-1", "status": "cancelled", "undeliverable": true }]));
+    let reported = strip(json!([{ "taskId": "task-1", "status": "completed", "delivered": true }, { "taskId": "task-2", "status": "failed" }]));
+    assert!(shell_ended_unreported(None, &unreported));
+    assert!(shell_ended_unreported(Some(&reported), &unreported));
+    assert!(!shell_ended_unreported(Some(&unreported), &unreported));
+    assert!(!shell_ended_unreported(None, &reported));
 }
 
 /// Holds the first run open until released and keeps every run's input row.

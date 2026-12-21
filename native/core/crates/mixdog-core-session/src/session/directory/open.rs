@@ -563,6 +563,7 @@ impl DirInner {
             shown_changed: tokio::sync::watch::Sender::new(0),
             takeover: Default::default(),
             view: arc_swap::ArcSwap::new(view),
+            view_behind: Default::default(),
             header: arc_swap::ArcSwap::new(state.header.clone()),
             surface,
             progress: watch::Sender::new(Default::default()),

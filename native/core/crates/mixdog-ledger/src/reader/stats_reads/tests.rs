@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{mpsc, oneshot};
@@ -13,16 +14,36 @@ use crate::time::{day_key, local_midnight_ms, parse_day};
 use crate::writer::UsageWriter;
 
 type Gate = (&'static str, oneshot::Sender<()>);
+/// What happens right before the next read of a name.
+type Meanwhile = (&'static str, Box<dyn FnOnce() + Send>);
 
 #[derive(Default)]
 pub(in crate::reader) struct Probe {
     reads: AtomicUsize,
+    names: Mutex<Vec<&'static str>>,
+    meanwhile: Mutex<Option<Meanwhile>>,
     gates: OnceLock<mpsc::UnboundedSender<Gate>>,
 }
 
 impl Probe {
     pub(in crate::reader) fn count_read(&self) {
         self.reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(in crate::reader) fn name_read(&self, name: &'static str) {
+        self.names.lock().unwrap().push(name);
+        let due = self.meanwhile.lock().unwrap().take_if(|(before, _)| *before == name);
+        if let Some((_, act)) = due {
+            act();
+        }
+    }
+
+    pub(in crate::reader) fn before_next(&self, name: &'static str, act: Box<dyn FnOnce() + Send>) {
+        *self.meanwhile.lock().unwrap() = Some((name, act));
+    }
+
+    pub(in crate::reader) fn reads_named(&self, name: &str) -> usize {
+        self.names.lock().unwrap().iter().filter(|read| **read == name).count()
     }
 
     pub(in crate::reader) async fn pause(&self, point: &'static str) {

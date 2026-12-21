@@ -17,8 +17,7 @@ use crate::error::Result;
 use crate::quota::QuotaHistoryOptions;
 use crate::quota::get_quota_history;
 use crate::refresh::Pending;
-use crate::refresh::unpriced_after;
-use crate::refresh::unpriced_pending;
+use crate::refresh::unpriced_records;
 use crate::repair::Candidate;
 use crate::repair::RepairOptions;
 use crate::repair::select_candidates;
@@ -132,6 +131,8 @@ impl UsageReader {
         lane: ReadLane,
         read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        #[cfg(test)]
+        self.probe.name_read(name);
         let read = move |conn: &Connection| {
             pages_read(conn, true);
             let started = std::time::Instant::now();
@@ -262,14 +263,24 @@ impl UsageReader {
         self.run_named("session_usage", ReadLane::Interactive, move |conn| read_session_usage(conn, &session_ids, &owner_ids)).await
     }
 
-    /// Unpriced records up to `now` (a maintenance read: it scans them all).
+    /// Every unpriced record as of `now` (a maintenance read: it visits them all).
     pub async fn unpriced_pending(self: &Arc<Self>, now: i64) -> Result<Pending> {
-        self.run_named("unpriced_pending", ReadLane::Maintenance, move |conn| unpriced_pending(conn, now)).await
+        self.run_named("unpriced_pending", ReadLane::Maintenance, move |conn| unpriced_records(conn, now, None)).await
     }
 
-    /// Unpriced records appended after `latest`.
-    pub async fn unpriced_after(self: &Arc<Self>, now: i64, latest: i64) -> Result<i64> {
-        self.run_named("unpriced_after", ReadLane::Maintenance, move |conn| unpriced_after(conn, now, latest)).await
+    /// The unpriced records timed after `latest`, the newest one of the last check.
+    pub async fn unpriced_after(self: &Arc<Self>, now: i64, latest: Option<i64>) -> Result<Pending> {
+        self.run_named("unpriced_after", ReadLane::Maintenance, move |conn| unpriced_records(conn, now, latest)).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reads_named(&self, name: &str) -> usize {
+        self.probe.reads_named(name)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_next(&self, name: &'static str, act: Box<dyn FnOnce() + Send>) {
+        self.probe.before_next(name, act);
     }
 
     /// The rows a repair examines (`selectUsageRepairCandidates`).

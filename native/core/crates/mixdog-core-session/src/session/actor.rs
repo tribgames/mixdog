@@ -201,9 +201,11 @@ mod work_stop;
 
 /// The header key of the session's saved provider state (Node `session.providerState`).
 const PROVIDER_STATE: &str = "providerState";
-/// The notes of a streaming reply that change only an in-progress item's text: published without rebuilding the view
+/// The note that ends a frame: it tells a phone to show what came before it, and changes nothing the view holds.
+const FRAME_NOTE: &str = "thread/frame";
+/// The notes of a streaming reply, which change an in-progress item's text at most: published without rebuilding the view
 /// ([`SessionActor::publish_notes`]).
-const STREAMING_DELTAS: [&str; 2] = ["item/agentMessage/delta", "item/reasoning/textDelta"];
+const STREAMING_NOTES: [&str; 3] = ["item/agentMessage/delta", "item/reasoning/textDelta", FRAME_NOTE];
 /// How long, and over how many frames, a stream may run on the last view before it is rebuilt.
 const VIEW_DEFER_MS: i64 = 250;
 const VIEW_DEFER_FRAMES: usize = 256;
@@ -1918,7 +1920,7 @@ pub(crate) struct SessionActor {
     feed_id: FeedId,
     epoch: FeedEpoch,
     seq: u64,
-    /// Frames published since the view was last built ([`Self::publish_notes`] defers the view across streaming deltas), and
+    /// Frames published since the view was last built ([`Self::publish_notes`] defers the view across a streaming reply), and
     /// when it was built.
     deferred_frames: usize,
     view_built_ms: i64,
@@ -3985,6 +3987,9 @@ impl SessionActor {
             Ctl::SettleDetachedResult { call_id, result_iid, body } => self.settle_detached_result(&call_id, &result_iid, body),
             Ctl::StopBusy(reply) => {
                 let _ = reply.send(self.stop_busy());
+            }
+            Ctl::View(reply) => {
+                let _ = reply.send(self.current_view());
             }
             Ctl::StopRun { turn, named, restore_prompt, canceller, unreadable, reply } => {
                 let _ = reply.send(self.stop_run(&turn, named, restore_prompt, &canceller, unreadable));

@@ -60,6 +60,20 @@ pub async fn continuation_input(
     mixdog_core_goal::goal::ContinuationInput { awaiting_work, todo }
 }
 
+/// Whether the shell strip `next` lists an ended shell, new to the strip `shown`, whose report never reaches its session (an
+/// undo dropped it, and the shell outlived the undo's stop): no completion comes for a Goal that waits on it.
+pub fn shell_ended_unreported(shown: Option<&Value>, next: &Value) -> bool {
+    fn unreported(strip: Option<&Value>) -> impl Iterator<Item = &str> {
+        let finished = strip.and_then(|strip| strip.get("finished")).and_then(Value::as_array);
+        finished
+            .into_iter()
+            .flatten()
+            .filter(|row| row.get("undeliverable") == Some(&Value::Bool(true)))
+            .filter_map(|row| row.get("taskId").and_then(Value::as_str))
+    }
+    unreported(Some(next)).any(|ended| unreported(shown).all(|known| known != ended))
+}
+
 /// `markGoalReminder`'s reach into the Goal runtime: the next continuation carries the full
 /// rules again. A failure never breaks the session.
 pub fn mark_goal_reminder(goals: &dyn SessionGoals, thread: &mixdog_protocol::ThreadId) {

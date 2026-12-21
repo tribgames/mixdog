@@ -57,6 +57,8 @@ pub(crate) enum Ctl {
     /// A Stop with no published run: the actor stops whatever the session's busy span holds (a start, a settlement, a
     /// compaction) through its owner and says what it found.
     StopBusy(tokio::sync::oneshot::Sender<BusyStop>),
+    /// The view with everything published so far, for a reader that found it behind ([`ControlCell::view_behind`]).
+    View(tokio::sync::oneshot::Sender<Arc<SessionView>>),
     /// A Stop of the published run `turn`: the actor decides the prompt's disposition (under the prompt's lock, against any output
     /// commit), aborts the run at once, appends the Stop's record and answers with the decision and the record's durable-only
     /// waiter. A run whose end is already in (parked or applied) is no longer stoppable: the actor answers what the busy span holds.
@@ -425,6 +427,8 @@ pub(crate) struct ControlCell {
     pub takeover: ArcSwap<super::secret_input::TakeoverHold>,
     /// The acked view (thread/read, resume results).
     pub view: ArcSwap<SessionView>,
+    /// The feed's latest frames carry text `view` does not hold yet: a streaming reply is published ahead of it.
+    pub view_behind: std::sync::atomic::AtomicBool,
     /// The acked header, republished when a header change is acked.
     pub header: ArcSwap<Header>,
     /// The session's tool-policy surface, as the actor publishes it.

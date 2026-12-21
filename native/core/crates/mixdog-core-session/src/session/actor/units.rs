@@ -154,10 +154,7 @@ impl SessionActor {
         if view.state.agents.is_none() {
             view.state.agents = self.cell.view.load().state.agents.clone();
         }
-        let view = Arc::new(view);
-        self.cell.view.store(view.clone());
-        self.deferred_frames = 0;
-        self.view_built_ms = self.deps.clock.now_ms();
+        let view = self.set_view(view);
         let _ = self.feed.publish(&[], Some(view));
     }
     /// A record is stored at `ordinal`. An occurrence it adds to the transcript (`unit`: the rows its commit projected,
@@ -610,11 +607,28 @@ impl SessionActor {
     }
 
     /// The view as it stands now, the cell's too: what the feed's next snapshot is encoded from.
-    fn swap_view(&mut self) -> Arc<SessionView> {
-        let view = Arc::new(self.view());
+    pub(super) fn swap_view(&mut self) -> Arc<SessionView> {
+        let view = self.view();
+        self.set_view(view)
+    }
+
+    fn set_view(&mut self, view: SessionView) -> Arc<SessionView> {
+        let view = Arc::new(view);
         self.cell.view.store(view.clone());
+        self.cell.view_behind.store(false, SeqCst);
         self.deferred_frames = 0;
         self.view_built_ms = self.deps.clock.now_ms();
+        view
+    }
+
+    /// The view with everything published so far, for a reader that follows no feed.
+    pub(super) fn current_view(&mut self) -> Arc<SessionView> {
+        if !self.cell.view_behind.load(SeqCst) {
+            return self.cell.view.load_full();
+        }
+        let view = self.swap_view();
+        // The actor is the feed's only producer.
+        let _ = self.feed.publish(&[], Some(view.clone()));
         view
     }
 

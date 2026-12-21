@@ -285,6 +285,12 @@ fn lifecycle(row: &Row) -> String {
     if status.is_empty() { clean_value(row.get("stage")) } else { status }
 }
 
+/// Whether the row itself says its agent works or waits to; a row that names no state counts as running.
+fn declared_working(row: &Row) -> bool {
+    let life = lifecycle(row);
+    status_is(&WORKING, if life.is_empty() { "running" } else { &life }) || status_is(&QUEUED, &life)
+}
+
 /// `todoProgress(session)` over the session's `todo` record: `{ completed, total, current? }`.
 /// The stored record is untrusted: a task needs an object with wording, a phase at least one task.
 pub fn todo_progress(todo: Option<&Value>) -> Option<Value> {
@@ -387,6 +393,17 @@ fn cancel_stage(cancel: &Cancel, declared_stage: &str) -> String {
 
 fn pane_visible(finished_at: f64, now: f64) -> bool {
     finished_at.is_nan() || finished_at <= 0.0 || now - finished_at < AGENT_PANE_VISIBLE_MS
+}
+
+/// Whether a listing leaves out this row of a session nothing runs, whatever its header says: the row holds its own end, and
+/// that is past the pane's hour.
+fn long_over(row: &Row, running: &HashSet<String>, now: f64) -> bool {
+    !pane_visible(finished_at(row, None), now) && !running.contains(&clean_value(row.get("sessionId")))
+}
+
+/// [`long_over`] of a child row, which is listed past the hour while it reads as working or its cancel is unconfirmed.
+fn child_long_over(row: &Row, running: &HashSet<String>, now: f64) -> bool {
+    long_over(row, running, now) && !declared_working(row) && !cancel_state(Some(row)).is_some_and(|cancel| status_is(&CANCEL_UNCONFIRMED, &cancel.status))
 }
 
 fn owner_session_id(row: &Row, session: Option<&Row>) -> Value {
@@ -520,7 +537,7 @@ impl Assembly<'_> {
         let declared_stage =
             Some(clean_value(first_truthy(&[row.get("stage"), row.get("status")]))).filter(|s| !s.is_empty()).unwrap_or_else(|| "running".into());
         let life = lifecycle(row);
-        let declared_working = status_is(&WORKING, if life.is_empty() { "running" } else { &life }) || status_is(&QUEUED, &life);
+        let declared_working = declared_working(row);
         let cancel = effective_cancel(row, session);
         // A run counts as running only while its drive lasts; the session holds it from before the drive starts until it
         // has settled the row. A turn its session still holds is working, not a worker nothing runs.
@@ -763,7 +780,11 @@ impl AgentPool {
     /// `listStoredAgentWorkersAsync` laid over by the daemon's live state, rows in Node's order.
     pub async fn list(&self) -> Result<Vec<Value>, PoolError> {
         let (agent_index, lead_index) = self.store.indexes().await.map_err(PoolError)?;
-        let child_rows = worker_rows(agent_index.as_ref());
+        // The indexes keep rows long after a listing stops showing them: the headers of those are not read. One reading of what
+        // runs decides that and what the rows show: a turn that starts while the headers are read is the next listing's.
+        let (running, now) = (self.live.running(), self.live.now());
+        let mut child_rows = worker_rows(agent_index.as_ref());
+        child_rows.retain(|row| !row.as_object().is_some_and(|row| child_long_over(row, &running, now)));
         let mut ids: Vec<String> = Vec::new();
         // Order kept by the Vec, membership by the set: a pool of a thousand rows is not scanned once per row.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -777,7 +798,7 @@ impl AgentPool {
         }
         for row in worker_rows(lead_index.as_ref()) {
             let id = clean_value(get(&row, "sessionId"));
-            if is_stored_id(&id) {
+            if is_stored_id(&id) && !row.as_object().is_some_and(|row| long_over(row, &running, now)) {
                 want(&mut ids, id);
             }
         }
@@ -797,8 +818,7 @@ impl AgentPool {
         for (id, header) in owners.iter().zip(self.store.listed_headers(&owners).await.map_err(PoolError)?) {
             headers.insert(id.clone(), header);
         }
-        let running = self.live.running();
-        let (mut rows, fixes, settled_before_work) = self.assemble(&child_rows, agent_index.as_ref(), lead_index.as_ref(), &running, &headers)?;
+        let (mut rows, fixes, settled_before_work) = self.assemble(&child_rows, agent_index.as_ref(), lead_index.as_ref(), &running, now, &headers)?;
         if !fixes.is_empty() {
             let fixed: HashMap<String, Value> = fixes.iter().map(|fix| fix.session_id.clone()).zip(self.store.settle_identities(&fixes).await).collect();
             for row in rows.iter_mut().filter_map(Value::as_object_mut) {
@@ -820,9 +840,9 @@ impl AgentPool {
         agent_index: Option<&Value>,
         lead_index: Option<&Value>,
         running: &HashSet<String>,
+        now: f64,
         headers: &Headers,
     ) -> Result<(Vec<Value>, Vec<SettleFix>, HashMap<String, f64>), PoolError> {
-        let now = self.live.now();
         let mut by_id: HashMap<String, &Value> = HashMap::new();
         for row in child_rows {
             if row.is_null() {

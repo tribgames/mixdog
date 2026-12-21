@@ -55,35 +55,38 @@ pub trait Pricer: Send + Sync + 'static {
     }
 }
 
-/// Unpriced records up to a bound: how many, and the newest one's time.
+/// Unpriced records, read in one snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pending {
+    /// How many are timed up to the bound, and the newest one's time.
     pub count: i64,
     pub latest: Option<i64>,
+    /// How many are timed after the bound: records are written while a refresh waits for its turn.
+    pub later: i64,
+    /// The [`UNPRICED_APPENDED`] counter.
+    pub appended: i64,
 }
 
-/// The unpriced routes first (`CROSS JOIN` keeps that order), then their records through `usage_events_route_time`: only
-/// the unpriced records are read. Driven from the records, the read scanned the covering time index whole, every record of
-/// the ledger (1.08M records, 64 unpriced routes and 9,274 unpriced records on one ledger: a cold start read most of the
-/// file for it). Before v4 merged the routes (72k of them) the scan was the cheaper plan.
-pub(crate) fn unpriced_pending(conn: &Connection, now: i64) -> Result<Pending> {
-    Ok(conn.query_row(
-        "SELECT COUNT(*),MAX(e.ts) FROM usage_routes r CROSS JOIN usage_events e ON e.route=r.id
-         WHERE json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL AND e.ts<=?1",
-        params![now],
-        |r| Ok(Pending { count: r.get(0)?, latest: r.get(1)? }),
-    )?)
+impl Pending {
+    /// These records and the `newer` ones, read after [`Self::latest`].
+    fn with(self, newer: Self) -> Self {
+        Self { count: self.count + newer.count, latest: newer.latest.or(self.latest), ..newer }
+    }
 }
 
-/// Unpriced records appended after `latest`. When they account for every new unpriced record,
-/// the rows at or before it were already examined under this price table.
-pub(crate) fn unpriced_after(conn: &Connection, now: i64, latest: i64) -> Result<i64> {
+/// The unpriced records timed after `after`, or all of them. The unpriced routes first (`CROSS JOIN` keeps that order),
+/// then their records through `usage_events_route_time`: only the unpriced records asked for are read. Driven from the
+/// records, the read scanned the covering time index whole, every record of the ledger (1.08M records, 64 unpriced routes
+/// and 9,274 unpriced records on one ledger: a cold start read most of the file for it). Before v4 merged the routes (72k
+/// of them) the scan was the cheaper plan.
+pub(crate) fn unpriced_records(conn: &Connection, now: i64, after: Option<i64>) -> Result<Pending> {
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM usage_routes r CROSS JOIN usage_events e ON e.route=r.id
-         WHERE json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL
-         AND e.ts<=?1 AND e.ts>?2",
-        params![now, latest],
-        |r| r.get(0),
+        "SELECT COUNT(*) FILTER (WHERE e.ts<=?1),MAX(e.ts) FILTER (WHERE e.ts<=?1),COUNT(*) FILTER (WHERE e.ts>?1),
+                (SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?3)
+         FROM usage_routes r CROSS JOIN usage_events e ON e.route=r.id
+         WHERE json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL AND e.ts>?2",
+        params![now, after.unwrap_or(i64::MIN), UNPRICED_APPENDED],
+        |r| Ok(Pending { count: r.get(0)?, latest: r.get(1)?, later: r.get(2)?, appended: r.get::<_, Option<i64>>(3)?.unwrap_or(0) }),
     )?)
 }
 
@@ -102,8 +105,26 @@ struct Checked {
     revision: String,
     pending: Pending,
     stamp: String,
-    /// The [`UNPRICED_APPENDED`] counter when the check began.
-    appended: Option<String>,
+    /// What other connections had committed by the time `pending` was counted, or a little before it ([`elsewhere`]).
+    elsewhere: String,
+    /// `pending` was counted by an earlier process: `elsewhere` tells nothing of what was committed between the two.
+    recalled: bool,
+}
+
+/// The part of a commit stamp that moves only when another connection commits (`data_version`).
+fn elsewhere(stamp: &str) -> String {
+    stamp.rsplit_once(':').map_or(stamp, |(_, shared)| shared).to_owned()
+}
+
+/// What a refresh has to examine.
+struct Due {
+    pending: Pending,
+    /// The check it goes on from: every unpriced record up to its latest was examined.
+    after: Option<Pending>,
+    /// How many records are to be examined.
+    records: i64,
+    /// [`Checked::elsewhere`] of `pending`.
+    elsewhere: String,
 }
 
 #[derive(Default)]
@@ -112,13 +133,13 @@ struct State {
     /// The last check was read back from the ledger ([`CHECK_NOTE`]), or there was none to read.
     loaded: bool,
     /// What the ledger holds as the last check (its revision and pending), so an unchanged one is not written again.
-    noted: Option<(String, Pending, Option<String>)>,
+    noted: Option<(String, Pending)>,
     running: bool,
     waiters: Vec<ReplyTx<()>>,
 }
 
-/// The `metadata` row the last check is kept in between starts (`{"key","count","latest"}`): without it each start
-/// examined every unpriced record again (about 73 MB of the ledger read at each start).
+/// The `metadata` row the last check is kept in between starts (`{"key","count","latest","later","appended"}`): without it
+/// each start examined every unpriced record again (about 73 MB of the ledger read at each start).
 const CHECK_NOTE: &str = "unpricedChecked";
 
 /// One refresh at a time per ledger; a caller that arrives meanwhile waits for it and then
@@ -210,37 +231,37 @@ impl UsageRefresher {
         // Taken before anything is read: a commit landing later moves the stamp again, so the
         // next refresh can never skip it.
         let stamp = writer.commit_stamp().await?;
+        let committed = elsewhere(&stamp);
         // Taken with the stamp, before the unpriced records are read, so an append landing later shows at the next refresh.
-        let appended = writer.note(UNPRICED_APPENDED).await?;
+        let appended = writer.note(UNPRICED_APPENDED).await?.and_then(|count| count.parse().ok()).unwrap_or(0);
         let held = self.lock().checked.clone();
         let previous = match held {
             Some(checked) => Some(checked),
-            None => self.noted_check(writer).await,
-        };
-        if previous.as_ref().is_some_and(|p| p.revision == revision && p.stamp == stamp) {
+            None => self.noted_check(writer, &committed).await,
+        }
+        .filter(|p| p.revision == revision);
+        // Never behind the records already examined: a caller that waited for another refresh asked at an earlier clock.
+        let bound = previous.as_ref().and_then(|p| p.pending.latest).map_or(now, |latest| latest.max(now));
+        // A record timed after the last check's bound is still to be examined, whatever was written since.
+        if let Some(p) = previous.as_ref().filter(|p| p.pending.later == 0) {
+            if p.stamp == stamp {
+                return Ok(Refresh::Skipped);
+            }
+            // Under the same table, records become unpriced only by being appended, and the ledger counts those in the
+            // order they come ([`UNPRICED_APPENDED`]), whatever their times: when the count has not moved nothing new is to
+            // be examined. Another connection's commit may have taken records away, so they are counted again.
+            if p.pending.appended == appended && p.elsewhere == committed {
+                self.keep(writer, Checked { stamp, ..p.clone() }).await;
+                return Ok(Refresh::Skipped);
+            }
+        }
+        let Due { pending, after, records, elsewhere } = due(writer, reader, previous.as_ref(), committed, bound).await?;
+        if records == 0 {
+            self.keep(writer, Checked { revision, pending, stamp, elsewhere, recalled: false }).await;
             return Ok(Refresh::Skipped);
         }
-        // Under the same table, records become unpriced only by being appended, and the ledger counts those in the order
-        // they come ([`UNPRICED_APPENDED`]), whatever their times: when the count has not moved nothing new is to be
-        // examined. Counting every unpriced record instead read about 20 MB of the ledger after each commit (each turn's
-        // usage), for an answer that had not moved.
-        if let Some(p) = previous.as_ref().filter(|p| p.revision == revision && p.appended == appended) {
-            self.keep(writer, Checked { revision, pending: p.pending, stamp, appended }).await;
-            return Ok(Refresh::Skipped);
-        }
-        let pending = reader.unpriced_pending(now).await?;
-        if pending.count == 0 || previous.as_ref().is_some_and(|p| p.revision == revision && p.pending == pending) {
-            self.keep(writer, Checked { revision, pending, stamp, appended }).await;
-            return Ok(Refresh::Skipped);
-        }
-        let incremental_from = match &previous {
-            Some(p) if p.revision == revision => match p.pending.latest {
-                Some(latest) if p.pending.count + reader.unpriced_after(now, latest).await? == pending.count => Some(latest),
-                _ => None,
-            },
-            _ => None,
-        };
-        let options = RepairOptions { through_ts: now, since_ts: incremental_from, only_unpriced: true, ..RepairOptions::default() };
+        let since_ts = after.and_then(|checked| checked.latest);
+        let options = RepairOptions { through_ts: bound, since_ts, only_unpriced: true, ..RepairOptions::default() };
         let candidates = reader.repair_candidates(options.clone()).await?;
         let (report, changes) = {
             let pricer = self.pricer.clone();
@@ -256,32 +277,46 @@ impl UsageRefresher {
         if result.conflict {
             return Ok(Refresh::Repaired(result));
         }
-        let settled_stamp = writer.commit_stamp().await?;
         // A pass that changed nothing left the unpriced records as they were counted.
-        let settled = if result.changes.is_empty() { pending } else { reader.unpriced_pending(now).await? };
-        self.keep(writer, Checked { revision, pending: settled, stamp: settled_stamp, appended }).await;
+        let (settled, elsewhere) = if result.changes.is_empty() {
+            (pending, elsewhere)
+        } else {
+            let (settled, elsewhere) = recount(writer, reader, after, elsewhere, bound).await?;
+            // A record appended during the pass is in this count and was not examined: the check is not kept, and the next
+            // refresh examines it.
+            if settled.appended != pending.appended {
+                return Ok(Refresh::Repaired(result));
+            }
+            (settled, elsewhere)
+        };
+        self.keep(writer, Checked { revision, pending: settled, stamp, elsewhere, recalled: false }).await;
         Ok(Refresh::Repaired(result))
     }
 
     /// The last check as the ledger keeps it ([`CHECK_NOTE`]), read once per process. Its stamp is empty: a commit stamp is
-    /// the process's own, so the first refresh after a start always looks at what was appended since.
-    async fn noted_check(&self, writer: &Arc<UsageWriter>) -> Option<Checked> {
+    /// the process's own, so the first refresh after a start always looks at what was appended since. What others had
+    /// `committed` before that refresh is not known to be in its count: the first append has every record counted.
+    async fn noted_check(&self, writer: &Arc<UsageWriter>, committed: &str) -> Option<Checked> {
         if std::mem::replace(&mut self.lock().loaded, true) {
             return None;
         }
         let text = writer.note(CHECK_NOTE).await.ok().flatten()?;
         let value: serde_json::Value = serde_json::from_str(&text).ok()?;
         let revision = value.get("key")?.as_str()?.to_owned();
-        let pending = Pending { count: value.get("count")?.as_i64()?, latest: value.get("latest").and_then(serde_json::Value::as_i64) };
-        let appended = value.get("appended").and_then(serde_json::Value::as_str).map(str::to_owned);
-        self.lock().noted = Some((revision.clone(), pending, appended.clone()));
-        Some(Checked { revision, pending, stamp: String::new(), appended })
+        let pending = Pending {
+            count: value.get("count")?.as_i64()?,
+            latest: value.get("latest").and_then(serde_json::Value::as_i64),
+            later: value.get("later")?.as_i64()?,
+            appended: value.get("appended")?.as_str()?.parse().ok()?,
+        };
+        self.lock().noted = Some((revision.clone(), pending));
+        Some(Checked { revision, pending, stamp: String::new(), elsewhere: committed.to_owned(), recalled: true })
     }
 
     /// Records `checked` as the last check, and in the ledger when its revision or pending moved. A failed write only means
     /// the next start checks again.
     async fn keep(&self, writer: &Arc<UsageWriter>, checked: Checked) {
-        let note = (checked.revision.clone(), checked.pending, checked.appended.clone());
+        let note = (checked.revision.clone(), checked.pending);
         let changed = {
             let mut state = self.lock();
             state.checked = Some(checked);
@@ -289,10 +324,57 @@ impl UsageRefresher {
             state.noted.as_ref() != Some(&note)
         };
         if changed {
-            let text = serde_json::json!({ "key": note.0, "count": note.1.count, "latest": note.1.latest, "appended": note.2 }).to_string();
+            let (key, Pending { count, latest, later, appended }) = &note;
+            let text = serde_json::json!({ "key": key, "count": count, "latest": latest, "later": later, "appended": appended.to_string() }).to_string();
             if writer.put_note(CHECK_NOTE, text).await.is_ok() {
                 self.lock().noted = Some(note);
             }
         }
     }
 }
+
+/// The records newer than the ones `last` counted, and what other connections had committed once they were read.
+async fn newer(writer: &Arc<UsageWriter>, reader: &Arc<UsageReader>, last: Pending, now: i64) -> Result<(Pending, String)> {
+    let newer = reader.unpriced_after(now, last.latest).await?;
+    Ok((newer, elsewhere(&writer.commit_stamp().await?)))
+}
+
+/// Counts what was appended since the last check. When the records timed after it are as many as the counter says were
+/// appended, they are the appended ones and nothing older is new. The count before them then holds, unless another
+/// connection committed since: a repricing or a deletion made there shows only in a count of every record.
+async fn due(writer: &Arc<UsageWriter>, reader: &Arc<UsageReader>, previous: Option<&Checked>, committed: String, now: i64) -> Result<Due> {
+    let every = |pending: Pending, elsewhere: String| Due { pending, after: None, records: pending.count, elsewhere };
+    let Some(checked) = previous else {
+        return Ok(every(reader.unpriced_pending(now).await?, committed));
+    };
+    let last = checked.pending;
+    let (newer, elsewhere) = newer(writer, reader, last, now).await?;
+    let pending = last.with(newer);
+    let nothing_older = newer.count + newer.later - last.later == newer.appended - last.appended;
+    if nothing_older && !checked.recalled && checked.elsewhere == elsewhere {
+        return Ok(Due { pending, after: Some(last), records: newer.count, elsewhere });
+    }
+    let whole = reader.unpriced_pending(now).await?;
+    if nothing_older && pending == whole {
+        return Ok(Due { pending, after: Some(last), records: newer.count, elsewhere });
+    }
+    // Records were only taken away: the ones left were examined.
+    if whole.appended == last.appended && last.later == 0 {
+        return Ok(Due { pending: whole, after: None, records: 0, elsewhere });
+    }
+    Ok(every(whole, elsewhere))
+}
+
+/// The count after a pass over the records past `after`, or over all of them, and its [`Checked::elsewhere`]; `counted` is
+/// that of the count before the pass.
+async fn recount(writer: &Arc<UsageWriter>, reader: &Arc<UsageReader>, after: Option<Pending>, counted: String, now: i64) -> Result<(Pending, String)> {
+    let Some(last) = after else {
+        return Ok((reader.unpriced_pending(now).await?, counted));
+    };
+    let (newer, elsewhere) = newer(writer, reader, last, now).await?;
+    let settled = if elsewhere == counted { last.with(newer) } else { reader.unpriced_pending(now).await? };
+    Ok((settled, elsewhere))
+}
+
+#[cfg(test)]
+mod tests;

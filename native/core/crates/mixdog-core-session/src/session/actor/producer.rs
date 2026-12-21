@@ -328,6 +328,13 @@ impl SessionActor {
                 self.live_workspace_reads += 1;
                 self.accept_view(Change::Section(section), Vec::new());
             }
+            ProducerMsg::Section(Section::ShellJobs(strip)) => {
+                let unreported = super::super::goal_lane::shell_ended_unreported(self.projected.sections.shell_jobs.as_ref(), &strip);
+                self.accept_view(Change::Section(Section::ShellJobs(strip)), Vec::new());
+                if unreported && self.goal_active() {
+                    self.schedule_goal_continuation();
+                }
+            }
             ProducerMsg::Section(section) => self.accept_view(Change::Section(section), Vec::new()),
             ProducerMsg::ItemStarted { turn, item } => {
                 if !self.active(&turn) {

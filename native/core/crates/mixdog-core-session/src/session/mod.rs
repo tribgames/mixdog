@@ -265,6 +265,8 @@ mod thread_fence_tests;
 pub mod thread_settings_rig;
 #[cfg(test)]
 mod turn_admission_tests;
+#[cfg(test)]
+mod view_pace_tests;
 
 use std::sync::Arc;
 

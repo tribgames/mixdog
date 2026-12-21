@@ -1793,7 +1793,10 @@ impl DirInner {
         self.open_running(id, items.iter_mut());
         match req.method.as_str() {
             "thread/items/read" => {
-                let shown = self.loaded(id).map(|handle| handle.cell.view.load_full());
+                let shown = match self.loaded(id) {
+                    Some(handle) => Some(handle.current_view().await),
+                    None => None,
+                };
                 let live_shown = shown.as_deref().map_or(&[][..], |view| view.items.as_ref());
                 items_read(id, &items, &stored_ids, live_shown, params(req, "ThreadItemsReadParams")?)
             }
