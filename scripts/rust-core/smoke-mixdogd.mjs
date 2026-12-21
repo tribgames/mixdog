@@ -186,6 +186,7 @@ export async function toolFailureCheck(bin) {
       },
     };
     const startedAt = Date.now();
+    const startedMono = performance.now();
     result = await withCore(bin, config, async (core) => {
       const threadId = await startThread(core, { provider: CUSTOM, model: 'smoke' });
       await within(
@@ -205,7 +206,11 @@ export async function toolFailureCheck(bin) {
   } finally {
     await provider.close();
   }
-  return judgeToolFailureRows(result.rows, { ...result.value, endedAt: Date.now() });
+  return judgeToolFailureRows(result.rows, {
+    ...result.value,
+    endedAt: Date.now(),
+    elapsedMs: performance.now() - startedMono,
+  });
 }
 
 /** The stable fields of the row the core writes for this scripted failure; the per-run fields are checked against the run itself. */
@@ -228,8 +233,10 @@ const EXPECTED_ROW = {
  * The verdict on the spool after the scripted failure: exactly one row, and it is the provoked call's. Every stable field
  * is compared to EXPECTED_ROW, and the per-run values
  * (`session_id`, `cwd`, `ts`, `tool_ms`) to this run's own thread, workspace and clock. `rows` is null when no spool file exists.
+ * The core stamps `ts` from the wall clock, which can step during a run (a CI VM's time sync), so `ts` must fall in the
+ * run's monotonic length anchored at the wall-clock start or at the wall-clock end: one step leaves it inside one of them.
  * @param {string[]|null} rows
- * @param {{ sessionId: string, cwd: string, startedAt: number, endedAt: number }} run
+ * @param {{ sessionId: string, cwd: string, startedAt: number, endedAt: number, elapsedMs: number }} run
  */
 export function judgeToolFailureRows(rows, run) {
   if (!rows?.length) {
@@ -254,8 +261,14 @@ export function judgeToolFailureRows(rows, run) {
   if (row.session_id !== run.sessionId)
     differs.push(`session_id ${JSON.stringify(row.session_id)} (this run's thread: ${run.sessionId})`);
   if (row.cwd !== run.cwd) differs.push(`cwd ${JSON.stringify(row.cwd)} (this run's workspace: ${run.cwd})`);
-  if (!Number.isFinite(row.ts) || row.ts < run.startedAt || row.ts > run.endedAt)
-    differs.push(`ts ${row.ts} (outside this run: ${run.startedAt}..${run.endedAt})`);
+  const windows = [
+    [run.startedAt, run.startedAt + run.elapsedMs],
+    [run.endedAt - run.elapsedMs, run.endedAt],
+  ];
+  if (!Number.isFinite(row.ts) || !windows.some(([from, to]) => row.ts >= from && row.ts <= to))
+    differs.push(
+      `ts ${row.ts} (outside this run: ${windows.map(([from, to]) => `${from}..${to}`).join(' or ')}, ${run.elapsedMs} ms long)`
+    );
   if (!Number.isFinite(row.tool_ms) || row.tool_ms < 0) differs.push(`tool_ms ${JSON.stringify(row.tool_ms)}`);
   if (differs.length)
     throw new Error(

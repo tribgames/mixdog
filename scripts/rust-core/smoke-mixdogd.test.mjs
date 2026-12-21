@@ -44,7 +44,7 @@ test('the boot steps start at serve entry and follow the marks by their instants
   ]);
 });
 
-const RUN = { sessionId: 'thread-1', cwd: 'C:\\work', startedAt: 1000, endedAt: 2000 };
+const RUN = { sessionId: 'thread-1', cwd: 'C:\\work', startedAt: 1000, endedAt: 2000, elapsedMs: 1000 };
 // The core's row for the provoked call, with this run's own values.
 const ROW = {
   iteration: 1,
@@ -103,6 +103,15 @@ test("another set of rows, or another call's row, fails", () => {
   assert.throws(() => judgeToolFailureRows([JSON.stringify(missing)], RUN), /keys/);
   assert.throws(() => judgeToolFailureRows([mine({ extra: 1 })], RUN), /keys/);
   assert.throws(() => judgeToolFailureRows([mine({ iteration: 2 })], RUN), /iteration 2/);
+});
+
+test('a wall-clock step during the run keeps the provoked row inside the run', () => {
+  // Run 50697300765: the clock stepped back ~1.4 s after the start, so the end read before the start.
+  const stepped = { ...RUN, startedAt: 1797811478584, endedAt: 1797811477482, elapsedMs: 600 };
+  assert.equal(judgeToolFailureRows([mine({ ts: 1797811477164 })], stepped).tool_name, 'read');
+  // Stepped back after the row was written: the row sits after the end, inside the start-anchored window.
+  assert.equal(judgeToolFailureRows([mine({ ts: 1797811478900 })], stepped).tool_name, 'read');
+  assert.throws(() => judgeToolFailureRows([mine({ ts: 1797811476000 })], stepped), /ts 1797811476000/);
 });
 
 test('the scripted turn provokes the failure in the real core', {
