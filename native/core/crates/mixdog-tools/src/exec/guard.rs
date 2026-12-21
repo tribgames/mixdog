@@ -515,28 +515,29 @@ fn powershell_unicode_decoded(text: &str) -> String {
     out
 }
 
-/// Quoting and escape characters the loose scan drops: ASCII quotes, backslash, backtick and the Unicode quotation marks
-/// PowerShell also reads as quotes.
+/// Quoting and escape characters the loose scan drops: ASCII quotes, backtick and the Unicode quotation marks PowerShell also
+/// reads as quotes.
 fn is_loose_quote(c: char) -> bool {
-    matches!(c, '\'' | '"' | '`' | '\\' | '\u{AB}' | '\u{BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}' | '\u{FF02}' | '\u{FF07}')
+    matches!(c, '\'' | '"' | '`' | '\u{AB}' | '\u{BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}' | '\u{FF02}' | '\u{FF07}')
 }
 
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
 /// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read with its
-/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed and lower-cased, once with its line continuations
-/// (backslash or backtick before a line end) joined and once without; when a word of it is a `gh` program, a word that is not a
-/// flag and holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a review, and an `api` with a
-/// method or field flag, also bundled with other short flags (`-iX`), as a deletion. A mention is read as the write: a search
-/// term, an endpoint path, a commit message or a help request asks too.
+/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed and lower-cased, with its line continuations
+/// (backslash or backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a
+/// Windows path); words end at spaces, separators, redirections, braces, `=`, `,`, `/` and `:`. When a word of it is a `gh`
+/// program, a word that is not a flag and holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a
+/// review, and an `api` with a method or field flag, also bundled with other short flags (`-iX`), as a deletion. A mention is
+/// read as the write: a search term, an endpoint path, a commit message or a help request asks too.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
     for text in command_texts(command) {
         let text = powershell_unicode_decoded(&ansi_c_decoded(&text));
         let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
-        for variant in [text, joined] {
-            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c)).flat_map(char::to_lowercase).collect();
+        for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
+            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).flat_map(char::to_lowercase).collect();
             let words: Vec<&str> = plain
-                .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>'))
+                .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\'))
                 .map(|word| word.trim_start_matches('$'))
                 .filter(|word| !word.is_empty())
                 .collect();
@@ -1258,6 +1259,11 @@ mod tests {
             ("gh pr \"merge\"#/", Delete),
             ("gh api -if body=hi repos/o/r/issues/3/comments", Delete),
             ("gh api -iX PUT repos/o/r/pulls/4/merge", Delete),
+            ("echo $(& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr merge 7)", Delete),
+            ("& 'C:\\bin\\gh.exe' api -if body=hi repos/o/r/issues/3/comments", Delete),
+            ("& 'C:\\bin\\gh.exe' pr `\n  merge 7", Delete),
+            ("$x=gh pr merge 7", Delete),
+            ("gh pr {--repo=o/r,merge} 7", Delete),
             // An endpoint path or a search term asks too.
             ("gh api repos/o/r/issues/3/comments", Comment),
             ("gh pr list --search merge", Delete),
