@@ -113,6 +113,52 @@ async fn a_cancel_that_leaves_live_descendants_stays_pending_and_tracked_until_t
     assert!(!runtime.config.tasks.get("task-d1").unwrap().reserves_folder(), "confirmed gone ends the hold");
 }
 
+/// A cancel that lands after the command ended, while it is still handing the processes it left to a survivors task, reaches
+/// them: the folder stays held through the hand-off, and the cancel answers for the survivors instead of success.
+#[tokio::test]
+async fn a_cancel_during_the_survivors_hand_off_reaches_the_live_descendants() {
+    #[derive(Default)]
+    struct Gate {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait]
+    impl TaskNotifier for Gate {
+        async fn finished(&self, _: &ThreadId, _: &str, _: &str, _: &str, _: String) -> bool {
+            self.entered.notify_one();
+            self.release.notified().await;
+            true
+        }
+    }
+    let gate = Arc::new(Gate::default());
+    let rig = rig_full(Arc::new(OsPromptElevation), Some(gate.clone()));
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(FakeSurvivors::new(false));
+    let runtime = ExecRuntime::new(config);
+    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime.clone()));
+    shell.call(&ctx(&rig, "h1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.values_mut().next().expect("the command's process");
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    }
+    // The command has ended and its end is being reported; its processes are not yet tracked.
+    gate.entered.notified().await;
+    assert!(runtime.config.tasks.get("task-h1").is_some_and(|row| row.reserves_folder()), "the folder stays held through the hand-off");
+    let cancel_ctx = ctx(&rig, "h2");
+    let cancel = task.call(&cancel_ctx, serde_json::json!({"action": "cancel", "task_id": "task-h1"}));
+    tokio::pin!(cancel);
+    tokio::select! {
+        biased;
+        out = &mut cancel => panic!("the cancel answered before the hand-off: {}", body(out)),
+        () = tokio::task::yield_now() => {}
+    }
+    gate.release.notify_one();
+    let pending = body(cancel.await);
+    assert!(pending.starts_with("status: cancel-pending\n"), "{pending}");
+    assert!(runtime.config.tasks.get("task-h1").is_some_and(|row| row.termination_unconfirmed && row.reserves_folder()), "the survivors hold the folder");
+}
+
 /// A cancel whose kill could not confirm the survivors gone holds the row and keeps terminating on every observation pass,
 /// until a re-observation finds none: then the hold ends.
 #[tokio::test]

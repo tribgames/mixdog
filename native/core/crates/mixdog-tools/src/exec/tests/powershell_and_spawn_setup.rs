@@ -31,35 +31,63 @@ async fn a_script_that_could_not_be_written_whole_is_ended_unrun_and_the_call_fa
     assert_eq!(*rig.processes.killed.lock().unwrap(), [handle]);
 }
 
-/// A failed script write whose kill cannot be confirmed leaves the command tracked with its row held, until it exits.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unconfirmed_kill_after_a_failed_script_write_keeps_the_command_tracked() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let rig = rig();
+/// A rig on a Windows PowerShell host whose runtime (with `survivors` as its observer) the test holds.
+fn windows_powershell_runtime(rig: &Rig, survivors: Option<Arc<FakeSurvivors>>) -> Arc<ExecRuntime> {
     let mut config = rig.runtime.config.clone_for_test();
     config.windows = true;
     config.powershell = true;
     config.shell = Arc::new(FixedShell("powershell.exe".into()));
     config.skill_runtime = Some(skill_runtime());
-    let runtime = ExecRuntime::new(config);
+    if let Some(watch) = survivors {
+        config.survivors = Some(watch);
+    }
+    ExecRuntime::new(config)
+}
+
+/// A failed script write whose kill cannot be confirmed leaves the command tracked with its row held, until it exits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_kill_after_a_failed_script_write_keeps_the_command_tracked() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = rig();
+    let runtime = windows_powershell_runtime(&rig, None);
     runtime.set_kill_verify(std::time::Duration::from_millis(10));
     rig.processes.refuse_write.store(true, SeqCst);
     rig.processes.refuse_kill.store(true, SeqCst);
     let error = ShellTool::new(runtime.clone()).call(&ctx(&rig, "w1"), serde_json::json!({"command": "echo hi"})).await.unwrap_err();
     assert!(error.message_for_model.contains("[stdin write failed]"), "{}", error.message_for_model);
-    assert!(runtime.get_by_id("task-w1").is_some(), "the command whose exit is unconfirmed stays tracked");
+    let job = runtime.get_by_id("task-w1").expect("the command whose exit is unconfirmed stays tracked");
     assert!(runtime.config.tasks.get("task-w1").is_some_and(|row| row.termination_unconfirmed), "its row is held");
 
     // The process exits on its own: the hold ends and the job goes.
-    let mut strips = rig.strips.clone();
     {
         let mut senders = rig.processes.senders.lock().unwrap();
         let (tx, seq) = senders.values_mut().next().expect("the command's process");
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
     }
-    while runtime.get_by_id("task-w1").is_some() {
-        tokio::time::timeout(std::time::Duration::from_secs(30), strips.changed()).await.expect("waited 30 s for the exited command's release").unwrap();
-    }
+    job.settled().await;
+    // The release follows the settle on its own task, which publishes nothing for a finished foreground row.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while runtime.get_by_id("task-w1").is_some() || runtime.config.tasks.get("task-w1").is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("waited 30 s for the exited command's hold to be released");
+}
+
+/// A failed script write whose kill ends the shell but not the processes it started hands them to a survivors task, as
+/// any other ending does, and the failure names it.
+#[tokio::test]
+async fn a_failed_script_write_hands_live_descendants_to_a_survivors_task() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = rig();
+    let runtime = windows_powershell_runtime(&rig, Some(FakeSurvivors::new(true)));
+    rig.processes.refuse_write.store(true, SeqCst);
+    let error = ShellTool::new(runtime.clone()).call(&ctx(&rig, "w2"), serde_json::json!({"command": "echo hi"})).await.unwrap_err();
+    assert!(error.message_for_model.starts_with("Error: [shell-tool-failed] [stdin write failed]"), "{}", error.message_for_model);
+    assert!(error.message_for_model.contains("task_id: task-w2"), "{}", error.message_for_model);
+    assert!(runtime.get_by_id("task-w2").is_some_and(|job| job.survivors), "the descendants are tracked");
+    assert!(runtime.config.tasks.get("task-w2").is_some_and(|row| row.reserves_folder()), "and hold the folder");
 }
 
 #[tokio::test]

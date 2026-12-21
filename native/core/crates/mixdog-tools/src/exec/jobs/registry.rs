@@ -287,7 +287,12 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
         (outcome, completion)
     };
     runtime.withdraw_job_check_in(job).await;
-    runtime.finish_row(job, outcome);
+    // A detached command that left processes running keeps its row (and the folder it holds) running until they are
+    // tracked under it, so no reader sees the hold released while they live.
+    let survivors_follow = completion.is_some() && has_live_survivors;
+    if !survivors_follow {
+        runtime.finish_row(job, outcome);
+    }
     let end_record = |process_tree_gone: bool| {
         let mut record = end.record(now);
         record.insert("processTreeGone".into(), serde_json::Value::Bool(process_tree_gone));
@@ -326,6 +331,9 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
             }
         }
         if !tracked_survivors {
+            if survivors_follow {
+                runtime.finish_row(job, outcome);
+            }
             job.state().continuing_survivors = false;
             runtime.arm_expiry();
         }

@@ -272,13 +272,14 @@ async fn cancel_outcome(runtime: &ExecRuntime, processes: &dyn ProcessManager, j
     if job.survivors {
         return cancel_survivors(runtime, job).await;
     }
-    // Node answers a cancel of a task it still retains with the success text.
-    if !job.is_running() {
-        return CancelOutcome::Cancelled;
-    }
-    let was_queued = job.cancel_queued();
-    if !send_kill(runtime, processes, job) && !was_queued {
-        return CancelOutcome::Unconfirmed;
+    // A command that already ended may still be handing the processes it left to a survivors task: the cancel waits for
+    // that hand-off to settle, then reaches them through the successor. Node answers a cancel of a task it still retains
+    // with the success text.
+    if job.is_running() {
+        let was_queued = job.cancel_queued();
+        if !send_kill(runtime, processes, job) && !was_queued {
+            return CancelOutcome::Unconfirmed;
+        }
     }
     if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_err() {
         return CancelOutcome::Unconfirmed;

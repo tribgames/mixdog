@@ -1542,18 +1542,23 @@ async fn cancel_foreground(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &
     release_when_settled(runtime, job).await;
 }
 
-/// Releases a killed foreground job once its exit is confirmed; until then its row is held and the job stays tracked.
-async fn release_when_settled(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) {
+/// Releases a killed foreground job once its exit is confirmed (`true` when that was within the kill check); until then its
+/// row is held and the job stays tracked, and processes it leaves behind become a survivors task when it exits.
+async fn release_when_settled(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> bool {
     if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_ok() {
         runtime.release(job);
-        return;
+        return true;
     }
     runtime.hold_unconfirmed(job);
     let (runtime, job) = (runtime.clone(), job.clone());
     mixdog_rt::spawn("shell-unconfirmed-exit", mixdog_rt::TaskClass::Work, async move {
         job.settled().await;
         runtime.release(&job);
+        if job.survivor_successor().is_none() {
+            survivors_warning(&runtime, &job).await;
+        }
     });
+    false
 }
 /// The command a call runs, as the guards, policy, rewrites and hoisting leave it.
 struct PreparedCommand {
@@ -1845,7 +1850,7 @@ impl ShellTool {
         let reason = tokio::select! {
             biased;
             error = &mut write_failed => {
-                release_when_settled(runtime, job).await;
+                let settled = release_when_settled(runtime, job).await;
                 drop(lease);
                 if ended_by_run_limit(job) {
                     return started.finish().await;
@@ -1853,7 +1858,12 @@ impl ShellTool {
                 if let Some(tee) = started.tee_path.clone() {
                     runtime.remove_when_settled(job, tee).await;
                 }
-                return Err(input_failure(error));
+                let mut failure = input_failure(error);
+                let warning = if settled { survivors_warning(runtime, job).await } else { String::new() };
+                if !warning.is_empty() {
+                    failure.message_for_model.push_str(&format!("\n\n{warning}"));
+                }
+                return Err(failure);
             }
             () = job.settled() => {
                 drop(lease);
