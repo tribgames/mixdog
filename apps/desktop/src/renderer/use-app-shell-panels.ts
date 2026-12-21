@@ -238,7 +238,13 @@ export function useAppShellPanels(activeBottomPanelPaneId: string) {
     if (activeSidePanelLayout.sidebarLockedOpen) return true;
     return !responsiveSidePanels && readSidebarOpen();
   });
-  const desktopSidebarOpen = useRef(sidebarOpen);
+  // A narrow boot (a folded phone) still remembers the wide-window preference to restore once it widens.
+  const [bootDesktopSidebarOpen] = useState(
+    () =>
+      desktopFeatureEnabled('sessions') &&
+      (sidePanelLayout(preferredSidePanelMode).sidebarLockedOpen || readSidebarOpen())
+  );
+  const desktopSidebarOpen = useRef(bootDesktopSidebarOpen);
   const persistSidebarState = useCallback(() => {
     if (narrowShell || wasNarrowShell.current) return;
     desktopSidebarOpen.current = sidebarOpen;

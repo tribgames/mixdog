@@ -355,7 +355,7 @@ test('only the Electron desktop promotes desktop-surface hints', () => {
   );
 });
 
-function bootDesktopLayout({ userAgent, platform, maxTouchPoints = 0, innerWidth, standalone = false }) {
+function bootDesktopLayout({ userAgent, platform, maxTouchPoints = 0, innerWidth, screen, standalone = false }) {
   const dom = new JSDOM(
     '<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><div id="root"></div></body></html>',
     { runScripts: 'outside-only', url: 'https://mixdog.test/d/device/' }
@@ -365,6 +365,10 @@ function bootDesktopLayout({ userAgent, platform, maxTouchPoints = 0, innerWidth
   if (platform) define(dom.window.navigator, 'platform', platform);
   define(dom.window.navigator, 'maxTouchPoints', maxTouchPoints);
   if (innerWidth) define(dom.window, 'innerWidth', innerWidth);
+  if (screen) {
+    define(dom.window.screen, 'width', screen[0]);
+    define(dom.window.screen, 'height', screen[1]);
+  }
   dom.window.matchMedia = (query) => ({
     matches:
       (standalone && query === '(display-mode: standalone)') || (maxTouchPoints > 0 && query === '(pointer: coarse)'),
@@ -430,6 +434,60 @@ test('boot picks the tablet layout with the same classifier as the mounted app',
     }).gated,
     true
   );
+});
+
+// A foldable keeps its cover-screen `Android ... Mobile` UA after unfolding (#670).
+const FOLD_UA = 'Mozilla/5.0 (Linux; Android 14; SM-F946B) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36';
+const PHONE_UA = 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36';
+
+test('a foldable phone gets the larger layout unfolded and the phone layout folded or as a phone in landscape', () => {
+  for (const [label, userAgent, innerWidth, screen, phone] of [
+    ['cover screen', FOLD_UA, 344, [344, 882], true],
+    ['unfolded portrait', FOLD_UA, 690, [690, 829], false],
+    ['unfolded landscape', FOLD_UA, 829, [829, 690], false],
+    ['ordinary phone landscape', PHONE_UA, 915, [915, 412], true],
+  ]) {
+    const boot = bootDesktopLayout({ userAgent, platform: 'Linux armv8l', maxTouchPoints: 5, innerWidth, screen });
+    assert.equal(boot.phone, phone, label);
+  }
+});
+
+test('unfolding and folding re-evaluate the phone layout live', async () => {
+  const { dom, restore } = installTestDom(null, {
+    html: '<!doctype html><html><body></body></html>',
+    expose: ['navigator'],
+    actEnvironment: false,
+  });
+  const define = (target, key, value) => Object.defineProperty(target, key, { configurable: true, value });
+  const resize = (innerWidth, width, height) => {
+    define(dom.window, 'innerWidth', innerWidth);
+    define(dom.window.screen, 'width', width);
+    define(dom.window.screen, 'height', height);
+    window.dispatchEvent(new dom.window.Event('resize'));
+  };
+  define(dom.window.navigator, 'userAgent', FOLD_UA);
+  define(dom.window.navigator, 'platform', 'Linux armv8l');
+  define(dom.window.navigator, 'maxTouchPoints', 5);
+  define(dom.window, 'matchMedia', (query) => ({ matches: query === '(pointer: coarse)' }));
+  define(dom.window, 'requestAnimationFrame', undefined);
+  try {
+    const { installMobileSurfaceMarker, isMobileRemoteSurface } = await import(
+      `./mobile-surface.ts?fold=${Date.now()}`
+    );
+    resize(344, 344, 882);
+    const remove = installMobileSurfaceMarker();
+    const marked = () => document.documentElement.hasAttribute('data-mixdog-mobile-tabs');
+    assert.equal(isMobileRemoteSurface(), true);
+    assert.equal(marked(), true, 'cover screen: phone layout');
+    resize(690, 690, 829);
+    assert.equal(isMobileRemoteSurface(), false);
+    assert.equal(marked(), false, 'unfolded: larger layout');
+    resize(344, 344, 882);
+    assert.equal(marked(), true, 'folded again: phone layout');
+    remove();
+  } finally {
+    restore();
+  }
 });
 
 test('iOS web surfaces keep native scale through landscape rotation', async () => {

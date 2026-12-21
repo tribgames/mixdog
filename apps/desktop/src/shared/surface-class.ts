@@ -10,6 +10,10 @@ export interface SurfaceProbe {
   maxTouchPoints: number;
   /** `(pointer: coarse)` matches. */
   coarsePointer: boolean;
+  /** `screen.width`/`screen.height` in CSS px (0 when unknown): the display the
+   *  page is on, which an unfold changes but the soft keyboard does not. */
+  screenWidth?: number;
+  screenHeight?: number;
 }
 
 /** Tablets (iPad, Android tablets) and split-view/slide-over windows below this
@@ -20,7 +24,7 @@ export const SURFACE_COARSE_TOUCH_PHONE_MAX_WIDTH = 768;
 
 export function readSurfaceProbe(
   nav: { userAgent?: string; platform?: string; maxTouchPoints?: number },
-  win: { matchMedia?: (query: string) => { matches: boolean } }
+  win: { matchMedia?: (query: string) => { matches: boolean }; screen?: { width?: number; height?: number } }
 ): SurfaceProbe {
   let coarsePointer = false;
   try {
@@ -33,6 +37,8 @@ export function readSurfaceProbe(
     platform: String(nav.platform || ''),
     maxTouchPoints: Number(nav.maxTouchPoints) || 0,
     coarsePointer,
+    screenWidth: Number(win.screen?.width) || 0,
+    screenHeight: Number(win.screen?.height) || 0,
   };
 }
 
@@ -41,11 +47,19 @@ export function isIosDevice(probe: SurfaceProbe): boolean {
   return /iPad|iPhone|iPod/iu.test(probe.userAgent) || (probe.platform === 'MacIntel' && probe.maxTouchPoints > 1);
 }
 
-/** Phones keep the phone layout in both orientations. */
+/** Phone user agents (an unfolded foldable keeps its cover-screen one). */
 export function isPhoneDevice(probe: SurfaceProbe): boolean {
   return (
     /iPhone|iPod/iu.test(probe.userAgent) || (/Android/iu.test(probe.userAgent) && /Mobile/iu.test(probe.userAgent))
   );
+}
+
+/** A phone screen: phone layout at any width, in both orientations. An unfolded
+ *  foldable has both screen sides at the tablet cut-off; a phone in landscape
+ *  keeps its short side well under it. */
+export function isPhoneScreen(probe: SurfaceProbe): boolean {
+  const shortSide = Math.min(Number(probe.screenWidth) || 0, Number(probe.screenHeight) || 0);
+  return isPhoneDevice(probe) && shortSide < SURFACE_TABLET_PHONE_MAX_WIDTH;
 }
 
 /** Device class, independent of layout width: phones, tablets and other
@@ -55,11 +69,12 @@ export function isTouchDevice(probe: SurfaceProbe): boolean {
   return probe.maxTouchPoints > 0 && probe.coarsePointer;
 }
 
-/** Phone LAYOUT for a layout `width` in CSS px: phones always, tablets and
- *  coarse-touch devices below their cut-off. Touch laptops report a fine
- *  primary pointer and never qualify. */
+/** Phone LAYOUT for a layout `width` in CSS px: phones in both orientations
+ *  unless unfolded to a tablet-sized screen, tablets and coarse-touch devices
+ *  below their cut-off. Touch laptops report a fine primary pointer and never
+ *  qualify. */
 export function usesPhoneLayout(probe: SurfaceProbe, width: number): boolean {
-  if (isPhoneDevice(probe)) return true;
+  if (isPhoneScreen(probe)) return true;
   if (probe.maxTouchPoints <= 0 || !width) return false;
   if (isIosDevice(probe) || /Android/iu.test(probe.userAgent)) return width < SURFACE_TABLET_PHONE_MAX_WIDTH;
   if (!probe.coarsePointer) return false;

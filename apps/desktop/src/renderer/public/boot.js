@@ -58,7 +58,7 @@ const SURFACE_TABLET_PHONE_MAX_WIDTH = 640;
 /** Unidentified coarse-pointer touch devices follow the usual tablet cut-off. */
 const SURFACE_COARSE_TOUCH_PHONE_MAX_WIDTH = 768;
 function readSurfaceProbe(nav, win) {
-    var _a;
+    var _a, _b, _c;
     let coarsePointer = false;
     try {
         coarsePointer = ((_a = win.matchMedia) === null || _a === void 0 ? void 0 : _a.call(win, '(pointer: coarse)').matches) === true;
@@ -71,15 +71,24 @@ function readSurfaceProbe(nav, win) {
         platform: String(nav.platform || ''),
         maxTouchPoints: Number(nav.maxTouchPoints) || 0,
         coarsePointer,
+        screenWidth: Number((_b = win.screen) === null || _b === void 0 ? void 0 : _b.width) || 0,
+        screenHeight: Number((_c = win.screen) === null || _c === void 0 ? void 0 : _c.height) || 0,
     };
 }
 /** iPhone, iPod and iPad, including the desktop-class MacIntel iPad UA. */
 function isIosDevice(probe) {
     return /iPad|iPhone|iPod/iu.test(probe.userAgent) || (probe.platform === 'MacIntel' && probe.maxTouchPoints > 1);
 }
-/** Phones keep the phone layout in both orientations. */
+/** Phone user agents (an unfolded foldable keeps its cover-screen one). */
 function isPhoneDevice(probe) {
     return (/iPhone|iPod/iu.test(probe.userAgent) || (/Android/iu.test(probe.userAgent) && /Mobile/iu.test(probe.userAgent)));
+}
+/** A phone screen: phone layout at any width, in both orientations. An unfolded
+ *  foldable has both screen sides at the tablet cut-off; a phone in landscape
+ *  keeps its short side well under it. */
+function isPhoneScreen(probe) {
+    const shortSide = Math.min(Number(probe.screenWidth) || 0, Number(probe.screenHeight) || 0);
+    return isPhoneDevice(probe) && shortSide < SURFACE_TABLET_PHONE_MAX_WIDTH;
 }
 /** Device class, independent of layout width: phones, tablets and other
  *  coarse-touch devices (install/entry gates key on this). */
@@ -88,11 +97,12 @@ function isTouchDevice(probe) {
         return true;
     return probe.maxTouchPoints > 0 && probe.coarsePointer;
 }
-/** Phone LAYOUT for a layout `width` in CSS px: phones always, tablets and
- *  coarse-touch devices below their cut-off. Touch laptops report a fine
- *  primary pointer and never qualify. */
+/** Phone LAYOUT for a layout `width` in CSS px: phones in both orientations
+ *  unless unfolded to a tablet-sized screen, tablets and coarse-touch devices
+ *  below their cut-off. Touch laptops report a fine primary pointer and never
+ *  qualify. */
 function usesPhoneLayout(probe, width) {
-    if (isPhoneDevice(probe))
+    if (isPhoneScreen(probe))
         return true;
     if (probe.maxTouchPoints <= 0 || !width)
         return false;

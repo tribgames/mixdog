@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { nativeAppInfo } from '../shared/native-app';
 import { remoteWindowInfo } from '../shared/remote-window';
-import { isIosDevice, isPhoneDevice, isTouchDevice, readSurfaceProbe, usesPhoneLayout } from '../shared/surface-class';
+import { isIosDevice, isPhoneScreen, isTouchDevice, readSurfaceProbe, usesPhoneLayout } from '../shared/surface-class';
 import { isRemoteBrowserRenderer } from './remote-ui-projection';
 
 /** A remote-browser-only check: false elsewhere, and false when probing the
@@ -47,7 +47,7 @@ export function usePhoneSurfaceMarked(): boolean {
 export function isMobileRemoteSurface(): boolean {
   return inRemoteBrowser(() => {
     const probe = readSurfaceProbe(navigator, window);
-    return isPhoneDevice(probe) || usesPhoneLayout(probe, surfaceViewportWidth());
+    return isPhoneScreen(probe) || usesPhoneLayout(probe, surfaceViewportWidth());
   });
 }
 
