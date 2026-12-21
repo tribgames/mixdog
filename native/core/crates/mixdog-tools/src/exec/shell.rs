@@ -258,7 +258,7 @@ impl Tool for ForeignShellTool {
     }
 
     fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.shell.bot_outbound_kind(args)
+        self.shell.outbound_kind_as(args, self.posix)
     }
 
     /// `adaptBash`: only the command is required; the other CLI's own extras (a description, a timeout in its unit) are
@@ -919,7 +919,7 @@ impl Tool for ShellTool {
     /// A GitHub write the command runs with `gh` (a comment, a review, a merge or deletion) is outbound where a bot acts or a run
     /// owns the session; every other command, and any command of an interactive coding session, is not.
     fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
-        args.get("command").and_then(JsonValue::as_str).and_then(super::guard::gh_outbound_kind)
+        self.outbound_kind_as(args, false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
@@ -928,6 +928,20 @@ impl Tool for ShellTool {
 }
 
 impl ShellTool {
+    /// `bot_outbound_kind` for a call that asks for the POSIX shell when `posix`, the command read in the shell it runs in. A
+    /// POSIX call runs in bash on Windows only when one resolves, which only the call probes, so there both readings count.
+    fn outbound_kind_as(&self, args: &JsonValue, posix: bool) -> Option<ActionKind> {
+        let command = args.get("command")?.as_str()?;
+        let config = &self.runtime.config;
+        let shells: &[bool] = match (config.powershell, posix) {
+            (false, _) => &[false],
+            (true, false) => &[true],
+            (true, true) if config.windows => &[true, false],
+            (true, true) => &[false],
+        };
+        super::guard::gh_outbound_kind(command, shells)
+    }
+
     /// The call, its misuse guards reading the command as POSIX syntax when `posix` and a bash resolves (`requestedShellType`: a call a foreign
     /// CLI's `bash` name makes asks for the POSIX shell) and as the default shell's otherwise.
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]

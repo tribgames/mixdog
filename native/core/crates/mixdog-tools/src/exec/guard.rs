@@ -22,10 +22,10 @@ use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 
-use super::benign::split_pipeline_segments;
-use super::benign::split_segments;
+use super::benign::split_pipeline_segments_as;
+use super::benign::split_segments_as;
 use super::benign::strip_probe_wrappers;
-use super::benign::tokenize;
+use super::benign::tokenize_as;
 use super::scan::decode_base64_lenient;
 
 macro_rules! lazy_re {
@@ -108,9 +108,10 @@ fn command_texts(command: &str) -> Vec<String> {
 
 /// `text` without what the shell reads as data, read in one pass in source order: heredoc and here-string bodies, a `#` that
 /// starts a word (to the end of its line), and a PowerShell block comment (`<#` to `#>`, across lines), which reads as one space.
-/// None of them starts inside quotes or at an escaped character (a backslash escapes outside single quotes), a comment's text
-/// opens no quote and no heredoc, and a heredoc body starts on the line after its `<<`. An unclosed one runs to the end.
-fn without_data(text: &str) -> String {
+/// None of them starts inside quotes or at an escaped character (a backslash escapes outside single quotes; for `powershell` a
+/// backtick does, and there is no heredoc), a comment's text opens no quote and no heredoc, and a heredoc body starts on the line
+/// after its `<<`. An unclosed one runs to the end.
+fn without_data(text: &str, powershell: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<String>::new());
     let (mut i, mut escaped, mut last_literal) = (0, false, false);
@@ -120,7 +121,7 @@ fn without_data(text: &str) -> String {
         let follows_escape = std::mem::replace(&mut last_literal, literal);
         if literal {
             out.push(ch);
-        } else if ch == '\\' && super::benign::starts_escape(quote, chars.get(i + 1).copied()) {
+        } else if super::benign::escape_at(&chars, i, quote, powershell) {
             escaped = true;
             out.push(ch);
         } else if let Some(q) = quote {
@@ -160,7 +161,7 @@ fn without_data(text: &str) -> String {
             out.push(' ');
             i = end + 2;
             continue;
-        } else if ch == '<' && chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') {
+        } else if !powershell && ch == '<' && chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') {
             let mut k = i + 2;
             if chars.get(k) == Some(&'-') {
                 k += 1;
@@ -210,8 +211,8 @@ fn without_redirections(words: Vec<String>) -> Vec<String> {
 /// The words of a pipeline stage from its program on: keywords, the call operator, an opening group,
 /// assignments, redirections and runners (`sudo`, `env`, `command`, ...) are stepped over. `None` for
 /// a stage that runs nothing: `command -v`/`-V` only asks where a program is.
-fn program_words(stage: &str) -> Option<Vec<String>> {
-    let mut words = without_redirections(tokenize(stage)?);
+fn program_words(stage: &str, powershell: bool) -> Option<Vec<String>> {
+    let mut words = without_redirections(tokenize_as(stage, powershell)?);
     while let Some(first) = words.first() {
         if LEADING_WORDS.contains(&first.to_lowercase().as_str()) {
             words.remove(0);
@@ -314,24 +315,25 @@ fn git_refusal_of(words: &[String]) -> Option<String> {
 }
 
 /// The words of every stage of `command` from its program on ([`program_words`]), in the texts that mention `needle`: the
-/// command and the scripts its PowerShell `-EncodedCommand` carries, without heredoc bodies and comments.
-fn program_stages(command: &str, needle: &str) -> Vec<Vec<String>> {
+/// command and the scripts its PowerShell `-EncodedCommand` carries, without heredoc bodies and comments, read as PowerShell reads
+/// them when `powershell` and as a POSIX shell does otherwise.
+fn program_stages(command: &str, needle: &str, powershell: bool) -> Vec<Vec<String>> {
     command_texts(command)
         .iter()
         .filter(|text| text.to_ascii_lowercase().contains(needle))
         .flat_map(|text| {
-            split_segments(&without_data(text))
+            split_segments_as(&without_data(text, powershell), powershell)
                 .iter()
-                .flat_map(|segment| split_pipeline_segments(segment))
-                .filter_map(|stage| program_words(&stage))
+                .flat_map(|segment| split_pipeline_segments_as(segment, powershell))
+                .filter_map(|stage| program_words(&stage, powershell))
                 .collect::<Vec<_>>()
         })
         .collect()
 }
 
 /// Why `command`'s git does not run from the shell, or `None`.
-fn git_refusal(command: &str) -> Option<String> {
-    program_stages(command, "git").iter().find_map(|words| git_refusal_of(words))
+fn git_refusal(command: &str, powershell: bool) -> Option<String> {
+    program_stages(command, "git", powershell).iter().find_map(|words| git_refusal_of(words))
 }
 
 // ---- GitHub writes through gh ----
@@ -430,11 +432,13 @@ fn gh_outbound_of(words: &[String]) -> Option<ActionKind> {
 }
 
 /// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`): only `gh` as a stage's
-/// program counts, so quoted text, heredoc bodies, comments and other programs' arguments are data. A merge or deletion wins
-/// over a comment or a review in the same command. Best effort: `gh` run by a script, an alias, an extension, a variable or a
-/// command substitution is not seen, and the command is then classified as any other.
-pub(crate) fn gh_outbound_kind(command: &str) -> Option<ActionKind> {
-    let kinds: Vec<ActionKind> = program_stages(command, "gh").iter().filter_map(|words| gh_outbound_of(words)).collect();
+/// program counts, so quoted text, heredoc bodies, comments and other programs' arguments are data. The command is read the way
+/// each of `shells` reads it (`true`: PowerShell, `false`: a POSIX shell), every shell it may run in, and a write any reading
+/// finds counts. A merge or deletion wins over a comment or a review in the same command. Best effort: `gh` run by a script,
+/// an alias, an extension, a variable or a command substitution is not seen, and the command is then classified as any other.
+pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
+    let kinds: Vec<ActionKind> =
+        shells.iter().flat_map(|&powershell| program_stages(command, "gh", powershell)).filter_map(|words| gh_outbound_of(&words)).collect();
     kinds.iter().copied().find(|kind| *kind == ActionKind::Delete).or_else(|| kinds.first().copied())
 }
 
@@ -463,7 +467,7 @@ pub fn guard_shell_call(command: &str, cwd: Option<&str>, background: bool, powe
     if !background && let Some(failure) = leading_sleep_failure(&command, powershell) {
         return Guarded::Refused(failure);
     }
-    if let Some(refusal) = git_refusal(&command) {
+    if let Some(refusal) = git_refusal(&command, powershell) {
         return Guarded::Refused(super::shell::tool_failure(&format!("Blocked: {refusal}.")));
     }
     Guarded::Run { command, cwd, notes }
@@ -705,6 +709,11 @@ mod tests {
         assert_eq!(guard_call(&ctx, "cd d && cat small.txt", None, false, false).await, run_moved("cat small.txt", "d"));
         assert_eq!(guard_call(&ctx, r#"cd "my dir" && cat small.txt"#, None, false, false).await, run_moved("cat small.txt", "my dir"));
         assert_eq!(guard_call(&ctx, "cat small.txt", Some("d"), false, false).await, run("cat small.txt", Some("d")));
+    }
+
+    /// The kind `command` has read as a POSIX shell reads it.
+    fn gh_outbound_kind(command: &str) -> Option<ActionKind> {
+        super::gh_outbound_kind(command, &[false])
     }
 
     fn guarded(command: &str, cwd: Option<&str>, background: bool, powershell: bool) -> Guarded {
@@ -957,6 +966,27 @@ mod tests {
             "cat <<-EOF\n\tgh repo delete o/r --yes\n\tEOF",
         ] {
             assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+        }
+    }
+
+    /// A PowerShell command is read as PowerShell reads it: a backtick escapes, a backslash is literal, `''` stays in its string
+    /// and a here-string is data. Where the shell is not known, a write either reading finds counts.
+    #[test]
+    fn a_powershell_command_is_read_with_powershell_escapes() {
+        use ActionKind::{Comment, Delete};
+        let powershell = |command: &str| super::gh_outbound_kind(command, &[true]);
+        for (command, kind) in [
+            ("echo \"a`\" # \"; gh pr merge 7", Delete),
+            ("echo \"a\\\" ; gh pr merge 7 #\"", Delete),
+            ("Write-Host 'it''s'; gh pr comment 3 -b `\"hi`\"", Comment),
+            ("$m = @\"\ngh pr view 7\n\"@\ngh pr merge 7", Delete),
+        ] {
+            assert_eq!(powershell(command), Some(kind), "{command:?}");
+        }
+        assert_eq!(gh_outbound_kind("echo \"a\\\" ; gh pr merge 7 #\""), None);
+        assert_eq!(super::gh_outbound_kind("echo \"a\\\" ; gh pr merge 7 #\"", &[true, false]), Some(Delete));
+        for command in ["echo \"a`\" ; gh pr merge 7\"", "Write-Host 'it''s # x; gh pr merge 7'", "echo a`; gh pr merge 7", "$m = @'\ngh pr merge 7\n'@"] {
+            assert_eq!(powershell(command), None, "{command:?}");
         }
     }
 
