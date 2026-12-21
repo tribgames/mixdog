@@ -980,6 +980,10 @@ async fn automatic_pin_migration_runs_once_when_idle_and_respects_user_revert_un
         }
         ticks3.changed().await.unwrap();
     }
+    // As above: the old build's folder goes when the migration's job ends, a step after the status shows the switch.
+    while provider3.runtime_job_active() {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(runtime_version_dirs(&provider3), vec!["b10621", "b13500"]);
 }
 
