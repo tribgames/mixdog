@@ -6,7 +6,16 @@ import { installTestDom } from './test-support/test-dom.mjs';
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
   jsdom: { url: 'https://mixdog.test/' },
-  expose: ['HTMLElement', 'Element', 'Node', 'navigator', 'FileReader', 'MutationObserver'],
+  expose: [
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'Element',
+    'Node',
+    'navigator',
+    'FileReader',
+    'MutationObserver',
+  ],
 });
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 window.requestAnimationFrame = (callback) => window.setTimeout(callback, 0);
@@ -31,6 +40,7 @@ const { studioMediaExtension } = await import('./studio-pane-support.tsx');
 const { createStudioGenerationActions } = await import('./studio-pane-generation.ts');
 const { EMPTY_STUDIO_ATTACHMENTS, studioAttachmentsFrom, studioSlotContext } = await import('./studio-attachments.ts');
 const { DEFAULT_STUDIO_OPTIONS } = await import('./studio-support.ts');
+const { hasUnsentInput } = await import('./unsent-input.ts');
 
 const PIXEL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ' +
@@ -363,6 +373,17 @@ async function dropFiles({ controls, kind }, attachments, files) {
 }
 
 const LEFT_OUT = 'Some files skipped: slots full or unsupported type.';
+
+test('dropped files hold a reload while they are read', async () => {
+  const controls = { referenceModes: ['first_last_frame'], maxFrames: 1, maxReferences: 1 };
+  assert.equal(hasUnsentInput(), false);
+  const dropped = dropFiles({ controls, kind: 'video' }, EMPTY_STUDIO_ATTACHMENTS, [
+    new window.File(['a'], 'a.png', { type: 'image/png' }),
+  ]);
+  assert.equal(hasUnsentInput(), true);
+  assert.equal((await dropped).attachments.pictures.length, 1);
+  assert.equal(hasUnsentInput(), false);
+});
 
 test('dropped copies are left out before the drop is cut to the model’s room', async () => {
   const controls = { referenceModes: ['first_last_frame'], maxFrames: 2, maxReferences: 2 };

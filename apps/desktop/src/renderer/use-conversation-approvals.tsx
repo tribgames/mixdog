@@ -13,7 +13,7 @@ import { BrowserApprovalCard, useBrowserApprovals } from './BrowserApprovalHost'
 import { QuestionCard } from './QuestionCard';
 import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { useAgentChatSession } from './agent-chat-mode';
-import { approvalQuestions, buildAnswers, type QuestionDraft } from './question-card-logic';
+import { approvalQuestions, buildAnswers, type QuestionDraft, questionDraftAnswered } from './question-card-logic';
 import type { ComposerIslandFlash } from './ComposerIsland';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { CarriedFacts, carriedFold } from './list-carry';
@@ -21,6 +21,7 @@ import { t } from './i18n';
 import { approvalInstanceKey } from './renderer-logic.mjs';
 import { RETIRED_APPROVAL_MS, type RetiredApproval, useRetiredApproval } from './use-retired-approval';
 import { useRelayedQuestion } from './use-relayed-question';
+import { useUnsentInput } from './use-unsent-input';
 import { useViewerDevice } from './use-viewer-device';
 
 /** A refusal the core did not confirm as a decision: the card clears its resolving state and can be answered again. */
@@ -139,8 +140,9 @@ export function useConversationApprovals(
   // Sending a message while a question waits closes the question first.
   let dismissQuestion: (() => Promise<unknown>) | null = null;
   let answerQuestion: ((reply: string) => Promise<unknown>) | null = null;
-  // The pending question card's current drafts, kept by the card.
+  // The pending question card's current drafts, kept by the card and outliving it while its row is out of the list.
   const questionDrafts = useRef<QuestionDraft[]>([]);
+  useUnsentInput(() => questionDrafts.current.some(questionDraftAnswered));
   // A question that ended is no card of this hook's: the session projection shows its call answered (protocol-client
   // `QuestionBook`) from its end until its record lands.
   const pendingApproval = snapshot.toolApproval;

@@ -23,6 +23,7 @@ import type { RecordValue } from './desktop-types';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { type FileDropState, onWindowDragExit } from './file-drag';
+import { takingInput } from './unsent-input';
 import './agent-face-editor.css';
 
 /** Whether a drag holds what a state row takes: its first file, an image of an accepted type. */
@@ -249,7 +250,7 @@ function AvatarStatesEditor({
     setError(problem);
     if (problem) return;
     try {
-      const upload = await prepare(file);
+      const upload = await takingInput(prepare(file));
       onDraft({ ...draft, [state]: upload });
       onPreviewState(state);
     } catch (reason) {

@@ -283,6 +283,50 @@ test('installed phone boot promotes only its locale and preserves asset priority
   }
 });
 
+for (const [system, userAgent] of [
+  ['Android', 'Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/131 Mobile MixdogApp/1'],
+  ['iOS', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MixdogApp/1'],
+]) {
+  test(`the ${system} app fetches its first screen ahead, and nothing of that shows`, () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width">
+        <template id="mixdog-first-screen">
+          <link rel="stylesheet" fetchpriority="high" href="./app.css">
+          <link rel="modulepreload" crossorigin fetchpriority="high" href="./bootstrap.js">
+          <link rel="modulepreload" crossorigin data-mixdog-locale="en" href="./en.js">
+          <link rel="modulepreload" crossorigin data-mixdog-locale="ko" href="./ko.js">
+          <link rel="preload" href="./seti.woff" as="font" crossorigin data-mixdog-surface="desktop">
+        </template>
+      </head><body><div id="root"></div></body></html>`,
+      { runScripts: 'outside-only', url: 'https://mixdog.test/d/device/' }
+    );
+    Object.defineProperty(dom.window.navigator, 'userAgent', { configurable: true, value: userAgent });
+    dom.window.matchMedia = (query) => ({ matches: false, media: query });
+    try {
+      evalBoot(dom);
+      const { document } = dom.window;
+      assert.deepEqual(
+        [...document.head.querySelectorAll('link')].map((link) => [
+          link.rel,
+          link.getAttribute('as'),
+          link.crossOrigin,
+          link.getAttribute('fetchpriority'),
+          new URL(link.href).pathname,
+        ]),
+        [
+          ['preload', 'style', 'anonymous', 'high', '/d/device/app.css'],
+          ['modulepreload', null, 'anonymous', 'high', '/d/device/bootstrap.js'],
+          ['modulepreload', null, 'anonymous', null, '/d/device/en.js'],
+        ]
+      );
+      assert.equal(document.documentElement.hasAttribute('data-mixdog-booting'), false);
+      assert.equal(document.getElementById('mixdog-boot-gate'), null);
+    } finally {
+      closeWindow(dom);
+    }
+  });
+}
+
 test('a directly connected browser tab gets the installed-app boot gate; a plain tab does not', () => {
   const gated = (marked) => {
     const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {

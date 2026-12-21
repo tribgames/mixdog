@@ -6,6 +6,7 @@ import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-ca
 import { forgetReplyQuotes } from './reply-quotes';
 import { sha256Hex } from './sha256';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
+import { holdsUnsentInput } from './unsent-input';
 
 let submissionSequence = 0;
 let recoverySequence = 0;
@@ -245,6 +246,9 @@ export function persistComposerDrafts(): void {
   }
 }
 
+// A mounted composer stores its text as the page goes; text parked by one since closed goes with none mounted.
+if (typeof window !== 'undefined') window.addEventListener('pagehide', persistComposerDrafts);
+
 const forgottenComposerScopes = new Set<string>();
 const FORGOTTEN_SCOPES_LIMIT = 500;
 
@@ -475,6 +479,16 @@ export function composerScopeHasContent(scope: string): boolean {
     composerAttachmentsByScope.has(scope)
   );
 }
+
+// Parked text is not among them: it is stored as the page goes. The rest is in memory alone on the remote surface, and
+// a mounted composer's text shares its entry with its attachments.
+holdsUnsentInput(
+  () =>
+    composerScopesWithContent.size > 0 ||
+    composerAttachmentsByScope.size > 0 ||
+    composerTagsByScope.size > 0 ||
+    composerSubmissionRecoveries.size > 0
+);
 
 export function composerDraftAfterScopeChange({
   currentDraft,

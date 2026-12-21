@@ -62,7 +62,7 @@ test('a cached shell document answers without waiting for the network', async ()
     cache,
     fetchAsset: async () => {
       networkCalls += 1;
-      const response = new Response('fresh shell');
+      const response = new Response(shellMarkup('fresh shell'));
       Object.defineProperty(response, 'type', { value: 'basic' });
       return response;
     },
@@ -75,22 +75,27 @@ test('a cached shell document answers without waiting for the network', async ()
   assert.equal(typeof result.maintenance?.then, 'function');
   await result.maintenance;
   assert.equal(networkCalls, 1);
-  assert.equal(await stored.text(), 'fresh shell');
+  assert.equal(await stored.text(), shellMarkup('fresh shell'));
 });
 
 test('a first launch with no cached shell still answers from the network', async () => {
-  let stored = null;
-  const cache = stubCache({
-    put: async (_request, response) => {
-      stored = response;
-    },
-  });
-  const { shellFirst } = loadWorker({ cache });
-  const result = await shellFirst({ url: 'https://relay/d/abc/', mode: 'navigate' });
+  const caches = memoryCacheStorage();
+  const url = `${WORKER_ORIGIN}/d/abc/`;
+  const { shellFirst } = loadWorker({ caches, fetchAsset: shellNetwork('first shell') });
+  const result = await shellFirst({ url, mode: 'navigate' });
 
-  assert.equal(await result.response.text(), 'asset');
-  assert.equal(result.maintenance, null);
-  assert.equal(await stored.text(), 'asset');
+  assert.equal(await result.response.text(), shellMarkup('first shell'));
+  await result.maintenance;
+  assert.equal(await (await (await caches.open('mixdog-shell-v1')).match(url)).text(), shellMarkup('first shell'));
+});
+
+test('a document that names no release answers its launch and is not kept', async () => {
+  const caches = memoryCacheStorage();
+  const { shellFirst } = loadWorker({ caches, fetchAsset: async () => basicResponse('no release') });
+  const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/`, mode: 'navigate' });
+  assert.equal(await result.response.text(), 'no release');
+  await result.maintenance;
+  assert.equal(caches.peek('mixdog-shell-v1').size, 0);
 });
 
 const offline = async () => {
@@ -302,7 +307,7 @@ test('a deploy found behind the paint is offered to the running app', async () =
   const posted = [];
   const { shellFirst, SHELL_UPDATE_MESSAGE } = loadWorker({
     cache: shellCache('old shell'),
-    windows: [{ postMessage: (message) => posted.push(message) }],
+    windows: [{ url: `${WORKER_ORIGIN}/d/abc/`, postMessage: (message) => posted.push(message) }],
     fetchAsset: shellNetwork('new shell'),
   });
   const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/`, mode: 'navigate' });
@@ -327,10 +332,10 @@ test('an unchanged shell never disturbs the running app', async () => {
   const posted = [];
   const { shellFirst } = loadWorker({
     cache: shellCache('same shell'),
-    windows: [{ postMessage: (message) => posted.push(message) }],
+    windows: [{ url: `${WORKER_ORIGIN}/d/abc/`, postMessage: (message) => posted.push(message) }],
     fetchAsset: shellNetwork('same shell'),
   });
-  const result = await shellFirst({ url: 'https://relay/d/abc/', mode: 'navigate' });
+  const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/`, mode: 'navigate' });
   await result.maintenance;
 
   assert.deepEqual(posted, []);
@@ -340,12 +345,13 @@ test('a first launch has no previous document to compare against', async () => {
   const posted = [];
   const { shellFirst } = loadWorker({
     cache: stubCache(),
-    windows: [{ postMessage: (message) => posted.push(message) }],
+    windows: [{ url: `${WORKER_ORIGIN}/d/abc/`, postMessage: (message) => posted.push(message) }],
     fetchAsset: shellNetwork('first shell'),
   });
-  const result = await shellFirst({ url: 'https://relay/d/abc/', mode: 'navigate' });
+  const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/`, mode: 'navigate' });
 
   assert.equal(await result.response.text(), shellMarkup('first shell'));
+  await result.maintenance;
   assert.deepEqual(posted, []);
 });
 
@@ -358,10 +364,45 @@ test('an evicted bootstrap uses the fresh document instead of a broken cached re
   assert.equal(await result.response.text(), shellMarkup('new'));
 });
 
+test('the assets of a cached shell are looked up side by side, and one missing entry means the network', async () => {
+  const names = Array.from({ length: 5 }, (_, index) => `assets/chunk${index}-12345678.js`);
+  const body =
+    'cached<meta name="mixdog-shell-version" content="cached">' +
+    `<meta name="mixdog-shell-assets" content="${names.join(',')}">`;
+  const launch = async (missing) => {
+    const caches = memoryCacheStorage();
+    const url = `${WORKER_ORIGIN}/d/device/`;
+    await (await caches.open('mixdog-shell-v1')).put(url, new Response(body));
+    const answers = [];
+    let everyLookupIsOut;
+    const asked = new Promise((resolve) => {
+      everyLookupIsOut = resolve;
+    });
+    const assets = {
+      match: (key) =>
+        new Promise((resolve) => {
+          answers.push(() => resolve(key.includes(missing) ? undefined : new Response('asset')));
+          if (answers.length === names.length) everyLookupIsOut();
+        }),
+    };
+    const worker = loadWorker({
+      caches: { ...caches, open: async (name) => (name === 'mixdog-assets-v2' ? assets : caches.open(name)) },
+      fetchAsset: shellNetwork('network'),
+    });
+    const result = worker.shellFirst({ url, mode: 'navigate' });
+    await asked; // before the first of them is answered
+    for (const answer of answers) answer();
+    return (await result).response.text();
+  };
+  assert.equal(await launch('none'), body);
+  assert.equal(await launch('chunk3-'), shellMarkup('network'));
+});
+
 test('a late-starting page recovers a missed release notification by querying its version', async () => {
   const caches = memoryCacheStorage();
   const url = `${WORKER_ORIGIN}/d/device/`;
   await (await caches.open('mixdog-shell-v1')).put(url, new Response(shellMarkup('new')));
+  await (await caches.open('mixdog-assets-v2')).put(`${WORKER_ORIGIN}/assets/bootstrap-12345678.js`, new Response(''));
   const worker = loadWorker({ caches });
   const messages = [];
   let done;

@@ -60,6 +60,7 @@ import {
 } from './sidebar-reference-cache';
 import { agentBodyFromBrief } from './workflow-dialogs';
 import { MIXY_DEFAULT_NAME, publishMixyStatus } from './mixy-identity';
+import { useUnsentInput } from './use-unsent-input';
 
 export type AgentProfileApi = AgentActionsApi & Partial<Pick<DesktopApi, 'invokeCapability' | 'setModelRoute'>>;
 
@@ -234,6 +235,7 @@ export function AgentProfileForm({
     ...(body.trim() !== profile.body.trim() ? { body: body.trim() } : {}),
   };
   const dirty = Object.keys(changes).length > 0;
+  useUnsentInput(() => dirty);
   // 내 이미지 needs its idle image.
   const ready = dirty && Boolean(name.trim()) && !(custom && !draft.idle);
   const reset = () => {

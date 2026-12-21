@@ -33,6 +33,7 @@ import {
 } from './studio-request-options';
 import type { MediaControls, MediaKind, MediaLane, StudioClip, StudioOptions } from './studio-support';
 import { useComposerNotice } from './use-composer-notice';
+import { useUnsentInput } from './use-unsent-input';
 
 export function useStudioPaneAttachments({
   active,
@@ -80,6 +81,8 @@ export function useStudioPaneAttachments({
   const applyStateRef = useRef({ attachments: currentAttachments, controls, kind, options });
   applyStateRef.current = { attachments: currentAttachments, controls, kind, options };
   const allHeld = useMemo(() => studioAllAttachments(currentAttachments), [currentAttachments]);
+  // The stored draft leaves out what is too large for it.
+  useUnsentInput(() => allHeld.references.length > 0 || allHeld.clips.length > 0);
   const shown = useMemo(() => studioShownAttachments(currentAttachments), [currentAttachments]);
   const keptCount = studioKeptCount(currentAttachments);
   const missing = studioMissingText(controls, way, {

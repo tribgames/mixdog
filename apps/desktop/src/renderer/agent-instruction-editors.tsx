@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
+import { takingInput } from './unsent-input';
 
 const INSTRUCTION_FILE_MAX_BYTES = 256 * 1024;
 const INSTRUCTION_FILE_ACCEPT = '.md,.txt,text/markdown,text/plain';
@@ -60,7 +61,7 @@ function InstructionEditor({
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = '';
             if (!file) return;
-            void readInstructionFile(file).then((result) => {
+            void takingInput(readInstructionFile(file)).then((result) => {
               if ('error' in result) setError(result.error);
               else {
                 setError('');

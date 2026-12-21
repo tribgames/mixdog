@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
+import { hasUnsentInput } from '../unsent-input.ts';
 import { useAppEditorState } from './use-app-editor-state.ts';
 
 async function mountEditorState() {
   const { dom } = installTestDom(null, {
     jsdom: { url: 'about:blank' },
-    expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],
+    expose: ['navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'Event', 'CustomEvent'],
   });
   const pinned = { key: '' };
   const paneWorkspace = {
@@ -47,6 +48,16 @@ test('useAppEditorState tracks dirty file keys and pins the dirty tab', async ()
     hook.current.handleFileDirty('file-1', false);
   });
   assert.equal(hook.current.dirtyFileKeys.has('file-1'), false);
+  await unmount();
+});
+
+test('an unsaved file holds a reload until it is saved', async () => {
+  const { hook, unmount } = await mountEditorState();
+  assert.equal(hasUnsentInput(), false);
+  await act(async () => hook.current.handleFileDirty('file-1', true));
+  assert.equal(hasUnsentInput(), true);
+  await act(async () => hook.current.handleFileDirty('file-1', false));
+  assert.equal(hasUnsentInput(), false);
   await unmount();
 });
 

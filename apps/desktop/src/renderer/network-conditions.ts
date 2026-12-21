@@ -1,6 +1,6 @@
 import { isRemoteHostRenderer } from './remote-ui-projection';
 
-type NetworkInformation = { saveData?: boolean; effectiveType?: string };
+type NetworkInformation = { saveData?: boolean; effectiveType?: string; type?: string };
 
 type ConnectionQuality = 'metered' | 'slow' | 'normal';
 
@@ -23,5 +23,14 @@ export function connectionQuality(): ConnectionQuality {
     return 'normal';
   } catch {
     return 'normal';
+  }
+}
+
+/** Whether the system says this device is on a mobile network. Chrome on Android tells; WebKit and desktop browsers never do. */
+export function isCellularConnection(): boolean {
+  try {
+    return (navigator as Navigator & { connection?: NetworkInformation }).connection?.type === 'cellular';
+  } catch {
+    return false;
   }
 }

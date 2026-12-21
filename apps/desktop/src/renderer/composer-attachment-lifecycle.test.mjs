@@ -7,7 +7,16 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const { restore } = installTestDom(null, {
   html: '<!doctype html><body><main></main></body>',
   jsdom: { pretendToBeVisual: true },
-  expose: ['navigator', 'Node', 'Element', 'HTMLElement', 'MutationObserver', 'sessionStorage'],
+  expose: [
+    'navigator',
+    'Node',
+    'Element',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'MutationObserver',
+    'sessionStorage',
+  ],
   globals: {
     // Files are Node's (jsdom's Blob has no arrayBuffer), so reading is Node's too.
     FileReader: class {
@@ -51,6 +60,7 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { Composer } = await import('./Composer.tsx');
 const { forgetComposerScope, noteDraftPromotion } = await import('./composer-draft.ts');
+const { hasUnsentInput } = await import('./unsent-input.ts');
 
 const scopeProps = (id) => ({ historyScope: id, identityScope: id, recoveryScope: id, sessionId: id });
 const baseProps = {
@@ -130,6 +140,29 @@ async function paste(clipboard) {
 
 const image = (name) => new File(['png'], name, { type: 'image/png' });
 const attachImage = (name) => paste(clipboardOf({ files: [image(name)] }));
+
+test('an image pasted without text holds a reload: while it loads, on the composer, and parked with its session', async (t) => {
+  const mounted = mountComposer('held-image');
+  t.after(mounted.cleanup);
+  await mounted.start();
+  assert.equal(hasUnsentInput(), false);
+  const loaded = attachImage('shot.png');
+  assert.equal(chipCount(), 0);
+  assert.equal(hasUnsentInput(), true, 'it is still being read');
+  await loaded;
+  assert.equal(chipCount(), 1);
+  assert.equal(input().value, '');
+  assert.equal(hasUnsentInput(), true);
+
+  await mounted.render('held-image-other');
+  assert.equal(chipCount(), 0);
+  assert.equal(hasUnsentInput(), true, 'it waits with the session that was left');
+  await mounted.render('held-image');
+  await settle();
+  await act(async () => document.querySelector('.attachment-card-remove').click());
+  assert.equal(chipCount(), 0);
+  assert.equal(hasUnsentInput(), false);
+});
 
 test('removing a folded paste preserves the draft whitespace', async (t) => {
   const mounted = mountComposer('remove-folded-paste');

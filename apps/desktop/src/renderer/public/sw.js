@@ -121,11 +121,15 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-async function trimCache(cache) {
+/** Drops the files stored first beyond `limit`, never one of `retainedFiles`. Resolves with how many went. */
+async function trimCache(cache, limit) {
   const keys = await cache.keys();
-  for (let index = 0; index < keys.length - MAX_ASSET_ENTRIES; index += 1) {
-    await cache.delete(keys[index]);
-  }
+  const excess = keys.length - limit;
+  const retained = excess > 0 ? await retainedFiles() : null;
+  if (!retained) return 0;
+  const removed = keys.filter((key) => !retained.has(key.url)).slice(0, excess);
+  for (const key of removed) await cache.delete(key);
+  return removed.length;
 }
 
 function scheduleAssetCacheTrim(cache) {
@@ -133,7 +137,7 @@ function scheduleAssetCacheTrim(cache) {
   cacheTrimMaintenance = new Promise((resolve) => {
     setTimeout(resolve, CACHE_TRIM_DEBOUNCE_MS);
   })
-    .then(() => trimCache(cache))
+    .then(() => trimCache(cache, MAX_ASSET_ENTRIES))
     .finally(() => {
       cacheTrimMaintenance = null;
     });
@@ -153,27 +157,55 @@ function storableCopy(response) {
   });
 }
 
+/** Files on their way into the cache, by key: the page and a release being stored never fetch one twice. */
+const assetStores = new Map();
+
+/** `stored` settles once the file is in the cache, with false for an answer that is not kept. */
+function fetchAsset(cache, key, request, init) {
+  const response = fetch(request, init);
+  const stored = response
+    .then(async (answer) => {
+      // Only a real same-origin success may be retained. A 401 from the pairing
+      // gate or an opaque response would otherwise pin itself for the lifetime of
+      // the installed app.
+      if (!answer.ok || answer.type !== 'basic') return false;
+      await cache.put(key, storableCopy(answer));
+      return true;
+    })
+    .finally(() => {
+      if (assetStores.get(key) === stored) assetStores.delete(key);
+    });
+  assetStores.set(key, stored);
+  return { response, stored };
+}
+
 async function cacheFirst(request) {
   const cache = await caches.open(ASSET_CACHE);
   const key = hashedAssetKey(new URL(request.url)) || request.url;
   // ignoreVary: the relay varies on Accept-Encoding, which the page cannot
   // observe or reproduce; the decoded body it stores is the same either way.
-  const hit = await cache.match(key, { ignoreVary: true });
+  const lookup = () => cache.match(key, { ignoreVary: true });
+  let hit = await lookup();
+  if (!hit && (await assetStores.get(key)?.catch(() => false))) hit = await lookup();
   if (hit) return { response: hit, maintenance: null };
-  const response = await fetch(request);
-  let maintenance = null;
-  // Only a real same-origin success may be retained. A 401 from the pairing
-  // gate or an opaque response would otherwise pin itself for the lifetime of
-  // the installed app.
-  if (response.ok && response.type === 'basic') {
-    // Return the original response immediately. The extending fetch event owns
-    // the streamed clone until cache.put and one coalesced trim complete.
-    maintenance = cache
-      .put(key, storableCopy(response))
-      .then(() => scheduleAssetCacheTrim(cache))
-      .catch(() => undefined);
-  }
-  return { response, maintenance };
+  // Return the original response immediately. The extending fetch event owns
+  // the streamed clone until cache.put and one coalesced trim complete.
+  const { response, stored } = fetchAsset(cache, key, request);
+  const maintenance = stored
+    .then((kept) => (kept ? scheduleAssetCacheTrim(cache) : undefined))
+    .catch(() => undefined);
+  return { response: await response, maintenance };
+}
+
+/** Puts one file of a release into the cache, unless the page's own request already did. */
+// biome-ignore lint/correctness/noUnusedVariables: used by sw-shell.js, loaded above via importScripts.
+async function storeAsset(cache, key, url, init) {
+  if (await assetStores.get(key)?.catch(() => false)) return;
+  if (await cache.match(key, { ignoreVary: true })) return;
+  const { response, stored } = fetchAsset(cache, key, new Request(url), init);
+  if (await stored) return;
+  const { status } = await response;
+  throw Object.assign(new Error(`${url} answered ${status}`), { gone: status === 404 || status === 410 });
 }
 
 function sharedEntryUrl(token, name) {

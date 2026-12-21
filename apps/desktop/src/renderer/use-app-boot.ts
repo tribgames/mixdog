@@ -7,7 +7,7 @@ import { onFirstConversationPaint } from './boot-metrics';
 import { readMixyStatus } from './mixy-identity';
 import { prefetchExplorerRoot } from './explorer-root-cache';
 import { loadCommandSurfaceModule } from './command-surface-loader';
-import { type ChunkPrefetchName, fetchChunkGraph } from './chunk-prefetch';
+import { type ChunkPrefetchName, downloadChunkGraph, fetchChunkGraph } from './chunk-prefetch';
 import { FIRST_SCREEN_DEFERRED_MODULES } from './first-screen-deferred';
 import { desktopFeatureEnabled, desktopSidebarDestinationEnabled } from './desktop-feature-config';
 import { applyDesktopThemePreference, getDesktopThemePreference } from './desktop-theme';
@@ -17,7 +17,7 @@ import type { RecordValue } from './desktop-types';
 import { prefetchSurfaceForSelection, setEditorChunkFetch } from './lazy-widgets';
 import { prefetchQuotaUsage } from './quota-usage-cache';
 import { loadSidebarReferences, WORKFLOW_REFERENCE_KEYS } from './sidebar-reference-cache';
-import { connectionQuality } from './network-conditions';
+import { connectionQuality, isCellularConnection } from './network-conditions';
 import { paneActiveSessionIds } from './pane-layout';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { WorkspaceSelection } from './nav-types';
@@ -37,11 +37,16 @@ import { invokeOrHeld } from './section-capabilities';
 const PHONE_SHEET_PANE_IDLE_MS = 30_000;
 
 // A hover on a file downloads the editor's chunks (lazy-widgets.ts scheduleEditorPanePrefetch).
-setEditorChunkFetch(() => fetchChunkGraph('editor'));
+setEditorChunkFetch(() => (editorDownloadCosts() ? Promise.resolve() : fetchChunkGraph('editor')));
 
 /** Background data stays cold on a metered/slow link (never on the native shell). */
 function backgroundWarmupThrottled(): boolean {
   return !isNativeDesktopWindow() && connectionQuality() !== 'normal';
+}
+
+/** The editor, by far the largest pane, is also not fetched ahead of its open over a mobile network. */
+function editorDownloadCosts(): boolean {
+  return backgroundWarmupThrottled() || (!isNativeDesktopWindow() && isCellularConnection());
 }
 
 /** Local native Electron window (excludes remote-shim and SSH server windows). */
@@ -57,8 +62,15 @@ function hiddenPanelsStayCold(): boolean {
   return isMobileDeviceSurface();
 }
 
+/** Fetches a pane nobody has opened yet. Most phone visits open no file, so a phone only stores the editor, without the
+ *  compiled copy a preload would hold, and not over a link that costs. */
+function warmUnseenPane(name: ChunkPrefetchName): Promise<void> {
+  if (name !== 'editor' || !isMobileDeviceSurface()) return fetchChunkGraph(name);
+  return editorDownloadCosts() ? Promise.resolve() : downloadChunkGraph(name);
+}
+
 /** The phone's side-sheet pane chunks, last in the lane and only on a normal
- *  link. The lane only downloads them (modulepreload); each is evaluated on its first open. */
+ *  link. The lane only downloads them; each is evaluated on its first open. */
 export function phoneSheetPaneWarmups(): Array<() => void> {
   if (connectionQuality() !== 'normal') return [];
   const panes: ChunkPrefetchName[] = [
@@ -77,7 +89,7 @@ export function phoneSheetPaneWarmups(): Array<() => void> {
       scheduleBootWarmup({
         id: `module:phone-sheet:${name}`,
         priority: BOOT_WARMUP.phoneSheetPane + index,
-        run: () => fetchChunkGraph(name),
+        run: () => warmUnseenPane(name),
       })
     )
   );
@@ -388,7 +400,7 @@ function useSurfaceChunkWarmup(ready: boolean, workspace: WarmupWorkspace) {
       scheduleBootWarmup({
         id: `chunk:${selection.kind}`,
         priority: BOOT_WARMUP.surfaceChunk + index,
-        run: () => (shown ? prefetchSurfaceForSelection(selection) : fetchChunkGraph(chunk)),
+        run: () => (shown ? prefetchSurfaceForSelection(selection) : warmUnseenPane(chunk)),
       })
     );
     return () => {

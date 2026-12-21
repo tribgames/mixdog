@@ -1,12 +1,14 @@
 // Passages of a reply the user picked to answer: kept per session beside the
 // composer until its next message carries them, as leading `> ` lines.
 import { useSyncExternalStore } from 'react';
+import { holdsUnsentInput } from './unsent-input';
 
 export const MAX_REPLY_QUOTES = 8;
 
 const NONE: readonly string[] = [];
 const quotes = new Map<string, readonly string[]>();
 const listeners = new Set<() => void>();
+holdsUnsentInput(() => quotes.size > 0);
 
 function publish(sessionId: string, next: readonly string[]): void {
   if (next.length) quotes.set(sessionId, next);

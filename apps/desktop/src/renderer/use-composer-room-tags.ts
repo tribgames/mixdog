@@ -15,6 +15,7 @@ import { isInMarkdownCode } from '../../../../packages/protocol-client/src/rows/
 import type { RoomMemberLabel } from './agent-room-parts';
 import { stashComposerTags, takeStashedComposerTags } from './composer-draft';
 import { contentAsking, roomTagCandidates, roomTagTargets, roomTaggedMembers } from './composer-room-ask';
+import { useUnsentInput } from './use-unsent-input';
 
 const TAG_KEYS = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown'];
 
@@ -48,6 +49,7 @@ export function useComposerRoomTags({
   const [tagged, setTagged] = useState<string[]>(() => takeStashedComposerTags(identityScope));
   const taggedRef = useRef(tagged);
   taggedRef.current = tagged;
+  useUnsentInput(() => taggedRef.current.length > 0);
   const taggedScope = useRef(identityScope);
   const [tagDismissed, setTagDismissed] = useState('');
   // The highlighted candidate; ↑/↓ move it, Enter/Tab pick it.

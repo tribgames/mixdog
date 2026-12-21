@@ -13,6 +13,7 @@ import {
   recoveryStateOf,
   replaceRequest,
 } from './image-refusal';
+import { holdsUnsentInput, takingInput } from './unsent-input';
 
 /** One conversation's stored image choices and restore check as every view of it shares them. */
 interface RecoverySnapshot {
@@ -116,11 +117,12 @@ function RecoveryActions({
     const blocker = replacing.current;
     if (!file || !blocker) return;
     const reader = new FileReader();
+    reader.onloadend = holdsUnsentInput(() => true);
     reader.onerror = () => setProblem(t('That file could not be read. Choose another picture.'));
     reader.onload = () => {
       const data = base64OfDataUrl(String(reader.result));
       if (!data) return setProblem(t('That file could not be read. Choose another picture.'));
-      void apply(replaceRequest(blocker, data, file.name));
+      void takingInput(apply(replaceRequest(blocker, data, file.name)));
     };
     reader.readAsDataURL(file);
   }

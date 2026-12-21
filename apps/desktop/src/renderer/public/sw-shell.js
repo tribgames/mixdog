@@ -6,11 +6,24 @@ const SHELL_CHECK_MESSAGE = 'mixdog:shell-check';
 // A page returning to the foreground asks for a fresh document: an installed
 // app kept open is never navigated, so a deploy never reached it otherwise.
 const SHELL_REFRESH_MESSAGE = 'mixdog:shell-refresh';
+// Answers a refresh that ended without a stored release.
+const SHELL_UNAVAILABLE_MESSAGE = 'mixdog:shell-unavailable';
 const MAX_SHELL_ENTRIES = 16;
 const MAX_SHELL_BYTES = 4 * 1024 * 1024;
 const MAX_SHELL_ENTRY_BYTES = 512 * 1024;
 const SHELL_STORED_BYTES_HEADER = 'x-mixdog-shell-bytes';
+// The relay has answered with another document since: its PC no longer takes this release, which opens only while the relay
+// cannot be reached.
+const SHELL_SUPERSEDED_HEADER = 'x-mixdog-shell-superseded';
+// Half of the six connections a browser opens to one host; the running page keeps the others.
+const SHELL_FILE_DOWNLOADS = 3;
 let shellWrites = Promise.resolve();
+/** The release each route is storing now, by document key. */
+const adoptions = new Map();
+/** What each open page last said it runs, by client id. Kept on the device too: the browser ends an idle worker, and the
+ *  pages do not say it again to the next one. */
+const pageReleases = new Map();
+const PAGE_RELEASES_ENTRY = '/__mixdog-app__/page-releases';
 
 // Shared tokens and notification query parameters do not change the shell.
 // Device routes stay distinct; unrelated navigations are not app documents.
@@ -21,6 +34,11 @@ function shellCacheKey(request) {
   url.hash = '';
   if (!url.pathname.endsWith('/')) url.pathname += '/';
   return url.toString();
+}
+
+/** The route an open page belongs to: the version screen reloads through the route's index.html. */
+function pageShellKey(url) {
+  return shellCacheKey(url.replace(/\/index\.html(?=[?#]|$)/, '/'));
 }
 
 // A `no-store` document (the relay's "update your PC" page) answers this
@@ -58,13 +76,43 @@ function offlineFrame() {
   });
 }
 
-function storeShell(cache, key, response, body) {
-  const bytes = new TextEncoder().encode(body).byteLength;
-  if (bytes > MAX_SHELL_ENTRY_BYTES) return Promise.resolve(false);
-  const copy = storableCopy(response);
-  copy.headers.set(SHELL_STORED_BYTES_HEADER, String(bytes));
-  const write = shellWrites.then(async () => {
-    await cache.put(key, copy);
+function queueShellWrite(write) {
+  const done = shellWrites.then(write);
+  shellWrites = done.catch(() => false);
+  return done;
+}
+
+function shellCopy(headers, body, superseded) {
+  const copy = new Headers(headers);
+  // The body here is decoded (see storableCopy).
+  copy.delete('content-encoding');
+  copy.delete('content-length');
+  copy.set(SHELL_STORED_BYTES_HEADER, String(shellBytes(body)));
+  if (superseded) copy.set(SHELL_SUPERSEDED_HEADER, '1');
+  return new Response(body, { headers: copy });
+}
+
+function shellBytes(body) {
+  return new TextEncoder().encode(body).byteLength;
+}
+
+async function storedShell(cache, key) {
+  const response = await cache.match(key, { ignoreVary: true });
+  if (!response) return null;
+  const body = await response.clone().text();
+  return {
+    response,
+    body,
+    version: shellMeta(body, 'mixdog-shell-version'),
+    superseded: response.headers.has(SHELL_SUPERSEDED_HEADER),
+  };
+}
+
+/** `isCurrent` is asked when the write's turn comes: a newer document may have arrived while it waited. */
+function storeShell(cache, key, { headers, body }, isCurrent) {
+  return queueShellWrite(async () => {
+    if (!isCurrent()) return false;
+    await cache.put(key, shellCopy(headers, body, false));
     const keys = await cache.keys();
     let total = 0;
     const rows = [];
@@ -91,8 +139,22 @@ function storeShell(cache, key, response, body) {
     }
     return true;
   });
-  shellWrites = write.catch(() => false);
-  return write;
+}
+
+/** Stops a stored document other than `body` from opening launches. True when there is one. */
+function supersedeShell(cache, key, body) {
+  return queueShellWrite(async () => {
+    const stored = await storedShell(cache, key);
+    if (!stored || stored.body === body) return false;
+    if (!stored.superseded) {
+      try {
+        await cache.put(key, shellCopy(stored.response.headers, stored.body, true));
+      } catch {
+        await cache.delete(key);
+      }
+    }
+    return true;
+  });
 }
 
 function shellMeta(body, name) {
@@ -100,76 +162,189 @@ function shellMeta(body, name) {
   return match ? match[1] : '';
 }
 
-async function announceShellUpdate(version = '') {
+async function announceShellUpdate(key, version) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   for (const client of windows) {
-    client.postMessage({ type: SHELL_UPDATE_MESSAGE, version });
+    if (pageShellKey(client.url) === key) client.postMessage({ type: SHELL_UPDATE_MESSAGE, version });
   }
 }
 
-/** `documentUrl` is the shell's own URL: its asset list is relative, so a
- *  device-route document names /d/<deviceId>/assets/..., exactly what the page
- *  requests and the asset cache keys. */
-async function shellAssetsReady(body, documentUrl) {
-  const assets = shellMeta(body, 'mixdog-shell-assets').split(',').filter(Boolean);
-  // A pre-protocol document has no proof its bootstrap is still available.
-  if (!shellMeta(body, 'mixdog-shell-version') || assets.length === 0) return false;
-  const cache = await caches.open(ASSET_CACHE);
-  for (const asset of assets) {
-    const url = new URL(asset, documentUrl);
-    const key = url.origin === self.location.origin ? hashedAssetKey(url) : null;
-    if (!key) return false;
-    if (!(await cache.match(key, { ignoreVary: true }))) return false;
+/** The files a release needs to open on this device, cache key to address: the modules it lists and what its document links,
+ *  without the desktop app's own and other languages' catalogs. Null when the document proves no such list. `documentUrl` is
+ *  the shell's own URL: the lists are relative, so a device-route document names /d/<deviceId>/assets/..., exactly what the
+ *  page requests and the asset cache keys. */
+async function shellFiles(body, documentUrl) {
+  const listed = shellMeta(body, 'mixdog-shell-assets').split(',').filter(Boolean);
+  if (!shellMeta(body, 'mixdog-shell-version') || listed.length === 0) return null;
+  const language = await notificationLanguage();
+  for (const [link] of body.matchAll(/<link\b[^>]*>/g)) {
+    const attribute = (name) => new RegExp(`\\s${name}="([^"]*)"`).exec(link)?.[1];
+    const href = attribute('href') ?? '';
+    const locale = attribute('data-mixdog-locale');
+    if (!href.startsWith('./assets/') || attribute('data-mixdog-surface') === 'desktop') continue;
+    if (!locale || locale === language) listed.push(href);
   }
-  return true;
+  const files = new Map();
+  for (const path of listed) {
+    const url = new URL(path, documentUrl);
+    const key = url.origin === self.location.origin ? hashedAssetKey(url) : null;
+    if (!key) return null;
+    files.set(key, url.href);
+  }
+  return files;
+}
+
+async function missingFiles(cache, files) {
+  const entries = [...files];
+  // Side by side: the first paint waits for these.
+  const found = await Promise.all(entries.map(([key]) => cache.match(key, { ignoreVary: true })));
+  return entries.filter((_, index) => !found[index]);
+}
+
+async function shellAssetsReady(body, documentUrl) {
+  const files = await shellFiles(body, documentUrl);
+  return files !== null && (await missingFiles(await caches.open(ASSET_CACHE), files)).length === 0;
+}
+
+async function downloadRelease(cache, { files, priority }, isCurrent) {
+  const waiting = await missingFiles(cache, files);
+  const next = async () => {
+    for (let file = waiting.shift(); file && isCurrent(); file = waiting.shift()) {
+      await storeAsset(cache, file[0], file[1], { priority }).catch((error) => {
+        waiting.length = 0;
+        throw error;
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: SHELL_FILE_DOWNLOADS }, next));
+}
+
+/** Stores every file of a release, then its document, then tells the route's open pages. Resolves with the version stored. */
+async function storeRelease(cache, adoption) {
+  const { key, body, priority } = adoption;
+  const isCurrent = () => adoptions.get(key) === adoption;
+  const files = shellBytes(body) > MAX_SHELL_ENTRY_BYTES ? null : await shellFiles(body, key);
+  if (!files) return '';
+  adoption.files = files;
+  const assets = await caches.open(ASSET_CACHE);
+  try {
+    await downloadRelease(assets, adoption, isCurrent);
+  } catch (error) {
+    if (error.gone) {
+      // The relay serves the files of one release only: another one took its place, or this one is broken.
+      const response = await fetchShell(key);
+      if (!response.ok || (await response.clone().text()) === body) throw error;
+      return (await receiveShell(cache, key, response, priority)).adopted;
+    }
+    if (error.name !== 'QuotaExceededError' || !(await trimCache(assets, 0))) throw error;
+    await downloadRelease(assets, adoption, isCurrent);
+  }
+  if (!(await storeShell(cache, key, adoption, isCurrent))) return adoptions.get(key)?.done ?? '';
+  if (adoption.replaces) await announceShellUpdate(key, adoption.version);
+  return adoption.version;
+}
+
+/** Stores a release unless the route is storing it already. Resolves with the version stored, '' for none. */
+function adoptRelease(cache, release) {
+  const { key, body } = release;
+  const running = adoptions.get(key);
+  if (running?.body === body) return running.done;
+  const adoption = { ...release, version: shellMeta(body, 'mixdog-shell-version'), files: new Map() };
+  adoptions.set(key, adoption);
+  // A failed download keeps what arrived; the next launch or return to the foreground takes the rest.
+  adoption.done = storeRelease(cache, adoption)
+    .catch(() => '')
+    .finally(() => {
+      if (adoptions.get(key) === adoption) adoptions.delete(key);
+    });
+  return adoption.done;
+}
+
+/** Takes in a document the relay answered with. By the time this settles, a different stored one opens no more launches;
+ *  `adopted` is the release being stored behind it. */
+async function receiveShell(cache, key, response, priority) {
+  if (!response.ok || response.type !== 'basic') return { adopted: '' };
+  if (isTransientDocument(response)) {
+    adoptions.delete(key);
+    await queueShellWrite(() => cache.delete(key)).catch(() => false);
+    return { adopted: '' };
+  }
+  const body = await response.clone().text();
+  const replaces = await supersedeShell(cache, key, body).catch(() => false);
+  return { adopted: adoptRelease(cache, { key, headers: response.headers, body, replaces, priority }) };
+}
+
+function fetchShell(key) {
+  return fetch(new Request(key, { cache: 'no-cache' }));
 }
 
 // biome-ignore lint/correctness/noUnusedVariables: used by sw.js, which loads this file via importScripts('/sw-shell.js'), and by sw-cache.test.mjs.
 async function shellFirst(request) {
   const key = shellCacheKey(request);
   if (!key) return { response: await fetch(request), maintenance: null };
+  const { pathname } = new URL(request.url);
   const cache = await caches.open(SHELL_CACHE);
-  const hit = await cache.match(key, { ignoreVary: true });
-  const cachedBody = hit ? await hit.clone().text() : null;
-  const refresh = fetch(request).then(async (response) => {
-    if (!response.ok || response.type !== 'basic') return response;
-    if (isTransientDocument(response)) {
-      await cache.delete(key).catch(() => false);
-      return response;
-    }
-    const body = await response.clone().text();
-    // Storage failure must never discard a successful network response.
-    let stored = false;
-    try {
-      stored = await storeShell(cache, key, response, body);
-    } catch {
-      /* quota/private mode */
-    }
-    if (stored && cachedBody !== null && cachedBody !== body) {
-      await announceShellUpdate(shellMeta(body, 'mixdog-shell-version'));
-    }
-    return response;
-  });
-  // Observe rejection while CacheStorage checks are still in flight.
-  const settled = refresh.then(
-    (response) => ({ response }),
-    (error) => ({ error })
-  );
-  // An explicit reload is the version-refusal recovery. Don't answer it
-  // with the same cached client while the matching release is fetched.
-  if (
-    request.cache !== 'reload' &&
-    request.cache !== 'no-cache' &&
-    hit &&
-    (await shellAssetsReady(cachedBody, key).catch(() => false))
-  ) {
-    return { response: hit, maintenance: settled };
-  }
+  const stored = await storedShell(cache, key);
+  // Without its closing slash a route's relative files resolve elsewhere: only the relay's redirect opens it.
+  const usable =
+    stored && pathname.endsWith('/') ? shellAssetsReady(stored.body, key).catch(() => false) : Promise.resolve(false);
+  // `/` is every PC's address, so only the relay knows whose release belongs there. An explicit reload is the
+  // version-refusal recovery: don't answer it with the same cached client while the matching release is fetched.
+  const opens =
+    pathname !== '/' && request.cache !== 'reload' && request.cache !== 'no-cache' && !stored?.superseded
+      ? usable
+      : Promise.resolve(false);
+  const settled = fetch(request)
+    .then(async (response) => ({
+      response,
+      ...(await receiveShell(cache, key, response, (await opens) ? 'low' : 'auto')),
+    }))
+    .catch((error) => ({ error }));
+  if (await opens) return { response: stored.response, maintenance: settled.then((result) => result.adopted) };
   const result = await settled;
-  if (result.response) return { response: result.response, maintenance: null };
+  if (result.response) return { response: result.response, maintenance: result.adopted || null };
   // Offline, a retained shell is still preferable to losing the whole app.
-  if (hit) return { response: hit, maintenance: null };
+  if (await usable) return { response: stored.response, maintenance: null };
   return { response: offlineFrame(), maintenance: null };
+}
+
+/** Every open page of the app with the release it runs, undefined where it has not said. */
+async function openPageReleases() {
+  let known = pageReleases;
+  try {
+    known = new Map([...JSON.parse((await readAppState(PAGE_RELEASES_ENTRY)) || '[]'), ...pageReleases]);
+  } catch {
+    // Unreadable: only what this worker was told counts.
+  }
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return windows.filter((client) => pageShellKey(client.url)).map(({ id }) => [id, known.get(id)]);
+}
+
+function notePageRelease(id, version) {
+  pageReleases.set(id, version);
+  return queueShellWrite(async () =>
+    writeAppState(PAGE_RELEASES_ENTRY, JSON.stringify(await openPageReleases()))
+  ).catch(() => undefined);
+}
+
+/** The files no trim may touch: those of every stored release and of one being stored. Null while an open page runs a release
+ *  the relay may no longer serve: any file of it still here may be one that page has yet to load. */
+// biome-ignore lint/correctness/noUnusedVariables: used by sw.js, which loads this file via importScripts('/sw-shell.js').
+async function retainedFiles() {
+  const cache = await caches.open(SHELL_CACHE);
+  const versions = new Set();
+  const retained = new Set();
+  for (const { url } of await cache.keys()) {
+    const stored = await storedShell(cache, url);
+    if (!stored) continue;
+    if (!stored.superseded) versions.add(stored.version);
+    for (const file of (await shellFiles(stored.body, url))?.keys() ?? []) retained.add(file);
+  }
+  for (const { version, files } of adoptions.values()) {
+    versions.add(version);
+    for (const file of files.keys()) retained.add(file);
+  }
+  return (await openPageReleases()).every(([, version]) => versions.has(version)) ? retained : null;
 }
 
 /** The page may start listening after the refresh finished. Compare its
@@ -182,40 +357,36 @@ self.addEventListener('message', (event) => {
   if (event.data?.type !== SHELL_CHECK_MESSAGE || !event.source?.url) return;
   event.waitUntil(
     (async () => {
-      const url = new URL(event.source.url);
-      if (url.origin !== self.location.origin) return;
-      const cache = await caches.open(SHELL_CACHE);
-      const key = shellCacheKey(url.toString());
+      const { id, url } = event.source;
+      const key = new URL(url).origin === self.location.origin ? pageShellKey(url) : null;
       if (!key) return;
-      const response = await cache.match(key, { ignoreVary: true });
-      if (!response) return;
-      const version = shellMeta(await response.text(), 'mixdog-shell-version');
-      if (version && version !== event.data.version) {
-        event.source.postMessage({ type: SHELL_UPDATE_MESSAGE, version });
+      const noted = notePageRelease(id, event.data.version);
+      const stored = await storedShell(await caches.open(SHELL_CACHE), key);
+      if (
+        stored?.version &&
+        !stored.superseded &&
+        stored.version !== event.data.version &&
+        (await shellAssetsReady(stored.body, key))
+      ) {
+        event.source.postMessage({ type: SHELL_UPDATE_MESSAGE, version: stored.version });
       }
+      await noted;
+      // The last page of an older release may just have gone.
+      await scheduleAssetCacheTrim(await caches.open(ASSET_CACHE));
     })().catch(() => undefined)
   );
 });
 
 /** A missing lazy chunk after a release is not a reusable cache entry.
- *  Refresh the owner's shell and let the page choose a safe reload moment. */
+ *  Store the owner's current release and let the page choose a safe reload moment. */
 async function recoverMissingAsset(clientId) {
   if (!clientId) return;
   const client = await self.clients.get(clientId);
   if (!client?.url) return;
-  const url = new URL(client.url);
-  if (url.origin !== self.location.origin) return;
-  const key = shellCacheKey(url.toString());
+  const key = new URL(client.url).origin === self.location.origin ? pageShellKey(client.url) : null;
   if (!key) return;
-  const response = await fetch(new Request(url.toString(), { cache: 'no-cache' }));
-  if (!response.ok || response.type !== 'basic' || isTransientDocument(response)) return;
-  const body = await response.clone().text();
-  const cache = await caches.open(SHELL_CACHE);
-  try {
-    if (!(await storeShell(cache, key, response, body))) return;
-  } catch {
-    return;
-  }
-  const version = shellMeta(body, 'mixdog-shell-version');
-  if (version) client.postMessage({ type: SHELL_UPDATE_MESSAGE, version });
+  const version = await fetchShell(key)
+    .then(async (response) => (await receiveShell(await caches.open(SHELL_CACHE), key, response, 'low')).adopted)
+    .catch(() => '');
+  client.postMessage(version ? { type: SHELL_UPDATE_MESSAGE, version } : { type: SHELL_UNAVAILABLE_MESSAGE });
 }

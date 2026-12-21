@@ -9,6 +9,7 @@ import { stashedComposerDraft } from './composer-draft.ts';
 import { remoteCallTimeoutError } from './remote-call-deadline.ts';
 import { remoteConnectionInterruptedError } from './remote-connection-state.ts';
 import { watchLocalCoreLink } from './local-core-link.ts';
+import { hasUnsentInput } from './unsent-input.ts';
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -189,6 +190,7 @@ async function withDictation(
   }
   expose('window', dom.window);
   expose('document', dom.window.document);
+  for (const key of ['HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement']) expose(key, dom.window[key]);
   expose('navigator', {
     mediaDevices: {
       getUserMedia: (constraints) => {
@@ -261,7 +263,8 @@ async function withDictation(
       onTranscriptSubmit: (text, take) => {
         ctx.submissions += 1;
         ctx.submitted = text;
-        take.settle(true);
+        if (ctx.holdSend) ctx.settleSend = take.settle;
+        else take.settle(true);
         resolveTranscript();
       },
     });
@@ -354,6 +357,69 @@ for (const submitOnStop of [false, true]) {
     });
   });
 }
+
+test('a take holds a reload from the tap until its words have landed', async () => {
+  await withDictation({}, async (ctx) => {
+    assert.equal(hasUnsentInput(), false);
+    let starting;
+    await act(async () => {
+      starting = ctx.hook.toggleDictation();
+    });
+    assert.equal(ctx.hook.dictationState, 'preparing');
+    assert.equal(hasUnsentInput(), true, 'the mic is opening');
+    await act(async () => {
+      ctx.resolveMic(ctx.stream);
+      await starting;
+    });
+    await ctx.fireStart();
+    assert.equal(ctx.hook.dictationState, 'recording');
+    assert.equal(hasUnsentInput(), true);
+    ctx.holdTranscript();
+    await act(async () => {
+      await ctx.hook.toggleDictation();
+      await ctx.transcriptAsked;
+    });
+    assert.equal(ctx.hook.dictationState, 'transcribing');
+    assert.equal(hasUnsentInput(), true);
+    await act(async () => {
+      ctx.releaseTranscript();
+      await ctx.transcriptReady;
+      await tick();
+    });
+    assert.equal(ctx.draft, 'first words');
+    assert.equal(hasUnsentInput(), false, 'the words are the draft’s now');
+  });
+});
+
+test('a discarded take holds no reload', async () => {
+  await withDictation({}, async (ctx) => {
+    await ctx.openMic();
+    await ctx.fireStart();
+    assert.equal(hasUnsentInput(), true);
+    await act(async () => {
+      ctx.hook.cancelDictation();
+      await tick();
+    });
+    assert.equal(hasUnsentInput(), false);
+  });
+});
+
+test('a take whose words wait to be sent holds a reload until they are', async () => {
+  await withDictation({}, async (ctx) => {
+    ctx.holdSend = true;
+    await ctx.openMic();
+    await ctx.fireStart();
+    await act(async () => {
+      ctx.hook.stopDictationAndSend();
+      await ctx.transcriptReady;
+      await tick();
+    });
+    assert.equal(ctx.submitted, 'first words');
+    assert.equal(hasUnsentInput(), true);
+    await act(async () => ctx.settleSend(true));
+    assert.equal(hasUnsentInput(), false);
+  });
+});
 
 // The local model heard 24 kbps Opus through the browser's noise suppressor.
 test('the browser mic records unsuppressed speech at a transparent bitrate', async () => {

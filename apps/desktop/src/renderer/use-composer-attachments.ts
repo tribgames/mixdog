@@ -54,6 +54,7 @@ import { useComposerFileDrop } from './use-composer-file-drop';
 import { isSshConnectionWindow } from './desktop-connection';
 import { serverUploadScope } from './server-file-transfer';
 import { uploadFilesToServer } from './server-transfers';
+import { useUnsentInput } from './use-unsent-input';
 
 /** Insert a token at the caret, keep the draft mirror current, restore focus
  *  behind the caret and leave any history walk. `landing`: a load writes it as it ends (the path of a file it could not
@@ -464,6 +465,7 @@ export function useComposerAttachments({
   const unreadable = useRef(new Set<string>());
   const pendingLoads = useRef(0);
   const [pendingLoadCount, setPendingLoadCount] = useState(0);
+  useUnsentInput(() => attachmentsRef.current.length > 0 || pendingLoads.current > 0);
 
   const trackPending = useCallback(
     async (count: number, run: (abandoned: () => boolean, signal: AbortSignal) => Promise<void>) => {

@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { subscribeShellUpdate } from './shell-update-state';
+import { isElectronRenderer } from './remote-ui-projection';
+import { reloadForShellUpdate, subscribeShellUpdate } from './shell-update-state';
+import { hasUnsentInput } from './unsent-input';
 
 /** How long the app has to sit untouched before a reload interrupts a VISIBLE
  *  screen. Off screen there is nothing to interrupt. */
@@ -12,8 +14,8 @@ interface ShellReloadState {
   busy: boolean;
   /** The app is not on screen. */
   hidden: boolean;
-  /** Focus sits in an editor holding text that was never sent. */
-  editing: boolean;
+  /** The user has put in something that was neither sent nor saved. */
+  unsent: boolean;
   /** Milliseconds since the last pointer or key event. */
   idleFor: number;
   idleThreshold?: number;
@@ -25,14 +27,14 @@ export function shellReloadDelay({
   pending,
   busy,
   hidden,
-  editing,
+  unsent,
   idleFor,
   idleThreshold = SHELL_RELOAD_IDLE_MS,
 }: ShellReloadState): number | null {
   if (!pending) return null;
-  // Unsent text is state the reload would discard; its end re-runs this
-  // decision, so it needs no timer of its own.
-  if (editing) return null;
+  // The reload would discard what is unsent. The tap that sends or discards it
+  // is seen before it has done so, so the pause after it decides once more.
+  if (unsent) return hidden || idleFor >= idleThreshold ? null : idleThreshold - idleFor;
   // Off screen there is nothing to interrupt: a turn runs on the desktop and
   // the reloaded app resumes its view. Waiting for every turn to end kept a
   // phone on the previous build for as long as any agent was working.
@@ -40,20 +42,6 @@ export function shellReloadDelay({
   if (busy) return null;
   if (idleFor >= idleThreshold) return 0;
   return idleThreshold - idleFor;
-}
-
-/** Unsent text, not merely focus: a phone leaves focus parked in the composer
- *  when the app goes to the background, and an empty composer loses nothing. */
-function editingUnsentText(): boolean {
-  const active = typeof document === 'undefined' ? null : document.activeElement;
-  if (!active) return false;
-  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
-    return active.value.trim().length > 0;
-  }
-  if (active instanceof HTMLElement && active.isContentEditable) {
-    return (active.textContent ?? '').trim().length > 0;
-  }
-  return false;
 }
 
 export function useShellUpdateReload({
@@ -72,27 +60,27 @@ export function useShellUpdateReload({
   reloadRef.current = reload;
 
   useEffect(() => {
-    // Electron has no worker, so nothing here ever fires there.
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return undefined;
+    // The desktop window has no worker to bring it a release, though its navigator offers one.
+    if (typeof window === 'undefined' || typeof navigator === 'undefined' || isElectronRenderer()) return undefined;
     if (!('serviceWorker' in navigator)) return undefined;
     let timer = 0;
     let settled = false;
 
     const decide = (): void => {
-      if (settled) return;
+      if (settled || !pending.current) return;
       window.clearTimeout(timer);
       const delay = shellReloadDelay({
-        pending: pending.current,
+        pending: true,
         busy,
         hidden: document.visibilityState === 'hidden',
-        editing: editingUnsentText(),
+        unsent: hasUnsentInput(),
         idleFor: Date.now() - lastInteraction.current,
       });
       if (delay === null) return;
       if (delay === 0) {
-        settled = true;
         if (reloadRef.current) reloadRef.current();
-        else window.location.reload();
+        else if (!reloadForShellUpdate()) return;
+        settled = true;
         return;
       }
       timer = window.setTimeout(decide, delay);

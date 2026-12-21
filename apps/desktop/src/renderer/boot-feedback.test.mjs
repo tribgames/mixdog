@@ -188,6 +188,35 @@ test('errors raised after the app has started are not collected for the start-up
   }
 });
 
+test('a file that fails to load reloads the page only when that takes no unsent input with it', async () => {
+  const h = harness();
+  try {
+    h.document.getElementById('root').append(h.document.createElement('main'));
+    await Promise.resolve();
+    let recoveries = 0;
+    h.dom.window.caches = {
+      delete: () => {
+        recoveries += 1;
+        return new Promise(() => undefined);
+      },
+    };
+    let unsent = true;
+    h.dom.window.mixdogHasUnsentInput = () => unsent;
+    const link = h.document.createElement('link');
+    link.href = 'https://mixdog.test/assets/gone.js';
+    h.document.head.append(link);
+    const fail = () => link.dispatchEvent(new h.dom.window.Event('error'));
+    fail();
+    assert.equal(recoveries, 0);
+    assert.equal(h.pending(400), 0, 'nor does the start-up dialog cover it');
+    unsent = false;
+    fail();
+    assert.equal(recoveries, 1, 'the next failure recovers as before');
+  } finally {
+    h.dom.window.close();
+  }
+});
+
 test('installed iOS keeps the first-paint gate until the thirty-second fallback', () => {
   const h = harness(true);
   try {

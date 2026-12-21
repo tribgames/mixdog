@@ -18,6 +18,7 @@ const { agentGreetingKickoff, greetNewAgent } = await import('./agent-greeting.t
 const { isSessionPreviewNoise } = await import(
   '../shared/core-src/runtime/agent/orchestrator/runtime-core/session-text.mjs'
 );
+const { hasUnsentInput } = await import('./unsent-input.ts');
 test.after(() => dom.window.close());
 
 const models = [{ provider: 'openai', model: 'test-model', display: 'Test model', effortOptions: [] }];
@@ -300,6 +301,28 @@ test('a state row shows the drop zone only for an accepted image file and refuse
   assert.equal(busy.defaultPrevented, false, 'a disabled row takes nothing');
   assert.equal(row().hasAttribute('data-drag-invalid'), true);
   assert.deepEqual(bubbled, [], 'no drag over a row reaches the pane, taken or refused');
+});
+
+test('a picked face or instruction file holds a reload while it is read', async (t) => {
+  const face = Promise.withResolvers();
+  const text = Promise.withResolvers();
+  await renderForm(t, { prepareImage: () => face.promise });
+  await act(async () => dialog().querySelectorAll('.agent-create-segments > button')[1].click());
+  const pick = (selector, file) => {
+    const input = dialog().querySelector(`${selector} input[type="file"]`);
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    return act(async () => input.dispatchEvent(new dom.window.Event('change', { bubbles: true })));
+  };
+  assert.equal(hasUnsentInput(), false);
+  await pick('.agent-avatar-state[data-state="idle"]', { type: 'image/gif', size: 6, name: 'idle.gif' });
+  assert.equal(hasUnsentInput(), true);
+  await act(async () => face.reject(new Error('not a picture')));
+  assert.equal(hasUnsentInput(), false, 'an unreadable one holds nothing');
+  await pick('.agent-instruction-editor[data-kind="persona"]', { name: 'me.md', size: 2, text: () => text.promise });
+  assert.equal(hasUnsentInput(), true);
+  await act(async () => text.resolve('hi'));
+  assert.equal(dialog().querySelector('textarea[aria-label="PERSONA.md"]').value, 'hi');
+  assert.equal(hasUnsentInput(), false, 'the form is in no dialog with a box here');
 });
 
 test('"성격과 일하는 방식" expands to PERSONA.md (empty) and AGENT.md (default body); files load into the right editor', async (t) => {

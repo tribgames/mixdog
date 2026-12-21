@@ -247,6 +247,44 @@ test('Back on the service worker’s offline frame asks for the PC list, never l
   }
 });
 
+test('a PC page opened in the app requests its first screen before its bundle runs, and shows no launch cover', () => {
+  const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const { appendUserAgent } = JSON.parse(read('../capacitor.config.json')) as { appendUserAgent: string };
+  const dom = new JSDOM(
+    '<!doctype html><head><meta name="viewport" content="width=device-width"><template id="mixdog-first-screen">' +
+      '<link rel="stylesheet" href="./app.css"><link rel="modulepreload" crossorigin href="./bootstrap.js">' +
+      '</template></head><div id="root"></div>',
+    { url: HOST, runScripts: 'outside-only' }
+  );
+  // Closing the window changes the document its own observer still watches.
+  const observers: MutationObserver[] = [];
+  const Observer = dom.window.MutationObserver;
+  dom.window.MutationObserver = class extends Observer {
+    constructor(callback: MutationCallback) {
+      super(callback);
+      observers.push(this);
+    }
+  };
+  try {
+    Object.defineProperty(dom.window.navigator, 'userAgent', {
+      value: `Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) Chrome/131 Mobile ${appendUserAgent}`,
+    });
+    (dom.window as unknown as { eval(source: string): void }).eval(read('../../desktop/src/renderer/public/boot.js'));
+    const { document } = dom.window;
+    assert.deepEqual(
+      [...document.head.querySelectorAll('link')].map((link) => [link.rel, link.href]),
+      [
+        ['preload', `${HOST}app.css`],
+        ['modulepreload', `${HOST}bootstrap.js`],
+      ]
+    );
+    assert.equal(document.documentElement.hasAttribute('data-mixdog-booting'), false);
+  } finally {
+    for (const observer of observers) observer.disconnect();
+    dom.window.close();
+  }
+});
+
 test('a rapid double tap on the saved-PC list opens only the first-tapped PC', async () => {
   const b = await offlineList();
   const [desk, office] = [...b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')];

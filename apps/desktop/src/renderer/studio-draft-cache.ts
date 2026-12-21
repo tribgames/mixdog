@@ -10,6 +10,7 @@ import {
   type StudioClip,
   type StudioOptions,
 } from './studio-support';
+import { holdsUnsentInput } from './unsent-input';
 
 const DRAFT_METADATA_KEY = 'mixdog.studio-draft.v1';
 const ROUTE_PREFERENCE_KEY = 'mixdog.studio-route.v1';
@@ -252,6 +253,15 @@ async function mutateReferenceStore(mutate: (store: IDBObjectStore) => void): Pr
 }
 
 const memoryReferences = new Map<string, unknown>();
+
+// A remote surface keeps the draft in memory only, the pane open or closed.
+holdsUnsentInput(
+  () =>
+    isRemoteContentSurface() &&
+    (Boolean(readStudioDraftMetadata()?.prompt.trim()) ||
+      normalizeStudioReferences(memoryReferences.get(DRAFT_REFERENCES_KEY)).length > 0 ||
+      normalizeStudioClips(memoryReferences.get(DRAFT_CLIPS_KEY)).length > 0)
+);
 
 // A remote surface keeps each work's pictures and mask in memory only. They only rebuild a Regenerate, so they
 // share one draft picture's limit and the oldest go first, except the works open now and the work written last.

@@ -5,6 +5,7 @@ import { paneActiveSelection } from '../pane-layout';
 import type { usePaneWorkspace } from '../pane-workspace-state';
 import type { EditorSaveHandle } from '../use-pane-tab-close';
 import type { useAppShellPanels } from '../use-app-shell-panels';
+import { useUnsentInput } from '../use-unsent-input';
 
 export interface UseAppEditorStateOptions {
   paneWorkspace: ReturnType<typeof usePaneWorkspace>;
@@ -54,6 +55,7 @@ export function useAppEditorState({
   );
 
   const [dirtyFileKeys, setDirtyFileKeys] = useState<ReadonlySet<string>>(() => new Set());
+  useUnsentInput(() => dirtyFileKeys.size > 0);
   const editorSaveHandles = useRef(new Map<string, EditorSaveHandle>());
 
   const { pinTabByKey: pinPaneTabByKey } = paneWorkspace;

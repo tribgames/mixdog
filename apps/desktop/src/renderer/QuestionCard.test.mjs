@@ -26,6 +26,7 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { QuestionCard } = await import('./QuestionCard.tsx');
 const { setQuestionConfirm } = await import('./question-confirm-preference.ts');
+const { hasUnsentInput } = await import('./unsent-input.ts');
 
 const questions = [
   {
@@ -64,6 +65,19 @@ async function mount(render) {
     done: () => act(async () => root.unmount()),
   };
 }
+
+test('an answer picked but not sent holds a reload until it is taken back or its question is gone', async () => {
+  const ui = await mount(React.createElement(QuestionCard, { questions, resolve: async () => true }));
+  const option = ui.doc.querySelector('.question-option');
+  assert.equal(hasUnsentInput(), false);
+  await ui.click(option);
+  assert.equal(hasUnsentInput(), true);
+  await ui.click(option);
+  assert.equal(hasUnsentInput(), false);
+  await ui.click(option);
+  await ui.done();
+  assert.equal(hasUnsentInput(), false);
+});
 
 test('step buttons: a multi-select advances by click, Previous goes back, the last question sends', async () => {
   const decisions = [];

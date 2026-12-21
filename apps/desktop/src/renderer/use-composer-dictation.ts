@@ -28,6 +28,7 @@ import { isRemoteConnectionInterruptedError, REMOTE_CONNECTION_READY_EVENT } fro
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { useSurfaceActive } from './surface-activity';
+import { holdsUnsentInput } from './unsent-input';
 
 // `preparing` runs from the tap until audio is actually captured: a phone
 // takes a noticeable moment to open the mic, and words spoken before capture
@@ -429,6 +430,7 @@ export function useComposerDictation({
     setDictationError('');
     const attempt = { cancelled: false };
     dictationAttempt.current = attempt;
+    const releaseAttempt = holdsUnsentInput(() => true);
     let opened: MediaStream | null = null;
     try {
       // Installation status is already refreshed on mount and runtime changes.
@@ -590,11 +592,13 @@ export function useComposerDictation({
             // go to the send, never through the editor first.
             if (session.submitOnStop && onTranscriptSubmit) {
               handedOff = true;
+              const releaseWords = holdsUnsentInput(() => true);
               let settled = false;
               onTranscriptSubmit(text, {
                 settle: (sent) => {
                   if (settled) return;
                   settled = true;
+                  releaseWords();
                   if (!sent) land(text);
                   if (transcription.current === run) {
                     transcription.current = null;
@@ -625,9 +629,10 @@ export function useComposerDictation({
               setDictationState('idle');
             }
           }
-        })();
+        })().finally(releaseTake);
       };
       recorder.start();
+      const releaseTake = holdsUnsentInput(() => true);
       dictationSession.current = session;
       latestTake.current = session;
       if (native) native.onlevel = (rms) => easeLevel(dictationLevelRef, rms);
@@ -643,6 +648,7 @@ export function useComposerDictation({
       showNotice(message, 'error');
       setDictationState('idle');
     } finally {
+      releaseAttempt();
       if (dictationAttempt.current === attempt) dictationAttempt.current = null;
     }
   }, [

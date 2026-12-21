@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { isRemoteContentSurface } from './remote-conversation-privacy';
+import { holdsUnsentInput } from './unsent-input';
 import type { VisualizePaneKind, VisualizePaneView } from '../shared/visualize';
 import {
   formatVisualizeTime,
@@ -317,6 +318,7 @@ function store(map: Map<string, VisualizeFeedback>): void {
 }
 
 let feedback = storedFeedback();
+holdsUnsentInput(() => feedback.size > 0);
 const listeners = new Set<() => void>();
 let sequence = lastPinNumber(feedback);
 

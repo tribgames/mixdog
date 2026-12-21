@@ -34,3 +34,33 @@ test('a pane is downloaded with preload links and never imported', async () => {
     restore();
   }
 });
+
+test('a pane can be stored without a preload link: nothing of it is compiled', async () => {
+  const requests = [];
+  const { restore } = installTestDom(null, {
+    html: '<!doctype html><html><head></head><body></body></html>',
+    actEnvironment: false,
+    globals: {
+      fetch: async (url, init) => {
+        const request = { url, priority: init?.priority, read: false };
+        requests.push(request);
+        if (url.endsWith('missing.js')) throw new TypeError('Failed to fetch');
+        return { arrayBuffer: async () => (request.read = true) };
+      },
+    },
+  });
+  try {
+    const { downloadChunkGraph } = await import(`./chunk-prefetch.ts?stored=${Date.now()}`);
+    const files = { editor: ['assets/missing.js', 'assets/monaco.js', 'assets/monaco.css'] };
+    await downloadChunkGraph('editor', files);
+    await downloadChunkGraph('editor', files);
+    assert.deepEqual(requests, [
+      { url: './assets/missing.js', priority: 'low', read: false },
+      { url: './assets/monaco.js', priority: 'low', read: true },
+      { url: './assets/monaco.css', priority: 'low', read: true },
+    ]);
+    assert.equal(document.querySelectorAll('link').length, 0);
+  } finally {
+    restore();
+  }
+});

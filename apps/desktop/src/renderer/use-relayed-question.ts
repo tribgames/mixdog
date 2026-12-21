@@ -3,7 +3,14 @@ import type { DesktopPromptContent, DesktopSubmitOptions, ToolApprovalDecision }
 import { useHandoffTarget } from './agent-task-line';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
-import { approvalQuestions, buildAnswers, questionAwareSubmit, type QuestionDraft } from './question-card-logic';
+import {
+  approvalQuestions,
+  buildAnswers,
+  questionAwareSubmit,
+  type QuestionDraft,
+  questionDraftAnswered,
+} from './question-card-logic';
+import { useUnsentInput } from './use-unsent-input';
 
 type ComposerSubmit<R> = (content: DesktopPromptContent, options?: DesktopSubmitOptions) => Promise<R>;
 
@@ -18,6 +25,7 @@ export function useRelayedQuestion(
   const relayQuestion = hasOwnApproval ? undefined : relayPending[0];
   const relayId = String(relayQuestion?.id ?? '');
   const relayDrafts = useRef<QuestionDraft[]>([]);
+  useUnsentInput(() => relayDrafts.current.some(questionDraftAnswered));
   const relayDraftsId = useRef('');
   if (relayDraftsId.current !== relayId) {
     relayDraftsId.current = relayId;

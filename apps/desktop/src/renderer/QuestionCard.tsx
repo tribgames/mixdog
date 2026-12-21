@@ -28,6 +28,7 @@ import {
   type QuestionState,
 } from './question-card-logic';
 import { useConversationReleaseHold } from './conversation-release';
+import { useUnsentInput } from './use-unsent-input';
 
 type QuestionDecision = { approved: boolean; reason?: string; answers?: QuestionAnswer[] };
 
@@ -127,7 +128,9 @@ export function QuestionCard({
   if (draftsRef) draftsRef.current = stateRef.current.drafts;
   // Picks or a typed answer not sent yet keep the conversation: every card
   // answers for itself, a handed-off session's card included.
-  useConversationReleaseHold(() => stateRef.current.drafts.some(questionDraftAnswered));
+  const answered = () => stateRef.current.drafts.some(questionDraftAnswered);
+  useConversationReleaseHold(answered);
+  useUnsentInput(answered);
   const apply = useCallback(
     (action: QuestionAction) => {
       stateRef.current = questionReducer(stateRef.current, action);

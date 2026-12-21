@@ -5,6 +5,7 @@
 // claim token. This module trades that token for real File objects and holds
 // them until the composer on screen takes them.
 import { useEffect, useRef } from 'react';
+import { holdsUnsentInput, takingInput } from './unsent-input';
 
 /** Mirrors public/sw.js. A worker is a standalone script that cannot import
  *  renderer modules, so both carry these names and a test asserts they agree. */
@@ -109,6 +110,7 @@ export async function readSharedIntake(environment: SharedIntakeEnvironment = {}
 // arrives before any composer mounts simply waits here.
 let pending: SharedIntake | null = null;
 const listeners = new Set<() => void>();
+holdsUnsentInput(() => pending !== null);
 
 export function publishSharedIntake(intake: SharedIntake | null): void {
   if (!intake || (!intake.files.length && !intake.text)) return;
@@ -147,8 +149,6 @@ export function useSharedIntakeBoot(): void {
   useEffect(() => {
     if (claimed.current) return;
     claimed.current = true;
-    void readSharedIntake()
-      .then(publishSharedIntake)
-      .catch(() => undefined);
+    void takingInput(readSharedIntake().then(publishSharedIntake)).catch(() => undefined);
   }, []);
 }

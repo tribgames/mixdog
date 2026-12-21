@@ -37,6 +37,7 @@ const { createRoot } = await import('react-dom/client');
 const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
 const { transcriptRowNode } = await import('./conversation-support.tsx');
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
+const { hasUnsentInput } = await import('./unsent-input.ts');
 
 const questions = [
   {
@@ -106,6 +107,25 @@ async function mountRows(first) {
     done: () => act(async () => root.unmount()),
   };
 }
+
+test('a pick whose card is out of the list still holds a reload, until its question is over', async () => {
+  const toolApproval = { id: 'ap-held', kind: 'question', toolCallId: 'held', args: { questions } };
+  const asked = { sessionId: 's', busy: true, items: [askUser('held', null)], toolApproval };
+  const ui = await mountRows(asked);
+  try {
+    await act(async () =>
+      ui.doc.querySelector('.question-option').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    );
+    assert.equal(hasUnsentInput(), true);
+    await ui.show({ ...asked, items: [] });
+    assert.equal(ui.doc.querySelector('.question-card'), null);
+    assert.equal(hasUnsentInput(), true);
+    await ui.show({ ...asked, items: [], toolApproval: undefined });
+    assert.equal(hasUnsentInput(), false);
+  } finally {
+    await ui.done();
+  }
+});
 
 test('a question paints nothing before its card, and the card names no title the model did not give', async () => {
   const bare = [{ question: 'Which?', header: '  ', options: [{ label: 'A', description: '' }] }];

@@ -15,6 +15,7 @@ export type ChunkPrefetchName =
   | `sidebar:${'projects' | 'workflows' | 'extensions' | 'skills' | 'schedules' | 'webhooks'}`;
 
 const requested = new Set<string>();
+const downloaded = new Set<string>();
 let lists: Readonly<Record<string, readonly string[]>> = chunkFiles;
 
 function preloadLink(file: string): Promise<void> | null {
@@ -50,8 +51,27 @@ export function fetchChunkGraph(
   return Promise.all(pending).then(() => undefined);
 }
 
+/** Stores every file of `name` for its first import and compiles none, one file at a time behind the page's own requests. */
+export async function downloadChunkGraph(
+  name: ChunkPrefetchName,
+  files: Readonly<Record<string, readonly string[]>> = lists
+): Promise<void> {
+  for (const file of files[name] ?? []) {
+    if (requested.has(file) || downloaded.has(file)) continue;
+    downloaded.add(file);
+    try {
+      const response = await fetch(`./${file}`, { priority: 'low' });
+      // The browser keeps only a file that was read to its end.
+      await response.arrayBuffer();
+    } catch {
+      /* the later import requests it again */
+    }
+  }
+}
+
 /** Test seam: the built lists, which tests (like the dev server) otherwise lack. */
 export function _setChunkFilesForTest(next: Readonly<Record<string, readonly string[]>>): void {
   lists = next;
   requested.clear();
+  downloaded.clear();
 }

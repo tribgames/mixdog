@@ -226,7 +226,8 @@ try {
 } catch (error) {
   /* storage this origin cannot read holds no direct-connect mark */
 }
-if (mixdogInstalledApp) {
+// The Mixdog phone app's web view reports neither mark, so it skips the gate below; its first screen is the same.
+if (mixdogInstalledApp || /MixdogApp\//.test(navigator.userAgent)) {
   const mixdogHintHost = document.getElementById('mixdog-first-screen');
   const mixdogHints = mixdogHintHost && mixdogHintHost.content ? mixdogHintHost.content.querySelectorAll('link') : [];
   // Locale chunks stay inert in the template; only this device's catalog
@@ -237,8 +238,11 @@ if (mixdogInstalledApp) {
     if (mixdogHintLocale && mixdogHintLocale !== mixdogUiLanguage) continue;
     if (mixdogHint.hasAttribute('data-mixdog-surface')) continue;
     const mixdogLink = document.createElement('link');
-    mixdogLink.rel = mixdogHint.getAttribute('rel');
-    if (mixdogHint.hasAttribute('crossorigin')) mixdogLink.crossOrigin = 'anonymous';
+    // With no gate over the first paint a style applied this early would show: it is only fetched, as the bundle asks for it.
+    const mixdogFetchOnly = !mixdogInstalledApp && mixdogHint.getAttribute('rel') === 'stylesheet';
+    mixdogLink.rel = mixdogFetchOnly ? 'preload' : mixdogHint.getAttribute('rel');
+    if (mixdogFetchOnly) mixdogLink.setAttribute('as', 'style');
+    if (mixdogFetchOnly || mixdogHint.hasAttribute('crossorigin')) mixdogLink.crossOrigin = 'anonymous';
     if (mixdogHint.hasAttribute('fetchpriority')) {
       mixdogLink.setAttribute('fetchpriority', mixdogHint.getAttribute('fetchpriority'));
     }
@@ -246,6 +250,8 @@ if (mixdogInstalledApp) {
     mixdogLink.href = new URL(mixdogHint.getAttribute('href'), document.baseURI).href;
     document.head.appendChild(mixdogLink);
   }
+}
+if (mixdogInstalledApp) {
   const mixdogGate = document.createElement('style');
   mixdogGate.id = 'mixdog-boot-gate';
   // Colours: --mx-window-band of each theme in desktop/01-tokens.css.
@@ -408,7 +414,8 @@ if (mixdogInstalledApp) {
         // Safari keeps sessionStorage for weeks, so the recovery record is keyed by the failed URL, not the tab.
         try {
           const failedUrl = String(target.src || target.href);
-          if (sessionStorage.getItem('mixdog.shell-recovered') !== failedUrl && window.caches) {
+          const unsent = window.mixdogHasUnsentInput && window.mixdogHasUnsentInput();
+          if (!unsent && sessionStorage.getItem('mixdog.shell-recovered') !== failedUrl && window.caches) {
             sessionStorage.setItem('mixdog.shell-recovered', failedUrl);
             caches.delete('mixdog-shell-v1').then(() => {
               location.reload();

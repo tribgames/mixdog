@@ -45,6 +45,7 @@ import {
 } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { namedFileType, scheduleVideoPosterFallback, studioReferenceName } from './studio-pane-support';
+import { takingInput } from './unsent-input';
 
 /** A picked file's bytes in base64 and its data URL. */
 function readDataUrl(file: File): Promise<string> {
@@ -504,8 +505,8 @@ export function createStudioGenerationActions({
 
   return {
     addAssetClip,
-    addDroppedFiles,
-    addFiles,
+    addDroppedFiles: (...dropped: Parameters<typeof addDroppedFiles>) => takingInput(addDroppedFiles(...dropped)),
+    addFiles: (...picked: Parameters<typeof addFiles>) => takingInput(addFiles(...picked)),
     addItems,
     cancel,
     dismissJob,

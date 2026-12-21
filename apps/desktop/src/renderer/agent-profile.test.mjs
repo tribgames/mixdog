@@ -25,6 +25,7 @@ import {
   toolModulesSource,
   type,
 } from './agent-profile-fixtures.mjs';
+import { hasUnsentInput } from './unsent-input.ts';
 
 test.after(() => dom.window.close());
 
@@ -69,6 +70,21 @@ test('the profile shows its hero and a folded Appearance section; Save and Cance
   );
   await act(async () => button('Cancel').click());
   assert.equal(document.querySelector('.agent-profile-footer'), null, 'Cancel puts the stored profile back');
+});
+
+test('a changed profile holds a reload until it is saved or cancelled', async (t) => {
+  const render = harness(t);
+  const { api } = fakeApi(WATCHER);
+  await render(
+    React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api, models })
+  );
+  await settle();
+  await openLook();
+  assert.equal(hasUnsentInput(), false);
+  await act(async () => document.querySelector('[data-color="#f2c94c"]').click());
+  assert.equal(hasUnsentInput(), true);
+  await act(async () => button('Cancel').click());
+  assert.equal(hasUnsentInput(), false);
 });
 
 test('the profile edit saves the face, persona and model through saveAgentDefinition', async (t) => {

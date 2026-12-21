@@ -7,10 +7,16 @@ type BundleOutput = {
   name?: string;
   fileName: string;
   isEntry?: boolean;
+  facadeModuleId?: string | null;
   imports?: string[];
   code?: string;
   source?: string | Uint8Array;
 };
+
+/** The build's other pages (desktop pet, live-view sender, transport peer) are desktop windows no phone ever requests: a
+ *  release listing them would never be complete on one. */
+const isAppEntry = (output: BundleOutput): boolean =>
+  output.isEntry === true && /(?:^|[\\/])index\.html$/i.test(output.facadeModuleId ?? 'index.html');
 
 /** Vite copies public files without passing them through Rollup's bundle. */
 function publicFiles(dir: string, prefix = ''): [string, string][] {
@@ -34,7 +40,7 @@ export function stampRendererShell(html: string, bundle: Record<string, BundleOu
   for (const output of Object.values(bundle)) {
     if (
       output.type === 'chunk' &&
-      (output.isEntry || ['bootstrap', 'remote-shim', 'i18n', 'mobile-surface'].includes(output.name ?? ''))
+      (isAppEntry(output) || ['bootstrap', 'remote-shim', 'i18n', 'mobile-surface'].includes(output.name ?? ''))
     ) {
       visit(output.fileName);
     }
