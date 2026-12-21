@@ -1044,6 +1044,56 @@ test("the island and the composer changing height never resize the transcript's 
   assert.deepEqual(problems, []);
 });
 
+test('IME composition that keeps the line count at a fractional chat scale moves neither the composer field nor the tail', async (t) => {
+  const { p } = await streamingPane(t);
+  // Large chat text (chat-text-size-preference.ts): one line keeps the field's 42px floor, two lay out at 69.6px.
+  await p.run(() => document.documentElement.style.setProperty('--mx-chat-scale', '1.15'));
+  await p.page.focus('form.composer textarea');
+  await p.page.keyboard.type('a');
+  await p.page.keyboard.down('Shift');
+  await p.page.keyboard.press('Enter');
+  await p.page.keyboard.up('Shift');
+  await p.page.keyboard.type('b');
+  await p.run(() => window.__jitter.paint(40));
+  const rest = await p.run(() => window.__jitter.sample());
+  const natural = await p.run(() => {
+    const field = (
+      document.querySelector('.persistent-pane-surface:not([data-retained]):not([data-preparing])') ?? document
+    ).querySelector('form.composer .composer-text-field');
+    window.__fieldHeights = [];
+    new ResizeObserver(([entry]) => window.__fieldHeights.push(entry.borderBoxSize[0].blockSize)).observe(field);
+    return field.querySelector('textarea').getBoundingClientRect().height;
+  });
+  t.diagnostic(`textarea ${natural}px, dock top ${rest.dock}px, tail ${rest.tail}px`);
+  assert.notEqual(natural % 1, 0, `the textarea's own height is fractional: ${natural}`);
+  // The rows above lay out at fractional heights at this scale, so the tail's own rest is not a whole 24px: the dock's
+  // top is what the composer owns.
+  assert.equal(rest.dock % 1, 0, `the dock top rests on a whole pixel: ${rest.dock}`);
+  const cdp = await p.page.createCDPSession();
+  await p.run(() => window.__jitter.reset());
+  const painted = p.run(() => window.__jitter.paint(60));
+  for (const text of ['ㅎ', '하', '한', '한ㄱ', '한글']) {
+    await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    await p.run(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  }
+  await cdp.send('Input.insertText', { text: '한글' });
+  await cdp.detach();
+  const frames = await painted;
+  const heights = await p.run(() => window.__fieldHeights);
+  t.diagnostic(`field heights ${JSON.stringify([...new Set(heights)])}`);
+  assert.match(await p.run(() => document.activeElement.value), /^a\n.*한글/);
+  assert.equal(new Set(heights).size, 1, `the field kept one height: ${JSON.stringify(heights)}`);
+  assert.equal(heights[0] % 1, 0, 'on a whole pixel');
+  const problems = [];
+  judgeDockChange(t, 'IME composition', frames, rest, problems);
+  const docks = [...new Set(frames.map((frame) => frame.dock))];
+  const tails = [...new Set(frames.map((frame) => frame.tail).filter((tail) => tail !== null))];
+  t.diagnostic(`dock tops ${JSON.stringify(docks)}, tails ${JSON.stringify(tails)}`);
+  if (docks.join() !== String(rest.dock)) problems.push(`the dock top moved: ${docks.join()}`);
+  if (tails.join() !== String(rest.tail)) problems.push(`the tail moved: ${tails.join()}`);
+  assert.deepEqual(problems, []);
+});
+
 /** How the painted dock top moved across `frames` from `start`: in one direction only, through how many positions
  *  short of where it ended, and how far. */
 function dockMotion(frames, start) {
