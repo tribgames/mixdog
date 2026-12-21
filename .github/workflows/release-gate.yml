@@ -4399,9 +4399,12 @@ jobs:
             echo "MIXDOG_RUSTC_THREADS=2" >> "$GITHUB_ENV"
           elif [[ "${{ matrix.os }}" == macos ]]; then
             echo "CARGO_BUILD_JOBS=8" >> "$GITHUB_ENV"
+          elif [[ "${{ env.SHIPPING }}" == true ]]; then
+            # With 4 jobs the Linux shipping build left ready crates waiting through 70% of its 799 s (run 50749649317).
+            echo "CARGO_BUILD_JOBS=8" >> "$GITHUB_ENV"
           else
             echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-            if [[ "${{ env.SHIPPING }}" != true ]]; then echo "MIXDOG_RUSTC_THREADS=3" >> "$GITHUB_ENV"; fi
+            echo "MIXDOG_RUSTC_THREADS=3" >> "$GITHUB_ENV"
           fi
       # The release mixdogd of one set of inputs and one profile is the same program: kept in a store keyed by those inputs
       # (core-select.mjs store_key_mixdogd), built only when the store has no entry for the key.
