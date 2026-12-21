@@ -127,7 +127,7 @@ const outside = (path) => !path.startsWith('native/core/');
 const atRoot = (path) => path === '.' || path === '..' || path.startsWith('../');
 
 /** Which characters of a Rust source are code: not inside a comment, nor inside a string or character literal (its quotes are). */
-function codeMap(text) {
+export function codeMap(text) {
   const code = new Uint8Array(text.length).fill(1);
   let i = 0;
   while (i < text.length) {

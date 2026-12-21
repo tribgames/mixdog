@@ -403,6 +403,22 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
         [4, 4]
       );
   }
+  // The M4's full gate defers the groups too: its four slices take all ten cores until one ends.
+  const mac = buildParallelPlan({
+    scope: ['--profile', 'ci', '-E', 'all()'],
+    extra: [],
+    platform: 'darwin',
+    totalCores: 10,
+    parallelPartitions: 4,
+    junitPath: 'junit.xml',
+    configText: NEXTEST_TOML,
+  });
+  assert.equal(mac.groupPass.deferred, true);
+  assert.equal(mac.groupPass.testThreads, 2);
+  assert.equal(
+    mac.parallelPasses.reduce((sum, pass) => sum + pass.testThreads, 0),
+    10
+  );
   // One core has no second share: the test-group pass runs after the partition instead of beside it.
   const oneCore = buildParallelPlan({
     scope: ['--profile', 'ci', '-E', 'all()'],

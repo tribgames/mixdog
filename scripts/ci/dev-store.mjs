@@ -22,10 +22,13 @@ export function devStoreProblem(root, names, read) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const target = process.env.CARGO_TARGET_DIR || 'native/core/target';
-  const names = process.argv[2] === 'dev-controls' ? Object.keys(programs) : ['mixdogd'];
+  // dev-controls | nonshipping (debug builds) | shipping (the release mixdogd)
+  const mode = process.argv[2];
+  const names = mode === 'dev-controls' ? Object.keys(programs) : ['mixdogd'];
+  const profile = mode === 'shipping' ? 'release' : 'debug';
   const problem = devStoreProblem(process.cwd(), names, (name) =>
-    readFileSync(join(target, 'debug', `${name}.d`), 'utf8')
+    readFileSync(join(target, profile, `${name}.d`), 'utf8')
   );
-  if (problem) console.error(`::warning::Not caching dev programs: ${problem}`);
+  if (problem) console.error(`::warning::Not caching programs: ${problem}`);
   console.log(`cacheable=${!problem}`);
 }

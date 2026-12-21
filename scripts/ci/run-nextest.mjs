@@ -478,6 +478,12 @@ export function mergeJunitReports(xmlStrings) {
     : `${header}\n</testsuites>\n`;
 }
 
+// The full-gate core-tests runners (release-gate.yml): Windows on the 20-core PC, macOS on the 10-core M4.
+const DEFERRED_GROUP_RUNNERS = {
+  win32: { totalCores: 20, parallelPartitions: 10 },
+  darwin: { totalCores: 10, parallelPartitions: 4 },
+};
+
 export function buildParallelPlan({
   scope,
   extra,
@@ -525,17 +531,19 @@ export function buildParallelPlan({
     };
   };
 
-  // On the Windows runner the 17 grouped tests took 15–20s, leaving two cores idle for over 9 minutes.
+  // On the Windows runner the 17 grouped tests took 15–20s, leaving two cores idle for over 9 minutes; on the M4 (10 cores)
+  // the reserved two idled for 355 s.
   const groupConcurrent = groupRunFilter !== null && parallelFilter !== null && totalCores > 1;
   const groupThreads = groupConcurrent ? Math.min(2, Math.max(1, totalCores - parallelPartitions)) : totalCores;
+  const deferredShape = DEFERRED_GROUP_RUNNERS[platform];
   const deferGroup =
     groupConcurrent &&
-    platform === 'win32' &&
+    deferredShape !== undefined &&
     profile === 'ci' &&
     baseFilter === 'all()' &&
     runIgnoredMode([...scope, ...extra]) === 'default' &&
-    totalCores === 20 &&
-    parallelPartitions === 10;
+    totalCores === deferredShape.totalCores &&
+    parallelPartitions === deferredShape.parallelPartitions;
   const reserved = groupConcurrent && !deferGroup ? groupThreads : 0;
   const shares = planPartitionThreads(parallelPartitions, totalCores - reserved);
   const parallelPasses =

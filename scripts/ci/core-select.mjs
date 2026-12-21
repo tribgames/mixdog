@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { buildScriptReads, isCoreInput, reachesOf, REVIEWED } from './core-inputs.mjs';
+import { buildScriptReads, codeMap, isCoreInput, reachesOf, REVIEWED } from './core-inputs.mjs';
 
 // A leg takes about this many tests (about 4,370 s of summed test time over 15,902 tests is 0.27 s a test: a leg of this size is
 // four to five minutes of a four-core runner) and a run has at most `maxLegs` legs per OS. A system whose tests run slower
@@ -151,6 +151,54 @@ export function readWorkspace({ root, metadata }) {
   }));
 }
 
+const CFG_TEST = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/y;
+const INNER_CFG_TEST = /#!\[\s*cfg\s*\(\s*test\s*\)\s*\]/y;
+
+/** A Rust source split into the items under a plain #[cfg(test)] (a file under #![cfg(test)] whole) and the rest. */
+export function splitCfgTest(text) {
+  const code = codeMap(text);
+  const product = [];
+  const tests = [];
+  let depth = 0;
+  let from = 0;
+  // The item under #[cfg(test)]: where it starts and the bracket depth it ends at.
+  let item = null;
+  const close = (end) => {
+    tests.push(text.slice(item.start, end));
+    from = end;
+    item = null;
+  };
+  for (let i = 0; i < text.length; ) {
+    if (!code[i]) {
+      i += 1;
+      continue;
+    }
+    const c = text[i];
+    if (c === '#' && item === null) {
+      INNER_CFG_TEST.lastIndex = i;
+      if (depth === 0 && INNER_CFG_TEST.test(text)) return { product: '', tests: text };
+      CFG_TEST.lastIndex = i;
+      if (CFG_TEST.test(text)) {
+        product.push(text.slice(from, i));
+        from = i;
+        item = { start: i, depth };
+        i = CFG_TEST.lastIndex;
+        continue;
+      }
+    }
+    if (c === '{' || c === '(' || c === '[') depth += 1;
+    else if (c === '}' || c === ')' || c === ']') {
+      depth -= 1;
+      // A closing bracket below the item's depth ends the block around it; one back at its depth ends its own body.
+      if (item && depth < item.depth) close(i);
+      else if (item && depth === item.depth && c === '}') close(i + 1);
+    } else if (item && depth === item.depth && (c === ';' || c === ',')) close(i + 1);
+    i += 1;
+  }
+  product.push(text.slice(from));
+  return { product: product.join(''), tests: tests.join('\n') };
+}
+
 // One read of each crate's sources, split into what its tests alone compile and the rest.
 function crateTexts(root) {
   const texts = new Map();
@@ -158,15 +206,20 @@ function crateTexts(root) {
     if (!texts.has(crate.name)) {
       const product = [];
       const tests = [];
+      const files = [];
       let count = 0;
       for (const file of walkRust(join(root, crate.dir))) {
         const text = readFileSync(file, 'utf8');
         const inside = slash(relative(join(root, crate.dir), file));
+        const split = TEST_ONLY.test(inside) ? { product: '', tests: text } : splitCfgTest(text);
         // A path named in a comment is prose, not a read.
-        (TEST_ONLY.test(inside) ? tests : product).push(text.replace(/^[ \t]*\/\/.*$/gm, ''));
+        const prose = (part) => part.replace(/^[ \t]*\/\/.*$/gm, '');
+        product.push(prose(split.product));
+        tests.push(prose(split.tests));
+        if (split.product) files.push({ path: slash(relative(root, file)), text: split.product });
         count += (text.match(/#\[\s*(?:[A-Za-z0-9_]+::)*(?:test|rstest|test_case)\b/g) ?? []).length;
       }
-      texts.set(crate.name, { product: product.join('\n'), tests: tests.join('\n'), count });
+      texts.set(crate.name, { product: product.join('\n'), tests: tests.join('\n'), files, count });
     }
     return texts.get(crate.name);
   };
@@ -211,9 +264,68 @@ function crateReaders(root, crates) {
     readerCache.set(path, result);
     return result;
   };
-  return { textOf, readers };
+  // What a crate's product sources include (#[path], include_str! and the like): a test-only file among them is compiled
+  // into the crate's dependents too.
+  const includeCache = new Map();
+  const included = (crate, path) => {
+    if (!includeCache.has(crate.name))
+      includeCache.set(
+        crate.name,
+        textOf(crate).files.flatMap((file) =>
+          reachesOf(file.path, file.text, crate.dir).flatMap((reach) => (reach.path === undefined ? [] : [reach.path]))
+        )
+      );
+    return includeCache.get(crate.name).some((reach) => path === reach || path.startsWith(`${reach}/`));
+  };
+  // A module file under src/ that the crate's tests alone compile: a `mod` line on its chain of declarations up to the crate
+  // root stands under a plain #[cfg(test)] (splitCfgTest). Anything else is not proved and counts as product: a declaration
+  // under another attribute (`#[cfg(any(test, feature = ...))]`), one made through #[path], one in a binary root as well as
+  // the library's, one not found (a deleted or renamed file).
+  const testModule = (crate, path) => {
+    const src = `${crate.dir}/src`;
+    const roots = ['lib.rs', 'main.rs'];
+    let file = path;
+    while (file.startsWith(`${src}/`)) {
+      const dir = posix.dirname(file);
+      const base = posix.basename(file);
+      if (dir === src && roots.includes(base)) return false;
+      const moduleDir = base === 'mod.rs' ? dir : null;
+      const name = moduleDir ? posix.basename(moduleDir) : base.replace(/\.rs$/, '');
+      const parentDir = moduleDir ? posix.dirname(moduleDir) : dir;
+      const parents =
+        parentDir === src ? roots.map((name) => `${src}/${name}`) : [`${parentDir}.rs`, `${parentDir}/mod.rs`];
+      const declares = new RegExp(`(?:^|[^\\w])mod\\s+${escapeRegExp(name)}\\s*;`);
+      const product = [];
+      let test = false;
+      for (const parent of parents) {
+        let text;
+        try {
+          text = readFileSync(join(root, parent), 'utf8');
+        } catch {
+          continue;
+        }
+        // Comments and string contents blanked: a `mod` line in either declares nothing.
+        const code = codeMap(text);
+        const split = splitCfgTest([...text].map((c, i) => (code[i] || c === '\n' ? c : ' ')).join(''));
+        if (declares.test(split.product)) product.push(parent);
+        else if (declares.test(split.tests)) test = true;
+      }
+      if (product.length === 0) return test;
+      if (test || product.length > 1) return false;
+      file = product[0];
+    }
+    return false;
+  };
+  return { textOf, readers, included, testModule };
 }
-function classifyChanges({ changed, all, owner, readers }) {
+
+// Test-only files that a feature of the crate links into its product build (DEV_LINKED_TESTS).
+const devLinked = (path) =>
+  path === 'native/core/crates/mixdog-core-session/src/session/tests.rs' ||
+  path.startsWith(DEV_LINKED_TESTS) ||
+  path === 'native/core/crates/mixdog-core-session/src/session/worktree_tests.rs';
+
+function classifyChanges({ changed, all, owner, readers, included, testModule }) {
   let whole = all;
   const direct = new Set();
   const propagate = new Set();
@@ -244,15 +356,25 @@ function classifyChanges({ changed, all, owner, readers }) {
         continue;
       }
       direct.add(crate.name);
-      // A file of the crate's own tests/, benches/ or examples/ targets is compiled by no dependent: the crate alone is tested
-      // again. It is no ownership proof either: other crates use #[path] to compile those very modules (app-server-daemon reads
-      // app-server tests), and the readers below find them by the path. A reader propagates when its product sources read it.
-      if (!TARGET_ONLY.test(path.slice(crate.dir.length + 1))) propagate.add(crate.name);
-      // Readers of the file by its path, and of the crate's folder by name (a test that walks the crate's sources).
-      for (const found of [readers(path), readers(crate.dir)]) {
+      // A file of the crate's tests/, benches/ or examples/ targets, or a module its tests alone compile (testModule), is
+      // compiled by no dependent: the crate alone is tested again, unless its product sources include the file or a feature
+      // links it (DEV_LINKED_TESTS). A test-like name proves nothing: such a module may be compiled into the product. It is no
+      // ownership proof either: other crates use #[path] to compile those very modules (app-server-daemon reads app-server
+      // tests), and the readers below find them by the path. A reader propagates when its product sources read it.
+      const testFile =
+        (TARGET_ONLY.test(path.slice(crate.dir.length + 1)) || testModule(crate, path)) &&
+        !devLinked(path) &&
+        !included(crate, path);
+      if (!testFile) propagate.add(crate.name);
+      // Readers of the file by its path, and of the crate's folder by name (a test that walks the crate's sources); a test
+      // file's change reaches the folder's readers' own tests alone.
+      for (const [found, carries] of [
+        [readers(path), true],
+        [readers(crate.dir), !testFile],
+      ]) {
         for (const name of found.product) {
           direct.add(name);
-          propagate.add(name);
+          if (carries) propagate.add(name);
         }
         for (const name of found.testOnly) direct.add(name);
       }
@@ -321,8 +443,7 @@ export function gateRunners(runners, event) {
 
 // core-real's systems, with the target of the shipped mixdogd the release's call boots.
 const REAL = {
-  // Only a manual shipping build uses the persistent release target. Release calls need this runner for arm64.
-  linux: { runner: 'ubuntu-22.04', ownRunner: 'mixdog-pc-linux2', unix: true, target: 'x86_64-unknown-linux-gnu' },
+  linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
   // On non-release runs, mixdog-m4-gate handles macOS core-real; on release/shipped calls (`reserveForMixdogd`), stay on
   // hosted macos-15 so core-real never blocks signing/packaging on mixdog-m4-gate.
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
@@ -458,7 +579,9 @@ export function storeInputs({ root, crates, stage, paths = stagePaths(stage), pa
     const manifest = readFileSync(join(root, dir, 'Cargo.toml'), 'utf8');
     for (const match of manifest.matchAll(/\bpath\s*=\s*"([^"]+)"/g)) read(posix.normalize(posix.join(dir, match[1])));
     // `name.workspace = true` takes the path the workspace manifest gives the dependency.
-    for (const match of manifest.matchAll(/^([\w-]+)(?:\.workspace\s*=\s*true|\s*=\s*\{[^}\n]*\bworkspace\s*=\s*true)/gm))
+    for (const match of manifest.matchAll(
+      /^([\w-]+)(?:\.workspace\s*=\s*true|\s*=\s*\{[^}\n]*\bworkspace\s*=\s*true)/gm
+    ))
       if (workspacePaths.has(match[1])) read(posix.normalize(posix.join('native/core', workspacePaths.get(match[1]))));
   };
   const workspacePaths = new Map();
@@ -536,14 +659,7 @@ export function storeInputs({ root, crates, stage, paths = stagePaths(stage), pa
 // the job may save under the reduced key.
 const DEV_LINKED_TESTS = 'native/core/crates/mixdog-core-session/src/session/tests/';
 export function devTestSource(path) {
-  return (
-    path.startsWith('native/core/crates/') &&
-    path.endsWith('.rs') &&
-    TEST_ONLY.test(path) &&
-    path !== 'native/core/crates/mixdog-core-session/src/session/tests.rs' &&
-    !path.startsWith(DEV_LINKED_TESTS) &&
-    path !== 'native/core/crates/mixdog-core-session/src/session/worktree_tests.rs'
-  );
+  return path.startsWith('native/core/crates/') && path.endsWith('.rs') && TEST_ONLY.test(path) && !devLinked(path);
 }
 
 const stagePaths = (stage) => stage.map((entry) => entry.slice(entry.indexOf('\t') + 1));
@@ -563,8 +679,9 @@ function programKeys({ root, crates, stage }) {
       }
       return hash.digest('hex').slice(0, 40);
     };
-    keys[`store_key_${name}`] = key(name === 'mixdogd_dev');
-    if (name === 'mixdogd') keys.store_key_mixdogd_nonshipping = key(true);
+    // Every key but relay's leaves test sources out: dev-store.mjs refuses to save a build whose dep-info names one.
+    keys[`store_key_${name}`] = key(name !== 'relay');
+    if (name === 'mixdogd') keys.store_key_mixdogd_nonshipping = keys.store_key_mixdogd;
   }
   return keys;
 }
@@ -586,7 +703,6 @@ export function selectCore({
   all = false,
   shipped = false,
   release = false,
-  shippingDispatch = false,
   gate = '',
   ownMachines = [],
   mixdogdDev = false,
@@ -599,8 +715,15 @@ export function selectCore({
   const byName = new Map(crates.map((crate) => [crate.name, crate]));
   const owner = ownerOf(crates);
 
-  const { textOf, readers } = crateReaders(root, crates);
-  const { whole, direct, propagate, reasons } = classifyChanges({ changed, all, owner, readers });
+  const { textOf, readers, included, testModule } = crateReaders(root, crates);
+  const { whole, direct, propagate, reasons } = classifyChanges({
+    changed,
+    all,
+    owner,
+    readers,
+    included,
+    testModule,
+  });
 
   let scope = 'none';
   let packages = [];
@@ -658,12 +781,9 @@ export function selectCore({
   // `macos-15`) so it never blocks signing/packaging on `mixdog-m4-gate`.
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
     const { ownRunner, ...system } = REAL[os];
-    const useOwn =
-      Boolean(ownRunner) && ownMachines.includes(ownRunner) &&
-      (os === 'linux' ? all && shippingDispatch && !release && !shipped : !reserveForMixdogd);
+    const useOwn = Boolean(ownRunner) && ownMachines.includes(ownRunner) && !reserveForMixdogd;
     return { os, ...system, runner: useOwn ? ownRunner : system.runner };
   });
-  const shippingOnLinux2 = real.some(({ runner }) => runner === 'mixdog-pc-linux2');
   // `mixdog-pc-linux2` is WSL on the PC that builds core-tests (windows), the full gate's longest job (median 894 s, ending
   // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median
   // 367 s against 364 s, ending at 497 s against 429 s, 5 and 12 runs), far inside the Windows job.
@@ -676,9 +796,9 @@ export function selectCore({
         // Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
         // runner does not recompile workspace crates, unless the dev daemon builds there: queued behind that build it ended
         // the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends (613-973 s on release calls) before
-        // desktop-computer, which waits for that build. Linux lint uses `mixdog-pc-linux2` unless a manual shipping
-        // build needs it (keeping `mixdog-pc-linux` free for `core-build-linux` and `mixdogd-linux`). On release calls, both stay on
-        // their hosted runners so `mixdog-pc2` and `mixdog-pc-linux2` stay free for `mixdogd-build.yml`.
+        // desktop-computer, which waits for that build. Linux lint uses `mixdog-pc-linux2` (keeping `mixdog-pc-linux` free for
+        // `core-build-linux` and `mixdogd-linux`). On release calls, both stay on their hosted runners so `mixdog-pc2` and
+        // `mixdog-pc-linux2` stay free for `mixdogd-build.yml`.
         // macOS lint stays off `mixdog-m4-gate`: run 50726876715 linted there (532 s) while core-real (macos) queued behind it
         // (ending at 945 s); on `mixdog-m4-build2` the lint and the side jobs (227 s), which only the final gate needs, end before
         // core-tests on both systems.
@@ -689,7 +809,7 @@ export function selectCore({
               ? OWN_MACS.macos_side
               : os === 'windows' && !reserveForMixdogd && !daemonOnPc2 && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
-                : os === 'linux' && !reserveForMixdogd && !shippingOnLinux2 && !windowsOnPc && ownMachines.includes('mixdog-pc-linux2')
+                : os === 'linux' && !reserveForMixdogd && !windowsOnPc && ownMachines.includes('mixdog-pc-linux2')
                   ? 'mixdog-pc-linux2'
                   : runner,
         }));
@@ -741,7 +861,6 @@ function parseArgs(argv) {
     if (arg === '--all') out.all = true;
     else if (arg === '--shipped') out.shipped = true;
     else if (arg === '--release') out.release = true;
-    else if (arg === '--shipping-dispatch') out.shippingDispatch = true;
     else if (arg === '--gate') out.gate = argv[++i];
     else if (arg === '--own-machines') out.ownMachines = argv[++i].split(',').filter(Boolean);
     else if (arg === '--changed') out.changed = argv[++i];
@@ -765,7 +884,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all: args.all,
     shipped: args.shipped,
     release: args.release,
-    shippingDispatch: args.shippingDispatch,
     gate: args.gate ?? process.env.GATE_NAME ?? '',
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,
@@ -779,7 +897,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { reasons, ...outputs } = result;
   for (const reason of reasons) console.error(`[core-select] ${reason}`);
   console.error(
-    `[core-select] scope ${result.core_scope}: ${result.core_packages || '(every crate)'}; ${result.core_tests} tests, legs ${SYSTEMS.filter((system) => system.maxLegs).map((system) => `${system.os} ${JSON.parse(result[`test_matrix_${system.os}`]).include.length}`).join(', ')}`
+    `[core-select] scope ${result.core_scope}: ${result.core_packages || '(every crate)'}; ${result.core_tests} tests, legs ${SYSTEMS.filter(
+      (system) => system.maxLegs
+    )
+      .map((system) => `${system.os} ${JSON.parse(result[`test_matrix_${system.os}`]).include.length}`)
+      .join(', ')}`
   );
   for (const [name, value] of Object.entries(outputs)) console.log(`${name}=${value}`);
 }

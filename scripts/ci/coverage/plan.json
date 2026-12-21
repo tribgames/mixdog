@@ -127,7 +127,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/1of5",
+      "id": "linux/desktop-slow/1of7",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -148,7 +148,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/2of5",
+      "id": "linux/desktop-slow/2of7",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -160,7 +160,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/3of5",
+      "id": "linux/desktop-slow/3of7",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -172,7 +172,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/4of5",
+      "id": "linux/desktop-slow/4of7",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -184,7 +184,31 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/5of5",
+      "id": "linux/desktop-slow/5of7",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/6of7",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/7of7",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -875,11 +899,13 @@
       "requires": [
         {
           "anyOf": [
-            "linux/desktop-slow/1of5#root",
-            "linux/desktop-slow/2of5#root",
-            "linux/desktop-slow/3of5#root",
-            "linux/desktop-slow/4of5#root",
-            "linux/desktop-slow/5of5#root"
+            "linux/desktop-slow/1of7#root",
+            "linux/desktop-slow/2of7#root",
+            "linux/desktop-slow/3of7#root",
+            "linux/desktop-slow/4of7#root",
+            "linux/desktop-slow/5of7#root",
+            "linux/desktop-slow/6of7#root",
+            "linux/desktop-slow/7of7#root"
           ]
         }
       ]
@@ -891,7 +917,7 @@
       "include": ["apps/desktop/src/main/web-push-electron-runtime.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of5#desktop-slow-web-push"]
+          "anyOf": ["linux/desktop-slow/1of7#desktop-slow-web-push"]
         }
       ]
     },
@@ -902,7 +928,7 @@
       "include": ["apps/relay/lib/web-push.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of5#child:apps/relay/lib/web-push.test.mjs"]
+          "anyOf": ["linux/desktop-slow/1of7#child:apps/relay/lib/web-push.test.mjs"]
         }
       ]
     },
@@ -1785,7 +1811,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "a0bb4d968885163714cecf46460fc140bbd4e4de4d609d01825cb891533d8b81"
+        "digest": "4d69b206cf3e3d4b3ace0c9fbde21ed3415cc1c3c27c647aac239376dc4be0e2"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",
