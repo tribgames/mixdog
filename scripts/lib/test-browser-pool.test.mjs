@@ -68,7 +68,7 @@ export default {
 
   const moduleUrl = pathToFileURL(fakeModulePath).href;
   const fakeMod = await import(moduleUrl);
-  const pool = await startBrowserPool({ profileRoot: join(dir, 'profiles') });
+  const pool = await startBrowserPool({ profileRoot: join(dir, 'profiles'), report: () => {} });
   t.after(() => pool.close());
 
   const client = { launch: fakeMod.default.launch, connect: fakeMod.default.connect };
@@ -98,4 +98,49 @@ export default {
     (error) => error instanceof fakeMod.TimeoutError && error.name === 'TimeoutError'
   );
   assert.ok(Date.now() - startedAt < 5000, 'client lease must respect timeout instead of waiting 30s');
+});
+
+test('a browser that exits at startup is reported once, with its process, its stderr and the endpoint wait', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pool-report-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fakeModulePath = join(dir, 'spawning-puppeteer.mjs');
+  // Spawns the executable as puppeteer does and fails when it exits. Node as the browser refuses Chrome's flags and
+  // exits at once, its reason on stderr.
+  await writeFile(
+    fakeModulePath,
+    `import { spawn } from 'node:child_process';
+export default {
+  launch(options) {
+    const child = spawn(options.executablePath, [...options.args, '--user-data-dir=' + options.userDataDir], {
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
+    });
+    return new Promise((_, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code) => reject(new Error('Failed to launch the browser process: Code: ' + code)));
+    });
+  },
+  async connect() {
+    throw new Error('connect should not be called when launch fails');
+  },
+};
+`
+  );
+  const moduleUrl = pathToFileURL(fakeModulePath).href;
+  const reports = [];
+  const pool = await startBrowserPool({ profileRoot: join(dir, 'profiles'), report: (text) => reports.push(text) });
+  t.after(() => pool.close());
+  const client = (await import(moduleUrl)).default;
+  leaseLaunches(client, moduleUrl, pool.env);
+
+  const startedAt = Date.now();
+  await assert.rejects(() => client.launch({ executablePath: process.execPath, headless: true }), /Failed to launch/);
+  assert.ok(Date.now() - startedAt < 5000, `reported in ${Date.now() - startedAt} ms`);
+  assert.equal(reports.length, 1, reports.join('\n---\n'));
+  const [report] = reports;
+  assert.match(report, /browser launch failed after \d+ ms, at puppeteer\.launch: Failed to launch/);
+  assert.ok(report.includes(`executable: ${process.execPath}`), report);
+  assert.match(report, /args: .*--remote-debugging-pipe --remote-debugging-port=0/);
+  assert.match(report, /process: pid \d+, exited with code [1-9]\d*/);
+  assert.match(report, /DevToolsActivePort: not waited on/);
+  assert.match(report, /stderr \(last [1-9]\d* lines\):\n {4}.*--remote-debugging-pipe/);
 });

@@ -5,6 +5,7 @@
 // leased by a process that ended without closing it is closed. Each Chrome is launched with `--remote-debugging-pipe`
 // owned by the runner (alongside `--remote-debugging-port=0` for client WebSocket connections), so it exits whenever
 // the runner ends — normal exit, test failure, Ctrl+C, or hard kill.
+import diagnosticsChannel from 'node:diagnostics_channel';
 import { readFile } from 'node:fs/promises';
 import { connect, createServer } from 'node:net';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export const BROWSER_POOL_ENV = 'MIXDOG_TEST_BROWSER_POOL';
 const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000;
+const REPORT_STDERR_LINES = 40;
 
 // The launch options a pooled browser is started with; a launch asking for another option starts its own browser.
 const PROCESS_OPTIONS = ['channel', 'executablePath', 'headless', 'args', 'ignoreDefaultArgs'];
@@ -151,15 +153,22 @@ const send = (socket, message) => {
   if (!socket.destroyed && socket.writable) socket.write(`${JSON.stringify(message)}\n`);
 };
 
-async function readWsEndpoint(userDataDir, browser, deadline, isClosing, puppeteerModule) {
+async function readWsEndpoint(userDataDir, browser, deadline, isClosing, puppeteerModule, watch) {
   const portFile = join(userDataDir, 'DevToolsActivePort');
+  watch.endpoint = { since: Date.now(), reads: 0, last: 'not read yet' };
   while (browser.connected && !isClosing()) {
+    watch.endpoint.reads += 1;
     try {
       const text = await readFile(portFile, 'utf8');
       const [port, path] = text.trim().split(/\r?\n/);
-      if (port && path) return `ws://127.0.0.1:${port}${path}`;
-    } catch {
+      if (port && path) {
+        watch.endpoint.last = 'read';
+        return `ws://127.0.0.1:${port}${path}`;
+      }
+      watch.endpoint.last = 'present but incomplete';
+    } catch (error) {
       /* Chrome may still be writing DevToolsActivePort */
+      watch.endpoint.last = `unreadable (${error.code ?? error.message})`;
     }
     if (deadline !== null && Date.now() >= deadline) {
       const Ctor = puppeteerModule.TimeoutError ?? Error;
@@ -172,8 +181,80 @@ async function readWsEndpoint(userDataDir, browser, deadline, isClosing, puppete
   throw new Error(isClosing() ? 'the test browser pool is closing' : 'Browser closed before DevTools endpoint was ready');
 }
 
+// The browser processes being launched, by profile directory: puppeteer.launch keeps its child process to itself until
+// it returns, so the child is found as Node creates it.
+const launchWatches = new Map();
+let watchingSpawns = false;
+function onSpawn({ process: child }) {
+  // Published before the spawn fills in its file, arguments and pipes; the spawn's own error is emitted after this tick.
+  process.nextTick(() => {
+    const watch = [...launchWatches.entries()].find(([dir]) =>
+      child.spawnargs?.some((arg) => arg === `--user-data-dir=${dir}`)
+    )?.[1];
+    if (!watch || watch.child) return;
+    watch.child = child;
+    child.once('error', (error) => {
+      watch.spawnError = error;
+    });
+    child.once('exit', (code, signal) => {
+      watch.exit = { code, signal };
+    });
+    watch.closed = new Promise((resolve) => child.once('close', resolve));
+    let partial = '';
+    child.stderr?.on('data', (chunk) => {
+      const lines = (partial + chunk).split(/\r?\n/);
+      partial = lines.pop();
+      watch.stderr.push(...lines.filter((line) => line.trim()));
+      watch.stderr.splice(0, Math.max(0, watch.stderr.length - REPORT_STDERR_LINES));
+    });
+    child.stderr?.once('end', () => {
+      if (partial.trim()) watch.stderr.push(partial);
+      watch.stderr.splice(0, Math.max(0, watch.stderr.length - REPORT_STDERR_LINES));
+    });
+  });
+}
+
+function watchLaunch(userDataDir) {
+  if (!watchingSpawns) {
+    diagnosticsChannel.subscribe('child_process', onSpawn);
+    watchingSpawns = true;
+  }
+  const watch = { startedAt: Date.now(), stage: 'puppeteer.launch', child: null, stderr: [], endpoint: null };
+  launchWatches.set(userDataDir, watch);
+  return watch;
+}
+
+/** Why a launch failed or was slow: what ran, whether its process lived, its last stderr lines and the endpoint wait. */
+export function describeLaunch(watch, { outcome, options, error }) {
+  const { child, exit, spawnError, endpoint } = watch;
+  const executable = child?.spawnfile ?? options.executablePath ?? `(channel ${options.channel ?? 'default'})`;
+  const args = child?.spawnargs?.slice(1) ?? options.args ?? [];
+  const state = spawnError
+    ? `never started (${spawnError.code ?? spawnError.message})`
+    : !child
+      ? 'not spawned'
+      : exit
+        ? `pid ${child.pid}, exited with ${exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`}`
+        : `pid ${child.pid}, still running`;
+  const wait = endpoint
+    ? `waited ${Date.now() - endpoint.since} ms over ${endpoint.reads} reads, last: ${endpoint.last}`
+    : 'not waited on (puppeteer.launch had not returned)';
+  return [
+    `[test-browser-pool] browser launch ${outcome} after ${Date.now() - watch.startedAt} ms, at ${watch.stage}${
+      error ? `: ${String(error.message ?? error).split('\n')[0]}` : ''
+    }`,
+    `  executable: ${executable}`,
+    `  args: ${args.join(' ')}`,
+    `  process: ${state}`,
+    `  DevToolsActivePort: ${wait}`,
+    `  stderr (last ${watch.stderr.length} lines):`,
+    ...watch.stderr.map((line) => `    ${line}`),
+    '',
+  ].join('\n');
+}
+
 /** Starts the pool's server; browsers start on the first lease that needs one, under `profileRoot`. */
-export async function startBrowserPool({ profileRoot }) {
+export async function startBrowserPool({ profileRoot, report = (text) => process.stderr.write(text) }) {
   const idle = new Map();
   const running = new Set();
   const starting = new Set();
@@ -202,10 +283,8 @@ export async function startBrowserPool({ profileRoot }) {
     const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? Date.now() + timeoutMs : null;
     started += 1;
     const userDataDir = join(profileRoot, String(started));
-    // Both flags are passed explicitly: `--remote-debugging-pipe` makes Puppeteer open fds 3/4 so Chrome exits
-    // whenever the runner dies (even on hard kill), while `--remote-debugging-port=0` exposes a loopback WebSocket
-    // endpoint (written to DevToolsActivePort) for test processes to connect to.
-    const browser = await puppeteer.launch({
+    const watch = watchLaunch(userDataDir);
+    const launchOptions = {
       ...options,
       args: [...(options.args ?? []), '--remote-debugging-pipe', '--remote-debugging-port=0'],
       pipe: true,
@@ -215,33 +294,53 @@ export async function startBrowserPool({ profileRoot }) {
       handleSIGHUP: false,
       signal,
       ...(timeout !== undefined ? { timeout } : {}),
-    });
-    // Puppeteer's PipeTransport detaches its own 'error' listeners on dispose and @puppeteer/browsers leaves
-    // stdin/stdout/stderr without one; on Linux, closing or killing Chrome can emit ECONNRESET from Pipe.onStreamRead.
-    for (const stream of browser.process?.()?.stdio ?? []) {
-      stream?.on?.('error', () => {});
-    }
-    const entry = { browser, session: null, key, endpoint: '', targets: new Set() };
-    running.add(entry);
-    browser.once('disconnected', () => {
-      running.delete(entry);
-      const list = idle.get(key) ?? [];
-      if (list.includes(entry)) list.splice(list.indexOf(entry), 1);
-    });
+    };
     try {
-      entry.endpoint = await readWsEndpoint(userDataDir, browser, deadline, () => closing, puppeteerModule);
-      entry.session = await browser.target().createCDPSession();
-      const { targetInfos } = await entry.session.send('Target.getTargets');
-      entry.targets = new Set(targetInfos.map((t) => t.targetId));
+      // Both flags are passed explicitly: `--remote-debugging-pipe` makes Puppeteer open fds 3/4 so Chrome exits
+      // whenever the runner dies (even on hard kill), while `--remote-debugging-port=0` exposes a loopback WebSocket
+      // endpoint (written to DevToolsActivePort) for test processes to connect to.
+      const browser = await puppeteer.launch(launchOptions);
+      // Puppeteer's PipeTransport detaches its own 'error' listeners on dispose and @puppeteer/browsers leaves
+      // stdin/stdout/stderr without one; on Linux, closing or killing Chrome can emit ECONNRESET from Pipe.onStreamRead.
+      for (const stream of browser.process?.()?.stdio ?? []) {
+        stream?.on?.('error', () => {});
+      }
+      const entry = { browser, session: null, key, endpoint: '', targets: new Set() };
+      running.add(entry);
+      browser.once('disconnected', () => {
+        running.delete(entry);
+        const list = idle.get(key) ?? [];
+        if (list.includes(entry)) list.splice(list.indexOf(entry), 1);
+      });
+      try {
+        watch.stage = 'DevToolsActivePort';
+        entry.endpoint = await readWsEndpoint(userDataDir, browser, deadline, () => closing, puppeteerModule, watch);
+        watch.stage = 'CDP session';
+        entry.session = await browser.target().createCDPSession();
+        const { targetInfos } = await entry.session.send('Target.getTargets');
+        entry.targets = new Set(targetInfos.map((t) => t.targetId));
+      } catch (error) {
+        await shut(entry);
+        throw error;
+      }
+      if (closing) {
+        await shut(entry);
+        throw new Error('the test browser pool is closing');
+      }
+      if (deadline !== null && Date.now() > deadline)
+        report(describeLaunch(watch, { outcome: `missed its ${timeoutMs} ms deadline`, options: launchOptions }));
+      return entry;
     } catch (error) {
-      await shut(entry);
+      if (!closing) {
+        // Lines a process wrote just before it exited can still be in its pipe; a child it left alive may hold the pipe
+        // open, so the wait for its close is bounded.
+        if (watch.exit) await Promise.race([watch.closed, delay(1000)]);
+        report(describeLaunch(watch, { outcome: 'failed', options: launchOptions, error }));
+      }
       throw error;
+    } finally {
+      launchWatches.delete(userDataDir);
     }
-    if (closing) {
-      await shut(entry);
-      throw new Error('the test browser pool is closing');
-    }
-    return entry;
   }
 
   async function take(moduleUrl, options, timeout, signal) {
