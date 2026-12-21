@@ -28,7 +28,12 @@ const AD_HOC = { adhoc: true };
  * built of by content; a signature is a JSON state the stand-in prints the way `codesign --display` does, and signing
  * builds the same program with the stand-in's own state, as codesign changes nothing but the signature.
  */
-async function produced({ ortTeam, timestamped = () => true, tampered = () => false } = {}) {
+async function produced({
+  ortTeam,
+  timestamped = () => true,
+  tampered = () => false,
+  codesignVia = (run) => run,
+} = {}) {
   const dir = makeTempDirSync('sign-server-cores');
   const parts = new Map();
   const program = (spec) => {
@@ -119,7 +124,7 @@ async function produced({ ortTeam, timestamped = () => true, tampered = () => fa
       source: join(dir, 'producer', 'server-cores'),
       out: join(dir, 'signed'),
       identity: 'IDENTITY',
-      codesign,
+      codesign: codesignVia(codesign),
       verifyPayload: async () => {},
     });
   const start = (reportedVersion) =>
@@ -205,4 +210,26 @@ test('a bundle is refused when signing leaves a file unnotarizable, alters the c
     foreign.sign(),
     /darwin-arm64: [\s\S]*libonnxruntime\.1\.dylib, which mixdogd loads, is not signed by its team TEAM000001/
   );
+});
+
+test('the two macOS bundles are signed side by side', async () => {
+  const pending = new Map();
+  let overlapped = false;
+  const run = await produced({
+    codesignVia: (codesign) => async (args) => {
+      const key = /darwin-(?:arm64|x64)/.exec(args.at(-1))[0];
+      pending.set(key, (pending.get(key) ?? 0) + 1);
+      if (pending.size > 1) overlapped = true;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      try {
+        return codesign(args);
+      } finally {
+        if (pending.get(key) === 1) pending.delete(key);
+        else pending.set(key, pending.get(key) - 1);
+      }
+    },
+  });
+  await run.sign();
+  assert.ok(overlapped, 'codesign ran for both bundles at once');
+  await run.adopt();
 });

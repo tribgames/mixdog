@@ -45,42 +45,42 @@ function producersOf(name, inputs) {
     .map(([job]) => job);
 }
 
-test('a release packages the macOS server bundles only as signed by the Developer ID, and only darwin bundles cross sign-darwin', () => {
+test('a release packages the macOS server bundles only as signed by the Developer ID, and checks the whole set before it uploads it', () => {
   const call = load('release.yml').jobs['server-cores'];
   assert.equal(call.uses, './.github/workflows/server-cores-build.yml');
   for (const name of SECRETS) assert.equal(call.secrets?.[name], `\${{ secrets.${name} }}`);
   const inputs = inputsOf(call);
   const [producer, ...others] = producersOf('server-cores', inputs);
   assert.deepEqual(others, [], 'one job uploads the bundles the packages take');
-  const assemble = build.jobs[producer];
-  assert.ok([assemble.needs].flat().includes('server-cores'));
-  assert.ok([assemble.needs].flat().includes('sign-darwin'));
-  const assembleDownloads = assemble.steps
-    .filter((step) => step.uses?.startsWith('actions/download-artifact@'))
-    .map((step) => step.with.name);
-  assert.equal(assembleDownloads.length, 2, 'assemble merges the Linux bundles and the signed darwin bundles');
-  const linuxArtifact = assembleDownloads.find((name) => producersOf(name, inputs).includes('server-cores'));
-  const darwinSignedArtifact = assembleDownloads.find((name) => producersOf(name, inputs).includes('sign-darwin'));
-  assert.ok(linuxArtifact && darwinSignedArtifact, 'assemble takes Linux bundles from server-cores and signed darwin bundles from sign-darwin');
-  const assembleUploads = assemble.steps.findIndex((step) => nameOf(step.with?.name, inputs) === 'server-cores');
-  const assembleVerifies = assemble.steps.findIndex((step) => /servers\.json/.test(step.run ?? ''));
-  assert.ok(assembleVerifies >= 0 && assembleVerifies < assembleUploads, 'the assembled set is verified against servers.json before upload');
+  assert.equal(producer, 'sign-darwin', 'the set the packages take is the one the signer wrote');
+  assert.deepEqual(producersOf('server-cores-manifest', inputs), ['sign-darwin']);
 
-  // sign-darwin signs only what server-cores uploaded for darwin (never Linux bundles).
+  // sign-darwin takes the parts server-cores uploaded, signs the darwin bundles and passes the Linux ones through.
   const signer = build.jobs['sign-darwin'];
-  const signs = signer.steps.findIndex((step) => /sign-server-cores\.mjs (?!--start)/.test(step.run ?? ''));
-  const signerUploads = signer.steps.findIndex((step) => nameOf(step.with?.name, inputs) === darwinSignedArtifact);
-  assert.ok(signs >= 0 && signs < signerUploads, 'the uploaded darwin bundles are the signed ones');
-  const takes = signer.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
-  assert.equal(takes.with.pattern, 'server-cores-darwin-unsigned-{arm64,x64}');
+  assert.ok([signer.needs].flat().includes('server-cores'));
+  const downloads = signer.steps.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(downloads.length, 1);
+  const [takes] = downloads;
+  assert.equal(takes.with.pattern, 'server-cores-{linux,darwin-unsigned-arm64,darwin-unsigned-x64}');
   assert.equal(takes.with['merge-multiple'], true);
   assert.equal(takes.with['digest-mismatch'], 'error');
-  assert.ok([signer.needs].flat().includes('server-cores'));
-  const darwinUploads = ['arm64', 'x64'].map((arch) => {
-    const name = `server-cores-darwin-unsigned-${arch}`;
-    assert.deepEqual(producersOf(name, inputs), ['server-cores']);
-    return build.jobs['server-cores'].steps.find((step) => step.with?.name === name);
-  });
+  for (const name of ['server-cores-linux', 'server-cores-darwin-unsigned-arm64', 'server-cores-darwin-unsigned-x64'])
+    assert.deepEqual(producersOf(name, inputs), ['server-cores'], name);
+  const at = (pattern) => signer.steps.findIndex((step) => pattern.test(step.run ?? ''));
+  const signs = at(/sign-server-cores\.mjs (?!--start)/);
+  const verifies = at(/readFile\(join\(dir, 'servers\.json'\)/);
+  const uploads = signer.steps.findIndex((step) => nameOf(step.with?.name, inputs) === 'server-cores');
+  const manifestUploads = signer.steps.findIndex((step) => nameOf(step.with?.name, inputs) === 'server-cores-manifest');
+  assert.ok(signs >= 0 && signs < verifies, 'the set checked is the signed one');
+  assert.ok(verifies < uploads && verifies < manifestUploads, 'the set is verified against servers.json before upload');
+  const signed = "${{ steps.certificate.outputs.signed == 'true' && 'server-cores-signed' || 'server-cores-in' }}";
+  assert.equal(signer.steps[verifies].env.SERVER_SET, signed);
+  assert.equal(signer.steps[uploads].with.path, signed);
+  assert.equal(signer.steps[manifestUploads].with.path, `${signed}/servers.json`);
+
+  const darwinUploads = ['arm64', 'x64'].map((arch) =>
+    build.jobs['server-cores'].steps.find((step) => step.with?.name === `server-cores-darwin-unsigned-${arch}`)
+  );
   assert.deepEqual(
     darwinUploads.flatMap((step) => step.with.path.trim().split(/\r?\n/)).sort(),
     ['mixdog-server-darwin-arm64.tgz', 'mixdog-server-darwin-x64.tgz', 'servers.json'].map(
@@ -88,29 +88,53 @@ test('a release packages the macOS server bundles only as signed by the Develope
     )
   );
   const linuxUpload = build.jobs['server-cores'].steps.find(
-    (step) => step.uses?.startsWith('actions/upload-artifact@') && nameOf(step.with?.name, inputs) === linuxArtifact
+    (step) => step.uses?.startsWith('actions/upload-artifact@') && nameOf(step.with?.name, inputs) === 'server-cores-linux'
   );
   assert.match(linuxUpload.with.path, /mixdog-server-linux-\*\.tgz/);
-  const darwinSignedUpload = signer.steps[signerUploads];
-  const finalUpload = assemble.steps[assembleUploads];
+  const finalUpload = signer.steps[uploads];
   for (const [label, step] of [
     ['server-cores-linux', linuxUpload],
     ...darwinUploads.map((step) => [step.with.name, step]),
-    ['server-cores-darwin-signed', darwinSignedUpload],
   ]) {
     assert.equal(
       step.with['retention-days'],
       finalUpload.with['retention-days'],
-      `${label} keeps release retention so re-running signing or assembly can re-download it`
+      `${label} keeps release retention so re-running signing can re-download it`
     );
   }
+});
+
+// The package on the project's own Mac takes the mixdogd that machine built only as the bytes of the run's artifact.
+test('a package takes a kept mixdogd only when it has the digest of the run’s mixdogd, and downloads it otherwise', () => {
+  const inputs = inputsOf(load('release.yml').jobs['server-cores']);
+  assert.deepEqual(producersOf('mixdogd-digests', inputs), ['server-cores']);
+  const cores = build.jobs['server-cores'].steps;
+  const stages = cores.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
+  const records = cores.findIndex((step) => /sha256sum -- \*\/release\/mixdogd \*\/release\/mixdog-askpass/.test(step.run ?? ''));
+  const uploads = cores.findIndex((step) => step.with?.name === 'mixdogd-digests');
+  assert.ok(stages >= 0 && stages < records && records < uploads, 'the digests are of the artifacts this run downloaded');
+  assert.equal(cores[uploads].if, undefined, 'every call records them');
+
+  const pack = load('desktop-package.yml').jobs.package.steps;
+  const takesDigests = pack.findIndex((step) => step.with?.name === 'mixdogd-digests');
+  const kept = pack.findIndex((step) => step.id === 'mixdogd-kept');
+  const download = pack.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
+  assert.ok(takesDigests >= 0 && takesDigests < kept && kept < download);
+  for (const step of [pack[takesDigests], pack[kept]])
+    assert.equal(step.if, "runner.environment == 'self-hosted' && runner.os == 'macOS'");
+  assert.equal(pack[download].if, "steps.mixdogd-kept.outputs.taken != 'true'");
+  const run = pack[kept].run;
+  // The copy is hashed, so the bytes staged are the bytes that matched; a mismatch leaves nothing staged.
+  assert.match(run, /cp "\$kept\/\$program" "\$staged\/\$program"\n\s+actual=\$\(shasum -a 256 "\$staged\/\$program"/);
+  assert.match(run, /\[\[ ! "\$expected" =~ \^\[0-9a-f\]\{64\}\$ \]\] \|\| \[ "\$actual" != "\$expected" \]/);
+  assert.match(run, /rm -f "\$staged\/mixdogd" "\$staged\/mixdog-askpass"\n\s+echo "taken=false"/);
+  assert.match(run, /for program in mixdogd mixdog-askpass; do/);
 });
 
 test('the Linux verification builds its bundles without the macOS signer', () => {
   const inputs = inputsOf(load('linux-desktop-verify.yml').jobs['server-cores']);
   assert.deepEqual(producersOf('server-cores', inputs), ['server-cores']);
   assert.equal(evaluate(build.jobs['sign-darwin'].if, inputs), false);
-  assert.equal(evaluate(build.jobs['assemble-server-cores'].if, inputs), false);
 });
 
 // GitHub refuses to start a run in which a called workflow asks for more access than its caller has, whether or not
@@ -174,7 +198,7 @@ test('a release uploads the signed set’s bundles to its draft after checking t
   }
 });
 
-test('the Developer ID reaches only our macOS signing runner', () => {
+test('the Developer ID reaches only the signing job, on a fresh GitHub-hosted macOS runner', () => {
   const holders = Object.entries(build.jobs).filter(([, job]) =>
     SECRETS.some((name) => JSON.stringify(job).includes(`secrets.${name}`))
   );
@@ -182,7 +206,7 @@ test('the Developer ID reaches only our macOS signing runner', () => {
     holders.map(([name]) => name),
     ['sign-darwin']
   );
-  for (const [name, job] of holders) assert.equal(job['runs-on'], 'mixdog-m4-gate', name);
+  for (const [name, job] of holders) assert.equal(job['runs-on'], 'macos-15', name);
 });
 
 // mixdogd may come from the project's own build machines: a program of the bundles must never run beside the

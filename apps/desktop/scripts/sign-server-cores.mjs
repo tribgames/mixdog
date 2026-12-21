@@ -5,7 +5,7 @@
 // (server-cores-build.yml) over the set `stage-core.mjs --servers-only` built (`servers.json` and one asset per server
 // platform); the Linux bundles pass through untouched. Signing runs no program of the bundles; `--start` runs the signed
 // core apart, where no certificate is.
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -39,15 +39,21 @@ const CORE_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function runCodesign(args) {
-  const run = spawnSync('codesign', args, { encoding: 'utf8' });
-  if (run.error) throw run.error;
-  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+  return new Promise((resolveRun, reject) => {
+    const child = spawn('codesign', args);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+    child.on('error', reject);
+    child.on('close', (status) => resolveRun({ status, output: `${stdout}${stderr}` }));
+  });
 }
 
 /** The signature of `file` as notarization judges it, or null when it has no valid one. */
-function signatureOf(file, codesign) {
-  if (codesign(['--verify', '--strict', file]).status !== 0) return null;
-  const shown = codesign(['--display', '--verbose=4', file]);
+async function signatureOf(file, codesign) {
+  if ((await codesign(['--verify', '--strict', file])).status !== 0) return null;
+  const shown = await codesign(['--display', '--verbose=4', file]);
   if (shown.status !== 0) return null;
   return {
     developerId: /^Authority=Developer ID Application: /m.test(shown.output),
@@ -69,13 +75,83 @@ async function filesUnder(dir, relative = '') {
   return files.sort();
 }
 
+/** Signs the bundle of `key` from `source` into `out` and returns its manifest entry for the signed binaries. */
+async function signBundle({
+  key,
+  entry,
+  source,
+  out,
+  work,
+  entitlements,
+  identity,
+  keychain,
+  codesign,
+  verifyPayload,
+}) {
+  const bundle = join(source, entry.bundle.asset);
+  if (sha256(await readFile(bundle)) !== entry.bundle.sha256)
+    throw new Error(`${key}: ${bundle} does not match ${SERVER_MANIFEST_FILE}`);
+  const dir = join(work, key);
+  await mkdir(dir);
+  await execFileAsync('tar', ['-xzf', bundle, '-C', dir]);
+  const binary = join(dir, 'mixdogd');
+  const built = await readFile(binary);
+  if (sha256(built) !== entry.sha256)
+    throw new Error(`${key}: the bundle's mixdogd does not match ${SERVER_MANIFEST_FILE}`);
+  const programs = [];
+  for (const file of await filesUnder(dir)) if (await isMachO(join(dir, file))) programs.push(file);
+  if (!programs.includes('mixdogd')) throw new Error(`${key}: the bundle's mixdogd is not a Mach-O program`);
+  for (const file of programs) {
+    const path = join(dir, file);
+    // A vendor's notarizable signature (the pinned Node's) is kept: it carries the entitlements its program needs.
+    if (notarizable(await signatureOf(path, codesign))) continue;
+    const signed = await codesign([
+      '--force',
+      '--sign',
+      identity,
+      ...(keychain ? ['--keychain', keychain] : []),
+      '--timestamp',
+      '--options',
+      'runtime',
+      ...(file === 'mixdogd' ? ['--entitlements', entitlements] : []),
+      path,
+    ]);
+    if (signed.status !== 0) throw new Error(`${key}: codesign could not sign ${file}:\n${signed.output}`);
+  }
+  const problems = [];
+  for (const file of programs)
+    if (!notarizable(await signatureOf(join(dir, file), codesign)))
+      problems.push(`${file} has no valid Developer ID signature with a secure timestamp and the hardened runtime`);
+  // Under the hardened runtime the core opens only a library its own team signed.
+  const { ortLibrary } = JSON.parse(await readFile(join(dir, 'payload', JS_RUNTIME_MANIFEST), 'utf8'));
+  const team = (await signatureOf(binary, codesign))?.team;
+  if (ortLibrary && (await signatureOf(join(dir, 'payload', ortLibrary), codesign))?.team !== team)
+    problems.push(`${ortLibrary}, which mixdogd loads, is not signed by its team ${team}`);
+  const signedBinary = await readFile(binary);
+  // Each package takes the bundled core for its own build by this comparison (stage-core.mjs adoptServerCores).
+  if (!sameUnsignedCode(built, signedBinary)) problems.push('codesign changed more of mixdogd than its signature');
+  if (problems.length) throw new Error(`${key}: the signed bundle is refused:\n- ${problems.join('\n- ')}`);
+  await verifyPayload({ key, payloadDir: join(dir, 'payload') });
+  const archive = await createBundleArchive({
+    binary,
+    payloadDir: join(dir, 'payload'),
+    out: join(out, entry.bundle.asset),
+  });
+  return {
+    ...entry,
+    sha256: sha256(signedBinary),
+    size: signedBinary.length,
+    bundle: { ...entry.bundle, ...archive },
+  };
+}
+
 /**
  * Writes to `out` (a new directory) the server cores of `source` with their macOS bundles signed by `identity`, and
  * their manifest recording the signed binaries. Refuses a bundle in which any Mach-O file is left without a
  * notarizable signature, whose ONNX Runtime library is not signed by the core's team, or whose mixdogd is not the
  * built one with a signature added.
  * @param {object} options
- * @param {(args: string[]) => {status: number, output: string}} [options.codesign]  runs `codesign`
+ * @param {(args: string[]) => {status: number, output: string} | Promise<{status: number, output: string}>} [options.codesign]  runs `codesign`
  * @param {typeof verifyRemotePayload} [options.verifyPayload]  integrity check of a payload before it is archived again
  */
 export async function signServerCores({
@@ -96,63 +172,18 @@ export async function signServerCores({
   try {
     const entitlements = join(work, 'mixdogd.entitlements.plist');
     await writeFile(entitlements, CORE_ENTITLEMENTS);
-    for (const [key, entry] of Object.entries(manifest.binaries)) {
-      if (!key.startsWith('darwin-')) continue;
-      const bundle = join(source, entry.bundle.asset);
-      if (sha256(await readFile(bundle)) !== entry.bundle.sha256)
-        throw new Error(`${key}: ${bundle} does not match ${SERVER_MANIFEST_FILE}`);
-      const dir = join(work, key);
-      await mkdir(dir);
-      await execFileAsync('tar', ['-xzf', bundle, '-C', dir]);
-      const binary = join(dir, 'mixdogd');
-      const built = await readFile(binary);
-      if (sha256(built) !== entry.sha256)
-        throw new Error(`${key}: the bundle's mixdogd does not match ${SERVER_MANIFEST_FILE}`);
-      const programs = [];
-      for (const file of await filesUnder(dir)) if (await isMachO(join(dir, file))) programs.push(file);
-      if (!programs.includes('mixdogd')) throw new Error(`${key}: the bundle's mixdogd is not a Mach-O program`);
-      for (const file of programs) {
-        const path = join(dir, file);
-        // A vendor's notarizable signature (the pinned Node's) is kept: it carries the entitlements its program needs.
-        if (notarizable(signatureOf(path, codesign))) continue;
-        const signed = codesign([
-          '--force',
-          '--sign',
-          identity,
-          ...(keychain ? ['--keychain', keychain] : []),
-          '--timestamp',
-          '--options',
-          'runtime',
-          ...(file === 'mixdogd' ? ['--entitlements', entitlements] : []),
-          path,
-        ]);
-        if (signed.status !== 0) throw new Error(`${key}: codesign could not sign ${file}:\n${signed.output}`);
-      }
-      const problems = programs
-        .filter((file) => !notarizable(signatureOf(join(dir, file), codesign)))
-        .map((file) => `${file} has no valid Developer ID signature with a secure timestamp and the hardened runtime`);
-      // Under the hardened runtime the core opens only a library its own team signed.
-      const { ortLibrary } = JSON.parse(await readFile(join(dir, 'payload', JS_RUNTIME_MANIFEST), 'utf8'));
-      const team = signatureOf(binary, codesign)?.team;
-      if (ortLibrary && signatureOf(join(dir, 'payload', ortLibrary), codesign)?.team !== team)
-        problems.push(`${ortLibrary}, which mixdogd loads, is not signed by its team ${team}`);
-      const signedBinary = await readFile(binary);
-      // Each package takes the bundled core for its own build by this comparison (stage-core.mjs adoptServerCores).
-      if (!sameUnsignedCode(built, signedBinary)) problems.push('codesign changed more of mixdogd than its signature');
-      if (problems.length) throw new Error(`${key}: the signed bundle is refused:\n- ${problems.join('\n- ')}`);
-      await verifyPayload({ key, payloadDir: join(dir, 'payload') });
-      const archive = await createBundleArchive({
-        binary,
-        payloadDir: join(dir, 'payload'),
-        out: join(out, entry.bundle.asset),
-      });
-      manifest.binaries[key] = {
-        ...entry,
-        sha256: sha256(signedBinary),
-        size: signedBinary.length,
-        bundle: { ...entry.bundle, ...archive },
-      };
-    }
+    const darwin = Object.entries(manifest.binaries).filter(([key]) => key.startsWith('darwin-'));
+    // Side by side; settled before the work folder is removed, so a failure of one never pulls it from under the other.
+    const results = await Promise.allSettled(
+      darwin.map(([key, entry]) =>
+        signBundle({ key, entry, source, out, work, entitlements, identity, keychain, codesign, verifyPayload })
+      )
+    );
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
+    darwin.forEach(([key], index) => {
+      manifest.binaries[key] = results[index].value;
+    });
   } finally {
     await rm(work, { recursive: true, force: true });
   }

@@ -202,6 +202,25 @@ test('macOS packages use separate native runners for Apple Silicon and Intel', (
   assert.equal(load('desktop-package.yml').jobs.package['runs-on'], '${{ inputs.runner }}');
 });
 
+test('the Intel prepare job saves the node_modules its package job restores, as npm ci wrote it', () => {
+  const { prepare, package: pack } = load('desktop-package.yml').jobs;
+  const restore = (steps) => steps.find((step) => step.id === 'desktop-node-modules');
+  assert.equal(restore(pack.steps).with.key, restore(prepare.steps).with.key);
+  // The key holds the runner and the lockfile digest: only Intel packages of the same lockfile restore what Intel saved.
+  assert.match(
+    restore(prepare.steps).with.key,
+    /\$\{\{ inputs\.runner \}\}.*\$\{\{ steps\.runtime-dependencies\.outputs\.npm_key \}\}/
+  );
+  const at = (name) => prepare.steps.findIndex((step) => step.name === name);
+  const save = prepare.steps[at('Save desktop node_modules')];
+  assert.ok(save.uses.startsWith('actions/cache/save@'));
+  assert.equal(save.with.path, 'apps/desktop/node_modules');
+  assert.equal(save.with.key, '${{ steps.desktop-node-modules.outputs.cache-primary-key }}');
+  assert.equal(save.if, "inputs.runner == 'macos-15-intel' && steps.desktop-node-modules.outputs.cache-hit != 'true'");
+  assert.ok(at('Install desktop dependencies') < at('Save desktop node_modules'));
+  assert.ok(at('Save desktop node_modules') < at('Prepare platform runtime'));
+});
+
 test('macOS packaging overlaps npm ci with runtime staging after artifact downloads and keeps cleanup before verify', async (t) => {
   const steps = load('desktop-package.yml').jobs.package.steps;
   const mustIdx = (fn, label) => {

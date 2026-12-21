@@ -72,7 +72,10 @@ test('familyOfKey groups successive versions per family without collapsing disti
     familyOfKey(`graph-deps-v1-linux-x64-1.99.1-${h1}`),
     familyOfKey(`graph-deps-v1-darwin-arm64-1.99.1-${h1}`)
   );
-  assert.equal(familyOfKey(`desktop-node-modules-v1-ubuntu-22.04-linux-x64-${h1}`), null);
+  const modules = (runner, hash) => `desktop-node-modules-v1-${runner}-darwin-x64-dependency-lock-v1-${hash}`;
+  assert.equal(familyOfKey(modules('macos-15-intel', h1)), 'desktop-node-modules-v1-macos-15-intel-darwin-x64');
+  assert.equal(familyOfKey(modules('macos-15-intel', h1)), familyOfKey(modules('macos-15-intel', h2)));
+  assert.notEqual(familyOfKey(modules('macos-15-intel', h1)), familyOfKey(modules('mixdog-m4-gate', h1)));
 });
 
 test('selectPredecessors selects older entries in the same family and ref, ignoring newer concurrent entries and other families', () => {

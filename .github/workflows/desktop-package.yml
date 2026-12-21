@@ -282,6 +282,14 @@ jobs:
           done
           exit 1
         working-directory: apps/desktop
+      # Saved where `npm ci` is slowest (74s on macos-15-intel, run 50010271791) and from this job, which ends long before its
+      # package job starts: that job restores it instead of installing. Before prepare:runtime, so the tree is what `npm ci` wrote.
+      - name: Save desktop node_modules
+        if: inputs.runner == 'macos-15-intel' && steps.desktop-node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.desktop-node-modules.outputs.cache-primary-key }}
       # Linux ships mixdog-computer/-graph (and mixdog_main_native.node) built in manylinux_2_28
       # (native tools glibc 2.28; the package floor is 2.31 because of the
       # runtime); graph must come from there, never from the pinned release
@@ -606,7 +614,45 @@ jobs:
       # against that manifest. A package takes neither the bundles nor the other platforms' mixdogd: the job that uploads
       # the bundles checks them against the manifest and against every mixdogd of the run (release.yml
       # server-bundle-assets), and publish waits for it.
+      # On the project's own Mac, the mixdogd and mixdog-askpass that machine built for this run (mixdogd-build.yml keeps its
+      # build folder there) are taken instead of downloaded, only when the copies in this job's folder have the digests of
+      # the run's programs (server-cores-build.yml, artifact mixdogd-digests); otherwise the artifact is downloaded.
+      - name: Download the digests of the run's mixdogd programs
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mixdogd-digests
+          path: ${{ runner.temp }}/mixdogd-digests
+      - name: Take the mixdogd this machine built
+        id: mixdogd-kept
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ steps.helper.outputs.target }}
+        run: |
+          set -euo pipefail
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-release-build/target-$TARGET/$TARGET/release"
+          staged="native/core/target/$TARGET/release"
+          mkdir -p "$staged"
+          for program in mixdogd mixdog-askpass; do
+            expected=$(awk -v file="$TARGET/release/$program" '$2 == file { print $1 }' "$RUNNER_TEMP/mixdogd-digests/mixdogd.sha256")
+            actual=""
+            if [ -f "$kept/$program" ]; then
+              cp "$kept/$program" "$staged/$program"
+              actual=$(shasum -a 256 "$staged/$program" | awk '{ print $1 }')
+            fi
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$expected" ]; then
+              echo "::notice title=Kept mixdogd not taken::$kept/$program does not have the digest of this run's $program; downloading the artifact."
+              rm -f "$staged/mixdogd" "$staged/mixdog-askpass"
+              echo "taken=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          chmod +x "$staged/mixdogd" "$staged/mixdog-askpass"
+          echo "staged $TARGET from $kept"
+          echo "taken=true" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/stage-mixdogd
+        if: steps.mixdogd-kept.outputs.taken != 'true'
         with:
           target: ${{ steps.helper.outputs.target }}
       - name: Download the server manifest

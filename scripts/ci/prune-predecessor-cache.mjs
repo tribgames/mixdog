@@ -51,7 +51,7 @@ export const CACHE_FAMILIES = [
   // graph-release.yml
   /^(graph-cargo-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(graph-deps-v1-(?:darwin|linux|win32)-(?:x64|arm64)-)/i,
-  // desktop-package.yml (small compiled native helpers + Windows TrustedSigning module)
+  // desktop-package.yml (small compiled native helpers, the Intel node_modules + Windows TrustedSigning module)
   new RegExp(`^(desktop-browser-import-v1-(?:x64|arm64)-.+)-${HEX_HASH}$`, 'i'),
   new RegExp(`^(desktop-secure-desktop-v1-(?:x64|arm64)-.+)-${HEX_HASH}-signer-[0-9a-f]+$`, 'i'),
   new RegExp(`^(desktop-window-library-v2-(?:x64|arm64)-.+)-${HEX_HASH}$`, 'i'),
@@ -60,6 +60,10 @@ export const CACHE_FAMILIES = [
     'i'
   ),
   new RegExp(`^(desktop-computer-native-v1-(?:darwin|win32|linux)-(?:x64|arm64)-.+)-rust[^-]+-${HEX_HASH}$`, 'i'),
+  new RegExp(
+    `^(desktop-node-modules-v1-.+-(?:darwin|win32|linux)-(?:x64|arm64))-(?:dependency-lock-v\\d+-)?${HEX_HASH}$`,
+    'i'
+  ),
   /^(trusted-signing-module-v1-)/i,
   // release.yml (stage-relay)
   /^(relay-web-precompress-v1-)/i,
