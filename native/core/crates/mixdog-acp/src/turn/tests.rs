@@ -3007,7 +3007,7 @@ async fn acp_steering_injects_with_stable_id_and_falls_back_on_refusal_or_null()
                 let (prompt_sent, still_supported, response, sub_id) = (prompt_sent.clone(), still_supported.clone(), response.clone(), sub_id.clone());
                 Box::pin(async move {
                     start.port.input_durable().await.expect("input durable");
-                    let (session, mut written, event_tx, _incoming) = interactive_session().await;
+                    let (session, mut written, event_tx, mut incoming) = interactive_session().await;
                     session.set_steering_supported(true);
                     let surface: Arc<dyn TurnSurface> = Arc::new(start.port.clone());
                     let mut ctx = test_context(start.cancel.clone());
@@ -3030,8 +3030,19 @@ async fn acp_steering_injects_with_stable_id_and_falls_back_on_refusal_or_null()
                         let mut reply = response;
                         reply["jsonrpc"] = json!("2.0");
                         reply["id"] = json!(steer_rpc_id);
-                        let _ = event_tx.send(ProcessEvent::Output { seq: 1, stream: OutputStream::Stdout, bytes: format!("{reply}\n").into_bytes() });
-                        session_agent.take(prompt_ends(prompt_id, "end_turn"));
+                        // Both answers go through the agent's output in order, as one connection reads them: the steering
+                        // reply is taken before the prompt's end reaches the turn.
+                        let ends = json!({ "jsonrpc": "2.0", "id": prompt_id, "result": { "stopReason": "end_turn" } });
+                        let _ = event_tx.send(ProcessEvent::Output { seq: 1, stream: OutputStream::Stdout, bytes: format!("{reply}\n{ends}\n").into_bytes() });
+                        loop {
+                            match incoming.recv().await.expect("the prompt's end is read") {
+                                answer @ Incoming::Response { id, .. } if id == prompt_id => {
+                                    session_agent.take(answer);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
                     });
 
                     let end = run(&session, surface, hi(), ctx).await;
@@ -3602,12 +3613,14 @@ async fn acp_turn_ends_while_steering_request_goes_unanswered() {
                     let steer_req = written.recv().await.expect("_session/steering");
                     assert_eq!(steer_req["method"], "_session/steering");
                     session_agent.take(prompt_ends(prompt_id, "end_turn"));
+                    steer_req["id"].as_u64().expect("steer rpc id")
                 });
                 let end = tokio::time::timeout(std::time::Duration::from_secs(30), run(&session, surface, hi(), ctx))
                     .await
                     .expect("the turn ends though the steering request is never answered");
-                agent.await.expect("agent");
+                let steer_id = agent.await.expect("agent");
                 assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+                assert!(!session.connection.waits_for(steer_id), "the abandoned steering request is awaited no more");
                 RunOutcome::Completed(Default::default())
             })
         }

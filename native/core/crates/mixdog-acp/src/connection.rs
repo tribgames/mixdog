@@ -940,12 +940,14 @@ impl Connection {
         };
         let answer = guard.answer.as_mut().expect("held until the answer is taken");
         let aborted = armed.aborted();
-        let result = tokio::select! {
+        let (result, answered) = tokio::select! {
             biased;
-            res = answer => res.unwrap_or_else(|_| Err(self.closed())),
-            () = aborted => Err(Fault::Input("steer request aborted after exposure".to_owned())),
+            res = answer => (res.unwrap_or_else(|_| Err(self.closed())), true),
+            () = aborted => (Err(Fault::Input("steer request aborted after exposure".to_owned())), false),
         };
-        guard.answer = None;
+        if answered {
+            guard.answer = None;
+        }
         Ok((result, armed))
     }
 
