@@ -479,10 +479,12 @@ export function mergeJunitReports(xmlStrings) {
 }
 
 // The full-gate core-tests runners (release-gate.yml): Windows on the 20-core PC, macOS on the 10-core M4. Few wide slices: a
-// slice's threads take its next test as each one ends, where ten narrow ones left part 6/10 alone 14-20 s at the end.
+// slice's threads take its next test as each one ends, where ten narrow ones left part 6/10 alone 14-20 s at the end. Every
+// slice holds as many tests, so the count divides the cores: with four on the M4's ten, the two slices of two threads ended
+// 26-55 s after the two of three (seven runs, 50777904636 to 50875836956).
 const DEFERRED_GROUP_RUNNERS = {
   win32: { totalCores: 20, parallelPartitions: 4 },
-  darwin: { totalCores: 10, parallelPartitions: 4 },
+  darwin: { totalCores: 10, parallelPartitions: 2 },
 };
 
 export function buildParallelPlan({

@@ -1394,6 +1394,60 @@
       "owner": "release-engineering"
     },
     {
+      "glob": "native/core/crates/mixdog-acp/fake/main.rs",
+      "class": "helper",
+      "reason": "the stdio fake agent binary ([[bin]] test = false) the integration suite starts; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-exthost/src/bin/ext_fake_*.rs",
+      "class": "helper",
+      "reason": "the stand-in worker and browser binaries ([[bin]] test = false) the pool's tests start; they define no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-exthost-worker/src/bin/ext_worker_dev.rs",
+      "class": "helper",
+      "reason": "the scripted worker binary ([[bin]] test = false) the pool's end-to-end tests start; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-graph-host/src/bin/graph_host_fixture.rs",
+      "class": "helper",
+      "reason": "the scripted helper binary ([[bin]] test = false) the supervisor's tests start; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-launch/src/bin/fake_core.rs",
+      "class": "helper",
+      "reason": "the stand-in core binary ([[bin]] test = false) the launch tests start; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-skill-scripts/src/bin/skill_run_probe.rs",
+      "class": "helper",
+      "reason": "the skill-run probe binary ([[bin]] test = false) the launcher tests start; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-office-com/tests/fake_host.rs",
+      "class": "helper",
+      "reason": "the stand-in host binary ([[bin]] test = false) the transport tests start; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-office-com/tests/bin/office_com_host_test.rs",
+      "class": "helper",
+      "reason": "the scenario host binary ([[bin]] test = false) the Office tests start; it defines no test",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/crates/mixdog-office-com/tests/support/scenario.rs",
+      "class": "helper",
+      "reason": "the scenario reader of the office-com-host-test binary ([[bin]] test = false); it defines no test",
+      "owner": "release-engineering"
+    },
+    {
       "glob": "native/mixdog-graph/build_rules.rs",
       "class": "helper",
       "reason": "the build script part both graph builds include (build.rs and the core crate); not a test target",

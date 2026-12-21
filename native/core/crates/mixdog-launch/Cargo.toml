@@ -14,6 +14,7 @@ fake-core = []
 [[bin]]
 name = "fake_core"
 path = "src/bin/fake_core.rs"
+test = false
 required-features = ["fake-core"]
 
 [dependencies]

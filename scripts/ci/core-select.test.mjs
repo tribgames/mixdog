@@ -3,20 +3,24 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join, dirname, relative } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { parse } from 'yaml';
 
 import {
   devTestSources,
   gateRunners,
+  readWorkspace,
   SYSTEMS,
   STORE_BUILDS,
   selectCore,
   TESTS_PER_LEG,
   WINDOWS_DEV_STORE,
 } from './core-select.mjs';
+import { INPUT_READERS, TEST_PROGRAMS } from './core-inputs.mjs';
 import { devStoreProblem } from './dev-store.mjs';
 
+const REPOSITORY = fileURLToPath(new URL('../..', import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'core-select-')));
 test.after(() => {
   assert.equal(realpathSync(dirname(root)), realpathSync(tmpdir()));
@@ -94,7 +98,7 @@ test('shared fixtures and product inputs select all even when a literal reader i
     assert.equal(select([path]).core_scope, 'all');
 });
 
-test('a fixture or product file no crate names selects the whole workspace, never nothing', () => {
+test('a core input selects the whole workspace, never nothing, while a listed reader of it is no crate of the workspace', () => {
   for (const path of [
     `native/core/${'fixtures'}/orphan/x.json`,
     'src/unread/file.mjs',
@@ -109,6 +113,32 @@ test('a fixture or product file no crate names selects the whole workspace, neve
     assert.equal(result.core_filter, 'all()');
     assert.equal(result.core_packages, '');
   }
+});
+
+test('an input with listed readers selects those crates, and the dependents of a crate whose build reads it', () => {
+  const listed = [...new Set(INPUT_READERS.flatMap((entry) => [...(entry.product ?? []), ...(entry.tests ?? [])]))];
+  const graph = {
+    packages: [
+      ...listed.map((name) => crate(name)),
+      crate('above-services', ['mixdog-services']),
+      crate('above-relay', ['mixdog-relay']),
+    ],
+  };
+  for (const name of [...listed, 'above-services', 'above-relay']) file(`native/core/crates/${name}/src/lib.rs`, '');
+  const pick = (changed) => select(changed, { metadata: graph });
+  assert.deepEqual(packages(pick(['apps/relay/deploy/coturn/turnserver.conf'])), ['mixdog-relay']);
+  assert.deepEqual(packages(pick(['packages/protocol/src/index.ts'])), [
+    'mixdog-app-protocol',
+    'mixdog-cli',
+    'mixdog-entry',
+    'mixdog-office',
+    'mixdog-tui',
+  ]);
+  const manifest = packages(pick(['src/runtime/memory/data/runtime-manifest.json']));
+  assert.ok(manifest.includes('mixdog-services') && manifest.includes('above-services'), manifest.join(' '));
+  assert.ok(!packages(pick(['src/runtime/shared/config.mjs'])).includes('mixdog-services'));
+  // an input no entry names, beside one that is listed, still selects every crate
+  assert.equal(pick(['packages/protocol/src/index.ts', 'package-lock.json']).core_scope, 'all');
 });
 
 test("the build's own inputs and the gate itself reach every crate", () => {
@@ -955,6 +985,22 @@ test('a dev dependency, a test-only reader and a prose mention do not carry a ch
     'user',
     'walker',
   ]);
+});
+
+test('a selection whose tests start a program of another package takes that package too, whatever selected them', () => {
+  const real = readWorkspace({ root: REPOSITORY });
+  const chosen = (path) => packages(selectCore({ root: REPOSITORY, changed: [path] }));
+  for (const [source, { packages: needed }] of Object.entries(TEST_PROGRAMS)) {
+    const owner = real.find((entry) => source.startsWith(`${entry.dir}/`));
+    const selected = chosen(source);
+    assert.ok(selected.includes(owner.name), source);
+    for (const name of needed) assert.ok(selected.includes(name), `${source}: ${name} in ${selected.join(' ')}`);
+  }
+  // an input that selects the terminal UI's tests alone, no crate mixdogd is built from
+  for (const input of ['packages/protocol/src/index.ts', 'packages/protocol-client/src/rows.ts', 'bin/mixdog.mjs']) {
+    const selected = chosen(input);
+    assert.ok(selected.includes('mixdog-tui') && selected.includes('mixdog-cli'), `${input}: ${selected.join(' ')}`);
+  }
 });
 
 test('gated target features and the real worker binary travel with the archive', () => {

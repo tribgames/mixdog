@@ -15,6 +15,7 @@ test-support = ["mixdog-rt/test-support"]
 [[bin]]
 name = "ext_worker_dev"
 path = "src/bin/ext_worker_dev.rs"
+test = false
 required-features = ["test-support"]
 
 [[test]]

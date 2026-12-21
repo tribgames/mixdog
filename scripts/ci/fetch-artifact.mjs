@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-// Downloads one artifact of this repository, uploaded as a file of its own (`archive: false`), over several connections, and
-// checks it against the sha256 GitHub recorded at its upload.
+// Writes one artifact of this repository, uploaded as a file of its own (`archive: false`), to the standard output, read over
+// several connections, and fails at its end when it is not the sha256 GitHub recorded at its upload: a reader of the pipe trusts
+// what it got only after this program ended well (`pipefail`).
 //
 // actions/download-artifact reads an artifact over one connection. The 1.6 GB test archive took it 12 to 105 s on the hosted
 // Linux legs, and the slowest download decided when the last leg ended (runs 50704211554 to 50875836956); in the same runs no
-// cache entry of that order, which actions/cache reads over eight connections, came in under 55 MB/s.
+// cache entry of that order, which actions/cache reads over eight connections, came in under 55 MB/s. Written to a pipe, it is
+// unpacked while it arrives: unpacking its 9 GB took the legs 19 to 42 s after the download.
 //
-// Usage: GH_TOKEN=<token with actions: read> node scripts/ci/fetch-artifact.mjs <artifact id> <file>
+// Usage: GH_TOKEN=<token with actions: read> node scripts/ci/fetch-artifact.mjs <artifact id>
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -19,7 +20,7 @@ const BLOCK = 32 * 1024 * 1024;
 const ATTEMPTS = 5;
 const STALL = 30_000;
 
-export async function fetchArtifact({ api, repository, id, token, file, block = BLOCK, pause = 1000, stall = STALL }) {
+export async function fetchArtifact({ api, repository, id, token, out, block = BLOCK, pause = 1000, stall = STALL }) {
   const artifact = `${api}/repos/${repository}/actions/artifacts/${id}`;
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
 
@@ -68,59 +69,72 @@ export async function fetchArtifact({ api, repository, id, token, file, block = 
       return location;
     });
 
-  const out = await open(file, 'w');
-  try {
-    await out.truncate(size);
-    const starts = Array.from({ length: Math.ceil(size / block) }, (_, index) => index * block);
-    const connection = async () => {
-      // Each connection has an address of its own, so one that fails costs only the block that asked for it.
-      let signed;
-      for (let start = starts.shift(); start !== undefined; start = starts.shift()) {
-        const end = Math.min(start + block, size);
-        await attempted(`bytes ${start}-${end - 1}`, async (attempt) => {
-          if (attempt > 1 || !signed) signed = await locate();
-          await watched(async (signal, heard) => {
-            const response = await fetch(signed, { headers: { Range: `bytes=${start}-${end - 1}` }, signal });
-            heard();
-            if (response.status !== 206) {
-              await response.body?.cancel();
-              throw new Error(`HTTP ${response.status} for a range`);
-            }
-            let at = start;
-            for await (const chunk of response.body) {
-              if (at + chunk.length > end) throw new Error('more bytes than the range');
-              await out.write(chunk, 0, chunk.length, at);
-              at += chunk.length;
-              heard();
-            }
-            if (at !== end) throw new Error(`ended at byte ${at}`);
-          });
-        });
-      }
-    };
-    await Promise.all(Array.from({ length: CONNECTIONS }, connection));
-  } finally {
-    await out.close();
-  }
+  // Each connection has an address of its own, so one that fails costs only the block that asked for it.
+  const signed = [];
+  const read = (index) => {
+    const start = index * block;
+    const end = Math.min(start + block, size);
+    const connection = index % CONNECTIONS;
+    return attempted(`bytes ${start}-${end - 1}`, async (attempt) => {
+      if (attempt > 1 || !signed[connection]) signed[connection] = await locate();
+      return watched(async (signal, heard) => {
+        const response = await fetch(signed[connection], { headers: { Range: `bytes=${start}-${end - 1}` }, signal });
+        heard();
+        if (response.status !== 206) {
+          await response.body?.cancel();
+          throw new Error(`HTTP ${response.status} for a range`);
+        }
+        const bytes = Buffer.allocUnsafe(end - start);
+        let at = 0;
+        for await (const chunk of response.body) {
+          if (at + chunk.length > bytes.length) throw new Error('more bytes than the range');
+          bytes.set(chunk, at);
+          at += chunk.length;
+          heard();
+        }
+        if (at !== bytes.length) throw new Error(`ended at byte ${start + at}`);
+        return bytes;
+      });
+    });
+  };
 
-  const hash = createHash('sha256');
-  await pipeline(createReadStream(file, { highWaterMark: 1024 * 1024 }), hash);
-  const actual = hash.digest('hex');
-  if (actual !== sha256) throw new Error(`artifact ${id} arrived as sha256 ${actual}, its upload was ${sha256}`);
+  async function* blocks() {
+    const hash = createHash('sha256');
+    const count = Math.ceil(size / block);
+    const arriving = [];
+    const ask = (index) => {
+      if (index >= count) return;
+      const bytes = read(index);
+      // One that fails is reported when its turn comes.
+      bytes.catch(() => {});
+      arriving.push(bytes);
+    };
+    for (let index = 0; index < CONNECTIONS; index += 1) ask(index);
+    for (let index = 0; index < count; index += 1) {
+      const bytes = await arriving.shift();
+      ask(index + CONNECTIONS);
+      hash.update(bytes);
+      yield bytes;
+    }
+    const actual = hash.digest('hex');
+    if (actual !== sha256) throw new Error(`artifact ${id} arrived as sha256 ${actual}, its upload was ${sha256}`);
+  }
+  await pipeline(blocks, out);
   return size;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [id, file] = process.argv.slice(2);
-  if (!/^\d+$/.test(id ?? '') || !file) throw new Error('usage: fetch-artifact.mjs <artifact id> <file>');
+  const [id] = process.argv.slice(2);
+  if (!/^\d+$/.test(id ?? '')) throw new Error('usage: fetch-artifact.mjs <artifact id>');
   const started = performance.now();
   const size = await fetchArtifact({
     api: process.env.GITHUB_API_URL,
     repository: process.env.GITHUB_REPOSITORY,
     id,
     token: process.env.GH_TOKEN,
-    file,
+    // process.stdout writes to a pipe synchronously, and the connections would stand still while its reader works.
+    out: createWriteStream('', { fd: 1 }),
   });
   const seconds = (performance.now() - started) / 1000;
-  console.log(`${file}: ${size} bytes in ${seconds.toFixed(1)} s (${(size / 1e6 / seconds).toFixed(0)} MB/s)`);
+  console.error(`artifact ${id}: ${size} bytes in ${seconds.toFixed(1)} s (${(size / 1e6 / seconds).toFixed(0)} MB/s)`);
 }

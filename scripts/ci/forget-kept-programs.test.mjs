@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import {
+  clearTestScratch,
   forgetPrograms,
+  keptTarget,
   lockedPathPackages,
   pathPackagesOutside,
   profileFoldersOf,
@@ -72,8 +74,8 @@ test('a kept build folder keeps no program of an earlier build in any profile fo
     `debug/build/mixdog-cli-${HASH}/output`,
     `release/deps/mixdogd-${HASH}`,
     'debug/deps/mixdog.pdb',
-    // no fingerprints: nothing a build writes or calls fresh (a test's copy of a program)
-    'tmp/node-free-daemon-1/mixdogd.exe',
+    // no fingerprints: nothing a build writes or calls fresh
+    'other/mixdogd.exe',
     'nextest/mixdog.exe',
   ];
   write(target, [...programs, ...reused]);
@@ -88,6 +90,94 @@ test('a kept build folder keeps no program of an earlier build in any profile fo
   for (const file of reused) assert.equal(existsSync(join(target, file)), true, `${file} was removed`);
   assert.equal(forget(target), 0, 'a folder already without them');
   assert.deepEqual(profileFoldersOf(join(target, 'none')), [], 'a folder no build has made yet');
+});
+
+// The core-tests folder of the Windows machine: each build writes deps/<name>.exe over the last one's, and leaves a fingerprint per
+// version of the package. Times in seconds.
+test('with keepRecorded a program stays only beside the fingerprint of the build that wrote it', (t) => {
+  const { root, target } = kept(t);
+  const at = (time, ...files) => {
+    write(target, files);
+    for (const file of files) utimesSync(join(target, file), time, time);
+  };
+  const record = (pkg, hash, name) => `debug/.fingerprint/${pkg}-${hash.repeat(16)}/bin-${name}`;
+  const stays = (file, message) => assert.equal(existsSync(join(target, file)), true, message ?? file);
+  const gone = (file, message) => assert.equal(existsSync(join(target, file)), false, message ?? file);
+  // run 46204864593: 1.5.1 (b) wrote the program after 1.5.0 (a), whose fingerprint would hand that file to a build of 1.5.0
+  const [of150, of151] = [record('mixdog-entry', 'a', 'mixdog'), record('mixdog-entry', 'b', 'mixdog')];
+  at(100, of150, `${of150}.json`);
+  at(200, 'debug/deps/mixdog.exe', 'debug/mixdog.exe');
+  at(201, of151);
+  // a build of another version was stopped while it wrote the program: it left no fingerprint, and the one there is older
+  const before = record('mixdog-cli', 'c', 'mixdogd');
+  at(100, before);
+  at(300, 'debug/deps/mixdogd.exe', `debug/.fingerprint/mixdog-cli-${'d'.repeat(16)}/invoked.timestamp`);
+  // no build of it is on record, and the fingerprint of its test build is another file's
+  at(100, 'debug/deps/mixdog_askpass.exe');
+  at(200, `debug/.fingerprint/mixdog-askpass-${'e'.repeat(16)}/test-bin-mixdog-askpass`);
+
+  const keep = (options) => forget(target, { keepRecorded: true, ...options });
+  assert.equal(keep(), 5);
+  stays('debug/deps/mixdog.exe');
+  stays(of151);
+  gone(of150, 'a build of 1.5.0 takes the program of 1.5.1 as its own');
+  gone('debug/mixdog.exe', 'the copy is placed again by every build');
+  gone('debug/deps/mixdogd.exe', 'a program cut short');
+  gone(before);
+  gone('debug/deps/mixdog_askpass.exe');
+
+  assert.equal(keep(), 0, 'nothing left to remove');
+  stays('debug/deps/mixdog.exe');
+  assert.equal(forget(target), 1, 'without the option the program goes too');
+  gone('debug/deps/mixdog.exe');
+
+  at(400, of150, 'debug/deps/mixdog.exe');
+  at(300, of151);
+  assert.throws(() => keep({ remove: () => {} }), /bin-mixdog stays after its removal/);
+  mkdirSync(join(root, 'elsewhere'));
+  symlinkSync(join(root, 'elsewhere'), join(target, 'debug', '.fingerprint', `mixdog-entry-${'f'.repeat(16)}`), 'junction');
+  assert.throws(() => keep(), /is a link: the fingerprints behind it are not read/);
+});
+
+test('what the tests of a killed run left is removed before the build, and an entry that is held is named and stays', (t) => {
+  const { root, target } = kept(t);
+  assert.deepEqual(clearTestScratch(target), { removed: 0, held: [] }, 'a folder no test has made yet');
+  write(target, ['tmp/node-free-daemon-1/mixdogd', 'tmp/pty-install-2/js-runtime.json', 'tmp/loose', 'debug/.fingerprint/x']);
+  write(root, ['outside/file']);
+  symlinkSync(join(root, 'outside'), join(target, 'tmp', 'pty-install-2', 'linked'), 'junction');
+  const busy = (path) => {
+    if (path.endsWith('daemon-1')) throw Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' });
+    rmSync(path, { recursive: true });
+  };
+  assert.deepEqual(clearTestScratch(target, busy), { removed: 2, held: [`${join(target, 'tmp', 'node-free-daemon-1')} (EBUSY)`] });
+  assert.deepEqual(readdirSync(join(target, 'tmp')), ['node-free-daemon-1']);
+  assert.deepEqual(clearTestScratch(target), { removed: 1, held: [] });
+  assert.deepEqual(readdirSync(join(target, 'tmp')), []);
+  assert.equal(existsSync(join(root, 'outside', 'file')), true, 'a link among them is removed, not followed');
+  assert.equal(existsSync(join(target, 'debug', '.fingerprint', 'x')), true);
+  rmSync(join(target, 'tmp'), { recursive: true });
+  symlinkSync(join(root, 'outside'), join(target, 'tmp'), 'junction');
+  assert.throws(() => clearTestScratch(target), /link or junction refused/);
+});
+
+test("the kept folder is the one of this job's own checkout or its CARGO_TARGET_DIR, and no other", (t) => {
+  const { root: found } = kept(t);
+  const root = realpathSync(found);
+  const [manifest, target] = [join(root, 'native', 'Cargo.toml'), join(root, 'native', 'target')];
+  mkdirSync(target, { recursive: true });
+  const at = (folder, env) =>
+    keptTarget(manifest, { cargo: () => JSON.stringify({ target_directory: folder }), env: { GITHUB_ACTIONS: 'true', GITHUB_WORKSPACE: root, ...env } }).target;
+  assert.equal(at(target), target);
+  const outside = join(root, 'machine');
+  assert.equal(at(outside, { CARGO_TARGET_DIR: outside }), outside);
+  assert.throws(() => at(outside), /not the target folder beside it/);
+  assert.throws(() => at(target, { GITHUB_WORKSPACE: join(root, 'other') }), /is not a folder inside the checkout/);
+  assert.throws(() => at(target, { GITHUB_ACTIONS: undefined }), /those of GitHub Actions workspaces/);
+  assert.throws(() => at(target, { CARGO_TARGET_DIR: 'target' }), /is not an absolute path/);
+  rmSync(target, { recursive: true });
+  mkdirSync(outside);
+  symlinkSync(outside, target, 'junction');
+  assert.throws(() => at(target), /link or junction refused/);
 });
 
 test('a layout the removal does not know fails the step instead of leaving a program in place', (t) => {

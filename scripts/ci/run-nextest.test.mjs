@@ -374,7 +374,7 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
     );
   }
   for (const overrides of [
-    { platform: 'darwin', totalCores: 10, parallelPartitions: 2 },
+    { platform: 'darwin', totalCores: 10, parallelPartitions: 4 },
     { platform: 'darwin' },
     { scope: ['--profile', 'ci', '-E', 'package(=mixdog-exthost-worker)'] },
     { extra: ['--run-ignored', 'only'] },
@@ -401,24 +401,24 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
     if (options.totalCores === 10)
       assert.deepEqual(
         parallelPasses.map((pass) => pass.testThreads),
-        [4, 4]
+        [2, 2, 2, 2]
       );
   }
-  // The M4's full gate defers the groups too: its four slices take all ten cores until one ends.
+  // The M4's full gate defers the groups too: its two equal slices take all ten cores until one ends.
   const mac = buildParallelPlan({
     scope: ['--profile', 'ci', '-E', 'all()'],
     extra: [],
     platform: 'darwin',
     totalCores: 10,
-    parallelPartitions: 4,
+    parallelPartitions: 2,
     junitPath: 'junit.xml',
     configText: NEXTEST_TOML,
   });
   assert.equal(mac.groupPass.deferred, true);
   assert.equal(mac.groupPass.testThreads, 2);
-  assert.equal(
-    mac.parallelPasses.reduce((sum, pass) => sum + pass.testThreads, 0),
-    10
+  assert.deepEqual(
+    mac.parallelPasses.map((pass) => pass.testThreads),
+    [5, 5]
   );
   // One core has no second share: the test-group pass runs after the partition instead of beside it.
   const oneCore = buildParallelPlan({

@@ -97,6 +97,11 @@ export function laneSources(tracked, read, inLane) {
   );
   for (const [dir, names] of Object.entries(LANE_SCRIPTS))
     seeds.push(...scriptEntries(known, read, dir, names).filter(inLane));
+  return withImports(known, read, seeds).sort();
+}
+
+/** The sources in `seeds` and every module they import by a relative path, transitively. */
+export function withImports(known, read, seeds) {
   const seen = new Set(seeds);
   const queue = [...seen];
   while (queue.length) {
@@ -109,7 +114,7 @@ export function laneSources(tracked, read, inLane) {
       }
     }
   }
-  return [...seen].sort();
+  return [...seen];
 }
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');

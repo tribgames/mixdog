@@ -111,6 +111,11 @@ jobs:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
     steps: &build-steps
+      # As in release-gate.yml (core-build-linux): without a ref on the kept commit the PC fetches the whole tree again (20 to 38 s).
+      - name: Name the kept checkout's commit (the project's own PC)
+        if: runner.environment == 'self-hosted' && runner.os != 'macOS'
+        shell: bash
+        run: if git rev-parse --verify --quiet 'HEAD^{commit}'; then git update-ref refs/kept/checkout HEAD; fi
       # The project's own machine keeps its build folder (an ignored path, which a clean would remove) between runs.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

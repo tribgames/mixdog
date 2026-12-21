@@ -56,6 +56,117 @@ export const CORE_INPUTS = [
 /** A path, or a folder named without its trailing slash, that a core job reads. */
 export const isCoreInput = (path) => CORE_INPUTS.some((re) => re.test(path) || re.test(`${path}/`));
 
+// The crates whose tests start the Node runtime (NODE_RUNTIME in REVIEWED).
+const NODE_RUNTIME_TESTS = ['mixdog-entry', 'mixdog-office', 'mixdog-tui'];
+
+/**
+ * The crates that read an input outside the crates; every entry that matches a path adds its crates. `product`: the crate's
+ * build reads it, so its dependents are affected too; `tests`: its tests alone. An input no entry names selects every crate.
+ * input-readers.mjs `readerProblems` (run by the wiring test) fails on a crate that reads a named input and is not listed.
+ */
+export const INPUT_READERS = [
+  { inputs: /^packages\/protocol\//, tests: ['mixdog-app-protocol', ...NODE_RUNTIME_TESTS] },
+  { inputs: /^packages\/protocol-client\//, tests: NODE_RUNTIME_TESTS },
+  {
+    inputs: /^packages\/protocol-client\/conformance\//,
+    tests: ['mixdog-app-server-client', 'mixdog-connections', 'mixdog-protocol', 'mixdog-session-view'],
+  },
+  { inputs: /^packages\/protocol-client\/src\/actions\//, tests: ['mixdog-session-view'] },
+  // The launcher the daemon-lifecycle test imports, with the modules it imports.
+  { inputs: /^packages\/protocol-client\/src\//, tests: ['mixdog-daemon-lifecycle'] },
+  { inputs: /^bin\//, tests: NODE_RUNTIME_TESTS },
+  { inputs: /^package\.json$/, tests: ['mixdog-app-server-daemon', 'mixdog-cli', ...NODE_RUNTIME_TESTS] },
+  {
+    inputs: /^src\//,
+    tests: [
+      'mixdog-app-server-daemon',
+      'mixdog-cli',
+      'mixdog-core',
+      'mixdog-core-agents',
+      'mixdog-core-config',
+      'mixdog-core-domains',
+      'mixdog-core-replays',
+      'mixdog-skill-scripts',
+      ...NODE_RUNTIME_TESTS,
+    ],
+  },
+  { inputs: /^src\/runtime\//, tests: ['mixdog-daemon-lifecycle', 'mixdog-statefile'] },
+  { inputs: /^src\/runtime\/shared\/google-oauth-client\.generated\.json$/, product: ['mixdog-mcp'] },
+  {
+    inputs:
+      /^src\/runtime\/(agent\/orchestrator\/tools\/graph-manifest|effort-judge\/model-manifest|memory\/data\/runtime-manifest|shared\/secret-search)\.json$/,
+    product: ['mixdog-services'],
+  },
+  { inputs: /^src\/defaults\/skills\//, tests: ['mixdog-mcp'] },
+  { inputs: /^src\/defaults\/agents\.json$/, product: ['mixdog-core-config'], tests: ['mixdog-agent'] },
+  { inputs: /^src\/rules\/agent\//, product: ['mixdog-agent', 'mixdog-core-config', 'mixdog-tools'] },
+  { inputs: /^native\/mixdog-computer\/src\//, tests: ['mixdog-tools'] },
+  { inputs: /^apps\/desktop\/src\/shared\/native-ui-catalogs\.json$/, product: ['mixdog-app-server-daemon'] },
+  { inputs: /^apps\/desktop\/src\/shared\/image-types\.generated\.ts$/, tests: ['mixdog-imaging'] },
+  {
+    inputs: /^apps\/desktop\/src\/main\/browser\/fixtures\/approval-classification\.json$/,
+    tests: ['mixdog-browser-engine'],
+  },
+  { inputs: /^apps\/desktop\/build\/mixdog\.ico$/, product: ['mixdog-cli'] },
+  {
+    inputs:
+      /^apps\/(relay\/deploy\/coturn\/|mobile\/src\/index\.html$|desktop\/src\/renderer\/remote-pairing-screen\.ts$)/,
+    tests: ['mixdog-relay'],
+  },
+];
+
+/** The crates INPUT_READERS names for a path, or null when no entry does. */
+export function inputReaders(path, entries = INPUT_READERS) {
+  const matching = entries.filter((entry) => entry.inputs.test(path));
+  if (!matching.length) return null;
+  const crates = (kind) => [...new Set(matching.flatMap((entry) => entry[kind] ?? []))];
+  return { product: crates('product'), tests: crates('tests') };
+}
+
+/**
+ * The test sources that look for a built program beside the test, each with the other packages whose program they start: a
+ * dependency compiles a package's library alone, so a selection with the test's crate takes these packages too (core-select.mjs,
+ * whose one package list every lane builds). input-readers.mjs `programProblems` fails on a source that starts to and is not here.
+ */
+export const TEST_PROGRAMS = {
+  'native/core/crates/mixdog-tui/tests/support/daemon.rs': {
+    packages: ['mixdog-cli'],
+    why: 'mixdogd, which the terminal UI drives',
+  },
+  'native/core/crates/mixdog-entry/tests/handoff.rs': {
+    packages: ['mixdog-cli'],
+    why: 'mixdogd: of the same build on macOS, the dev daemon in core-entry',
+  },
+  'native/core/crates/mixdog-entry/tests/node_free.rs': {
+    packages: ['mixdog-cli'],
+    why: 'mixdogd: of the same build on macOS, the dev daemon in core-entry',
+  },
+  'native/core/crates/mixdog-office/tests/live_com/main.rs': {
+    packages: [],
+    why: 'mixdogd, but every test is #[ignore]d: run by hand with Office, by no lane',
+  },
+  'native/core/crates/mixdog-office-com/tests/support/switch_run.rs': {
+    packages: [],
+    why: 'mixdogd, but every test that uses it is #[ignore]d: run by hand with Office, by no lane',
+  },
+  'native/core/crates/mixdog-exthost/src/pool.rs': {
+    packages: [],
+    why: 'ext_fake_worker, a program of its own package',
+  },
+  'native/core/crates/mixdog-daemon-lifecycle/src/discovery/tests.rs': {
+    packages: [],
+    why: 'starts itself; `mixdog` is a folder name',
+  },
+  'native/core/crates/mixdog-daemon-lifecycle/src/program_folder.rs': {
+    packages: [],
+    why: 'lays out copies of itself under the name of mixdogd',
+  },
+  'native/core/crates/mixdog-daemon-lifecycle/src/server_ensure/tests.rs': {
+    packages: [],
+    why: 'writes a file named mixdogd; starts none',
+  },
+};
+
 // The sites whose reach the scan cannot resolve to a path (the repository root, or a `..` join of a base other than the
 // crate's own directory), each with what it reads, reviewed by reading the code.
 export const REVIEWED = {
@@ -115,7 +226,7 @@ export const REVIEWED = {
 };
 
 const DOTDOT = /"((?:\.\.\/)*\.\.\/?[^"]*|\.\.)"((?:\s*\)?\s*\.join\(\s*"[^"]+"\s*\))*)/g;
-const REPO_LITERAL =
+export const REPO_LITERAL =
   /"((?:src|apps|packages|scripts|bin|benchmarks|native|vendor|docs|design|changelog|LICENSES|node_modules)\/[^"]+|package(?:-lock)?\.json)"/g;
 
 const crateDirOf = (file, manifests) => {

@@ -38,4 +38,5 @@ mixdog-spawn = { workspace = true, features = ["core", "core-test", "lease-clock
 [[bin]]
 name = "graph_host_fixture"
 path = "src/bin/graph_host_fixture.rs"
+test = false
 required-features = ["test-support"]

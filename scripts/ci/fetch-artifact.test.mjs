@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createWriteStream, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { fetchArtifact } from './fetch-artifact.mjs';
 
@@ -13,7 +16,7 @@ const bytes = randomBytes(10 * BLOCK + 7);
 const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
 /** The API and the blob store behind its redirect; `blob` and `zip` (the address request) may answer a request themselves. */
-async function fetched(t, { recorded = digest, blob = () => false, zip = () => false, stall } = {}) {
+async function served(t, { recorded = digest, blob = () => false, zip = () => false } = {}) {
   const seen = { ranges: [], blobTokens: [], addresses: 0 };
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://host');
@@ -36,15 +39,20 @@ async function fetched(t, { recorded = digest, blob = () => false, zip = () => f
     response.end(JSON.stringify({ size_in_bytes: bytes.length, digest: recorded }));
   });
   await new Promise((done) => server.listen(0, 'localhost', done));
-  const dir = mkdtempSync(join(tmpdir(), 'fetch-artifact-'));
   t.after(() => {
     server.closeAllConnections();
     server.close();
-    rmSync(dir, { recursive: true, force: true });
   });
+  return { api: `http://localhost:${server.address().port}`, seen };
+}
+
+async function fetched(t, { stall, ...answers } = {}) {
+  const { api, seen } = await served(t, answers);
+  const dir = mkdtempSync(join(tmpdir(), 'fetch-artifact-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'archive');
-  const api = `http://localhost:${server.address().port}`;
-  const run = fetchArtifact({ api, repository: 'o/r', id: 7, token: 'token', file, block: BLOCK, pause: 0, stall });
+  const out = createWriteStream(file);
+  const run = fetchArtifact({ api, repository: 'o/r', id: 7, token: 'token', out, block: BLOCK, pause: 0, stall });
   return { run, file, seen };
 }
 
@@ -133,4 +141,15 @@ test('bytes other than the ones uploaded are refused, and so is an artifact with
   await assert.rejects(other.run, /arrived as sha256 [0-9a-f]{64}, its upload was 0{64}/);
   const none = await fetched(t, { recorded: null });
   await assert.rejects(none.run, /records no sha256/);
+});
+
+test('the program writes the bytes to its standard output alone, and ends with an error when they are not the ones uploaded', async (t) => {
+  const program = async (answers) => {
+    const { api } = await served(t, answers);
+    const env = { ...process.env, GITHUB_API_URL: api, GITHUB_REPOSITORY: 'o/r', GH_TOKEN: 'token' };
+    const script = fileURLToPath(new URL('./fetch-artifact.mjs', import.meta.url));
+    return promisify(execFile)(process.execPath, [script, '7'], { env, encoding: 'buffer' });
+  };
+  assert.ok((await program()).stdout.equals(bytes));
+  await assert.rejects(program({ recorded: `sha256:${'0'.repeat(64)}` }), { code: 1 });
 });

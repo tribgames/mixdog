@@ -87,9 +87,11 @@ test-support = []
 [[bin]]
 name = "ext_fake_worker"
 path = "src/bin/ext_fake_worker.rs"
+test = false
 required-features = ["test-support"]
 
 [[bin]]
 name = "ext_fake_browser"
 path = "src/bin/ext_fake_browser.rs"
+test = false
 required-features = ["test-support"]

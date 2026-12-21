@@ -29,9 +29,17 @@
 //   deps/<name_>.exe        the MSVC executable itself (the name with - as _)
 //   examples/<name>[.exe], examples/<name_>.exe
 //
-// Usage: node scripts/ci/forget-kept-programs.mjs --manifest-path <Cargo.toml> [--manifest-path <Cargo.toml> ...]
+// With --keep-recorded an MSVC executable of a bin target stays when the build on record wrote it, so a build that changes nothing
+// of it links nothing. cargo writes the fingerprint <package>-<hash>/bin-<name> when a build of the program has ended, and calls
+// the file fresh by that alone: a fingerprint older than the file is another build's (or one cut short before it ended), and goes.
+// Only the build that wrote the file is left to call it fresh; without one the file goes as above. A build that ships programs does
+// not pass it.
+//
+// It empties <target>/tmp too, where the integration tests lay out their own files.
+//
+// Usage: node scripts/ci/forget-kept-programs.mjs [--keep-recorded] --manifest-path <Cargo.toml> [--manifest-path <Cargo.toml> ...]
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -125,6 +133,27 @@ export function targetOf({ metadata, manifest, kept }) {
   return target;
 }
 
+const runCargo = (words, cwd) => execFileSync('cargo', words, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
+
+/**
+ * cargo metadata --no-deps of `manifest` and its target folder: the one inside this job's checkout or, where the job sets it,
+ * CARGO_TARGET_DIR, by a path without links. Any other folder is refused. `cargo` and `env` are the machine's unless a test gives its own.
+ */
+export function keptTarget(manifest, { cargo = runCargo, env = process.env } = {}) {
+  if (env.GITHUB_ACTIONS !== 'true' || !env.GITHUB_WORKSPACE)
+    throw new Error('the kept build folders are those of GitHub Actions workspaces');
+  const workspace = resolve(env.GITHUB_WORKSPACE);
+  const kept = env.CARGO_TARGET_DIR || undefined;
+  if (kept !== undefined && !isAbsolute(kept)) throw new Error(`CARGO_TARGET_DIR ${kept} is not an absolute path`);
+  const metadata = JSON.parse(cargo(['metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', manifest], dirname(manifest)));
+  const target = targetOf({ metadata, manifest, kept });
+  const inside = relative(workspace, target);
+  if (kept === undefined && (!inside || inside.startsWith('..') || isAbsolute(inside)))
+    throw new Error(`${target} is not a folder inside the checkout ${workspace}`);
+  if (stat(target)) checked(target, kept === undefined ? workspace : target);
+  return { metadata, target };
+}
+
 /**
  * The folders of `target` that hold cargo's fingerprints, <target>/<profile> and <target>/<triple>/<profile>: whatever target and
  * profile a build selects, the folder it writes is one of them or holds nothing it calls fresh. A link among the entries the walk
@@ -150,11 +179,30 @@ export function profileFoldersOf(target) {
   return found;
 }
 
+const msvcProgram = (folder, name) => join(folder, 'deps', `${underscored(name)}.exe`);
+
 /** The paths cargo writes a program to in a profile folder. */
 const filesOf = (folder, { name, kind }) =>
   kind === 'bin'
-    ? [join(folder, name), join(folder, `${name}.exe`), join(folder, 'deps', `${underscored(name)}.exe`)]
+    ? [join(folder, name), join(folder, `${name}.exe`), msvcProgram(folder, name)]
     : [join(folder, 'examples', name), join(folder, 'examples', `${name}.exe`), join(folder, 'examples', `${underscored(name)}.exe`)];
+
+/** The fingerprints of the bin targets built in a profile folder, by target name. */
+function recordsOf(folder) {
+  const records = new Map();
+  const units = join(folder, '.fingerprint');
+  for (const unit of readdirSync(units, { withFileTypes: true })) {
+    const path = join(units, unit.name);
+    if (unit.isSymbolicLink()) throw new Error(`${path} is a link: the fingerprints behind it are not read`);
+    if (!unit.isDirectory()) continue;
+    for (const file of readdirSync(path)) {
+      if (!file.startsWith('bin-') || file.endsWith('.json')) continue;
+      const name = file.slice('bin-'.length);
+      records.set(name, [...(records.get(name) ?? []), join(path, file)]);
+    }
+  }
+  return records;
+}
 
 /** The processes that run `path` (Windows, where a running program cannot be removed), as "<pid> <command line>". */
 export function holdersOf(path) {
@@ -177,62 +225,88 @@ export function holdersOf(path) {
 }
 
 /**
- * Removes every file of `programs` in each folder of `folders` (profileFoldersOf `target`) and checks that none stays. `remove` and
+ * Removes every file of `programs` in each folder of `folders` (profileFoldersOf `target`) and checks that none stays; with
+ * `keepRecorded`, all but the MSVC executables whose own build is on record, and the older fingerprints of those. `remove` and
  * `holders` are the file system's and holdersOf unless a test gives its own.
  * @returns {number} the files removed
  */
-export function forgetPrograms({ target, folders, programs, remove = unlinkSync, holders = holdersOf }) {
+export function forgetPrograms({ target, folders, programs, keepRecorded = false, remove = unlinkSync, holders = holdersOf }) {
   let removed = 0;
+  const drop = (path, folder) => {
+    checked(path, folder);
+    try {
+      remove(path);
+    } catch (error) {
+      const running = holders(path);
+      throw new Error(
+        `${path} cannot be removed (${error.code ?? error.message})${running.length ? `: run by ${running.join('; ')}` : ''}; the build would take it as its own`
+      );
+    }
+    if (stat(path)) throw new Error(`${path} stays after its removal; the build would take it as its own`);
+    removed += 1;
+  };
   for (const folder of folders) {
     checked(folder, target);
+    const records = keepRecorded ? recordsOf(folder) : new Map();
     for (const program of programs)
       for (const path of filesOf(folder, program)) {
         const found = stat(path);
         if (!found) continue;
         if (!found.isFile()) throw new Error(`${path} is ${found.isSymbolicLink() ? 'a link' : 'not a file'} where cargo writes ${program.name}`);
-        checked(path, folder);
-        try {
-          remove(path);
-        } catch (error) {
-          const running = holders(path);
-          throw new Error(
-            `${path} cannot be removed (${error.code ?? error.message})${running.length ? `: run by ${running.join('; ')}` : ''}; the build would take it as its own`
-          );
+        if (program.kind === 'bin' && path === msvcProgram(folder, program.name)) {
+          const own = records.get(program.name) ?? [];
+          const older = own.filter((record) => stat(record).mtimeMs < found.mtimeMs);
+          for (const record of older) drop(record, folder);
+          if (older.length < own.length) continue;
         }
-        if (stat(path)) throw new Error(`${path} stays after its removal; the build would take it as its own`);
-        removed += 1;
+        drop(path, folder);
       }
   }
   return removed;
 }
 
+/**
+ * Empties <target>/tmp, the folder of the integration tests' own files, which cargo makes and never clears: a test removes what it
+ * lays out there, a killed run does not (136 folders, 25 GB, on the project's Mac). No build reads it, so an entry that cannot
+ * be removed, on Windows a program a killed run left running, does not stop this one: it is named, and the next build finds it again.
+ * @returns {{ removed: number, held: string[] }} held: each entry that stays, with the reason
+ */
+export function clearTestScratch(target, remove = (path) => rmSync(path, { recursive: true })) {
+  const folder = join(target, 'tmp');
+  const held = [];
+  if (!stat(folder)) return { removed: 0, held };
+  checked(folder, target);
+  const entries = readdirSync(folder);
+  for (const name of entries) {
+    try {
+      remove(join(folder, name));
+    } catch (error) {
+      held.push(`${join(folder, name)} (${error.code ?? error.message})`);
+    }
+  }
+  return { removed: entries.length - held.length, held };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const args = process.argv.slice(2);
+  const words = process.argv.slice(2);
+  const args = words.filter((word) => word !== '--keep-recorded');
+  const keepRecorded = args.length < words.length;
+  const usage = 'usage: [--keep-recorded] --manifest-path <Cargo.toml> [--manifest-path <Cargo.toml> ...]';
   const manifests = [];
   for (let at = 0; at < args.length; at += 2) {
-    if (args[at] !== '--manifest-path' || args[at + 1] === undefined)
-      throw new Error('usage: --manifest-path <Cargo.toml> [--manifest-path <Cargo.toml> ...]');
+    if (args[at] !== '--manifest-path' || args[at + 1] === undefined) throw new Error(usage);
     manifests.push(resolve(args[at + 1]));
   }
-  if (!manifests.length) throw new Error('usage: --manifest-path <Cargo.toml> [--manifest-path <Cargo.toml> ...]');
-  if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.GITHUB_WORKSPACE)
-    throw new Error('the kept build folders are those of GitHub Actions workspaces');
-  const workspace = resolve(process.env.GITHUB_WORKSPACE);
-  const kept = process.env.CARGO_TARGET_DIR || undefined;
-  if (kept !== undefined && !isAbsolute(kept)) throw new Error(`CARGO_TARGET_DIR ${kept} is not an absolute path`);
-  const cargo = (words, cwd) => execFileSync('cargo', words, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (!manifests.length) throw new Error(usage);
   for (const manifest of manifests) {
-    const metadata = JSON.parse(cargo(['metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', manifest], dirname(manifest)));
-    const target = targetOf({ metadata, manifest, kept });
-    const root = kept === undefined ? workspace : target;
-    const inside = relative(workspace, target);
-    if (kept === undefined && (!inside || inside.startsWith('..') || isAbsolute(inside)))
-      throw new Error(`${target} is not a folder inside the checkout ${workspace}`);
-    if (stat(target)) checked(target, root);
-    const programs = programsOf(metadata.packages, pathPackagesOutside(metadata, manifest, cargo));
+    const { metadata, target } = keptTarget(manifest);
+    const programs = programsOf(metadata.packages, pathPackagesOutside(metadata, manifest, runCargo));
     const folders = profileFoldersOf(target);
-    const removed = forgetPrograms({ target, folders, programs });
+    const removed = forgetPrograms({ target, folders, programs, keepRecorded });
     const cleared = folders.map((folder) => relative(target, folder)).join(', ') || 'none yet';
     console.log(`[forget-kept-programs] ${target}: removed ${removed} files of ${programs.length} programs from its profile folders (${cleared})`);
+    const scratch = clearTestScratch(target);
+    if (scratch.removed) console.log(`[forget-kept-programs] removed ${scratch.removed} folders that ended tests left in ${join(target, 'tmp')}`);
+    for (const held of scratch.held) console.log(`::warning::${held}, which a test left, stays until the next build`);
   }
 }
