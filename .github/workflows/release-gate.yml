@@ -3207,6 +3207,9 @@ jobs:
       # full gate (run 50702927915: tests 392 s, then services-pg 59 s and pg 87 s, mostly waiting on their clusters). Each
       # profile is its own slot of this leg, running whatever the tests end, never after a failed listing or PostgreSQL
       # runtime setup; the steps after the tests report them, and the evidence upload follows any receipt-writing step that ran.
+      # The chain is a process group of its own (`set -m`), marked by MIXDOG_PG_CHAIN, with its clusters in its own temporary
+      # folder: "Stop what the PostgreSQL profiles left running" ends all of it, whatever ends the job. A report this kept
+      # checkout holds from an earlier job is removed first.
       - name: Start the PostgreSQL profiles beside the tests
         id: pg_start
         if: ${{ !cancelled() && steps.pg_runtime.outcome == 'success' }}
@@ -3218,9 +3221,15 @@ jobs:
           target_dir="${CARGO_TARGET_DIR:-native/core/target}"
           RECEIPTS="$RUNNER_TEMP/receipts"
           out="$RUNNER_TEMP/pg-profiles"
-          rm -rf "$out" && mkdir -p "$out"
+          rm -rf "$out" "$RUNNER_TEMP/pgt" native/core/target/nextest/services-pg native/core/target/nextest/pg
+          mkdir -p "$out" "$RUNNER_TEMP/pgt"
+          printf '%s' "${GITHUB_RUN_ID:-run}-${GITHUB_RUN_ATTEMPT:-1}-$$-$RANDOM" > "$out/mark"
           finish() { printf '%s' "$2" > "$out/$1.status.tmp" && mv "$out/$1.status.tmp" "$out/$1.status"; }
+          set -m
           (
+            MIXDOG_PG_CHAIN="$(cat "$out/mark")"
+            TMPDIR="$RUNNER_TEMP/pgt"
+            export MIXDOG_PG_CHAIN TMPDIR
             if [[ "$SERVICES_PG" == true ]]; then
               status=0
               MIXDOG_SLOT=services-pg MIXDOG_RECEIPT="$RECEIPTS/services-pg.json" node scripts/ci/run-nextest.mjs \
@@ -3287,6 +3296,55 @@ jobs:
         env:
           PROFILE: pg
         run: *await-pg-profile
+      # Whatever ends the job (a failure, a cancelled run): nothing the PostgreSQL profiles started outlives it in this kept
+      # checkout. The chain's process group is ended first (nextest then ends the process group of each test it runs); then
+      # what left the group: the processes that carry the chain's mark, and the postmasters of the clusters in its temporary
+      # folder, by their `postmaster.pid` (pg_ctl starts a postmaster in a session of its own, and on macOS a postmaster
+      # overwrites its environment). A report of a stopped profile is removed: it is not a result.
+      - name: Stop what the PostgreSQL profiles left running
+        if: always() && steps.pg_start.outcome == 'success'
+        run: |
+          out="$RUNNER_TEMP/pg-profiles"
+          chain="$(cat "$out/pid")"
+          mark="MIXDOG_PG_CHAIN=$(cat "$out/mark")"
+          grouped() { kill -0 -- "-$chain" 2>/dev/null; }
+          # The mark as a word of the environment ps shows: awk's own MARK=... is not one.
+          marked() { { ps -E -ww -axo pid=,command= 2>/dev/null || true; } | MARK="$mark" awk 'index($0 " ", " " ENVIRON["MARK"] " ") { print $1 }'; }
+          postmasters() {
+            find "$RUNNER_TEMP/pgt" -name postmaster.pid 2>/dev/null | while read -r file; do
+              pid="$(head -n 1 "$file" 2>/dev/null || true)"
+              if [[ "$pid" =~ ^[0-9]+$ && "$(ps -p "$pid" -o comm= 2>/dev/null || true)" == *postgres* ]]; then echo "$pid"; fi
+            done
+          }
+          stopped=false
+          if grouped; then
+            stopped=true
+            kill -TERM -- "-$chain" 2>/dev/null || true
+            for _ in $(seq 60); do grouped || break; sleep 1; done
+            kill -KILL -- "-$chain" 2>/dev/null || true
+          fi
+          for round in 1 2 3; do
+            masters="$(postmasters)"
+            others="$(marked)"
+            if [[ -z "$masters$others" ]]; then break; fi
+            stopped=true
+            if [[ "$round" == 1 ]]; then quit=QUIT term=TERM; else quit=KILL term=KILL; fi
+            # shellcheck disable=SC2086
+            if [[ -n "$masters" ]]; then kill -s "$quit" $masters 2>/dev/null || true; fi
+            # shellcheck disable=SC2086
+            if [[ -n "$others" ]]; then kill -s "$term" $others 2>/dev/null || true; fi
+            for _ in $(seq 20); do [[ -z "$(postmasters)$(marked)" ]] && break; sleep 1; done
+          done
+          left="$(postmasters) $(marked)"
+          if grouped || [[ -n "${left// /}" ]]; then
+            echo "::error::the PostgreSQL profiles left processes running: ${left}"
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/pgt"
+          if [[ "$stopped" == true ]]; then
+            echo "::warning::stopped the PostgreSQL profiles that were still running; their reports are removed"
+            rm -rf native/core/target/nextest/services-pg native/core/target/nextest/pg
+          fi
       # The hand-off of mixdog-entry (tests/handoff.rs, and the execs against the stand-in provider) against the mixdogd of this
       # build, which holds mixdog-cli: the macOS variant's `handoff` profile, after earlier tests whatever they ended, never
       # after a failed listing.

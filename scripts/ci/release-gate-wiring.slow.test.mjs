@@ -1161,6 +1161,31 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
   const provision = macSteps.find((step) => /provision-pg-runtime/.test(step.run ?? ''));
   assert.match(start.if, new RegExp(`!cancelled\\(\\) && steps\\.${provision.id}\\.outcome == 'success'`));
   assert.match(start.run, /^\s*RECEIPTS="\$RUNNER_TEMP\/receipts"$/m);
+  // The chain is a process group of its own, marked, with its clusters in its own temporary folder; an earlier job's
+  // reports are removed before it starts. Whatever ends the job, a step after the reports ends the chain and everything
+  // that left its group (the marked processes, the postmasters by their data directories) and removes a stopped run's reports.
+  assert.match(
+    start.run,
+    /^\s*set -m\n\s*\(\n\s*MIXDOG_PG_CHAIN="\$\(cat "\$out\/mark"\)"\n\s*TMPDIR="\$RUNNER_TEMP\/pgt"\n\s*export MIXDOG_PG_CHAIN TMPDIR$/m
+  );
+  assert.match(
+    start.run,
+    /^\s*rm -rf "\$out" "\$RUNNER_TEMP\/pgt" native\/core\/target\/nextest\/services-pg native\/core\/target\/nextest\/pg$/m
+  );
+  const stopAt = macSteps.findIndex((step) => step.name === 'Stop what the PostgreSQL profiles left running');
+  const stop = macSteps[stopAt];
+  assert.equal(stop.if, "always() && steps.pg_start.outcome == 'success'");
+  assert.ok(stopAt > macSteps.findIndex((step) => step.id === 'pg'), 'the chain is stopped after its reports');
+  assert.ok(
+    stopAt < macSteps.findIndex((step) => step.uses === './.github/actions/upload-evidence'),
+    'and before the evidence is uploaded'
+  );
+  assert.match(stop.run, /kill -TERM -- "-\$chain"/);
+  assert.match(stop.run, /kill -KILL -- "-\$chain"/);
+  assert.match(stop.run, /ps -E -ww -axo pid=,command=/);
+  assert.match(stop.run, /find "\$RUNNER_TEMP\/pgt" -name postmaster\.pid/);
+  assert.match(stop.run, /exit 1/);
+  assert.match(stop.run, /rm -rf native\/core\/target\/nextest\/services-pg native\/core\/target\/nextest\/pg/);
   // Behaviour: the second profile starts after the first ends, whatever it ended; each report waits for its profile and
   // ends with its status; a chain that died without a status fails its report.
   const pgDir = mkdtempSync(join(tmpdir(), 'core-pg-beside-'));
@@ -1171,7 +1196,7 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
     const order = join(pgDir, 'order.log');
     writeFileSync(
       join(binDir, 'node'),
-      `#!/bin/sh\nsleep 1\necho "$MIXDOG_SLOT start" >> "${slash(order)}"\necho "ran $MIXDOG_SLOT"\nif [ "$MIXDOG_SLOT" = services-pg ]; then exit 3; fi\nexit 0\n`,
+      `#!/bin/sh\nif [ -n "$SLOW" ]; then sleep 60; fi\nsleep 1\necho "$MIXDOG_SLOT start" >> "${slash(order)}"\necho "ran $MIXDOG_SLOT"\nif [ "$MIXDOG_SLOT" = services-pg ]; then exit 3; fi\nexit 0\n`,
       { mode: 0o755 }
     );
     const env = (extra) => ({
@@ -1184,7 +1209,10 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
     });
     const bash = (script, extra = {}) =>
       spawnSync(bashPath(), ['-eo', 'pipefail', '-c', script], { cwd: pgDir, encoding: 'utf8', env: env(extra) });
+    mkdirSync(join(pgDir, 'native/core/target/nextest/pg'), { recursive: true });
+    writeFileSync(join(pgDir, 'native/core/target/nextest/pg/junit.xml'), 'an earlier job');
     assert.equal(bash(start.run).status, 0, 'the start step returns at once');
+    assert.ok(!existsSync(join(pgDir, 'native/core/target/nextest/pg/junit.xml')), "an earlier job's report is removed");
     const awaitRun = macSteps.find((step) => step.id === 'services_pg').run;
     assert.equal(macSteps.find((step) => step.id === 'pg').run, awaitRun);
     const services = bash(awaitRun, { PROFILE: 'services-pg' });
@@ -1198,6 +1226,21 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
     const lost = bash(awaitRun, { PROFILE: 'pg' });
     assert.equal(lost.status, 1, 'a profile that left no result fails its report');
     assert.match(lost.stdout, /ended without a result/);
+    // A finished chain leaves nothing to stop; a chain still running (a cancelled job) is ended with its reports.
+    const ended = bash(stop.run);
+    assert.equal(ended.status, 0, ended.stderr);
+    assert.doesNotMatch(ended.stdout, /stopped the PostgreSQL profiles/);
+    assert.ok(!existsSync(join(pgDir, 'pgt')));
+    assert.equal(bash(start.run, { SLOW: '1' }).status, 0);
+    const chain = readFileSync(join(pgDir, 'pg-profiles', 'pid'), 'utf8').trim();
+    mkdirSync(join(pgDir, 'native/core/target/nextest/services-pg'), { recursive: true });
+    writeFileSync(join(pgDir, 'native/core/target/nextest/services-pg/junit.xml'), 'partial');
+    const cancelled = bash(stop.run);
+    assert.equal(cancelled.status, 0, cancelled.stderr);
+    assert.match(cancelled.stdout, /stopped the PostgreSQL profiles that were still running/);
+    assert.notEqual(bash(`kill -0 -- -${chain}`).status, 0, 'the chain group is gone');
+    assert.ok(!existsSync(join(pgDir, 'native/core/target/nextest/services-pg')), 'a stopped run leaves no report');
+    assert.ok(!existsSync(join(pgDir, 'pgt')));
   } finally {
     rmSync(pgDir, { recursive: true, force: true });
   }
