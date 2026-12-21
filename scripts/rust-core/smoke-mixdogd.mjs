@@ -170,6 +170,7 @@ const CUSTOM = 'custom-11111111-1111-4111-8111-111111111111';
 export async function toolFailureCheck(bin) {
   const provider = await startScriptedProvider({ tool: 'read', args: '{}' });
   let result;
+  let startedMono;
   try {
     const config = {
       agent: {
@@ -186,7 +187,7 @@ export async function toolFailureCheck(bin) {
       },
     };
     const startedAt = Date.now();
-    const startedMono = performance.now();
+    startedMono = performance.now();
     result = await withCore(bin, config, async (core) => {
       const threadId = await startThread(core, { provider: CUSTOM, model: 'smoke' });
       await within(
