@@ -1069,10 +1069,10 @@ test('the verdict cannot be switched off: any condition, tolerated failure, edit
       /job relay: its evidence upload has the condition/,
     ],
     [
-      'a leg of two profiles uploads its evidence after one of them only',
+      'a leg of several receipt writers uploads its evidence after one of them only',
       (w) => {
         gateOf(w)['core-tests-macos'].steps.find((step) => step.uses === './.github/actions/upload-evidence').if =
-          "${{ !cancelled() && (steps.services_pg.outcome == 'success' || steps.services_pg.outcome == 'failure') }}";
+          "${{ !cancelled() && (steps.pg_start.outcome == 'success' || steps.pg_start.outcome == 'failure') }}";
       },
       /job core-tests-macos: its evidence upload has the condition/,
     ],

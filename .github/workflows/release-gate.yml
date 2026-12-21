@@ -3361,8 +3361,10 @@ jobs:
             --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
             --config-file native/core/.config/nextest.toml --profile ci-ignored \
             -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
+      # The receipt writers: the PostgreSQL chain's step (its receipts are written by the chain, whatever its profiles end,
+      # and are complete once the reports and the stop above have run), the tests and the hand-off.
       - name: Upload the evidence of this leg
-        if: ${{ !cancelled() && (steps.ci.outcome == 'success' || steps.ci.outcome == 'failure' || steps.services_pg.outcome == 'success' || steps.services_pg.outcome == 'failure' || steps.pg.outcome == 'success' || steps.pg.outcome == 'failure' || steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.pg_start.outcome == 'success' || steps.pg_start.outcome == 'failure' || steps.ci.outcome == 'success' || steps.ci.outcome == 'failure' || steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
         uses: ./.github/actions/upload-evidence
         with:
           name: macos-core-tests-1of1
