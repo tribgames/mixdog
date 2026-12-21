@@ -50,11 +50,16 @@ use serde_json::Value;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use super::ports::GitOptions;
+use super::ports::GitRun;
+use super::ports::ReviewGit;
 use super::recovery::RecoveryBudgetOverride;
 use super::recovery::RecoveryCrashPoint;
 use super::recovery::RecoveryTestHooks;
 use super::recovery::recovery_blobs_dir;
+use super::scm_ports::ScmWorktrees;
 use super::service::TurnReview;
+use super::shadow::ShadowRepos;
 use super::testing::forgotten;
 use super::testing::review_at;
 use super::tests::plain;
@@ -152,6 +157,17 @@ impl RecoveryRig {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn commit_all(&self) {
+        super::tests::commit_all(&self.ws);
+    }
+
+    /// Git takes the last value of a key, so the template's `core.autocrlf = false` no longer counts.
+    fn set_autocrlf_true(&self) {
+        let config = self.ws.join(".git").join("config");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{text}[core]\n\tautocrlf = true\n")).unwrap();
     }
 
     fn write_bytes(&self, rel: &str, bytes: &[u8]) {
@@ -302,8 +318,7 @@ elif mode == "modify":
     pathlib.Path(target).write_bytes(b"mutated by opaque child\n")
 "#,
     );
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     // Make `secret-victim.txt` dirty so start raw-byte capture definitely hits the barrier!
     rig.write_bytes("secret-victim.txt", b"dirty victim bytes\r\nline 2\r\n");
@@ -402,8 +417,7 @@ if op == "rm": p.unlink()
 else: p.write_bytes(b"changed\n")
 "#,
     );
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     // Case A: cmd form (on Windows) or /bin/sh form (on Unix) through ShellTool.
     let token = rig.begin("s1", "cp-forms").await;
@@ -461,8 +475,7 @@ async fn acceptance_2_byte_for_byte_fixtures_survive_restart_and_shadow_deletion
     rig.write_bytes("crlf.txt", b"committed-crlf\r\n");
     rig.write_bytes("mixed.txt", b"committed-mixed\n");
     rig.write_bytes("unrelated.txt", b"untouched\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     // Make tracked files dirty with exact LF/CRLF/mixed endings + add an untracked binary-mix file.
     rig.write_bytes("lf.txt", &dirty_lf);
@@ -529,8 +542,7 @@ async fn acceptance_2_truthful_outcomes_oversize_gitignore_unreadable_interrupte
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("grow.bin", b"small");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         rig.review.set_recovery_test_hooks(Some(Arc::new(RecoveryTestHooks {
             budget_override: Some(RecoveryBudgetOverride {
                 max_file_bytes: Some(512),
@@ -565,8 +577,7 @@ async fn acceptance_2_truthful_outcomes_oversize_gitignore_unreadable_interrupte
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("base.txt", b"base\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         rig.write_bytes("notes.tmp", b"my important notes\n");
 
         let token = rig.begin("s1", "cp-ignore").await;
@@ -591,8 +602,7 @@ async fn acceptance_2_truthful_outcomes_oversize_gitignore_unreadable_interrupte
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("secret.txt", b"initial\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-unreadable").await;
         rig.wait_start_capture_done("s1").await;
@@ -638,8 +648,7 @@ async fn acceptance_2_truthful_outcomes_oversize_gitignore_unreadable_interrupte
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("a.txt", b"v1\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         let token = rig.begin("s1", "cp-interrupt").await;
         rig.write_bytes("a.txt", b"v2\n");
         rig.review.close_turn("s1", "cp-interrupt");
@@ -666,8 +675,7 @@ async fn acceptance_2_truthful_outcomes_oversize_gitignore_unreadable_interrupte
 async fn capture_failure_mentioning_cancel_is_scan_failed() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("a.txt", b"v1\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let token = rig.begin("s1", "cp-cancel-text").await;
     rig.wait_start_capture_done("s1").await;
     let shadow_root = rig.data.join("turn-worktree-snapshots-v1");
@@ -703,8 +711,7 @@ async fn acceptance_3_user_recreation_before_seal_after_seal_and_race_untouched(
     rig.write_bytes("after_same.txt", b"orig-same\n");
     rig.write_bytes("race_diff.txt", b"race-orig-diff\n");
     rig.write_bytes("race_same.txt", b"race-orig-same\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     let token = rig.begin("s1", "cp-recreate").await;
     rig.wait_start_capture_done("s1").await;
@@ -778,8 +785,7 @@ async fn acceptance_3_user_edit_after_turn_untouched_earlier_version_and_reapply
     let rig = RecoveryRig::new_git();
     rig.write_bytes("conflict.txt", b"start-v1\n");
     rig.write_bytes("clean.txt", b"clean-v1\r\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     let token = rig.begin("s1", "cp-mod").await;
     rig.wait_start_capture_done("s1").await;
@@ -822,8 +828,7 @@ async fn acceptance_4_root_replaced_symlink_substitution_sharing_violation_and_l
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("a.txt", b"orig\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-root").await;
         rig.wait_start_capture_done("s1").await;
@@ -851,8 +856,7 @@ async fn acceptance_4_root_replaced_symlink_substitution_sharing_violation_and_l
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("sub/victim.txt", b"inside\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-sym").await;
         rig.wait_start_capture_done("s1").await;
@@ -896,8 +900,7 @@ async fn acceptance_4_root_replaced_symlink_substitution_sharing_violation_and_l
 
         let rig = RecoveryRig::new_git();
         rig.write_bytes("locked.txt", b"before-lock\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-lock").await;
         rig.wait_start_capture_done("s1").await;
@@ -989,8 +992,7 @@ async fn acceptance_4_root_replaced_symlink_substitution_sharing_violation_and_l
 async fn a_lock_file_left_in_the_shadow_repository_does_not_cost_the_next_turn_its_capture() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("kept.txt", b"before\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let first = rig.begin("s1", "cp-first").await;
     rig.wait_start_capture_done("s1").await;
     rig.seal("s1", &first).await;
@@ -1025,8 +1027,7 @@ async fn a_lock_file_left_in_the_shadow_repository_does_not_cost_the_next_turn_i
 async fn a_capture_of_an_unchanged_worktree_writes_no_copy_of_the_shadow_index() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("kept.txt", b"before\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let first = rig.begin("s1", "cp-first").await;
     rig.wait_start_capture_done("s1").await;
     rig.seal("s1", &first).await;
@@ -1071,8 +1072,7 @@ async fn an_ignored_file_a_tool_wrote_that_cannot_be_read_is_never_listed_as_del
     let rig = RecoveryRig::new_git();
     rig.write_bytes(".gitignore", b"out/\n");
     rig.write_bytes("kept.txt", b"kept\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     rig.write_bytes("out/gen.env", b"initial\n");
 
     let token = rig.begin("s1", "cp-ignored-unreadable").await;
@@ -1128,8 +1128,7 @@ async fn acceptance_5_edit_shell_edit_and_outliving_child() {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("mixed.txt", b"v0-start\n");
         rig.write_bytes("unrelated.txt", b"unrelated\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         let inv_before = capture_git_invariants(&rig.ws, &["unrelated.txt"]);
 
         let token = rig.begin("s1", "cp-ese").await;
@@ -1190,8 +1189,7 @@ async fn acceptance_5_edit_shell_edit_and_outliving_child() {
     {
         let rig = RecoveryRig::new_git();
         rig.write_bytes("in_turn.txt", b"orig\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-bg").await;
         rig.wait_start_capture_done("s1").await;
@@ -1242,8 +1240,7 @@ async fn acceptance_5_whole_subtree_deletion_and_multi_turn_undo() {
         rig.write_bytes("tree/a/b/c.txt", b"deep\r\n");
         rig.write_bytes("tree/a/d.bin", &[0, 1, 2, 3, 255]);
         rig.write_bytes("keep.txt", b"keep\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         let inv_before = capture_git_invariants(&rig.ws, &["keep.txt"]);
 
         let token = rig.begin("s1", "cp-subtree").await;
@@ -1275,8 +1272,7 @@ async fn acceptance_5_whole_subtree_deletion_and_multi_turn_undo() {
         rig.write_bytes("tool.txt", b"t0\n");
         rig.write_bytes("shell.txt", b"s0\n");
         rig.write_bytes("unrelated.txt", b"stay\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         let inv_before = capture_git_invariants(&rig.ws, &["unrelated.txt"]);
 
         // Turn 1: tool edits tool.txt, shell modifies shell.txt.
@@ -1446,8 +1442,7 @@ async fn acceptance_5_quota_exhaustion_user_repo_fallback_eviction_and_gc() {
     let dirty_bytes = vec![b'D'; 250];
     rig.write_bytes("tracked_big.txt", &tracked_bytes);
     rig.write_bytes("unrelated.txt", b"keep\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     rig.write_bytes("untracked_big.txt", &dirty_bytes);
     let inv_before = capture_git_invariants(&rig.ws, &["unrelated.txt"]);
 
@@ -1528,8 +1523,7 @@ async fn regression_crash_write_during_restart_never_credits_recreated_or_clobbe
     {
         let mut rig = RecoveryRig::new_git();
         rig.write_bytes("b.txt", b"identical-orig\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-rec-create").await;
         rig.wait_start_capture_done("s1").await;
@@ -1563,8 +1557,7 @@ async fn regression_crash_write_during_restart_never_credits_recreated_or_clobbe
     {
         let mut rig = RecoveryRig::new_git();
         rig.write_bytes("a.txt", b"a-orig\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
 
         let token = rig.begin("s1", "cp-rec-disp").await;
         rig.wait_start_capture_done("s1").await;
@@ -1637,8 +1630,7 @@ async fn regression_untouched_large_files_skipped_and_tool_edit_over_the_file_li
     let mut big_after = big_before.clone();
     big_after[0] = b'B';
     rig.write_bytes("big_tracked.txt", &big_before);
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     // Pre-existing untouched large untracked file (> RECOVERY_MAX_FILE_BYTES) on disk before turn starts.
     rig.write_bytes("untouched_big.bin", &vec![b'Z'; (super::recovery::RECOVERY_MAX_FILE_BYTES as usize) + 1024]);
@@ -1697,8 +1689,7 @@ async fn regression_nested_gitignore_removal_and_autocrlf_eol_and_tool_edit_exac
         let rig = RecoveryRig::new_git();
         rig.write_bytes("sub/.gitignore", b"*.log\n");
         rig.write_bytes("sub/keep.txt", b"keep\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
+        rig.commit_all();
         rig.write_bytes("sub/secret.log", b"pre-existing ignored user log\n");
 
         let token = rig.begin("s1", "cp-nested-gi").await;
@@ -1725,18 +1716,16 @@ async fn regression_nested_gitignore_removal_and_autocrlf_eol_and_tool_edit_exac
     }
 
     // 2. Under `core.autocrlf=true`: tool-only edit on an LF file stays pure tool undo (restores LF)
-    //    AND an LF-only -> CRLF-only shell change is detected and restored to LF!
+    //    AND an LF-only -> CRLF-only shell change is detected and restored to LF, AND a file whose line endings
+    //    the user changed to CRLF before the turn gets its CRLF back!
     {
         let rig = RecoveryRig::new_git();
-        rig.git(&["config", "core.autocrlf", "true"]);
+        rig.set_autocrlf_true();
         rig.write_bytes("tool_lf.txt", b"one\ntwo\n");
         rig.write_bytes("eol_only.txt", b"alpha\nbeta\n");
-        rig.git(&["add", "."]);
-        rig.git(&["commit", "-q", "-m", "init"]);
-        // Force exact LF bytes on disk and refresh index stat so index records LF byte size.
-        rig.write_bytes("tool_lf.txt", b"one\ntwo\n");
-        rig.write_bytes("eol_only.txt", b"alpha\nbeta\n");
-        rig.git(&["update-index", "--refresh"]);
+        rig.write_bytes("eol_before.txt", b"gamma\ndelta\n");
+        rig.commit_all();
+        rig.write_bytes("eol_before.txt", b"gamma\r\ndelta\r\n");
 
         let token = rig.begin("s1", "cp-autocrlf").await;
         rig.wait_start_capture_done("s1").await;
@@ -1757,6 +1746,7 @@ async fn regression_nested_gitignore_removal_and_autocrlf_eol_and_tool_edit_exac
             .await;
         // Shell changes ONLY line endings on eol_only.txt (LF -> CRLF).
         rig.write_bytes("eol_only.txt", b"alpha\r\nbeta\r\n");
+        rig.write_bytes("eol_before.txt", b"gamma\ndelta\n");
         rig.review.note_change(Some(&[rig.ws_text.clone()]));
         rig.seal("s1", &token).await;
 
@@ -1767,6 +1757,11 @@ async fn regression_nested_gitignore_removal_and_autocrlf_eol_and_tool_edit_exac
         assert_eq!(res.status, TurnUndoSummaryStatus::Complete, "{res:?}");
         assert_eq!(rig.read_bytes("tool_lf.txt").as_deref(), Some(b"one\ntwo\n".as_slice()), "tool-only edit must restore exact LF bytes");
         assert_eq!(rig.read_bytes("eol_only.txt").as_deref(), Some(b"alpha\nbeta\n".as_slice()), "LF->CRLF-only shell change must restore exact LF bytes");
+        assert_eq!(
+            rig.read_bytes("eol_before.txt").as_deref(),
+            Some(b"gamma\r\ndelta\r\n".as_slice()),
+            "line endings changed before the turn must come back as they were at its start"
+        );
     }
 }
 
@@ -1777,8 +1772,7 @@ async fn regression_tool_patch_merge_around_later_edit_is_not_labelled_exact_raw
     let v1 = b"line1-edited\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n";
     let v2 = b"line1-edited\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10-later-user-edit\n";
     rig.write_bytes("merge.txt", v0);
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     let token = rig.begin("s1", "cp-merge").await;
     rig.wait_start_capture_done("s1").await;
@@ -1817,8 +1811,7 @@ async fn undo_to_point_excludes_over_limit_file_restores_others_reapplies_and_ro
     rig.write_bytes("tool.txt", b"t0\n");
     rig.write_bytes("shell.txt", b"s0\n");
     rig.write_bytes("unrelated.txt", b"keep\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let inv_before = capture_git_invariants(&rig.ws, &["unrelated.txt"]);
 
     // Turn 1: tool edits tool.txt and shell edits shell.txt.
@@ -1945,17 +1938,11 @@ async fn undo_to_point_excludes_over_limit_file_restores_others_reapplies_and_ro
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn undo_to_point_autocrlf_true_restores_reapplies_and_rolls_back() {
     let rig = RecoveryRig::new_git();
-    rig.git(&["config", "core.autocrlf", "true"]);
+    rig.set_autocrlf_true();
     rig.write_bytes("tool_lf.txt", b"one\ntwo\n");
     rig.write_bytes("eol_only.txt", b"alpha\nbeta\n");
     rig.write_bytes("shell_crlf.txt", b"line1\r\nline2\r\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
-    // Force exact LF vs CRLF bytes on disk and refresh index stat sizes.
-    rig.write_bytes("tool_lf.txt", b"one\ntwo\n");
-    rig.write_bytes("eol_only.txt", b"alpha\nbeta\n");
-    rig.write_bytes("shell_crlf.txt", b"line1\r\nline2\r\n");
-    rig.git(&["update-index", "--refresh"]);
+    rig.commit_all();
 
     // Turn 1: LF tool edit, LF->CRLF-only shell edit, and CRLF shell edit.
     let t1 = rig.begin("s1", "cp-ac-1").await;
@@ -2145,8 +2132,7 @@ async fn undo_to_point_prepare_refuses_substituted_workspace_root() {
     std::fs::rename(&rig.ws, &backup).expect("move original workspace aside");
     super::tests::copy_tree(&super::tests::empty_git_repo_template().join("repo"), &rig.ws);
     rig.write_bytes("a.txt", b"v1\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "other-checkout"]);
+    rig.commit_all();
 
     rig.restart().await;
 
@@ -2193,8 +2179,7 @@ async fn undo_to_point_publishes_reconstructed_reapply_blob_and_refuses_missing_
 
     let mut rig = RecoveryRig::new_git();
     rig.write_bytes("keep.txt", b"base\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     // Turn 1: shell creates `a.txt` with "v1\n" (start=Absent, end=Present(v1)).
     let t1 = rig.begin("s1", "cp-rp-1").await;
@@ -2729,8 +2714,7 @@ async fn start_capture_late_producer_after_seal_close_is_rejected_without_leakin
 async fn large_untracked_file_shell_edited_then_tool_renamed_stays_not_covered() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("base.txt", b"base\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     // Pre-existing untracked oversized file (> RECOVERY_MAX_FILE_BYTES) -> excluded at turn start for OverSizeLimit.
     let over_len = (super::recovery::RECOVERY_MAX_FILE_BYTES as usize) + 1024;
@@ -2783,18 +2767,12 @@ async fn undo_to_point_force_restores_hand_edited_recovery_files_all_and_per_fil
     use super::recovery::RECOVERY_MAX_FILE_BYTES;
 
     let rig = RecoveryRig::new_git();
-    rig.git(&["config", "core.autocrlf", "true"]);
+    rig.set_autocrlf_true();
     rig.write_bytes("mod_a.txt", b"a0\r\n");
     rig.write_bytes("mod_b.txt", b"b0\n");
     rig.write_bytes("user_del.txt", b"ud0\n");
     rig.write_bytes("del_recreate.txt", b"dr0\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
-    rig.write_bytes("mod_a.txt", b"a0\r\n");
-    rig.write_bytes("mod_b.txt", b"b0\n");
-    rig.write_bytes("user_del.txt", b"ud0\n");
-    rig.write_bytes("del_recreate.txt", b"dr0\n");
-    rig.git(&["update-index", "--refresh"]);
+    rig.commit_all();
 
     // Turn 1: shell modifies mod_a, mod_b, user_del, deletes del_recreate, and creates created_edit and created_del.
     let t1 = rig.begin("s1", "cp-fr-1").await;
@@ -3177,8 +3155,7 @@ async fn item_4_session_recovery_budget_evicts_oldest_turns_instead_of_starving_
     let rig = RecoveryRig::new_git();
     let old_tracked_bytes = vec![b'T'; 200];
     rig.write_bytes("old_tracked.txt", &old_tracked_bytes);
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     rig.review.set_recovery_test_hooks(Some(Arc::new(RecoveryTestHooks {
         budget_override: Some(RecoveryBudgetOverride {
@@ -3250,8 +3227,7 @@ async fn item_4_raised_default_recovery_limits_capture_and_undo_above_old_2mib_c
     // Verify a 3 MiB untracked file (above the old 2 MiB cap) is captured and undone cleanly by default.
     let rig = RecoveryRig::new_git();
     rig.write_bytes("base.txt", b"base\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
 
     let three_mib = vec![b'M'; 3 * 1024 * 1024];
     rig.write_bytes("medium_untracked.bin", &three_mib);
@@ -3279,8 +3255,7 @@ async fn item_4_raised_default_recovery_limits_capture_and_undo_above_old_2mib_c
 /// creates `new.txt`; true when the workspace volume folds case (`bar.txt` still resolves).
 async fn seal_case_only_rename_turn(rig: &RecoveryRig, checkpoint: &str) -> bool {
     rig.write_bytes("bar.txt", b"user bytes\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let token = rig.begin("s1", checkpoint).await;
     rig.wait_start_capture_done("s1").await;
     std::fs::rename(rig.ws.join("bar.txt"), rig.ws.join("Bar.txt")).unwrap();
@@ -3332,8 +3307,7 @@ fn live_case_alias_asks_the_folder_where_the_spellings_differ() {
 async fn undo_removes_a_new_file_beside_a_distinct_other_spelling_in_a_case_sensitive_folder() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("bar.txt", b"user bytes\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     if rig.ws.join("BAR.TXT").exists() {
         // A folder that folds case cannot hold both spellings as separate files.
         return;
@@ -3385,8 +3359,7 @@ async fn undo_keeps_a_case_only_renamed_file_in_a_record_sealed_before_the_check
 async fn undo_keeps_the_files_of_a_directory_the_turn_renamed_by_case_only() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("dir/a.txt", b"inside\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let token = rig.begin("s1", "cp-case-dir").await;
     rig.wait_start_capture_done("s1").await;
     std::fs::rename(rig.ws.join("dir"), rig.ws.join("Dir")).unwrap();
@@ -3441,8 +3414,7 @@ async fn undo_to_point_force_does_not_remove_a_case_only_renamed_file() {
 async fn undo_and_reapply_round_trip_a_rename_to_another_name() {
     let rig = RecoveryRig::new_git();
     rig.write_bytes("old.txt", b"moved bytes\n");
-    rig.git(&["add", "."]);
-    rig.git(&["commit", "-q", "-m", "init"]);
+    rig.commit_all();
     let token = rig.begin("s1", "cp-rename").await;
     rig.wait_start_capture_done("s1").await;
     std::fs::rename(rig.ws.join("old.txt"), rig.ws.join("renamed.txt")).unwrap();
@@ -3459,4 +3431,73 @@ async fn undo_and_reapply_round_trip_a_rename_to_another_name() {
     assert_eq!(parse_undo_result(&reapplied).status, TurnUndoSummaryStatus::Complete, "{reapplied:?}");
     assert_eq!(rig.read_bytes("renamed.txt").as_deref(), Some(b"moved bytes\n".as_slice()));
     assert!(!rig.ws.join("old.txt").exists());
+}
+
+// ── Git processes of one turn ──────────────────────────────────────────────
+
+struct CountingGit {
+    inner: Arc<dyn ReviewGit>,
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl CountingGit {
+    /// The commands run since the last call, one line each.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl ReviewGit for CountingGit {
+    async fn run_with(&self, cwd: &str, args: &[String], input: Vec<u8>, options: &GitOptions) -> Result<GitRun, String> {
+        self.calls.lock().unwrap().push(args.join(" "));
+        let mut options = options.clone();
+        options.extra_env.extend(super::tests::REPOSITORY_CONFIG_ONLY.map(|(key, value)| (key.to_owned(), value.to_owned())));
+        self.inner.run_with(cwd, args, input, &options).await
+    }
+}
+
+/// A turn resolves its root once at its start, once in the start capture and once at its seal, however many files it changed.
+/// Under an explicit `core.autocrlf=false` one attribute query stands in for every checkout-filtered read except that of a
+/// file an attribute converts, in a repository with a `.gitattributes` too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_turn_resolves_its_root_once_per_phase_and_reads_filtered_only_what_an_attribute_converts() {
+    let mut rig = RecoveryRig::new_seeded_git(
+        "git-processes-abc",
+        &[(".gitattributes", b"sub/*.txt text eol=crlf\n"), ("a.txt", b"one\n"), ("b.txt", b"two\n"), ("sub/c.txt", b"three\n")],
+    );
+    let (disk, inner) = (rig.review.inner.disk.clone(), rig.review.inner.git.clone());
+    let git = Arc::new(CountingGit { inner, calls: std::sync::Mutex::default() });
+    let shadow = Arc::new(ShadowRepos::new(rig.data.join("turn-worktree-snapshots-v1"), git.clone(), disk.clone()));
+    rig.review = TurnReview::new(
+        super::service::Config::default(),
+        mixdog_rt::testing::tokens().cpu_interactive,
+        &rig.data,
+        disk,
+        git.clone(),
+        Arc::new(ScmWorktrees::new(shadow)),
+        Arc::new(mixdog_scm::worktree::review_bases::CapturedBases::new()),
+    );
+
+    let count = |calls: &[String], words: &str| calls.iter().filter(|call| call.contains(words)).count();
+    let token = rig.begin("s1", "cp1").await;
+    rig.wait_start_capture_done("s1").await;
+    let start = git.take();
+    assert_eq!(count(&start, "--show-toplevel"), 2, "{start:#?}");
+
+    rig.write_bytes("a.txt", b"1\n");
+    std::fs::remove_file(rig.ws.join("b.txt")).unwrap();
+    rig.write_bytes("sub/c.txt", b"3\n");
+    rig.seal("s1", &token).await;
+    let seal = git.take();
+    assert_eq!(count(&seal, "--show-toplevel"), 1, "{seal:#?}");
+    assert_eq!(count(&seal, "check-attr"), 1, "{seal:#?}");
+    let filtered: Vec<&String> = seal.iter().filter(|call| call.contains("cat-file --filters")).collect();
+    assert!(matches!(filtered.as_slice(), [only] if only.ends_with(":sub/c.txt")), "{seal:#?}");
+
+    let revision = rig.changes("s1", "cp1").await["revision"].as_f64().unwrap();
+    let undone = parse_undo_result(&rig.review.revert_turn_changes("s1", "cp1", None, revision).await.unwrap());
+    assert_eq!(undone.status, TurnUndoSummaryStatus::Complete, "{undone:?}");
+    assert_eq!(rig.read_bytes("a.txt").as_deref(), Some(b"one\n".as_slice()));
+    assert_eq!(rig.read_bytes("b.txt").as_deref(), Some(b"two\n".as_slice()));
 }

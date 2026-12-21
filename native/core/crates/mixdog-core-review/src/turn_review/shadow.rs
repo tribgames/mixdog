@@ -42,6 +42,7 @@ use super::ports::GC_TIMEOUT;
 use super::ports::GitOptions;
 use super::ports::GitRun;
 use super::ports::OUTPUT_OVERFLOW;
+use super::ports::RepositoryRoot;
 use super::ports::ReviewDisk;
 use super::ports::ReviewGit;
 use super::ports::ShadowClearError;
@@ -370,6 +371,22 @@ pub(super) fn nul_list(bytes: &[u8]) -> Vec<String> {
     nul_list_strict(bytes).0
 }
 
+/// Every attribute that can make a checkout differ from the stored blob.
+const CONVERSION_ATTRIBUTES: [&str; 6] = ["text", "crlf", "eol", "ident", "filter", "working-tree-encoding"];
+
+/// The paths of a `check-attr -z` listing none of whose [`CONVERSION_ATTRIBUTES`] is specified.
+fn unspecified_paths(listing: &[u8]) -> HashSet<String> {
+    let fields: Vec<&[u8]> = listing.split(|b| *b == 0).collect();
+    let mut unspecified: HashSet<String> = HashSet::new();
+    for path in fields.chunks_exact(3 * CONVERSION_ATTRIBUTES.len()) {
+        let plain = path.chunks_exact(3).all(|field| field[0] == path[0] && field[2] == b"unspecified");
+        if plain && let Ok(path) = std::str::from_utf8(path[0]) {
+            unspecified.insert(path.to_owned());
+        }
+    }
+    unspecified
+}
+
 fn literal_pathspec(path: &str) -> String {
     format!(":(literal){path}")
 }
@@ -653,7 +670,7 @@ impl ShadowRepos {
     }
 
     /// `repositoryRoot(worktree)`.
-    pub(super) async fn repository_root(&self, worktree: &str) -> Option<String> {
+    pub(super) async fn repository_root(&self, worktree: &str) -> Option<RepositoryRoot> {
         let cwd = nodepath::resolve_host(&[if clean(worktree).is_empty() { "." } else { clean(worktree) }]);
         let opts = readonly_git_options(None);
         let out = self
@@ -666,13 +683,12 @@ impl ShadowRepos {
             return None;
         }
         let top = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        (!top.is_empty()).then(|| nodepath::resolve_host(&[&top]))
+        (!top.is_empty()).then(|| RepositoryRoot::resolved(nodepath::resolve_host(&[&top])))
     }
 
-    /// `worktree`'s shadow repository under its capture lock, while the repository is still there.
-    async fn live_root(&self, worktree: &str) -> Option<(Arc<Root>, ChainGuard)> {
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
+    /// `root`'s shadow repository under its capture lock, while the repository is still there.
+    async fn live_root(&self, root: Option<&RepositoryRoot>) -> Option<(Arc<Root>, ChainGuard)> {
+        let root = self.state_for_root(root?.as_str());
         let guard = root.lock().await;
         if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
             return None;
@@ -813,7 +829,7 @@ impl ShadowRepos {
     /// Read-only shadow storage measurement for `worktree`'s resolved Git checkout root.
     /// Never initializes storage or creates in-memory root state.
     pub(super) async fn usage_for_worktree(&self, worktree: &str) -> Result<ShadowUsage, String> {
-        let Some(repo_root) = self.repository_root(worktree).await else {
+        let Some(repo_root) = self.repository_root(worktree).await.map(RepositoryRoot::into_string) else {
             return Ok(ShadowUsage::default());
         };
         let (_, targets) = self.candidate_dir_entries(&repo_root);
@@ -1135,13 +1151,18 @@ impl ShadowRepos {
         (removed, kept)
     }
 
-    /// Compare `baseline_tree` and `current_tree` in `worktree`'s shadow repository via
+    /// Compare `baseline_tree` and `current_tree` in `root`'s shadow repository via
     /// `diff-tree -r --no-renames -z`, preserving exact untrimmed native paths. Strictly read-only.
-    pub(super) async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
+    pub(super) async fn diff_trees_raw(
+        &self,
+        root: Option<&RepositoryRoot>,
+        baseline_tree: &str,
+        current_tree: &str,
+    ) -> Option<Vec<super::ports::ShadowDiffEntry>> {
         if clean(baseline_tree).is_empty() || clean(current_tree).is_empty() || baseline_tree == current_tree {
             return Some(Vec::new());
         }
-        let (root, _guard) = self.live_root(worktree).await?;
+        let (root, _guard) = self.live_root(root).await?;
         let opts = readonly_git_options(None);
         let mut args = vec!["--no-optional-locks".to_owned()];
         args.extend(root.shadow_args(&["diff-tree", "-r", "--no-renames", "-z", baseline_tree, current_tree], None).ok()?);
@@ -1183,13 +1204,13 @@ impl ShadowRepos {
         Some(entries)
     }
 
-    /// Every UTF-8 file path of `tree` in `worktree`'s shadow repository (`ls-tree -r -z --name-only`).
+    /// Every UTF-8 file path of `tree` in `root`'s shadow repository (`ls-tree -r -z --name-only`).
     /// Strictly read-only, optional locks off.
-    pub(super) async fn tree_paths(&self, worktree: &str, tree: &str) -> Option<Vec<String>> {
+    pub(super) async fn tree_paths(&self, root: Option<&RepositoryRoot>, tree: &str) -> Option<Vec<String>> {
         if clean(tree).is_empty() {
             return None;
         }
-        let (root, _guard) = self.live_root(worktree).await?;
+        let (root, _guard) = self.live_root(root).await?;
         let opts = readonly_git_options(None);
         let mut args = vec!["--no-optional-locks".to_owned()];
         args.extend(root.shadow_args(&["ls-tree", "-r", "-z", "--name-only", tree], None).ok()?);
@@ -1197,24 +1218,24 @@ impl ShadowRepos {
         (out.code == 0).then(|| nul_list_strict(&out.stdout).0)
     }
 
-    /// Read a blob from `tree` in `worktree`'s shadow repository with checkout filters applied
+    /// Read a blob from `tree` in `root`'s shadow repository with checkout filters applied
     /// (`cat-file --filters <tree>:<rel_path>`). Strictly read-only, optional locks off.
-    pub(super) async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
-        self.read_shadow_blob(worktree, tree, rel_path, max_bytes, "--filters").await
+    pub(super) async fn read_shadow_blob_filtered(&self, root: Option<&RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.read_shadow_blob(root, tree, rel_path, max_bytes, "--filters").await
     }
 
-    /// Read raw blob bytes from `tree` in `worktree`'s shadow repository without checkout/smudge
+    /// Read raw blob bytes from `tree` in `root`'s shadow repository without checkout/smudge
     /// filters (`cat-file blob <tree>:<rel_path>`). Strictly read-only, optional locks off.
-    pub(super) async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
-        self.read_shadow_blob(worktree, tree, rel_path, max_bytes, "blob").await
+    pub(super) async fn read_shadow_blob_raw(&self, root: Option<&RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.read_shadow_blob(root, tree, rel_path, max_bytes, "blob").await
     }
 
     /// `cat-file <mode> <tree>:<rel_path>`, up to `max_bytes`.
-    async fn read_shadow_blob(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64, mode: &str) -> Option<Vec<u8>> {
+    async fn read_shadow_blob(&self, root: Option<&RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64, mode: &str) -> Option<Vec<u8>> {
         if clean(tree).is_empty() || rel_path.is_empty() {
             return None;
         }
-        let (root, _guard) = self.live_root(worktree).await?;
+        let (root, _guard) = self.live_root(root).await?;
         let opts = readonly_git_options(Some(max_bytes.saturating_add(1)));
         let spec = format!("{tree}:{rel_path}");
         let mut args = vec!["--no-optional-locks".to_owned()];
@@ -1226,11 +1247,35 @@ impl ShadowRepos {
         Some(out.stdout)
     }
 
-    /// List dirty tracked and untracked non-ignored paths in `worktree` at turn start, strictly
+    /// `ReviewWorktrees::unconverted_paths`: `check-attr` looks an attribute up in every place `cat-file --filters` does (the
+    /// folders' `.gitattributes`, `info/attributes`, the user's and the system's file), macros included.
+    pub(super) async fn unconverted_paths(&self, root: Option<&RepositoryRoot>, paths: &[String]) -> HashSet<String> {
+        let Some((root, _guard)) = self.live_root(root).await else {
+            return HashSet::new();
+        };
+        if !root.autocrlf_pinned_off() {
+            return HashSet::new();
+        }
+        let mut command = vec!["check-attr", "-z", "--stdin"];
+        command.extend(CONVERSION_ATTRIBUTES);
+        let Ok(args) = root.shadow_args(&command, None) else {
+            return HashSet::new();
+        };
+        // `cat-file` reads no attributes from the index; `check-attr` would, so it gets an index that does not exist.
+        let opts = GitOptions { index_file: Some(root.git_dir.join("index.none")), ..readonly_git_options(None) };
+        let Ok(out) = root.run_args(args, paths.join("\0").into_bytes(), &opts, true).await else {
+            return HashSet::new();
+        };
+        if out.code != 0 {
+            return HashSet::new();
+        }
+        unspecified_paths(&out.stdout)
+    }
+
+    /// List dirty tracked and untracked non-ignored paths in `root` at turn start, strictly
     /// read-only against the user's repository (`--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`).
-    pub(super) async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<super::ports::StartDirtyScan> {
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
+    pub(super) async fn dirty_and_untracked_paths(&self, root: Option<&RepositoryRoot>) -> Option<super::ports::StartDirtyScan> {
+        let root = self.state_for_root(root?.as_str());
         let opts = readonly_git_options(None);
         let status_args: Vec<String> =
             ["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]
@@ -1284,7 +1329,7 @@ impl ShadowRepos {
     /// Returns `None` on failure (fail-closed).
     pub(super) async fn check_paths_ignored_in_tree(
         &self,
-        worktree: &str,
+        root: Option<&RepositoryRoot>,
         tree: &str,
         tmp_base: &Path,
         paths: &[String],
@@ -1297,7 +1342,7 @@ impl ShadowRepos {
         if clean(tree).is_empty() {
             return None;
         }
-        let (root, _guard) = self.live_root(worktree).await?;
+        let (root, _guard) = self.live_root(root).await?;
 
         // List every `.gitignore` blob (root or nested) in `tree`.
         let opts = readonly_git_options(None);
@@ -1422,99 +1467,6 @@ impl ShadowRepos {
             .map(|p| if cfg!(windows) { p.to_lowercase() } else { p.to_owned() })
             .collect();
         Some(matched)
-    }
-
-    /// Detect tracked paths whose on-disk bytes may have changed only in line endings (LF ↔ CRLF)
-    /// when `core.autocrlf`/`core.eol` or `.gitattributes` caused `diff_trees_raw` to see equal
-    /// normalized Git blobs. Compares the shadow index's cached `(size, mtime)` against live
-    /// `lstat` so untouched files are skipped without reading their contents.
-    pub(super) async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
-        let Some((root, _guard)) = self.live_root(worktree).await else {
-            return Vec::new();
-        };
-        let has_eol_cfg = !root.st().line_ending_args.is_empty() || root.exists(&Path::new(&root.root).join(".gitattributes")).await;
-        if !has_eol_cfg {
-            return Vec::new();
-        }
-
-        let opts = readonly_git_options(None);
-        let args: Vec<String> = ["--no-optional-locks", "-c", "core.quotepath=false", "ls-files", "--debug"].into_iter().map(str::to_owned).collect();
-        let Ok(out) = root.run_args(args, Vec::new(), &opts, true).await else {
-            return Vec::new();
-        };
-        if out.code != 0 {
-            return Vec::new();
-        }
-
-        // Parse `<path>\n  ctime: ...\n  mtime: <sec>:<nsec>\n  ...  size: <bytes>\n` blocks.
-        type IndexEntry = (String, u64, Option<(i64, u32)>);
-        let mut entries: Vec<IndexEntry> = Vec::new();
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut cur_path: Option<String> = None;
-        let mut cur_size: Option<u64> = None;
-        let mut cur_mtime: Option<(i64, u32)> = None;
-        for line in text.lines() {
-            if !line.starts_with(' ') && !line.starts_with('\t') {
-                if let (Some(p), Some(sz)) = (cur_path.take(), cur_size.take()) {
-                    entries.push((p, sz, cur_mtime.take()));
-                }
-                let p = line.trim_end_matches('\r');
-                cur_path = (!p.is_empty()).then(|| p.to_owned());
-                cur_size = None;
-                cur_mtime = None;
-            } else {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("size:") {
-                    cur_size = rest.trim().parse::<u64>().ok();
-                } else if let Some(rest) = trimmed.strip_prefix("mtime:") {
-                    let mut parts = rest.trim().split(':');
-                    if let Some(sec) = parts.next().and_then(|s| s.parse::<i64>().ok()) {
-                        let nsec = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-                        cur_mtime = Some((sec, nsec));
-                    }
-                }
-            }
-        }
-        if let (Some(p), Some(sz)) = (cur_path, cur_size) {
-            entries.push((p, sz, cur_mtime));
-        }
-        if entries.is_empty() {
-            return Vec::new();
-        }
-
-        let root_dir = PathBuf::from(&root.root);
-        let found: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let found_out = Arc::clone(&found);
-        let _ = self
-            .shared
-            .disk
-            .blocking_read(Box::new(move |_| {
-                let mut changed = Vec::new();
-                for (rel, idx_size, idx_mtime) in entries {
-                    mixdog_rt::job_progress();
-                    let full = root_dir.join(&rel);
-                    let Ok(meta) = std::fs::symlink_metadata(&full) else {
-                        continue;
-                    };
-                    if !meta.file_type().is_file() {
-                        continue;
-                    }
-                    let disk_size = meta.len();
-                    let disk_mtime =
-                        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_secs() as i64, d.subsec_nanos()));
-                    let size_changed = disk_size != idx_size;
-                    let mtime_changed = matches!(
-                        (idx_mtime, disk_mtime),
-                        (Some((isec, insec)), Some((dsec, dnsec))) if isec > 0 && (isec != dsec || (insec > 0 && insec != dnsec))
-                    );
-                    if size_changed || mtime_changed {
-                        changed.push(rel);
-                    }
-                }
-                *found_out.lock().unwrap_or_else(|e| e.into_inner()) = changed;
-            }))
-            .await;
-        found.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -1758,6 +1710,14 @@ impl Root {
             }
         }
         values.into_iter().flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")]).collect()
+    }
+
+    /// Whether every shadow command runs with an explicit false `core.autocrlf` and no `core.eol`: line endings then change
+    /// only where an attribute says so.
+    fn autocrlf_pinned_off(&self) -> bool {
+        let state = self.st();
+        let [_, setting] = state.line_ending_args.as_slice() else { return false };
+        setting.strip_prefix("core.autocrlf=").is_some_and(|value| ["false", "no", "off", "0"].iter().any(|off| value.eq_ignore_ascii_case(off)))
     }
 
     /// `syncSourceExclude`: the `mkdir` is awaited bare (its failure fails the initialisation, as it

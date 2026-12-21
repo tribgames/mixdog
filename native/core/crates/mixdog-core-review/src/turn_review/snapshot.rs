@@ -107,7 +107,7 @@ impl ShadowSnapshot {
 
     async fn create_with_session(repos: &ShadowRepos, worktree: &str, session_id: Option<&str>) -> Option<Arc<Self>> {
         let owner_session = session_id.map(clean).filter(|s| !s.is_empty()).map(str::to_owned);
-        let root_path = repos.repository_root(worktree).await?;
+        let root_path = repos.repository_root(worktree).await?.into_string();
         let root = repos.state_for_root(&root_path);
         let guard = root.lock().await;
         root.ensure_state().await.ok()?;
@@ -150,7 +150,7 @@ impl ShadowSnapshot {
         if tree.is_empty() {
             return None;
         }
-        let root_path = repos.repository_root(worktree).await?;
+        let root_path = repos.repository_root(worktree).await?.into_string();
         let root = repos.state_for_root(&root_path);
         let after = root.capture_sequence();
         let guard = root.lock().await;
@@ -216,7 +216,7 @@ impl ShadowSnapshot {
         if tree.is_empty() {
             return None;
         }
-        let root_path = repos.repository_root(worktree).await?;
+        let root_path = repos.repository_root(worktree).await?.into_string();
         let root = repos.state_for_root(&root_path);
         let scope: Option<HashSet<String>> = (!paths.is_empty()).then(|| paths.iter().map(|p| shadow_key(p)).collect());
         let allowed = |rel: &str| scope.as_ref().is_none_or(|s| s.contains(&shadow_key(rel)));

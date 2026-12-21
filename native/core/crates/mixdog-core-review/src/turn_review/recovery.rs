@@ -40,6 +40,7 @@ use serde_json::Value;
 use super::nodepath;
 use super::patch::clean;
 use super::patch::obj_str;
+use super::ports::RepositoryRoot;
 use super::ports::ShadowDiffEntry;
 use super::ports::WorktreeBase;
 use super::recovery_fs;
@@ -872,8 +873,8 @@ pub(super) fn rollback_forced_recovery_in_record(record: &mut Obj, patches: &[(S
 }
 
 /// Records the turn-start scan's tracked, dirty and untracked paths in `sr`, and returns the paths whose raw bytes are
-/// worth a start copy: every dirty or untracked path, then every tracked path with a line-ending-only change.
-fn record_start_scan(sr: &StartRecoveryState, scan: &super::ports::StartDirtyScan, eol_dirty: &[String]) -> Vec<String> {
+/// worth a start copy: every dirty or untracked path.
+fn record_start_scan(sr: &StartRecoveryState, scan: &super::ports::StartDirtyScan) -> Vec<String> {
     {
         let mut tracked = sr.tracked_keys.lock().unwrap_or_else(|e| e.into_inner());
         *tracked = scan.tracked_keys.clone();
@@ -892,13 +893,6 @@ fn record_start_scan(sr: &StartRecoveryState, scan: &super::ports::StartDirtySca
             if capture_seen.insert(native_path_lookup_key(rel)) {
                 capture_list.push(rel.clone());
             }
-        }
-    }
-    for rel in eol_dirty {
-        let key = super::shadow::shadow_key(rel);
-        dirty.insert(key);
-        if capture_seen.insert(native_path_lookup_key(rel)) {
-            capture_list.push(rel.clone());
         }
     }
     capture_list
@@ -1476,12 +1470,12 @@ impl Inner {
             return;
         }
 
-        let Some(scan) = self.worktrees.dirty_and_untracked_paths(&sr.root).await else {
+        let repo_root = self.worktrees.repository_root(&sr.root).await;
+        let Some(scan) = self.worktrees.dirty_and_untracked_paths(repo_root.as_ref()).await else {
             return;
         };
-        let eol_dirty = self.worktrees.raw_eol_changed_tracked_paths(&sr.root).await;
 
-        let capture_list = record_start_scan(sr, &scan, &eol_dirty);
+        let capture_list = record_start_scan(sr, &scan);
 
         if sr.capture_closed() {
             return;
@@ -1521,7 +1515,7 @@ impl Inner {
             // Reject any file whose live bytes no longer match the synchronous turn-start
             // `baseline_tree` (even after LF normalization) so a fast post-`begin_turn` shell
             // write can never poison turn-start raw copies.
-            let Some(base_raw) = self.worktrees.read_shadow_blob_raw(&sr.root, &sr.baseline_tree, &rel_path, max_file_bytes).await else {
+            let Some(base_raw) = self.worktrees.read_shadow_blob_raw(repo_root.as_ref(), &sr.baseline_tree, &rel_path, max_file_bytes).await else {
                 continue;
             };
             if bytes != base_raw && recovery_fs::sha256_lf_normalized_hex(&bytes) != recovery_fs::sha256_lf_normalized_hex(&base_raw) {
@@ -1799,7 +1793,7 @@ impl Inner {
     /// Check whether `paths` matched ALL `.gitignore` files (root and nested `sub/.gitignore`)
     /// stored in `baseline_tree` plus source `info/exclude`, without touching the user's `.git`.
     /// Returns `None` on failure (fail-closed).
-    async fn check_paths_ignored_by_start_gitignore(&self, root: &str, baseline_tree: &str, paths: &[String]) -> Option<HashSet<String>> {
+    async fn check_paths_ignored_by_start_gitignore(&self, root: Option<&RepositoryRoot>, baseline_tree: &str, paths: &[String]) -> Option<HashSet<String>> {
         if paths.is_empty() {
             return Some(HashSet::new());
         }
@@ -1840,7 +1834,7 @@ impl Inner {
 
     /// The other spellings `baseline_tree` holds of each of `paths` (only paths that have one);
     /// `None` when the tree cannot be read.
-    async fn start_spellings(&self, root: &str, baseline_tree: &str, paths: &[String]) -> Option<HashMap<String, Vec<String>>> {
+    async fn start_spellings(&self, root: Option<&RepositoryRoot>, baseline_tree: &str, paths: &[String]) -> Option<HashMap<String, Vec<String>>> {
         let tree = self.worktrees.tree_paths(root, baseline_tree).await?;
         let keys: HashSet<String> = paths.iter().map(|p| p.to_lowercase()).collect();
         let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
@@ -1868,7 +1862,8 @@ impl Inner {
         if paths.is_empty() {
             return HashMap::new();
         }
-        let Some(spellings) = self.start_spellings(root, baseline_tree, paths).await else {
+        let repo_root = self.worktrees.repository_root(root).await;
+        let Some(spellings) = self.start_spellings(repo_root.as_ref(), baseline_tree, paths).await else {
             return paths
                 .iter()
                 .map(|p| (p.clone(), format!("the turn-start snapshot is unavailable, so {p} cannot be checked for another spelling it had at turn start")))
@@ -1898,7 +1893,7 @@ impl Inner {
     /// Use the live fingerprint and mode only for a match, so Undo leaves a post-seal edit or deletion untouched.
     async fn sealed_end_state(
         &self,
-        root: &str,
+        root: Option<&RepositoryRoot>,
         tree: &str,
         path: &str,
         limit: u64,

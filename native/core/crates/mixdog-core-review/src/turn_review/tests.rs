@@ -56,6 +56,43 @@ pub(super) fn copy_tree(from: &Path, to: &Path) {
     refresh_copied_index(to);
 }
 
+fn write_worktree_tree(git: &gix::Repository, dir: &Path, autocrlf: bool) -> gix::hash::ObjectId {
+    use gix::objs::tree::EntryKind;
+
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        if name == ".git" {
+            continue;
+        }
+        let (kind, oid) = if entry.file_type().unwrap().is_dir() {
+            (EntryKind::Tree, write_worktree_tree(git, &entry.path(), autocrlf))
+        } else {
+            let mut bytes = std::fs::read(entry.path()).unwrap();
+            if autocrlf {
+                bytes = String::from_utf8(bytes).expect("an autocrlf fixture is text").replace("\r\n", "\n").into_bytes();
+            }
+            (EntryKind::Blob, git.write_blob(bytes).unwrap().detach())
+        };
+        entries.push(gix::objs::tree::Entry { mode: kind.into(), filename: name.into(), oid });
+    }
+    entries.sort();
+    git.write_object(&gix::objs::Tree { entries }).unwrap().detach()
+}
+
+/// The first commit of `repo` with every file of its worktree, and the index `git add .` would leave, written without
+/// a Git process. The worktree holds no ignored file and no empty folder.
+pub(super) fn commit_all(repo: &Path) {
+    let git = gix::open_opts(repo, gix::open::Options::isolated()).unwrap();
+    let autocrlf = git.config_snapshot().boolean("core.autocrlf") == Some(true);
+    let tree = write_worktree_tree(&git, repo, autocrlf);
+    let who = gix::actor::SignatureRef { name: "test".into(), email: "test@example.com".into(), time: "1700000000 +0000" };
+    git.commit_as(who, who, "HEAD", "init\n", tree, std::iter::empty::<gix::hash::ObjectId>()).unwrap();
+    git.index_from_tree(&tree).unwrap().write(gix::index::write::Options::default()).unwrap();
+    refresh_copied_index(repo);
+}
+
 /// Builds a fixture template once per test binary under a cross-process file lock and renames it
 /// into place so parallel nextest processes share the setup instead of repeating `git init`/`commit`.
 pub(super) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)) -> PathBuf {
@@ -86,8 +123,15 @@ pub(super) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)
     staged
 }
 
+const NO_FILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+/// Keeps a Git run from the user's and the machine's configuration, attribute and ignore files.
+pub(super) const REPOSITORY_CONFIG_ONLY: [(&str, &str); 4] =
+    [("GIT_CONFIG_GLOBAL", NO_FILE), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"), ("XDG_CONFIG_HOME", NO_FILE)];
+
 fn fixture_git(cwd: &Path, args: &[&str]) {
     let out = mixdog_scm::git_launch::std_command()
+        .envs(REPOSITORY_CONFIG_ONLY)
         .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(cwd)
@@ -101,6 +145,11 @@ pub(super) fn plain_empty_git_repo_template() -> PathBuf {
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         fixture_git(&repo, &["init", "-q"]);
+        // Fourteen sample hooks Git never runs, which every copy of the template would write again.
+        let hooks = repo.join(".git").join("hooks");
+        if hooks.exists() {
+            std::fs::remove_dir_all(hooks).unwrap();
+        }
     })
 }
 
@@ -124,8 +173,7 @@ pub(super) fn seeded_git_repo_template(name: &str, autocrlf_false: bool, files: 
             }
             std::fs::write(full, bytes).unwrap();
         }
-        fixture_git(&repo, &["add", "."]);
-        fixture_git(&repo, &["commit", "-q", "-m", "init"]);
+        commit_all(&repo);
     })
 }
 

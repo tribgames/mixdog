@@ -1324,12 +1324,13 @@ impl Inner {
             }
 
             if found_bytes.is_none() && !turn_rec.end_tree.is_empty() {
-                if let Some(raw) = self.worktrees.read_shadow_blob_raw(&turn_rec.root, &turn_rec.end_tree, &entry.rel_path, size.max(1)).await
+                let repo_root = self.worktrees.repository_root(&turn_rec.root).await;
+                if let Some(raw) = self.worktrees.read_shadow_blob_raw(repo_root.as_ref(), &turn_rec.end_tree, &entry.rel_path, size.max(1)).await
                     && raw.len() as u64 == size
                     && sha256_hex(&raw) == *sha256
                 {
                     found_bytes = Some(raw);
-                } else if let Some(filt) = self.worktrees.read_shadow_blob_filtered(&turn_rec.root, &turn_rec.end_tree, &entry.rel_path, size.max(1)).await
+                } else if let Some(filt) = self.worktrees.read_shadow_blob_filtered(repo_root.as_ref(), &turn_rec.end_tree, &entry.rel_path, size.max(1)).await
                     && filt.len() as u64 == size
                     && sha256_hex(&filt) == *sha256
                 {

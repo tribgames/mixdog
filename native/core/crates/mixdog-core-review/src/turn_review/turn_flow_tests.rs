@@ -438,36 +438,38 @@ impl super::ports::ReviewWorktrees for GatedWorktrees {
     async fn review_signal_settled(&self) {
         self.inner.review_signal_settled().await
     }
-    async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
-        self.inner.diff_trees_raw(worktree, baseline_tree, current_tree).await
+    async fn diff_trees_raw(
+        &self,
+        root: Option<&super::ports::RepositoryRoot>,
+        baseline_tree: &str,
+        current_tree: &str,
+    ) -> Option<Vec<super::ports::ShadowDiffEntry>> {
+        self.inner.diff_trees_raw(root, baseline_tree, current_tree).await
     }
-    async fn tree_paths(&self, worktree: &str, tree: &str) -> Option<Vec<String>> {
-        self.inner.tree_paths(worktree, tree).await
+    async fn tree_paths(&self, root: Option<&super::ports::RepositoryRoot>, tree: &str) -> Option<Vec<String>> {
+        self.inner.tree_paths(root, tree).await
     }
-    async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
-        self.inner.read_shadow_blob_filtered(worktree, tree, rel_path, max_bytes).await
+    async fn read_shadow_blob_filtered(&self, root: Option<&super::ports::RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.inner.read_shadow_blob_filtered(root, tree, rel_path, max_bytes).await
     }
-    async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
-        self.inner.read_shadow_blob_raw(worktree, tree, rel_path, max_bytes).await
+    async fn read_shadow_blob_raw(&self, root: Option<&super::ports::RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.inner.read_shadow_blob_raw(root, tree, rel_path, max_bytes).await
     }
-    async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<super::ports::StartDirtyScan> {
-        self.inner.dirty_and_untracked_paths(worktree).await
+    async fn dirty_and_untracked_paths(&self, root: Option<&super::ports::RepositoryRoot>) -> Option<super::ports::StartDirtyScan> {
+        self.inner.dirty_and_untracked_paths(root).await
     }
     async fn check_paths_ignored_in_tree(
         &self,
-        worktree: &str,
+        root: Option<&super::ports::RepositoryRoot>,
         tree: &str,
         tmp_base: &std::path::Path,
         paths: &[String],
         max_file_bytes: u64,
         max_out_bytes: u64,
     ) -> Option<std::collections::HashSet<String>> {
-        self.inner.check_paths_ignored_in_tree(worktree, tree, tmp_base, paths, max_file_bytes, max_out_bytes).await
+        self.inner.check_paths_ignored_in_tree(root, tree, tmp_base, paths, max_file_bytes, max_out_bytes).await
     }
-    async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
-        self.inner.raw_eol_changed_tracked_paths(worktree).await
-    }
-    async fn repository_root(&self, worktree: &str) -> Option<String> {
+    async fn repository_root(&self, worktree: &str) -> Option<super::ports::RepositoryRoot> {
         self.inner.repository_root(worktree).await
     }
     async fn shadow_usage(&self, worktree: &str) -> Result<super::ports::ShadowUsage, String> {

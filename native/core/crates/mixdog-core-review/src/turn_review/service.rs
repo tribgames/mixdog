@@ -52,6 +52,7 @@ use super::patch::obj_str;
 use super::patch::obj_true;
 use super::patch::split_patch_sections;
 use super::patch::stored_change_file;
+use super::ports::RepositoryRoot;
 use super::ports::ReviewDisk;
 use super::ports::ReviewGit;
 use super::ports::ReviewWorktrees;
@@ -1991,7 +1992,7 @@ impl Inner {
     }
 
     pub(super) async fn project_undo_snapshots_root(&self, project_path: &str) -> Option<String> {
-        self.worktrees.repository_root(project_path).await
+        self.worktrees.repository_root(project_path).await.map(RepositoryRoot::into_string)
     }
 
     pub(super) async fn project_undo_snapshots_usage(
@@ -2016,7 +2017,7 @@ impl Inner {
             return Err(mixdog_core_api::turn_review::ReviewError::new("undo snapshots cannot be cleared: repository root is required"));
         }
         let expected_keys = self.repo_keys(expected_root);
-        let Some(repo_root) = self.worktrees.repository_root(expected_root).await else {
+        let Some(repo_root) = self.worktrees.repository_root(expected_root).await.map(RepositoryRoot::into_string) else {
             return Err(mixdog_core_api::turn_review::ReviewError::new("undo snapshots cannot be cleared: admitted repository root is no longer available"));
         };
         let discovered_keys = self.repo_keys(&repo_root);

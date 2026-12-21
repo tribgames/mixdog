@@ -18,6 +18,7 @@ use super::super::patch::change_reason_code;
 use super::super::patch::cmp_change_path;
 use super::super::patch::obj_str;
 use super::super::ports::ExcludedPathEntry;
+use super::super::ports::RepositoryRoot;
 use super::super::ports::ShadowDiffEntry;
 use super::super::ports::WorktreeBase;
 use super::super::recovery_fs;
@@ -47,6 +48,8 @@ use super::tool_segments_fully_explain_path;
 /// The sealed turn's root and trees and the scopes recovery leaves uncovered: what every git record names.
 struct SealedTrees {
     root: String,
+    /// `root` as Git resolves it at this seal; `None` once it is in no checkout.
+    repo_root: Option<RepositoryRoot>,
     baseline_tree: String,
     end_tree: String,
     scopes: Vec<NotCoveredScope>,
@@ -104,6 +107,9 @@ impl IgnoreChecks {
 /// What the turn's start and end snapshots say, gathered once for every candidate path.
 struct SealView<'a> {
     trees: &'a SealedTrees,
+    candidate_paths: &'a [String],
+    /// Those of `candidate_paths` whose checkout-filtered blob is their raw one, asked for with the first filtered read.
+    unconverted: tokio::sync::OnceCell<HashSet<String>>,
     admitted: &'a HashMap<String, AdmittedRawCopy>,
     start_excluded: HashMap<String, ExcludedPathEntry>,
     end_excluded: HashMap<String, ExcludedPathEntry>,
@@ -414,17 +420,10 @@ impl Inner {
         let (diff_by_key, non_utf8_changed, gitignore_changed) = index_diff(diff_entries, &start_non_utf8, &end_non_utf8);
         let tool_index_by_key = tool_index_by_key(stored_files);
 
-        // Detect LF-only ↔ CRLF-only changes on tracked files whose normalized Git blobs are equal:
-        // combine user-index stat mismatches with tracked paths `diff-files` saw stat-dirty during
-        // any turn refresh before `git add` refreshed the shadow index.
-        let mut eol_changed_paths = self.worktrees.raw_eol_changed_tracked_paths(&trees.root).await;
-        let mut eol_changed_keys: HashSet<String> = eol_changed_paths.iter().map(|p| native_path_lookup_key(p)).collect();
-        for rel in snapshot.stat_dirty_tracked() {
-            let key = native_path_lookup_key(&rel);
-            if eol_changed_keys.insert(key) {
-                eol_changed_paths.push(rel);
-            }
-        }
+        // LF-only ↔ CRLF-only changes on tracked files leave their normalized Git blobs equal: only `diff-files` saw them,
+        // stat-dirty during a turn refresh before `git add` refreshed the shadow index.
+        let eol_changed_paths = snapshot.stat_dirty_tracked();
+        let eol_changed_keys: HashSet<String> = eol_changed_paths.iter().map(|p| native_path_lookup_key(p)).collect();
 
         let untracked_if_rules_changed: &[String] = if gitignore_changed { &untracked_at_start } else { &[] };
         let candidate_paths =
@@ -438,6 +437,8 @@ impl Inner {
         let ignores = self.ignore_checks(&trees, &candidate_paths, &diff_by_key, &live_map, &tracked_keys, gitignore_changed).await;
         let view = SealView {
             trees: &trees,
+            candidate_paths: &candidate_paths,
+            unconverted: tokio::sync::OnceCell::new(),
             admitted: &admitted_map,
             start_excluded,
             end_excluded,
@@ -472,7 +473,7 @@ impl Inner {
         }
 
         let entry_paths: Vec<String> = out_entries.iter().map(|e| e.rel_path.clone()).collect();
-        let start_spellings = self.start_spellings(&trees.root, &trees.baseline_tree, &entry_paths).await;
+        let start_spellings = self.start_spellings(trees.repo_root.as_ref(), &trees.baseline_tree, &entry_paths).await;
         for entry in &mut out_entries {
             entry.no_start_case_alias = start_spellings.as_ref().is_some_and(|s| !s.contains_key(&entry.rel_path));
         }
@@ -495,8 +496,13 @@ impl Inner {
                 capture_error: None,
             }));
         }
-        let unsnapshotted =
-            |scopes: Vec<NotCoveredScope>| SealedTrees { root: root.root.clone(), baseline_tree: String::new(), end_tree: String::new(), scopes };
+        let unsnapshotted = |scopes: Vec<NotCoveredScope>| SealedTrees {
+            root: root.root.clone(),
+            repo_root: None,
+            baseline_tree: String::new(),
+            end_tree: String::new(),
+            scopes,
+        };
 
         if tracker.contended() {
             let mut scopes = not_covered_scopes_for_kind("git");
@@ -510,7 +516,8 @@ impl Inner {
         let Some(snapshot) = tracker.snapshot() else {
             return SealedTurn::Settled(is_closing.then(|| unsnapshotted(scopes).record(None, Vec::new(), Some(RecoveryExcludedReason::CaptureInterrupted))));
         };
-        let mut trees = SealedTrees { root: snapshot.root(), baseline_tree: snapshot.baseline_tree(), end_tree: snapshot.current_tree(), scopes };
+        let mut trees =
+            SealedTrees { root: snapshot.root(), repo_root: None, baseline_tree: snapshot.baseline_tree(), end_tree: snapshot.current_tree(), scopes };
         if trees.root.is_empty() || trees.baseline_tree.is_empty() {
             return SealedTurn::Settled(is_closing.then(|| {
                 if trees.root.is_empty() {
@@ -526,7 +533,8 @@ impl Inner {
             return SealedTurn::Settled(Some(trees.record(None, Vec::new(), Some(reason))));
         }
 
-        let Some(diff_entries) = self.worktrees.diff_trees_raw(&trees.root, &trees.baseline_tree, &trees.end_tree).await else {
+        trees.repo_root = self.worktrees.repository_root(&trees.root).await;
+        let Some(diff_entries) = self.worktrees.diff_trees_raw(trees.repo_root.as_ref(), &trees.baseline_tree, &trees.end_tree).await else {
             return SealedTurn::Settled(Some(trees.record(None, Vec::new(), Some(RecoveryExcludedReason::ScanFailed))));
         };
 
@@ -597,7 +605,7 @@ impl Inner {
         }
         let now_ignored = self.check_ignored_paths_readonly(&trees.root, &check_now_ignored).await;
         let was_ignored = if gitignore_changed && !check_was_ignored.is_empty() {
-            self.check_paths_ignored_by_start_gitignore(&trees.root, &trees.baseline_tree, &check_was_ignored).await
+            self.check_paths_ignored_by_start_gitignore(trees.repo_root.as_ref(), &trees.baseline_tree, &check_was_ignored).await
         } else {
             Some(HashSet::new())
         };
@@ -673,7 +681,7 @@ impl Inner {
             }
             let trees = view.trees;
             let Some(new_end_state) =
-                self.sealed_end_state(&trees.root, &trees.end_tree, new_path, view.tool_max_bytes, view.live_map.get(&new_key), diff_new).await
+                self.sealed_end_state(trees.repo_root.as_ref(), &trees.end_tree, new_path, view.tool_max_bytes, view.live_map.get(&new_key), diff_new).await
             else {
                 continue;
             };
@@ -682,8 +690,9 @@ impl Inner {
             if let Some(admitted) = view.admitted.get(&old_key) {
                 old_start_candidates.push(admitted.start_state(diff_old.and_then(|d| d.old_oid.clone())));
             } else {
-                let raw = self.worktrees.read_shadow_blob_raw(&trees.root, &trees.baseline_tree, old_path, view.tool_max_bytes).await;
-                let filtered = self.worktrees.read_shadow_blob_filtered(&trees.root, &trees.baseline_tree, old_path, view.tool_max_bytes).await;
+                let repo_root = trees.repo_root.as_ref();
+                let raw = self.worktrees.read_shadow_blob_raw(repo_root, &trees.baseline_tree, old_path, view.tool_max_bytes).await;
+                let filtered = self.worktrees.read_shadow_blob_filtered(repo_root, &trees.baseline_tree, old_path, view.tool_max_bytes).await;
                 old_start_candidates.extend(shadow_start_candidates(raw.as_ref(), filtered.as_ref(), old_git_mode, diff_old.and_then(|d| d.old_oid.clone())));
             }
             if old_start_candidates.iter().any(|sp| tool_segments_fully_explain_path(tool_obj, sp, &new_end_state)) {
@@ -737,8 +746,11 @@ impl Inner {
             Some(d) => d.status != "D" && d.new_oid.is_some(),
             None => !path.became_ignored && path.end_ex.is_none() && (path.is_eol_cand || !matches!(path.live, None | Some(LiveInspectMeta::Absent))),
         };
-        let sealed_end_present: Option<RecoveryPathState> =
-            if present_in_end_tree { self.sealed_end_state(&view.trees.root, &view.trees.end_tree, rel, blob_read_limit, path.live, diff).await } else { None };
+        let sealed_end_present: Option<RecoveryPathState> = if present_in_end_tree {
+            self.sealed_end_state(view.trees.repo_root.as_ref(), &view.trees.end_tree, rel, blob_read_limit, path.live, diff).await
+        } else {
+            None
+        };
 
         let end_state_for_tool = tool_check_end_state(sealed_end_present.as_ref(), diff, path.end_ex, path.became_ignored, path.live);
 
@@ -880,11 +892,11 @@ impl Inner {
         let trees = view.trees;
         let raw = match baseline.raw {
             Some(v) => v,
-            None => self.worktrees.read_shadow_blob_raw(&trees.root, &trees.baseline_tree, path.rel, view.max_file_bytes).await,
+            None => self.worktrees.read_shadow_blob_raw(trees.repo_root.as_ref(), &trees.baseline_tree, path.rel, view.max_file_bytes).await,
         };
         let filtered = match baseline.filtered {
             Some(v) => v,
-            None => self.worktrees.read_shadow_blob_filtered(&trees.root, &trees.baseline_tree, path.rel, view.max_file_bytes).await,
+            None => self.start_blob_filtered(view, path.rel, raw.as_ref(), view.max_file_bytes).await,
         };
         match self.resolve_start_bytes(&trees.root, path.rel, (raw, filtered), clean_tracked, tool_start_sha.as_deref(), old_oid.as_deref()).await {
             Some(resolved) => self.store_start_blob(resolved, git_mode, old_oid, clean_tracked, budget, seal_pins).await,
@@ -896,6 +908,19 @@ impl Inner {
                 None,
             ),
         }
+    }
+
+    /// The turn-start blob of `rel` with checkout filters applied, `raw` being the one without them.
+    async fn start_blob_filtered(&self, view: &SealView<'_>, rel: &str, raw: Option<&Vec<u8>>, limit: u64) -> Option<Vec<u8>> {
+        let repo_root = view.trees.repo_root.as_ref();
+        // One process asks for every candidate: with a single one it would only take the place of the read it saves.
+        if raw.is_some() && view.candidate_paths.len() > 1 {
+            let unconverted = view.unconverted.get_or_init(|| self.worktrees.unconverted_paths(repo_root, view.candidate_paths)).await;
+            if unconverted.contains(rel) {
+                return raw.cloned();
+            }
+        }
+        self.worktrees.read_shadow_blob_filtered(repo_root, &view.trees.baseline_tree, rel, limit).await
     }
 
     /// Whether the tool entry of a symlink-mode path already explains its change: its recorded start and end states,
@@ -938,7 +963,7 @@ impl Inner {
 
     /// Whether `rel`'s raw blob in `tree`, or with `read_filtered` its checkout-filtered one, has the digest `exp_sha`.
     async fn tree_blob_matches(&self, view: &SealView<'_>, tree: &str, rel: &str, exp_sha: Option<&str>, read_filtered: bool) -> bool {
-        let root = &view.trees.root;
+        let root = view.trees.repo_root.as_ref();
         let raw = self.worktrees.read_shadow_blob_raw(root, tree, rel, view.tool_max_bytes).await;
         let filt = if read_filtered { self.worktrees.read_shadow_blob_filtered(root, tree, rel, view.tool_max_bytes).await } else { None };
         raw.as_ref().is_some_and(|b| Some(recovery_fs::sha256_hex(b).as_str()) == exp_sha)
@@ -964,8 +989,8 @@ impl Inner {
             preview_candidates.push(admitted.start_state(path.diff.and_then(|d| d.old_oid.clone())));
         } else {
             let trees = view.trees;
-            let raw = self.worktrees.read_shadow_blob_raw(&trees.root, &trees.baseline_tree, path.rel, view.tool_max_bytes).await;
-            let filtered = self.worktrees.read_shadow_blob_filtered(&trees.root, &trees.baseline_tree, path.rel, view.tool_max_bytes).await;
+            let raw = self.worktrees.read_shadow_blob_raw(trees.repo_root.as_ref(), &trees.baseline_tree, path.rel, view.tool_max_bytes).await;
+            let filtered = self.start_blob_filtered(view, path.rel, raw.as_ref(), view.tool_max_bytes).await;
             preview_candidates.extend(shadow_start_candidates(raw.as_ref(), filtered.as_ref(), git_mode, path.diff.and_then(|d| d.old_oid.clone())));
             blobs.raw = Some(raw.filter(|b| b.len() as u64 <= view.max_file_bytes));
             blobs.filtered = Some(filtered.filter(|b| b.len() as u64 <= view.max_file_bytes));

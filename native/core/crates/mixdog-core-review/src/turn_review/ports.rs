@@ -106,6 +106,26 @@ pub struct StartDirtyScan {
     pub tracked_keys: std::collections::HashSet<String>,
 }
 
+/// A checkout root as Git reported it: only [`ReviewWorktrees::repository_root`] makes one, so a read that takes it starts no
+/// `rev-parse` of its own. Resolved once per capture, seal or undo, never kept longer: the folder may move or stop being a
+/// checkout in between.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryRoot(String);
+
+impl RepositoryRoot {
+    pub(super) fn resolved(root: String) -> Self {
+        Self(root)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
 /// The scope a recorded baseline is re-opened with.
 #[derive(Clone, Default, Debug)]
 pub struct ResumeScope {
@@ -145,32 +165,40 @@ pub trait ReviewWorktrees: Send + Sync {
     #[cfg(any(test, feature = "test-support"))]
     async fn review_signal_settled(&self) {}
 
-    /// Compare `baseline_tree` and `current_tree` in `worktree`'s shadow repository using
-    /// `diff-tree -r --no-renames -z`. Strictly read-only, optional locks off.
-    async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<ShadowDiffEntry>>;
+    /// Compare `baseline_tree` and `current_tree` in `root`'s shadow repository using
+    /// `diff-tree -r --no-renames -z`. Strictly read-only, optional locks off. Here and in the reads below, `root` is `None`
+    /// for a worktree that no longer resolves, which reads as nothing found.
+    async fn diff_trees_raw(&self, root: Option<&RepositoryRoot>, baseline_tree: &str, current_tree: &str) -> Option<Vec<ShadowDiffEntry>>;
 
-    /// Every UTF-8 file path of `tree` in `worktree`'s shadow repository (`ls-tree -r -z --name-only`);
+    /// Every UTF-8 file path of `tree` in `root`'s shadow repository (`ls-tree -r -z --name-only`);
     /// `None` when the tree cannot be read. Strictly read-only, optional locks off.
-    async fn tree_paths(&self, worktree: &str, tree: &str) -> Option<Vec<String>>;
+    async fn tree_paths(&self, root: Option<&RepositoryRoot>, tree: &str) -> Option<Vec<String>>;
 
-    /// Read a blob from `baseline_tree` in `worktree`'s shadow repository with the repository's
+    /// Read a blob from `baseline_tree` in `root`'s shadow repository with the repository's
     /// checkout filters applied (`cat-file --filters <tree>:<path>`). Strictly read-only.
-    async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;
+    async fn read_shadow_blob_filtered(&self, root: Option<&RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;
 
-    /// Read raw blob bytes from `tree` in `worktree`'s shadow repository without smudge filters
+    /// Read raw blob bytes from `tree` in `root`'s shadow repository without smudge filters
     /// (`cat-file blob <tree>:<path>`). Strictly read-only, optional locks off.
-    async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;
+    async fn read_shadow_blob_raw(&self, root: Option<&RepositoryRoot>, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;
 
-    /// List paths that are dirty tracked or untracked in `worktree` (strictly read-only,
+    /// Those of `paths` Git checks out byte for byte as stored: a pinned `core.autocrlf=false` and no conversion or filter
+    /// attribute. Their [`read_shadow_blob_filtered`](Self::read_shadow_blob_filtered) is their raw blob. A path left out may
+    /// or may not be converted.
+    async fn unconverted_paths(&self, _root: Option<&RepositoryRoot>, _paths: &[String]) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
+    /// List paths that are dirty tracked or untracked in `root` (strictly read-only,
     /// `--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`), plus tracked path keys.
-    async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<StartDirtyScan>;
+    async fn dirty_and_untracked_paths(&self, root: Option<&RepositoryRoot>) -> Option<StartDirtyScan>;
 
     /// Evaluate whether `paths` were ignored by all `.gitignore` files (root and nested) in
     /// `tree` plus the source repository's `info/exclude`, using a scratch directory under
     /// `tmp_base` and never writing to the user's `.git`. Returns `None` on error (fail-closed).
     async fn check_paths_ignored_in_tree(
         &self,
-        worktree: &str,
+        root: Option<&RepositoryRoot>,
         tree: &str,
         tmp_base: &Path,
         paths: &[String],
@@ -178,14 +206,8 @@ pub trait ReviewWorktrees: Send + Sync {
         max_out_bytes: u64,
     ) -> Option<std::collections::HashSet<String>>;
 
-    /// When the source repository configures line-ending conversion (`core.autocrlf`/`core.eol`),
-    /// returns tracked paths whose working-tree `lstat` metadata differs from the shadow index's
-    /// cached stat so LF-only ↔ CRLF-only changes are detected even when Git's normalized trees
-    /// are equal. Empty when no line-ending conversion is active.
-    async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String>;
-
     /// Resolves the Git checkout root for `worktree` without creating or modifying shadow storage.
-    async fn repository_root(&self, _worktree: &str) -> Option<String> {
+    async fn repository_root(&self, _worktree: &str) -> Option<RepositoryRoot> {
         None
     }
 

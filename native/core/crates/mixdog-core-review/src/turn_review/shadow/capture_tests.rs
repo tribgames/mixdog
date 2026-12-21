@@ -21,6 +21,7 @@ use super::super::ports::ReadJob;
 use super::super::ports::ReviewDisk;
 use super::super::ports::ReviewGit;
 use super::super::scm_ports::ScmGit;
+use super::super::tests::commit_all;
 use super::super::tests::copy_tree;
 use super::super::tests::empty_git_repo_template;
 use super::Root;
@@ -131,8 +132,7 @@ async fn rig() -> Rig {
     copy_tree(&empty_git_repo_template().join("repo"), &ws);
     std::fs::write(ws.join(".gitignore"), b"ign*.txt\n").unwrap();
     std::fs::write(ws.join("a.txt"), b"a\n").unwrap();
-    git(&ws, &["add", "."]);
-    git(&ws, &["commit", "-q", "-m", "init"]);
+    commit_all(&ws);
     std::fs::write(ws.join("ign1.txt"), b"x\n").unwrap();
     std::fs::write(ws.join("ign2.txt"), b"x\n").unwrap();
 
@@ -143,15 +143,10 @@ async fn rig() -> Rig {
     let git: Arc<dyn ReviewGit> = Arc::new(ScmGit::new(scm));
     let repos = ShadowRepos::new(dir.path().join("data"), git, disk.clone());
     let root_path = repos.repository_root(&ws.to_string_lossy()).await.unwrap();
-    let root = repos.state_for_root(&root_path);
+    let root = repos.state_for_root(root_path.as_str());
     root.ensure_state().await.unwrap();
     root.shadow_at(&root.git_dir.join("index"), &["add", "--force", "ign1.txt"], Vec::new(), false).await.unwrap();
     Rig { _dir: dir, _processes: processes, _repos: repos, disk, root }
-}
-
-fn git(cwd: &Path, args: &[&str]) {
-    let out = mixdog_scm::git_launch::std_command().args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(cwd).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// A copy of the shadow index holding `ign2.txt` in place of `ign1.txt`, and its tree.
