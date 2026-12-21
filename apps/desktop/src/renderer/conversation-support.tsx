@@ -784,6 +784,7 @@ function assistantRowNode(
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
     disclosureScope,
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
+    ...(row.toolless ? { toolless: true } : {}),
     ...(dayDividerAt ? { dayDividerAt } : {}),
     // A chat times its own bubbles.
     showTime: !quietTools,
@@ -818,6 +819,7 @@ function assistantRowNode(
           completionActivityKey={assistantProps.completionActivityKey}
           backgroundWork={assistantProps.backgroundWork}
           copyText={row.copyText}
+          toolless={row.toolless}
           trailingAction={
             row.turnChanges ? <TurnChangesFooterPill checkpointId={row.turnChanges.checkpointId} /> : undefined
           }

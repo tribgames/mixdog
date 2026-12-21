@@ -1435,10 +1435,13 @@ export function CompletionStatus({
   item,
   completionActivityKey: activityKey = '',
   backgroundWork,
+  toolless = false,
 }: {
   item: TranscriptItem;
   completionActivityKey?: string;
   backgroundWork?: BackgroundWorkCounts;
+  /** The turn did no tool work: a finished turn's "Worked for" stays out. */
+  toolless?: boolean;
 }) {
   useLayoutEffect(() => {
     if (!activityKey) return;
@@ -1464,6 +1467,7 @@ export function CompletionStatus({
       </div>
     );
   }
+  if (toolless && item.kind === 'turndone') return null;
   const displayDetail = translateStatusDetail(item.detail);
   return (
     <div className="turn-status complete" role="status">

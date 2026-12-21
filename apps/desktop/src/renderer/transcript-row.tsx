@@ -336,11 +336,14 @@ export function TranscriptResponseFooter({
   trailingAction,
   copyText,
   showTime = true,
+  toolless = false,
 }: {
   item: TranscriptItem;
   completion: TranscriptItem;
   /** Shows when the turn ended (a chat times its bubbles itself). */
   showTime?: boolean;
+  /** The turn did no tool work: its end reads no "Worked for", the footer keeps its seat. */
+  toolless?: boolean;
   /** What Copy response writes: the whole turn's replies (default: this item's text). */
   copyText?: string;
   completionActivityKey?: string;
@@ -371,7 +374,7 @@ export function TranscriptResponseFooter({
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
     <footer
-      className={trailing ? 'response-footer response-footer-trailing' : 'response-footer'}
+      className={`${trailing ? 'response-footer response-footer-trailing' : 'response-footer'}${toolless ? ' response-footer-toolless' : ''}`}
       role="group"
       aria-label={t('Response details')}
     >
@@ -379,6 +382,7 @@ export function TranscriptResponseFooter({
         item={completion}
         completionActivityKey={completionActivityKey}
         backgroundWork={backgroundWork}
+        toolless={toolless}
       />
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
@@ -614,12 +618,15 @@ export const TranscriptRow = memo(
     responseCopyText,
     dayDividerAt,
     showTime = false,
+    toolless = false,
   }: {
     /** The message opens a local day: its date shown above it (transcriptDayDividerAt). */
     dayDividerAt?: number;
     /** A prompt shows when it was sent in its foot line, a reply when its turn ended in its footer (the coding
      *  transcript; a chat times its bubbles itself). */
     showTime?: boolean;
+    /** The turn did no tool work (TranscriptResponseFooter `toolless`). */
+    toolless?: boolean;
     /** What the response footer copies: the turn's replies (TranscriptResponseFooter `copyText`). */
     responseCopyText?: string;
     /** The turn's cards follow this row: its response footer is rendered by the
@@ -800,6 +807,7 @@ export const TranscriptRow = memo(
               backgroundWork={backgroundWork}
               copyText={responseCopyText}
               showTime={showTime}
+              toolless={toolless}
             />
           )}
         </article>
@@ -822,6 +830,7 @@ export const TranscriptRow = memo(
     previous.responseCopyText === next.responseCopyText &&
     previous.dayDividerAt === next.dayDividerAt &&
     previous.showTime === next.showTime &&
+    previous.toolless === next.toolless &&
     previous.revealKey === next.revealKey &&
     previous.paced === next.paced &&
     previous.followed === next.followed &&

@@ -43,6 +43,8 @@ export type TranscriptRowModel =
       completion?: TranscriptItem;
       /** With `completion`: the turn's visible replies in order, what its response footer copies. */
       copyText?: string;
+      /** With `completion`: the turn did no tool work (its ends' `toolCount`), so its end reads no "Worked for". */
+      toolless?: true;
       active?: boolean;
       live?: boolean;
       /** This row holds the last turndone of a checkpoint: its changed-files card follows. */
@@ -172,7 +174,8 @@ function pushBuilderItem(
   turnKey: string,
   completion?: TranscriptItem,
   turnChanges?: TurnChangesRef,
-  copyText?: string
+  copyText?: string,
+  toolless?: true
 ): void {
   const key = transcriptRowKey(sessionKey, item, index);
   // The row already placed under this key is the one copy (its turn gap too).
@@ -197,6 +200,7 @@ function pushBuilderItem(
     held.turnKey === turnKey &&
     held.completion === completion &&
     held.copyText === copyText &&
+    held.toolless === toolless &&
     sameTurnChanges(held.turnChanges, turnChanges)
   ) {
     row = held;
@@ -208,6 +212,7 @@ function pushBuilderItem(
       item,
       completion,
       ...(copyText !== undefined ? { copyText } : {}),
+      ...(toolless ? { toolless } : {}),
       ...(turnChanges ? { turnChanges } : {}),
     };
   }
@@ -231,6 +236,11 @@ export function isTaskReportCard(item: TranscriptItem): boolean {
   return (
     REPORT_CARD_NAMES.has(String(item.name)) && (item.args as { type?: unknown } | null | undefined)?.type === 'result'
   );
+}
+
+/** A row of the turn's own work: a visible call, not a background task's report that landed meanwhile. */
+function isTurnWork(item: TranscriptItem | undefined): boolean {
+  return item?.kind === 'tool' && isVisibleTranscriptItem(item) && !isTaskReportCard(item);
 }
 
 /** Where `rows` end before the report cards that close them, and before the gap that opens their turn when they open
@@ -560,12 +570,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       const facts = turns.get(turnKey);
       let next: TurnFacts = facts ?? { first: index, lastAssistant: undefined, dones: NO_DONES, lastEnd: undefined };
       if (item?.kind === 'assistant' && isVisibleTranscriptItem(item)) next = { ...next, lastAssistant: index };
-      else if (
-        item?.kind === 'tool' &&
-        isVisibleTranscriptItem(item) &&
-        next.lastAssistant !== undefined &&
-        !isTaskReportCard(item)
-      ) {
+      else if (next.lastAssistant !== undefined && isTurnWork(item)) {
         // A visible tool round after a preamble leaves no trailing reply for turndone to fold back onto; a report that
         // landed meanwhile is none of the turn's work.
         next = { ...next, lastAssistant: undefined };
@@ -740,13 +745,26 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       let card: TurnChangesRef | undefined;
       for (let at = facts.dones.length - 1; at >= 0 && !card; at -= 1) card = cardAt(facts.dones[at] as number);
       const replies: string[] = [];
+      let workShown = false;
       for (let at = facts.first; at <= index; at += 1) {
         const reply = items[at];
-        if (reply?.kind === 'assistant' && keyAt(at) === turnKey && isVisibleTranscriptItem(reply)) {
-          replies.push(String(reply.text || ''));
-        }
+        if (keyAt(at) !== turnKey) continue;
+        if (reply?.kind === 'assistant' && isVisibleTranscriptItem(reply)) replies.push(String(reply.text || ''));
+        else if (isTurnWork(reply)) workShown = true;
       }
-      return { completion: items[finalDone], card, copyText: replies.join('\n\n') };
+      // The run's own count of the cards it showed (the core's `toolCount` on its end) holds the calls before a steer and
+      // those a history page has not loaded; only an end stored without it is read from the rows shown.
+      const counts = facts.dones
+        .map((at) => items[at]?.toolCount)
+        .filter((count): count is number => typeof count === 'number' && Number.isFinite(count));
+      const worked =
+        (counts.length > 0 ? counts.some((count) => count > 0) : workShown) || (card?.changes?.files.length ?? 0) > 0;
+      return {
+        completion: items[finalDone],
+        card,
+        copyText: replies.join('\n\n'),
+        ...(worked ? {} : { toolless: true as const }),
+      };
     };
     let pendingToolActivity: PendingToolActivityItem[] = [];
     // Each failed turn's last row placed so far: the fallback failure row's item.
@@ -761,7 +779,8 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         turnKey,
         closed?.completion,
         closed ? closed.card : cardAt(index),
-        closed?.copyText
+        closed?.copyText,
+        closed?.toolless
       );
       if (failed(turnKey)) lastShownByTurn.set(turnKey, item);
     };

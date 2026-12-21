@@ -69,8 +69,68 @@ test('a row without cards keeps its footer inside the message', async (t) => {
   assert.equal(row.turnChanges, undefined);
   const node = rowChildren(row, { renderAssistantRow: (props) => React.createElement(TranscriptRow, props) });
   await act(async () => root.render(node));
-  assert.ok(document.querySelector('article.message .response-footer .turn-status'), 'the end line is in the message');
+  assert.ok(document.querySelector('article.message .response-footer'), 'the end line is in the message');
+  assert.equal(document.querySelector('.response-footer .turn-status'), null, 'no "Worked for" without tool work');
   assert.equal(document.querySelector('.response-footer-trailing'), null, 'no trailing footer');
+});
+
+const endedAt = Date.UTC(2026, 0, 1, 9, 30);
+const shell = { kind: 'tool', id: 't1', name: 'shell', args: { command: 'ls' }, result: 'ok', status: 'done' };
+
+/** The response footer the turn's closing reply is drawn with. */
+async function endFooter(root, document, items) {
+  const row = project(items).find((candidate) => candidate.completion);
+  const node = rowChildren(row, { renderAssistantRow: (props) => React.createElement(TranscriptRow, props) });
+  await act(async () => root.render(node));
+  return document.querySelector('.response-footer');
+}
+
+test('a turn without tool work ends with its time and copy but no "Worked for"; a tool turn keeps it', async (t) => {
+  const { root, document } = mount(t);
+  const turn = (work) => [
+    { kind: 'user', id: 'u1', text: 'go' },
+    ...work,
+    { kind: 'assistant', id: 'a1', text: 'done' },
+    { kind: 'turndone', id: 'd1', status: 'complete', elapsedMs: 3_000, at: endedAt },
+  ];
+  const plain = await endFooter(root, document, turn([]));
+  assert.equal(plain.querySelector('.turn-status'), null, 'no "Worked for"');
+  assert.ok(plain.querySelector('.response-time'), 'the end time stays');
+  assert.ok(plain.querySelector('.response-copy'), 'Copy response stays');
+  assert.equal(plain.firstElementChild, plain.querySelector('.response-time'), 'the time leads the row');
+  const worked = await endFooter(root, document, turn([shell]));
+  assert.match(worked.querySelector('.turn-status')?.textContent ?? '', /Worked for/);
+  assert.ok(worked.querySelector('.response-time'));
+  assert.ok(worked.querySelector('.response-copy'));
+});
+
+test('a turn steered after its tool calls keeps "Worked for" on the reply after the steer', async (t) => {
+  const { root, document } = mount(t);
+  const end = (toolCount) => ({ kind: 'turndone', id: 'd1', status: 'complete', toolCount, elapsedMs: 3_000, at: endedAt });
+  const steered = (toolCount) => [
+    { kind: 'user', id: 'u1', text: 'go' },
+    shell,
+    { kind: 'user', id: 'u2', text: 'use the other file', steered: true },
+    { kind: 'assistant', id: 'a2', text: 'done' },
+    end(toolCount),
+  ];
+  const footer = await endFooter(root, document, steered(1));
+  assert.match(footer.querySelector('.turn-status')?.textContent ?? '', /Worked for/);
+  const plain = await endFooter(root, document, [
+    { kind: 'user', id: 'u1', text: 'hi' },
+    { kind: 'assistant', id: 'a2', text: 'hello' },
+    end(0),
+  ]);
+  assert.equal(plain.querySelector('.turn-status'), null, 'a run that showed no card reads none');
+});
+
+test('a history page that starts after a turn\'s tool calls keeps "Worked for" on its reply', async (t) => {
+  const { root, document } = mount(t);
+  const footer = await endFooter(root, document, [
+    { kind: 'assistant', id: 'a1', text: 'done' },
+    { kind: 'turndone', id: 'd1', status: 'complete', toolCount: 2, elapsedMs: 3_000, at: endedAt },
+  ]);
+  assert.match(footer.querySelector('.turn-status')?.textContent ?? '', /Worked for/);
 });
 
 function mount(t) {

@@ -1818,6 +1818,8 @@ html[data-mixdog-mobile-tabs] :is(.message.assistant .response-footer, .response
 html[data-mixdog-mobile-tabs] .message .response-footer,
 html[data-mixdog-mobile-tabs] .message.assistant .response-footer:has(.turn-status),
 html[data-mixdog-mobile-tabs] .response-footer-trailing:has(.turn-status),
+html[data-mixdog-mobile-tabs] .message.assistant .response-footer.response-footer-toolless,
+html[data-mixdog-mobile-tabs] .response-footer-trailing.response-footer-toolless,
 html[data-mixdog-mobile-tabs] .live-activity-slot[data-busy="true"],
 html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-band-seat="true"] .turn-status,
 html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-band-seat="true"] .compaction-divider,

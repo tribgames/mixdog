@@ -743,16 +743,19 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* One status slot, 16px lead-in + a 24px row = 40px below the content above
    it: the completion footer here and the live band row (TranscriptList: the
    row above a band takes no step, the band row leads in 16px). Swapping one
-   for the other cannot move the transcript. */
+   for the other cannot move the transcript. A turn without tool work keeps the
+   slot with no status phrase in it. */
 .message.assistant .response-footer:has(.turn-status),
-.response-footer-trailing:has(.turn-status) {
+.response-footer-trailing:has(.turn-status),
+.message.assistant .response-footer.response-footer-toolless,
+.response-footer-trailing.response-footer-toolless {
   min-height: 24px;
   margin-top: 16px;
 }
 /* A mid-loop reply whose status phrase moved to a later turn keeps only its
    end time, sitting flush under the message like a user prompt's foot line. */
-.message.assistant .response-footer:has(.response-time):not(:has(.turn-status)),
-.response-footer-trailing:has(.response-time):not(:has(.turn-status)) {
+.message.assistant .response-footer:has(.response-time):not(:has(.turn-status)):not(.response-footer-toolless),
+.response-footer-trailing:has(.response-time):not(:has(.turn-status)):not(.response-footer-toolless) {
   min-height: 24px;
   margin-top: 0;
 }
