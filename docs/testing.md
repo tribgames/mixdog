@@ -563,7 +563,8 @@ consumes it (the test runs the selection over a table of paths).
   every run; the reconciliation against it only in the full gate. A pull request selects against its base, both sides of a
   rename. Core-real builds the shipping profile in every full run.
   The legs of `core-tests-linux` and `core-tests-macos` each need their own system's archive alone: they
-  download it and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux one leg per 3,000
+  download it (on Linux over eight connections, `scripts/ci/fetch-artifact.mjs`, checked against the sha256 GitHub recorded at
+  the upload) and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux one leg per 3,000
   tests, at most six; on macOS one per 4,000 tests, at most three, whose five concurrent hosted macOS jobs per account the legs
   share with `core-pg-macos` and `core-lint` with no second queue wave); `core-tests-windows` runs every test of its build in
   one leg (`windows/core-tests/1of1`, slot `ci`). The listings of each build (the unfiltered list and one per profile that runs ignored tests, with their binding,

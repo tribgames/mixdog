@@ -243,7 +243,20 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   const archive = stepsOf(build).find((step) => step.with?.archive === false);
   assert.equal(archive?.with.name, 'core-tests-${{ env.GATE_KEY }}-linux.tar.zst');
   assert.equal(posix.basename(archive.with.path), archive.with.name);
-  for (const consumer of ['core-tests-linux', 'core-list-linux', 'core-pg', 'core-entry']) {
+  // the test legs, whose slowest download ends the Linux path, read that upload by its id over several connections
+  assert.equal(archive.id, 'archive');
+  assert.equal(build.outputs.archive_id, '${{ steps.archive.outputs.artifact-id }}');
+  assert.deepEqual(tests.permissions, { contents: 'read', actions: 'read' });
+  const fetches = stepsOf(tests).filter((step) => /fetch-artifact\.mjs/.test(step.run ?? ''));
+  assert.equal(fetches.length, 1);
+  assert.equal(fetches[0].run, 'node scripts/ci/fetch-artifact.mjs "$ARCHIVE_ID" core-tests.tar.zst');
+  assert.equal(fetches[0].if, "steps.built-here.outputs.found != 'true'");
+  assert.deepEqual(fetches[0].env, {
+    GH_TOKEN: '${{ github.token }}',
+    ARCHIVE_ID: '${{ needs.core-build-linux.outputs.archive_id }}',
+  });
+  assert.ok(!stepsOf(tests).some((step) => step.uses?.startsWith('actions/download-artifact@')));
+  for (const consumer of ['core-list-linux', 'core-pg', 'core-entry']) {
     const steps = stepsOf(gate.jobs[consumer]);
     const download = steps.find((step) => step.with?.name === archive.with.name);
     assert.ok(download?.uses?.startsWith('actions/download-artifact@'), consumer);
@@ -3681,6 +3694,11 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     winRunTestsStep.run,
     /run-nextest\.mjs --junit native\/core\/target\/nextest\/ci\/junit\.xml "\$\{parallel\[@\]\}" --/
   );
+  const winTimes = stepsOf(gate.jobs['core-tests-windows']).find((s) => /^core-junit-/.test(s.with?.name ?? ''));
+  assert.equal(winTimes.with.name, 'core-junit-${{ env.GATE_KEY }}-${{ matrix.os }}');
+  assert.equal(winTimes.with.path, 'native/core/target/nextest/ci/junit.xml');
+  assert.equal(winTimes.with['if-no-files-found'], 'ignore');
+  assert.equal(winTimes.if, "${{ !cancelled() && (steps.ci.outcome == 'success' || steps.ci.outcome == 'failure') }}");
   assert.doesNotMatch(
     JSON.stringify(gate.jobs['core-tests-linux']),
     /--parallel-partitions/,

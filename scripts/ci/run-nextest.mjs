@@ -782,6 +782,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     );
     process.exit(2);
   }
+  // Before anything can fail: the CI uploads this file whatever the run's end, and the folder outlives the run.
+  rmSync(options.junit, { force: true });
   const env = { ...process.env };
   // The tests' physical flushes are skipped, as in the local merge check (mixdog-fsio elide.rs): no test observes a power
   // loss, and a test of the flush itself keeps its own.
@@ -810,7 +812,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         .filter(Boolean)
     : [];
   const byName = receipt ? packagesByName(tracked, read).byName : null;
-  if (existsSync(options.junit)) rmSync(options.junit);
   let listing;
   if (receipt && options.list) {
     const listed = spawnSync('cargo', ['nextest', 'list', ...scope, '--message-format', 'json'], {

@@ -859,6 +859,7 @@ test('PATH-check failure closes MIXDOG_RECEIPT with exit status 1 and the limit 
 
     if (process.platform === 'win32') {
       const cliReceipt = join(work, 'cli-ci.json');
+      writeFileSync(join(work, 'junit.xml'), '<testsuites/>', 'utf8');
       const metaPath = join(work, 'binaries-metadata.json');
       writeFileSync(
         metaPath,
@@ -898,6 +899,7 @@ test('PATH-check failure closes MIXDOG_RECEIPT with exit status 1 and the limit 
       );
       assert.equal(res.status, 1);
       assert.match(res.stderr, /8191/);
+      assert.equal(existsSync(join(work, 'junit.xml')), false, "an earlier run's report must not pass for this run's");
       assert.equal(existsSync(cliReceipt), true, 'single-process PATH failure must still write MIXDOG_RECEIPT');
       const cliParsed = JSON.parse(readFileSync(cliReceipt, 'utf8'));
       assert.equal(cliParsed.complete, true);

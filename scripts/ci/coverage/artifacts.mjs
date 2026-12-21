@@ -13,6 +13,7 @@ export const KINDS = [
   'rust-lists',
   'core-tests',
   'core-timings',
+  'core-junit',
   'mixdogd-dev',
   'tree-helper',
   'desktop-out',
