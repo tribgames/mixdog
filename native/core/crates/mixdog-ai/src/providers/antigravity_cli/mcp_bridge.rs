@@ -829,7 +829,8 @@ mod tests {
 
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
         let port = listener.local_addr().expect("addr").port();
-        drop(listener);
+        // The server goes away at the first connection: Windows tries a closed port for 2 s before it refuses.
+        std::thread::spawn(move || drop(listener.accept()));
         let input = std::io::Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{}}\n".to_vec());
         let err = run_with(input, Arc::new(Mutex::new(FailingWriter)), port, "tok").expect_err("bridge must return stdout write error");
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
