@@ -8,6 +8,7 @@ use mixdog_agent::agent_tool::flow::seams::OwnerNotify;
 use mixdog_agent::agent_tool::scope::Scope;
 use mixdog_core_agents::agents::AgentPool;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_api::work_provenance::WorkKind;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::agent_registry::AgentRegistry as Workers;
 use mixdog_core_session::session::agent_registry::flow::SessionCompletions;
@@ -93,6 +94,18 @@ impl AgentRegistry for DaemonReportAgents {
             .list_jobs(&Scope::default())
             .into_iter()
             .map(|job| AgentTask { task_id: job.task_id, session_id: job.meta.session_id.filter(|id| !id.is_empty()), running: job.status == "running" })
+            .collect()
+    }
+
+    /// A job's report lease outlives its run until its completion leaves the queue; the lease its survivors carry
+    /// (`has_survivors`) is no wait for the job's result, which was reported when the command exited.
+    fn shell_holds(&self, session_id: &str) -> HashSet<String> {
+        let Some(provenance) = self.directory.provenance() else { return HashSet::new() };
+        provenance
+            .holding(session_id)
+            .into_iter()
+            .filter(|held| held.work.kind == WorkKind::ShellJob && (held.reporting || !held.work.has_survivors))
+            .map(|held| held.work.task_id)
             .collect()
     }
 

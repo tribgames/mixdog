@@ -57,7 +57,7 @@ fn the_shell_argument_guard_answers_with_the_texts_of_the_argument_guard() {
     let refusal = |args: JsonValue| shell::guard_shell_args(args).unwrap_err();
     assert_eq!(
         refusal(serde_json::json!({"command": "ls", "shell": "bash"})),
-        "Error: shell arg \"shell\" is unsupported; use only command, cwd, timeout_ms, wait_ms, and background"
+        "Error: shell arg \"shell\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and include_in_report"
     );
     assert_eq!(refusal(serde_json::json!({"command": "ls", "cwd": " "})), "Error: shell arg \"cwd\" must be a non-empty string (got string)");
     assert_eq!(refusal(serde_json::json!({"command": "ls", "background": "yes"})), "Error: shell arg \"background\" must be a boolean (got string)");
@@ -80,7 +80,7 @@ fn the_shell_argument_guard_answers_with_the_texts_of_the_argument_guard() {
     // An empty list is left as sent (`normalizeStringListArgs` keeps it) and so is refused as an unknown key.
     assert_eq!(
         refusal(serde_json::json!({"command": "ls", "path": []})),
-        "Error: shell arg \"path\" is unsupported; use only command, cwd, timeout_ms, wait_ms, and background"
+        "Error: shell arg \"path\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and include_in_report"
     );
     // Nulls mean "not sent", a list of blanks is dropped before the key is checked, and a long wait is clamped.
     let ok = shell::guard_shell_args(serde_json::json!({"command": "ls", "cwd": null, "path": ["", null], "wait_ms": 9_999_999, "timeout_ms": 5000})).unwrap();

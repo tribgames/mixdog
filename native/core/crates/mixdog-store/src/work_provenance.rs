@@ -1082,7 +1082,7 @@ impl WorkProvenance for WorkProvenanceStore {
             .iter()
             .filter_map(|(id, rec)| Some((id, rec, state.leases.get(id)?)))
             .filter(|(id, ..)| Self::loop_threads_locked(&state, id).iter().any(|held| held == thread))
-            .map(|(_, rec, leased)| Holding { work: rec.full(), running: leased.running > 0 })
+            .map(|(_, rec, leased)| Holding { work: rec.full(), running: leased.running > 0, reporting: leased.reports > 0 })
             .collect()
     }
 
@@ -1301,7 +1301,7 @@ mod tests {
         let store = WorkProvenanceStore::open(path.clone(), lane).await.unwrap();
         let (guard, affected) = store.acquire_fence("lead", &["turn-1".into()]);
         assert_eq!(affected, [parent.clone(), child.clone()]);
-        assert_eq!(store.holding("lead"), [Holding { work: child, running: true }]);
+        assert_eq!(store.holding("lead"), [Holding { work: child, running: true, reporting: false }]);
         assert!(matches!(store.check_admission("worker", None, Some("job")), Err(AdmitError::Fenced { .. })));
         store.bind_worker_turn("parent", "worker", "child-turn").await;
         parent.worker_turn_id = Some("child-turn".into());
@@ -1392,6 +1392,25 @@ mod tests {
         drop(child);
         assert_eq!(told.lock().unwrap().pop().map(|(threads, _)| threads), Some(vec!["worker-1".to_owned(), "lead".to_owned()]));
         assert!(held("lead").is_empty());
+    }
+
+    /// A shell job's exit reports while the processes it left keep its execution lease: holding shows the report beside the
+    /// survivors' run until the report's lease ends, then only the survivors' run.
+    #[tokio::test]
+    async fn a_shell_report_shows_beside_the_survivors_lease_until_it_ends() {
+        let store = WorkProvenanceStore::in_memory();
+        let mut shell = record("task-c1", "task-1", Some("turn-1"), None);
+        shell.kind = WorkKind::ShellJob;
+        let run = store.admit(shell).await.unwrap();
+        let held = || store.holding("task-1").into_iter().map(|held| (held.running, held.reporting, held.work.has_survivors)).collect::<Vec<_>>();
+        assert_eq!(held(), [(true, false, false)]);
+        let report = store.hold("task-c1").expect("a report's lease");
+        store.mark_shell_survivors("task-c1").await.unwrap();
+        assert_eq!(held(), [(true, true, true)], "the report on its way, the survivors running");
+        drop(report);
+        assert_eq!(held(), [(true, false, true)], "the report is had: only the survivors hold it");
+        drop(run);
+        assert!(held().is_empty());
     }
 
     /// What an earlier runtime left that may still run holds its loops after the restart until what adopts it here decides: its

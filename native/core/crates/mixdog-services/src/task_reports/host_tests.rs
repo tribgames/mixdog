@@ -101,6 +101,7 @@ struct Agents {
     in_flight: InFlight,
     owners: HashSet<String>,
     tasks: Vec<AgentTask>,
+    shells: HashSet<String>,
     owed: Vec<Owed>,
     pool: Vec<Value>,
     owed_reads: AtomicUsize,
@@ -122,6 +123,9 @@ impl AgentRegistry for Agents {
     }
     fn agent_tasks(&self) -> Vec<AgentTask> {
         self.tasks.clone()
+    }
+    fn shell_holds(&self, _session_id: &str) -> HashSet<String> {
+        self.shells.clone()
     }
     async fn stored_workers(&self, _running: &HashSet<String>) -> Vec<Value> {
         self.pool_reads.fetch_add(1, Ordering::SeqCst);
@@ -170,6 +174,16 @@ async fn a_chain_counts_only_its_own_agent_tasks() {
     assert!(h.pending_work("lead", Some(&HashSet::from(["t1".to_owned()]))).await);
     assert!(!h.pending_work("lead", Some(&HashSet::from(["t2".to_owned()]))).await);
     assert!(!h.pending_work("lead", None).await, "without a chain the tasks are not read");
+}
+
+/// A held shell job holds the chain only when one of its turns asked to report on it; without a chain no shell is read.
+#[tokio::test]
+async fn a_chain_counts_only_the_shell_jobs_it_reports_on() {
+    let agents = Arc::new(Agents { shells: HashSet::from(["task-build".to_owned(), "task-server".to_owned()]), ..Agents::default() });
+    let (h, ..) = host(Arc::default(), Sessions::default(), agents);
+    assert!(h.pending_work("task-1", Some(&HashSet::from(["task-build".to_owned()]))).await);
+    assert!(!h.pending_work("task-1", Some(&HashSet::from(["t1".to_owned()]))).await, "the server is no job of the chain");
+    assert!(!h.pending_work("task-1", None).await, "without a chain the shells are not read");
 }
 
 #[tokio::test]

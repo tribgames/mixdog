@@ -9,6 +9,8 @@ use mixdog_js::{JsRegex, js_trim, json_parse, value_to_string};
 use serde_json::Value;
 
 const STARTING_AGENT_CALLS: [&str; 2] = ["spawn", "send"];
+/// The `toolMeta` code of a backgrounded shell result that asked to be in the report.
+const SHELL_REPORT: &str = "shell-report";
 
 fn interrupted(text: &str) -> bool {
     text.starts_with("[Request interrupted")
@@ -97,7 +99,7 @@ pub fn outcome_from(list: &[Value], start: usize) -> Outcome {
         if index == start || message.get("role").and_then(Value::as_str) != Some("user") {
             continue;
         }
-        if interrupted(&content_text(message)) || truthy(path(message, &["meta", "transcript", "checkpointId"])) {
+        if interrupted(&content_text(message)) || !turn_name(message).is_empty() {
             return Outcome::ended("cancelled", String::new());
         }
     }
@@ -160,14 +162,14 @@ pub struct Chain {
     pub ambiguous: bool,
     /// Every turn of the chain that recorded its end, oldest first.
     pub answers: Vec<Answer>,
-    /// The agent tasks the chain's turns started.
+    /// The agent tasks the chain's turns started, and the background shell jobs they asked to report on.
     pub task_ids: HashSet<String>,
     pub busy_is_others: bool,
 }
 
 /// `turnStartOf`: where the turn that took the submission stored at `list[at]` keeps its prompt.
 fn turn_start_of(list: &[Value], at: usize) -> usize {
-    if truthy(path(&list[at], &["meta", "transcript", "checkpointId"])) {
+    if !turn_name(&list[at]).is_empty() {
         return at;
     }
     for index in (0..at).rev() {
@@ -178,7 +180,7 @@ fn turn_start_of(list: &[Value], at: usize) -> usize {
         if message.get("role").and_then(Value::as_str) != Some("user") {
             continue;
         }
-        if truthy(path(message, &["meta", "transcript", "checkpointId"])) {
+        if !turn_name(message).is_empty() {
             return index;
         }
         if interrupted(&content_text(message)) {
@@ -192,6 +194,19 @@ fn checkpoint_of(message: &Value) -> String {
     path(message, &["meta", "transcript", "checkpointId"]).filter(|c| truthy(Some(c))).map_or_else(String::new, value_to_string)
 }
 
+/// The name of the turn a user row starts, empty for a row that starts none: its checkpoint, or for the input row of a
+/// completion wake (`batch_row`: a task notification recording the executions it consumed), stamped with no checkpoint
+/// until its review starts, its message id. A completion steered into a running turn records no consumed executions.
+fn turn_name(message: &Value) -> String {
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return String::new();
+    }
+    let checkpoint = checkpoint_of(message);
+    let wake = string_at(message, &["meta", "source"]) == "task-notification"
+        && path(message, &["meta", "transcript", "consumedExecutionIds"]).is_some_and(Value::is_array);
+    if checkpoint.is_empty() && wake { string_at(message, &["meta", "transcript", "messageId"]) } else { checkpoint }
+}
+
 /// `turnChain`: the latest turn of the chain that submission `run_id` started, from structured
 /// provenance only. `ambiguous` is set when provenance a chain decision needs is missing.
 pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
@@ -199,14 +214,14 @@ pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
     let asked = list.iter().position(|m| submission_ids_of(m).iter().any(|id| id == run_id))?;
     // The chain starts with the whole turn that took run_id, named by that turn.
     let start = turn_start_of(list, asked);
-    let first = Some(checkpoint_of(&list[start])).filter(|c| !c.is_empty()).unwrap_or_else(|| run_id.to_owned());
+    let first = Some(turn_name(&list[start])).filter(|c| !c.is_empty()).unwrap_or_else(|| run_id.to_owned());
     let (mut started, mut taken, mut starting_calls) = (HashSet::<String>::new(), HashSet::<String>::new(), HashSet::<String>::new());
     let (mut at, mut id, mut in_chain, mut ambiguous) = (start, first.clone(), true, false);
     let (mut turn_at, mut turn_id) = (start, first.clone());
     let mut turns: Vec<(usize, String)> = vec![(start, first.clone())];
     for (index, message) in list.iter().enumerate().skip(start) {
         let is_user = message.get("role").and_then(Value::as_str) == Some("user");
-        let checkpoint = if index > start && is_user { checkpoint_of(message) } else { String::new() };
+        let checkpoint = if index > start { turn_name(message) } else { String::new() };
         if !checkpoint.is_empty() {
             turn_at = index;
             turn_id = checkpoint.clone();
@@ -260,6 +275,13 @@ pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
                     Some(ids) => started.extend(ids.iter().map(value_to_string)),
                     None if message.get("toolKind").and_then(Value::as_str) != Some("error") => ambiguous = true,
                     None => {}
+                }
+            }
+            // A background shell job the turn asked to report on (`include_in_report`): its completion's turn joins the chain.
+            Some("tool") if string_at(message, &["toolMeta", "code"]) == SHELL_REPORT => {
+                let id = string_at(message, &["toolMeta", "executionId"]);
+                if !id.is_empty() {
+                    started.insert(id);
                 }
             }
             _ => {}
@@ -393,6 +415,8 @@ pub struct Pending {
     pub agent_task_owners: HashSet<String>,
     pub working: HashSet<String>,
     pub agent_tasks: Vec<AgentTask>,
+    /// The shell jobs whose work still holds the session's turn loop: running, or their completion on its way or queued.
+    pub shell_held: HashSet<String>,
 }
 
 /// `pendingWorkOf`: whether task session `session_id` still waits on agent work it handed off;
@@ -428,6 +452,9 @@ fn chain_pending_work(session_id: &str, task_ids: &HashSet<String>, pending: &Pe
         return true;
     }
     if pending.agent_tasks.iter().any(|t| t.running && of_chain(&t.task_id)) {
+        return true;
+    }
+    if pending.shell_held.iter().any(|job| task_ids.contains(job)) {
         return true;
     }
     if sessions.iter().any(|s| pending.working.contains(s) || pending.agent_task_owners.contains(s)) {

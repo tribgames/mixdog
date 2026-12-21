@@ -322,7 +322,7 @@ mod tests {
             settled_at_ms: None,
             completion_qid: None,
         };
-        Holding { work, running: true }
+        Holding { work, running: true, reporting: false }
     }
 
     /// Follow-ups queued behind a working agent's turn are that agent's work: three agents at work with nine queued sends between

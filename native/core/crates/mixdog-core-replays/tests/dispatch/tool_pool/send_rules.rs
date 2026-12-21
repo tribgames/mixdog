@@ -126,6 +126,9 @@ impl mixdog_services::task_reports::host::AgentRegistry for NothingPending {
     fn agent_tasks(&self) -> Vec<mixdog_services::task_reports::chain::AgentTask> {
         Vec::new()
     }
+    fn shell_holds(&self, _: &str) -> HashSet<String> {
+        HashSet::new()
+    }
     async fn stored_workers(&self, _: &HashSet<String>) -> Vec<Value> {
         Vec::new()
     }

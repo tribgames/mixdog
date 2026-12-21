@@ -68,7 +68,7 @@ async fn promotion_arms_the_background_limit_without_setting_a_foreground_deadli
 async fn a_foreground_only_shell_rejects_background_options_before_starting() {
     let rig = rig();
     let shell = ShellTool::with_background(rig.runtime.clone(), false);
-    for (field, value) in [("background", serde_json::json!(true)), ("wait_ms", serde_json::json!(1000))] {
+    for (field, value) in [("background", serde_json::json!(true)), ("wait_ms", serde_json::json!(1000)), ("include_in_report", serde_json::json!(true))] {
         let mut args = serde_json::json!({"command": "echo hi"});
         args[field] = value;
         let error = shell.call(&ctx(&rig, "foreground"), args).await.unwrap_err();
@@ -76,6 +76,19 @@ async fn a_foreground_only_shell_rejects_background_options_before_starting() {
         assert!(shell.spec().input_schema["properties"].get(field).is_none());
     }
     assert!(rig.processes.seen.lock().unwrap().is_empty());
+}
+
+/// Only a job that went to the background with `include_in_report` names itself to the task-report chain: a background job
+/// without it, and a command that ended within its call, carry no such meta.
+#[tokio::test]
+async fn include_in_report_marks_only_a_backgrounded_job() {
+    let rig = rig();
+    let reported = rig.shell.call(&ctx(&rig, "b1"), serde_json::json!({"command": "sleep 100", "background": true, "include_in_report": true})).await.unwrap();
+    assert_eq!(reported.meta, Some(serde_json::json!({"code": "shell-report", "executionId": "task-b1"})));
+    let plain = rig.shell.call(&ctx(&rig, "b2"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    assert_eq!(plain.meta, None);
+    let foreground = rig.shell.call(&ctx(&rig, "f1"), serde_json::json!({"command": "echo hi", "include_in_report": true})).await.unwrap();
+    assert_eq!(foreground.meta.as_ref().and_then(|meta| meta.get("code")), None, "{:?}", foreground.meta);
 }
 
 #[tokio::test]

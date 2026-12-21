@@ -89,6 +89,8 @@ pub struct Holding {
     pub work: LaunchProvenance,
     /// Its execution's lease lives (else only reports of it do).
     pub running: bool,
+    /// A report of it holds a lease: its completion is on its way or queued.
+    pub reporting: bool,
 }
 
 /// Durable launch provenance persisted at admission before execution starts.

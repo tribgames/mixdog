@@ -68,6 +68,28 @@ async fn no_wake_without_auto_wake_or_for_a_thread_opened_for_the_completion() {
     assert_eq!(runs_started(&rig, &parked.id), 0);
 }
 
+/// After a restart a completion is queued on a thread opened for it, not live, so it wakes nothing; the re-attached task report
+/// delivers the same completion again, live, to the loaded thread (`wake_for_owed`). The same queue id stays one entry, and that
+/// entry starts its turn.
+#[tokio::test(start_paused = true)]
+async fn a_completion_delivered_again_to_its_loaded_thread_starts_the_queued_turn() {
+    use mixdog_tools::exec::TaskNotifier;
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    let parked = start_thread(&directory).await;
+    subscribe(&parked);
+    left_idle(&parked).await;
+    eventually_on!(&[&parked.cell.stepped, directory.left()], || directory.handle(&parked.id).is_none().then_some(())).await;
+    directory.finished(&parked.id, "shell", "task-c1", "failed", "task-c1 finished.".into()).await;
+    let reopened = directory.handle(&parked.id).expect("opened for the completion");
+    eventually_on!(&[&reopened.cell.stepped], || (rig.wakes.notification_queued(&parked.id, "task-c1") == Some(true)).then_some(())).await;
+    assert_eq!(runs_started(&rig, &parked.id), 0, "not live: kept for the next turn");
+    directory.finished(&parked.id, "shell", "task-c1", "failed", "task-c1 finished.".into()).await;
+    eventually_on!(&[&reopened.cell.stepped, &rig.store.committed], || (runs_started(&rig, &parked.id) == 1).then_some(())).await;
+    eventually_on!(&[&reopened.cell.stepped], || (rig.wakes.notification_queued(&parked.id, "task-c1") == Some(false)).then_some(())).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_delete_ends_downloads_at_its_tombstone_before_the_purge_finishes() {
     use mixdog_core_api::domain::mock::MockOwnership;

@@ -5095,10 +5095,14 @@ impl SessionActor {
             self.queue_holds.entry(qid.clone()).or_default().push(hold);
             self.loop_check = true;
         }
-        // The same completion queued twice is one entry; its waiter follows that enqueue.
+        // The same completion queued twice is one entry; its waiter follows that enqueue. Delivered live again (a re-attached
+        // report waking the completion a thread opened for it kept), the entry still starts its turn.
         if self.projected.queue.iter().any(|q| q.qid == qid) {
             if durable.is_some() {
                 self.outbox.push(None, Change::Barrier, Vec::new(), acks(durable));
+            }
+            if live && self.run.is_none() {
+                self.start_next_queued();
             }
             return;
         }
