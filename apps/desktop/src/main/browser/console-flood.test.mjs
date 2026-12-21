@@ -40,6 +40,18 @@ function floodCall(walked, timestamp) {
   };
 }
 
+const routerFor = (state, engine) =>
+  createBrowserCdpEventRouter({
+    state,
+    engine,
+    sendCdp: async () => ({}),
+    targetDetached: () => undefined,
+    matchInterceptRule: () => undefined,
+    permissionRefused: () => undefined,
+    initializeTargetSession: async () => undefined,
+    lifetimeSignal: () => new AbortController().signal,
+  });
+
 function engineHarness() {
   const state = new BrowserGuestStateStore();
   const sent = [];
@@ -57,20 +69,14 @@ function engineHarness() {
       now: () => 1,
     }
   );
-  const route = createBrowserCdpEventRouter({
+  const route = routerFor(
     state,
-    engine: createEngineEventSink(
+    createEngineEventSink(
       events,
       () => 'p1',
       () => true
-    ),
-    sendCdp: async () => ({}),
-    targetDetached: () => undefined,
-    matchInterceptRule: () => undefined,
-    permissionRefused: () => undefined,
-    initializeTargetSession: async () => undefined,
-    lifetimeSignal: () => new AbortController().signal,
-  });
+    )
+  );
   const guest = { isDestroyed: () => false };
   const forwarded = () => {
     events.flush('p1');
@@ -166,15 +172,7 @@ test('secrets in a later argument are masked whole even when earlier arguments f
 
 test('host mode stops recording a flooding document until it navigates', () => {
   const state = new BrowserGuestStateStore();
-  const route = createBrowserCdpEventRouter({
-    state,
-    sendCdp: async () => ({}),
-    targetDetached: () => undefined,
-    matchInterceptRule: () => undefined,
-    permissionRefused: () => undefined,
-    initializeTargetSession: async () => undefined,
-    lifetimeSignal: () => new AbortController().signal,
-  });
+  const route = routerFor(state);
   const guest = { isDestroyed: () => false };
   const error = (n) => ({ type: 'error', timestamp: n, args: [{ type: 'string', value: `e${n}` }] });
   for (let n = 1; n <= 600; n += 1) route(guest, {}, 'Runtime.consoleAPICalled', error(n), undefined);

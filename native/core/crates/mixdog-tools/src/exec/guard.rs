@@ -419,10 +419,13 @@ fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
     }
 }
 
+/// A write `gh` would make ([`gh_write_of`]): its kind, and whether the command only asks for its help page.
+type GhWrite = (ActionKind, bool);
+
 /// What the `gh` a stage's `words` run would do outside the machine, whether or not it only asks for its help page: an issue or
 /// pull-request comment, a review, or a merge or deletion, which takes the kind schedule and webhook runs never do; and whether
 /// a standalone `-h`/`--help` makes it a help request. Any other form is none.
-fn gh_write_of(words: &[String]) -> Option<(ActionKind, bool)> {
+fn gh_write_of(words: &[String]) -> Option<GhWrite> {
     if program_name(words.first()?) != "gh" {
         return None;
     }
@@ -454,9 +457,6 @@ fn gh_write_of(words: &[String]) -> Option<(ActionKind, bool)> {
     };
     kind.map(|kind| (kind, help))
 }
-
-/// A write `gh` would make ([`gh_write_of`]): its kind, and whether the command only asks for its help page.
-type GhWrite = (ActionKind, bool);
 
 /// The writes of the `gh` that is a stage's program when `command` is read as PowerShell (`powershell`) or a POSIX shell reads
 /// it: quoted text, heredoc bodies, comments and other programs' arguments are data.
@@ -555,7 +555,7 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
                 kinds.push(ActionKind::Review);
             }
             let sends = |word: &&str| match word.strip_prefix("--") {
-                Some(long) => ["method", "field", "raw-field", "input"].iter().any(|flag| long == *flag || long.starts_with(&format!("{flag}="))),
+                Some(long) => ["method", "field", "raw-field", "input"].contains(&long),
                 None => word.strip_prefix('-').is_some_and(|short| short.chars().take_while(char::is_ascii_alphabetic).any(|c| c == 'x' || c == 'f')),
             };
             if words.contains(&"api") && words.iter().any(sends) {
@@ -1132,7 +1132,6 @@ mod tests {
     #[test]
     fn a_powershell_command_is_read_with_powershell_escapes() {
         use ActionKind::{Comment, Delete};
-        let powershell = precise_powershell;
         for (command, kind) in [
             ("echo \"a`\" # \"; gh pr merge 7", Delete),
             ("echo \"a\\\" ; gh pr merge 7 #\"", Delete),
@@ -1140,12 +1139,12 @@ mod tests {
             ("$m = @\"\ngh pr view 7\n\"@\ngh pr merge 7", Delete),
             ("$x = @\"\n  \"@\n<#\n\"@\ngh pr merge 7", Delete),
         ] {
-            assert_eq!(powershell(command), Some(kind), "{command:?}");
+            assert_eq!(precise_powershell(command), Some(kind), "{command:?}");
         }
         assert_eq!(precise_posix("echo \"a\\\" ; gh pr merge 7 #\""), None);
-        assert_eq!(super::gh_outbound_kind("echo \"a\\\" ; gh pr merge 7 #\"", &[true, false]), Some(Delete));
+        assert_eq!(gh_outbound_kind("echo \"a\\\" ; gh pr merge 7 #\"", &[true, false]), Some(Delete));
         for command in ["echo \"a`\" ; gh pr merge 7\"", "Write-Host 'it''s # x; gh pr merge 7'", "echo a`; gh pr merge 7", "$m = @'\ngh pr merge 7\n'@"] {
-            assert_eq!(powershell(command), None, "{command:?}");
+            assert_eq!(precise_powershell(command), None, "{command:?}");
         }
     }
 

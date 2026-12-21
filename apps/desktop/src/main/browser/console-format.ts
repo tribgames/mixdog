@@ -42,22 +42,18 @@ const MAX_CONSOLE_CALL_CHARS = 8_000;
  *  here too; the secret patterns have no longest match, so no smaller margin is exact. */
 const MASKED_WINDOW_CHARS = 32 * 1024;
 
-/** The arguments as text up to `budget`; the arguments after it are never formatted. */
-function formatBounded(args: BrowserConsoleArgument[], budget: number): string {
+/** The arguments as text up to the console budget; the arguments after it are never formatted. */
+export function formatConsoleArguments(args: BrowserConsoleArgument[]): string {
   const parts: string[] = [];
   let used = 0;
   for (const argument of args) {
-    if (used >= budget) break;
+    if (used >= MAX_CONSOLE_CALL_CHARS) break;
     const text = formatArgument(argument);
     if (!text) continue;
-    parts.push(text.slice(0, budget - used));
+    parts.push(text.slice(0, MAX_CONSOLE_CALL_CHARS - used));
     used += text.length + 1;
   }
   return parts.join(' ');
-}
-
-export function formatConsoleArguments(args: BrowserConsoleArgument[]): string {
-  return formatBounded(args, MAX_CONSOLE_CALL_CHARS);
 }
 
 /** The arguments masked one by one, until the budget is filled or a window of

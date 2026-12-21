@@ -430,17 +430,12 @@ impl SetupCallers for Renamed {
 #[tokio::test]
 async fn an_agent_named_as_mixy_is_still_that_agent() {
     let rig = rig().await;
-    rig.agents.save(json!({ "id": "reviewer", "name": "Reviewer", "body": "Review the diff" }).as_object().unwrap()).await.unwrap();
     let setup = DefinitionSetup::new(rig.agents.clone(), Arc::new(Renamed), rig.services.clone(), rig.services.clone(), rig.services.clone());
-    let thread = ThreadId::from(MIXY);
-    let run = |args: Value| {
-        let setup = &setup;
-        let thread = &thread;
-        async move { setup.run(&SetupCall { action: args["action"].as_str().unwrap(), args: &args, thread }).await }
-    };
-    let read = run(read_mixy("reviewer")).await.unwrap();
+    let rig = Rig { setup, ..rig };
+    rig.agents.save(json!({ "id": "reviewer", "name": "Reviewer", "body": "Review the diff" }).as_object().unwrap()).await.unwrap();
+    let read = act(&rig, MIXY, read_mixy("reviewer")).await.unwrap();
     assert_eq!((read["id"].clone(), read["body"].clone()), (json!("reviewer"), json!("Review the diff")));
-    run(agent("save_definition", json!({ "id": "reviewer", "body": "Review closely" }))).await.unwrap();
+    act(&rig, MIXY, agent("save_definition", json!({ "id": "reviewer", "body": "Review closely" }))).await.unwrap();
     assert_eq!(rig.agents.get("reviewer").await.unwrap()["body"], "Review closely");
     assert!(!rig.services.calls().iter().any(|method| method.starts_with("instructions/")), "Mixy's instructions were not touched");
 }

@@ -6,12 +6,7 @@ use super::*;
 /// `mixdog-skill-node` function, and the skill launchers are written for the installation.
 fn windows_powershell_rig() -> (Rig, ShellTool) {
     let rig = rig();
-    let mut config = rig.runtime.config.clone_for_test();
-    config.windows = true;
-    config.powershell = true;
-    config.shell = Arc::new(FixedShell("powershell.exe".into()));
-    config.skill_runtime = Some(skill_runtime());
-    let shell = ShellTool::new(ExecRuntime::new(config));
+    let shell = ShellTool::new(windows_powershell_runtime(&rig, None));
     (rig, shell)
 }
 
@@ -44,6 +39,23 @@ fn windows_powershell_runtime(rig: &Rig, survivors: Option<Arc<dyn SurvivorWatch
     ExecRuntime::new(config)
 }
 
+/// Exits the rig's one command with code 1 and waits until its settled job and row are released.
+async fn exit_and_await_release(rig: &Rig, runtime: &ExecRuntime, job: &Job, task_id: &str) {
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.values_mut().next().expect("the command's process");
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
+    }
+    job.settled().await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while runtime.get_by_id(task_id).is_some() || runtime.config.tasks.get(task_id).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("waited 30 s for the exited command's release");
+}
+
 /// A failed script write whose kill cannot be confirmed leaves the command tracked with its row held, until it exits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unconfirmed_kill_after_a_failed_script_write_keeps_the_command_tracked() {
@@ -58,21 +70,9 @@ async fn an_unconfirmed_kill_after_a_failed_script_write_keeps_the_command_track
     let job = runtime.get_by_id("task-w1").expect("the command whose exit is unconfirmed stays tracked");
     assert!(runtime.config.tasks.get("task-w1").is_some_and(|row| row.termination_unconfirmed), "its row is held");
 
-    // The process exits on its own: the hold ends and the job goes.
-    {
-        let mut senders = rig.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.values_mut().next().expect("the command's process");
-        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
-    }
-    job.settled().await;
-    // The release follows the settle on its own task, which publishes nothing for a finished foreground row.
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while runtime.get_by_id("task-w1").is_some() || runtime.config.tasks.get("task-w1").is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("waited 30 s for the exited command's hold to be released");
+    // The process exits on its own: the hold ends and the job goes. The release follows the settle on its own task, which
+    // publishes nothing for a finished foreground row.
+    exit_and_await_release(&rig, &runtime, &job, "task-w1").await;
 }
 
 /// A failed script write whose kill ends the shell but not the processes it started hands them to a survivors task, as
@@ -131,19 +131,7 @@ async fn a_cancel_after_a_failed_write_settles_before_the_survivors_task_reaches
     let job = runtime.get_by_id("task-w3").expect("the command whose exit is unconfirmed stays tracked");
 
     // The command exits; its release runs with the descendant not yet observed, so no survivors task is installed.
-    {
-        let mut senders = rig.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.values_mut().next().expect("the command's process");
-        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
-    }
-    job.settled().await;
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while runtime.get_by_id("task-w3").is_some() || runtime.config.tasks.get("task-w3").is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("waited 30 s for the exited command's release");
+    exit_and_await_release(&rig, &runtime, &job, "task-w3").await;
     assert!(job.survivor_successor().is_none(), "no survivors task was installed");
 
     descendant.visible.store(true, SeqCst);

@@ -1859,9 +1859,11 @@ impl ShellTool {
                     runtime.remove_when_settled(job, tee).await;
                 }
                 let mut failure = input_failure(error);
-                let warning = if settled { survivors_warning(runtime, job).await } else { String::new() };
-                if !warning.is_empty() {
-                    failure.message_for_model.push_str(&format!("\n\n{warning}"));
+                if settled {
+                    let warning = survivors_warning(runtime, job).await;
+                    if !warning.is_empty() {
+                        failure.message_for_model.push_str(&format!("\n\n{warning}"));
+                    }
                 }
                 return Err(failure);
             }
