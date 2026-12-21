@@ -12,6 +12,8 @@
 //! Every stored turn end records its loop's start; the row that closes the loop (that end, or a [`LOOP_DONE`] row when the loop
 //! closes between turns) records when it settled. An end stored before loops were recorded carries neither.
 
+use std::collections::HashMap;
+
 use mixdog_core_api::work_provenance::Holding;
 use mixdog_core_api::work_provenance::WorkKind;
 use mixdog_core_api::work_provenance::WorkState;
@@ -160,13 +162,19 @@ pub(crate) fn header_change(header: &Header, open: Option<&OpenLoop>) -> Option<
 
 /// The runtime section's `turnLoop` of `open`: its start and first turn, and what holds it by kind, for a label only (the loop
 /// is open exactly while the section has it): agents at work, agents waiting to start or for execution capacity (`stage` reads
-/// a loaded worker's runtime stage), shell jobs, and reports on their way or continuations owed.
+/// a loaded worker's runtime stage), shell jobs, and reports on their way or continuations owed. Agents count once per worker:
+/// follow-ups queued behind a worker's turn are that agent's work, and it waits only when all of its work does.
 pub(crate) fn shown(open: &OpenLoop, holds: &Holds, stage: impl Fn(&str) -> Option<String>) -> Value {
     let running = |held: &&Holding| held.running;
-    let agents: Vec<&Holding> = holds.work.iter().filter(running).filter(|held| held.work.kind == WorkKind::AgentTask).collect();
     let waiting =
-        |held: &&&Holding| held.work.state == WorkState::Admitted || held.work.worker_session_id.as_deref().and_then(&stage).as_deref() == Some(CAPACITY_WAIT);
-    let queued = agents.iter().filter(waiting).count();
+        |held: &Holding| held.work.state == WorkState::Admitted || held.work.worker_session_id.as_deref().and_then(&stage).as_deref() == Some(CAPACITY_WAIT);
+    let mut agents: HashMap<&str, bool> = HashMap::new();
+    for held in holds.work.iter().filter(running).filter(|held| held.work.kind == WorkKind::AgentTask) {
+        let agent = held.work.worker_session_id.as_deref().filter(|id| !id.is_empty()).unwrap_or(&held.work.task_id);
+        let waits = waiting(held);
+        agents.entry(agent).and_modify(|all| *all &= waits).or_insert(waits);
+    }
+    let queued = agents.values().filter(|waits| **waits).count();
     let shells = holds.work.iter().filter(running).filter(|held| held.work.kind == WorkKind::ShellJob).count();
     let on_their_way = holds.work.iter().filter(|held| !held.running && !holds.queued.contains(&held.work.task_id)).count();
     let reports = on_their_way + holds.owed.len();
@@ -289,5 +297,53 @@ mod tests {
         let mut open = OpenLoop::opened("t1", 10_000);
         open.ended(4_000);
         assert_eq!(open.settled_at, 10_000);
+    }
+
+    fn agent(task: &str, worker: Option<&str>, state: WorkState) -> Holding {
+        let work = mixdog_core_api::work_provenance::LaunchProvenance {
+            task_id: task.to_owned(),
+            kind: WorkKind::AgentTask,
+            origin_thread: "lead".to_owned(),
+            turn_id: None,
+            tool_call_id: None,
+            parent_task_id: None,
+            operation: None,
+            label: None,
+            worker_session_id: worker.map(str::to_owned),
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: false,
+            promoted: false,
+            has_survivors: false,
+            host_pid: 0,
+            runtime_id: String::new(),
+            state,
+            admitted_at_ms: 0,
+            settled_at_ms: None,
+            completion_qid: None,
+        };
+        Holding { work, running: true }
+    }
+
+    /// Follow-ups queued behind a working agent's turn are that agent's work: three agents at work with nine queued sends between
+    /// them read three agents, not twelve. A spawn not yet started, and a worker whose only work waits, still read queued.
+    #[test]
+    fn queued_follow_ups_count_once_with_the_agent_they_wait_on() {
+        let mut work = vec![
+            agent("send-a", Some("w-a"), WorkState::Running),
+            agent("send-b", Some("w-b"), WorkState::Running),
+            agent("spawn-c", Some("w-c"), WorkState::Running),
+            agent("queued-send-b", Some("w-b"), WorkState::Admitted),
+        ];
+        work.extend((0..8).map(|n| agent(&format!("queued-send-a{n}"), Some("w-a"), WorkState::Admitted)));
+        let open = OpenLoop::opened("t1", 1000);
+        let counts = |holds: &Holds| {
+            let shown = shown(&open, holds, |_| None);
+            [shown["running"].clone(), shown["queued"].clone()]
+        };
+        assert_eq!(counts(&Holds { work: work.clone(), ..Holds::default() }), [json!(3), json!(0)]);
+        work.push(agent("spawn-d", None, WorkState::Admitted));
+        work.push(agent("queued-send-e", Some("w-e"), WorkState::Admitted));
+        assert_eq!(counts(&Holds { work, ..Holds::default() }), [json!(3), json!(2)]);
     }
 }
