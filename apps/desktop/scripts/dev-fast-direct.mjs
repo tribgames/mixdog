@@ -268,6 +268,7 @@ export const targetInputs = {
     echartsBrowserFile,
     join(desktopDir, 'scripts', 'renderer-shell.ts'),
     join(desktopDir, 'scripts', 'app-meta.mjs'),
+    join(desktopDir, 'scripts', 'boot-chunks.ts'),
     join(desktopDir, 'scripts', 'chunk-prefetch.ts'),
     join(desktopDir, 'scripts', 'css-subject-buckets.ts'),
     join(desktopDir, 'scripts', 'remote-webrtc-sender-csp.mjs'),
