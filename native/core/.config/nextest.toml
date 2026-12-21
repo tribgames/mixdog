@@ -226,6 +226,24 @@ filter = '''package(mixdog-core-review) & (
 )'''
 priority = 100
 
+# The slowest tests of the full gate (run 50760105796: 20-64 s on macOS or Windows) start first so they do not form its tail
+# (ordering only; the office ones stay in the office-engine group). Before the priority-50 override below, which also matches some.
+[[profile.default.overrides]]
+filter = '''
+    (package(mixdog-core-session) & (
+        test(=session::isolated_workers::tests::isolated_integrate_over_budget_preserves_lead_edits_and_falls_back_to_recovery)
+      | test(/^session::agent_registry::tests::view_equivalence::the_views_answer_what_the_reads_before_them_answered/)
+      | test(=session::phone_chat_tests::a_receipt_outlives_the_memory_and_the_window)
+    ))
+  | (package(mixdog-exthost-worker) & binary(=it) & (
+        test(=office_run::calls_made_together_on_one_session_all_find_it)
+      | test(=office_run::a_filled_formula_range_of_five_thousand_rows_batch_returns)
+    ))
+  | (package(mixdog-ai) & test(=oauth::carried::tests::registries_of_512_and_10000_jwt_sized_values))
+  | (package(mixdog-app-server-daemon) & test(/^compose::checkpoint_retention_tests::auto_deleting_an_expired_session_purges_its_checkpoints/))
+'''
+priority = 90
+
 # Known long tests start first in each partition so they do not form a tail at the end of a leg (ordering only).
 [[profile.default.overrides]]
 filter = '''

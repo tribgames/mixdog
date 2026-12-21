@@ -161,7 +161,9 @@ async fn setup_editor() -> EditorRig {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_lane_job_runs_while_idle() {
-    let seconds: u64 = std::env::var("MIXDOG_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    // The window takes every test thread (nextest.toml): Linux keeps 20 s, macOS and Windows catch a poll of up to 3 s.
+    let default_seconds = if cfg!(target_os = "linux") { 20 } else { 3 };
+    let seconds: u64 = std::env::var("MIXDOG_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(default_seconds);
     let idle = Duration::from_secs(seconds);
     let rig = setup_editor().await;
     let _ = &rig.tokens;

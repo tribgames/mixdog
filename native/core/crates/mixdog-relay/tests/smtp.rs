@@ -540,7 +540,7 @@ async fn attachments_reach_the_server_as_a_multipart_message() {
 
 // ---- a silent server at each phase ----
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silent_server_ends_every_phase_with_etimedout() {
     // (script, the message of the timeout)
     let cases: Vec<(&str, Script, &str)> = vec![
@@ -557,11 +557,21 @@ async fn a_silent_server_ends_every_phase_with_etimedout() {
         ("body", Script::new(TlsMode::StartTls).step("body", Step::Silent), "Timeout"),
         ("implicit tls handshake", Script::new(TlsMode::Implicit).step("tls", Step::Silent), "Connection timeout"),
     ];
-    for (name, script, message) in cases {
-        let fixture = start(script).await;
-        let mut config = fixture.config();
-        config.timeout = Duration::from_millis(400);
-        let error = fixture.send_with(&config, &sample()).await.expect_err(name);
+    // Each case has its own server and client: they wait out their timeouts together.
+    let sends: Vec<_> = cases
+        .into_iter()
+        .map(|(name, script, message)| {
+            tokio::spawn(async move {
+                let fixture = start(script).await;
+                let mut config = fixture.config();
+                config.timeout = Duration::from_millis(400);
+                (name, message, fixture.send_with(&config, &sample()).await)
+            })
+        })
+        .collect();
+    for send in sends {
+        let (name, message, sent) = send.await.expect("the case runs");
+        let error = sent.expect_err(name);
         assert_eq!((error.code, error.message.as_str()), (MailCode::Timeout, message), "{name}");
         assert_eq!(error.code.as_str(), "ETIMEDOUT", "{name}");
     }

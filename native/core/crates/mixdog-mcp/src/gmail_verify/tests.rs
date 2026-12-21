@@ -31,20 +31,25 @@ pub(crate) struct Pki {
     pub(crate) roots: RootCertStore,
 }
 
+/// One certificate for every fake server: the tests are about the sessions, not the certificate.
 pub(crate) fn pki() -> Pki {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let certificate = issued.cert.der().clone();
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], key)
-        .unwrap();
-    let mut roots = RootCertStore::empty();
-    roots.add(certificate).unwrap();
-    Pki { acceptor: TlsAcceptor::from(Arc::new(config)), roots }
+    static PKI: std::sync::OnceLock<Pki> = std::sync::OnceLock::new();
+    let pki = PKI.get_or_init(|| {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let issued = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let certificate = issued.cert.der().clone();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key)
+            .unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        Pki { acceptor: TlsAcceptor::from(Arc::new(config)), roots }
+    });
+    Pki { acceptor: pki.acceptor.clone(), roots: pki.roots.clone() }
 }
 
 /// A server-side line reader and writer, with the DEFLATE layer a server switches on after
@@ -121,7 +126,9 @@ where
             });
         }
     });
-    Target::new("localhost", port)
+    // The address, not `localhost`: on Windows that name resolves to ::1 first, where nothing listens, and the refused attempt
+    // costs two seconds per connection.
+    Target::new("127.0.0.1", port)
 }
 
 /// Answers the commands of a session beyond the set-up: `(tag, command)` to the bytes to send, or `None`.
@@ -515,7 +522,8 @@ async fn a_bye_greeting_and_an_idle_session_are_failed_with_nodes_details() {
     let stalled = serve(&pki, &log, |mut chan: Chan| async move {
         chan.say("* OK ready").await;
         chan.line().await;
-        mixdog_rt::time::sleep(Duration::from_secs(5)).await;
+        // Held until the client hangs up.
+        chan.line().await;
     })
     .await;
     let timeouts = Timeouts { socket: Duration::from_millis(200), ..quick() };

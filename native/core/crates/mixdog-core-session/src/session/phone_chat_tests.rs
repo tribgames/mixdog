@@ -439,7 +439,8 @@ async fn a_receipt_outlives_the_memory_and_the_window() {
     let handle = start_thread(&directory).await;
     let id = handle.id.clone();
     let first = submit(&handle, 1, "op-old", "the old prompt", "sub-old").await.expect("started");
-    for n in 0..300 {
+    // `SUBMISSION_MEMORY` (256) + 1 sends: the first receipt has left the memory, and the turns' rows exceed the window.
+    for n in 0..257 {
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
         submit(&handle, 1, &format!("op-{n}"), "more", &format!("sub-{n}")).await.expect("each send");
     }

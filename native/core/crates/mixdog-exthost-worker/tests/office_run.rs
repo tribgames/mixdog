@@ -253,7 +253,8 @@ async fn calls_made_together_on_one_session_all_find_it() {
     let made = json!({"action": "create", "format": "xlsx", "mode": "portable", "path": "x.xlsx"});
     let (_, made) = finish(&pool, office("t", &root, &data, made)).await;
     let session = answer(&made.expect("the call succeeds"))["session"].clone();
-    for round in 0..4 {
+    // Round 0 follows the create, round 1 a round of calls made together: each later round repeats round 1's state.
+    for round in 0..2 {
         let calls = [
             json!({"action": "issues", "session": session}),
             json!({"action": "render", "session": session, "output": format!("x{round}.png")}),
