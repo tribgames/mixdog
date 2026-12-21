@@ -414,19 +414,18 @@ fn noted(text: &str) -> String {
     format!("{STEERING_NOTE}\n\n{text}")
 }
 
-/// The note rides inside the first text part (or a trailing one when there is none) so image and part
-/// indices stay those of the stored message.
+/// The note rides inside the first text part so image and part indices stay those of the stored message. A message with no
+/// text goes as stored: a lone note part would outlive an image the person chose to continue without, leaving an empty request.
 fn with_steering_note(content: &Content) -> Content {
     match content {
         Content::Text(text) => Content::Text(noted(text).into()),
         Content::Parts(parts) => {
             let mut out = parts.clone();
-            match out.iter_mut().find_map(|p| match p {
+            if let Some(text) = out.iter_mut().find_map(|p| match p {
                 ContentPart::Text(t, _) => Some(t),
                 _ => None,
             }) {
-                Some(text) => *text = noted(text),
-                None => out.push(ContentPart::Text(STEERING_NOTE.to_owned(), None)),
+                *text = noted(text);
             }
             Content::Parts(out)
         }
@@ -442,9 +441,8 @@ pub fn with_steering_note_value(content: &serde_json::Value) -> serde_json::Valu
         Value::Array(parts) => {
             let mut out = parts.clone();
             let first_text = out.iter_mut().find(|p| p.get("type").and_then(Value::as_str) == Some("text") && p.get("text").is_some_and(Value::is_string));
-            match first_text {
-                Some(part) => part["text"] = Value::String(noted(part["text"].as_str().unwrap_or_default())),
-                None => out.push(serde_json::json!({ "type": "text", "text": STEERING_NOTE })),
+            if let Some(part) = first_text {
+                part["text"] = Value::String(noted(part["text"].as_str().unwrap_or_default()));
             }
             Value::Array(out)
         }
@@ -532,7 +530,7 @@ mod tests {
                     assert_eq!(sent.len(), stored.len());
                     assert_eq!(sent[at], ContentPart::Text(format!("{STEERING_NOTE}\n\nlook"), None));
                 }
-                None => assert_eq!(sent[stored.len()..], [ContentPart::Text(STEERING_NOTE.into(), None)]),
+                None => assert_eq!(sent, stored, "a message with no text goes as stored"),
             }
             for (i, part) in stored.iter().enumerate().filter(|(_, p)| matches!(p, ContentPart::Image(_))) {
                 assert_eq!(&sent[i], part, "image {i} keeps its index");
