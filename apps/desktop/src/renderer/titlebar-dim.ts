@@ -14,7 +14,7 @@ function bridge() {
   return (window as unknown as TitleBarDimBridge).mixdogDesktop;
 }
 
-function parseColor(computed: string): Rgba | null {
+export function parseColor(computed: string): Rgba | null {
   const legacy = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(computed);
   if (legacy) {
     return { r: +legacy[1], g: +legacy[2], b: +legacy[3], a: legacy[4] === undefined ? 1 : +legacy[4] };

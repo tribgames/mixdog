@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { FolderTree } from 'lucide-react';
 import type { SideFileChrome } from './side-surface-strip';
+import { useConversationCover } from './conversation-cover';
 import { DockHeaderRow, PaneDockExpandContext } from './pane-dock-chrome';
 import { useDockPanelActions } from './dock-panel-actions';
 import { PaneDockDiffColumn } from './pane-dock-diff-column';
@@ -806,6 +807,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const railWanted = useSessionPanelShown() && Boolean(sessionId || draftId) && !mobileSheet;
   const railPref = useSessionRailWidth();
   const hostMounted = groups.length > 0;
+  useConversationCover(openNow && focused && hostMounted, hostRef);
   const cellWidth = useDockCellWidth(hostRef, hostMounted, `${openNow}:${railWanted}`);
   // Desktop placement (Settings → Side panel position); the phone sheet keeps
   // its overlay grammar, so it always resolves to the right-hand layout.

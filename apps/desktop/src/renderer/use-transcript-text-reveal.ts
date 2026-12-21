@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useSyncExternalStore } from 'react';
 import { textPaints } from '../../../../packages/protocol-client/src/rows.ts';
+import { useConversationCovered } from './conversation-cover';
 import { onSessionPreviewsDeleted } from './image-preview-store';
 import { dropStreamFadeTimelines, reducedMotion } from './markdown-stream-fade';
 import {
@@ -84,9 +85,10 @@ interface RevealEntry {
   timer: ReturnType<typeof setTimeout> | null;
   /** Paced: the animation frame that reveals next. */
   frame: ReturnType<typeof requestAnimationFrame> | null;
-  /** Paced, its row in a pane out of view: the tick that reveals next, and whether it is. */
+  /** Paced, its row in a pane out of view or covered: the tick that reveals next, whether it is, and whether by a cover. */
   slow: ReturnType<typeof setTimeout> | null;
   offscreen: boolean;
+  covered: boolean;
   /** Paced: when the last frame revealed (or the reveal restarted). */
   frameAt: number;
   /** Paced: the fraction of a character the frames so far left over. */
@@ -215,14 +217,18 @@ function animate(entry: RevealEntry): void {
   else entry.frame = requestAnimationFrame(next);
 }
 
-/** Paced: whether `entry`'s row is in a pane out of view; back in view, it reveals on the next frame. */
-function placeReveal(entry: RevealEntry, offscreen: boolean): void {
+/** Paced: whether `entry`'s row is in a pane out of view or `covered` by a phone sheet. Back in view it reveals on the next
+ *  frame; uncovered at once, so the frame that shows it again is not a tick behind. */
+function placeReveal(entry: RevealEntry, outOfView: boolean, covered: boolean): void {
+  const uncovered = entry.covered && !covered;
+  entry.covered = covered;
+  const offscreen = outOfView || covered;
   if (entry.offscreen === offscreen) return;
   entry.offscreen = offscreen;
   if (offscreen || entry.slow === null) return;
   clearTimeout(entry.slow);
   entry.slow = null;
-  animate(entry);
+  if (!uncovered || reveal(entry, performance.now())) animate(entry);
 }
 
 /** A row of `key` mounts: its reveal runs while any is mounted. */
@@ -544,6 +550,7 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
       frame: null,
       slow: null,
       offscreen: false,
+      covered: false,
       frameAt: now,
       carry: 0,
       speed: REVEAL_MIN_CHARS_PER_MS,
@@ -645,6 +652,7 @@ export function useTranscriptTextReveal({
       ? revealView(key, entry, text, performance.now(), mode, streaming, entering, source)
       : null;
   const active = Boolean(key) && (streaming || Boolean(view?.draining));
+  const covered = useConversationCovered(active);
   const subscribeRow = useCallback(
     (listener: () => void) => (active ? subscribe(key, listener) : () => {}),
     [key, active]
@@ -661,7 +669,7 @@ export function useTranscriptTextReveal({
   useLayoutEffect(() => {
     if (latest) recordReveal(key, text, latest, mode, streaming, performance.now());
     const recorded = key ? registry.get(key) : undefined;
-    if (recorded) placeReveal(recorded, !onScreen);
+    if (recorded) placeReveal(recorded, !onScreen, covered);
   });
   let shown = text.length;
   if (latest) shown = Math.min(latest.shown, text.length);

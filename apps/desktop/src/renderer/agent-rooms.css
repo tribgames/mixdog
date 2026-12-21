@@ -139,18 +139,44 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .agent-room-dots > i {
-    animation: agent-room-blink 1.2s infinite;
+    animation: agent-room-blink calc(30s / 24) steps(3, end) infinite;
   }
   .agent-room-dots > i:nth-child(2) {
-    animation-delay: 0.2s;
+    animation-delay: calc(5s / 24);
   }
   .agent-room-dots > i:nth-child(3) {
-    animation-delay: 0.4s;
+    animation-delay: calc(10s / 24);
   }
 }
+/* `ease` down to 0.25 and back, sampled at its fifths (steps() replaces the
+   easing). */
 @keyframes agent-room-blink {
+  10% {
+    opacity: 0.779;
+  }
+  20% {
+    opacity: 0.488;
+  }
+  30% {
+    opacity: 0.336;
+  }
+  40% {
+    opacity: 0.268;
+  }
   50% {
     opacity: 0.25;
+  }
+  60% {
+    opacity: 0.471;
+  }
+  70% {
+    opacity: 0.762;
+  }
+  80% {
+    opacity: 0.914;
+  }
+  90% {
+    opacity: 0.982;
   }
 }
 .agent-room-pass {

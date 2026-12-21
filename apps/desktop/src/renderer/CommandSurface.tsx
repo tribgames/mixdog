@@ -11,6 +11,7 @@ import { acquireModalLayer } from './modal-layer';
 import { useErrorToast } from './notifications';
 import { PaneSurfaceGate } from './PaneSurfaceGate';
 import type { SurfaceApi } from './command-surface-cache';
+import { useConversationCover } from './conversation-cover';
 import { useCommandSurfaceLifecycle } from './command-surface-lifecycle';
 import { SurfaceBody } from './command-surface-body';
 import { commandSurfaceDisplaySnapshot } from './command-surface-state';
@@ -131,6 +132,7 @@ export function CommandSurface({
   useErrorToast(open && surface !== 'stats' ? error : '', `command:${surface}`);
 
   useModalSurfaceFocus(open, dialog, surfaceLayer, onCloseRef);
+  useConversationCover(open, dialog, surfaceLayer);
 
   const title = commandSurfaceTitle(surface);
   if (surface === 'stats' && !open) return null;

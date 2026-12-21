@@ -39,9 +39,10 @@
 }
 
 /* The small running spinners beside a session (sidebar row, tab) turn
-   slower than the shared 900ms spin: at that size it read as hurried. */
+   slower than the shared 22-frame spin: at that size it read as hurried. */
 .progress-spinner-turn:has(> .session-row-spinner, > .workspace-tab-status) {
-  animation-duration: 1400ms;
+  animation-duration: calc(34s / 24);
+  animation-timing-function: steps(34, end);
 }
 
 /* Sidebar rows and collapsed project folders: the trailing status slot. */

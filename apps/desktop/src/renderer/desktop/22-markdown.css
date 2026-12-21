@@ -1515,7 +1515,7 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
 /* A sweep nobody can see holds still, on the same signals as the running
    mark (14-live-activity.css): a transcript row outside the virtualizer's
    visible range, a parked conversation, a retained pane surface, a dock pane
-   that is not the open dock's active view. Its cadence is unchanged. :root
+   that is not the open dock's active view, a covered phone conversation. Its cadence is unchanged. :root
    outranks the phone's single-mask sweep rule, which restates the animation
    shorthand (and with it a running play state). */
 :root
@@ -1523,7 +1523,8 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
-    .utility-dock-pane[data-surface-active="false"]
+    .utility-dock-pane[data-surface-active="false"],
+    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
   )
   [data-component="text-shimmer"]
   [data-slot="text-shimmer-glint"],
@@ -1532,7 +1533,8 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
-    .utility-dock-pane[data-surface-active="false"]
+    .utility-dock-pane[data-surface-active="false"],
+    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
   )
   [data-component="text-shimmer"]
   [data-slot="text-shimmer-glint"]::before {

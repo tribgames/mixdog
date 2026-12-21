@@ -34,6 +34,7 @@ import { createPortal } from 'react-dom';
 import type { DesktopApi } from '../../shared/contract';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { isSshConnectionWindow } from '../desktop-connection';
+import { useConversationCover } from '../conversation-cover';
 import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { t } from '../i18n';
 import { isImeKey } from '../question-card-keys';
@@ -265,6 +266,7 @@ export const SettingsView = memo(function SettingsView({
   const listView = phoneLayout && listShown;
   const pageView = phoneLayout && !listShown;
   const dialogRef = useRef<HTMLElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -355,6 +357,7 @@ export const SettingsView = memo(function SettingsView({
       restoreFocus();
     };
   }, [open]);
+  useConversationCover(open, dialogRef, layerRef);
 
   useLayoutEffect(() => {
     if (!open || !phoneLayout) {
@@ -454,6 +457,7 @@ export const SettingsView = memo(function SettingsView({
 
   return createPortal(
     <div
+      ref={layerRef}
       className="mixdog-settings-layer stable-surface-preserved"
       data-surface-active={open ? 'true' : 'false'}
       inert={open ? undefined : true}

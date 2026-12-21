@@ -1,5 +1,6 @@
 import { ChevronRight, Monitor } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useConversationCover } from './conversation-cover';
 import { useRootFlag } from './expanded-surface-flag';
 
 import type { RemoteScreenDisplaySummary } from '../shared/remote-webrtc';
@@ -96,6 +97,8 @@ function RemoteScreenOverlay() {
   const style = useVisibleViewportStyle();
   useMobileBack(true, closeRemoteScreen);
   useRootFlag('data-remote-screen', true);
+  const overlay = useRef<HTMLDivElement>(null);
+  useConversationCover(true, overlay);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `listing` re-lists the displays (a removed display, a retry).
   useEffect(() => {
@@ -161,7 +164,13 @@ function RemoteScreenOverlay() {
     );
   }
   return (
-    <div className="remote-screen-overlay" style={style} role="dialog" aria-label={t('View entire PC screen')}>
+    <div
+      ref={overlay}
+      className="remote-screen-overlay"
+      style={style}
+      role="dialog"
+      aria-label={t('View entire PC screen')}
+    >
       {phase.kind === 'view' ? (
         <Suspense
           fallback={

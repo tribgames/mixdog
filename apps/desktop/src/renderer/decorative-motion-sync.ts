@@ -1,16 +1,23 @@
-/** Loops that step at 24 fps (14-live-activity.css, 22-markdown.css). A CSS animation starts on the display frame that mounted
- *  or resumed it, so anchoring every loop's start time to the timeline origin puts them on one 1/24 s grid. */
-const DECORATIVE_LOOPS = new Set([
+/** Loops that step at 24 fps (decorative-motion-steps.test.mjs holds their CSS to it). A CSS animation starts on the display frame
+ *  that mounted or resumed it, so anchoring every loop's start time to the timeline origin puts them on one 1/24 s grid: loops
+ *  stepping apart each add their own 24 window frames a second. */
+export const DECORATIVE_LOOPS: ReadonlySet<string> = new Set([
   'live-activity-arc-flow',
   'live-activity-logo-spin',
   'live-activity-persistent-trace',
   'text-shimmer-window',
   'text-shimmer-window-copy',
+  'spin',
+  'composer-island-pulse',
+  'mx-bot-sent-pulse',
+  'turn-status-dot-hop',
+  'mx-chat-typing',
+  'mx-list-typing',
+  'agent-room-blink',
 ]);
 
 /** The phone's shimmer has no CSS animation (22-markdown.css): WebView re-evaluates a stepped mask animation every vsync. The mask
  *  position follows the step index written onto `--text-shimmer-step`. */
-const SHIMMER_GLINT = '[data-slot="text-shimmer-glint"]';
 const SHIMMER_STEP = '--text-shimmer-step';
 
 interface ShimmerMask {
@@ -95,13 +102,46 @@ function coversShimmer(target: Element): boolean {
 
 /** The only elements the stylesheets run those loops on (their `animation`
  *  rules; decorative-motion-sync.test.mjs keeps the two in step): the arcs
- *  mark, its strip, and the shimmer glint (with its ::before copy). */
-export const DECORATIVE_LOOP_HOSTS = '.live-activity-arcs, .live-activity-arc-strip, [data-slot="text-shimmer-glint"]';
+ *  mark, its strip, the Persistent mark's strip, the shimmer glint (with its
+ *  ::before copy), the status dots and pulses (the session rail's and the
+ *  phone chat list's are ::before), and every spinner: ProgressSpinner's box,
+ *  then the bare glyphs. The Server ports refresh icon is not one: it turns
+ *  from its resting pose, which a locked start would jump away from. */
+export const DECORATIVE_LOOP_HOSTS = [
+  '.live-activity-arcs',
+  '.live-activity-arc-strip',
+  '.persistent-glyph-trace',
+  '[data-slot="text-shimmer-glint"]',
+  '.turn-status-dots > span',
+  '.mx-chat-dots > i',
+  '.agent-chat-status[data-kind="running"]',
+  '.agent-room-dots > i',
+  '.composer-island-pulse',
+  '.mx-bot-sent-dot',
+  '.session-rail ul.composer-island-jobs .sidebar-resource-icon',
+  '.spin',
+  '.composer-quota-card-resume-icon',
+  '.sidebar-dialog-loading > svg',
+  '.github-device-code-spinner',
+].join(', ');
+
+/** The attributes the loops' own rules read, below the root: a change of one starts a loop on an element that stays. */
+export const LOOP_STATES = ['data-state', 'data-kind', 'data-finished', 'data-reserved'];
 
 /** The attributes below the root whose changes pause or resume these loops
  *  (the CSS pause rules). A resumed CSS animation restarts its clock where it
  *  was held, and no event reports it. */
-const MOTION_SIGNALS = ['data-offscreen', 'data-conversation-parked', 'data-retained', 'data-surface-active'];
+export const MOTION_SIGNALS = [
+  'data-offscreen',
+  'data-conversation-parked',
+  'data-parked',
+  'data-retained',
+  'data-surface-active',
+];
+
+/** Icons given `spin` while mounted. They turn from their resting pose, so their loop keeps the start it got: the clock's pose,
+ *  at once or on a later resume, would be a jump. */
+const fromRest = new WeakSet<Element>();
 
 /** Whether a signal's current value holds the loops below it (the CSS pause
  *  rules): a pause needs no lock, only the resume does. */
@@ -111,17 +151,11 @@ function signalHolds(target: Element, attribute: string | null): boolean {
   return attribute !== null && target.getAttribute(attribute) === 'true';
 }
 
-/** Phase-locks the running decorative loops on `element` and its subtree to the timeline origin. A held loop is left alone: a
- *  start time would play it and detach it from its CSS play state for good. Every loop is read before any is written (a written
- *  start time invalidates style), and one document-wide `getAnimations` call serves all hosts (it flushes style and collects
- *  every animation of the document); a subtree without a host is skipped with a selector query. A loop on a host's
- *  pseudo-element reports the host as its target. */
-function syncDecorativeLoops(...elements: Element[]): void {
-  const hosts = new Set<Element>();
-  for (const element of elements) {
-    if (element.matches(DECORATIVE_LOOP_HOSTS)) hosts.add(element);
-    for (const host of element.querySelectorAll(DECORATIVE_LOOP_HOSTS)) hosts.add(host);
-  }
+/** Phase-locks the running decorative loops on `hosts` to the timeline origin. A held loop is left alone: a start time would play
+ *  it and detach it from its CSS play state for good. Every loop is read before any is written (a written start time invalidates
+ *  style), and one document-wide `getAnimations` call serves all hosts (it collects every animation of the document). A loop on
+ *  a host's pseudo-element reports the host as its target. */
+function syncDecorativeLoops(hosts: ReadonlySet<Element>): void {
   const [first] = hosts;
   if (!first) return;
   const unlocked: Animation[] = [];
@@ -136,66 +170,67 @@ function syncDecorativeLoops(...elements: Element[]): void {
   for (const animation of unlocked) animation.startTime = 0;
 }
 
-/** Every lock a frame asks for runs in one pass in its animation callbacks, before the frame's style update and paint: one
- *  `getAnimations` read serves every host and the loops still paint locked. */
-const pendingLocks = new Set<Element>();
-let lockFrame = 0;
+/** Observes every loop host in the window. A size observation is delivered after a frame's layout and before its paint, the one
+ *  point where a loop that starts in the frame exists and has not shown yet, also when a frame callback mounted it. All the
+ *  hosts of a frame arrive in one call. It keeps no removed host alive. */
+let boxes: ResizeObserver | undefined;
 
-function lockPending(): void {
-  lockFrame = 0;
-  const targets = [...pendingLocks];
-  pendingLocks.clear();
-  // A root mode change locks the whole page, which covers every other cause.
-  const page = targets.find((target) => target === target.ownerDocument.documentElement);
-  syncDecorativeLoops(...(page ? [page] : targets.filter((target) => target.isConnected)));
-  // Mounts and root modes reach the phone's shimmer here, ahead of the paint.
-  refreshShimmerMasks();
+/** Locks the hosts in and under `element` before the next paint: a fresh observation always reports a host that has a box, and
+ *  one without (`display: none`) reports when it gets one. */
+function lockHosts(element: Element): void {
+  const hosts = [...element.querySelectorAll(DECORATIVE_LOOP_HOSTS)];
+  if (element.matches(DECORATIVE_LOOP_HOSTS)) hosts.push(element);
+  for (const host of hosts) {
+    boxes?.unobserve(host);
+    boxes?.observe(host);
+  }
 }
 
-function queueDecorativeLocks(targets: Iterable<Element>): void {
-  for (const queued of pendingLocks) if (!queued.isConnected) pendingLocks.delete(queued);
-  for (const target of targets) pendingLocks.add(target);
-  if (pendingLocks.size && !lockFrame) lockFrame = requestAnimationFrame(lockPending);
-}
-
-/** Ref callback for the element a loop mounts on: locks it before its first paint, in the frame's one lock pass. Its cleanup
- *  drops a lock still queued. */
-export function lockDecorativeLoops(element: Element | null): (() => void) | undefined {
-  if (!element) return undefined;
-  if (element.matches(SHIMMER_GLINT)) maskGlints.set(element, null);
-  queueDecorativeLocks([element]);
+/** Ref callback of the shimmer's glint, whose mask the phone steps from script. */
+export function stepShimmerMask(glint: Element | null): (() => void) | undefined {
+  if (!glint) return undefined;
+  maskGlints.set(glint, null);
   return () => {
-    pendingLocks.delete(element);
     // The last running glint leaving takes the pending timer with it.
-    if (maskGlints.delete(element)) scheduleShimmerMasks();
+    if (maskGlints.delete(glint)) scheduleShimmerMasks();
   };
 }
 
-/** Locks every decorative loop the window starts or resumes: on `animationstart` (Chromium dispatches it a frame after the
- *  animation's first, so the known causes below lock before the first paint instead), on a change of a pause signal (a resume
- *  raises no event), and on a root mode or reduced-motion change (both recreate loops page-wide). */
+/** Locks every decorative loop of the window before the first frame it paints: a mounted, moved or shown host, a changed state
+ *  that starts a loop, the end of a pause (a resume raises no event), and a root mode change (it recreates loops page-wide).
+ *  `animationstart` and the reduced-motion change, which Chromium reports a frame after the loops', catch any other start, except
+ *  an icon's that turns from rest: nothing moves that one. */
 export function installDecorativeMotionSync(root: HTMLElement = document.documentElement): () => void {
-  // A burst of starts (a list mounting its running marks) arrives as one
-  // event each in the same frame: they lock together in that frame's pass.
+  boxes = new ResizeObserver((entries) => {
+    const hosts = entries.map((entry) => entry.target).filter((host) => host.isConnected && !fromRest.has(host));
+    syncDecorativeLoops(new Set(hosts));
+    // Mounts and root modes reach the phone's shimmer here, ahead of the paint.
+    refreshShimmerMasks();
+  });
   const onStart = (event: AnimationEvent) => {
-    if (DECORATIVE_LOOPS.has(event.animationName) && event.target instanceof Element)
-      queueDecorativeLocks([event.target]);
+    if (DECORATIVE_LOOPS.has(event.animationName) && event.target instanceof Element) lockHosts(event.target);
   };
   const onRoot = () => {
-    queueDecorativeLocks([root]);
+    lockHosts(root);
     refreshShimmerMasks();
   };
-  const signals = new MutationObserver((records) => {
+  const changes = new MutationObserver((records) => {
     const targets = new Set<Element>();
     let shimmer = false;
-    for (const record of records) {
-      if (!(record.target instanceof Element)) continue;
+    for (const { target, attributeName, oldValue, addedNodes } of records) {
+      for (const node of addedNodes) if (node instanceof Element) targets.add(node);
+      if (attributeName === null || !(target instanceof Element)) continue;
+      if (attributeName === 'class') {
+        if (target.matches('.spin') && !oldValue?.split(/\s+/).includes('spin')) fromRest.add(target);
+        continue;
+      }
+      const pauses = MOTION_SIGNALS.includes(attributeName);
       // A pause stops the phone's shimmer writes as a resume restarts them;
       // only a signal above a mounted glint reads any style.
-      if (!shimmer && coversShimmer(record.target)) shimmer = true;
-      if (record.target.isConnected && !signalHolds(record.target, record.attributeName)) targets.add(record.target);
+      if (pauses && !shimmer && coversShimmer(target)) shimmer = true;
+      if (!pauses || !signalHolds(target, attributeName)) targets.add(target);
     }
-    queueDecorativeLocks(targets);
+    for (const target of targets) if (target.isConnected) lockHosts(target);
     if (shimmer) refreshShimmerMasks();
   });
   // The root's inline style holds only custom properties (viewport metrics,
@@ -206,18 +241,24 @@ export function installDecorativeMotionSync(root: HTMLElement = document.documen
   });
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   root.addEventListener('animationstart', onStart, true);
-  signals.observe(root, { attributes: true, attributeFilter: MOTION_SIGNALS, subtree: true });
+  changes.observe(root, {
+    childList: true,
+    attributes: true,
+    attributeFilter: [...MOTION_SIGNALS, ...LOOP_STATES, 'class'],
+    attributeOldValue: true,
+    subtree: true,
+  });
   modes.observe(root, { attributes: true });
   reducedMotion.addEventListener('change', onRoot);
+  lockHosts(root);
   return () => {
-    if (lockFrame) cancelAnimationFrame(lockFrame);
-    lockFrame = 0;
-    pendingLocks.clear();
+    boxes?.disconnect();
+    boxes = undefined;
     clearTimeout(maskTimer);
     maskTimer = undefined;
     maskGlints.clear();
     root.removeEventListener('animationstart', onStart, true);
-    signals.disconnect();
+    changes.disconnect();
     modes.disconnect();
     reducedMotion.removeEventListener('change', onRoot);
   };

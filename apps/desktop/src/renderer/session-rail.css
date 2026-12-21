@@ -1154,7 +1154,7 @@ button.session-rail-row:focus-visible {
   height: 6px;
   border-radius: 50%;
   background: var(--mx-accent);
-  animation: composer-island-pulse 1.6s ease-in-out infinite;
+  animation: composer-island-pulse calc(40s / 24) steps(5, end) infinite;
 }
 .session-rail ul.composer-island-jobs > [data-finished="true"] .sidebar-resource-icon::before {
   background: var(--mx-text-faint);

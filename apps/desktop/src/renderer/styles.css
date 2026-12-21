@@ -342,6 +342,11 @@ button {
 .progress-spinner-turn > .progress-spinner {
   animation: none !important;
 }
+/* The 24px loader takes the same turn in 44 steps: 22 move its arc 2.6px at a
+   time, which reads as jumps at this size. */
+.progress-spinner-turn:has(> .progress-spinner[width="24"]) {
+  animation-timing-function: steps(44, end);
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);

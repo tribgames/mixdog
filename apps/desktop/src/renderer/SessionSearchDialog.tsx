@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 
 import type { DesktopSessionContentMatch, DesktopSessionSummary } from '../shared/contract';
 import { CatalogIndexSearchNote } from './catalog-index-progress';
+import { useConversationCover } from './conversation-cover';
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
 import { acquireModalLayer } from './modal-layer';
@@ -47,6 +48,7 @@ export function useQuickAccessModalLayer(
   inputRef: RefObject<HTMLInputElement | null>,
   onCloseRef: { readonly current: () => void }
 ) {
+  useConversationCover(true, surfaceRef);
   useEffect(() => {
     const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const shell = document.querySelector<HTMLElement>('.app-shell');

@@ -326,30 +326,56 @@ html[data-pet-over-transcript] .live-activity-tokens {
   height: 3px;
   border-radius: 50%;
   background: var(--mx-accent);
-  animation: turn-status-dot-hop 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: turn-status-dot-hop calc(63s / 24) steps(3, end) infinite;
 }
 .turn-status-dots > span:nth-child(2) {
-  animation-delay: 220ms;
+  animation-delay: calc(5s / 24);
 }
 .turn-status-dots > span:nth-child(3) {
-  animation-delay: 440ms;
+  animation-delay: calc(10s / 24);
 }
+/* 63 frames, a stop every third of them while a dot moves: up over frames
+   6-15, down by 24, out over 45-57, each a cubic-bezier(0.4, 0, 0.2, 1)
+   sampled at the stops (steps() replaces the easing). */
 @keyframes turn-status-dot-hop {
   0%,
-  8% {
+  9.5238% {
     opacity: 0;
     transform: translateY(2px);
   }
-  22% {
+  14.2857% {
+    opacity: 0.457;
+    transform: translateY(-0.058px);
+  }
+  19.0476% {
+    opacity: 0.921;
+    transform: translateY(-2.143px);
+  }
+  23.8095% {
     opacity: 1;
     transform: translateY(-2.5px);
   }
-  36%,
-  70% {
+  28.5714% {
+    transform: translateY(-1.357px);
+  }
+  33.3333% {
+    transform: translateY(-0.198px);
+  }
+  38.0952%,
+  71.4286% {
     opacity: 1;
     transform: none;
   }
-  90%,
+  76.1905% {
+    opacity: 0.763;
+  }
+  80.9524% {
+    opacity: 0.224;
+  }
+  85.7143% {
+    opacity: 0.041;
+  }
+  90.4762%,
   100% {
     opacity: 0;
   }
@@ -508,22 +534,49 @@ html[data-pet-over-transcript] .live-activity-tokens {
    app already has: a transcript row outside the virtualizer's visible range
    (12-transcript.css also holds the mark there), a conversation parked under
    a utility tab, a retained pane surface, a dock pane that is not the open
-   dock's active view. The dots also hold with a hidden document (the mark
-   drops to its static pose above). */
-:is([data-conversation-parked="true"], [data-retained], .utility-dock-pane[data-surface-active="false"])
+   dock's active view, the phone's conversation and title under an opaque
+   full-screen layer (conversation-cover.ts). The spinners, dots and pulses also hold with a hidden
+   document (the mark drops to its static pose above). The session rail's
+   agent dots are pseudo-elements, which :is() cannot hold. */
+:is(
+    [data-conversation-parked="true"],
+    [data-retained],
+    .utility-dock-pane[data-surface-active="false"],
+    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
+  )
   :is(.live-activity-arcs, .live-activity-arc-strip),
 :is(
     :root[data-mixdog-motion="paused"],
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
-    .utility-dock-pane[data-surface-active="false"]
+    .utility-dock-pane[data-surface-active="false"],
+    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
   )
-  :is(.turn-status-dots > span, .mx-chat-dots > i, .agent-room-dots > i) {
+  :is(
+    .spin,
+    .turn-status-dots > span,
+    .mx-chat-dots > i,
+    .agent-room-dots > i,
+    .composer-island-pulse,
+    .mx-bot-sent-dot
+  ),
+:is(
+    :root[data-mixdog-motion="paused"],
+    .transcript-virtual-row[data-offscreen="true"],
+    [data-conversation-parked="true"],
+    [data-retained],
+    .utility-dock-pane[data-surface-active="false"],
+    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
+  )
+  .session-rail
+  ul.composer-island-jobs
+  .sidebar-resource-icon::before {
   animation-play-state: paused;
 }
 /* A Persistent turn's mark (persistent-effort.tsx): a light runs round the ∞ on the arcs' 24 fps grid and
-   holds on the same signals as they do; without motion the whole ∞ stays lit. */
+   holds on the same signals as they do; without motion the whole ∞ stays lit. The mark is a strip of 49
+   pre-drawn 16px frames, a mask over its ink: frame 0 the whole ∞, then the loop's 48 poses. */
 .live-activity-persistent {
   color: var(--mx-persistent);
 }
@@ -531,31 +584,41 @@ html[data-pet-over-transcript] .live-activity-tokens {
   flex: 0 0 auto;
   width: 16px;
   height: 16px;
+  overflow: hidden;
 }
 .persistent-glyph-trace {
-  stroke-dasharray: 10 38;
+  display: block;
+  width: calc(16px * 49);
+  height: 16px;
+  background: linear-gradient(currentColor, currentColor);
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
   animation: live-activity-persistent-trace 2000ms steps(48, end) infinite;
 }
 @keyframes live-activity-persistent-trace {
+  from {
+    transform: translateX(-16px);
+  }
   to {
-    stroke-dashoffset: -48;
+    transform: translateX(-784px);
   }
 }
 :root[data-mixdog-motion="paused"] .persistent-glyph-trace {
   animation: none;
-  stroke-dasharray: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .persistent-glyph-trace {
     animation: none;
-    stroke-dasharray: none;
   }
 }
 :is(
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
-    .utility-dock-pane[data-surface-active="false"]
+    .utility-dock-pane[data-surface-active="false"],
+    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
   )
   .persistent-glyph-trace {
   animation-play-state: paused;

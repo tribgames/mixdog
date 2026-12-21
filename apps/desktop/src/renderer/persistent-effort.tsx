@@ -21,23 +21,32 @@ export function persistentInEffect(state: RouteEffortState | null): boolean {
   return Boolean(state) && !state?.autoOn && isPersistentEffort(state?.effort);
 }
 
+const TRACE_STEPS = 48;
+
+/** The mark's poses as one mask image, 16px apart: the whole ∞ (its still pose), then the faint ∞ with one lit length
+ *  per step round its path. A stroke dash cannot animate on the compositor, so a stepped transform slides this strip
+ *  behind the mark's box (14-live-activity.css), as the arcs' does (transcript-status.tsx). */
+const TRACE_STRIP = (() => {
+  const path = 'd="M8 8C9.6 5.4 14.5 5.2 14.5 8S9.6 10.6 8 8C6.4 10.6 1.5 10.8 1.5 8S6.4 5.4 8 8Z"';
+  const poses = Array.from(
+    { length: TRACE_STEPS },
+    (_, step) =>
+      `<g transform="translate(${(step + 1) * 16} 0)"><path ${path} opacity=".35"/>` +
+      `<path ${path} pathLength="${TRACE_STEPS}" stroke-dasharray="10 38" stroke-dashoffset="${-step}" stroke-linecap="round"/></g>`
+  ).join('');
+  const width = (TRACE_STEPS + 1) * 16;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} 16" width="${width}" height="16" ` +
+    `fill="none" stroke="#000" stroke-width="1.5" stroke-linejoin="round"><path ${path}/>${poses}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+})();
+const TRACE_STRIP_STYLE = { maskImage: TRACE_STRIP, WebkitMaskImage: TRACE_STRIP };
+
 export function PersistentGlyph() {
-  const path = 'M8 8C9.6 5.4 14.5 5.2 14.5 8S9.6 10.6 8 8C6.4 10.6 1.5 10.8 1.5 8S6.4 5.4 8 8Z';
   return (
-    <svg
-      className="persistent-glyph"
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={path} opacity={0.35} />
-      <path className="persistent-glyph-trace" d={path} pathLength={48} strokeLinecap="round" />
-    </svg>
+    <span className="persistent-glyph" aria-hidden="true">
+      <span className="persistent-glyph-trace" style={TRACE_STRIP_STYLE} />
+    </span>
   );
 }
 

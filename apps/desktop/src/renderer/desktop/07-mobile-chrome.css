@@ -2228,9 +2228,27 @@ html[data-mixdog-mobile-tabs] .agent-chat-status[data-kind="running"]::before {
   box-shadow:
     7px 0 #b9bfca,
     14px 0 #b9bfca;
-  animation: mx-list-typing 1.2s ease-in-out infinite;
+  animation: mx-list-typing calc(30s / 24) steps(3, end) infinite;
 }
+/* An ease-in-out 1 -> 0.35 -> 1, sampled every tenth (steps() replaces the
+   easing). */
 @keyframes mx-list-typing {
+  10%,
+  90% {
+    opacity: 0.947;
+  }
+  20%,
+  80% {
+    opacity: 0.784;
+  }
+  30%,
+  70% {
+    opacity: 0.566;
+  }
+  40%,
+  60% {
+    opacity: 0.403;
+  }
   50% {
     opacity: 0.35;
   }

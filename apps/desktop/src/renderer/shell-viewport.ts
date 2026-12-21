@@ -30,8 +30,10 @@ function visualIsLayoutViewport(root: HTMLElement, visual: VisualViewport | null
 function syncViewportVars(): void {
   const root = document.documentElement;
   const visual = window.visualViewport;
+  // Read ahead of every write below: on Android `innerHeight` lays the page out when its style is stale.
+  const layoutHeight = window.innerHeight;
   const width = visual?.width ?? window.innerWidth;
-  const height = visual?.height ?? window.innerHeight;
+  const height = visual?.height ?? layoutHeight;
   if (visualIsLayoutViewport(root, visual ?? null)) {
     for (const name of VIEWPORT_VARS) {
       if (!appliedViewportVars.delete(name)) continue;
@@ -47,14 +49,14 @@ function syncViewportVars(): void {
   // soft keyboard covers the bottom; only the visual viewport shrinks. The
   // composer must then drop its safe-area pad, or it floats one home-bar
   // height above the keyboard. Android resizes the layout viewport with it.
-  const keyboard = window.innerHeight - height > KEYBOARD_MIN_HEIGHT;
+  const keyboard = layoutHeight - height > KEYBOARD_MIN_HEIGHT;
   if (keyboard !== (root.dataset.mixdogKeyboard === 'open')) {
     if (keyboard) root.dataset.mixdogKeyboard = 'open';
     else delete root.dataset.mixdogKeyboard;
   }
   // The height the keyboard covers: a transcript keeps it under its dock (12-transcript.css), so the keyboard
   // opening moves the dock and the transcript's bottom inset, never the transcript's size.
-  if (keyboard) writeViewportVar(root, KEYBOARD_INSET, `${Math.round(window.innerHeight - height)}px`);
+  if (keyboard) writeViewportVar(root, KEYBOARD_INSET, `${Math.round(layoutHeight - height)}px`);
   else if (appliedViewportVars.delete(KEYBOARD_INSET)) root.style.removeProperty(KEYBOARD_INSET);
 }
 

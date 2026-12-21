@@ -23,8 +23,11 @@
   /* THE spinner turn. Every rotating progress mark reads this, so two
      spinners on one screen (a tab's status, a pane loading under it) turn
      together. The response glyph's slow 2.9s orbit is a
-     different mark and keeps its own clock. */
-  --mx-motion-spin: spin 900ms linear infinite;
+     different mark and keeps its own clock. One step per 1/24 s, like every
+     loop that can run for long: a single continuous one makes the compositor
+     draw the whole window at the display's rate
+     (decorative-motion-steps.test.mjs). */
+  --mx-motion-spin: spin calc(22s / 24) steps(22, end) infinite;
   --mx-control-xs: 24px;
   --mx-control-sm: 28px;
   --mx-control-md: 32px;

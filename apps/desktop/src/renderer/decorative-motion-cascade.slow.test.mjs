@@ -11,6 +11,7 @@ installTestDom(null);
 const { createRoot } = await import('react-dom/client');
 const { LIVE_ACTIVITY_ARC_FRAMES, LiveActivity, liveActivityArcPath } = await import('./transcript-status.tsx');
 const { TextShimmer } = await import('./transcript-primitives.tsx');
+const { ProgressSpinner } = await import('./ProgressSpinner.tsx');
 const { build } = await import('./test-support/cached-build.mjs');
 
 /** A component's markup as the app renders it. */
@@ -25,16 +26,24 @@ async function markup(element) {
   return html;
 }
 
-const band = await markup(
-  React.createElement(LiveActivity, {
-    snapshot: { spinner: { active: true, mode: 'thinking', startedAt: Date.now() - 2_000 } },
-  })
+const RUNNING_TURN = { active: true, mode: 'thinking', startedAt: Date.now() - 2_000 };
+const band = await markup(React.createElement(LiveActivity, { snapshot: { spinner: RUNNING_TURN } }));
+const persistentBand = document.createElement('div');
+persistentBand.innerHTML = await markup(
+  React.createElement(LiveActivity, { snapshot: { effort: 'persistent', spinner: RUNNING_TURN } })
 );
+const persistentMark = persistentBand.querySelector('.live-activity-persistent').outerHTML;
 const heading = await markup(React.createElement(TextShimmer, { text: 'Fix the dock', active: true }));
+const spinner = await markup(React.createElement(ProgressSpinner, { size: 14 }));
 const DOTS =
   '<span class="turn-status-dots"><span></span><span></span><span></span></span>' +
   '<span class="mx-chat-dots"><i></i><i></i><i></i></span>' +
-  '<span class="agent-room-dots"><i></i><i></i><i></i></span>';
+  '<span class="agent-room-dots"><i></i><i></i><i></i></span>' +
+  '<span class="composer-island-pulse"></span>' +
+  '<span class="mx-handoff-line" data-state="working"><span class="mx-bot-sent-dot"></span></span>' +
+  '<div class="session-rail"><ul class="composer-island-jobs"><li><span class="sidebar-resource-icon"></span></li></ul></div>' +
+  spinner +
+  persistentMark;
 const row = (attrs = '') =>
   `<div class="transcript-virtual-row" ${attrs}><div class="transcript-virtual-row-content" data-tag="Thinking">${band}${DOTS}</div></div>`;
 const dock = (active) =>
@@ -58,11 +67,16 @@ function loopStates() {
   const LOOPS = [
     '.live-activity-arc-strip',
     '.live-activity-arcs',
+    '.persistent-glyph-trace',
     '[data-slot="text-shimmer-glint"]',
     '[data-slot="text-shimmer-glint"]::before',
     '.turn-status-dots > span',
     '.mx-chat-dots > i',
     '.agent-room-dots > i',
+    '.composer-island-pulse',
+    '.mx-bot-sent-dot',
+    '.session-rail .sidebar-resource-icon::before',
+    '.spin',
   ];
   const result = {};
   for (const section of document.querySelectorAll('[data-context]')) {
@@ -94,9 +108,13 @@ function loopStates() {
 async function launch(t) {
   const page = await freshPage(t);
   await page.setViewport({ width: 1200, height: 900 });
-  const rooms = await readFile(new URL('./agent-rooms.css', import.meta.url), 'utf8');
+  const lazy = await Promise.all(
+    ['ui/tokens.css', 'agent-rooms.css', 'session-rail.css', 'session-browser-surfaces.css'].map((sheet) =>
+      readFile(new URL(sheet, import.meta.url), 'utf8')
+    )
+  );
   await page.setContent(
-    `<!doctype html><html data-mixdog-theme="dark"><head><style>${await appStyles()}\n${rooms}</style></head><body>${PAGE}</body></html>`
+    `<!doctype html><html data-mixdog-theme="dark"><head><style>${await appStyles()}\n${lazy.join('\n')}</style></head><body>${PAGE}</body></html>`
   );
   return page;
 }
@@ -139,7 +157,8 @@ test('every decorative loop holds still wherever it cannot be seen, desktop and 
           // The phone sweep moves one mask on the window, stepped from script
           // (no animation, but the play state the pause rules set); its lit
           // copy holds.
-          const expected = context.runs && !hidden && !(phone && loop.endsWith('::before'));
+          const phoneCopy = phone && loop === '[data-slot="text-shimmer-glint"]::before';
+          const expected = context.runs && !hidden && !phoneCopy;
           const scripted = phone && loop === '[data-slot="text-shimmer-glint"]';
           const actual = scripted ? state.playing : state.running;
           if (scripted && state.animated) failures.push(`${label} ${loop} runs a CSS animation`);
@@ -256,6 +275,41 @@ test('the mark steps at 24 fps on one grid; the star holds its static pose', asy
     });
   }
   assert.deepEqual(mismatches.slice(0, 5), []);
+});
+
+test('the Persistent mark slides one pre-drawn pose per 1/24 s and rests on the whole ∞', async (t) => {
+  const page = await launch(t);
+  const read = await page.evaluate(() => {
+    const trace = document.querySelector('[data-context="visible"] .persistent-glyph-trace');
+    const [animation] = trace.getAnimations();
+    const [from, to] = animation.effect.getKeyframes();
+    const mask = decodeURIComponent(getComputedStyle(trace).maskImage);
+    const result = {
+      duration: animation.effect.getTiming().duration,
+      easing: from.easing,
+      from: from.transform,
+      to: to.transform,
+      properties: Object.keys(from).filter((key) => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)),
+      width: getComputedStyle(trace).width,
+      drawn: Number(/viewBox=\W*0 0 (\d+) 16/.exec(mask)[1]),
+      window: getComputedStyle(trace.parentElement).width,
+    };
+    document.documentElement.dataset.mixdogMotion = 'paused';
+    result.rest = getComputedStyle(trace).transform;
+    return result;
+  });
+  assert.deepEqual(read, {
+    duration: 2000,
+    easing: 'steps(48)',
+    from: 'translateX(-16px)',
+    to: 'translateX(-784px)',
+    // A transform alone: anything else puts the loop back on the main thread.
+    properties: ['transform'],
+    width: '784px',
+    drawn: 784,
+    window: '16px',
+    rest: 'none',
+  });
 });
 
 test('the arcs cross the loop seam with an ordinary step, as drawn', async (t) => {
@@ -462,7 +516,8 @@ test('every loop locks to the timeline origin when it mounts or resumes, and a h
         else delete root.dataset.mixdogMobileTabs;
         root.dataset.mixdogMotion = 'running';
         const stop = window.motionSync.installDecorativeMotionSync();
-        const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        // Resolves in a task after the next frame, with what it painted.
+        const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
         const wait = async (ms) => {
           const until = performance.now() + ms;
           while (performance.now() < until) await frame();
@@ -476,15 +531,9 @@ test('every loop locks to the timeline origin when it mounts or resumes, and a h
         const row = host.querySelector('.transcript-virtual-row');
         const pane = host.querySelector('.utility-dock-pane');
         const out = {};
-        // Mount well after the timeline started, as the components' refs do.
+        // Mount well after the timeline started.
         await wait(150);
-        // In a task, as React commits; the refs' locks run in the next
-        // frame's animation callbacks, before its paint.
-        await new Promise((resolve) => setTimeout(resolve, 0));
         document.body.append(host);
-        for (const element of host.querySelectorAll('.live-activity-icon, [data-slot="text-shimmer-glint"]')) {
-          window.motionSync.lockDecorativeLoops(element);
-        }
         await frame();
         out.mounted = read(host);
         out.mountedPhase = loops(host).map((animation) => animation.currentTime - document.timeline.currentTime);
@@ -495,10 +544,6 @@ test('every loop locks to the timeline origin when it mounts or resumes, and a h
           await wait(120);
           const held = read(region);
           resume();
-          // Resumes lock in the next frame's animation callbacks, before its
-          // paint; this callback is queued after the lock's (the observer's
-          // microtask queues that).
-          await Promise.resolve();
           await frame();
           out[name] = { held, resumed: read(host) };
         };
@@ -564,6 +609,163 @@ test('every loop locks to the timeline origin when it mounts or resumes, and a h
   }
 });
 
+test('a mark is on the shared clock from its first painted frame, however it came to run', async (t) => {
+  const page = await launch(t);
+  await addMotionSync(page);
+  const status = (kind) => `<span class="agent-chat-status" data-kind="${kind}"><i></i></span>`;
+  const task = (state) =>
+    `<span class="mx-handoff-line" data-state="${state}"><span class="mx-bot-sent-dot" style="display:block"></span></span>`;
+  const MARKS = {
+    spinner,
+    pulse: '<span class="composer-island-pulse" style="display:block"></span>',
+    'waiting dots': '<span class="turn-status-dots"><span></span><span></span><span></span></span>',
+    'typing dots': '<span class="mx-chat-dots"><i></i><i></i><i></i></span>',
+    'room dots': '<span class="agent-room-dots"><i></i><i></i><i></i></span>',
+  };
+  for (const phone of [false, true]) {
+    const late = await page.evaluate(
+      async (phone, MARKS, states) => {
+        const root = document.documentElement;
+        if (phone) root.dataset.mixdogMobileTabs = 'true';
+        else delete root.dataset.mixdogMobileTabs;
+        root.dataset.mixdogMotion = 'running';
+        document.body.innerHTML = '<main></main>';
+        const main = document.querySelector('main');
+        const stop = window.motionSync.installDecorativeMotionSync();
+        // Resolves in a task after the next frame, with what it painted.
+        const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+        const cases = [];
+        for (const [mark, html] of Object.entries(MARKS)) {
+          const mount = () => {
+            main.innerHTML = html;
+          };
+          cases.push([`${mark} mounted`, () => {}, mount]);
+          cases.push([`${mark} mounted by a frame callback`, () => {}, () => requestAnimationFrame(mount)]);
+          cases.push([
+            `${mark} replacing another mark`,
+            () => {
+              main.innerHTML = MARKS.pulse;
+            },
+            mount,
+          ]);
+          cases.push([
+            `${mark} shown again`,
+            () => {
+              mount();
+              main.style.display = 'none';
+            },
+            () => {
+              main.style.display = '';
+            },
+          ]);
+        }
+        for (const [name, before, after, selector, attribute] of states) {
+          if (name.startsWith('phone') && !phone) continue;
+          cases.push([
+            name,
+            () => {
+              main.innerHTML = before;
+            },
+            () => main.querySelector(selector).setAttribute(attribute, after),
+          ]);
+        }
+        const late = [];
+        for (const [name, prepare, start] of cases) {
+          main.innerHTML = '';
+          main.style.display = '';
+          prepare();
+          // Any time later: off the loops' own steps.
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          if (states.some(([state]) => state === name))
+            for (const loop of main.getAnimations({ subtree: true }))
+              if (loop.playState === 'running') late.push(`${name}: runs before its start`);
+          start();
+          for (let shown = 1; shown <= 5; shown += 1) {
+            await frame();
+            const loops = main.getAnimations({ subtree: true });
+            // Three dots are one group: each moves at once, a delay behind the first.
+            const count = name.includes('dots') && !name.startsWith('phone') ? 3 : 1;
+            const off = loops.filter(
+              (loop) =>
+                loop.playState !== 'running' || loop.startTime !== 0 || loop.effect.getComputedTiming().progress === null
+            );
+            if (loops.length !== count || off.length)
+              late.push(`${name}, frame ${shown}: ${off.length} of ${loops.length} off the clock`);
+          }
+        }
+        stop();
+        return late;
+      },
+      phone,
+      MARKS,
+      [
+        ['bot task at work again', task('completed'), 'working', '.mx-handoff-line', 'data-state'],
+        ['phone list dots after a badge', status('unread'), 'running', '.agent-chat-status', 'data-kind'],
+        [
+          'spinner of an unparked browser pane',
+          `<div class="session-browser-surface-container" data-parked="true">${spinner}</div>`,
+          'false',
+          '.session-browser-surface-container',
+          'data-parked',
+        ],
+      ]
+    );
+    assert.deepEqual(late, [], phone ? 'phone' : 'desktop');
+  }
+});
+
+test('an icon that starts turning from rest starts at its resting pose, and nothing moves it afterwards', async (t) => {
+  const page = await launch(t);
+  await addMotionSync(page);
+  const jumps = await page.evaluate(async () => {
+    const root = document.documentElement;
+    root.dataset.mixdogMotion = 'running';
+    document.body.innerHTML = '<main><svg class="lucide" width="16" height="16" viewBox="0 0 24 24"></svg></main>';
+    const main = document.querySelector('main');
+    const icon = main.firstChild;
+    const stop = window.motionSync.installDecorativeMotionSync();
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const jumps = [];
+    /** Five frames: the turn never gets further than the time since `from`, on top of the `turned` it had. */
+    const watch = async (name, from, turned = 0) => {
+      for (let shown = 1; shown <= 5; shown += 1) {
+        await frame();
+        const [loop] = icon.getAnimations();
+        const most = turned + document.timeline.currentTime - from;
+        if (loop?.playState !== 'running') jumps.push(`${name}, frame ${shown}: does not turn`);
+        else if (loop.currentTime > most) jumps.push(`${name}, frame ${shown}: at ${loop.currentTime}ms, not ${most}ms`);
+      }
+    };
+    for (const round of ['first turn', 'next turn', 'turn that starts with a root mode change']) {
+      await pause(300);
+      const from = document.timeline.currentTime;
+      icon.classList.add('spin');
+      if (round.includes('root')) root.dataset.visibility = 'visible';
+      await watch(round, from);
+      icon.classList.remove('spin');
+    }
+    icon.classList.add('spin');
+    for (const [name, hold, release] of [
+      ['hidden window', () => (root.dataset.mixdogMotion = 'paused'), () => (root.dataset.mixdogMotion = 'running')],
+      ['parked pane', () => (main.dataset.conversationParked = 'true'), () => delete main.dataset.conversationParked],
+    ]) {
+      await pause(60);
+      hold();
+      await pause(60);
+      const [loop] = icon.getAnimations();
+      if (loop.playState !== 'paused') jumps.push(`${name}: not held`);
+      const from = document.timeline.currentTime;
+      const turned = loop.currentTime;
+      release();
+      await watch(`resumed after a ${name}`, from, turned);
+    }
+    stop();
+    return jumps;
+  });
+  assert.deepEqual(jumps, []);
+});
+
 test('loops recreated by a layout switch, reduced motion or anything else lock too, before their first paint where the cause is known', async (t) => {
   const page = await launch(t);
   await addMotionSync(page);
@@ -612,9 +814,6 @@ test('loops recreated by a layout switch, reduced motion or anything else lock t
       host.id = 'sync-host';
       host.innerHTML = `<div class="transcript-virtual-row"><div class="transcript-virtual-row-content">${html.band}</div></div><div class="utility-dock-pane" data-surface-active="true"><h2>${html.heading}</h2></div>`;
       document.body.append(host);
-      for (const element of host.querySelectorAll('.live-activity-icon, [data-slot="text-shimmer-glint"]')) {
-        window.motionSync.lockDecorativeLoops(element);
-      }
     },
     { band, heading }
   );
@@ -713,9 +912,8 @@ test('loops recreated by a layout switch, reduced motion or anything else lock t
   await page.evaluate(() =>
     document.querySelector('#sync-host .transcript-virtual-row').setAttribute('data-offscreen', 'true')
   );
-  // Frame callbacks run in registration order: this one runs right after the
-  // lock pass the change above would queue, were it wrongly to ask for one.
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  // A frame later, the lock the change above would ask for, were it wrongly to, has run.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve))));
   const held = await page.evaluate(
     (NAMES) =>
       document
@@ -837,8 +1035,8 @@ async function installVirtualClock(page) {
   });
 }
 
-/** A phone page with the sync module installed, every glint and the mark
- *  mounted through its ref hook, and every glint's step writes recorded. */
+/** A phone page with the sync module installed, every glint mounted through
+ *  its ref hook, and every glint's step writes recorded. */
 async function drivenPage(t, { phone, virtualClock = false }) {
   const page = await launch(t);
   if (virtualClock) await installVirtualClock(page);
@@ -873,9 +1071,8 @@ async function drivenPage(t, { phone, virtualClock = false }) {
       );
       watch.observe(glint, { attributes: true, attributeFilter: ['style'] });
       window.__unmounts ??= new Map();
-      window.__unmounts.set(glint, window.motionSync.lockDecorativeLoops(glint));
+      window.__unmounts.set(glint, window.motionSync.stepShimmerMask(glint));
     }
-    for (const icon of document.querySelectorAll('.live-activity-icon')) window.motionSync.lockDecorativeLoops(icon);
     return meta;
   }, phone);
   t.after(() => page.evaluate(() => window.__stopSync()).catch(() => {}));
@@ -896,9 +1093,11 @@ const byContext = (writes) => {
 
 test("phone: one write per step, on the running mark's beat, nothing while held", async (t) => {
   const { page, meta, drain, advance } = await drivenPage(t, { phone: true, virtualClock: true });
-  // The first lock pass (a frame callback) writes the first step and arms the
-  // step timer; this callback runs after it.
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  // The first frame's lock pass, after its callbacks, writes the first step and
+  // arms the step timer; the next frame's callbacks run after it.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  );
   // Every wake comes late by 1-25ms (a slow machine's timers), never on time.
   const LATE = [1, 7, 15, 3, 25, 11];
   await advance(300, LATE);
@@ -971,9 +1170,11 @@ test('phone: every pause rule stops the writes and the resume lands on the beat'
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value }]);
     await page.evaluate(() => window.__mediaChanged);
   };
-  // A frame has run its animation callbacks, including the lock pass queued
-  // by the change just made.
-  const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  // A frame has run whole, including the lock pass the change just made asked for.
+  const frame = () =>
+    page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    );
   // Every wake comes late by 1-25ms (a slow machine's timers), never on time.
   const LATE = [1, 7, 15, 3, 25, 11];
   const visibleRow = '[data-context="visible"] .transcript-virtual-row';
@@ -1028,7 +1229,6 @@ test('phone: every pause rule stops the writes and the resume lands on the beat'
   for (const { label, scope, hold, release } of cases) {
     await drain();
     await hold();
-    // The change's frame callbacks (the pause or resume pass) have run.
     await frame();
     await advance(100, LATE);
     await drain();

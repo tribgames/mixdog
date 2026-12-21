@@ -592,7 +592,7 @@
   display: block;
   margin: 0;
   color: var(--mx-text-muted);
-  /* ProgressSpinner supplies the shared smooth rotation contract. */
+  /* ProgressSpinner supplies the shared rotation contract. */
 }
 .workspace-tab-close {
   position: static;

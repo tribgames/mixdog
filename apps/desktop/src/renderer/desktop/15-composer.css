@@ -476,9 +476,23 @@
 }
 .composer-island-pulse {
   background: var(--mx-accent);
-  animation: composer-island-pulse 1.6s ease-in-out infinite;
+  animation: composer-island-pulse calc(40s / 24) steps(5, end) infinite;
 }
+/* An ease-in-out 1 -> 0.35 -> 1, sampled every eighth: steps() replaces the
+   easing, so the curve is in the stops. */
 @keyframes composer-island-pulse {
+  12.5%,
+  87.5% {
+    opacity: 0.916;
+  }
+  25%,
+  75% {
+    opacity: 0.675;
+  }
+  37.5%,
+  62.5% {
+    opacity: 0.434;
+  }
   50% {
     opacity: 0.35;
   }

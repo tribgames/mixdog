@@ -500,9 +500,22 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   height: 6px;
   border-radius: 50%;
   background: var(--mx-accent);
-  animation: mx-bot-sent-pulse 1.4s ease-in-out infinite;
+  animation: mx-bot-sent-pulse calc(32s / 24) steps(4, end) infinite;
 }
+/* An ease-in-out 1 -> 0.35 -> 1, sampled every eighth (composer-island-pulse). */
 @keyframes mx-bot-sent-pulse {
+  12.5%,
+  87.5% {
+    opacity: 0.916;
+  }
+  25%,
+  75% {
+    opacity: 0.675;
+  }
+  37.5%,
+  62.5% {
+    opacity: 0.434;
+  }
   50% {
     opacity: 0.35;
   }
@@ -835,21 +848,32 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
 }
 @media (prefers-reduced-motion: no-preference) {
   .mx-chat-dots > i {
-    animation: mx-chat-typing 1.2s ease-in-out infinite;
+    animation: mx-chat-typing calc(30s / 24) steps(3, end) infinite;
   }
   .mx-chat-dots > i:nth-child(2) {
-    animation-delay: 0.15s;
+    animation-delay: calc(4s / 24);
   }
   .mx-chat-dots > i:nth-child(3) {
-    animation-delay: 0.3s;
+    animation-delay: calc(8s / 24);
   }
 }
+/* An ease-in-out hop, sampled at its thirds (steps() replaces the easing). */
 @keyframes mx-chat-typing {
   0%,
   60%,
   100% {
     opacity: 0.35;
     transform: translateY(0);
+  }
+  10%,
+  50% {
+    opacity: 0.501;
+    transform: translateY(-0.695px);
+  }
+  20%,
+  40% {
+    opacity: 0.849;
+    transform: translateY(-2.305px);
   }
   30% {
     opacity: 1;

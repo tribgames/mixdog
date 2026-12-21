@@ -2,6 +2,8 @@ import { ArrowLeft, X } from 'lucide-react';
 import {
   forwardRef,
   useEffect,
+  useLayoutEffect,
+  useRef,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
@@ -10,6 +12,7 @@ import {
   type SelectHTMLAttributes,
 } from 'react';
 
+import { coverConversation } from '../conversation-cover';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
 import { usePhoneSurfaceMarked } from '../mobile-surface';
@@ -134,13 +137,27 @@ export function MenuList({ label, children, className }: { label: string; childr
   );
 }
 
+/** The layer whose dialog fills a phone screen behind this back arrow (07-mobile-chrome.css); null for any other arrow. */
+function filledLayer(arrow: Element | null): HTMLElement | null {
+  const dialog = arrow?.closest('header')?.parentElement;
+  const layer = dialog?.getAttribute('role') === 'dialog' ? dialog.parentElement : null;
+  return layer?.matches('.schedules-dialog-layer, .settings-confirm-layer, .settings-oauth-layer') ? layer : null;
+}
+
+function DialogBackArrow() {
+  const arrow = useRef<SVGSVGElement>(null);
+  const phone = usePhoneSurfaceMarked();
+  useLayoutEffect(() => (phone ? coverConversation(filledLayer(arrow.current)) : undefined), [phone]);
+  return <ArrowLeft ref={arrow} aria-hidden="true" size={16} className="dialog-close-back" />;
+}
+
 /** A dialog close control's glyphs: the X on a card, and the back arrow that
  *  replaces it while the dialog fills a phone screen (07-mobile-chrome.css). */
 export function DialogCloseGlyphs() {
   return (
     <>
       <X aria-hidden="true" size={16} className="dialog-close-x" />
-      <ArrowLeft aria-hidden="true" size={16} className="dialog-close-back" />
+      <DialogBackArrow />
     </>
   );
 }
@@ -152,7 +169,7 @@ export function DialogBackButton({ onClick, disabled }: { onClick(): void; disab
   if (!phone) return null;
   return (
     <button type="button" className="dialog-back-button" aria-label={t('Close')} disabled={disabled} onClick={onClick}>
-      <ArrowLeft aria-hidden="true" size={16} className="dialog-close-back" />
+      <DialogBackArrow />
     </button>
   );
 }
