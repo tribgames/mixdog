@@ -364,7 +364,11 @@ test("a stored program's key moves with the inputs its build compiles, and with 
         STORE_BUILDS.mixdogd[field] = kept;
       }
     }
-    assert.notEqual(base.store_key_mixdogd_nonshipping, base.store_key_mixdogd, 'the dev profile is not the release one');
+    assert.notEqual(
+      base.store_key_mixdogd_nonshipping,
+      base.store_key_mixdogd,
+      'the dev profile is not the release one'
+    );
   } finally {
     rmSync(where, { recursive: true, force: true });
   }
@@ -920,10 +924,8 @@ test("a test module's change tests its crate and its readers; a product change s
   // a test file the crate's product includes is product
   const linked = pick('native/core/crates/kern/src/run/tests/linked.rs');
   assert.deepEqual(packages(linked), ['kern', 'kread', 'kuser']);
-  const product = pick('native/core/crates/kern/src/lib.rs');
-  assert.deepEqual(packages(product), ['kern', 'kread', 'kuser']);
   // the reader in kread's #[cfg(test)] module is no product reader: kreadtop is never selected
-  assert.equal(packages(product).includes('kreadtop'), false);
+  assert.deepEqual(packages(pick('native/core/crates/kern/src/lib.rs')), ['kern', 'kread', 'kuser']);
 });
 
 test('a dev dependency, a test-only reader and a prose mention do not carry a change to further crates', () => {

@@ -120,6 +120,23 @@ function rectOf(height, width = 400) {
   return { width, height, top: 0, left: 0, right: width, bottom: height };
 }
 
+/** The textarea's resize as the engine reports it: the field takes the border box, the content box leaves out padding. */
+function reportBorderBox(area, blockSize) {
+  for (const observer of [...resizeObservers]) {
+    if (!observer.targets.has(area)) continue;
+    observer.callback(
+      [
+        {
+          target: area,
+          contentRect: { width: 380, height: blockSize - 8 },
+          borderBoxSize: [{ inlineSize: 400, blockSize }],
+        },
+      ],
+      observer
+    );
+  }
+}
+
 const HELD = `round(var(${SLOT_HEIGHT}), 1px)`;
 const RELEASED = 'calc-size(auto, round(size, 1px))';
 
@@ -673,19 +690,7 @@ test('IME composition at a fractional natural height keeps the text field on one
   keepWrittenHeight(field);
   const natural = 33.6;
   const whole = Math.round(natural);
-  for (const observer of [...resizeObservers]) {
-    if (!observer.targets.has(area)) continue;
-    observer.callback(
-      [
-        {
-          target: area,
-          contentRect: { width: 380, height: natural - 8 },
-          borderBoxSize: [{ inlineSize: 400, blockSize: natural }],
-        },
-      ],
-      observer
-    );
-  }
+  reportBorderBox(area, natural);
   // The height the field takes, resolved as the engine would: released to its own, or held to the slot's.
   const resolved = () => {
     const held = field.style.height;
@@ -717,28 +722,13 @@ test('a motion to a fractional height ends where the field rests, with no step o
   const area = view.host.querySelector('form.composer textarea');
   const field = area.parentElement;
   keepWrittenHeight(field);
-  const report = (blockSize) => {
-    for (const observer of [...resizeObservers]) {
-      if (!observer.targets.has(area)) continue;
-      observer.callback(
-        [
-          {
-            target: area,
-            contentRect: { width: 380, height: blockSize - 8 },
-            borderBoxSize: [{ inlineSize: 400, blockSize }],
-          },
-        ],
-        observer
-      );
-    }
-  };
   // The held value resolved as the engine would, for a given --island-slot-height.
   const resolve = (held, slot) => {
     if (held === HELD) return Math.round(slot);
     throw new Error(`unexpected held height ${held}`);
   };
-  report(42);
-  report(69.6);
+  reportBorderBox(area, 42);
+  reportBorderBox(area, 69.6);
   const motion = view.metrics.animations.filter((anim) => anim.target === field).at(-1);
   assert.deepEqual(motion.keyframes, [{ [SLOT_HEIGHT]: '42px' }, { [SLOT_HEIGHT]: '69.6px' }]);
   assert.equal(field.hasAttribute('data-motion'), true);
@@ -801,16 +791,7 @@ test('an engine without calc-size() releases the text field to auto on a typed l
   await view.render({ sessionId: 'field-no-calc-size' });
   const area = view.host.querySelector('form.composer textarea');
   const field = area.parentElement;
-  const report = (blockSize) => {
-    for (const observer of [...resizeObservers]) {
-      if (!observer.targets.has(area)) continue;
-      observer.callback(
-        [{ target: area, contentRect: { width: 380, height: blockSize - 8 }, borderBoxSize: [{ inlineSize: 400, blockSize }] }],
-        observer
-      );
-    }
-  };
-  report(32);
+  reportBorderBox(area, 32);
   assert.equal(field.style.height, HELD);
   const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
   await act(async () => {
@@ -818,7 +799,7 @@ test('an engine without calc-size() releases the text field to auto on a typed l
     area.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
   });
   assert.equal(field.style.height, '', 'a typed line break leaves no stale lock');
-  report(56);
+  reportBorderBox(area, 56);
   assert.equal(field.style.height, HELD);
   await act(async () => {
     view.host

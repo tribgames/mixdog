@@ -12,7 +12,13 @@ function missing() {
 function startWatch(t, { readText, remove = async () => {} }) {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const quits = [];
-  const stop = watchQuitRequest({ path: PATH, pid: 42, onQuit: (releasesCore) => quits.push(releasesCore), readText, remove });
+  const stop = watchQuitRequest({
+    path: PATH,
+    pid: 42,
+    onQuit: (releasesCore) => quits.push(releasesCore),
+    readText,
+    remove,
+  });
   t.after(stop);
   const beat = async () => {
     t.mock.timers.tick(150);

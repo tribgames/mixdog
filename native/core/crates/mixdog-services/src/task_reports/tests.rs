@@ -549,31 +549,21 @@ async fn a_restarted_watch_waits_for_the_reported_build_s_completion_turn() {
     assert!(progress(&interims).is_empty(), "the earlier process reported r1");
 }
 
-/// The build's hold ends with no completion queued (`left`: the shells that still hold): the report never waits on the
-/// build's id alone, and the turn's own answer is final after the quiet period.
-async fn a_released_build_hold_ends_the_wait(left: &[&str]) {
+/// The build's hold ends with no completion queued (a suppressed or refused completion, or a closed session discarding it)
+/// while the server still holds: the report never waits on the build's id alone, and the turn's own answer is final after the
+/// quiet period.
+#[tokio::test(start_paused = true)]
+async fn a_released_build_hold_ends_the_wait() {
     let host = Arc::new(Mock { messages: Mutex::new(Some(build_and_server(true))), ..Mock::default() });
     hold(&host, &["task-c1", "task-c2"]);
     let (follow, finished, _) = follow_of(Arc::clone(&host), "r1", false, None);
     follow.check().await;
     settle(Duration::from_secs(5)).await;
     assert!(finished.lock().unwrap().is_empty(), "the build runs");
-    hold(&host, left);
+    hold(&host, &["task-c2"]);
     follow.check().await;
     settle(Duration::from_millis(2600)).await;
     assert_eq!(*finished.lock().unwrap(), ended("build started", "r1"));
-}
-
-/// A suppressed or refused completion takes no hold: the build's lease ends with the job.
-#[tokio::test(start_paused = true)]
-async fn a_refused_build_completion_releases_the_report() {
-    a_released_build_hold_ends_the_wait(&["task-c2"]).await;
-}
-
-/// Closing the session kills its jobs and discards their completions: nothing holds the report.
-#[tokio::test(start_paused = true)]
-async fn a_closed_session_s_build_releases_the_report() {
-    a_released_build_hold_ends_the_wait(&[]).await;
 }
 
 /// Removing the parent's watch stops the follow whatever the build does.

@@ -86,7 +86,9 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
   useEffect(
     () =>
       retainDraftNames(
-        paneWorkspace.leaves.flatMap((leaf) => leaf.tabs).filter((tab): tab is NavigationSelection => tab.kind === 'new')
+        paneWorkspace.leaves
+          .flatMap((leaf) => leaf.tabs)
+          .filter((tab): tab is NavigationSelection => tab.kind === 'new')
       ),
     [paneWorkspace.leaves, retainDraftNames]
   );

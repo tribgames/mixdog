@@ -10,7 +10,6 @@ export interface QuitRequestWatchOptions {
   pid: number;
   /** Called once, after the request file is removed. */
   onQuit: (releasesCore: boolean) => void;
-  pollMs?: number;
   /** Test seams for a disk that does not answer. */
   readText?: (path: string) => Promise<string>;
   remove?: (path: string) => Promise<void>;
@@ -25,7 +24,6 @@ export function watchQuitRequest({
   path,
   pid,
   onQuit,
-  pollMs = QUIT_REQUEST_POLL_MS,
   readText = readUtf8,
   remove = removeForced,
 }: QuitRequestWatchOptions): () => void {
@@ -71,7 +69,7 @@ export function watchQuitRequest({
     void check().finally(() => {
       checking = false;
     });
-  }, pollMs);
+  }, QUIT_REQUEST_POLL_MS);
   timer.unref();
   return stop;
 }

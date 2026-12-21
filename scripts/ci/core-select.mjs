@@ -200,6 +200,9 @@ export function splitCfgTest(text) {
   return { product: product.join(''), tests: tests.join('\n') };
 }
 
+// A path named in a comment is prose, not a read.
+const withoutCommentLines = (text) => text.replace(/^[ \t]*\/\/.*$/gm, '');
+
 // One read of each crate's sources, split into what its tests alone compile and the rest.
 function crateTexts(root) {
   const texts = new Map();
@@ -213,10 +216,8 @@ function crateTexts(root) {
         const text = readFileSync(file, 'utf8');
         const inside = slash(relative(join(root, crate.dir), file));
         const split = TEST_ONLY.test(inside) ? { product: '', tests: text } : splitCfgTest(text);
-        // A path named in a comment is prose, not a read.
-        const prose = (part) => part.replace(/^[ \t]*\/\/.*$/gm, '');
-        product.push(prose(split.product));
-        tests.push(prose(split.tests));
+        product.push(withoutCommentLines(split.product));
+        tests.push(withoutCommentLines(split.tests));
         if (split.product) files.push({ path: slash(relative(root, file)), text: split.product });
         count += (text.match(/#\[\s*(?:[A-Za-z0-9_]+::)*(?:test|rstest|test_case)\b/g) ?? []).length;
       }
@@ -294,7 +295,7 @@ function crateReaders(root, crates) {
       const name = moduleDir ? posix.basename(moduleDir) : base.replace(/\.rs$/, '');
       const parentDir = moduleDir ? posix.dirname(moduleDir) : dir;
       const parents =
-        parentDir === src ? roots.map((name) => `${src}/${name}`) : [`${parentDir}.rs`, `${parentDir}/mod.rs`];
+        parentDir === src ? roots.map((rootFile) => `${src}/${rootFile}`) : [`${parentDir}.rs`, `${parentDir}/mod.rs`];
       const declares = new RegExp(`(?:^|[^\\w])mod\\s+${escapeRegExp(name)}\\s*;`);
       const product = [];
       let test = false;
@@ -699,8 +700,8 @@ export function storeInputs({ root, crates, stage, paths = stagePaths(stage), pa
 // the job may save under the reduced key.
 const DEV_LINKED_TESTS = 'native/core/crates/mixdog-core-session/src/session/tests/';
 // The sources the dev keys leave out: a test-named file, or a module its crate's tests alone compile (testModule) on the
-// conditions classifyChanges sets for one. A file no crate owns is not proved and stays in the key. dev-store.mjs still
-// refuses a build that compiled any of them.
+// conditions classifyChanges sets for one. A file no crate owns is not proved and stays in the key. dev-store.mjs refuses a
+// build that compiled any of them.
 export function devTestSources({ root, crates, metadata }) {
   const all = crates ?? readWorkspace({ root, metadata });
   const owner = ownerOf(all);

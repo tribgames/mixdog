@@ -106,7 +106,14 @@ test('a turn without tool work ends with its time and copy but no "Worked for"; 
 
 test('a turn steered after its tool calls keeps "Worked for" on the reply after the steer', async (t) => {
   const { root, document } = mount(t);
-  const end = (toolCount) => ({ kind: 'turndone', id: 'd1', status: 'complete', toolCount, elapsedMs: 3_000, at: endedAt });
+  const end = (toolCount) => ({
+    kind: 'turndone',
+    id: 'd1',
+    status: 'complete',
+    toolCount,
+    elapsedMs: 3_000,
+    at: endedAt,
+  });
   const steered = (toolCount) => [
     { kind: 'user', id: 'u1', text: 'go' },
     shell,

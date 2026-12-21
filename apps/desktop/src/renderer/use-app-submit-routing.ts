@@ -230,6 +230,7 @@ export function useAppSubmitRouting({
       promoteSelectionInLeaf,
       registerWorkspaceSelection,
       forgetDraftName,
+      freezeDraftName,
       resolvedDraftPrefsFor,
       stageCreatedSession,
     ]

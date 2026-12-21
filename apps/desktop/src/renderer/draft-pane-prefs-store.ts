@@ -269,7 +269,9 @@ export function readStoredDraftPaneEntries(): { rows: Array<[string, DraftPanePr
  *  fallback chrome until focused, then snapped to "Select model" because the
  *  freshly-seeded entry was empty. */
 export function writeStoredDraftPanePrefs(entries: Map<string, DraftPanePrefs>, last: DraftPanePrefs | null): void {
-  const rows = [...entries.entries()].slice(-PERSISTED_DRAFT_ENTRY_CAP).map(([key, { title: _title, ...prefs }]) => [key, prefs]);
+  const rows = [...entries.entries()]
+    .slice(-PERSISTED_DRAFT_ENTRY_CAP)
+    .map(([key, { title: _title, ...prefs }]) => [key, prefs]);
   window.localStorage.setItem(DRAFT_PANE_PREFS_KEY, JSON.stringify(rows));
   if (last) window.localStorage.setItem(LAST_NEW_TASK_PREFS_KEY, JSON.stringify(last));
 }

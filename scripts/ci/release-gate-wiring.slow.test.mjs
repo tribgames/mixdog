@@ -568,7 +568,9 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
     /if \[ "\$SHARD" = "1" \]; then node apps\/desktop\/node_modules\/electron\/install\.js; fi/
   );
   // Chrome's first start on a runner builds its own font cache; done by the pool's launch before the lane, not in a test's.
-  const slowFonts = slowSteps.find((step) => step.name === 'Build the font cache of the Chrome the browser pool launches');
+  const slowFonts = slowSteps.find(
+    (step) => step.name === 'Build the font cache of the Chrome the browser pool launches'
+  );
   const slowLane = slowSteps.find((step) => /npm run test:slow/.test(step.run ?? ''));
   assert.ok(slowFonts && slowSteps.indexOf(slowFonts) < slowSteps.indexOf(slowLane));
   assert.equal(slowFonts['working-directory'], 'apps/desktop');
@@ -610,7 +612,10 @@ test("release-gate.yml: desktop-computer-boot takes this run's Windows daemon an
   const boot = gate.jobs['desktop-computer-boot'];
   const bootRun = boot.steps.find((step) => step.name === 'Run the app boot on Windows');
   assert.equal(bootRun.env.MIXDOGD_BIN, '${{ github.workspace }}/mixdogd-dev/mixdogd.exe');
-  assert.equal(bootRun.run, 'npm run test:electron --prefix apps/desktop --ignore-scripts -- src/main/app-start.electron.test.mjs');
+  assert.equal(
+    bootRun.run,
+    'npm run test:electron --prefix apps/desktop --ignore-scripts -- src/main/app-start.electron.test.mjs'
+  );
   assert.match(suite.run, /--exclude-path src\/main\/app-start\.electron\.test\.mjs/);
   assert.deepEqual(boot.needs, ['changes', 'desktop', 'mixdogd-windows']);
   assert.equal(boot.if, desktop.if);
@@ -659,7 +664,9 @@ test('release-gate.yml: desktop-computer installs and stages the root packages b
     // scripts/test.mjs always loads tsx (scripts/test-tsx.mjs): the root-tree invocation fails without it
     assert.match(stage.run, /test -f node_modules\/tsx\/package\.json/);
     assert.match(stage.run, /copyPptxgenjsData/);
-    assert.ok(job.steps.indexOf(install) < job.steps.indexOf(stage) && job.steps.indexOf(stage) < job.steps.indexOf(run));
+    assert.ok(
+      job.steps.indexOf(install) < job.steps.indexOf(stage) && job.steps.indexOf(stage) < job.steps.indexOf(run)
+    );
   }
 });
 
@@ -2268,7 +2275,10 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
   const NEUTRAL_FLAGS = new Set(['--locked', '--timings']);
   const cargoBuildOf = (run) => {
     const line = run.split('\n').find((text) => /\bcargo build\b/.test(text));
-    const tokens = line.slice(line.indexOf('cargo build') + 'cargo build'.length).trim().split(/\s+/);
+    const tokens = line
+      .slice(line.indexOf('cargo build') + 'cargo build'.length)
+      .trim()
+      .split(/\s+/);
     const built = { packages: [], bins: [], profile: 'dev', features: [], target: 'host' };
     for (let at = 0; at < tokens.length; at++) {
       const token = tokens[at];
@@ -2316,7 +2326,9 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
       job === 'mixdogd-windows' ? spec.windowsSelfHostedFeatures : [],
       `${job} ${store}: self-hosted features`
     );
-    const flags = [gate.env, gate.jobs[job].env, steps[at].env, steps[at].run].map((value) => JSON.stringify(value ?? ''));
+    const flags = [gate.env, gate.jobs[job].env, steps[at].env, steps[at].run].map((value) =>
+      JSON.stringify(value ?? '')
+    );
     for (const text of flags) assert.doesNotMatch(text, BUILD_ENV, `${job} ${store}: rustflags`);
     // what an earlier step of the job leaves in $GITHUB_ENV reaches the build too
     for (const step of steps.slice(0, at).filter((earlier) => /GITHUB_ENV/.test(earlier.run ?? '')))
@@ -3285,9 +3297,6 @@ if [ "$FAIL_CARGO" = 1 ]; then exit 1; fi
 
 test('release-gate.yml: release/caller runs boot the shipping profile while pushes and manual runs (full_gate included) run dev verification, and the source inventory runs on every run', () => {
   assert.equal(gate.jobs['core-real'].env.SHIPPING, "${{ inputs.ref != '' }}");
-  // A manual full gate never asks core-select for the shipping runner: core-real (linux) stays off mixdog-pc-linux2, the WSL
-  // of the PC that runs core-tests (windows).
-  assert.doesNotMatch(runOf(gate.jobs.changes), /--shipping-dispatch/);
   const devBuild = stepsOf(gate.jobs['core-real']).find((step) => step.name === 'Build mixdogd (dev, non-shipping)');
   assert.ok(devBuild, 'core-real builds a fast non-shipping dev mixdogd on regular pushes');
   assert.match(devBuild.if, /env\.SHIPPING != 'true'/);

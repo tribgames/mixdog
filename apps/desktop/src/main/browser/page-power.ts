@@ -28,13 +28,15 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
   function refresh(guest: T): void {
     if (guest.isDestroyed()) return;
     const run = isActive(guest);
-    if (running.get(guest) !== run && guestTearingDown(guest)) {
-      // A page that survives its debugger's detach takes the change next turn.
-      if (!guestClosing(guest)) setImmediate(() => refresh(guest));
-    } else if (running.get(guest) !== run) {
-      running.set(guest, run);
-      if (!run) stoppedAt.set(guest, Date.now());
-      guest.setBackgroundThrottling(!run);
+    if (running.get(guest) !== run) {
+      if (guestTearingDown(guest)) {
+        // A page that survives its debugger's detach takes the change next turn.
+        if (!guestClosing(guest)) setImmediate(() => refresh(guest));
+      } else {
+        running.set(guest, run);
+        if (!run) stoppedAt.set(guest, Date.now());
+        guest.setBackgroundThrottling(!run);
+      }
     }
     if (!guest.isOffscreen()) return;
     const paint = needsPaint(guest);

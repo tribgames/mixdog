@@ -474,7 +474,11 @@ async function run() {
       const command = hangingCommand(guest).finally(releasePower);
       const refused = command.then(
         () => 'resolved',
-        () => captureViewportImage(guest, 10_000).then(() => 'captured', (error: Error) => error.message)
+        () =>
+          captureViewportImage(guest, 10_000).then(
+            () => 'captured',
+            (error: Error) => error.message
+          )
       );
       void cdp.detach(guest);
       assert.equal(guestTearingDown(guest), true, 'a detach marks the page for this turn');

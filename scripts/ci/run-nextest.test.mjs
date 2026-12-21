@@ -921,8 +921,7 @@ test('the full Windows gate starts groups in the first freed slot and waits for 
     const id = file.slice('junit.'.length, -'.xml'.length);
     const child = new EventEmitter();
     started.push(id);
-    if (id !== 'serial')
-      assert.equal(args[args.indexOf('--test-threads') + 1], id === 'groups' ? '2' : '5', id);
+    if (id !== 'serial') assert.equal(args[args.indexOf('--test-threads') + 1], id === 'groups' ? '2' : '5', id);
     active.set(id, (code = 0) => {
       active.delete(id);
       const failure = code ? '<failure type="test failure">boom</failure>' : '';
