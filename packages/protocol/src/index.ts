@@ -4410,7 +4410,12 @@ export type NewTaskDraft = { projectPath?: string, route?: ModelSelection, workf
 /**
  * Today's `DesktopNewTaskWorktree`.
  */
-worktree?: JsonValue, };
+worktree?: JsonValue,
+/**
+ * The name the user gave the draft: the task is created with it as the user's own title (`thread/name/set`'s), which no
+ * generated title replaces. Blank is no name.
+ */
+title?: string, };
 
 /**
  * One device's preferences (this PC under device id `pc`, a paired device under its client id).

@@ -568,6 +568,12 @@ test('orchestration modes cross the read/configure and new-task IPC boundaries',
   assert.throws(() => requiredNewTaskDraft({ orchestrationMode: 'invalid' }), /orchestrationMode is invalid/);
 });
 
+test('a new task draft carries the name the user gave it; a blank name is none', () => {
+  assert.deepEqual(requiredNewTaskDraft({ title: '  Release plan ' }), { title: 'Release plan' });
+  assert.deepEqual(requiredNewTaskDraft({ title: '   ' }), {});
+  assert.throws(() => requiredNewTaskDraft({ title: 7 }), /title must be a string/);
+});
+
 test('git branch validation trims surrounding whitespace without weakening rejection rules', () => {
   assert.equal(requiredGitBranchName('\t feature/topic \n'), 'feature/topic');
   assert.equal(requiredGitBranchName(` ${'x'.repeat(512)} `), 'x'.repeat(512));

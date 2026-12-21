@@ -82,6 +82,7 @@ export function usePaneTabClose({
   setRequestedSessionId,
   setComposerFocusRequest,
   lastSessionStorageKey,
+  forgetDraftName,
 }: {
   paneWorkspace: PaneWorkspace;
   /** The pane docks: a tab's dirty side files are confirmed before it closes. */
@@ -101,6 +102,8 @@ export function usePaneTabClose({
   setRequestedSessionId: Dispatch<SetStateAction<string>>;
   setComposerFocusRequest: Dispatch<SetStateAction<number>>;
   lastSessionStorageKey: string;
+  /** Drops the name of a draft whose tab closed. */
+  forgetDraftName(draft: Extract<WorkspaceTab['selection'], { kind: 'new' }>): void;
 }) {
   const [pendingUnsavedCloses, setPendingUnsavedCloses] = useState<PendingUnsavedClose[]>([]);
   const pendingUnsavedClose = pendingUnsavedCloses[0] ?? null;
@@ -117,6 +120,8 @@ export function usePaneTabClose({
       }
       if (tab.selection.kind === 'terminal') void disposeTerminalPane(tab.selection.id);
       if (tab.selection.kind === 'browser') void window.mixdogDesktop?.browserReleasePage?.(tab.selection.id);
+      // A sole New task pane stays open when closed, so the layout sweep never sees its draft leave.
+      if (tab.selection.kind === 'new') forgetDraftName(tab.selection);
       setTabs((current) => current.filter((item) => item.key !== tab.key));
     }
     paneWorkspace.closeTab(leafId, tab.key);

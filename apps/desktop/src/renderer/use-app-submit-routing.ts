@@ -50,6 +50,8 @@ export function useAppSubmitRouting({
   clearNewTaskPreferences,
   setNewTaskDeferred,
   stageCreatedSession,
+  forgetDraftName,
+  freezeDraftName,
   activateSelection,
   promoteSelectionInLeaf,
   registerWorkspaceSelection,
@@ -64,6 +66,8 @@ export function useAppSubmitRouting({
   clearNewTaskPreferences(target?: NavigationSelection): void;
   setNewTaskDeferred(value: boolean): void;
   stageCreatedSession(session: DesktopSessionSummary): void;
+  forgetDraftName(draft: NavigationSelection): void;
+  freezeDraftName(draft: NavigationSelection, frozen: boolean): void;
   activateSelection(selection: NavigationSelection, title: string, replaceKey?: string): void;
   promoteSelectionInLeaf(leafId: string, selection: NavigationSelection, replaceKey?: string): void;
   registerWorkspaceSelection(selection: NavigationSelection, title: string, replaceKey?: string): void;
@@ -124,6 +128,8 @@ export function useAppSubmitRouting({
         navigationKey(selectionRef.current) === draftKey;
       let startedSessionId = '';
       let accepted: unknown;
+      // The name the task starts with; renaming the draft waits until the send settles.
+      let sentTitle = '';
       const submittedProjectPath =
         routeSelection.kind === 'new' ? effectiveDraftProjectPath(draftPrefs?.projectPath || '') : '';
       if (routeSelection.kind === 'new') {
@@ -133,18 +139,21 @@ export function useAppSubmitRouting({
         // prompt joins that engine queue instead of minting a second session.
         if (draftSessionId) return await host.submitToSession(draftSessionId, content, options);
         const settleDraftSession = claimDraftSubmission(draftKey);
+        freezeDraftName(routeSelection, true);
         // The draft's "Worktree" choice rides with its first prompt; it is
         // given back when the task was not started, so a retry keeps it.
         try {
-          const result = (await sendDraftWithWorktreeIntent(draftPrefsKey, (choice) =>
-            host.submitNewTask(content, options, {
+          const result = (await sendDraftWithWorktreeIntent(draftPrefsKey, (choice) => {
+            sentTitle = resolvedDraftPrefsFor(draftPrefsKey).title || '';
+            return host.submitNewTask(content, options, {
               ...(submittedProjectPath ? { projectPath: submittedProjectPath } : {}),
               ...(draftRoute ? { route: draftRoute } : {}),
               ...(draftPrefs?.workflow?.id ? { workflowId: draftPrefs.workflow.id } : {}),
               ...(draftPrefs?.orchestrationMode ? { orchestrationMode: draftPrefs.orchestrationMode } : {}),
               ...(choice ? { worktree: choice } : {}),
-            })
-          )) ?? { accepted: false, sessionId: '', snapshot: null };
+              ...(sentTitle ? { title: sentTitle } : {}),
+            });
+          })) ?? { accepted: false, sessionId: '', snapshot: null };
           accepted = result.accepted;
           startedSessionId = result.accepted ? String(result.sessionId || '') : '';
           if (result.accepted && !startedSessionId) {
@@ -158,12 +167,15 @@ export function useAppSubmitRouting({
             seedCreatedSessionLane(startedSessionId, result.snapshot);
             // The composer of this draft hands its late chips to exactly this session.
             noteDraftPromotion(draftPrefsKey, startedSessionId);
+            // The name went to the task; the draft key may be reused (the "default" draft).
+            forgetDraftName(routeSelection);
           }
           if (result.accepted && draftStillSelected()) {
             clearNewTaskPreferences(routeSelection);
             setNewTaskDeferred(false);
           }
         } finally {
+          freezeDraftName(routeSelection, false);
           settleDraftSession(startedSessionId);
         }
       } else if (routeSelection.kind === 'session') {
@@ -174,13 +186,14 @@ export function useAppSubmitRouting({
       if (accepted === true) {
         if (routeSelection.kind === 'new' && draftRouteStillExists()) {
           if (startedSessionId) {
-            const title = promptTitle(content, options?.displayText || '') || 'New task';
+            const preview = promptTitle(content, options?.displayText || '') || 'New task';
+            const title = sentTitle || preview;
             const sessionSelection = { kind: 'session', id: startedSessionId } as const;
             const submittedAt = Number(options?.submittedAt);
             const activityAt = Number.isFinite(submittedAt) && submittedAt > 0 ? submittedAt : Date.now();
             stageCreatedSession({
               id: startedSessionId,
-              preview: title,
+              preview,
               title,
               updatedAt: activityAt,
               activityAt,
@@ -216,6 +229,7 @@ export function useAppSubmitRouting({
       effectiveDraftProjectPath,
       promoteSelectionInLeaf,
       registerWorkspaceSelection,
+      forgetDraftName,
       resolvedDraftPrefsFor,
       stageCreatedSession,
     ]

@@ -24,7 +24,23 @@ export type DraftPanePrefs = {
   modelSelection: DesktopModelSelection | null;
   workflow: DesktopWorkflowState | null;
   orchestrationMode?: DesktopOrchestrationMode | null;
+  /** The name the user gave this draft. Held in memory only: a reload or a
+   *  phone relaunch starts the draft unnamed, so a stale name never lands on
+   *  another task. Never seeds the next task. */
+  title?: string | null;
 };
+
+/** The app's per-draft entries (useDraftPanePreferences), read where a draft's
+ *  name must count as the user's work outside that hook (single-tab replacement). */
+let liveDraftEntries: ReadonlyMap<string, DraftPanePrefs> = new Map();
+
+export function bindLiveDraftEntries(entries: ReadonlyMap<string, DraftPanePrefs>): void {
+  liveDraftEntries = entries;
+}
+
+export function draftHasName(draftKey: string): boolean {
+  return Boolean(liveDraftEntries.get(draftKey)?.title);
+}
 
 /** What a draft actually paints and submits: the project is resolved.
  *  `modelSelection` is what the composer paints; `explicitModelSelection` is
@@ -253,10 +269,8 @@ export function readStoredDraftPaneEntries(): { rows: Array<[string, DraftPanePr
  *  fallback chrome until focused, then snapped to "Select model" because the
  *  freshly-seeded entry was empty. */
 export function writeStoredDraftPanePrefs(entries: Map<string, DraftPanePrefs>, last: DraftPanePrefs | null): void {
-  window.localStorage.setItem(
-    DRAFT_PANE_PREFS_KEY,
-    JSON.stringify([...entries.entries()].slice(-PERSISTED_DRAFT_ENTRY_CAP))
-  );
+  const rows = [...entries.entries()].slice(-PERSISTED_DRAFT_ENTRY_CAP).map(([key, { title: _title, ...prefs }]) => [key, prefs]);
+  window.localStorage.setItem(DRAFT_PANE_PREFS_KEY, JSON.stringify(rows));
   if (last) window.localStorage.setItem(LAST_NEW_TASK_PREFS_KEY, JSON.stringify(last));
 }
 
@@ -323,6 +337,7 @@ export function resolveDraftPrefs({
     explicitModelSelection: entry?.modelSelection ?? null,
     workflow: entry?.workflow ?? last?.workflow ?? null,
     orchestrationMode: entry?.orchestrationMode ?? last?.orchestrationMode ?? null,
+    ...(entry?.title ? { title: entry.title } : {}),
   };
 }
 

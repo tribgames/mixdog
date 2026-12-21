@@ -6,11 +6,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 
 use async_trait::async_trait;
+use mixdog_core_api::Reply;
+use mixdog_core_api::ThreadDirectory;
 use mixdog_core_api::ThreadHandle;
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::call::CoreRequest;
 use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::Method;
+use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::ThreadItem;
 use mixdog_rt::CancellationToken;
 use serde_json::Value;
@@ -34,7 +37,6 @@ use super::testing::Rig;
 use super::testing::awaiting;
 use super::tests::caught_up;
 use super::tests::idle;
-use super::tests::start_thread;
 use super::tests::turn;
 use crate::eventually_on;
 
@@ -47,6 +49,8 @@ struct Flags {
     output: AtomicBool,
     /// The run was about to end.
     ended: AtomicBool,
+    /// The first prompt scheduled a title ([`Play::Offer`]).
+    scheduled: AtomicBool,
 }
 
 /// One request of the title model, held until the test answers it.
@@ -92,6 +96,8 @@ enum Play {
     Output { started: bool, hold: bool },
     /// Schedules the first title, then ends without output.
     Quiet,
+    /// Offers the first prompt to the title controller, notes whether it scheduled a title, and ends.
+    Offer,
     /// Answers the prompt with an assistant row.
     Answer,
 }
@@ -108,6 +114,11 @@ struct World {
 }
 
 async fn world(play: Play) -> World {
+    world_started(play, json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" })).await
+}
+
+/// A world whose thread is started with `start` as the `thread/start` params.
+async fn world_started(play: Play, start: Value) -> World {
     let rig = Rig::new();
     let (flags, hold) = (Arc::new(Flags::default()), Arc::new(tokio::sync::Notify::new()));
     let (asked_tx, asked) = mpsc::unbounded_channel();
@@ -132,7 +143,13 @@ async fn world(play: Play) -> World {
                 return RunOutcome::Completed(Default::default());
             }
             let prompt = json!({ "role": "user", "content": run.input_body.get("content").cloned().unwrap_or(Value::Null) });
-            assert!(run.port.schedule_title(&run.header, &[], Some(&prompt)), "the first prompt schedules its title");
+            let scheduled = run.port.schedule_title(&run.header, &[], Some(&prompt));
+            if let Play::Offer = play {
+                flags.scheduled.store(scheduled, SeqCst);
+                flags.ended.store(true, SeqCst);
+                return RunOutcome::Completed(Default::default());
+            }
+            assert!(scheduled, "the first prompt schedules its title");
             if let Play::Output { started, hold: held } = play {
                 flags.output.store(true, SeqCst);
                 if started {
@@ -157,7 +174,9 @@ async fn world(play: Play) -> World {
     let mut parts = rig.deps_parts(rig.store.clone());
     parts.titles = Some(Arc::new(TitleHooks::new(SessionTitles::new(deps))));
     let directory = SessionDirectory::new(Arc::new(parts));
-    let handle = start_thread(&directory).await;
+    let reply = directory.request(super::tests::request("thread/start", start, "op-start")).await.expect("thread/start");
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let handle = directory.handle(&ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"))).expect("loaded");
     World { _rig: rig, _directory: directory, handle, flags, hold, asked, promoted, lines }
 }
 
@@ -284,6 +303,38 @@ async fn a_finished_or_locked_sessions_turn_end_reads_nothing() {
         world.settled_turn("op-1").await;
         assert_eq!(world.title_reads(), 0, "{done}: the turn's end read the session");
         assert!(world.asked.try_recv().is_err(), "{done}: the model was asked");
+    }
+}
+
+/// A task started from a draft the user named carries that name as its own title from its creation, locked as a rename leaves
+/// it, and its first turn titles nothing; a blank draft name is no name, and the first turn titles the session as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_name_is_the_new_tasks_locked_user_title() {
+    for (name, kept) in [("  Release checklist  ", Some("Release checklist")), (" \u{a0} ", None)] {
+        let start = json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws", "draft": { "title": name } });
+        let mut world = world_started(Play::Offer, start).await;
+        let titled = |world: &World| {
+            let header = world.handle.cell.header.load();
+            ["title", "titleLocked", "titleSource"].map(|key| header.get(key).cloned())
+        };
+        let locked = kept.map(|title| [Some(json!(title)), Some(json!(true)), Some(json!("user"))]);
+        if let Some(locked) = &locked {
+            assert_eq!(&titled(&world), locked, "{name:?}: the created header");
+        } else {
+            assert_eq!(titled(&world)[1..], [None::<Value>, None], "{name:?}: a blank name locks nothing");
+        }
+        world.settled_turn("op-1").await;
+        assert_eq!(world.flags.scheduled.load(SeqCst), kept.is_none(), "{name:?}: whether the first prompt scheduled a title");
+        match &locked {
+            Some(locked) => {
+                assert_eq!(&titled(&world), locked, "{name:?}: the title after the first turn");
+                assert!(world.asked.try_recv().is_err(), "{name:?}: the title model was asked");
+            }
+            None => {
+                let _ = world.asked().await.answer.send(Ok("Parser crash fix".into()));
+                assert_eq!(world.promoted().await.2, "first", "{name:?}: the first turn titles the session");
+            }
+        }
     }
 }
 

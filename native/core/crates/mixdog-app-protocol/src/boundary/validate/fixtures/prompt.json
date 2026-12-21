@@ -30826,11 +30826,24 @@
    "kind": "task",
    "opId": "0190f3c2-7a31-7c00-8000-000000000900",
    "draft": {
-    "title": "x"
+    "name": "x"
    }
   },
   "path": "/draft",
   "expected": "new task draft contains an unsupported field."
+ },
+ {
+  "case": "draft title control character",
+  "method": "thread/start",
+  "params": {
+   "kind": "task",
+   "opId": "0190f3c2-7a31-7c00-8000-000000000900",
+   "draft": {
+    "title": "a\u0007b"
+   }
+  },
+  "path": "/draft/title",
+  "expected": "title is invalid."
  },
  {
   "case": "draft proto key",

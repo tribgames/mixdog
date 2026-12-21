@@ -270,6 +270,10 @@ impl SessionDirectory {
             };
             header.insert("desktopSession".into(), classified);
         }
+        // The name the user gave the draft is the task's own title from its creation on, as a rename would leave it.
+        if let Some(raw) = params.draft.as_ref().and_then(|draft| draft.title.as_deref()).filter(|raw| !control && !mixdog_js::js_trim(raw).is_empty()) {
+            super::super::actor::user_titled_keys(&mut header, super::super::actor::user_title(raw)?, now);
+        }
         // Node's `sessionOptions` always applies: with no options a Lead is `full`, denied the goal tools.
         super::super::session_options::write_header(&params.session.clone().unwrap_or_default(), &mut header);
         Ok(header)

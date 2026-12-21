@@ -8,6 +8,7 @@ import { navigationKey } from './text-format';
 import { isAgentChatSession } from './agent-chat-mode';
 import { isMobileRemoteSurface } from './mobile-surface';
 import { composerScopeHasContent } from './composer-draft';
+import { draftHasName } from './draft-pane-prefs-store';
 import { getSessionTabMode } from './session-tab-mode';
 import {
   activateTabInPaneLeaf,
@@ -69,21 +70,22 @@ function isSoleNewTaskPane(layout: PaneNode, leafId: string): boolean {
 
 type DraftSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
 
-/** A draft someone typed into: single-tab mode keeps it open behind. */
-function draftHasComposerText(draft: DraftSelection): boolean {
-  return composerScopeHasContent(`draft:${draft.draftId || 'default'}`);
+/** A draft someone typed into or named: single-tab mode keeps it open behind. */
+function draftHoldsWork(draft: DraftSelection): boolean {
+  const draftKey = draft.draftId || 'default';
+  return composerScopeHasContent(`draft:${draftKey}`) || draftHasName(draftKey);
 }
 
 /** Single-tab mode: the conversation in front of `leaf` (its session, or a
- *  draft with nothing typed) that a session or draft opened there takes the
- *  place of, so the pane keeps one conversation; with another kind of tab in
- *  front, the conversation behind it. '' when `leaf` already holds the view or
- *  has no such conversation (only a typed draft, which stays open behind).
- *  A replaced session keeps running. */
+ *  draft with nothing typed and no name) that a session or draft opened there
+ *  takes the place of, so the pane keeps one conversation; with another kind of
+ *  tab in front, the conversation behind it. '' when `leaf` already holds the
+ *  view or has no such conversation (only a draft with work, which stays open
+ *  behind). A replaced session keeps running. */
 function singleTabFrontConversation(
   leaf: PaneLeaf,
   selection: WorkspaceSelection,
-  draftHasContent: (draft: DraftSelection) => boolean = draftHasComposerText
+  draftHasContent: (draft: DraftSelection) => boolean = draftHoldsWork
 ): string {
   if (selection.kind !== 'session' && selection.kind !== 'new') return '';
   const key = navigationKey(selection);
@@ -104,7 +106,7 @@ export function singleTabReplaceKey(
   leaves: readonly PaneLeaf[],
   focusedLeafId: string,
   selection: WorkspaceSelection,
-  draftHasContent: (draft: DraftSelection) => boolean = draftHasComposerText
+  draftHasContent: (draft: DraftSelection) => boolean = draftHoldsWork
 ): string {
   const key = navigationKey(selection);
   if (leaves.some((leaf) => leaf.tabs.some((tab) => navigationKey(tab) === key))) return '';

@@ -17,6 +17,7 @@ import { useTabStripReveal } from './use-tab-strip-reveal';
 import { calculateChromeTabWidths, type TabMenuAnchor, type SetTabMenu, tabMenuAnchorAt } from './workspace-tab-layout';
 import { requestTerminalFocus } from './terminal-command-request';
 import {
+  type TabRename,
   useNewTaskTap,
   useTabMenuDismiss,
   useTabMotion,
@@ -24,7 +25,7 @@ import {
   useTabRunWidth,
   useTabStripDrag,
 } from './workspace-tab-strip-state';
-import { SingleTabTitle, titledTab } from './workspace-single-tab-title';
+import { CompactTitleField, SingleTabTitle, titledTab } from './workspace-single-tab-title';
 import { prefetchTabSurface, WorkspaceTabCell } from './workspace-tab-cell';
 import { workspaceTabContextMenu } from './workspace-tab-context-menu';
 import { compactTitleGlyph } from './workspace-tab-glyphs';
@@ -53,6 +54,8 @@ interface WorkspaceTabStripProps {
   onPinTab?(tab: WorkspaceTab): void;
   /** Session tabs rename in place on double-click (same commit rules as the sidebar row). */
   onRenameSession?(sessionId: string, title: string): unknown;
+  /** A New task draft's tab takes a name the same ways before its first prompt; blank drops it. */
+  onRenameDraft?(draft: Extract<WorkspaceTab['selection'], { kind: 'new' }>, title: string): void;
   /** The single-tab title's menu adds or removes the session's favorite. */
   onFavoriteSession?(sessionId: string, favorite: boolean): Promise<void>;
   onNewTask(): void;
@@ -104,6 +107,7 @@ export function workspaceMobileTabPill({
   pendingNewTask,
   setTabMenu,
   onSelectTab,
+  tabRename,
 }: {
   onSelectTab(tab: WorkspaceTab): void;
   tabs: WorkspaceTab[];
@@ -114,9 +118,15 @@ export function workspaceMobileTabPill({
   pendingNewTask: boolean;
   /** The tab menu on a right-click; absent, the pill has none. */
   setTabMenu?: SetTabMenu;
+  /** The tab menu's Rename turns the pill into the name field. */
+  tabRename?(tab: WorkspaceTab): TabRename | null;
 }) {
   const activeTab = titledTab(tabs, activeKey, pendingNewTask);
   const working = !pendingNewTask && tabIsWorking(activeTab, true, activeBusy, workingSessionIds);
+  const rename = activeTab && !pendingNewTask ? (tabRename?.(activeTab) ?? null) : null;
+  if (activeTab && rename?.draft != null) {
+    return <CompactTitleField tab={activeTab} rename={rename} glyph={compactTitleGlyph(activeTab, working)} />;
+  }
   return (
     <button
       type="button"
@@ -158,13 +168,14 @@ export function WorkspaceTabStrip({
   onReorderTab,
   onPinTab,
   onRenameSession,
+  onRenameDraft,
   onFavoriteSession,
   sessions,
   onNewTask,
   single = false,
   onClosePane,
 }: WorkspaceTabStripProps) {
-  const tabRename = useTabRename(onRenameSession);
+  const tabRename = useTabRename(onRenameSession, onRenameDraft);
   // The strip's owner hands fresh handlers on every App commit; the cells
   // call them through these, so an unchanged tab skips the commit.
   const selectTabEvent = useStableEvent(onSelectTab);
@@ -292,6 +303,7 @@ export function WorkspaceTabStrip({
           pendingNewTask: newTaskPending,
           setTabMenu,
           onSelectTab: selectTab,
+          tabRename,
         })}
       {single && !mobile && (
         // The tab menu stays off: its Close Others would reach tabs the pane does not show.
@@ -411,6 +423,8 @@ export function WorkspaceTabStrip({
           close: closeTabMenu,
           onCloseTab,
           onPinTab,
+          tabRename,
+          sessions,
         })}
       {/* Keep the pane's three-control corner zone even when this surface
             owns no controls (for example Studio or a file). Tabs and + must

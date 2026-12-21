@@ -181,13 +181,20 @@ fn project_update(params: &Map<String, Value>) -> Verdict {
 }
 
 fn thread_name_set(params: &Map<String, Value>) -> Verdict {
-    let Some(title) = params.get("title") else { return Ok(()) };
+    match params.get("title") {
+        Some(title) => session_title(title, "/title"),
+        None => Ok(()),
+    }
+}
+
+/// `sessionDisplayName`: a session title the user gives, at `path`.
+pub(super) fn session_title(title: &Value, path: &str) -> Verdict {
     let Value::String(text) = title else {
-        return Err(refuse("/title", "title must be a string."));
+        return Err(refuse(path, "title must be a string."));
     };
     let text = js_trim(text);
     if text.is_empty() || utf16_len(text) > SESSION_TITLE_MAX || has_control_character(text) {
-        return Err(refuse("/title", "title is invalid."));
+        return Err(refuse(path, "title is invalid."));
     }
     Ok(())
 }

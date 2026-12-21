@@ -69,7 +69,7 @@ pub fn model_selection(selection: &mut ModelSelection) {
 /// `requiredNewTaskDraft`'s copy: the project path and the workflow id trimmed, the route as [`model_selection`], and the
 /// worktree as [`new_task_worktree`].
 pub fn new_task_draft(draft: &mut NewTaskDraft) {
-    for text in [&mut draft.project_path, &mut draft.workflow_id] {
+    for text in [&mut draft.project_path, &mut draft.workflow_id, &mut draft.title] {
         *text = text.take().map(|text| js_trim(&text).to_owned());
     }
     if let Some(route) = &mut draft.route {

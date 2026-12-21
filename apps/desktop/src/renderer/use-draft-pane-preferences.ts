@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { DesktopModelSelection, DesktopOrchestrationMode, DesktopWorkflowState } from '../shared/contract';
+import { sessionDisplayName } from '../main/ipc-validation';
 import type { NavigationSelection } from './navigation';
 import type { Snapshot } from './desktop-types';
 import { mergeRoutePreference, routePreferenceStore } from './app-route-preference';
@@ -7,6 +8,7 @@ import { navigationKey } from './text-format';
 import {
   type DraftPanePrefs,
   type ResolvedDraftPrefs,
+  bindLiveDraftEntries,
   emptyDraftPanePrefs,
   rememberSnapshotModelSeed,
   resolveDraftPrefs,
@@ -54,6 +56,7 @@ export function useDraftPanePreferences({
     setWorkflow: setNewTaskWorkflow,
   } = focused;
   const draftPanePrefs = useRef(new Map<string, DraftPanePrefs>());
+  bindLiveDraftEntries(draftPanePrefs.current);
   const [, setDraftPrefsVersion] = useState(0);
   const repaintDrafts = useCallback(() => setDraftPrefsVersion((value) => value + 1), []);
   // The LAST staged model/workflow/project (any draft, persisted): every NEW
@@ -132,6 +135,70 @@ export function useDraftPanePreferences({
       repaintDrafts();
     },
     [persistDraftPanePrefs, repaintDrafts, selectionRef]
+  );
+  const draftTitleFor = useCallback(
+    (draft: NavigationSelection): string => draftPanePrefs.current.get(focusedDraftKey(draft))?.title ?? '',
+    []
+  );
+  // Drafts whose first prompt is being sent: the user cannot rename them until the send settles.
+  const frozenDraftNames = useRef(new Set<string>());
+  const setDraftName = useCallback(
+    (draftKey: string, name: string) => {
+      const entry = draftPanePrefs.current.get(draftKey);
+      if ((entry?.title ?? '') === name) return;
+      draftPanePrefs.current.set(draftKey, { ...(entry ?? emptyDraftPanePrefs()), title: name || null });
+      repaintDrafts();
+    },
+    [repaintDrafts]
+  );
+  /** Names the draft before its first prompt; a blank name drops it, and a
+   *  name a session title may not have (sessionDisplayName) is refused. The
+   *  name lives in memory only (writeStoredDraftPanePrefs leaves it out). */
+  const renameDraft = useCallback(
+    (draft: NavigationSelection, title: string) => {
+      const draftKey = focusedDraftKey(draft);
+      if (!draftKey || frozenDraftNames.current.has(draftKey)) return;
+      let name = '';
+      if (title.trim()) {
+        try {
+          name = sessionDisplayName(title);
+        } catch {
+          return;
+        }
+      }
+      setDraftName(draftKey, name);
+    },
+    [setDraftName]
+  );
+  /** Drops a draft's name when it went to its task or the tab closed, even mid-send. */
+  const forgetDraftName = useCallback(
+    (draft: NavigationSelection) => {
+      const draftKey = focusedDraftKey(draft);
+      if (draftKey) setDraftName(draftKey, '');
+    },
+    [setDraftName]
+  );
+  /** Holds a draft's name while its first prompt is sent, and releases it after. */
+  const freezeDraftName = useCallback((draft: NavigationSelection, frozen: boolean) => {
+    const draftKey = focusedDraftKey(draft);
+    if (!draftKey) return;
+    if (frozen) frozenDraftNames.current.add(draftKey);
+    else frozenDraftNames.current.delete(draftKey);
+  }, []);
+  /** A draft's name lives only while its tab is open: however a draft tab
+   *  left every pane (closed, replaced, promoted), its name goes with it. */
+  const retainDraftNames = useCallback(
+    (openDrafts: readonly NavigationSelection[]) => {
+      const open = new Set(openDrafts.map(focusedDraftKey));
+      let changed = false;
+      for (const [draftKey, entry] of draftPanePrefs.current) {
+        if (!entry.title || open.has(draftKey)) continue;
+        draftPanePrefs.current.set(draftKey, { ...entry, title: null });
+        changed = true;
+      }
+      if (changed) repaintDrafts();
+    },
+    [repaintDrafts]
   );
   // Hydrate BEFORE the focused-draft restore effect below (declaration order).
   useHydrateDraftPrefs({
@@ -285,6 +352,7 @@ export function useDraftPanePreferences({
   return {
     clearNewTaskPreferences,
     draftPanePrefs,
+    draftTitleFor,
     inheritedDraftPrefs,
     lastNewTaskPrefs,
     newTaskDeferred,
@@ -294,8 +362,12 @@ export function useDraftPanePreferences({
     newTaskOrchestrationMode: activeDraftKey ? resolvedDraftPrefsFor(activeDraftKey).orchestrationMode : null,
     persistDraftPanePrefs,
     rememberSessionRouteForNextTask,
+    renameDraft,
+    forgetDraftName,
+    freezeDraftName,
     resetNewTaskDraft,
     resolvedDraftPrefsFor,
+    retainDraftNames,
     setDraftPrefsVersion,
     setNewTaskDeferred,
     stageNewTaskModelSelection,

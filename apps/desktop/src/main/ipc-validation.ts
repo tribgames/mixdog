@@ -381,7 +381,7 @@ const SUBMIT_OPTION_KEYS = new Set([
   'kickoff',
 ]);
 const ABORT_OPTION_KEYS = new Set(['restorePrompt', 'submissionId']);
-const NEW_TASK_DRAFT_KEYS = new Set(['projectPath', 'route', 'workflowId', 'orchestrationMode', 'worktree']);
+const NEW_TASK_DRAFT_KEYS = new Set(['projectPath', 'route', 'workflowId', 'orchestrationMode', 'worktree', 'title']);
 const MODEL_SELECTION_KEYS = new Set([
   'provider',
   'model',
@@ -1264,12 +1264,18 @@ export function requiredNewTaskDraft(value: unknown): DesktopNewTaskDraft {
       worktree.create = record.create;
     }
   }
+  let title = '';
+  if (input.title !== undefined) {
+    if (typeof input.title !== 'string') throw new TypeError('title must be a string.');
+    if (input.title.trim()) title = sessionDisplayName(input.title);
+  }
   return {
     ...(projectPath ? { projectPath } : {}),
     ...(route ? { route } : {}),
     ...(workflowId ? { workflowId } : {}),
     ...(orchestrationMode !== undefined ? { orchestrationMode } : {}),
     ...(worktree ? { worktree } : {}),
+    ...(title ? { title } : {}),
   };
 }
 

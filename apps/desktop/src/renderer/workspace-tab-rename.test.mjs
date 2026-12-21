@@ -45,7 +45,11 @@ async function mount(tabs, calls) {
         onReorderTab() {},
         onPinTab: (tab) => calls.pinned.push(tab.key),
         onRenameSession: (id, title) => calls.renamed.push([id, title]),
+        ...(calls.draftRenamed
+          ? { onRenameDraft: (draft, title) => calls.draftRenamed.push([draft.draftId, title]) }
+          : {}),
         onNewTask() {},
+        sessions: [{ id: 's1', title: 'Old title', preview: '', updatedAt: 1, messageCount: 1 }],
       })
     )
   );
@@ -191,6 +195,94 @@ test("clicking a terminal tab focuses that tab's terminal", async () => {
   } finally {
     stop();
     clearTerminalFocusRequest();
+    await view.unmount();
+  }
+});
+
+const draftTab = { key: 'new:d1', title: 'New task', selection: { kind: 'new', draftId: 'd1' } };
+
+test('a New task draft tab names the draft on double-click; an emptied name drops it', async () => {
+  const calls = { pinned: [], renamed: [], draftRenamed: [] };
+  const view = await mount([draftTab, sessionTab], calls);
+  try {
+    const open = async () => {
+      await act(async () => dblclick(view.tab(draftTab.key).querySelector('.workspace-tab-main')));
+      return view.tab(draftTab.key).querySelector('.workspace-tab-title-input');
+    };
+    let input = await open();
+    assert.ok(input, 'rename field opens on the draft tab');
+    assert.equal(input.value, 'New task');
+    await act(async () => type(input, ' Release plan '));
+    await act(async () => key(input, 'Enter'));
+    assert.deepEqual(calls.draftRenamed, [['d1', 'Release plan']]);
+
+    input = await open();
+    await act(async () => type(input, '   '));
+    await act(async () => key(input, 'Enter'));
+    assert.deepEqual(calls.draftRenamed.at(-1), ['d1', '']);
+
+    input = await open();
+    await act(async () => type(input, 'Discarded'));
+    await act(async () => key(input, 'Escape'));
+    assert.equal(calls.draftRenamed.length, 2, 'Escape names nothing');
+    assert.deepEqual(calls.renamed, [], 'a draft never renames a session');
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('without a draft rename a New task tab opens no rename field', async () => {
+  const view = await mount([draftTab], { pinned: [], renamed: [] });
+  try {
+    await act(async () => dblclick(view.tab(draftTab.key).querySelector('.workspace-tab-main')));
+    assert.equal(view.host.querySelector('.workspace-tab-title-input'), null);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('the tab menu offers Rename on session and draft tabs and opens the same field', async () => {
+  const calls = { pinned: [], renamed: [], draftRenamed: [] };
+  // A sub-agent's session opened as a tab is not in the catalog: no rename reaches it.
+  const agentTab = { key: 'session:agent-1', title: 'worker', selection: { kind: 'session', id: 'agent-1' } };
+  const view = await mount([draftTab, sessionTab, fileTab, agentTab], calls);
+  const menuItems = () => [...document.querySelectorAll('[role="menu"] [role="menuitem"]')];
+  const openMenu = (tabKey) =>
+    act(async () =>
+      view
+        .tab(tabKey)
+        .dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10 }))
+    );
+  const rename = async (tabKey, title) => {
+    await openMenu(tabKey);
+    await act(async () =>
+      menuItems()
+        .find((item) => item.textContent === 'Rename')
+        .click()
+    );
+    assert.equal(menuItems().length, 0, 'choosing Rename closes the menu');
+    const input = view.tab(tabKey).querySelector('.workspace-tab-title-input');
+    assert.equal(document.activeElement, input, 'the field takes the caret');
+    await act(async () => type(input, title));
+    await act(async () => key(input, 'Enter'));
+  };
+  try {
+    await rename(draftTab.key, 'Release plan');
+    assert.deepEqual(calls.draftRenamed, [['d1', 'Release plan']]);
+    await rename(sessionTab.key, 'Renamed session');
+    assert.deepEqual(calls.renamed, [['s1', 'Renamed session']]);
+
+    for (const other of [fileTab, agentTab]) {
+      await openMenu(other.key);
+      assert.ok(menuItems().length > 0);
+      assert.equal(
+        menuItems().some((item) => item.textContent === 'Rename'),
+        false,
+        `${other.key} has no Rename`
+      );
+      await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
+    }
+  } finally {
     await view.unmount();
   }
 });

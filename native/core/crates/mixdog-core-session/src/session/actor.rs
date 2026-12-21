@@ -168,6 +168,8 @@ mod head_follow_tests;
 mod lifecycle;
 mod loop_state;
 mod mutation;
+pub(in crate::session) use mutation::user_title;
+pub(in crate::session) use mutation::user_titled_keys;
 mod offload_prune;
 mod owner_opens;
 mod producer;

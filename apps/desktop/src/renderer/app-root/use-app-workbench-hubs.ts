@@ -75,6 +75,8 @@ export function useAppWorkbenchHubs(
     closeTab,
     pinPaneTab,
     renameSession,
+    draftTitleFor: nav.draftTitleFor,
+    renameDraft: nav.renameDraft,
     favoriteSession,
     stripTrailing: (leaf) =>
       renderPaneDockStripTrailing(leaf, {

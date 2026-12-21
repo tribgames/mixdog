@@ -98,6 +98,66 @@ test('phone +: the pill names the new task on the tap, before the navigation com
   }
 });
 
+test('phone: the tab sheet’s Rename turns the pill into the name field, for a draft and a session', async () => {
+  const { restore, document, window } = installPhone();
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const { WorkspaceTabStrip } = await import('./WorkspaceTabStrip.tsx');
+    const session = { key: 'session:s1', title: 'Existing chat', selection: { kind: 'session', id: 's1' } };
+    const draft = { key: 'new:d1', title: 'New task', selection: { kind: 'new', draftId: 'd1' } };
+    const calls = { draftRenames: [], renames: [] };
+    document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+    const host = document.getElementById('root');
+    const root = createRoot(host);
+    const render = (activeKey) =>
+      act(async () =>
+        root.render(
+          React.createElement(WorkspaceTabStrip, {
+            tabs: [session, draft],
+            activeKey,
+            onSelectTab() {},
+            onCloseTab() {},
+            onReorderTab() {},
+            onPinTab() {},
+            onRenameSession: (id, title) => calls.renames.push([id, title]),
+            onRenameDraft: (selection, title) => calls.draftRenames.push([selection.draftId, title]),
+            onNewTask() {},
+            sessions: [{ id: 's1', title: 'Existing chat', preview: '', updatedAt: 1, messageCount: 1 }],
+          })
+        )
+      );
+    const rename = async (title) => {
+      const pill = host.querySelector('button.workspace-tab-compact-current');
+      await act(async () =>
+        pill.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      );
+      const sheet = document.querySelector('[role="menu"]');
+      assert.equal(sheet.hasAttribute('data-phone-sheet'), true, 'the long-press opens the tab sheet');
+      await act(async () =>
+        [...sheet.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Rename').click()
+      );
+      const field = host.querySelector('.workspace-tab-compact-title-input');
+      assert.ok(field, 'the pill turns into the name field');
+      assert.equal(document.activeElement, field);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(field, title);
+        field.dispatchEvent(new window.Event('input', { bubbles: true }));
+      });
+      await act(async () => field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      assert.equal(host.querySelector('.workspace-tab-compact-title-input'), null);
+    };
+    await render(draft.key);
+    await rename('Release plan');
+    assert.deepEqual(calls.draftRenames, [['d1', 'Release plan']]);
+    await render(session.key);
+    await rename('Launch checklist');
+    assert.deepEqual(calls.renames, [['s1', 'Launch checklist']]);
+    await act(async () => root.unmount());
+  } finally {
+    restore();
+  }
+});
+
 test('phone dock toggles press on the tap and hand the open to the shell as a transition', async () => {
   const { restore, document } = installPhone();
   try {

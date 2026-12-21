@@ -26,7 +26,11 @@ function scheduleComposerAutoFocus(
     const active = document.activeElement;
     // A rename editor (header or tab strip) opened by the same press that asked
     // for composer focus keeps the caret; stealing it would blur-commit the draft.
-    if (active?.matches('.session-header-title-input, .workspace-tab-title-input')) return;
+    if (
+      active?.matches('.session-header-title-input, .workspace-tab-title-input, .workspace-tab-compact-title-input')
+    ) {
+      return;
+    }
     if (preserveTyping && surfaceOwnsKeyboard(active)) return;
     target.focus({ preventScroll: true });
   }, 0);

@@ -72,6 +72,10 @@ pub struct NewTaskDraft {
     /// Today's `DesktopNewTaskWorktree`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<JsonValue>,
+    /// The name the user gave the draft: the task is created with it as the user's own title (`thread/name/set`'s), which no
+    /// generated title replaces. Blank is no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

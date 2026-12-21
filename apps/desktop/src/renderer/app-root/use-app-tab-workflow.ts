@@ -151,6 +151,7 @@ export function useAppTabWorkflow(
     setRequestedSessionId,
     setComposerFocusRequest,
     lastSessionStorageKey: LAST_SESSION_KEY,
+    forgetDraftName: nav.forgetDraftName,
   });
   const sideFileGuard = bindAppFrameSideFileGuard({
     sideFileGuardRef,

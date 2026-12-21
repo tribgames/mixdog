@@ -43,6 +43,7 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
             "/initialInput/options/pastedTexts/*/text",
             "/initialInput/options/goalCommand",
             "/initialInput/options/pastedImages/*/metadataText",
+            "/draft/title",
         ],
     ),
     (

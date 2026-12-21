@@ -2655,7 +2655,8 @@
     "request remoteHosts/rename /name",
     "request room/create /input/name",
     "request room/update /input/name",
-    "request thread/name/set /title"
+    "request thread/name/set /title",
+    "request thread/start /draft/title"
    ]
   },
   {

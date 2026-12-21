@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { DesktopSessionSummary } from '../shared/contract';
 import type { WorkspaceTab } from './nav-types';
@@ -18,8 +18,8 @@ export function titledTab(tabs: WorkspaceTab[], activeKey: string, pendingNewTas
   return tabs.find((tab) => tab.key === activeKey) ?? tabs[0];
 }
 
-/** The single-tab title's actions on a session, each the app's own: rename in
- *  place, favorite, and copies of the working directory and session id. */
+/** The single-tab title's actions, each the app's own: rename in place, and on
+ *  a session favorite and copies of the working directory and session id. */
 function singleTitleMenuItems(
   tab: WorkspaceTab,
   sessionId: string,
@@ -48,12 +48,58 @@ function singleTitleMenuItems(
     });
   }
   if (session?.cwd) items.push(copyMenuItem('copy-working-directory', t('Copy working directory'), session.cwd));
-  items.push(copyMenuItem('copy-session-id', t('Copy session ID'), sessionId));
+  if (sessionId) items.push(copyMenuItem('copy-session-id', t('Copy session ID'), sessionId));
   return items;
 }
 
-/** Desktop single-tab header: a session's title is a button (its glyph, its
- *  name and a ⌄) that opens the session's actions; Rename turns
+/** The compact title's in-place name field (the single-tab header and the
+ *  phone's pill): Enter saves, Escape keeps the old name, leaving it saves.
+ *  `onKeyboardEnd` runs when Enter or Escape closes it. */
+export function CompactTitleField({
+  tab,
+  rename,
+  glyph,
+  glyphKind,
+  onKeyboardEnd,
+}: {
+  tab: WorkspaceTab;
+  rename: TabRename;
+  glyph: ReactNode;
+  glyphKind?: string;
+  onKeyboardEnd?(): void;
+}) {
+  return (
+    <div className="workspace-tab-compact-current editing" data-glyph={glyphKind}>
+      {glyph}
+      <input
+        // biome-ignore lint/a11y/noAutofocus: the field opens from the menu's Rename and must take the caret.
+        autoFocus
+        className="workspace-tab-compact-title-input"
+        value={rename.draft ?? ''}
+        maxLength={100}
+        aria-label={t('Rename {{name}}', { name: tab.title })}
+        onFocus={(event) => event.currentTarget.select()}
+        onInput={(event) => rename.change(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            onKeyboardEnd?.();
+            rename.commit(tab);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            onKeyboardEnd?.();
+            rename.cancel();
+          }
+        }}
+        onBlur={() => rename.commit(tab)}
+      />
+    </div>
+  );
+}
+
+/** Desktop single-tab header: a session's or New task draft's title is a
+ *  button (its glyph, its name and a ⌄) that opens its actions; Rename turns
  *  the name into a field in place. A bot chat's title opens its profile; any
  *  other tab's title is plain text. */
 export function SingleTabTitle({
@@ -88,7 +134,8 @@ export function SingleTabTitle({
     !pendingNewTask && activeTab?.selection.kind === 'session' && isAgentChatSession(activeTab.selection.id);
   const sessionId =
     !pendingNewTask && !botChat && activeTab?.selection.kind === 'session' ? activeTab.selection.id : '';
-  const rename = sessionId && activeTab ? tabRename(activeTab) : null;
+  const draft = !pendingNewTask && activeTab?.selection.kind === 'new';
+  const rename = (sessionId || draft) && activeTab ? tabRename(activeTab) : null;
   const editing = rename?.draft != null;
   useEffect(() => {
     // A rename ended from the keyboard hands focus back to the title.
@@ -99,32 +146,15 @@ export function SingleTabTitle({
   const glyphKind = botChat ? 'face' : undefined;
   if (rename && activeTab && editing) {
     return (
-      <div className="workspace-tab-compact-current editing" data-glyph={glyphKind}>
-        {glyph}
-        <input
-          // biome-ignore lint/a11y/noAutofocus: the field opens from the menu's Rename and must take the caret.
-          autoFocus
-          className="workspace-tab-compact-title-input"
-          value={rename.draft ?? ''}
-          maxLength={100}
-          aria-label={t('Rename {{name}}', { name: activeTab.title })}
-          onFocus={(event) => event.currentTarget.select()}
-          onInput={(event) => rename.change(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            event.stopPropagation();
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              refocus.current = true;
-              rename.commit(activeTab);
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              refocus.current = true;
-              rename.cancel();
-            }
-          }}
-          onBlur={() => rename.commit(activeTab)}
-        />
-      </div>
+      <CompactTitleField
+        tab={activeTab}
+        rename={rename}
+        glyph={glyph}
+        glyphKind={glyphKind}
+        onKeyboardEnd={() => {
+          refocus.current = true;
+        }}
+      />
     );
   }
   const content = (
@@ -133,7 +163,7 @@ export function SingleTabTitle({
       <span>{activeTab?.title ?? ''}</span>
     </>
   );
-  if (!activeTab || (!sessionId && !botChat)) {
+  if (!activeTab || (!sessionId && !botChat && !(draft && rename))) {
     return (
       <div className="workspace-tab-compact-current" data-tooltip={activeTab?.title}>
         {content}

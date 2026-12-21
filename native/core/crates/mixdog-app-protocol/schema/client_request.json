@@ -7828,6 +7828,13 @@
             }
           ]
         },
+        "title": {
+          "description": "The name the user gave the draft: the task is created with it as the user's own title (`thread/name/set`'s), which no generated title replaces. Blank is no name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workflowId": {
           "type": [
             "string",

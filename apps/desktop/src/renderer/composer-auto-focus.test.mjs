@@ -125,3 +125,18 @@ test('window restoration does not focus the composer while its pane is transitio
     assert.equal(document.activeElement, document.body);
   });
 });
+
+test('a focus request leaves the caret in an open compact title field (single-tab header, phone pill)', async () => {
+  await withComposerFocusHarness(async ({ render, restoreWindowFocus }) => {
+    const field = document.createElement('input');
+    field.className = 'workspace-tab-compact-title-input';
+    document.body.append(field);
+    await render(props({ focusRequest: 1 }));
+    field.focus();
+    await render(props({ focusRequest: 2 }));
+    assert.equal(document.activeElement, field, 'naming a draft keeps the caret');
+    restoreWindowFocus();
+    await render(props({ focusRequest: 2 }));
+    assert.equal(document.activeElement, field);
+  });
+});

@@ -16,6 +16,12 @@ import { isOpen, type OpenMap } from './sidebar-open-state';
 import { copyTextToClipboard } from './text-format';
 import { useStableEvent } from './use-stable-event';
 
+/** A bot's home chat and a room's log are named by the bot / room: a session
+ *  title edit would be overwritten (and is wrong), so they offer no Rename. */
+export function sessionOffersRename(sessionId: string): boolean {
+  return !agentIdOfHomeSession(sessionId) && !roomIdOfSession(sessionId);
+}
+
 type MenuPoint = { x: number; y: number };
 type ProjectRename = { key: string; draft: string; original: string };
 
@@ -153,10 +159,8 @@ export function sessionMenuItems(
     });
   }
   const renameGroupStart = items.length;
-  // A bot's home chat and a room's log are named by the bot / room: a session
-  // title edit would be overwritten (and is wrong), so they offer no Rename
-  // here — the bot / room rows rename the real thing. Only archived ones list.
-  if (!agentIdOfHomeSession(session.id) && !roomIdOfSession(session.id)) {
+  // The bot / room rows rename a home chat or room log; only archived ones list here.
+  if (sessionOffersRename(session.id)) {
     items.push({
       id: 'rename',
       label: t('Rename'),

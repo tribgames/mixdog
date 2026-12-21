@@ -87,6 +87,7 @@ async function mounted({ leaves, focusedLeafId = 'a', dirtyFileKeys = new Set(),
       setRequestedSessionId: (id) => calls.push(['requestedSession', id]),
       setComposerFocusRequest: () => calls.push(['composerFocus']),
       lastSessionStorageKey,
+      forgetDraftName: (draft) => calls.push(['forgetDraftName', draft.draftId || 'default']),
     });
     return null;
   }
@@ -198,6 +199,17 @@ test('closing the only tab resets to a new task and forgets the last session', a
     assert.equal(refs.viewed.current, '');
     assert.equal(refs.unread.current, '');
     assert.equal(window.localStorage.getItem(lastSessionStorageKey), null);
+  });
+});
+
+test('closing the only New task tab forgets the name given to its draft', async () => {
+  const draft = { kind: 'new', draftId: 'd1' };
+  await mounted({ leaves: [leaf('a', [draft])] }, async ({ control, calls }) => {
+    await act(async () => control.hook.closeTab('a', tabOf(draft)));
+    assert.ok(
+      calls.some((call) => call[0] === 'forgetDraftName' && call[1] === 'd1'),
+      JSON.stringify(calls)
+    );
   });
 });
 

@@ -22,6 +22,30 @@ fn joined_waiter(jobs: mpsc::UnboundedSender<JobDone>, req: CoreRequest, tx: Wai
     joined
 }
 
+/// A title the user gives (a rename, or a new task's draft name) as stored, or why it is refused. The checks in the order Node
+/// ran them: `sessionDisplayName` (IPC / remote method), then the host's, then the runtime's.
+pub(in crate::session) fn user_title(raw: &str) -> Result<String, CoreError> {
+    let refuse = |text: &str| mixdog_core_base::support::failed("thread", text);
+    let shown = mixdog_js::js_trim(raw);
+    if shown.is_empty() || shown.encode_utf16().count() > 1_024 || shown.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+        return Err(refuse(TITLE_INVALID));
+    }
+    let title = super::super::session_title::normalize_title(raw);
+    if title.is_empty() {
+        return Err(refuse(SESSION_TITLE_INVALID));
+    }
+    Ok(title)
+}
+
+/// A name the user gave, with the keys Node's `updateSessionManualTitle` writes (`session-crud.mjs`): no generated, model or
+/// retired-home title replaces it.
+pub(in crate::session) fn user_titled_keys(set: &mut serde_json::Map<String, Value>, title: String, now: i64) {
+    set.insert("title".into(), Value::String(title));
+    set.insert("titleLocked".into(), Value::Bool(true));
+    set.insert("titleSource".into(), Value::String("user".to_owned()));
+    set.insert("titleUpdatedAt".into(), json!(now));
+}
+
 /// The header keys a request's `unset` names (none when absent or `null`).
 fn unset_keys(params: &Value) -> Result<Vec<String>, CoreError> {
     match params.get("unset") {
@@ -1014,15 +1038,7 @@ impl SessionActor {
         // title that is empty once normalized, and the title the user already gave; the desktop host turns that `false` into
         // `Session is not available.` (`session-host-lifecycle.ts:228`), the text the window shows.
         let refuse = |text: &str| mixdog_core_base::support::failed("thread", text);
-        // The checks in the order Node ran them: `sessionDisplayName` (IPC / remote method), then the host's, then the runtime's.
-        let shown = mixdog_js::js_trim(&params.title);
-        if shown.is_empty() || shown.encode_utf16().count() > 1_024 || shown.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
-            return Err(refuse(TITLE_INVALID));
-        }
-        let title = super::super::session_title::normalize_title(&params.title);
-        if title.is_empty() {
-            return Err(refuse(SESSION_TITLE_INVALID));
-        }
+        let title = user_title(&params.title)?;
         let header = &self.projected.header;
         let user_titled = header.get("title").and_then(Value::as_str) == Some(title.as_str())
             && header.get("titleLocked") == Some(&Value::Bool(true))
@@ -1032,12 +1048,7 @@ impl SessionActor {
         }
         let value = json!({});
         let mut set = serde_json::Map::new();
-        set.insert("title".into(), Value::String(title));
-        // A name the user gave, with the keys Node's `updateSessionManualTitle` writes (`session-crud.mjs`):
-        // no generated, model or retired-home title replaces it.
-        set.insert("titleLocked".into(), Value::Bool(true));
-        set.insert("titleSource".into(), Value::String("user".to_owned()));
-        set.insert("titleUpdatedAt".into(), json!(self.deps.clock.now_ms()));
+        user_titled_keys(&mut set, title, self.deps.clock.now_ms());
         let record = Record::Meta(MetaRecord { op: self.op_ref(req, Some(&value))?, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
         Ok(Plan { kind: PlanKind::Records(vec![(record, Class::Normal, Display::None, Vec::new())], Vec::new()), value, after: None, prompt: None })
     }

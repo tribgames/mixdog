@@ -38,6 +38,8 @@ export function useAppPaneChrome({
   closeTab,
   pinPaneTab,
   renameSession,
+  draftTitleFor,
+  renameDraft,
   favoriteSession,
   stripTrailing,
   lastSessionStorageKey,
@@ -60,6 +62,9 @@ export function useAppPaneChrome({
   closeTab(leafId: string, tab: WorkspaceTab): void;
   pinPaneTab(leafId: string, key: string): void;
   renameSession(sessionId: string, title: string): Promise<void>;
+  /** The name the user gave a New task draft before its first prompt ('' for none). */
+  draftTitleFor?(draft: NavigationSelection): string;
+  renameDraft?(draft: NavigationSelection, title: string): void;
   favoriteSession?(sessionId: string, favorite: boolean): Promise<void>;
   /** Right-edge strip controls per leaf (desktop status island). */
   stripTrailing?(leaf: PaneLeaf): ReactNode;
@@ -106,6 +111,8 @@ export function useAppPaneChrome({
     // A Studio tab is titled by the board it shows (its registered "Studio"
     // title predates boards).
     if (selection.kind === 'studio') return studioTitle;
+    const draftTitle = selection.kind === 'new' ? draftTitleFor?.(selection) : '';
+    if (draftTitle) return draftTitle;
     const registered = tabs.find((tab) => tab.key === key);
     // A registered session title may be a stored one (startup restore, a
     // persisted tab): an attachment placeholder reads as its kind.
@@ -197,6 +204,7 @@ export function useAppPaneChrome({
         onReorderTab={(sourceKey, targetKey) => paneWorkspace.reorderTab(leaf.id, sourceKey, targetKey)}
         onPinTab={(tab) => pinPaneTab(leaf.id, tab.key)}
         onRenameSession={renameSession}
+        onRenameDraft={renameDraft}
         onFavoriteSession={favoriteSession}
         onNewTask={() => {
           paneWorkspace.focusLeaf(leaf.id);

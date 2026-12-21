@@ -122,6 +122,44 @@ test('a launch focuses an untouched draft tab instead of adding another blank on
   await manual.unmount();
 });
 
+test('a draft the user only named is not an untouched draft a launch may take', async () => {
+  const { dom } = installTestDom(null, {
+    html: '<!doctype html><html><body><div id="root"></div></body></html>',
+    jsdom: { url: 'http://localhost/' },
+    expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],
+  });
+  window.localStorage.clear();
+  window.mixdogDesktop = { rendererDiagnostic() {} };
+  const { useDraftPanePreferences } = await import('../use-draft-pane-preferences.ts');
+  const named = { kind: 'new', draftId: 'named' };
+  let drafts = null;
+  function DraftState() {
+    const selectionRef = React.useRef(named);
+    drafts = useDraftPanePreferences({
+      selection: named,
+      selectionRef,
+      snapshot: {},
+      projectCatalogValidated: false,
+      preferredDraftProjectPath: '',
+      effectiveDraftProjectPath: (path) => String(path || ''),
+    });
+    return null;
+  }
+  const root = createRoot(dom.window.document.getElementById('root'));
+  await act(async () => root.render(React.createElement(DraftState)));
+  await act(async () => drafts.renameDraft(named, 'Release plan'));
+  const prefs = drafts.draftPanePrefs.current;
+  await act(async () => root.unmount());
+
+  const launch = await mountLaunchLifecycle([named], prefs);
+  await act(async () => launch.state.hook.startLaunchProjectlessTask());
+  const taken = launch.state.selectionRef.current;
+  assert.equal(taken.kind, 'new');
+  assert.notEqual(taken.draftId, 'named', 'the named draft is the user’s work: the launch opens its own');
+  assert.equal(prefs.get('named').title, 'Release plan');
+  await launch.unmount();
+});
+
 async function mountLifecycle() {
   const { dom } = installTestDom(null, {
     html: '<!doctype html><html><body><div id="root"></div></body></html>',

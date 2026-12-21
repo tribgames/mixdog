@@ -1,12 +1,15 @@
 import type React from 'react';
 import { createPortal } from 'react-dom';
+import type { DesktopSessionSummary } from '../shared/contract';
 import { explorerAbsolutePath } from './explorer-tree-model';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import type { WorkspaceTab } from './nav-types';
 import { t } from './i18n';
 import { revealFileFromWindow } from './server-transfers';
 import { PhoneSheetHead } from './phone-sheet';
+import { sessionOffersRename } from './session-sidebar-menus';
 import type { TabMenuAnchor } from './workspace-tab-layout';
+import type { TabRename } from './workspace-tab-strip-state';
 import { moveMenuItemFocus } from './ScmContextMenu';
 
 function menuFileTarget(selection: WorkspaceTab['selection']) {
@@ -18,7 +21,7 @@ function menuFileTarget(selection: WorkspaceTab['selection']) {
 }
 
 /** Tab context menu (Close / Close Others / Close to the Right / Keep Open /
- *  the file-target paths), portaled to the body at the clamped anchor. */
+ *  Rename / the file-target paths), portaled to the body at the clamped anchor. */
 export function workspaceTabContextMenu({
   tabMenu,
   tabs,
@@ -27,6 +30,8 @@ export function workspaceTabContextMenu({
   close,
   onCloseTab,
   onPinTab,
+  tabRename,
+  sessions,
 }: {
   tabMenu: TabMenuAnchor;
   tabs: WorkspaceTab[];
@@ -37,6 +42,10 @@ export function workspaceTabContextMenu({
   close(): void;
   onCloseTab(tab: WorkspaceTab): void;
   onPinTab?(tab: WorkspaceTab): void;
+  /** A draft or session tab's in-place rename. */
+  tabRename?(tab: WorkspaceTab): TabRename | null;
+  /** The session catalog: a session tab offers Rename where the sidebar row does (a sub-agent's is not listed). */
+  sessions?: readonly DesktopSessionSummary[];
 }) {
   const menuIndex = tabs.findIndex((row) => row.key === tabMenu.key);
   const menuTab = tabs[menuIndex];
@@ -44,6 +53,13 @@ export function workspaceTabContextMenu({
   const others = tabs.filter((row) => row.key !== menuTab.key);
   const toRight = tabs.slice(menuIndex + 1);
   const fileTarget = menuFileTarget(menuTab.selection);
+  const selection = menuTab.selection;
+  const renamable =
+    selection.kind === 'new' ||
+    (selection.kind === 'session' &&
+      sessionOffersRename(selection.id) &&
+      sessions?.some((row) => row.id === selection.id) === true);
+  const rename = renamable ? (tabRename?.(menuTab) ?? null) : null;
   const items: Array<{ label: string; disabled?: boolean; run: () => void }> = [
     { label: t('Close'), run: () => onCloseTab(menuTab) },
     {
@@ -61,6 +77,7 @@ export function workspaceTabContextMenu({
       },
     },
     ...(onPinTab && menuTab.preview ? [{ label: t('Keep Open'), run: () => onPinTab(menuTab) }] : []),
+    ...(rename ? [{ label: t('Rename'), run: () => rename.start(menuTab) }] : []),
     ...(fileTarget
       ? [
           {

@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { NavigationSelection } from '../navigation';
 import { usePaneTypingFocus } from '../use-composer-focus';
 import { useDraftPanePreferences } from '../use-draft-pane-preferences';
 import { useDraftStandbySync } from '../use-draft-standby';
@@ -52,6 +53,7 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
   const {
     clearNewTaskPreferences,
     draftPanePrefs,
+    draftTitleFor,
     inheritedDraftPrefs,
     lastNewTaskPrefs,
     newTaskDeferred,
@@ -61,8 +63,12 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
     newTaskOrchestrationMode,
     persistDraftPanePrefs,
     rememberSessionRouteForNextTask,
+    renameDraft,
+    forgetDraftName,
+    freezeDraftName,
     resetNewTaskDraft,
     resolvedDraftPrefsFor,
+    retainDraftNames,
     setDraftPrefsVersion,
     setNewTaskDeferred,
     stageNewTaskModelSelection,
@@ -77,6 +83,13 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
     preferredDraftProjectPath,
     effectiveDraftProjectPath,
   });
+  useEffect(
+    () =>
+      retainDraftNames(
+        paneWorkspace.leaves.flatMap((leaf) => leaf.tabs).filter((tab): tab is NavigationSelection => tab.kind === 'new')
+      ),
+    [paneWorkspace.leaves, retainDraftNames]
+  );
   useDraftStandbySync({
     leaves: paneWorkspace.leaves,
     selection,
@@ -135,6 +148,7 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
     sidebarSelection,
     clearNewTaskPreferences,
     draftPanePrefs,
+    draftTitleFor,
     inheritedDraftPrefs,
     lastNewTaskPrefs,
     newTaskDeferred,
@@ -144,6 +158,9 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
     newTaskOrchestrationMode,
     persistDraftPanePrefs,
     rememberSessionRouteForNextTask,
+    renameDraft,
+    forgetDraftName,
+    freezeDraftName,
     resetNewTaskDraft,
     resolvedDraftPrefsFor,
     setDraftPrefsVersion,

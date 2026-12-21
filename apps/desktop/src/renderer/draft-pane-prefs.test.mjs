@@ -102,6 +102,85 @@ test('orchestration mode is independent of workflow and survives draft reload', 
   assert.equal(restored.api().newTaskOrchestrationMode, 'none');
 });
 
+test('a draft keeps the name the user gave it, never seeds the next task with it, drops it when blanked, and starts unnamed after a reload', async (t) => {
+  window.localStorage.clear();
+  const named = { kind: 'new', draftId: 'd1' };
+  const first = await mountDrafts(PROJECT);
+  await act(async () => first.api().renameDraft(named, '  Release plan '));
+  assert.equal(first.api().draftTitleFor(named), 'Release plan');
+  assert.equal(first.api().resolvedDraftPrefsFor('d1').title, 'Release plan', 'the first send reads it here');
+  assert.equal(first.api().draftTitleFor({ kind: 'new', draftId: 'd2' }), '', 'another draft has no name');
+  assert.equal(first.api().lastNewTaskPrefs.current?.title, undefined, 'the next task does not inherit it');
+  await act(async () => first.api().renameDraft(named, '   '));
+  assert.equal(first.api().draftTitleFor(named), '', 'a blank name is no name');
+  assert.equal(Object.hasOwn(first.api().resolvedDraftPrefsFor('d1'), 'title'), false);
+  await act(async () => first.api().renameDraft(named, 'Release plan'));
+  await first.unmount();
+
+  // A reload or phone relaunch reuses draft keys ("default"): a stored name would land on an unrelated task.
+  const restored = await mountDrafts(PROJECT);
+  t.after(() => restored.unmount());
+  assert.equal(restored.api().draftTitleFor(named), '', 'the name is not stored');
+});
+
+test('a draft name a session title may not have is refused, not stored', async (t) => {
+  window.localStorage.clear();
+  const named = { kind: 'new', draftId: 'd1' };
+  const drafts = await mountDrafts(PROJECT);
+  t.after(() => drafts.unmount());
+  await act(async () => drafts.api().renameDraft(named, 'Release plan'));
+  for (const pasted of ['Release\tplan', 'Release\u0001plan', 'Release\u007fplan']) {
+    await act(async () => drafts.api().renameDraft(named, pasted));
+    assert.equal(drafts.api().draftTitleFor(named), 'Release plan', JSON.stringify(pasted));
+  }
+  await act(async () => drafts.api().renameDraft(named, '\tLaunch checklist\n'));
+  assert.equal(drafts.api().draftTitleFor(named), 'Launch checklist', 'surrounding whitespace is trimmed');
+});
+
+test('a draft name is held while its first prompt is sent', async (t) => {
+  window.localStorage.clear();
+  const named = { kind: 'new', draftId: 'd1' };
+  const drafts = await mountDrafts(PROJECT);
+  t.after(() => drafts.unmount());
+  await act(async () => drafts.api().renameDraft(named, 'Release plan'));
+  drafts.api().freezeDraftName(named, true);
+  await act(async () => drafts.api().renameDraft(named, 'Other name'));
+  await act(async () => drafts.api().renameDraft(named, ''));
+  assert.equal(drafts.api().draftTitleFor(named), 'Release plan', 'the name sent is the name kept');
+  // Closing the tab mid-send still drops the name, whatever the send does next.
+  await act(async () => drafts.api().forgetDraftName(named));
+  assert.equal(drafts.api().draftTitleFor(named), '');
+  drafts.api().freezeDraftName(named, false);
+  await act(async () => drafts.api().renameDraft(named, 'Other name'));
+  assert.equal(drafts.api().draftTitleFor(named), 'Other name');
+});
+
+test('single tab: a named draft is the user’s work, and its name leaves with its tab', async (t) => {
+  window.localStorage.clear();
+  const { singleTabReplaceKey } = await import('./pane-workspace-state.ts');
+  const { navigationKey } = await import('./text-format.ts');
+  const draft = { kind: 'new' };
+  const leaves = [{ type: 'leaf', id: 'a', tabs: [draft], activeKey: navigationKey(draft) }];
+  const session = { kind: 'session', id: 's1' };
+  const drafts = await mountDrafts(PROJECT);
+  assert.equal(singleTabReplaceKey(leaves, 'a', session), navigationKey(draft), 'an empty draft gives way');
+  await act(async () => drafts.api().renameDraft(draft, 'Release plan'));
+  assert.equal(singleTabReplaceKey(leaves, 'a', session), '', 'a named draft stays open behind');
+
+  await act(async () => drafts.api().retainDraftNames([draft]));
+  assert.equal(drafts.api().draftTitleFor(draft), 'Release plan', 'an open draft keeps its name');
+  await act(async () => drafts.api().retainDraftNames([]));
+  assert.equal(drafts.api().draftTitleFor(draft), '', 'a draft that left every pane takes its name with it');
+  await act(async () => drafts.api().renameDraft(draft, 'Kept'));
+  await drafts.unmount();
+  const restored = await mountDrafts(PROJECT);
+  await act(async () => restored.api().retainDraftNames([]));
+  await restored.unmount();
+  const reread = await mountDrafts(PROJECT);
+  t.after(() => reread.unmount());
+  assert.equal(reread.api().draftTitleFor(draft), '', 'the dropped name is not stored either');
+});
+
 test('the empty first paint does not survive as a stored choice', async (t) => {
   window.localStorage.clear();
   const first = await mountDrafts('');
