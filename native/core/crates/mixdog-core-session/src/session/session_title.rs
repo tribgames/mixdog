@@ -107,11 +107,7 @@ pub fn fallback_title_change(
     prompt: Option<&Value>,
     now: i64,
 ) -> Option<mixdog_store::schema::record::HeaderChange> {
-    // `isUsableTitle(session.title)`: `String(title || '')`, so a stored number is its text.
-    if header.get("title").is_some_and(|title| truthy(Some(title)) && is_usable_title(&mixdog_js::value_to_string(title))) {
-        return None;
-    }
-    if header.get("titleLocked") == Some(&Value::Bool(true)) || truthy(header.get("generatedTitleStage")) {
+    if keeps_title(header) {
         return None;
     }
     let title = history
@@ -124,6 +120,14 @@ pub fn fallback_title_change(
     set.insert("title".to_owned(), json!(title));
     set.insert("titleUpdatedAt".to_owned(), json!(now));
     Some(mixdog_store::schema::record::HeaderChange { set, unset: Vec::new(), patch: Default::default() })
+}
+
+/// The session's title is not the fallback's to set: a usable one, a locked (user-given) one, or a generated title's stage.
+pub(crate) fn keeps_title(header: &Map<String, Value>) -> bool {
+    // `isUsableTitle(session.title)`: `String(title || '')`, so a stored number is its text.
+    header.get("title").is_some_and(|title| truthy(Some(title)) && is_usable_title(&mixdog_js::value_to_string(title)))
+        || header.get("titleLocked") == Some(&Value::Bool(true))
+        || truthy(header.get("generatedTitleStage"))
 }
 
 /// Why a title could not be made.

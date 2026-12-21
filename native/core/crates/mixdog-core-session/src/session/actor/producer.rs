@@ -462,12 +462,16 @@ impl SessionActor {
                 let _ = reply
                     .send(books.map(|books| super::super::usage_books::send_pressure(&self.projected.header, &messages, &tools, &books)).unwrap_or_default());
             }
-            ProducerMsg::Header { turn, change, ack } => {
+            ProducerMsg::Header { turn, change, untitled_only, ack } => {
                 if !self.active(&turn) {
                     let _ = ack.send(Err(RunError::NotApplied));
                     return;
                 }
                 let header = &self.projected.header;
+                if untitled_only && super::super::session_title::keeps_title(header) {
+                    drop(ack.send(Ok(())));
+                    return;
+                }
                 let set: serde_json::Map<String, Value> = change.set.into_iter().filter(|(key, value)| header.get(key) != Some(value)).collect();
                 let unset: Vec<String> = change.unset.into_iter().filter(|key| header.contains_key(key)).collect();
                 if set.is_empty() && unset.is_empty() {

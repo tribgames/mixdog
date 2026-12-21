@@ -74,10 +74,10 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
     } = carry;
     // `backfillFallbackSessionTitle` (`precommitUserTurn`, `ask-turn-execute.mjs`): a titleless session is named
     // from the earliest human turn of its history, else this turn's prompt (an injected turn never names it),
-    // before the first save.
+    // before the first save. The change is computed from the header the turn assembled on: a title the user gave since is kept.
     let prompt = typed_prompt(&input_body);
     if let Some(change) = mixdog_core_session::session::session_title::fallback_title_change(header, prior, prompt.as_ref(), clock.now_ms())
-        && port.save_header(change).await.is_err()
+        && port.save_fallback_title(change).await.is_err()
     {
         return Err(failed("the session's title could not be saved", Value::Null));
     }

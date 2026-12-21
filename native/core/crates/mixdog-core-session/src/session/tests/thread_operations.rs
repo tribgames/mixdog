@@ -180,6 +180,34 @@ async fn a_rename_leaves_the_rows_times_alone() {
     assert_eq!(times(&handle), before);
 }
 
+/// The fallback title a first turn computed before the user renamed the session mid-turn does not overwrite the rename: it is
+/// written only if the live header still has no title of its own.
+#[tokio::test(start_paused = true)]
+async fn a_rename_during_the_first_turn_is_kept_over_its_fallback_title() {
+    let rig = Rig::new();
+    let renamed = Arc::new(tokio::sync::Notify::new());
+    let wait = renamed.clone();
+    rig.set_script(Arc::new(move |run| {
+        let wait = wait.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            wait.notified().await;
+            let set = [("title".to_owned(), json!("fallback")), ("titleUpdatedAt".to_owned(), json!(1))].into_iter().collect();
+            run.port.save_fallback_title(mixdog_store::schema::record::HeaderChange { set, ..Default::default() }).await.expect("saved");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "one", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
+    handle.request(request("thread/name/set", json!({ "threadId": handle.id, "opId": "op-t", "title": "renamed" }), "op-t")).await.expect("name/set");
+    renamed.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let header = handle.cell.header.load_full();
+    assert_eq!((header.get("title"), header.get("titleSource")), (Some(&json!("renamed")), Some(&json!("user"))));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_barrier_applies_nothing_and_answers_the_mutation() {
     let rig = Rig::new();
