@@ -1629,9 +1629,15 @@ jobs:
           desktop_pid=$!
           npm_ci &
           root_pid=$!
+          # The first fontconfig reader on this image (ubuntu-22.04, fontconfig 2.13.1) writes .uuid files into the
+          # writable font dirs and cannot restore their mtimes ("Unable to revert mtime"), so every font cache under
+          # them goes stale and is rebuilt; left to the first pooled Chrome, that rebuild ran past its 30 s launch.
+          fc-cache &
+          fonts_pid=$!
           status=0
           wait "$desktop_pid" || status=1
           wait "$root_pid" || status=1
+          wait "$fonts_pid" || status=1
           exit "$status"
       # `npm ci` no longer stages the native tools (postinstall only prunes the
       # embedding runtime): stage the pinned graph, patch and spawn tools the
