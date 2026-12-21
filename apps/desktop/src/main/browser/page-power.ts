@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron';
 
+import { guestClosing, guestTearingDown } from './guest-teardown';
 import type { BrowserSessionRegistry } from './session-registry';
 import { BACKGROUND_PAGE_IDLE_MS, backgroundPageIdle, FINISHED_TURN_PAGE_IDLE_MS } from './tab-policy';
 
@@ -27,7 +28,10 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
   function refresh(guest: T): void {
     if (guest.isDestroyed()) return;
     const run = isActive(guest);
-    if (running.get(guest) !== run) {
+    if (running.get(guest) !== run && guestTearingDown(guest)) {
+      // A page that survives its debugger's detach takes the change next turn.
+      if (!guestClosing(guest)) setImmediate(() => refresh(guest));
+    } else if (running.get(guest) !== run) {
       running.set(guest, run);
       if (!run) stoppedAt.set(guest, Date.now());
       guest.setBackgroundThrottling(!run);

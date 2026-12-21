@@ -11,6 +11,7 @@ import {
 } from '../capture-image-worker';
 import type { DesktopBrowserPageIdentity } from '../../shared/contract';
 import { fetchDeclaredFavicon, looksLikeSvg } from './favicon-fetch';
+import { guestTearingDown } from './guest-teardown';
 import type { BrowserPageIdentityPatch } from './page-identity';
 import { fetchPagePreviewMarkup, PREVIEW_IMAGE_MAX_BYTES } from './page-preview';
 
@@ -74,6 +75,7 @@ export async function readBrowserFavicon(
 /** The top of the page at the card's aspect, as a JPEG data URL, or null
  *  when the page has not painted. */
 export async function captureBrowserPageThumbnail(guest: WebContents): Promise<string | null> {
+  if (guestTearingDown(guest)) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const image = await Promise.race([
     guest.capturePage(undefined, { stayHidden: true }),

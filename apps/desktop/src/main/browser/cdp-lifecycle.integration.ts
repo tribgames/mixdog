@@ -4,8 +4,14 @@ import { createServer } from 'node:http';
 import { app, BrowserWindow } from 'electron';
 import { makeTempDirSync, removeTempDir } from '../../../../../scripts/lib/scoped-temp.mjs';
 import { createBrowserGuestCdp } from './cdp';
+import { createBrowserDisplayCapture } from './display-capture';
+import { guestTearingDown } from './guest-teardown';
 import { BrowserGuestStateStore } from './host-state';
 import { createBrowserNativeViews } from './native-view';
+import { captureBrowserPageThumbnail } from './page-identity-capture';
+import { createBrowserPagePower } from './page-power';
+import { createBrowserScreenshotService } from './screenshot';
+import { captureViewportImage } from './screenshot-engines';
 
 // This process owns only disposable windows/profile; never attach to the live app.
 const profile = makeTempDirSync('cdp-lifecycle');
@@ -347,7 +353,150 @@ async function run() {
     }
   }
 
-  const message = 'CDP lifecycle integration passed (12 navigation/detach/tab-close cycles + WebAuthn suppression)\n';
+  // A native popup (offscreen:false) torn down while CDP is attached: the
+  // debugger's detach and the commands it rejects settle before isDestroyed()
+  // turns true, and a native call there used to crash the main process.
+  {
+    const opener = new BrowserWindow({
+      show: false,
+      focusable: false,
+      webPreferences: { sandbox: true, offscreen: true },
+    });
+    let resolvePopup!: (child: BrowserWindow) => void;
+    opener.webContents.setWindowOpenHandler(() => ({
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        show: false,
+        focusable: false,
+        webPreferences: { sandbox: true, offscreen: false },
+      },
+    }));
+    opener.webContents.on('did-create-window', (child) => {
+      void cdp.attachOpenedPage(child.webContents).catch(() => undefined);
+      resolvePopup(child);
+    });
+    await opener.webContents.loadURL(`http://127.0.0.1:${port}/webauthn`);
+    const openPopup = async (): Promise<BrowserWindow> => {
+      const ready = new Promise<BrowserWindow>((resolve) => {
+        resolvePopup = resolve;
+      });
+      await opener.webContents.executeJavaScript(`void window.open('http://127.0.0.1:${port}/webauthn-popup')`, true);
+      const popup = await ready;
+      if (popup.webContents.isLoading()) {
+        await new Promise<void>((resolve) => popup.webContents.once('did-finish-load', () => resolve()));
+      }
+      assert.equal(popup.webContents.isOffscreen(), false, 'the popup must use a native view');
+      await cdp.guestDebugger(popup.webContents);
+      return popup;
+    };
+    // The outcome is taken as the call starts, so a refusal is never unhandled.
+    const settle = (call: () => unknown): Promise<PromiseSettledResult<unknown>> => {
+      let started: Promise<unknown>;
+      try {
+        started = Promise.resolve(call());
+      } catch (error) {
+        started = Promise.reject(error);
+      }
+      return started.then(
+        (value) => ({ status: 'fulfilled' as const, value }),
+        (reason) => ({ status: 'rejected' as const, reason })
+      );
+    };
+    const hangingCommand = (guest: Electron.WebContents) =>
+      guest.debugger.sendCommand('Runtime.evaluate', { expression: 'new Promise(() => {})', awaitPromise: true });
+    const screenshots = createBrowserScreenshotService(cdp, 10_000, 10_000);
+
+    for (const teardown of ['close', 'destroy'] as const) {
+      const popup = await openPopup();
+      const guest = popup.webContents;
+      const display = createBrowserDisplayCapture();
+      let shown = false;
+      const power = createBrowserPagePower({ isDisplayed: () => shown });
+      power.track(guest);
+      let throttlingCalls = 0;
+      const setBackgroundThrottling = guest.setBackgroundThrottling.bind(guest);
+      guest.setBackgroundThrottling = (allowed: boolean) => {
+        throttlingCalls++;
+        setBackgroundThrottling(allowed);
+      };
+      const captures: Promise<PromiseSettledResult<unknown>>[] = [];
+      const thumbnails: Promise<PromiseSettledResult<unknown>>[] = [];
+      const raceNativeCalls = (): void => {
+        captures.push(
+          settle(() => captureViewportImage(guest, 10_000)),
+          settle(() => display(guest))
+        );
+        thumbnails.push(settle(() => captureBrowserPageThumbnail(guest)));
+        shown = !shown;
+        power.refresh(guest);
+      };
+      const screenshot = screenshots.capture(guest, false).catch((error) => error);
+      const pending = hangingCommand(guest).then(
+        () => assert.fail('the hanging command must not resolve'),
+        raceNativeCalls
+      );
+      guest.debugger.once('detach', raceNativeCalls);
+      const destroyed = new Promise<void>((resolve) => guest.once('destroyed', () => resolve()));
+      if (teardown === 'close') void guest.executeJavaScript('window.close()').catch(() => undefined);
+      else popup.destroy();
+      await Promise.all([destroyed, pending, screenshot]);
+      assert.equal(captures.length, 4, `${teardown}: both race paths ran`);
+      for (const outcome of await Promise.all(captures)) {
+        assert.equal(outcome.status, 'rejected', `${teardown}: native capture must be refused`);
+      }
+      for (const outcome of await Promise.all(thumbnails)) {
+        assert.deepEqual(outcome, { status: 'fulfilled', value: null }, `${teardown}: thumbnail must be refused`);
+      }
+      assert.equal(throttlingCalls, 0, `${teardown}: throttling must not change during teardown`);
+    }
+
+    // A page that survives a detach is usable again on the next turn, and a
+    // drive released in the detach turn still restores throttling.
+    {
+      const popup = await openPopup();
+      const guest = popup.webContents;
+      const display = createBrowserDisplayCapture();
+      const power = createBrowserPagePower({ isDisplayed: () => false });
+      power.track(guest);
+      const releasePower = power.drive(guest);
+      const throttlingCalls: boolean[] = [];
+      let resolveThrottled!: () => void;
+      const throttled = new Promise<void>((resolve) => {
+        resolveThrottled = resolve;
+      });
+      const setBackgroundThrottling = guest.setBackgroundThrottling.bind(guest);
+      guest.setBackgroundThrottling = (allowed: boolean) => {
+        throttlingCalls.push(allowed);
+        setBackgroundThrottling(allowed);
+        if (allowed) resolveThrottled();
+      };
+      // As a command's own finally releases its drive (command-runner).
+      const command = hangingCommand(guest).finally(releasePower);
+      const refused = command.then(
+        () => 'resolved',
+        () => captureViewportImage(guest, 10_000).then(() => 'captured', (error: Error) => error.message)
+      );
+      void cdp.detach(guest);
+      assert.equal(guestTearingDown(guest), true, 'a detach marks the page for this turn');
+      const displayRefused = display(guest).then(
+        () => 'captured',
+        (error: Error) => error.message
+      );
+      assert.equal(await refused, 'browser page is unavailable');
+      assert.equal(await displayRefused, 'browser page is unavailable');
+      assert.deepEqual(throttlingCalls, [], 'throttling waits out the detach turn');
+      await throttled;
+      assert.deepEqual(throttlingCalls, [true], 'the released drive throttles the page once the detach turn ends');
+      assert.equal(guestTearingDown(guest), false, 'a surviving page is not blacklisted');
+      assert.equal(guest.isDestroyed(), false);
+      await captureViewportImage(guest, 10_000);
+      popup.destroy();
+    }
+    opener.destroy();
+  }
+
+  const message =
+    'CDP lifecycle integration passed (12 navigation/detach/tab-close cycles + WebAuthn suppression + popup teardown race)\n';
   if (process.env.MIXDOG_BROWSER_INTEGRATION_LOG) appendFileSync(process.env.MIXDOG_BROWSER_INTEGRATION_LOG, message);
   console.log(message);
 }

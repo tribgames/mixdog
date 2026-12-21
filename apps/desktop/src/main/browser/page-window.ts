@@ -1,5 +1,7 @@
 import { BaseWindow, BrowserWindow, WebContentsView, type WebContents } from 'electron';
 
+import { watchGuestTeardown } from './guest-teardown';
+
 interface PageHost {
   window: BaseWindow;
   view: WebContentsView | null;
@@ -10,6 +12,7 @@ const hosts = new WeakMap<WebContents, PageHost>();
 /** Register a page window Electron created itself (an offscreen page's popup). */
 export function adoptBrowserPageWindow(window: BrowserWindow): BaseWindow {
   hosts.set(window.webContents, { window, view: null });
+  watchGuestTeardown(window.webContents);
   return window;
 }
 
@@ -43,6 +46,7 @@ export function createBrowserPageWindow(
   fit();
   window.on('resize', fit);
   hosts.set(guest, { window, view });
+  watchGuestTeardown(guest);
   // Neither outlives the other: a page that closes itself takes its window,
   // and a destroyed window its page.
   guest.once('destroyed', () => {

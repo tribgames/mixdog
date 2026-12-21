@@ -5,6 +5,7 @@ import type { WebContents } from 'electron';
 import { bounded } from './cdp-bounded';
 import { OPEN_SURFACE_TIMEOUT_MS } from './host-types';
 import type { BrowserGuestStateStore } from './host-state';
+import { markGuestDetaching, watchGuestTeardown } from './guest-teardown';
 
 type CdpParams = Record<string, unknown>;
 
@@ -107,6 +108,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     debuggerListeners.set(guest, onMessage);
     cdp.on('message', onMessage);
     cdp.once('detach', (_event, reason) => {
+      markGuestDetaching(guest);
       const detachedReason = `CDP detached: ${String(reason || 'unknown reason')}`;
       lifetime.abort(new Error(detachedReason));
       guest.removeListener('destroyed', onDestroyed);
@@ -160,6 +162,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     debuggerLifetime.set(guest, lifetime);
     const onDestroyed = () => lifetime.abort(new Error('browser page is unavailable'));
     guest.once('destroyed', onDestroyed);
+    watchGuestTeardown(guest);
     let resolveAttached!: (debugger_: Electron.Debugger) => void;
     let rejectAttached!: (error: unknown) => void;
     const attached = new Promise<Electron.Debugger>((resolve, reject) => {

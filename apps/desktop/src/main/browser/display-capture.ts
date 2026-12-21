@@ -6,6 +6,7 @@ import { browserScreenshotBytesFitBudget } from './screenshot-policy';
 import type { BrowserScreenshotCapture } from './screenshot';
 import { createBrowserDisplayStream } from './display-stream';
 import { encodeBrowserDisplayPng } from './display-png';
+import { guestTearingDown } from './guest-teardown';
 
 export function createBrowserDisplayCapture(sharedTextures = false) {
   const pending = new WeakMap<WebContents, { documentId: string; work: Promise<BrowserScreenshotCapture> }>();
@@ -44,13 +45,15 @@ export function createBrowserDisplayCapture(sharedTextures = false) {
     const work =
       guest.isOffscreen?.() && !sharedTextures
         ? stream(guest, key, pixels)
-        : guest.capturePage(undefined, { stayHidden: true }).then((image) => {
-            const size = image.getSize();
-            if (pixels && (size.width !== pixels.width || size.height !== pixels.height)) {
-              throw new Error('Browser page changed during capture.');
-            }
-            return encode(image);
-          });
+        : guestTearingDown(guest)
+          ? Promise.reject(new Error('browser page is unavailable'))
+          : guest.capturePage(undefined, { stayHidden: true }).then((image) => {
+              const size = image.getSize();
+              if (pixels && (size.width !== pixels.width || size.height !== pixels.height)) {
+                throw new Error('Browser page changed during capture.');
+              }
+              return encode(image);
+            });
     const entry = { documentId: key, work };
     pending.set(guest, entry);
     void work

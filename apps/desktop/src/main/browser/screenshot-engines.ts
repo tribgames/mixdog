@@ -8,6 +8,7 @@ import {
   validateEncodedImageOffThread,
 } from '../capture-image-worker';
 import type { BrowserCdpPort } from './cdp';
+import { guestTearingDown } from './guest-teardown';
 import { type EncodedBrowserScreenshot, type ScreenshotCropInput, validatedScreenshot } from './screenshot-image';
 import {
   browserScreenshotBytesFitBudget,
@@ -136,6 +137,7 @@ export async function captureViewportImage(
   signal?: AbortSignal,
   area?: Electron.Rectangle
 ): Promise<Electron.NativeImage> {
+  if (guestTearingDown(guest)) throw new Error('browser page is unavailable');
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   const cancelled = new Promise<never>((_resolve, reject) => {
