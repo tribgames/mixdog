@@ -1889,6 +1889,12 @@
   ],
   "nonSinks": [
     {
+      "workflow": "mixdogd-warm.yml",
+      "job": "warm",
+      "reason": "builds the release's macOS programs into the M4 runners' kept build folders only (mixdogd-build.yml with warm: true uploads no artifact); ships, publishes and writes nothing",
+      "owner": "release-engineering"
+    },
+    {
       "workflow": "refresh-runtime-manifest.yml",
       "job": "handoff",
       "reason": "downloads the verified runtime worker's manifest by ID and stages the same bytes at the bundled path; writes only a run artifact",
