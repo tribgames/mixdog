@@ -135,9 +135,7 @@ async fn an_answer_behind_a_line_still_going_into_the_shared_input_waits_its_tur
 /// away the builds that are not the installed one and the staging homes of sign-ins that did not end.
 #[tokio::test]
 async fn a_build_is_not_replaced_while_a_process_of_it_still_runs_and_the_start_sweeps_what_updates_left() {
-    let world = World::official(&[("FAKE_AGENT_LINGERS", "1"), ("FAKE_AGENT_AUTH_HANGS", "1")]);
-    // Short, but longer than the check below that runs while the lingering server still ends.
-    world.agents.set_server_grace(Duration::from_secs(1));
+    let world = World::official(&[("FAKE_AGENT_HOLD_EOF", "1"), ("FAKE_AGENT_AUTH_HANGS", "1")]);
     #[allow(clippy::disallowed_methods, reason = "the fake names the version of the build it was unpacked as")]
     std::fs::write(world.dir.path().join("version"), "1.5.3").expect("the fake's version");
     world.registry.offer("1.5.3", ARCHIVE);
@@ -155,15 +153,29 @@ async fn a_build_is_not_replaced_while_a_process_of_it_still_runs_and_the_start_
     })
     .await;
 
-    // A server of the build is still ending (it lingers after its input ended, until its grace is over).
+    // A server of the build is still ending: it is held after its input ended.
     world.answer_in(&thread(), &world.cwd(), "whoami").await;
     world.agents.release_all();
+    let (_, ending) = world.events.after("held eof ").await;
     world.checked().await;
     assert!(world.registry.downloads().is_empty(), "no update under a server that is still ending");
-    within("the update once nothing of the build runs", async {
+    drop(ending);
+    let update = async {
         while world.registry.downloads().is_empty() {
             world.checked().await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    // A server started to learn what the new build tells of itself is let go at once.
+    let let_go = async {
+        loop {
+            drop(world.events.after("held eof ").await);
+        }
+    };
+    within("the update once nothing of the build runs", async {
+        tokio::select! {
+            () = update => {}
+            () = let_go => {}
         }
     })
     .await;
@@ -203,14 +215,20 @@ async fn a_turn_that_finds_the_official_server_signed_out_forgets_what_it_told_a
 /// for it.
 #[tokio::test]
 async fn the_apps_stop_during_a_servers_start_refuses_its_waiters_and_waits_for_it() {
-    let world = World::official_shared(&[("FAKE_AGENT_SLOW_START", "1500")]);
+    let world = World::official_shared(&[("FAKE_AGENT_HOLD_INIT", "1"), ("FAKE_AGENT_HOLD_EOF", "1")]);
     let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
     let opens = async {
         tokio::join!(world.agents.session(&a, &world.preset, world.cwd(), None, None), world.agents.session(&b, &world.preset, world.cwd(), None, None))
     };
     let stop = async {
-        world.logs("start acp").await;
-        world.agents.shutdown().await;
+        let _starting = world.events.told("held initialize").await;
+        let mut stopping = Box::pin(world.agents.shutdown());
+        let ending = tokio::select! {
+            () = &mut stopping => panic!("the stop did not wait for the server's end"),
+            (_, ending) = world.events.after("held eof ") => ending,
+        };
+        drop(ending);
+        stopping.await;
     };
     let ((opened_a, opened_b), ()) = within("the opens and the stop", async { tokio::join!(opens, stop) }).await;
     assert!(matches!(opened_a, Err(Refusal::Closed)) && matches!(opened_b, Err(Refusal::Closed)));
@@ -223,25 +241,23 @@ async fn the_apps_stop_during_a_servers_start_refuses_its_waiters_and_waits_for_
 /// it opens on a new server, not on the one of the account left.
 #[tokio::test]
 async fn an_open_waiting_for_a_server_retired_by_a_sign_in_opens_on_a_new_server() {
-    let world = World::official_shared(&[
-        ("FAKE_AGENT_SLOW_START", "1500"),
-        ("FAKE_AGENT_ACCOUNT", "the new account"),
-        ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page"),
-    ]);
-    let login = within("the sign-in's start", world.agents.begin_login(&world.preset)).await.expect("the sign-in starts");
+    let world =
+        World::official_shared(&[("FAKE_AGENT_HOLD_INIT", "1"), ("FAKE_AGENT_ACCOUNT", "the new account"), ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page")]);
+    let answers_initialize = async { drop(world.events.told("held initialize").await) };
+    let (login, ()) = tokio::join!(within("the sign-in's start", world.agents.begin_login(&world.preset)), answers_initialize);
+    let login = login.expect("the sign-in starts");
     login_state(login.as_ref(), |state| matches!(state, LoginState::Authorize { .. })).await;
     let thread = thread();
     let opening = world.agents.session(&thread, &world.preset, world.cwd(), None, None);
     let hand_over = async {
-        within("the server's start", async {
-            while world.logged("start acp") < 2 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
+        let starting = world.events.told("held initialize").await;
         #[allow(clippy::disallowed_methods, reason = "the user signs in on the page")]
         std::fs::write(world.dir.path().join("signed-in-on-the-page"), "").expect("the sign-in");
-        login_state(login.as_ref(), LoginState::is_terminal).await
+        let signed_in = login_state(login.as_ref(), LoginState::is_terminal).await;
+        // The new server's.
+        drop(world.events.told("held initialize").await);
+        drop(starting);
+        signed_in
     };
     let (opened, signed_in) = within("the open and the sign-in", async { tokio::join!(opening, hand_over) }).await;
     assert_eq!(signed_in, LoginState::Done { account: None });

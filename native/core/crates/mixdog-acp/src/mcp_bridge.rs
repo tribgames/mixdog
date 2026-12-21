@@ -128,13 +128,14 @@ mod tests {
         let err = write_answer(&mut FailingWriter, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#).expect_err("write failure must surface");
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
 
-        // Even when posting to an unreachable port produces a synthesized JSON-RPC error response,
-        // `run_with` must surface a broken stdout pipe instead of silently succeeding.
+        // Even when a listener that hangs up produces a synthesized JSON-RPC error response, `run_with` must surface a broken
+        // stdout pipe instead of silently succeeding. (A port nobody listens on is refused only after 2 s on Windows.)
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
         let port = listener.local_addr().expect("addr").port();
-        drop(listener);
+        let hangs_up = std::thread::spawn(move || drop(listener.accept().expect("the bridge's connection")));
         let input = std::io::Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{}}\n".to_vec());
         let err = run_with(input, Arc::new(Mutex::new(FailingWriter)), port, "tok").expect_err("bridge must return stdout write error");
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        hangs_up.join().expect("the listener's thread");
     }
 }

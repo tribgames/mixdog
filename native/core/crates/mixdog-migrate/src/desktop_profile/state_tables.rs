@@ -146,12 +146,13 @@ pub(super) fn open_state(data: &Path) -> Result<Connection, ApplyError> {
         std::fs::create_dir_all(parent).map_err(|error| ApplyError::io("create_dir", parent, error))?;
     }
     let connection = Connection::open(&path).map_err(blocked)?;
+    // First: a new file's schema and its switch to WAL are written at the level set by then.
+    connection.pragma_update(None, "synchronous", mixdog_store::fsio::sqlite_synchronous()).map_err(blocked)?;
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(blocked)?;
     if version == 0 {
         connection.execute_batch(STATE_DDL).map_err(blocked)?;
     }
     connection.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).map_err(blocked)?;
-    connection.pragma_update(None, "synchronous", mixdog_store::fsio::sqlite_synchronous()).map_err(blocked)?;
     Ok(connection)
 }
 

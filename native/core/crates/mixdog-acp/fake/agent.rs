@@ -2563,10 +2563,6 @@ fn next_line(input: &mut impl BufRead, holds: &mut bool) -> Option<Vec<u8>> {
     }
 }
 
-fn main() {
-    run(std::env::args().skip(1).collect());
-}
-
 /// The program, given its arguments: a test binary that is its own fake agent runs it on the arguments it was started with.
 pub fn run(args: Vec<String>) {
     // The official server has no version flag: it refuses one it does not know.
@@ -2647,10 +2643,6 @@ pub fn run(args: Vec<String>) {
         _ => {}
     }
     log("start acp");
-    // `FAKE_AGENT_SLOW_START`: a server that reads nothing for that many milliseconds after it started.
-    if let Some(millis) = setting("FAKE_AGENT_SLOW_START").and_then(|millis| millis.parse().ok()) {
-        std::thread::sleep(std::time::Duration::from_millis(millis));
-    }
     // The official server's build unpacks itself into its temporary folder, and leaves what it unpacked when it is ended
     // by force. Only a folder of Mixdog's own is unpacked into: a check runs the server in the system's.
     let mut unpacked_file = None;

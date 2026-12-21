@@ -388,14 +388,9 @@ async fn an_exited_shared_server_fails_its_turns_and_the_next_ones_resume_their_
 /// (ten seconds of silence, before the open waited for its answer however long it took).
 const SILENCE: Duration = Duration::from_secs(15);
 
-/// [`SILENCE`] passes at once on the clock of the code under test, as the user who waits on the agent lives it. The clock
-/// is paused and a sleep of the whole silence is awaited: a paused clock moves only to the next deadline, once all that
-/// runs is idle, so every timer armed before with an earlier deadline fires, and what it wakes runs, before the sleep
-/// ends. The test's own budget ([`within`]) is real time, which this moves not.
+/// [`SILENCE`] passes ([`pass`]), as the user who waits on the agent lives it.
 async fn beyond_any_bound() {
-    tokio::time::pause();
-    tokio::time::sleep(SILENCE).await;
-    tokio::time::resume();
+    pass(SILENCE).await;
 }
 
 /// A session opened by `opener` on the shared server while another session's turn works, its open answered only after the

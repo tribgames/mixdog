@@ -931,9 +931,15 @@ async fn a_launch_is_recorded_and_an_update_announced_until_acknowledged() {
         assert!(!announce(record("1.2.0", &[]).await.unwrap()), "{junk:?}");
         assert_eq!(stored(), "{\"lastLaunched\":\"1.2.0\"}\n");
     }
-    // A record the launch cannot write is reported, not raised.
+    // A record the launch cannot write is reported, not raised. (Windows retries the write over a directory for seconds, over a
+    // read-only file not at all.)
     let blocked = dir.path().join("blocked");
-    std::fs::create_dir(&blocked).unwrap();
+    if cfg!(windows) {
+        std::fs::write(&blocked, "").unwrap();
+        mixdog_testkit::set_readonly(&blocked, true);
+    } else {
+        std::fs::create_dir(&blocked).unwrap();
+    }
     let reply = value(&service, request("desktop/launchVersion/record", json!({ "path": blocked, "version": "1.0.0" }), None)).await.unwrap();
     assert_eq!(reply["announce"], json!(false));
     assert!(reply["writeError"].is_string());

@@ -14,7 +14,6 @@ use super::*;
 use crate::exec::launcher::InProcessLauncher;
 use crate::exec::lifecycle::system_clock;
 
-#[allow(dead_code, reason = "the fake agent's own `main` is its binary's")]
 #[path = "../../../../mixdog-acp/fake/agent.rs"]
 mod fake_agent;
 

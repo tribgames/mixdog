@@ -72,6 +72,10 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use crate::engine::Scm;
+    use crate::golden_tests::append_config;
+    use crate::golden_tests::copy_tree;
+    use crate::golden_tests::empty_repo_template;
+    use crate::golden_tests::rev;
     use crate::testing::TestProcesses;
     use crate::worktree::manager::Worktrees;
 
@@ -110,11 +114,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         let data = tmp.path().join("data");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
+        copy_tree(&empty_repo_template().join("repo"), &repo);
         // The merge under test commits through the product, which takes the identity from the repository.
-        git(&repo, &["config", "user.name", "Mixdog Test"]);
-        git(&repo, &["config", "user.email", "test@mixdog.local"]);
+        append_config(&repo, "[user]\n\tname = Mixdog Test\n\temail = test@mixdog.local\n");
         std::fs::write(repo.join("a.txt"), "base\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "base"]);
@@ -144,8 +146,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         let data = tmp.path().join("data");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
+        copy_tree(&empty_repo_template().join("repo"), &repo);
 
         let wt = make_worktrees(&data);
         let cancel = CancellationToken::new();
@@ -156,8 +157,7 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "c1\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "c1"]);
-        let c1 = git(&repo, &["rev-parse", "HEAD^{commit}"]).trim().to_owned();
-        let t1 = git(&repo, &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+        let (c1, t1) = (rev(&repo, "HEAD^{commit}"), rev(&repo, "HEAD^{tree}"));
 
         // Branch literally named `HEAD` (`refs/heads/HEAD`).
         git(&repo, &["update-ref", "refs/heads/HEAD", &c1]);
@@ -173,8 +173,7 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "c2\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "c2"]);
-        let c2 = git(&repo, &["rev-parse", "HEAD^{commit}"]).trim().to_owned();
-        let t2 = git(&repo, &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+        let (c2, t2) = (rev(&repo, "HEAD^{commit}"), rev(&repo, "HEAD^{tree}"));
         git(&repo, &["checkout", "--detach", &c2]);
         assert_eq!(wt.scm().checked_out_branch(&cancel, &repo).await.unwrap(), None);
         let detached = wt.inspect_repo(&repo, &cancel).await.unwrap();

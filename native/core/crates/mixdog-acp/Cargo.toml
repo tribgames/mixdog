@@ -21,7 +21,7 @@ test-support = []
 
 [[bin]]
 name = "mixdog-acp-fake-agent"
-path = "fake/agent.rs"
+path = "fake/main.rs"
 test = false
 required-features = ["test-support"]
 

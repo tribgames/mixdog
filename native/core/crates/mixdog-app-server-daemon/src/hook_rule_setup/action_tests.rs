@@ -262,8 +262,15 @@ async fn a_modify_or_rewrite_rule_needs_exactly_one_edit_and_the_other_actions_t
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_toggle_that_cannot_be_written_is_refused_and_leaves_the_file_as_it_was() {
     let world = world_with(r#"[{"tool":"a","action":"deny"}]"#);
-    // A directory where the backup of the replaced file goes makes the write fail.
-    std::fs::create_dir(world.data.join("hooks.json.bak")).unwrap();
+    // A directory where the backup of the replaced file goes makes the write fail; on Windows a read-only file does (over a
+    // directory the write is retried for seconds).
+    let backup = world.data.join("hooks.json.bak");
+    if cfg!(windows) {
+        mixdog_testkit::write(&backup, "kept");
+        mixdog_testkit::set_readonly(&backup, true);
+    } else {
+        std::fs::create_dir(&backup).unwrap();
+    }
     let refused = world.toggle(0, false).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(world.file(), json!([{ "tool": "a", "action": "deny" }]), "the file is as it was");

@@ -1903,6 +1903,36 @@ impl Tools {
     async fn prompt(&self, world: &World, surface: &Surface, text: &str) -> TurnEnd {
         within("the turn", world.prompt_with(&thread(), surface, text, None, CancellationToken::new(), Some(self.calls(surface)))).await
     }
+
+    /// [`Tools::prompt`] whose first call runs past the agent's deadline for it, which passes once the call runs ([`pass`]).
+    /// A turn that ends before any call ran fails the test with its end.
+    async fn prompt_past_the_deadline(&self, world: &World, surface: &Surface, text: &str) -> TurnEnd {
+        let deadline = world.preset.quirks.mcp_call_deadline.expect("the agent's deadline");
+        let runs = within("the call", async {
+            while self.ran.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let mut prompt = std::pin::pin!(self.prompt(world, surface, text));
+        tokio::select! {
+            end = &mut prompt => {
+                assert!(!self.ran.lock().unwrap().is_empty(), "the turn ended before its call ran: {end:?}");
+                return end;
+            }
+            () = runs => {}
+        }
+        tokio::join!(prompt, pass(deadline)).0
+    }
+}
+
+/// `time` passes at once on the clock of the code under test. The clock is paused and a sleep of the whole time is awaited:
+/// a paused clock moves only to the next deadline, once all that runs is idle, so every timer armed before with an earlier
+/// deadline fires, and what it wakes runs, before the sleep ends. The test's own budget ([`within`]) is real time, which
+/// this moves not.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::sleep(time).await;
+    tokio::time::resume();
 }
 
 struct Zero;

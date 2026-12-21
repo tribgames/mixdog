@@ -1368,9 +1368,10 @@ mod tests {
             async move { call(&service, "mcp/reconnectMcp", serde_json::json!({})).await }
         });
         assert!(!write.is_finished() && !boot.is_finished(), "the write queues behind the pending connect");
-        // The server goes away: the pending connect fails, and the write that queued behind it runs and finishes.
+        // The server goes away: the pending connect fails, and the write that queued behind it runs and finishes. Later connects
+        // are cut at once (Windows tries a closed port for 2 s before it refuses).
         drop(held);
-        drop(listener);
+        std::thread::spawn(move || while listener.accept().is_ok() {});
         let reconnected = write.await.unwrap();
         assert!(reconnected["servers"].is_array(), "{reconnected}");
         boot.await.unwrap();

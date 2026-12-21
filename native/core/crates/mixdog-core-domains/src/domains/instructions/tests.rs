@@ -153,10 +153,15 @@ fn a_failed_write_reads_as_the_node_error_of_the_same_step() {
 
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("none.md");
-    std::fs::create_dir(&target).unwrap();
-    std::fs::write(target.join("inner"), "x").unwrap();
-    // Node: `rename '<tmp>' -> '<target>'`, EPERM on Windows (libuv's ACCESS_DENIED), EISDIR
-    // elsewhere, over a directory that holds a file.
+    // Node: `rename '<tmp>' -> '<target>'`, EPERM on Windows (libuv's ACCESS_DENIED) over a read-only file, EISDIR elsewhere
+    // over a directory that holds a file. (On Windows the rename over a directory is retried for seconds first.)
+    if cfg!(windows) {
+        std::fs::write(&target, "x").unwrap();
+        mixdog_testkit::set_readonly(&target, true);
+    } else {
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("inner"), "x").unwrap();
+    }
     let failure = write_on_lane(&target, b"text", false).unwrap_err();
     let (code, description) = if cfg!(windows) { ("EPERM", "operation not permitted") } else { ("EISDIR", "illegal operation on a directory") };
     let (got_code, message) = refusal(io_failure("instructions", &failure));

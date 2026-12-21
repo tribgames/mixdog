@@ -373,8 +373,13 @@ impl Health for ReadyHealth {
     async fn check(&self, _: u16, _: &str) -> bool {
         true
     }
+    /// The port of a server that cuts every connection, so its props stay unknown: Windows tries a closed port for 2 s before
+    /// it refuses.
     async fn free_port(&self) -> Result<u16, String> {
-        Ok(43123)
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        Ok(port)
     }
 }
 

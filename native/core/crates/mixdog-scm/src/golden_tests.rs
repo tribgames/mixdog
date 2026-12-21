@@ -29,6 +29,24 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// The id `spec` names in `repo`, read without a git process.
+pub(crate) fn rev(repo: &Path, spec: &str) -> String {
+    gix::open(repo).unwrap().rev_parse_single(spec).unwrap_or_else(|e| panic!("{spec}: {e}")).to_string()
+}
+
+/// The text of the blob `spec` names (`HEAD:path`, or `:path` for the staged one), read without a git process.
+pub(crate) fn blob(repo: &Path, spec: &str) -> String {
+    let repo = gix::open(repo).unwrap();
+    let object = repo.rev_parse_single(spec).unwrap_or_else(|e| panic!("{spec}: {e}")).object().unwrap();
+    String::from_utf8(object.data.clone()).unwrap()
+}
+
+/// Appends to the repository's own config file: git takes the last value of a name.
+pub(crate) fn append_config(repo: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::File::options().append(true).open(repo.join(".git").join("config")).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
 /// Builds a fixture template once for every test process of a run under a name of its own and renames it into place,
 /// so every test process that finds it finds it whole. An OS file lock serializes first-time builds across parallel
 /// nextest processes so only one process pays the git setup cost.
@@ -60,12 +78,13 @@ pub(crate) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&std::
     staged
 }
 
+/// No sample hooks to copy into every test's repository, and no `git maintenance` child after every commit and merge.
 pub(crate) fn empty_repo_template() -> std::path::PathBuf {
     cached_template("empty-repo", "repo/.git/HEAD", |root| {
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["config", "core.autocrlf", "false"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+        append_config(&repo, "[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n");
     })
 }
 
@@ -73,7 +92,8 @@ pub(crate) fn bare_repo_template() -> std::path::PathBuf {
     cached_template("bare-repo", "repo/HEAD", |root| {
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "--bare"]);
+        git(&repo, &["init", "-q", "--template=", "--bare"]);
+        git(&repo, &["config", "maintenance.auto", "false"]);
     })
 }
 
@@ -961,8 +981,17 @@ async fn a_managed_worktree_is_created_refused_while_unmerged_then_merged_and_re
     assert!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().is_empty());
 }
 
-async fn two_worktrees()
--> (tempfile::TempDir, tempfile::TempDir, crate::worktree::manager::Worktrees, Vec<crate::worktree::registry::WorktreeRecord>, CancellationToken) {
+/// A store over a clean repository, holding one ready worktree for each `(session, name)`.
+async fn managed_worktrees<const N: usize>(
+    owners: [(&str, &str); N],
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    std::path::PathBuf,
+    crate::worktree::manager::Worktrees,
+    [crate::worktree::registry::WorktreeRecord; N],
+    CancellationToken,
+) {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
     let (guard, repo, _head) = clean_fixture_repo();
@@ -970,7 +999,7 @@ async fn two_worktrees()
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
     let mut made = Vec::new();
-    for (session, name) in [("s1", "first"), ("s2", "second")] {
+    for (session, name) in owners {
         let request = CreateRequest {
             project_path: repo.clone(),
             session_id: session.into(),
@@ -980,26 +1009,28 @@ async fn two_worktrees()
         };
         made.push(worktrees.create(request, &cancel).await.unwrap());
     }
-    (guard, data, worktrees, made, cancel)
+    (guard, data, repo, worktrees, made.try_into().unwrap(), cancel)
 }
+
+const FIRST: (&str, &str) = ("s1", "first");
+const SECOND: (&str, &str) = ("s2", "second");
 
 #[tokio::test]
 async fn a_removal_is_decided_then_finished_and_keeps_work_reachable() {
     use crate::worktree::removal::RemoveRequest;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let first = &made[0];
+    let (_guard, _data, repo, worktrees, [first], cancel) = managed_worktrees([FIRST]).await;
     let path = std::path::Path::new(&first.path);
     std::fs::write(path.join("w.txt"), "w\n").unwrap();
     git(path, &["add", "-A"]);
     git(path, &["commit", "-q", "-m", "work"]);
-    let commit = git(path, &["rev-parse", "HEAD"]);
+    let commit = rev(path, "HEAD");
     // Forced removal drops unmerged work: the branch stays reachable by a recovery ref.
     let request = RemoveRequest { entry_id: first.id.clone(), force: true, session_id: Some("s1".into()), ..RemoveRequest::default() };
     let out = worktrees.remove_managed(request, &cancel).await.unwrap();
     assert_eq!(out["removed"], true);
     assert!(!path.exists());
     assert!(worktrees.record(&cancel, &first.id).await.unwrap().is_none());
-    let reachable = git(std::path::Path::new(&made[1].project_path), &["for-each-ref", "--contains", &commit, "--format=%(refname)"]);
+    let reachable = git(&repo, &["for-each-ref", "--contains", &commit, "--format=%(refname)"]);
     assert!(!reachable.is_empty(), "the removed work stays reachable");
 }
 
@@ -1029,8 +1060,7 @@ async fn a_store_spelled_through_a_link_removes_its_worktree_and_git_registratio
 #[tokio::test]
 async fn a_reconcile_removes_clean_unretained_work_keeps_the_rest_and_resumes_a_decided_deletion() {
     use crate::worktree::reconcile::ReconcileOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let (first, second) = (&made[0], &made[1]);
+    let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     // `second` has an uncommitted file; `first` is clean and merged.
     std::fs::write(std::path::Path::new(&second.path).join("dirty.txt"), "d\n").unwrap();
     // The final status check is time-bounded and a check that runs out is `busy` by design; this
@@ -1120,7 +1150,7 @@ async fn the_preview_of_a_repository_without_managed_worktrees_reads_no_session(
     use crate::worktree::maintenance::CleanupOptions;
     use crate::worktree::maintenance::SessionSource;
     use crate::worktree::settings::WorktreeSettings;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
+    let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     let counted = std::sync::Arc::new(CountedSessions(Default::default()));
     let sessions: std::sync::Arc<dyn SessionSource> = counted.clone();
     let elsewhere = CleanupOptions {
@@ -1132,7 +1162,7 @@ async fn the_preview_of_a_repository_without_managed_worktrees_reads_no_session(
     assert!(ids.is_empty() && stale.is_empty());
     assert_eq!(counted.0.load(std::sync::atomic::Ordering::SeqCst), 0, "no session layer read for a repository with no record");
     // The repository that does have records is still read.
-    let own = CleanupOptions { repo_common_dir: Some(made[0].repo_common_dir.clone()), ..elsewhere };
+    let own = CleanupOptions { repo_common_dir: Some(entry.repo_common_dir.clone()), ..elsewhere };
     worktrees.preview_worktree_cleanup(&sessions, &own, &cancel).await.unwrap();
     assert!(counted.0.load(std::sync::atomic::Ordering::SeqCst) > 0);
 }
@@ -1143,8 +1173,7 @@ async fn the_cleanup_pass_removes_unretained_work_but_not_what_a_job_or_a_stored
     use crate::worktree::maintenance::SessionSource;
     use crate::worktree::maintenance::ShellJob;
     use crate::worktree::settings::WorktreeSettings;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let (first, second) = (&made[0], &made[1]);
+    let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     let off = CleanupOptions { settings: Some(WorktreeSettings { auto_cleanup: false, ..WorktreeSettings::default() }), ..CleanupOptions::default() };
     // The final status check is bounded and a check that runs out is `busy`; the bound is lifted
     // so a slow `git status` on a loaded machine cannot turn the removal below into a `busy` keep.
@@ -1162,7 +1191,7 @@ async fn the_cleanup_pass_removes_unretained_work_but_not_what_a_job_or_a_stored
     assert_eq!(report["removed"], serde_json::json!([]));
     assert_eq!(report["selected"], serde_json::json!([]));
     // The creating process holds an owner lease; these sessions' runtime has ended.
-    for record in &made {
+    for record in [&first, &second] {
         worktrees.remove_owner_lease(record, &cancel).await.unwrap();
     }
     // A job running in a folder makes its owner live, so the preview skips that worktree; with
@@ -1189,9 +1218,8 @@ async fn a_registered_recovery_store_keeps_its_worktree_through_a_restart_until_
     use crate::worktree::maintenance::CleanupOptions;
     use crate::worktree::maintenance::SessionSource;
     use sha2::Digest;
-    let (_guard, data, worktrees, made, cancel) = two_worktrees().await;
-    let entry = &made[0];
-    worktrees.remove_owner_lease(entry, &cancel).await.unwrap();
+    let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
+    worktrees.remove_owner_lease(&entry, &cancel).await.unwrap();
     let checkout = std::path::Path::new(&entry.path);
     let digest: String = sha2::Sha256::digest(checkout.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     let directory = data.path().join("host").join("editor-recovery").join(digest);
@@ -1246,17 +1274,16 @@ fn link_dir(target: &std::path::Path, link: &std::path::Path) {
 
 #[tokio::test]
 async fn a_recorded_link_in_a_snapshot_or_disposable_worktree_is_unlinked_and_its_target_survives() {
-    let (_guard, data, worktrees, made, cancel) = two_worktrees().await;
+    let (_guard, data, repo, worktrees, [disposable], cancel) = managed_worktrees([FIRST]).await;
     let shared = data.path().join("main-node_modules");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("pkg.txt"), "kept\n").unwrap();
     // A disposable worktree with a linked shared folder Mixdog listed on its record.
-    let disposable = &made[0];
     worktrees.mark_disposable(&disposable.id, true, &cancel).await.unwrap();
     link_dir(&shared, &std::path::Path::new(&disposable.path).join("node_modules"));
     worktrees.record_link(&disposable.id, "node_modules", &shared, "created", &cancel).await.unwrap();
     // A snapshot likewise.
-    let snapshot = worktrees.create_worker_snapshot("worker-9", std::path::Path::new(&made[1].project_path), "HEAD", "tx-9", false, &cancel).await.unwrap();
+    let snapshot = worktrees.create_worker_snapshot("worker-9", &repo, "HEAD", "tx-9", false, &cancel).await.unwrap();
     let snapshot_path = std::path::PathBuf::from(snapshot["path"].as_str().unwrap());
     link_dir(&shared, &snapshot_path.join("node_modules"));
     worktrees.record_link(snapshot["id"].as_str().unwrap(), "node_modules", &shared, "created", &cancel).await.unwrap();
@@ -1277,9 +1304,8 @@ async fn a_recorded_link_in_a_snapshot_or_disposable_worktree_is_unlinked_and_it
 
 #[tokio::test]
 async fn a_snapshot_owned_by_another_session_is_refused_without_a_live_lease() {
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let project = std::path::Path::new(&made[0].project_path);
-    let snapshot = worktrees.create_worker_snapshot("worker-1", project, "HEAD", "tx-snap", false, &cancel).await.unwrap();
+    let (_guard, _data, project, worktrees, [], cancel) = managed_worktrees([]).await;
+    let snapshot = worktrees.create_worker_snapshot("worker-1", &project, "HEAD", "tx-snap", false, &cancel).await.unwrap();
     let id = snapshot["id"].as_str().unwrap();
     let path = std::path::PathBuf::from(snapshot["path"].as_str().unwrap());
     // No command lease is held, yet another session is refused through every session-scoped entry point.
@@ -1308,11 +1334,10 @@ async fn a_snapshot_owned_by_another_session_is_refused_without_a_live_lease() {
 
 #[tokio::test]
 async fn an_unrecorded_link_still_refuses_the_removal_and_nothing_is_deleted() {
-    let (_guard, data, worktrees, made, cancel) = two_worktrees().await;
+    let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     let shared = data.path().join("elsewhere");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("pkg.txt"), "kept\n").unwrap();
-    let entry = &made[0];
     link_dir(&shared, &std::path::Path::new(&entry.path).join("deps"));
     let refused = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await;
     let remaining = match refused {
@@ -1326,10 +1351,9 @@ async fn an_unrecorded_link_still_refuses_the_removal_and_nothing_is_deleted() {
 
 #[tokio::test]
 async fn a_deleted_session_loses_its_snapshots_even_with_no_owned_worktree_and_neighbours_keep_theirs() {
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let project = std::path::Path::new(&made[0].project_path);
-    let mine = worktrees.create_worker_snapshot("gone", project, "HEAD", "tx-a", false, &cancel).await.unwrap();
-    let theirs = worktrees.create_worker_snapshot("neighbour", project, "HEAD", "tx-b", false, &cancel).await.unwrap();
+    let (_guard, _data, project, worktrees, [], cancel) = managed_worktrees([]).await;
+    let mine = worktrees.create_worker_snapshot("gone", &project, "HEAD", "tx-a", false, &cancel).await.unwrap();
+    let theirs = worktrees.create_worker_snapshot("neighbour", &project, "HEAD", "tx-b", false, &cancel).await.unwrap();
     let (mine, theirs) = (std::path::PathBuf::from(mine["path"].as_str().unwrap()), std::path::PathBuf::from(theirs["path"].as_str().unwrap()));
     // No owned worktree: nothing to report, but the snapshot goes.
     assert!(worktrees.cleanup_deleted_session_worktree("gone", &cancel).await.unwrap().is_none());
@@ -1339,14 +1363,13 @@ async fn a_deleted_session_loses_its_snapshots_even_with_no_owned_worktree_and_n
 
 #[tokio::test]
 async fn snapshots_go_before_the_owned_worktree_is_judged_and_a_kept_one_does_not_hold_them() {
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let project = std::path::Path::new(&made[1].project_path);
-    let snapshot = worktrees.create_worker_snapshot("s2", project, "HEAD", "tx-c", false, &cancel).await.unwrap();
+    let (_guard, _data, project, worktrees, [owned], cancel) = managed_worktrees([SECOND]).await;
+    let snapshot = worktrees.create_worker_snapshot("s2", &project, "HEAD", "tx-c", false, &cancel).await.unwrap();
     let snapshot = std::path::PathBuf::from(snapshot["path"].as_str().unwrap());
-    std::fs::write(std::path::Path::new(&made[1].path).join("dirty.txt"), "d\n").unwrap();
+    std::fs::write(std::path::Path::new(&owned.path).join("dirty.txt"), "d\n").unwrap();
     let kept = worktrees.cleanup_deleted_session_worktree("s2", &cancel).await.unwrap().unwrap();
     assert_ne!(kept["removed"], true, "{kept}");
-    assert!(std::path::Path::new(&made[1].path).exists(), "dirty work is kept");
+    assert!(std::path::Path::new(&owned.path).exists(), "dirty work is kept");
     assert!(!snapshot.exists(), "its snapshot is removed whatever the owned worktree does");
 }
 
@@ -1355,8 +1378,8 @@ async fn snapshots_go_before_the_owned_worktree_is_judged_and_a_kept_one_does_no
 #[tokio::test]
 async fn a_shared_session_leaving_after_a_restart_drops_the_reference_its_earlier_run_left() {
     use crate::worktree::ownership::Owner;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let id = &made[0].id;
+    let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
+    let id = &entry.id;
     let mut ended =
         std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" }).args(if cfg!(windows) { vec!["/c", "exit"] } else { vec![] }).spawn().unwrap();
     let dead_pid = ended.id();
@@ -1378,8 +1401,8 @@ async fn a_shared_session_leaving_after_a_restart_drops_the_reference_its_earlie
 #[tokio::test]
 async fn a_deleted_sessions_shared_references_are_forgotten_and_the_owners_are_not() {
     use crate::worktree::ownership::Owner;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let id = &made[0].id;
+    let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
+    let id = &entry.id;
     let guest = Owner { session_id: "guest".into(), runtime_token: "rt".into(), pid: None };
     worktrees.claim_owner(id, guest, &cancel).await.unwrap();
     let before = worktrees.all_records(&cancel).await.unwrap().into_iter().find(|r| r.id == *id).unwrap();
@@ -1391,28 +1414,28 @@ async fn a_deleted_sessions_shared_references_are_forgotten_and_the_owners_are_n
     assert!(after.shared_session_ids.is_empty());
     assert!(after.extra["sharedLeases"].get("guest").is_none());
     assert_eq!(after.owner_session_id.as_deref(), Some("s1"));
-    assert!(std::path::Path::new(&made[0].path).exists());
+    assert!(std::path::Path::new(&entry.path).exists());
 }
 
 #[tokio::test]
 async fn a_deleted_sessions_worktree_is_removed_when_clean_and_kept_when_not() {
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    std::fs::write(std::path::Path::new(&made[1].path).join("dirty.txt"), "d\n").unwrap();
+    let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
+    std::fs::write(std::path::Path::new(&second.path).join("dirty.txt"), "d\n").unwrap();
     let kept = worktrees.cleanup_deleted_session_worktree("s2", &cancel).await.unwrap().unwrap();
     assert_ne!(kept["removed"], true, "{kept}");
-    assert!(std::path::Path::new(&made[1].path).exists());
+    assert!(std::path::Path::new(&second.path).exists());
     let gone = worktrees.cleanup_deleted_session_worktree("s1", &cancel).await.unwrap().unwrap();
     assert_eq!(gone["removed"], true, "{gone}");
-    assert!(!std::path::Path::new(&made[0].path).exists());
+    assert!(!std::path::Path::new(&first.path).exists());
     assert!(worktrees.cleanup_deleted_session_worktree("nobody", &cancel).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn the_list_carries_sizes_until_the_worktree_is_removed_and_measured_again_when_recreated() {
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
+    let (_guard, _data, _repo, worktrees, [first, _second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     let rows = worktrees.list_with_sizes(None, &NoRetention, &cancel).await.unwrap();
     assert!(rows.iter().all(|row| row["sizeBytes"].as_u64().is_some_and(|n| n > 0) && row["sizeComplete"] == true), "{rows:?}");
-    worktrees.remove(&made[0].id, false, Some("s1"), &cancel).await.unwrap();
+    worktrees.remove(&first.id, false, Some("s1"), &cancel).await.unwrap();
     let rows = worktrees.list_with_sizes(None, &NoRetention, &cancel).await.unwrap();
     assert_eq!(rows.len(), 1);
 }
@@ -1421,8 +1444,8 @@ async fn the_list_carries_sizes_until_the_worktree_is_removed_and_measured_again
 async fn an_automatic_removal_that_finds_the_checkout_changed_keeps_it() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let mut record = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
+    let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
+    let mut record = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     std::fs::write(std::path::Path::new(&record.path).join("late.txt"), "x\n").unwrap();
     match worktrees.remove_automatically(&mut record, &AutoOptions::default(), &cancel).await.unwrap() {
         Auto::Kept(verdict) => assert_eq!(verdict["reason"], "dirty"),
@@ -1437,22 +1460,22 @@ async fn an_automatic_removal_that_finds_the_checkout_changed_keeps_it() {
 async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
+    let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     // A final check that runs out is `busy` by design (its own test below); this test is about the
     // record check, so the bound is lifted and a slow `git status` on a loaded machine cannot turn
     // the removal of the current record into a `busy` keep.
     let options = AutoOptions { final_check_timeout: std::time::Duration::from_secs(3600), ..AutoOptions::default() };
     // The record as a pass read it, then a write to it (a mark) before the removal takes the lock.
-    let mut stale = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
-    worktrees.mark_disposable(&made[0].id, true, &cancel).await.unwrap();
+    let mut stale = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
+    worktrees.mark_disposable(&entry.id, true, &cancel).await.unwrap();
     match worktrees.remove_automatically(&mut stale, &options, &cancel).await.unwrap() {
         Auto::Kept(verdict) => assert_eq!(verdict["reason"], "changed", "{verdict}"),
         Auto::Removed(_) => panic!("a worktree whose record changed was removed"),
     }
     assert!(std::path::Path::new(&stale.path).exists());
-    assert!(worktrees.record(&cancel, &made[0].id).await.unwrap().is_some());
+    assert!(worktrees.record(&cancel, &entry.id).await.unwrap().is_some());
     // The record as it is now is removed.
-    let mut current = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
+    let mut current = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     match worktrees.remove_automatically(&mut current, &options, &cancel).await.unwrap() {
         Auto::Removed(_) => {}
         Auto::Kept(verdict) => panic!("the current record was kept: {verdict}"),
@@ -1466,9 +1489,9 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
 async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let mut dirty = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
-    let mut clean = worktrees.record(&cancel, &made[1].id).await.unwrap().unwrap();
+    let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
+    let mut dirty = worktrees.record(&cancel, &first.id).await.unwrap().unwrap();
+    let mut clean = worktrees.record(&cancel, &second.id).await.unwrap().unwrap();
     std::fs::write(
         std::path::Path::new(&dirty.path).join("late.txt"),
         "x
@@ -1494,18 +1517,18 @@ async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(60), wait).await.expect("the removal never reached the repository lock");
-    assert!(std::path::Path::new(&made[1].path).exists());
+    assert!(std::path::Path::new(&second.path).exists());
     drop(lock);
     assert!(matches!(removal.await.unwrap(), Auto::Removed(_)));
-    assert!(!std::path::Path::new(&made[1].path).exists());
+    assert!(!std::path::Path::new(&second.path).exists());
 }
 
 #[tokio::test]
 async fn an_automatic_removal_whose_final_check_runs_out_of_time_is_kept_busy() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let mut record = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
+    let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
+    let mut record = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     // A zero bound is spent before `git status` can answer: never read as clean.
     let options = AutoOptions { final_check_timeout: std::time::Duration::ZERO, ..AutoOptions::default() };
     match worktrees.remove_automatically(&mut record, &options, &cancel).await.unwrap() {
@@ -1585,7 +1608,7 @@ async fn review_pages_come_from_the_cache_and_follow_the_work_tree() {
     use mixdog_core_api::domain::repo::ReviewRequest;
     use mixdog_core_api::domain::repo::ReviewScope;
     let (_guard, repo, _head) = fixture_repo();
-    let base = mixdog_core_api::domain::repo::ObjectId(git(&repo, &["rev-parse", "HEAD"]));
+    let base = mixdog_core_api::domain::repo::ObjectId(rev(&repo, "HEAD"));
     let scm = scm();
     let cancel = CancellationToken::new();
     let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
@@ -1846,12 +1869,8 @@ async fn taken_folder_outcome(clashes: usize, branch: Option<&str>) -> Value {
             serde_json::json!({ "created": false, "alreadyExists": text.contains("already exists") || text.contains("exists; cannot create") })
         }
     };
-    let heads = |prefix: &str| {
-        git(&repo, &["for-each-ref", "--format=%(refname:short)", prefix]).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect::<Vec<_>>()
-    };
-    let mut branches = heads("refs/heads/mixdog/");
-    branches.extend(heads("refs/heads/feature/"));
-    branches.sort();
+    let branches: Vec<String> =
+        git(&repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads/feature/", "refs/heads/mixdog/"]).lines().map(str::to_owned).collect();
     let mut ids: Vec<String> = worktrees.list(None, &NoRetention, &cancel).await.unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect();
     ids.sort();
     serde_json::json!({
@@ -1887,7 +1906,7 @@ async fn a_repository_review_names_the_default_branch_it_diffs_against() {
     let scm = scm();
     let (name, point) = crate::inspect::review::repo_base(&scm.git, &CancellationToken::new(), &repo, "branch").await.unwrap();
     assert_eq!(name, "main");
-    assert_eq!(point.0, git(&repo, &["rev-parse", "HEAD"]));
+    assert_eq!(point.0, rev(&repo, "HEAD"));
     let (uncommitted, _) = crate::inspect::review::repo_base(&scm.git, &CancellationToken::new(), &repo, "uncommitted").await.unwrap();
     assert_eq!(uncommitted, "HEAD");
 }
@@ -1945,8 +1964,7 @@ async fn a_merge_target_with_only_the_identity_marker_untracked_is_clean() {
 /// repository, whether or not the project folder is still there.
 #[tokio::test]
 async fn a_managed_worktree_path_is_exactly_the_managed_path_of_its_id_and_links_back() {
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let record = made[0].clone();
+    let (_guard, _data, _repo, worktrees, [record, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     worktrees.assert_managed_path(&record, &cancel).await.unwrap();
 
     let reason = |error: crate::error::ScmFailure| match error {
@@ -1955,14 +1973,14 @@ async fn a_managed_worktree_path_is_exactly_the_managed_path_of_its_id_and_links
     };
     // Another managed folder of the store is not this id's path.
     let mut other = record.clone();
-    other.path = made[1].path.clone();
+    other.path = second.path.clone();
     let refused = worktrees.assert_managed_path(&other, &cancel).await.unwrap_err();
     assert!(reason(refused).contains("outside-managed-root"));
     // A folder inside the store whose `.git` links elsewhere is foreign.
     let mut foreign = record.clone();
-    foreign.id = made[1].id.clone();
-    foreign.path = made[1].path.clone();
-    foreign.repo_common_dir = made[1].repo_common_dir.clone();
+    foreign.id = second.id.clone();
+    foreign.path = second.path.clone();
+    foreign.repo_common_dir = second.repo_common_dir.clone();
     std::fs::write(Path::new(&foreign.path).join(".git"), "gitdir: /nowhere/.git/worktrees/x\n").unwrap();
     let refused = worktrees.assert_managed_path(&foreign, &cancel).await.unwrap_err();
     assert!(reason(refused).contains("foreign-back-link"));
@@ -2111,7 +2129,7 @@ async fn a_missing_base_branch_is_refused_and_a_start_commit_is_resolved() {
     let unknown = worktrees.create(CreateRequest { start_commit: Some("no-such-commit".into()), ..exact.clone() }, &cancel).await.unwrap_err();
     assert_eq!(unknown.to_string(), "Commit no-such-commit does not exist.");
     let made = worktrees.create(CreateRequest { start_commit: Some("HEAD".into()), ..exact }, &cancel).await.unwrap();
-    assert_eq!(made.base_commit.as_deref(), Some(git(&repo, &["rev-parse", "HEAD"]).as_str()));
+    assert_eq!(made.base_commit.as_deref(), Some(rev(&repo, "HEAD").as_str()));
 }
 
 /// A failed `git merge` says what git said and that the merge was aborted (`merge.mjs`), both in the failure's message and in the
@@ -2626,21 +2644,20 @@ async fn a_conflicting_merge_names_its_files_and_leaves_the_project_folder_untou
     git(&repo, &["checkout", "-q", "main"]);
     std::fs::write(repo.join("c.txt"), "main\n").unwrap();
     git(&repo, &["commit", "-q", "-am", "main"]);
-    let before = git(&repo, &["rev-parse", "HEAD"]);
+    let before = rev(&repo, "HEAD");
     let merged = scm().merge_branch_into_checkout(&CancellationToken::new(), &repo, "topic", Some("main"), true, None).await.unwrap();
     assert!(!merged.merged && merged.commit.is_none());
     assert_eq!(merged.conflicts, Some(vec!["c.txt".to_owned()]));
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
+    assert_eq!(rev(&repo, "HEAD"), before);
     assert_eq!(git(&repo, &["status", "--porcelain"]).trim(), "");
 }
 
 #[tokio::test]
 async fn a_reconcile_reaps_a_snapshot_whose_holder_is_gone_and_keeps_one_a_command_runs_in() {
     use crate::worktree::reconcile::ReconcileOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let project = std::path::Path::new(&made[0].project_path);
-    let idle = worktrees.create_worker_snapshot("idle", project, "HEAD", "tx-1", false, &cancel).await.unwrap();
-    let busy = worktrees.create_worker_snapshot("busy", project, "HEAD", "tx-2", false, &cancel).await.unwrap();
+    let (_guard, _data, project, worktrees, [], cancel) = managed_worktrees([]).await;
+    let idle = worktrees.create_worker_snapshot("idle", &project, "HEAD", "tx-1", false, &cancel).await.unwrap();
+    let busy = worktrees.create_worker_snapshot("busy", &project, "HEAD", "tx-2", false, &cancel).await.unwrap();
     let (idle_path, busy_path) = (std::path::PathBuf::from(idle["path"].as_str().unwrap()), std::path::PathBuf::from(busy["path"].as_str().unwrap()));
     let lease = worktrees.ledger().admit(&busy_path).unwrap();
     let report = worktrees.reconcile(&ReconcileOptions::default(), &cancel).await.unwrap();
@@ -2654,8 +2671,7 @@ async fn a_reconcile_reaps_a_snapshot_whose_holder_is_gone_and_keeps_one_a_comma
 #[tokio::test]
 async fn a_reconcile_puts_back_an_interrupted_automatic_removal_and_never_resumes_it() {
     use crate::worktree::reconcile::ReconcileOptions;
-    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
-    let second = &made[1];
+    let (_guard, _data, _repo, worktrees, [_first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     let mut record = worktrees.record(&cancel, &second.id).await.unwrap().unwrap();
     record.state = "deleting".into();
     record.extra.insert("deleting".into(), serde_json::json!({ "automatic": true, "remaining": [], "undo": { "links": true, "lock": null } }));
@@ -2674,7 +2690,7 @@ async fn git_log_marks_only_head_when_another_branch_is_newer_or_filtered() {
     std::fs::write(repo.join("remote.txt"), "fetched\n").unwrap();
     git(&repo, &["add", "remote.txt"]);
     git(&repo, &["commit", "-q", "-m", "newer fetched commit"]);
-    let fetched = git(&repo, &["rev-parse", "HEAD"]);
+    let fetched = rev(&repo, "HEAD");
     git(&repo, &["update-ref", "refs/remotes/origin/main", &fetched]);
     git(&repo, &["reset", "--hard", "-q", &head_before]);
 
@@ -2698,7 +2714,7 @@ async fn git_log_marks_only_head_when_another_branch_is_newer_or_filtered() {
 #[tokio::test]
 async fn amend_paths_commits_only_checked_paths_and_leaves_unchecked_staged_changes() {
     let (_guard, repo, head_before) = fixture_repo();
-    let parent_before = git(&repo, &["rev-parse", "HEAD^"]);
+    let parent_before = rev(&repo, "HEAD^");
     let scm = scm();
     let cancel = CancellationToken::new();
     let open = scm.open(&repo, &cancel).await.unwrap();
@@ -2706,13 +2722,13 @@ async fn amend_paths_commits_only_checked_paths_and_leaves_unchecked_staged_chan
     // a.txt is unstaged, new.txt is untracked, src/b.mjs is staged (unchecked).
     let summary = open.amend("", Some(&["a.txt".into(), "new.txt".into()]), Some(&head_before)).await.unwrap();
     assert!(summary.contains("second: edit a"), "{summary}");
-    let head_after = git(&repo, &["rev-parse", "HEAD"]);
+    let head_after = rev(&repo, "HEAD");
     assert_ne!(head_after, head_before);
-    assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), parent_before);
+    assert_eq!(rev(&repo, "HEAD^"), parent_before);
     assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD"]), "second: edit a");
-    assert!(git(&repo, &["show", "HEAD:a.txt"]).contains("five"));
-    assert!(git(&repo, &["show", "HEAD:new.txt"]).contains("untracked"));
-    assert!(git(&repo, &["show", "HEAD:src/b.mjs"]).contains("b = 1"));
+    assert!(blob(&repo, "HEAD:a.txt").contains("five"));
+    assert!(blob(&repo, "HEAD:new.txt").contains("untracked"));
+    assert!(blob(&repo, "HEAD:src/b.mjs").contains("b = 1"));
     assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "src/b.mjs");
     assert_eq!(git(&repo, &["diff", "--name-only"]), "");
     assert_eq!(git(&repo, &["ls-files", "--others", "--exclude-standard"]), "");
@@ -2721,7 +2737,7 @@ async fn amend_paths_commits_only_checked_paths_and_leaves_unchecked_staged_chan
     let reword = open.amend("reworded subject", Some(&[]), Some(&head_after)).await.unwrap();
     assert!(reword.contains("reworded subject"), "{reword}");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD"]), "reworded subject");
-    assert!(git(&repo, &["show", "HEAD:src/b.mjs"]).contains("b = 1"));
+    assert!(blob(&repo, "HEAD:src/b.mjs").contains("b = 1"));
     assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "src/b.mjs");
 }
 
@@ -2748,7 +2764,7 @@ async fn push_resolves_configured_or_sole_remote_and_refuses_ambiguous_remotes()
     let sole_status = scm.git_status(&repo, &cancel).await.unwrap();
     assert_eq!(sole_status["remoteName"].as_str(), Some("upstream"));
     open.push().await.unwrap();
-    assert_eq!(git(&bare_upstream, &["rev-parse", "refs/heads/main"]), head);
+    assert_eq!(rev(&bare_upstream, "refs/heads/main"), head);
 
     // Two remotes on a fresh repo (avoids the 60s remote_metadata cache of `repo`):
     // ambiguous push is refused and status reports no remoteName.
@@ -2769,7 +2785,7 @@ async fn push_resolves_configured_or_sole_remote_and_refuses_ambiguous_remotes()
     let configured_status = scm.git_status(&multi_repo, &cancel).await.unwrap();
     assert_eq!(configured_status["remoteName"].as_str(), Some("fork"));
     multi_open.push().await.unwrap();
-    assert_eq!(git(&bare_fork, &["rev-parse", "refs/heads/topic"]), multi_head);
+    assert_eq!(rev(&bare_fork, "refs/heads/topic"), multi_head);
 }
 
 #[tokio::test]
@@ -2792,7 +2808,7 @@ async fn push_new_branch_in_fork_repo_uses_origin_and_push_default_precedence() 
     // Fork setup (origin + upstream), new branch without upstream: pushes to origin with tracking.
     git(&repo, &["checkout", "-q", "-b", "feat-origin"]);
     open.push().await.unwrap();
-    assert_eq!(git(&bare_origin, &["rev-parse", "refs/heads/feat-origin"]), head);
+    assert_eq!(rev(&bare_origin, "refs/heads/feat-origin"), head);
     assert_eq!(git(&bare_upstream, &["branch", "--list", "feat-origin"]), "");
     assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "origin/feat-origin");
 
@@ -2801,7 +2817,7 @@ async fn push_new_branch_in_fork_repo_uses_origin_and_push_default_precedence() 
     git(&repo, &["config", "branch.feat-default.remote", "origin"]);
     git(&repo, &["config", "remote.pushDefault", "upstream"]);
     open.push().await.unwrap();
-    assert_eq!(git(&bare_upstream, &["rev-parse", "refs/heads/feat-default"]), head);
+    assert_eq!(rev(&bare_upstream, "refs/heads/feat-default"), head);
     assert_eq!(git(&bare_origin, &["branch", "--list", "feat-default"]), "");
     assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "upstream/feat-default");
 
@@ -2809,7 +2825,7 @@ async fn push_new_branch_in_fork_repo_uses_origin_and_push_default_precedence() 
     git(&repo, &["checkout", "-q", "-b", "feat-push-remote"]);
     git(&repo, &["config", "branch.feat-push-remote.pushRemote", "origin"]);
     open.push().await.unwrap();
-    assert_eq!(git(&bare_origin, &["rev-parse", "refs/heads/feat-push-remote"]), head);
+    assert_eq!(rev(&bare_origin, "refs/heads/feat-push-remote"), head);
     assert_eq!(git(&bare_upstream, &["branch", "--list", "feat-push-remote"]), "");
     assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "origin/feat-push-remote");
 }
@@ -2828,9 +2844,9 @@ async fn amend_paths_refuses_when_checked_path_collides_with_unchecked_staged_en
     let open = scm.open(&repo, &cancel).await.unwrap();
     let err = open.amend("", Some(&["notes".into()]), Some(&head_before)).await.unwrap_err();
     assert_eq!(err.code(), Some("STAGED_PATH_CONFLICT"), "{err:?}");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(rev(&repo, "HEAD"), head_before);
     assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "notes/draft");
-    assert_eq!(git(&repo, &["show", ":notes/draft"]), "staged draft content");
+    assert_eq!(blob(&repo, ":notes/draft"), "staged draft content\n");
 }
 
 #[tokio::test]
@@ -2839,7 +2855,7 @@ async fn amend_and_undo_refuse_when_head_moved_after_confirmation() {
     std::fs::write(repo.join("terminal.txt"), "from terminal\n").unwrap();
     git(&repo, &["add", "terminal.txt"]);
     git(&repo, &["commit", "-q", "-m", "terminal commit"]);
-    let moved_head = git(&repo, &["rev-parse", "HEAD"]);
+    let moved_head = rev(&repo, "HEAD");
     assert_ne!(moved_head, confirmed_head);
 
     let scm = scm();
@@ -2848,18 +2864,18 @@ async fn amend_and_undo_refuse_when_head_moved_after_confirmation() {
 
     let amend_paths_err = open.amend("stale", Some(&[]), Some(&confirmed_head)).await.unwrap_err();
     assert_eq!(amend_paths_err.code(), Some("HEAD_MOVED"), "{amend_paths_err:?}");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), moved_head);
+    assert_eq!(rev(&repo, "HEAD"), moved_head);
 
     let amend_index_err = open.amend("stale", None, Some(&confirmed_head)).await.unwrap_err();
     assert_eq!(amend_index_err.code(), Some("HEAD_MOVED"), "{amend_index_err:?}");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), moved_head);
+    assert_eq!(rev(&repo, "HEAD"), moved_head);
 
     let undo_err = open.undo_last_commit(Some(&confirmed_head)).await.unwrap_err();
     assert_eq!(undo_err.code(), Some("HEAD_MOVED"), "{undo_err:?}");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), moved_head);
+    assert_eq!(rev(&repo, "HEAD"), moved_head);
 
     open.undo_last_commit(Some(&moved_head)).await.unwrap();
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), confirmed_head);
+    assert_eq!(rev(&repo, "HEAD"), confirmed_head);
 }
 
 #[tokio::test]
@@ -2887,7 +2903,7 @@ async fn status_reports_origin_not_local_upstream_branch_name() {
 async fn amend_paths_preserves_author_when_log_show_signature_is_enabled() {
     use std::io::Write;
     let (_guard, repo, parent_head) = clean_fixture_repo();
-    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    let tree = rev(&repo, "HEAD^{tree}");
     let signed_commit_body = format!(
         "tree {tree}\nparent {parent_head}\nauthor Signed Author <signed@example.invalid> 1767323045 +0000\ncommitter Fixture <fixture@example.invalid> 1767323045 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\n -----END PGP SIGNATURE-----\n\nsigned commit subject\n"
     );

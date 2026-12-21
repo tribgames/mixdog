@@ -1857,10 +1857,14 @@ async fn failed_credit_limit_save_leaves_active_limit_unchanged() {
     let cli = FakeCli::new(6);
     let dreamina = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true, "creditLimit": 120 })).await.unwrap();
-    // Replace dreamina.json with a directory so subsequent saves fail on disk.
+    // Subsequent saves fail on disk: over a directory, on Windows over a read-only file (over a directory it retries for seconds).
     let state_file = dir.path().join("media").join("dreamina.json");
-    std::fs::remove_file(&state_file).unwrap();
-    std::fs::create_dir(&state_file).unwrap();
+    if cfg!(windows) {
+        mixdog_testkit::set_readonly(&state_file, true);
+    } else {
+        std::fs::remove_file(&state_file).unwrap();
+        std::fs::create_dir(&state_file).unwrap();
+    }
     assert!(dreamina.set(&json!({ "creditLimit": 500 })).await.is_err());
     assert_eq!(dreamina.status().await["creditLimit"].as_i64(), Some(120), "active limit must stay 120 after failed save");
 }

@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(install["ok"], false);
         assert!(install["errors"][0]["error"].as_str().unwrap().contains("toolchain engine"));
         if t.processes.which("git", None).await.is_some() {
-            std::process::Command::new("git").args(["init", "-q"]).current_dir(cwd.path()).output().unwrap();
+            init_repository(cwd.path());
             std::fs::write(cwd.path().join("a.py"), "x = 1\n").unwrap();
             let scan = body(&t.execute(&json!({"action": "scan", "paths": ["."]}), cwd.path(), None, None).await);
             assert_eq!(scan["languages"], json!([{"id": "python", "files": 1}]));
@@ -661,10 +661,21 @@ mod tests {
         assert_eq!((relative_to_dir("src/a.ts", "web/app"), rebase_onto("web/app", "../../src/a.ts")), ("../../src/a.ts".to_owned(), "src/a.ts".to_owned()));
     }
 
-    fn git_project(files: &[(&str, &str)]) -> Option<tempfile::TempDir> {
-        std::process::Command::new("git").arg("--version").output().ok().filter(|o| o.status.success())?;
+    /// What `git init -q` leaves that git reads, without its process.
+    fn init_repository(dir: &Path) {
+        let git = dir.join(".git");
+        for name in ["objects", "refs"] {
+            std::fs::create_dir_all(git.join(name)).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let platform = if cfg!(windows) { "\tfilemode = false\n\tsymlinks = false\n\tignorecase = true\n" } else { "\tfilemode = true\n" };
+        std::fs::write(git.join("config"), format!("[core]\n\trepositoryformatversion = 0\n\tbare = false\n{platform}")).unwrap();
+    }
+
+    async fn git_project(files: &[(&str, &str)]) -> Option<tempfile::TempDir> {
+        Processes::for_tests().which("git", None).await?;
         let cwd = tempfile::tempdir().unwrap();
-        std::process::Command::new("git").args(["init", "-q"]).current_dir(cwd.path()).output().unwrap();
+        init_repository(cwd.path());
         for (name, text) in files {
             let path = cwd.path().join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -677,7 +688,7 @@ mod tests {
     /// call fails instead of reporting a complete run over nothing.
     #[tokio::test]
     async fn requested_paths_that_yield_no_file_are_named_and_all_empty_fails() {
-        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), ("docs/notes.txt", "x")]) else { return eprintln!("skipped: git is missing") };
+        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), ("docs/notes.txt", "x")]).await else { return eprintln!("skipped: git is missing") };
         let data = tempfile::tempdir().unwrap();
         let t = tool(data.path());
         let failed = body(&t.execute(&json!({"action": "scan", "paths": ["docs"]}), cwd.path(), None, None).await);
@@ -693,7 +704,7 @@ mod tests {
     /// Files of a language no engine handles are named, per language, with the reason.
     #[tokio::test]
     async fn files_no_engine_processes_are_named_by_language() {
-        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), ("a.rb", "x = 1\n")]) else { return eprintln!("skipped: git is missing") };
+        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), ("a.rb", "x = 1\n")]).await else { return eprintln!("skipped: git is missing") };
         let data = tempfile::tempdir().unwrap();
         let scan = body(&tool(data.path()).execute(&json!({"action": "scan", "paths": ["."]}), cwd.path(), None, None).await);
         let ruby = scan["unprocessed"].as_array().unwrap().iter().find(|u| u["language"] == "ruby").cloned().unwrap_or_default();
@@ -703,7 +714,9 @@ mod tests {
     /// A project config the tool cannot honour fails the call with the parse error.
     #[tokio::test]
     async fn a_malformed_project_config_fails_the_call() {
-        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), (".mixdog/tidy.json", "{\"engines\":")]) else { return eprintln!("skipped: git is missing") };
+        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), (".mixdog/tidy.json", "{\"engines\":")]).await else {
+            return eprintln!("skipped: git is missing");
+        };
         let data = tempfile::tempdir().unwrap();
         let t = tool(data.path());
         for action in ["scan", "check"] {
@@ -720,7 +733,7 @@ mod tests {
     async fn engines_that_would_not_run_are_not_offered_for_download() {
         let prettier = if cfg!(windows) { "node_modules/.bin/prettier.cmd" } else { "node_modules/.bin/prettier" };
         let files = [("a.sh", "echo a\n"), ("a.ts", "let a = 1;\n"), (prettier, "x"), (".mixdog/tidy.json", r#"{"policy":{"downloads":"ask"}}"#)];
-        let Some(cwd) = git_project(&files) else { return eprintln!("skipped: git is missing") };
+        let Some(cwd) = git_project(&files).await else { return eprintln!("skipped: git is missing") };
         let data = tempfile::tempdir().unwrap();
         let args = json!({"action": "check", "paths": ["a.sh", "a.ts"], "engines": ["dprint", "stylua", "biome", "prettier"], "structural": false});
         let report = body(&tool(data.path()).execute(&args, cwd.path(), None, None).await);
@@ -868,7 +881,7 @@ sys.exit(0 if kept else 1)
                 std::fs::set_permissions(&graph, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        std::process::Command::new("git").args(["init", "-q"]).current_dir(cwd.path()).output().unwrap();
+        init_repository(cwd.path());
         let engine = |name: &str| json!({"command": python.to_string_lossy(), "args": [scripts.path().join(name).to_string_lossy()]});
         std::fs::create_dir_all(cwd.path().join(".mixdog")).unwrap();
         std::fs::write(
@@ -1123,7 +1136,9 @@ sys.exit(0 if kept else 1)
     /// because its real path leaves the project needs no engine.
     #[tokio::test]
     async fn an_escaping_file_does_not_bring_its_engine_in() {
-        let Some(cwd) = git_project(&[(".mixdog/tidy.json", r#"{"policy":{"downloads":"ask"}}"#)]) else { return eprintln!("skipped: git is missing") };
+        let Some(cwd) = git_project(&[(".mixdog/tidy.json", r#"{"policy":{"downloads":"ask"}}"#)]).await else {
+            return eprintln!("skipped: git is missing");
+        };
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("a.lua"), "x = 1\n").unwrap();
         #[cfg(windows)]

@@ -644,8 +644,9 @@ async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the
         ("FAKE_AGENT_LINGERS", "1"),
         ("FAKE_AGENT_MODELS", &models),
     ]);
-    // Short, but longer than the asserts below that look while the lingering servers still end.
-    world.agents.set_server_grace(Duration::from_secs(1));
+    // How long the lingering servers are left to end.
+    let grace = Duration::from_secs(5);
+    world.agents.set_server_grace(grace);
     world.answer_in(&thread(), &world.cwd(), "whoami").await;
     let server = world.agents.running(&thread()).expect("the session's agent").connection.clone();
 
@@ -666,6 +667,13 @@ async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the
     assert!(exists(&staged), "the staging home goes after the sign-in's server ended");
     // The server of the account left takes no session from here and is closed.
     assert!(world.agents.running(&thread()).is_none());
+    within("the end of both servers' input", async {
+        while world.logged("eof") < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    pass(grace).await;
     within("the old server's exit", server.exited().cancelled()).await;
     within("the staging home's removal", async {
         while !staging_homes(&world).is_empty() {

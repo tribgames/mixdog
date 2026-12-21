@@ -8,6 +8,9 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::Scm;
+use crate::golden_tests::append_config;
+use crate::golden_tests::blob;
+use crate::golden_tests::rev;
 use crate::testing::TestProcesses;
 use crate::worktree::manager::Worktrees;
 
@@ -38,19 +41,20 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn isolated_empty_repo_template() -> PathBuf {
-    crate::golden_tests::cached_template("isolated-empty-repo", "repo/.git/HEAD", |root| {
-        let repo = root.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        git(&repo, &["config", "user.name", "Mixdog Test"]);
-        git(&repo, &["config", "user.email", "test@mixdog.local"]);
-        git(&repo, &["config", "core.autocrlf", "false"]);
-    })
+fn init_repo(dir: &Path) {
+    crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), dir);
+    append_config(dir, "[user]\n\tname = Mixdog Test\n\temail = test@mixdog.local\n");
 }
 
-fn init_repo(dir: &Path) {
-    crate::golden_tests::copy_tree(&isolated_empty_repo_template().join("repo"), dir);
+/// Project files that `python -m` run in `project` finds before the installed modules: a `venv` without the bundled pip and a
+/// `pip` that only records its arguments in the environment's `pip-args.txt`. The real pair unpacks and imports pip for
+/// seconds to install nothing; `worktreeinclude_links_copies_and_dependency_setup` runs it.
+fn write_quick_python_modules(project: &Path) {
+    write_file(
+        &project.join("venv.py"),
+        "import os, sys\nsys.path.remove(os.path.dirname(__file__))\nimport venv\nvenv.main(['--without-pip', *sys.argv[1:]])\n",
+    );
+    write_file(&project.join("pip.py"), "import pathlib, sys\npathlib.Path(sys.prefix, 'pip-args.txt').write_text(' '.join(sys.argv[1:]))\n");
 }
 
 fn isolated_sub_origin_template(name: &str, content: &str) -> PathBuf {
@@ -149,7 +153,7 @@ async fn verify_dirty_snapshot_scenario(lead_top: &Path, lead_cwd: &Path, data: 
 
     // Worker sees staged+unstaged effective tree, untracked dep, and deletion; ignored file excluded.
     assert_eq!(std::fs::read_to_string(wt_root.join("tracked.txt")).unwrap(), "v2\n");
-    assert_eq!(git(&wt_root, &["show", ":tracked.txt"]), "v1\n");
+    assert_eq!(blob(&wt_root, ":tracked.txt"), "v1\n");
     assert_eq!(std::fs::read_to_string(wt_root.join("untracked_dep.txt")).unwrap(), "dep-value\n");
     assert!(!wt_root.join("deleted.txt").exists(), "worker must see tracked deletion");
     assert!(!wt_root.join("ignored.log").exists(), "ignored file must NOT be copied to worker");
@@ -164,7 +168,7 @@ async fn verify_dirty_snapshot_scenario(lead_top: &Path, lead_cwd: &Path, data: 
     write_file(&eff_cwd.join("worker_added.txt"), format!("from-{label}\n"));
     write_file(&wt_root.join("tracked.txt"), "v2+worker\n");
     assert_eq!(std::fs::read_to_string(lead_top.join("tracked.txt")).unwrap(), "v2\n");
-    assert_eq!(git(lead_top, &["show", ":tracked.txt"]), "v1\n");
+    assert_eq!(blob(lead_top, ":tracked.txt"), "v1\n");
 
     let res = iso
         .integrate_worker(
@@ -185,7 +189,7 @@ async fn verify_dirty_snapshot_scenario(lead_top: &Path, lead_cwd: &Path, data: 
 
     // Lead's working tree receives worker edits unstaged, while Lead's staged index stays v1 intact!
     assert_eq!(std::fs::read_to_string(lead_top.join("tracked.txt")).unwrap(), "v2+worker\n");
-    assert_eq!(git(lead_top, &["show", ":tracked.txt"]), "v1\n", "Lead's staged index must remain intact");
+    assert_eq!(blob(lead_top, ":tracked.txt"), "v1\n", "Lead's staged index must remain intact");
     assert_eq!(std::fs::read_to_string(lead_cwd.join("worker_added.txt")).unwrap(), format!("from-{label}\n"));
     assert_eq!(std::fs::read_to_string(lead_top.join("untracked_dep.txt")).unwrap(), "dep-value\n");
     assert!(!lead_top.join("deleted.txt").exists());
@@ -256,7 +260,7 @@ async fn binary_rename_delete_multiturn_commits_and_noop_integrate() {
     git(&wt1, &["commit", "-m", "worker intermediate commit"]);
     std::fs::remove_file(wt1.join("drop.txt")).unwrap();
 
-    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+    let head_before = rev(&repo, "HEAD");
     let res = iso
         .integrate_worker(IntegrateWorkerRequest { worker_id: w1.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
         .await
@@ -264,7 +268,7 @@ async fn binary_rename_delete_multiturn_commits_and_noop_integrate() {
     assert!(res.copy_removed);
     assert!(!wt1.exists());
     // Lead's HEAD and index are untouched; all changes land unstaged.
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(rev(&repo, "HEAD"), head_before);
     assert!(git(&repo, &["diff", "--cached", "--name-only"]).trim().is_empty(), "integrate must apply unstaged");
     assert_eq!(std::fs::read(repo.join("asset.bin")).unwrap(), bin_v2);
     assert!(!repo.join("old.txt").exists());
@@ -635,8 +639,7 @@ async fn unmerged_worker_edits_survive_close_gone_session_and_startup_sweep() {
     // Plant an orphan build dir and an unreferenced isolated ref to verify housekeeping still works.
     let orphan_build = data.join(ISOLATED_STORE_DIR).join("builds").join("iso_orphan_build");
     std::fs::create_dir_all(&orphan_build).unwrap();
-    let head_oid = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(&repo, &["update-ref", "refs/mixdog/isolated/iso_orphan/base", &head_oid]);
+    write_file(&repo.join(".git/refs/mixdog/isolated/iso_orphan/base"), format!("{}\n", rev(&repo, "HEAD")));
 
     // (a) Closing the session drops only the build dir and keeps the copy with all edits.
     iso.remove_build_for_session("sess-dirty", &cancel).await.unwrap();
@@ -1057,7 +1060,7 @@ async fn integrate_retains_copy_when_unrepresented_ignored_or_staged_work_remain
     assert!(res_idx.note.as_deref().is_some_and(|n| n.contains("staged.txt")), "note={:?}", res_idx.note);
     assert_eq!(std::fs::read_to_string(repo.join("app.txt")).unwrap(), "from-idx-worker\n");
     assert!(wt_idx.exists());
-    assert_eq!(git(&wt_idx, &["show", ":staged.txt"]), "staged-only-version\n");
+    assert_eq!(blob(&wt_idx, ":staged.txt"), "staged-only-version\n");
 
     write_file(&repo.join("app.txt"), "base\n");
 
@@ -1068,6 +1071,7 @@ async fn integrate_retains_copy_when_unrepresented_ignored_or_staged_work_remain
     write_file(&dep_repo.join(".gitignore"), ".venv/\n__pycache__/\n");
     write_file(&dep_repo.join("requirements.txt"), "# offline venv\n");
     write_file(&dep_repo.join("app.py"), "V = 1\n");
+    write_quick_python_modules(&dep_repo);
     git(&dep_repo, &["add", "."]);
     git(&dep_repo, &["commit", "-m", "base"]);
 
@@ -1084,6 +1088,7 @@ async fn integrate_retains_copy_when_unrepresented_ignored_or_staged_work_remain
         .await
         .unwrap();
     let wt_dep = PathBuf::from(&w_dep.effective_cwd);
+    assert_eq!(std::fs::read_to_string(wt_dep.join(".venv/pip-args.txt")).unwrap(), "install -r requirements.txt");
     write_file(&wt_dep.join("app.py"), "V = 2\n");
     write_file(&wt_dep.join(".venv/worker-patched.txt"), "custom-dep-patch\n");
     write_file(&wt_dep.join("__pycache__/app.cpython-312.pyc"), "bytecode\n");
@@ -1149,9 +1154,7 @@ async fn integrate_refuses_submodule_pointer_change_and_reports_mid_apply_failur
     write_file(&wt_fail.join("a.txt"), "a-after-apply\n");
     write_file(&wt_fail.join("z.txt"), "z-after-apply\n");
 
-    git(&repo, &["config", "filter.failwrite.clean", "cat"]);
-    git(&repo, &["config", "filter.failwrite.smudge", "exit 1"]);
-    git(&repo, &["config", "filter.failwrite.required", "true"]);
+    append_config(&repo, "[filter \"failwrite\"]\n\tclean = cat\n\tsmudge = exit 1\n\trequired = true\n");
 
     let err_fail = iso
         .integrate_worker(IntegrateWorkerRequest { worker_id: w_fail.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
@@ -1223,7 +1226,7 @@ async fn crlf_repository_integrates_cleanly_preserving_line_endings() {
     let repo = tmp.path().join("repo");
     let data = tmp.path().join("data");
     init_repo(&repo);
-    git(&repo, &["config", "core.autocrlf", "true"]);
+    append_config(&repo, "[core]\n\tautocrlf = true\n");
 
     let crlf_base: String = (1..=20).map(|i| format!("row-{i}\r\n")).collect();
     write_file(&repo.join("notes.txt"), &crlf_base);

@@ -1550,7 +1550,8 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         let pid_dir = tempfile::tempdir().expect("hang pid dir");
         let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
         let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str), ("FAKE_AGENT_ORPHAN_HELPER", "hang")]);
-        world.agents.set_server_grace(Duration::from_secs(1));
+        let grace = Duration::from_secs(5);
+        world.agents.set_server_grace(grace);
         let b = ThreadId::from("sess_orphan_hang");
         assert!(world.answer_in(&b, &world.folder("hang"), "whoami").await.starts_with("session=sess-1 "));
         let conn = world.agents.running(&b).expect("session").connection.clone();
@@ -1569,7 +1570,14 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         assert!(process_alive(helper_pid), "hung helper outlived root");
         assert!(!conn.exited().is_cancelled(), "stop must not report finished while hung helper still lives in job");
 
-        // After the 1 s grace, kill_tree ends the surviving helper and removes the unpack temp folder.
+        // After the grace, kill_tree ends the surviving helper and removes the unpack temp folder.
+        within("the root's exit is known", async {
+            while world.exit_of(conn.handle()).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        pass(grace).await;
         within("graceful stop reaps hung helper after grace", conn.exited().cancelled()).await;
         assert!(!process_alive(helper_pid), "hung helper must be reaped after grace");
         assert!(!world.processes.tree_alive(conn.handle()), "job/containment must be empty after kill_tree");

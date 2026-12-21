@@ -93,7 +93,7 @@ async fn a_plan_the_agent_tells_leaves_its_time_running_to_its_next_call() {
 async fn a_call_made_again_of_a_tool_still_running_is_out_of_the_agents_time_until_its_answer_is_sent() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let call = format!(r#"tool {SLOW} {{"step":1}}"#);
-    let first = tools.prompt(&world, &Surface::default(), &call).await;
+    let first = tools.prompt_past_the_deadline(&world, &Surface::default(), &call).await;
     assert!(completed_text(&first).contains("task_id: "), "the call goes on as a task: {first:?}");
 
     let (surface, clock) = (Surface::default(), Arc::new(std::sync::atomic::AtomicI64::new(0)));
@@ -334,7 +334,7 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let surface = Surface::default();
     let call = format!(r#"tool {SLOW} {{"step":1}}"#);
-    let end = tools.prompt(&world, &surface, &call).await;
+    let end = tools.prompt_past_the_deadline(&world, &surface, &call).await;
     let told = completed_text(&end).strip_prefix("result:").expect("an answer that is no error").to_owned();
     let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
     assert_eq!(told, mixdog_acp::mcp::kept(SLOW, &task));
@@ -376,7 +376,7 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
 async fn backgrounded_ask_user_marks_pending_and_settles_provisional_row_on_completion() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let surface = Surface::default();
-    let end = tools.prompt(&world, &surface, r#"tool ask_user {"question":"Push now?"}"#).await;
+    let end = tools.prompt_past_the_deadline(&world, &surface, r#"tool ask_user {"question":"Push now?"}"#).await;
     let told = completed_text(&end).strip_prefix("result:").expect("an answer that is no error").to_owned();
     let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
     assert_eq!(told, mixdog_acp::mcp::kept_user_input("ask_user", &task));
@@ -428,7 +428,7 @@ async fn backgrounded_ask_user_blocks_same_turn_followup_tools_and_cross_turn_ta
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let surface = Surface::default();
     let turn = r#"calls ask_user {"question":"Push now?"} ;; read {"path":"a.txt"} ;; task {"action":"cancel","task_id":"$TASK"}"#;
-    let end = tools.prompt(&world, &surface, turn).await;
+    let end = tools.prompt_past_the_deadline(&world, &surface, turn).await;
     let said = completed_text(&end);
     let listed = AgentTasks::list(&tools.board, &thread());
     let [task] = listed.as_slice() else { panic!("one ask_user task: {listed:?}") };
@@ -465,7 +465,7 @@ async fn a_call_gone_on_as_a_task_leaves_the_turns_later_calls_free_and_a_cancel
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let surface = Surface::default();
     let turn = format!(r#"calls {SLOW} {{}} ;; read {{"path":"a.txt"}} ;; task {{"action":"cancel","task_id":"$TASK"}}"#);
-    let end = tools.prompt(&world, &surface, &turn).await;
+    let end = tools.prompt_past_the_deadline(&world, &surface, &turn).await;
     let said = completed_text(&end);
     let listed = AgentTasks::list(&tools.board, &thread());
     let [task] = listed.as_slice() else { panic!("one task: {listed:?}") };
@@ -491,7 +491,7 @@ async fn a_call_gone_on_as_a_task_leaves_the_turns_later_calls_free_and_a_cancel
 #[tokio::test]
 async fn a_call_gone_on_as_a_task_keeps_the_images_of_its_result() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
-    let end = tools.prompt(&world, &Surface::default(), &format!(r#"tool {SLOW} {{"picture":true}}"#)).await;
+    let end = tools.prompt_past_the_deadline(&world, &Surface::default(), &format!(r#"tool {SLOW} {{"picture":true}}"#)).await;
     let task = completed_text(&end).lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
     tools.release.add_permits(1);
     within("the call's end", tools.board.wait_terminal(&task)).await;
@@ -510,7 +510,7 @@ async fn a_call_gone_on_as_a_task_keeps_the_images_of_its_result() {
 #[tokio::test]
 async fn a_call_gone_on_as_a_task_that_ends_with_no_output_is_delivered_without_its_stored_form() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
-    let end = tools.prompt(&world, &Surface::default(), &format!(r#"tool {SLOW} {{"silent":true}}"#)).await;
+    let end = tools.prompt_past_the_deadline(&world, &Surface::default(), &format!(r#"tool {SLOW} {{"silent":true}}"#)).await;
     let task = completed_text(&end).lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
     tools.release.add_permits(1);
     within("the call's end", tools.board.wait_terminal(&task)).await;
