@@ -53,3 +53,16 @@ test('setWindowTitleBarBand preserves clear Mica background matching setDesktopT
     );
   }
 });
+
+test('macOS windows enable the Window Controls Overlay around the traffic lights', async () => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...original, value: 'darwin' });
+  try {
+    const { DESKTOP_TITLEBAR_WINDOW_OPTIONS } = await import('./window-options.ts?platform=darwin');
+    assert.equal(DESKTOP_TITLEBAR_WINDOW_OPTIONS.titleBarStyle, 'hidden');
+    assert.equal(DESKTOP_TITLEBAR_WINDOW_OPTIONS.titleBarOverlay, true);
+    assert.equal('frame' in DESKTOP_TITLEBAR_WINDOW_OPTIONS, false);
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+});

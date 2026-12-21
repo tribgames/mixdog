@@ -211,7 +211,9 @@ export const DESKTOP_TITLEBAR_WINDOW_OPTIONS = Object.freeze({
       // avoids the white edge exposed by fully frameless BrowserWindows; on
       // Linux it supplies the min/max/close buttons the hidden title bar lacks.
       { frame: true, titleBarOverlay: defaultTitleBarOverlay }
-    : { titleBarOverlay: false }),
+    : // macOS: `true` only exposes env(titlebar-area-*) around the traffic
+      // lights; a height would also move them.
+      { titleBarOverlay: true }),
   backgroundColor: DESKTOP_BACKGROUND_COLOR,
 }) satisfies Readonly<BrowserWindowConstructorOptions>;
 
