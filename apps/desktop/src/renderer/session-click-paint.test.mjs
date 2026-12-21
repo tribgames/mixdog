@@ -186,7 +186,14 @@ test('a reused pane lets the outgoing full snapshot go once its cold handoff end
   };
   const transcript = () => doc.querySelector('.transcript')?.textContent ?? '';
   store.apply(laneSnapshot('a'));
-  const outgoing = new WeakRef(store.get('a'));
+  // Work the renders left behind (a deferred update, a pending read) may hold the snapshot a while longer, so its
+  // release is what V8 reports once it collects it, not what a fixed number of collections happened to find.
+  let released = false;
+  const finalized = new FinalizationRegistry(() => {
+    released = true;
+  });
+  const registration = {};
+  finalized.register(store.get('a'), 'outgoing', registration);
   await act(async () => pane.root.render(pane.element('a')));
   await settle();
   assert.ok(transcript().includes('answer a'), 'the outgoing session is painted');
@@ -203,11 +210,14 @@ test('a reused pane lets the outgoing full snapshot go once its cold handoff end
   await act(async () => pane.root.render(pane.element('b')));
   store.evictInactive();
   assert.equal(store.get('a'), null, 'only the pane can still hold the outgoing snapshot');
-  for (let pass = 0; pass < 3; pass += 1) {
+  const deadline = Date.now() + 30_000;
+  while (!released) {
+    assert.ok(Date.now() < deadline, 'the finished handoff no longer holds the outgoing snapshot');
     await new Promise((resolve) => setTimeout(resolve, 0));
     globalThis.gc();
   }
-  assert.equal(outgoing.deref(), undefined, 'the finished handoff no longer holds the outgoing snapshot');
+  // Keeps the registry reachable through the wait: one collected first would never report the release.
+  finalized.unregister(registration);
 });
 
 test('PC: a pane switching to a session whose lane is not read keeps the conversation it shows until the lane lands', async (t) => {
