@@ -1,5 +1,6 @@
 //! Recall computes the requested vector, including on a cold host. The cold
-//! wait and cancellation bound the caller, not the admitted calculation.
+//! wait and cancellation bound the caller, not the admitted calculation. The rows still waiting for a vector are embedded behind the
+//! query on the same host, for the next search: no search waits for them.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use crate::memory::embed::provider::EmbeddingProvider;
+use crate::memory::ingest::embed_flush::RawEmbedFlush;
 use crate::memory::recall::QueryEmbedder;
 
 /// `RECALL_COLD_EMBED_WAIT_MS`: `envNonNegativeInt('MIXDOG_RECALL_COLD_EMBED_WAIT_MS', 3_000)` (`shared/env.mjs:26`).
@@ -203,15 +205,22 @@ pub struct RecallEmbedder {
     provider: Arc<EmbeddingProvider>,
     can_compute: bool,
     db: Option<crate::memory::pg::db::Db>,
+    rows: Option<Arc<RawEmbedFlush>>,
 }
 
 impl RecallEmbedder {
     pub fn new(provider: Arc<EmbeddingProvider>, secondary: bool) -> Self {
-        Self { provider, can_compute: crate::tool_state::onnx_runtime_supported() && !secondary, db: None }
+        Self { provider, can_compute: crate::tool_state::onnx_runtime_supported() && !secondary, db: None, rows: None }
     }
 
     pub(crate) fn with_schema(mut self, db: crate::memory::pg::db::Db) -> Self {
         self.db = Some(db);
+        self
+    }
+
+    /// Each search has the rows `flush` finds waiting embedded behind its query.
+    pub(crate) fn with_rows(mut self, flush: Arc<RawEmbedFlush>) -> Self {
+        self.rows = Some(flush);
         self
     }
 
@@ -228,11 +237,14 @@ impl RecallEmbedder {
             return Err(crate::memory::recall::aborted());
         }
         let (cold, work) = self.provider.admit_query(text);
+        // Taken with the query, so its host is still up for the rows behind it.
+        let behind = self.rows.as_ref().map(|rows| (rows, self.provider.document_demand()));
         let vector = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(crate::memory::recall::aborted()),
             result = work => match result {
-                Ok(vector) => vector,
+                Ok(Some(vector)) => Some(vector),
+                Ok(None) => return Ok(None),
                 Err(error) => {
                     tracing::warn!(%error, "recall embedding failed; searching text");
                     return Ok(None);
@@ -240,8 +252,11 @@ impl RecallEmbedder {
             },
             // The provider owns admitted work in a task. Let it compute and
             // cache this query even when the recall goes on with text only.
-            () = mixdog_rt::time::sleep(wait), if cold => return Ok(None),
+            () = mixdog_rt::time::sleep(wait), if cold => None,
         };
+        if let Some((rows, host)) = behind {
+            rows.embed_waiting(host);
+        }
         if let (Some(vector), Some(db)) = (&vector, &self.db) {
             tokio::select! {
                 biased;

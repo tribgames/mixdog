@@ -209,8 +209,8 @@ fn vector_dims(value: &serde_json::Value) -> Option<usize> {
     value.as_u64().and_then(|n| (1..=16_000).contains(&n).then_some(n as usize))
 }
 
-/// Establishes the dimension in the same transaction as the first indexing
-/// write (or in one statement for recall). It needs no schema lock and cannot
+/// Establishes the dimension before the first vector of it is stored or
+/// searched for. It needs no schema lock and cannot
 /// change a dimension already established by overlapping work.
 pub(crate) async fn record_vector_dims(client: &deadpool_postgres::Object, dims: usize) -> Result<()> {
     use crate::memory::error::MemoryError;

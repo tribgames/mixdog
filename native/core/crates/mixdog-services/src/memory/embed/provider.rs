@@ -25,6 +25,23 @@ type Load = Arc<dyn Fn(EmbedConfig) -> Pin<Box<dyn Future<Output = Result<Embedd
 /// An embedding computed in the background: the vector, `None` for an empty input, or the failure text.
 type QueryFuture = futures::future::BoxFuture<'static, Result<Option<Vec<f32>>, String>>;
 
+/// Why texts have no vectors.
+#[derive(Debug)]
+pub(crate) enum EmbedFailure {
+    /// No host took them: the model is absent, its load failed, or its restart backoff refuses a launch.
+    NoHost(String),
+    /// A loaded host failed at one of them.
+    Text(String),
+}
+
+impl EmbedFailure {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::NoHost(message) | Self::Text(message) => message,
+        }
+    }
+}
+
 pub(in crate::memory) struct Demand(Arc<EmbeddingProvider>);
 
 impl Drop for Demand {
@@ -101,17 +118,23 @@ impl Restarts {
         self.count += 1;
     }
 
+    /// How long the backoff still refuses a launch at `now`.
+    fn backoff_left(&self, now: Instant) -> Duration {
+        if self.count == 0 {
+            return Duration::ZERO;
+        }
+        let backoff = Duration::from_secs(1u64 << (self.count - 1).min(5)).min(MAX_RESTART_BACKOFF);
+        backoff.saturating_sub(self.last_launch.map_or(backoff, |at| now.saturating_duration_since(at)))
+    }
+
     /// Admits a launch at `now`, or says how long the backoff has left.
     fn admit(&mut self, now: Instant) -> Result<(), Duration> {
         if self.loading {
             return Ok(());
         }
-        if self.count > 0 {
-            let backoff = Duration::from_secs(1u64 << (self.count - 1).min(5)).min(MAX_RESTART_BACKOFF);
-            let elapsed = self.last_launch.map_or(backoff, |at| now.saturating_duration_since(at));
-            if elapsed < backoff {
-                return Err(backoff - elapsed);
-            }
+        let left = self.backoff_left(now);
+        if !left.is_zero() {
+            return Err(left);
         }
         self.last_launch = Some(now);
         self.loading = true;
@@ -330,6 +353,20 @@ impl EmbeddingProvider {
         self.load_future().await.map(Some)
     }
 
+    /// Returns once the next request finds a running host or may launch one: a host that failed has ended, and the backoff its end began is over.
+    pub(in crate::memory) async fn outlast_backoff(&self) {
+        if let Some(Ok(model)) = self.current().get() {
+            if model.alive() {
+                return;
+            }
+            if let Lifecycle::Ended { generation, exit, retired } = model.ended().await {
+                locked(&self.restarts).ended(generation, &exit, retired);
+            }
+        }
+        let left = locked(&self.restarts).backoff_left(Instant::now());
+        mixdog_rt::time::sleep(left).await;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_restart_count(&self, count: u32) {
         locked(&self.restarts).count = count;
@@ -422,7 +459,7 @@ impl EmbeddingProvider {
         (
             cold,
             Box::pin(async move {
-                let vectors = Self::compute(demand, ready, vec![text], InputType::Query, Some(key)).await?;
+                let vectors = Self::compute(demand, ready, vec![text], InputType::Query, Some(key)).await.map_err(EmbedFailure::message)?;
                 Ok(vectors.into_iter().next().map(|v| v.to_vec()))
             }),
         )
@@ -433,7 +470,7 @@ impl EmbeddingProvider {
         Demand(self.clone())
     }
 
-    pub(crate) async fn embed_documents(self: &Arc<Self>, texts: Vec<String>) -> Result<Vec<Arc<Vec<f32>>>, String> {
+    pub(crate) async fn embed_documents(self: &Arc<Self>, texts: Vec<String>) -> Result<Vec<Arc<Vec<f32>>>, EmbedFailure> {
         if texts.iter().all(|text| js_trim(text).is_empty()) {
             return Ok(texts.iter().map(|_| Arc::new(Vec::new())).collect());
         }
@@ -446,21 +483,21 @@ impl EmbeddingProvider {
         texts: Vec<String>,
         kind: InputType,
         query_key: Option<String>,
-    ) -> Result<Vec<Arc<Vec<f32>>>, String> {
+    ) -> Result<Vec<Arc<Vec<f32>>>, EmbedFailure> {
         // Admit before spawning so overlapping requests count even while queued. A caller
         // dropping its wait cannot retire a child with a pipe exchange still in flight.
         let result = mixdog_rt::spawn("embedding-demand", mixdog_rt::TaskClass::Work, async move {
             let provider = &demand.0;
             let model = match ready {
                 Some(model) => Some(model),
-                None => provider.warmup().await?,
+                None => provider.warmup().await.map_err(EmbedFailure::NoHost)?,
             };
             let model = match model {
                 Some(model) => model,
                 None if query_key.is_some() => return Ok(Vec::new()),
-                None => return Err("embedding model is not installed".to_owned()),
+                None => return Err(EmbedFailure::NoHost("embedding model is not installed".to_owned())),
             };
-            let vectors = model.embed_batch(&texts, kind).await.map_err(|e| e.message())?;
+            let vectors = model.embed_batch(&texts, kind).await.map_err(|e| EmbedFailure::Text(e.message()))?;
             if let Some(vector) = vectors.iter().find(|v| !v.is_empty()) {
                 provider.measured_dims.store(vector.len(), std::sync::atomic::Ordering::Release);
                 if let Some(key) = query_key {
@@ -475,7 +512,7 @@ impl EmbeddingProvider {
         match result {
             Ok(outcome) => outcome,
             Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(EmbedFailure::NoHost(error.to_string())),
         }
     }
 

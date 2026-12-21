@@ -31,6 +31,9 @@ impl crate::memory::cycles::CycleEmbeddings for NoEmbeddings {
     async fn flush_raw(&self, _limit: usize) -> Result<(usize, usize), String> {
         Err("no cycle runs".to_owned())
     }
+    async fn embed_rows(&self, _ids: &[i64]) -> Result<Vec<i64>, String> {
+        Err("no cycle runs".to_owned())
+    }
 }
 
 const SEED: &str = "

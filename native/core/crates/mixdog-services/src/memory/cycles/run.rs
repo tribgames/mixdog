@@ -26,6 +26,9 @@ use crate::memory::error::{MemoryError, Result};
 use crate::memory::ingest::NowMs;
 use crate::memory::pg::db::Db;
 
+/// How long past the age at which every row is due (`session_force_age_ms`) a window is left unchunked for the vectors of its rows.
+const VECTOR_WAIT_MS: i64 = 60 * 60 * 1000;
+
 /// The embedding block a run reports; the flush runs after the run, so it is always deferred.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmbeddingDirty {
@@ -318,6 +321,8 @@ pub struct Cycle1Options {
     pub cancel: CancellationToken,
     pub coalesced_retry: bool,
     pub retry_attempt: u32,
+    /// Leaves rows that may still get a vector to a later cycle, as the scheduled cycle does; a run somebody asked for chunks them.
+    pub wait_for_vectors: bool,
     pub plan: PlanOptions,
     /// Called with a coalesced retry's result; a scheduled run records its outcome through it.
     pub on_coalesced_success: Option<CoalescedSuccess>,
@@ -585,7 +590,22 @@ impl Cycle1Runner {
             return Ok(empty_result(pending));
         }
         let by_session = group_rows_by_session(rows_desc, plan.session_cap as usize, cancel)?;
-        let windows = pack_cycle1_windows(&by_session, plan.window_size, plan.max_packets, plan.input_token_budget)?;
+        let mut windows = pack_cycle1_windows(&by_session, plan.window_size, plan.max_packets, plan.input_token_budget)?;
+        let ids: Vec<i64> = windows.iter().flatten().map(|row| row.id).collect();
+        let waiting = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(MemoryError::Cancelled),
+            waiting = self.embeddings.embed_rows(&ids) => waiting.map_err(MemoryError::Embedding)?,
+        };
+        if options.wait_for_vectors {
+            // A row in a chunk is never embedded afterwards. The rows' own age ends the wait for a model that never loads.
+            let (now, wait) = ((self.now)(), plan.session_force_age_ms as i64 + VECTOR_WAIT_MS);
+            let found = windows.len();
+            windows.retain(|rows| !rows.iter().any(|row| waiting.contains(&row.id) && (0..wait).contains(&(now - row.ts))));
+            if windows.len() < found {
+                log(&format!("[cycle1] {} window(s) left to a later cycle: their rows wait for a vector\n", found - windows.len()));
+            }
+        }
         let gate = Semaphore::new((windows.len().max(1) as f64).min(plan.concurrency) as usize);
         let env = WindowEnv { db: self.db.clone(), llm: Arc::clone(&self.llm), embeddings: Arc::clone(&self.embeddings), now: Arc::clone(&self.now) };
         let settled = futures::future::join_all(windows.iter().enumerate().map(|(idx, rows)| {

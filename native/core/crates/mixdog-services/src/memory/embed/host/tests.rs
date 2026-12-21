@@ -425,6 +425,596 @@ async fn root_reindex_retires_after_a_full_final_claim_and_picks_up_late_visible
     locker.batch_execute("ROLLBACK").await.unwrap();
 }
 
+/// Waits until the model has begun to load.
+async fn loading(f: &Fixture) {
+    mixdog_rt::time::timeout(LIMIT, async {
+        while f.loads.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the model begins to load");
+}
+
+/// More chunks than the pool has connections.
+const CHUNKS: usize = 8;
+
+struct OneChunkPerRow;
+
+#[async_trait::async_trait]
+impl crate::memory::cycles::Cycle1Llm for OneChunkPerRow {
+    async fn call(
+        &self,
+        _request: &crate::memory::cycles::Cycle1Request,
+        _cancel: &tokio_util::sync::CancellationToken,
+        _prompt: &str,
+    ) -> std::result::Result<String, String> {
+        Ok((1..=CHUNKS).map(|n| format!("{n}|topic {n}|fact|short {n}\n")).collect())
+    }
+}
+
+/// Each committed chunk starts the embedding of its root. However long the model takes, those embeddings leave the pool to the chunks still to be
+/// committed, and the flush at the end of the cycle shares their vectors instead of making them again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
+    use crate::memory::cycles::embeddings::FlushEmbeddings;
+    use crate::memory::cycles::rows::{PlanOptions, resolve_cycle1_plan, row_of};
+    use crate::memory::cycles::window::{WindowEnv, process_cycle1_window};
+    use crate::memory::ingest::embed_flush::RawEmbedFlush;
+    use crate::memory::pg::db::Schema;
+    use crate::memory::schema::ensure_memory_schema_with_dims;
+    use crate::memory::tests::support::TestPg;
+
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/busy-cycle";
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
+    let pg = TestPg::start().await;
+    let db = pg.db(Schema::Memory).await;
+    ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
+    let mut rows = Vec::new();
+    for n in 0..CHUNKS {
+        let content = format!("row {n}: {}", "alpha-bravo-charlie ".repeat(20));
+        let stored = db
+            .query(
+                "INSERT INTO entries(ts, role, content, source_ref, session_id) VALUES ($1, 'user', $2, $3, 'busy')
+                 RETURNING id, ts, role, content, session_id",
+                &[&(n as i64), &content, &format!("busy#{n}")],
+            )
+            .await
+            .unwrap();
+        rows.push(row_of(&stored[0]));
+    }
+    let flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // With nothing to embed yet, this only makes the vector cache's table.
+    assert_eq!(flush.flush_roots(&cancel).await.unwrap().attempted, 0);
+    let env = WindowEnv { db: db.clone(), llm: Arc::new(OneChunkPerRow), embeddings: Arc::new(FlushEmbeddings(flush.clone())), now: Arc::new(|| 0) };
+    let plan = resolve_cycle1_plan(&serde_json::json!({}), &PlanOptions::default(), None);
+    // Keeps the one host up, so every inference is counted on it.
+    let demand = f.provider.document_demand();
+
+    let window = process_cycle1_window(&env, &rows, 0, &plan, &cancel).await.unwrap();
+    assert_eq!((window.committed_chunks, window.failed_row_ids), (CHUNKS as i64, vec![]), "no commit waited for the model");
+    let embedded = || async { db.query("SELECT count(*) FROM entries WHERE is_root = 1 AND embedding IS NOT NULL", &[]).await.unwrap()[0].get::<_, i64>(0) };
+    assert_eq!(embedded().await, 0, "the model has not answered yet");
+
+    let flushing = {
+        let (flush, cancel) = (flush.clone(), cancel.clone());
+        tokio::spawn(async move { flush.flush_roots(&cancel).await })
+    };
+    gate.notify_one();
+    let flushed = flushing.await.unwrap().unwrap();
+    assert!(flushed.failed.is_empty() && !flushed.timed_out, "{flushed:?}");
+    db.scope().seal();
+    mixdog_rt::time::timeout(LIMIT, db.scope().idle()).await.expect("the realtime embeddings end");
+    assert_eq!(embedded().await, CHUNKS as i64);
+    let model = f.provider.warmup().await.unwrap().unwrap();
+    assert_eq!(model.inner.next_exchange.load(Ordering::SeqCst), CHUNKS as u64, "each root's text went to the model once");
+    let (mut child, _) = peer(&f).await;
+    drop((model, demand));
+    ended(&mut child).await;
+}
+
+/// A raw flush whose model is still loading holds no connection and no row, and a second flush over the same rows takes the first one's vectors.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_raw_flush_in_the_model_holds_no_connection_or_row_and_shares_its_vectors() {
+    use crate::memory::ingest::embed_flush::{ClaimSeam, RawEmbedFlush};
+    use crate::memory::pg::db::Schema;
+    use crate::memory::schema::ensure_memory_schema_with_dims;
+    use crate::memory::tests::support::TestPg;
+
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/raw-flush";
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
+    let pg = TestPg::start().await;
+    let db = pg.db(Schema::Memory).await;
+    ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
+    db.execute(
+        "INSERT INTO entries(ts, role, content, source_ref, session_id)
+         SELECT n, 'user', 'an actual record ' || n, 'raw-' || n, 'session' FROM generate_series(1, 3) AS n",
+        &[],
+    )
+    .await
+    .unwrap();
+    let flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
+    let demand = f.provider.document_demand();
+    let start = || {
+        let flush = flush.clone();
+        tokio::spawn(async move { flush.flush(200, None).await })
+    };
+    let first = start();
+    loading(&f).await;
+    assert_eq!(db.checked_out(), 0, "no connection waits for the model");
+    let (entered, mut claimed) = tokio::sync::mpsc::unbounded_channel();
+    flush.hold_after_claim(ClaimSeam { entered, release: Arc::new(tokio::sync::Semaphore::new(1)) });
+    let second = start();
+    mixdog_rt::time::timeout(LIMIT, claimed.recv()).await.expect("the second flush claims").expect("claimed");
+    let free = pg.db(Schema::Memory).await.query("SELECT id FROM entries FOR UPDATE NOWAIT", &[]).await;
+    assert_eq!(free.expect("no row waits for the model").len(), 3);
+
+    gate.notify_one();
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    assert_eq!((first.attempted, second.attempted, first.embedded + second.embedded), (3, 3, 3), "each row was written once");
+    let model = f.provider.warmup().await.unwrap().unwrap();
+    assert_eq!(model.inner.next_exchange.load(Ordering::SeqCst), 3, "each text went to the model once");
+    let (mut child, _) = peer(&f).await;
+    drop((model, demand));
+    ended(&mut child).await;
+}
+
+/// A database of `model_id` holding `rows` raw rows without a vector, with its flusher and the recall over both.
+async fn waiting_rows(
+    f: &Fixture,
+    model_id: &str,
+    rows: i32,
+) -> (
+    crate::memory::tests::support::TestPg,
+    crate::memory::pg::db::Db,
+    Arc<crate::memory::ingest::embed_flush::RawEmbedFlush>,
+    crate::memory::recall::readiness::RecallEmbedder,
+) {
+    let pg = crate::memory::tests::support::TestPg::start().await;
+    let db = pg.db(crate::memory::pg::db::Schema::Memory).await;
+    crate::memory::schema::ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
+    db.execute(
+        "INSERT INTO entries(id, ts, role, content, source_ref, session_id)
+         SELECT n, n, 'user', 'an actual record ' || n, 'raw-' || n, 'session' FROM generate_series(1, $1::int) AS n",
+        &[&rows],
+    )
+    .await
+    .unwrap();
+    let flush = Arc::new(crate::memory::ingest::embed_flush::RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
+    let recall = crate::memory::recall::readiness::RecallEmbedder::new(f.provider.clone(), false).with_schema(db.clone()).with_rows(flush.clone());
+    (pg, db, flush, recall)
+}
+
+async fn rows_with_a_vector(db: &crate::memory::pg::db::Db) -> Vec<i64> {
+    db.query("SELECT id FROM entries WHERE embedding IS NOT NULL ORDER BY id", &[]).await.unwrap().iter().map(|row| row.get(0)).collect()
+}
+
+/// Waits until no work of `db`'s scope runs.
+async fn quiet(db: &crate::memory::pg::db::Db) {
+    mixdog_rt::time::timeout(LIMIT, async {
+        while db.scope().running() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the work ends");
+}
+
+/// However long the waiting rows take, a search is answered without them: its host embeds them behind it, in one flush for the searches that come
+/// meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_search_is_answered_before_the_rows_its_host_embeds_behind_it() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/search-rows";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, recall) = waiting_rows(&f, model_id, 3).await;
+    let (entered, mut claimed) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    flush.hold_after_claim(crate::memory::ingest::embed_flush::ClaimSeam { entered, release: release.clone() });
+    let cancel = tokio_util::sync::CancellationToken::new();
+    for query in ["hello", "another wording"] {
+        let answer = mixdog_rt::time::timeout(LIMIT, recall.query_vector_with_wait(query, &cancel, LIMIT * 60)).await;
+        assert_eq!(answer.expect("no search waits for the rows").unwrap().unwrap(), [query.len() as f32, 1.0, 0.25]);
+    }
+    mixdog_rt::time::timeout(LIMIT, claimed.recv()).await.expect("the rows follow the search").expect("claimed");
+    assert!(rows_with_a_vector(&db).await.is_empty());
+    release.add_permits(1);
+    quiet(&db).await;
+    assert_eq!(rows_with_a_vector(&db).await, [1, 2, 3]);
+    assert_eq!(flush.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.loads.load(Ordering::SeqCst), 1, "the rows and both searches shared a host");
+    let (mut child, _) = peer(&f).await;
+    ended(&mut child).await;
+}
+
+/// The third of eight rows never comes back from the model: a stop waits neither for it nor for the rows after it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_stop_ends_a_flush_at_the_row_in_the_model() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/stopped-row";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 8).await;
+    db.execute("UPDATE entries SET content = 'hang' WHERE id = 6", &[]).await.unwrap();
+    let host = f.provider.document_demand();
+    let model = f.provider.warmup().await.unwrap().unwrap();
+    flush.embed_waiting(host);
+    mixdog_rt::time::timeout(LIMIT, async {
+        while rows_with_a_vector(&db).await != [7, 8] {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the newest rows are embedded");
+    db.scope().seal();
+    mixdog_rt::time::timeout(LIMIT, db.scope().idle()).await.expect("the flush ends");
+    assert_eq!(rows_with_a_vector(&db).await, [7, 8]);
+    model.inner.pipes.kill.cancel();
+}
+
+/// A stop waits neither for a model that is still loading nor for the backoff of a host that a text ended.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_stop_ends_a_flush_that_waits_for_a_host() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/stopped-host";
+    let f = fixture_for(model_id, Limits::NODE, Some((0, Arc::default()))).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 3).await;
+    flush.embed_waiting(f.provider.document_demand());
+    loading(&f).await;
+    db.scope().seal();
+    mixdog_rt::time::timeout(LIMIT, db.scope().idle()).await.expect("the flush ends while the model still loads");
+
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 3).await;
+    db.execute("UPDATE entries SET content = 'crash' WHERE id = 3", &[]).await.unwrap();
+    let host = f.provider.document_demand();
+    f.provider.warmup().await.unwrap().unwrap();
+    f.provider.set_restart_count(5);
+    flush.embed_waiting(host);
+    let (mut child, _) = peer(&f).await;
+    ended(&mut child).await;
+    db.scope().seal();
+    mixdog_rt::time::timeout(LIMIT, db.scope().idle()).await.expect("the flush ends");
+    assert_eq!(f.loads.load(Ordering::SeqCst), 1, "it ended in the backoff");
+}
+
+/// Two flushes at once, as the scheduler's and a cycle's: the text that ends the host in one of them takes no row of the other with it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_text_that_ends_the_host_costs_another_flush_no_vector() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/two-flushes";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 2).await;
+    db.execute("UPDATE entries SET content = 'crash' WHERE id = 2", &[]).await.unwrap();
+    let _host = f.provider.document_demand();
+    let model = f.provider.warmup().await.unwrap().unwrap();
+    // The crash is then the second end in a row, whose backoff outlasts the launch.
+    f.provider.set_restart_count(1);
+    let (entered, mut claimed) = tokio::sync::mpsc::unbounded_channel();
+    flush.hold_after_claim(crate::memory::ingest::embed_flush::ClaimSeam { entered, release: Arc::new(tokio::sync::Semaphore::new(2)) });
+    let mut start = async |id: i64| {
+        let flush = flush.clone();
+        let flushing = tokio::spawn(async move { flush.flush(1, Some(&[id])).await });
+        mixdog_rt::time::timeout(LIMIT, claimed.recv()).await.expect("the flush claims").expect("claimed");
+        flushing
+    };
+    let held = model.inner.exchange.clone().try_acquire_owned().expect("no exchange runs");
+    let bad = start(2).await;
+    // The cell, this test and the text with the model.
+    holders(&model, 3).await;
+    let good = start(1).await;
+    drop(held);
+    assert_eq!((bad.await.unwrap().embedded, good.await.unwrap().embedded), (0, 1));
+    assert_eq!(rows_with_a_vector(&db).await, [1]);
+}
+
+struct OneChunk;
+
+#[async_trait::async_trait]
+impl crate::memory::cycles::Cycle1Llm for OneChunk {
+    async fn call(
+        &self,
+        _request: &crate::memory::cycles::Cycle1Request,
+        _cancel: &tokio_util::sync::CancellationToken,
+        _prompt: &str,
+    ) -> std::result::Result<String, String> {
+        Ok("1-3|Topic|decision|Short summary".to_owned())
+    }
+}
+
+struct CyclesOn;
+
+impl crate::memory::cycles::CycleConfig for CyclesOn {
+    fn memory_section(&self) -> serde_json::Value {
+        serde_json::json!({})
+    }
+    fn cycles_enabled(&self) -> bool {
+        true
+    }
+    fn maintenance_preset(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({"provider": "test", "model": "m"}))
+    }
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// Scheduled cycle1 runs over `db`, whose rows are as old as `clock`.
+struct Cycles {
+    db: crate::memory::pg::db::Db,
+    runner: Arc<crate::memory::cycles::run::Cycle1Runner>,
+    clock: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl Cycles {
+    fn over(db: &crate::memory::pg::db::Db, flush: Arc<crate::memory::ingest::embed_flush::RawEmbedFlush>) -> Self {
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(HOUR));
+        let now = clock.clone();
+        let runner = crate::memory::cycles::run::Cycle1Runner::new(
+            db.clone(),
+            Arc::new(OneChunk),
+            Arc::new(crate::memory::cycles::embeddings::FlushEmbeddings(flush)),
+            Arc::new(CyclesOn),
+            Arc::new(move || now.load(Ordering::SeqCst)),
+            Arc::new(crate::bots::delivery::env::SleepRetry),
+        );
+        Self { db: db.clone(), runner, clock }
+    }
+
+    async fn add(&self, session: &str) {
+        self.db
+            .execute(
+                "INSERT INTO entries(ts, role, content, source_ref, session_id)
+                 SELECT n, 'user', $1::text || ' row ' || n || repeat(' alpha-bravo-charlie', 20), $1::text || n, $1 FROM generate_series(1, 3) AS n",
+                &[&session],
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The chunks one run commits.
+    async fn run(&self) -> i64 {
+        let options = crate::memory::cycles::run::Cycle1Options { wait_for_vectors: true, ..Default::default() };
+        let result = self.runner.clone().run_cycle1(serde_json::json!({"min_batch": 1}), options).await.unwrap();
+        quiet(&self.db).await;
+        result.chunks
+    }
+}
+
+/// A row in a chunk is never embedded afterwards: rows an installed model failed to take are chunked once it is back, with their vectors, and without
+/// them at three hours of age when it never comes back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn cycle1_chunks_rows_once_they_have_a_vector_or_the_model_stays_away() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/chunked-rows";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 0).await;
+    let cycles = Cycles::over(&db, flush);
+    let refuse_launches = || {
+        f.provider.set_restart_count(1);
+        f.provider.hold_launch_in_backoff();
+    };
+
+    cycles.add("first").await;
+    refuse_launches();
+    assert_eq!(cycles.run().await, 0, "the rows wait for their vectors");
+    f.provider.backdate_launch(Duration::from_secs(60));
+    assert_eq!(cycles.run().await, 1);
+    let without: i64 = db.query("SELECT count(*) FROM entries WHERE embedding IS NULL", &[]).await.unwrap()[0].get(0);
+    assert_eq!(without, 0);
+
+    cycles.add("second").await;
+    refuse_launches();
+    assert_eq!(cycles.run().await, 0);
+    cycles.clock.store(3 * HOUR + 3, Ordering::SeqCst);
+    assert_eq!(cycles.run().await, 1, "chunking goes on without a model");
+}
+
+/// No vector can come from a model that is not there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn cycle1_chunks_at_once_without_an_installed_model() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/no-model";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    std::fs::remove_dir_all(f._cache.path()).unwrap();
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 0).await;
+    let cycles = Cycles::over(&db, flush);
+    cycles.add("first").await;
+    assert_eq!(cycles.run().await, 1);
+    assert_eq!(f.loads.load(Ordering::SeqCst), 0);
+}
+
+/// The newest row's text ends the host each time it is tried: every other row gets its vector in the same flush, from one new host. With no host to be
+/// had, a flush ends at its first claim.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_text_the_model_fails_at_costs_only_its_own_row() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/bad-text";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 12).await;
+    db.execute("UPDATE entries SET content = 'crash' WHERE id = 12", &[]).await.unwrap();
+    let demand = f.provider.document_demand();
+    f.provider.warmup().await.unwrap().unwrap();
+    // The backoff the crash begins counts from the launch: here it is over at once.
+    f.provider.backdate_launch(Duration::from_secs(60));
+    let done = flush.flush(200, None).await;
+    assert_eq!((done.attempted, done.embedded), (12, 11), "the failed row shows in the outcome");
+    assert_eq!(rows_with_a_vector(&db).await, (1..=11).collect::<Vec<i64>>());
+    assert_eq!(f.loads.load(Ordering::SeqCst), 2);
+    drop(demand);
+    for _ in 0..2 {
+        let (mut child, _) = peer(&f).await;
+        ended(&mut child).await;
+    }
+
+    db.execute(
+        "INSERT INTO entries(id, ts, role, content, source_ref, session_id)
+         SELECT n, n, 'user', 'a later record ' || n, 'raw-' || n, 'session' FROM generate_series(13, 32) AS n",
+        &[],
+    )
+    .await
+    .unwrap();
+    f.provider.set_restart_count(1);
+    f.provider.hold_launch_in_backoff();
+    let done = flush.flush(200, None).await;
+    assert_eq!((done.attempted, done.embedded), (8, 0), "the backlog is not run through without a model");
+    assert_eq!(f.loads.load(Ordering::SeqCst), 2);
+}
+
+/// A session holds one row since before the flush claims, and another from between its claim and its write: both vectors are written once it lets go.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_vector_is_written_once_the_session_holding_its_row_lets_go() {
+    use crate::memory::ingest::embed_flush::ClaimSeam;
+    use crate::memory::pg::db::Schema;
+
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/held-rows";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (pg, db, flush, _recall) = waiting_rows(&f, model_id, 3).await;
+    let (entered, mut claimed) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    flush.hold_after_claim(ClaimSeam { entered, release: release.clone() });
+    let other = pg.db(Schema::Memory).await;
+    let holder = other.client().await.unwrap();
+    holder.batch_execute("BEGIN; SELECT id FROM entries WHERE id = 1 FOR UPDATE").await.unwrap();
+    let flushing = {
+        let flush = flush.clone();
+        tokio::spawn(async move { flush.flush(200, None).await })
+    };
+    mixdog_rt::time::timeout(LIMIT, claimed.recv()).await.expect("the flush claims").expect("claimed");
+    holder.batch_execute("SELECT id FROM entries WHERE id = 2 FOR UPDATE").await.unwrap();
+    release.add_permits(1);
+    let blocked = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    mixdog_rt::time::timeout(LIMIT, async {
+        while !flushing.is_finished() && db.query(blocked, &[]).await.unwrap()[0].get::<_, i64>(0) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the flush meets the held row");
+    holder.batch_execute("COMMIT").await.unwrap();
+    let done = flushing.await.unwrap();
+    assert_eq!((done.attempted, done.embedded), (3, 3));
+    assert_eq!(rows_with_a_vector(&db).await, [1, 2, 3]);
+}
+
+/// While the model works on them, one claimed root is deleted, one demoted, one edited and embedded by another writer, and one only edited: only the
+/// last still waits for a vector.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_root_settled_while_the_model_works_is_no_failure_of_the_flush() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/settled-roots";
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 0).await;
+    db.execute(
+        "INSERT INTO entries(id, ts, role, content, source_ref, session_id, is_root, summary)
+         SELECT n, n, 'user', '', 'root-' || n, 'roots', 1, 'root summary ' || n FROM generate_series(1, 5) AS n",
+        &[],
+    )
+    .await
+    .unwrap();
+    let flushing = {
+        let flush = flush.clone();
+        tokio::spawn(async move { flush.flush_roots(&tokio_util::sync::CancellationToken::new()).await })
+    };
+    loading(&f).await;
+    for meanwhile in [
+        "DELETE FROM entries WHERE id = 1",
+        "UPDATE entries SET is_root = 0 WHERE id = 2",
+        "UPDATE entries SET summary = 'edited ' || id WHERE id IN (3, 4)",
+        "UPDATE entries SET embedding = '[9,9,9]'::halfvec WHERE id = 3",
+    ] {
+        db.execute(meanwhile, &[]).await.unwrap();
+    }
+    gate.notify_one();
+    let done = flushing.await.unwrap().unwrap();
+    assert_eq!((done.attempted, done.succeeded, done.failed, done.timed_out), (5, 1, vec![4], false));
+}
+
+/// A sweep step whose model is still loading holds no connection and no row, and writes nothing once another sweeper moved the cursor; the next step
+/// goes on from there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_sweep_step_in_the_model_holds_no_connection_and_yields_to_a_moved_cursor() {
+    use crate::memory::ingest::embed_flush::{ROOT_EMBED_SWEEP_META_KEY, RawEmbedFlush, SweepStep, start_root_embed_sweep};
+    use crate::memory::pg::db::Schema;
+    use crate::memory::schema::ensure_memory_schema_with_dims;
+    use crate::memory::tests::support::TestPg;
+
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/sweep";
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
+    let pg = TestPg::start().await;
+    let db = pg.db(Schema::Memory).await;
+    ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
+    db.execute(
+        "INSERT INTO entries(ts, role, content, source_ref, session_id, is_root, summary, embedding)
+         SELECT n, 'user', '', 'root-' || n, 'roots', 1, 'root summary ' || n, '[9,9,9]'::halfvec FROM generate_series(1, 2) AS n",
+        &[],
+    )
+    .await
+    .unwrap();
+    start_root_embed_sweep(&db).await.unwrap();
+    let flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let stepping = {
+        let (flush, cancel) = (flush.clone(), cancel.clone());
+        tokio::spawn(async move { flush.sweep_root_text(8, &cancel).await })
+    };
+    loading(&f).await;
+    assert_eq!(db.checked_out(), 0, "no connection waits for the model");
+    let free = pg.db(Schema::Memory).await.query("SELECT id FROM entries FOR UPDATE NOWAIT", &[]).await;
+    assert_eq!(free.expect("no row waits for the model").len(), 2);
+    db.execute("UPDATE meta SET value = value || '{\"cursor\": 1000}'::jsonb WHERE key = $1", &[&ROOT_EMBED_SWEEP_META_KEY]).await.unwrap();
+    gate.notify_one();
+    let old = || async { db.query("SELECT count(*) FROM entries WHERE embedding::text = '[9,9,9]'", &[]).await.unwrap()[0].get::<_, i64>(0) };
+    assert_eq!(stepping.await.unwrap().unwrap(), SweepStep { claimed: 0, replaced: 0, done: false });
+    assert_eq!(old().await, 2);
+    assert_eq!(flush.sweep_root_text(8, &cancel).await.unwrap(), SweepStep { claimed: 2, replaced: 2, done: true });
+    assert_eq!(old().await, 0);
+    assert_eq!(f.loads.load(Ordering::SeqCst), 1, "the second step found the vectors the first one made");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn recall_after_a_ready_child_retires_still_bounds_its_cold_wait() {
     if !crate::tool_state::onnx_runtime_supported() {

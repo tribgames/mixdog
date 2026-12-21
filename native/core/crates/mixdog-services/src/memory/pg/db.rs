@@ -541,6 +541,13 @@ impl Db {
         }
     }
 
+    /// The connections of an open handle's pool somebody holds now.
+    #[cfg(test)]
+    pub(crate) fn checked_out(&self) -> usize {
+        let status = self.opened_pool().status();
+        status.size - status.available
+    }
+
     /// Closes an open handle's pool; a deferred handle has none of its own (its opener's owner closes the pool it hands over).
     pub fn close(&self) {
         if let PoolSource::Open(_) = &self.pool {

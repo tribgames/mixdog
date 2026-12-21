@@ -95,6 +95,14 @@ impl Cycle1Llm for Llm {
 struct Embeddings {
     roots: Mutex<Vec<i64>>,
     dirty_flushes: Mutex<usize>,
+    /// How many raw flushes ran, and what the next ones answer (nothing found once empty).
+    raw_flushes: Mutex<usize>,
+    raw_answers: Mutex<VecDeque<(usize, usize)>>,
+    /// The store whose raw rows get a vector when they are asked for, those no chunk holds as the raw claim does.
+    rows: Option<Db>,
+    /// How often a cycle asked for the vectors of its rows, and whether they all still wait for one afterwards.
+    asked: Mutex<usize>,
+    failing: bool,
 }
 
 #[async_trait]
@@ -108,7 +116,19 @@ impl CycleEmbeddings for Embeddings {
         Ok(())
     }
     async fn flush_raw(&self, _limit: usize) -> Result<(usize, usize), String> {
-        Ok((0, 0))
+        *self.raw_flushes.lock().unwrap() += 1;
+        Ok(self.raw_answers.lock().unwrap().pop_front().unwrap_or_default())
+    }
+    async fn embed_rows(&self, ids: &[i64]) -> Result<Vec<i64>, String> {
+        *self.asked.lock().unwrap() += 1;
+        if self.failing {
+            return Ok(ids.to_vec());
+        }
+        if let Some(db) = &self.rows {
+            let sql = "UPDATE entries SET embedding = array_fill(1::real, ARRAY[384])::halfvec WHERE id = ANY($1::bigint[]) AND chunk_root IS NULL";
+            db.execute(sql, &[&ids]).await.map_err(|e| e.message())?;
+        }
+        Ok(Vec::new())
     }
 }
 
@@ -197,6 +217,121 @@ async fn a_scheduled_slot_is_claimed_once_and_counted_as_a_request() {
     assert_eq!(consume_cycle_requests(&db, "cycle1", "sig", now).await.unwrap(), 0.0);
     let spaced = claim_and_mark_scheduled_cycle(&db, "cycle1", 20.0, "other", "scheduled", None, now).await;
     assert_eq!(spaced.next_allowed_at, now + 1000, "spacing is at least a second");
+}
+
+/// Each raw flush loads the model: the ticks of an interval share one, a flush that took all it may goes on at the next tick even when another flush
+/// wrote its rows' vectors, and a long cycle interval spaces the cycle alone.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn raw_rows_are_flushed_once_an_interval_and_a_full_flush_goes_on_at_the_next_tick() {
+    mixdog_rt::testing::tokens();
+    let pg = TestPg::start().await;
+    let db = memory_db(&pg).await;
+    seed_session(&db, "sess-f", 1, 0).await;
+    let embeddings = Arc::new(Embeddings { raw_answers: Mutex::new(VecDeque::from([(200, 0)])), ..Embeddings::default() });
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
+    let config = Arc::new(Config { section: Mutex::new(json!({})), enabled: AtomicBool::new(false) });
+    let scheduler = CycleScheduler::new(SchedulerDeps {
+        db: db.clone(),
+        llm: Arc::new(Llm { replies: Mutex::default(), gate: None, entered: Default::default(), calls: Mutex::new(0) }),
+        embeddings: embeddings.clone(),
+        config: config.clone(),
+        state_file: pg.dir.path().join("memory-cycle-state.json"),
+        lane: mixdog_rt::testing::tokens().maintenance_io,
+        now: {
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        },
+        timer: Arc::new(ManualTimer::default()),
+    });
+    let mut flushed_at = Vec::new();
+    for minute in 0..=21 {
+        if minute == 12 {
+            *config.section.lock().unwrap() = json!({"cycle1": {"interval": "1d"}});
+        }
+        let before = *embeddings.raw_flushes.lock().unwrap();
+        scheduler.check_cycles().await.unwrap();
+        crate::memory::tests::awaiting::awaiting("the tick's flush to end", async {
+            while db.scope().running() > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        if *embeddings.raw_flushes.lock().unwrap() > before {
+            flushed_at.push(minute);
+        }
+        clock.fetch_add(60_000, Ordering::SeqCst);
+    }
+    assert_eq!(flushed_at, [0, 1, 11, 21]);
+}
+
+/// The raw claim takes only rows no chunk holds, so a member without a vector when its chunk commits would never have one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn rows_get_their_vectors_before_a_chunk_takes_them_in() {
+    mixdog_rt::testing::tokens();
+    let pg = TestPg::start().await;
+    let db = memory_db(&pg).await;
+    seed_session(&db, "sess-v", 3, THREE_HOURS).await;
+    let embeddings = Arc::new(Embeddings { rows: Some(db.clone()), ..Embeddings::default() });
+    let (runner, _llm) = runner(&db, &["1-3|Topic|decision|Short summary"], None, embeddings);
+    let result = Arc::clone(&runner).run_cycle1(json!({"min_batch": 1}), Cycle1Options::default()).await.unwrap();
+    assert_eq!((result.chunks, result.processed), (1, 3), "{:?}", result.to_json());
+    let members = db.query("SELECT embedding IS NOT NULL FROM entries WHERE chunk_root IS NOT NULL AND is_root = 0", &[]).await.unwrap();
+    assert_eq!(members.iter().map(|row| row.get::<_, bool>(0)).collect::<Vec<_>>(), [true, true]);
+    runner.retries().cancel_all();
+}
+
+/// The rows never get their vector, as with an installed model that fails: the scheduled cycle leaves them to a later one, a run somebody asks for
+/// chunks them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs Postgres (MIXDOG_PG_RUNTIME)"]
+async fn a_cycle1_somebody_asks_for_waits_for_no_vector_as_the_scheduled_one_does() {
+    mixdog_rt::testing::tokens();
+    let pg = TestPg::start().await;
+    let db = memory_db(&pg).await;
+    seed_session(&db, "sess-m", 3, THREE_HOURS / 6).await;
+    let embeddings = Arc::new(Embeddings { failing: true, ..Embeddings::default() });
+    let llm = Arc::new(Llm {
+        replies: Mutex::new(VecDeque::from(["1-3|Topic|task|Short summary".to_owned()])),
+        gate: None,
+        entered: Default::default(),
+        calls: Mutex::new(0),
+    });
+    let timer = Arc::new(ManualTimer::default());
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
+    let tick = Duration::from_millis(150);
+    let scheduler = CycleScheduler::new(SchedulerDeps {
+        db: db.clone(),
+        llm: llm.clone(),
+        embeddings: embeddings.clone(),
+        config: Arc::new(Config { section: Mutex::new(json!({"cycle1": {"interval": "50ms", "min_batch": 1}})), enabled: AtomicBool::new(true) }),
+        state_file: pg.dir.path().join("memory-cycle-state.json"),
+        lane: mixdog_rt::testing::tokens().maintenance_io,
+        now: {
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        },
+        timer: timer.clone(),
+    })
+    .with_tick(tick);
+    scheduler.start_cycles().await;
+    timer.armed_at(tick).await;
+    clock.fetch_add(50, Ordering::SeqCst);
+    timer.fire(tick);
+    let retry = Duration::from_millis(1000);
+    timer.armed_at(retry).await;
+    timer.fire(retry);
+    crate::memory::tests::awaiting::awaiting("the scheduled run to end", async {
+        while *embeddings.asked.lock().unwrap() == 0 || scheduler.is_cycle1_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(*llm.calls.lock().unwrap(), 0, "the scheduled cycle chunked nothing");
+    let asked = scheduler.await_cycle1_run(json!({"min_batch": 1}), Cycle1Options::default()).await.unwrap();
+    assert_eq!(asked.chunks, 1, "{:?}", asked.to_json());
+    scheduler.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

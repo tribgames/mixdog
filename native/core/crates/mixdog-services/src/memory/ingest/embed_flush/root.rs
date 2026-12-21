@@ -1,9 +1,8 @@
-//! Root-entry embedding: chunk roots without a vector are embedded newest first in
-//! `FOR UPDATE SKIP LOCKED` batches, and a paced sweep replaces the vectors made under the
-//! older root text.
+//! Root-entry embedding: chunk roots without a vector are embedded newest first in batches, and a
+//! paced sweep replaces the vectors made under the older root text.
 //!
-//! Each batch owns its row locks until `COMMIT`/`ROLLBACK`, so the work runs on one claimed
-//! connection. A connection whose transaction state is unknown is destroyed, never pooled.
+//! No connection, transaction or row lock is held while the model works: each vector is written
+//! afterwards, where the root's text is still the one it was made from.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,13 +12,15 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use super::{BatchDemand, RawEmbedFlush, is_raw_embeddable};
+use super::{BatchDemand, RawEmbedFlush, RowFailure, is_raw_embeddable};
 use crate::memory::error::MemoryError;
-use crate::memory::pg::db::{Db, Lease};
+use crate::memory::pg::db::{Db, transaction};
 use crate::memory::recall::hybrid::embedding_to_sql;
 use crate::tool_state::onnx_runtime_supported;
 
 const BATCH_SIZE: usize = 32;
+/// A root that waits for a vector.
+const PENDING: &str = "is_root = 1 AND embedding IS NULL AND (element IS NOT NULL OR summary IS NOT NULL)";
 
 /// `ROOT_EMBED_SWEEP_META_KEY`.
 pub const ROOT_EMBED_SWEEP_META_KEY: &str = "embedding.root_text_v2";
@@ -33,7 +34,7 @@ pub const ROOT_SWEEP_BATCH: usize = 8;
 pub struct RootFlush {
     pub attempted: usize,
     pub succeeded: usize,
-    /// Ids that received no vector (no text, dimension mismatch, text changed since read).
+    /// Ids that still wait for a vector (no text, dimension mismatch, text changed since read).
     pub failed: Vec<i64>,
     /// The flush hit its deadline with work possibly left.
     pub timed_out: bool,
@@ -115,7 +116,6 @@ pub async fn start_root_embed_sweep(db: &Db) -> Result<(), MemoryError> {
 
 /// `id, element, summary, content, role` of a root.
 type Row = (i64, Option<String>, Option<String>, Option<String>, Option<String>);
-type Param<'a> = &'a (dyn tokio_postgres::types::ToSql + Sync);
 
 struct Update {
     id: i64,
@@ -125,30 +125,66 @@ struct Update {
     content: Option<String>,
 }
 
-/// Writes each vector where the root's text is unchanged since it was read: one VALUES update, never split
-/// by a cancel checkpoint. `replace` overwrites an existing vector instead of filling a missing one. Answers the
-/// ids written.
-async fn write_root_vectors(client: &deadpool_postgres::Object, updates: &[Update], replace: bool) -> Result<Vec<i64>, FlushFailure> {
-    let values: Vec<String> = (0..updates.len())
-        .map(|i| {
-            let base = i * 5;
-            format!("(${}::bigint, ${}::text::halfvec, ${}::text, ${}::text, ${}::text)", base + 1, base + 2, base + 3, base + 4, base + 5)
-        })
-        .collect();
-    let sql = format!(
-        "UPDATE entries AS e SET embedding = t.vector
-         FROM (VALUES {}) AS t(id, vector, element, summary, content)
-         WHERE e.id = t.id AND e.is_root = 1
-           AND e.embedding IS {}NULL
-           AND e.element IS NOT DISTINCT FROM t.element
-           AND e.summary IS NOT DISTINCT FROM t.summary
-           AND e.content IS NOT DISTINCT FROM t.content
-         RETURNING e.id",
-        values.join(","),
-        if replace { "NOT " } else { "" }
-    );
-    let params: Vec<Param<'_>> = updates.iter().flat_map(|u| [&u.id as Param<'_>, &u.vector, &u.element, &u.summary, &u.content]).collect();
-    Ok(client.query(&sql, &params).await?.iter().map(|row| row.get::<_, i64>(0)).collect())
+/// Writes each vector where the root's text is unchanged since it was read. `replace` overwrites an existing vector instead of filling a missing
+/// one. One root per statement: outside a transaction, a write that waits for a root another session holds holds none itself, so it is part of no
+/// deadlock. Answers the ids written.
+async fn write_root_vectors(client: &deadpool_postgres::Object, updates: &[Update], replace: bool) -> Result<Vec<i64>, tokio_postgres::Error> {
+    let write = client
+        .prepare(&format!(
+            "UPDATE entries SET embedding = $2::text::halfvec
+             WHERE id = $1 AND is_root = 1
+               AND embedding IS {}NULL
+               AND element IS NOT DISTINCT FROM $3
+               AND summary IS NOT DISTINCT FROM $4
+               AND content IS NOT DISTINCT FROM $5",
+            if replace { "NOT " } else { "" }
+        ))
+        .await?;
+    let mut written = Vec::new();
+    for update in updates {
+        if client.execute(&write, &[&update.id, &update.vector, &update.element, &update.summary, &update.content]).await? > 0 {
+            written.push(update.id);
+        }
+    }
+    Ok(written)
+}
+
+/// The updates that did not land: a text that changed since it was read is logged (stale); the roots another writer embedded first from the same
+/// text are answered.
+async fn report_skipped(client: &deadpool_postgres::Object, updates: &[Update], written: &[i64]) -> Result<Vec<i64>, tokio_postgres::Error> {
+    let missed: Vec<&Update> = updates.iter().filter(|u| !written.contains(&u.id)).collect();
+    let missed_ids: Vec<i64> = missed.iter().map(|u| u.id).collect();
+    let current = client
+        .query(
+            "SELECT id, embedding IS NOT NULL AS has_embedding, element, summary, content
+             FROM entries WHERE id = ANY($1::bigint[]) AND is_root = 1",
+            &[&missed_ids],
+        )
+        .await?;
+    type CurrentRoot = (bool, Option<String>, Option<String>, Option<String>);
+    let current: std::collections::HashMap<i64, CurrentRoot> = current.iter().map(|r| (r.get(0), (r.get(1), r.get(2), r.get(3), r.get(4)))).collect();
+    let (mut stale, mut concurrent) = (0usize, Vec::new());
+    for update in missed {
+        let Some((has_embedding, element, summary, content)) = current.get(&update.id) else { continue };
+        if *element != update.element || *summary != update.summary || *content != update.content {
+            stale += 1;
+        } else if *has_embedding {
+            concurrent.push(update.id);
+        }
+    }
+    if stale > 0 {
+        mixdog_rt::memory_stderr!("[embed-sync] {stale} stale-write(s) skipped — text changed since read");
+    }
+    if !concurrent.is_empty() {
+        tracing::debug!("[embed-sync] {} concurrent embed write(s) skipped: already embedded", concurrent.len());
+    }
+    Ok(concurrent)
+}
+
+/// The root the sweep goes on below, unless it is done.
+fn sweep_cursor(state: &Value) -> Option<i64> {
+    let cursor = to_number(&state["cursor"]);
+    (!state.is_null() && state["done"] != Value::Bool(true) && cursor.is_finite()).then_some(cursor as i64)
 }
 
 impl RawEmbedFlush {
@@ -180,7 +216,7 @@ impl RawEmbedFlush {
         let mut done = RootFlush::default();
         let mut cursor: Option<i64> = None;
         // Admit a pass only when its first cache miss is known. Keep the
-        // demand across claim transactions, not across paced reindex passes.
+        // demand across claims, not across paced reindex passes.
         let mut demand = None;
         self.ensure_cache_table().await?;
         check(cancel)?;
@@ -192,70 +228,31 @@ impl RawEmbedFlush {
                 break;
             }
             // Newest roots first, so a model migration restores current work before deep history.
-            let client = Lease::take(&self.db).await?;
-            let (ids, more_visible) = match self.claim_roots(&client, cursor).await {
+            let (ids, more_visible) = match self.claim_roots(cursor).await {
                 Ok(claim) => claim,
                 Err(error) => {
-                    let rollback = client.rollback().await;
-                    // Discarded whatever the rollback did: the claim's state is unknown.
-                    drop(client);
-                    if cancel.is_cancelled() {
-                        return Err(FlushFailure::Cancelled);
-                    }
+                    check(cancel)?;
                     mixdog_rt::memory_stderr!("[embed] flush SKIP LOCKED claim failed: {error}");
-                    // `memory-embed.mjs:258-271`: a rollback that fails too is part of the fault's text.
-                    return Err(match rollback {
-                        Err(rollback) => FlushFailure::Store(format!("{error}; rollback failed: {rollback}")),
-                        Ok(()) => error.into(),
-                    });
+                    return Err(error.into());
                 }
             };
-            if ids.is_empty() {
-                drop(demand.take());
-                client.commit().await?;
-                client.release(None).await;
-                break;
-            }
-            cursor = ids.last().copied();
+            let Some(&last) = ids.last() else { break };
+            cursor = Some(last);
             done.attempted += ids.len();
-            let (mut batch_done, mut aborted) = (false, false);
             let short_claim = ids.len() < BATCH_SIZE;
             let batch_demand = if short_claim || !more_visible { BatchDemand::Finish(demand.take()) } else { BatchDemand::Continue(&mut demand) };
-            let synced = match check(cancel) {
-                Ok(()) => self.sync_roots(&client, &ids, false, cancel, batch_demand).await,
-                Err(cancelled) => {
-                    drop(batch_demand);
-                    Err(cancelled)
+            let unwritten: Vec<i64> = match self.sync_roots(&ids, cancel, batch_demand).await {
+                Ok(embedded) => {
+                    done.succeeded += embedded.len();
+                    ids.into_iter().filter(|id| !embedded.contains(id)).collect()
+                }
+                Err(FlushFailure::Cancelled) => return Err(FlushFailure::Cancelled),
+                Err(error) => {
+                    mixdog_rt::memory_stderr!("[embed] batch failed (ids={}..{last}): {error}", ids[0]);
+                    ids
                 }
             };
-            match synced {
-                Ok(written) => {
-                    done.succeeded += written.len();
-                    done.failed.extend(ids.iter().filter(|id| !written.contains(id)));
-                    batch_done = true;
-                }
-                Err(FlushFailure::Cancelled) => aborted = true,
-                Err(error) => {
-                    mixdog_rt::memory_stderr!("[embed] batch failed (ids={}..{}): {error}", ids[0], ids[ids.len() - 1]);
-                    done.failed.extend(&ids);
-                }
-            }
-            let ended = if batch_done { client.commit().await } else { client.rollback().await };
-            match ended {
-                Ok(()) => client.release(None).await,
-                // The lease is dropped here, so the connection is discarded.
-                Err(error) => {
-                    drop(client);
-                    // Cancelled work reports as cancelled: a store fault here would replace it.
-                    if !aborted {
-                        return Err(error.into());
-                    }
-                    mixdog_rt::memory_stderr!("[embed] rollback after cancellation failed: {error}");
-                }
-            }
-            if aborted {
-                return Err(FlushFailure::Cancelled);
-            }
+            done.failed.extend(self.still_pending(&unwritten).await?);
             // Lookahead only controls model lifetime. After a full claim, still
             // probe below the cursor: an older row may have committed meanwhile.
             if short_claim {
@@ -265,19 +262,27 @@ impl RawEmbedFlush {
         Ok(done)
     }
 
-    /// `syncRootEmbedding(db, rootId)`: embeds one root now; true when its vector was written.
-    pub async fn sync_root(&self, root_id: i64, cancel: &CancellationToken) -> Result<bool, FlushFailure> {
-        let client = self.db.client().await?;
-        Ok(!self.sync_roots(&client, &[root_id], false, cancel, BatchDemand::Finish(None)).await?.is_empty())
+    /// The roots of `ids` that still wait for a vector: one deleted, demoted or embedded by another writer meanwhile is settled.
+    async fn still_pending(&self, ids: &[i64]) -> Result<Vec<i64>, MemoryError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!("SELECT id FROM entries WHERE id = ANY($1::bigint[]) AND {PENDING} ORDER BY id DESC");
+        Ok(self.db.query(&sql, &[&ids]).await?.iter().map(|row| row.get(0)).collect())
     }
 
-    async fn claim_roots(&self, client: &Lease, cursor: Option<i64>) -> Result<(Vec<i64>, bool), tokio_postgres::Error> {
-        client.begin().await?;
-        const PENDING: &str = "is_root = 1 AND embedding IS NULL AND (element IS NOT NULL OR summary IS NOT NULL)";
+    /// `syncRootEmbedding(db, rootId)`: embeds one root now; true when it holds a vector of its current text.
+    pub async fn sync_root(&self, root_id: i64, cancel: &CancellationToken) -> Result<bool, FlushFailure> {
+        Ok(!self.sync_roots(&[root_id], cancel, BatchDemand::Finish(None)).await?.is_empty())
+    }
+
+    /// The next roots without a vector, and whether more follow them, without those another session is changing now. Its locks end with each statement.
+    async fn claim_roots(&self, cursor: Option<i64>) -> Result<(Vec<i64>, bool), MemoryError> {
         let sql = format!(
             "SELECT id FROM entries WHERE {PENDING} AND ($2::bigint IS NULL OR id < $2)
              ORDER BY id DESC LIMIT $1 FOR UPDATE SKIP LOCKED"
         );
+        let client = self.db.client().await?;
         let rows = client.query(&sql, &[&(BATCH_SIZE as i64), &cursor]).await?;
         let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
         let mut more = false;
@@ -285,33 +290,40 @@ impl RawEmbedFlush {
             && let Some(last) = ids.last()
         {
             // A row that the next claim would skip is not outstanding inference demand.
-            // Release the probe's lock without releasing any row in the actual claim.
-            client.batch_execute("SAVEPOINT next_root").await?;
             more = client
                 .query_opt(&format!("SELECT id FROM entries WHERE {PENDING} AND id < $1 ORDER BY id DESC LIMIT 1 FOR UPDATE SKIP LOCKED"), &[last])
                 .await?
                 .is_some();
-            client.batch_execute("ROLLBACK TO SAVEPOINT next_root; RELEASE SAVEPOINT next_root").await?;
         }
         Ok((ids, more))
     }
 
-    /// `syncBatchEmbeddings`: embeds the roots `ids` from their current text and writes each vector
-    /// where the text is unchanged since it was read. `replace` writes over an existing vector
-    /// (the sweep) instead of filling a missing one. Answers the ids that received a vector.
-    async fn sync_roots(
-        &self,
-        client: &deadpool_postgres::Object,
-        ids: &[i64],
-        replace: bool,
-        cancel: &CancellationToken,
-        demand: BatchDemand<'_>,
-    ) -> Result<Vec<i64>, FlushFailure> {
+    /// `syncBatchEmbeddings`: embeds the roots `ids` from their current text and fills each missing vector
+    /// where the text is unchanged since it was read. Answers the ids that hold a vector of that text, whoever wrote it.
+    async fn sync_roots(&self, ids: &[i64], cancel: &CancellationToken, demand: BatchDemand<'_>) -> Result<Vec<i64>, FlushFailure> {
+        let updates = self.root_updates(ids, cancel, demand).await?;
+        if updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self.db.client().await?;
+        let mut embedded = write_root_vectors(&client, &updates, false).await?;
+        if embedded.len() < updates.len() {
+            embedded.extend(report_skipped(&client, &updates, &embedded).await?);
+        }
+        Ok(embedded)
+    }
+
+    /// A vector for each of the roots `ids` that has text, made from its current text.
+    async fn root_updates(&self, ids: &[i64], cancel: &CancellationToken, demand: BatchDemand<'_>) -> Result<Vec<Update>, FlushFailure> {
         check(cancel)?;
         if !self.embeds() {
             return Ok(Vec::new());
         }
-        let rows = client.query("SELECT id, element, summary, content, role FROM entries WHERE id = ANY($1::bigint[]) AND is_root = 1", &[&ids]).await?;
+        // One order for every writer of several roots: the sweep locks them in it.
+        let rows = self
+            .db
+            .query("SELECT id, element, summary, content, role FROM entries WHERE id = ANY($1::bigint[]) AND is_root = 1 ORDER BY id DESC", &[&ids])
+            .await?;
         check(cancel)?;
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -322,12 +334,11 @@ impl RawEmbedFlush {
             .map(|(_, element, summary, content, role)| root_embed_text(element.as_deref(), summary.as_deref(), role.as_deref(), content.as_deref()))
             .collect();
         let wanted: Vec<String> = texts.iter().filter(|text| !text.is_empty()).cloned().collect();
-        let vectors = self.cached_embed_batch(client, &wanted, &mut None, demand).await?;
+        let vectors = self.cached_embed_batch(&wanted, &mut None, cancel, demand).await.map_err(RowFailure::into_error)?;
         check(cancel)?;
         let mut updates: Vec<Update> = Vec::new();
         let mut next = 0usize;
         for ((id, element, summary, content, _), text) in rows.into_iter().zip(&texts) {
-            check(cancel)?;
             if text.is_empty() {
                 continue;
             }
@@ -338,55 +349,14 @@ impl RawEmbedFlush {
             }
             updates.push(Update { id, vector: embedding_to_sql(vector), element, summary, content });
         }
-        if updates.is_empty() {
-            return Ok(Vec::new());
-        }
-        let written = write_root_vectors(client, &updates, replace).await?;
-        check(cancel)?;
-        if written.len() < updates.len() {
-            self.report_skipped(client, &updates, &written).await?;
-        }
-        Ok(written)
+        Ok(updates)
     }
 
-    /// The log lines of `syncBatchEmbeddings` for updates that did not land: the text changed
-    /// since it was read (stale), or another writer embedded the root first (concurrent).
-    async fn report_skipped(&self, client: &deadpool_postgres::Object, updates: &[Update], written: &[i64]) -> Result<(), FlushFailure> {
-        let missed: Vec<&Update> = updates.iter().filter(|u| !written.contains(&u.id)).collect();
-        let missed_ids: Vec<i64> = missed.iter().map(|u| u.id).collect();
-        let current = client
-            .query(
-                "SELECT id, embedding IS NOT NULL AS has_embedding, element, summary, content
-                 FROM entries WHERE id = ANY($1::bigint[]) AND is_root = 1",
-                &[&missed_ids],
-            )
-            .await?;
-        type CurrentRoot = (bool, Option<String>, Option<String>, Option<String>);
-        let current: std::collections::HashMap<i64, CurrentRoot> = current.iter().map(|r| (r.get(0), (r.get(1), r.get(2), r.get(3), r.get(4)))).collect();
-        let (mut stale, mut concurrent) = (0usize, 0usize);
-        for update in missed {
-            let Some((has_embedding, element, summary, content)) = current.get(&update.id) else { continue };
-            let unchanged = *element == update.element && *summary == update.summary && *content == update.content;
-            if unchanged && *has_embedding {
-                concurrent += 1;
-            } else {
-                stale += 1;
-            }
-        }
-        if stale > 0 {
-            mixdog_rt::memory_stderr!("[embed-sync] {stale} stale-write(s) skipped — text changed since read");
-        }
-        if concurrent > 0 {
-            tracing::debug!("[embed-sync] {concurrent} concurrent embed write(s) skipped: already embedded");
-        }
-        Ok(())
-    }
-
-    /// One paced step of the root-text sweep: claims the next roots below the stored cursor that
+    /// One paced step of the root-text sweep: takes the next roots below the stored cursor that
     /// still have a vector, replaces each vector with one of the current text where the text is
-    /// unchanged, and advances the cursor in the same transaction. The meta row lock serializes
-    /// concurrent sweepers; a failure rolls back vectors and cursor. Roots without a vector are
-    /// left to the ordinary flush.
+    /// unchanged, and advances the cursor in the same transaction. A step whose cursor another
+    /// sweeper moved while the vectors were made writes nothing; a failure rolls back vectors and
+    /// cursor. Roots without a vector are left to the ordinary flush.
     pub async fn sweep_root_text(&self, batch: usize, cancel: &CancellationToken) -> Result<SweepStep, FlushFailure> {
         check(cancel)?;
         let finished = SweepStep { claimed: 0, replaced: 0, done: true };
@@ -394,59 +364,43 @@ impl RawEmbedFlush {
             return Ok(finished);
         }
         self.ensure_cache_table().await?;
-        let client = Lease::take(&self.db).await?;
-        client.begin().await?;
-        let stepped = self.sweep_in_transaction(&client, batch, cancel).await;
-        match &stepped {
-            Ok(_) => {
-                if let Err(error) = client.commit().await {
-                    if client.rollback().await.is_ok() {
-                        client.release(None).await;
-                    }
-                    return Err(error.into());
-                }
-            }
-            Err(_) => {
-                if client.rollback().await.is_err() {
-                    return stepped;
-                }
-            }
-        }
-        client.release(None).await;
-        stepped
-    }
-
-    async fn sweep_in_transaction(&self, client: &deadpool_postgres::Object, batch: usize, cancel: &CancellationToken) -> Result<SweepStep, FlushFailure> {
-        let finished = SweepStep { claimed: 0, replaced: 0, done: true };
-        let state = client.query_opt("SELECT value FROM meta WHERE key = $1 FOR UPDATE", &[&ROOT_EMBED_SWEEP_META_KEY]).await?;
-        let Some(value) = state.map(|row| row.get::<_, Value>(0)) else { return Ok(finished) };
-        let cursor = to_number(&value["cursor"]);
-        if value.is_null() || value["done"] == Value::Bool(true) || !cursor.is_finite() {
-            return Ok(finished);
-        }
-        let cursor = cursor as i64;
-        let rows = client
+        let state = self.db.query_opt("SELECT value FROM meta WHERE key = $1", &[&ROOT_EMBED_SWEEP_META_KEY]).await?;
+        let Some(cursor) = state.and_then(|row| sweep_cursor(&row.get(0))) else { return Ok(finished) };
+        let rows = self
+            .db
             .query(
                 "SELECT id FROM entries
                  WHERE is_root = 1 AND id < $1 AND embedding IS NOT NULL
                    AND (element IS NOT NULL OR summary IS NOT NULL)
                  ORDER BY id DESC
-                 LIMIT $2
-                 FOR UPDATE",
+                 LIMIT $2",
                 &[&cursor, &(batch as i64)],
             )
             .await?;
         let ids: Vec<i64> = rows.iter().map(|row| row.get::<_, i64>(0)).collect();
-        check(cancel)?;
-        let written = if ids.is_empty() { Vec::new() } else { self.sync_roots(client, &ids, true, cancel, BatchDemand::Finish(None)).await? };
+        let updates = self.root_updates(&ids, cancel, BatchDemand::Finish(None)).await?;
         let done = ids.len() < batch;
         let next = ids.iter().min().copied().unwrap_or(cursor);
-        client
-            .execute(
+        let replaced = transaction(&self.db, async |tx| {
+            let state = tx.query_opt("SELECT value FROM meta WHERE key = $1 FOR UPDATE", &[&ROOT_EMBED_SWEEP_META_KEY]).await?;
+            if state.and_then(|row| sweep_cursor(&row.get(0))) != Some(cursor) {
+                return Ok(None);
+            }
+            let written = write_root_vectors(tx, &updates, true).await?;
+            if written.len() < updates.len() {
+                report_skipped(tx, &updates, &written).await?;
+            }
+            tx.execute(
                 "UPDATE meta SET value = jsonb_build_object('cursor', $2::bigint, 'done', $3::boolean) WHERE key = $1",
                 &[&ROOT_EMBED_SWEEP_META_KEY, &next, &done],
             )
             .await?;
-        Ok(SweepStep { claimed: ids.len(), replaced: written.len(), done })
+            Ok(Some(written.len()))
+        })
+        .await?;
+        Ok(match replaced {
+            Some(replaced) => SweepStep { claimed: ids.len(), replaced, done },
+            None => SweepStep { claimed: 0, replaced: 0, done: false },
+        })
     }
 }

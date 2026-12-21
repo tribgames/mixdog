@@ -53,8 +53,10 @@ pub trait CycleEmbeddings: Send + Sync + 'static {
     async fn flush_dirty(&self, cancel: &CancellationToken) -> Result<DirtyFlush, String>;
     /// `syncRootEmbedding(db, rootId)`.
     async fn sync_root(&self, root_id: i64, cancel: &CancellationToken) -> Result<(), String>;
-    /// `flushRawEmbeddings(db, { limit })`: `(attempted, embedded)`.
+    /// `flushRawEmbeddings(db, { limit })`: `(attempted, embedded)`, or why it ended before it had tried all it may take.
     async fn flush_raw(&self, limit: usize) -> Result<(usize, usize), String>;
+    /// Embeds the raw rows `ids` and answers those a later flush may still give a vector: none without an installed model.
+    async fn embed_rows(&self, ids: &[i64]) -> Result<Vec<i64>, String>;
 }
 
 /// `flushEmbeddingDirty`'s report.

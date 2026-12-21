@@ -27,6 +27,10 @@ impl CycleEmbeddings for FlushEmbeddings {
 
     async fn flush_raw(&self, limit: usize) -> Result<(usize, usize), String> {
         let done = self.0.flush(limit, None).await;
-        Ok((done.attempted, done.embedded))
+        done.ended.map_or(Ok((done.attempted, done.embedded)), |error| Err(error.message()))
+    }
+
+    async fn embed_rows(&self, ids: &[i64]) -> Result<Vec<i64>, String> {
+        self.0.embed_rows(ids).await.map_err(|e| e.message())
     }
 }

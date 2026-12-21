@@ -820,6 +820,20 @@ mod tests {
             "manage: history importance classification is no longer supported"
         );
     }
+    /// The memory is stored before its vector is made, so a vector that fails is not answered as a failed add, which the caller would repeat.
+    #[tokio::test]
+    #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+    async fn an_add_whose_vector_fails_is_stored_and_answered_as_added() {
+        use crate::memory::embed::provider::EmbeddingProvider;
+        let (_pg, db) = store().await;
+        let models = tempfile::tempdir().unwrap();
+        let provider = EmbeddingProvider::installed_with_load(models.path(), || Box::pin(async { Err("the model did not load".to_owned()) }));
+        let mut m = maintenance(&db);
+        m.flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(Arc::new(provider))));
+        let reply = m.manage(&db, &json!({ "op": "add", "element": "deploy", "summary": "ships on friday" })).await.unwrap();
+        assert!(!reply.is_error && reply.text.starts_with("added (id="), "{}", reply.text);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM entries WHERE is_root = 1 AND embedding IS NULL").await, 1, "the next flush finds it");
+    }
     #[tokio::test]
     #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
     async fn a_cancelled_caller_ends_a_backfill_at_its_first_step_and_frees_the_mutex() {
@@ -1106,7 +1120,11 @@ impl Maintenance {
                 Ok(id)
             })
             .await?;
-            self.flush.sync_root(id, &CancellationToken::new()).await.map_err(|error| MemoryError::rejected(error.to_string()))?;
+            // The memory is stored: a vector that could not be made now is the next flush's, and answering its failure would have the caller add the
+            // memory a second time.
+            if let Err(error) = self.flush.sync_root(id, &CancellationToken::new()).await {
+                log(&format!("[memory.manage] embedding failed (id={id}): {error}\n"));
+            }
             Ok::<_, MemoryError>(id)
         }
         .await;

@@ -35,6 +35,8 @@ const CYCLE_LAST_RUN_KEY: &str = "state.cycle_last_run";
 const BACKLOG_WARN_PENDING: i64 = 500;
 /// The rows one raw flush takes (`backlog-probe.mjs:17`, `flushRawEmbeddings(db, { limit: 200 })`).
 const RAW_FLUSH_ROWS: usize = 200;
+/// The cycle1 interval of a configuration that names none.
+const DEFAULT_CYCLE1_INTERVAL_MS: f64 = 600_000.0;
 
 type Shared1 = Shared<BoxFuture<'static, std::result::Result<Cycle1Result, String>>>;
 
@@ -51,6 +53,23 @@ struct Tick {
     stop: Option<CancellationToken>,
     /// The tick loop, work of the database's scope.
     task: Option<Owned<()>>,
+}
+
+/// When the raw rows are flushed next. A flush loads the model however few rows wait, and each search has the rows still waiting
+/// embedded behind it, so one flush takes the rows of an interval together.
+#[derive(Default)]
+struct RawFlushClock {
+    last: Option<i64>,
+    /// The last flush took as many rows as it may: the rest follow at the next tick.
+    backlog: bool,
+}
+
+impl RawFlushClock {
+    /// A longer `cycle1_ms` than the default spaces the cycle's model calls, not the vectors. A clock that was set back is due.
+    fn due(&self, now: i64, cycle1_ms: f64) -> bool {
+        let waiting = 0.0..cycle1_ms.min(DEFAULT_CYCLE1_INTERVAL_MS);
+        self.backlog || self.last.is_none_or(|last| !waiting.contains(&((now - last) as f64)))
+    }
 }
 
 struct Inner {
@@ -70,6 +89,7 @@ struct Inner {
     tick: Mutex<Tick>,
     checking: AtomicBool,
     flushing: AtomicBool,
+    raw_clock: Mutex<RawFlushClock>,
     /// Cancelled on shutdown: stops runs this scheduler started.
     shutdown: CancellationToken,
 }
@@ -113,6 +133,7 @@ impl CycleScheduler {
             tick: Mutex::new(Tick { active: false, started_at: 0, stop: None, task: None }),
             checking: AtomicBool::new(false),
             flushing: AtomicBool::new(false),
+            raw_clock: Mutex::default(),
             shutdown: CancellationToken::new(),
         }))
     }
@@ -226,6 +247,7 @@ impl CycleScheduler {
     pub fn reset_in_flight(&self) {
         *self.0.in_flight.lock().expect("in flight") = None;
         self.0.flushing.store(false, Ordering::SeqCst);
+        *self.0.raw_clock.lock().expect("raw clock") = RawFlushClock::default();
         self.0.checking.store(false, Ordering::SeqCst);
         self.0.tick.lock().expect("tick").started_at = 0;
         self.0.ledger.reset_running();
@@ -391,6 +413,7 @@ impl Inner {
                 let recorder = Arc::clone(&this);
                 let options = Cycle1Options {
                     coalesced_retry: true,
+                    wait_for_vectors: true,
                     on_coalesced_success: Some(Arc::new(move |result: Cycle1Result| {
                         let recorder = Arc::clone(&recorder);
                         Box::pin(async move { recorder.record_result(&result).await.map_err(|e| e.message()) })
@@ -440,14 +463,19 @@ impl Inner {
         unchunked
     }
 
-    fn flush_raw_once(self: &Arc<Self>, limit: usize) {
+    fn flush_raw_once(self: &Arc<Self>, now: i64) {
         if self.flushing.swap(true, Ordering::SeqCst) {
             return;
         }
+        *self.raw_clock.lock().expect("raw clock") = RawFlushClock { last: Some(now), backlog: false };
         let this = Arc::clone(self);
         let registered = spawn_in(self.db.scope(), "memory-cycle-raw-flush", async move {
-            match this.embeddings.flush_raw(limit).await {
-                Ok((attempted, embedded)) if attempted > 0 => log(&format!("[embed] raw fallback flush attempted={attempted} embedded={embedded}\n")),
+            match this.embeddings.flush_raw(RAW_FLUSH_ROWS).await {
+                Ok((attempted, embedded)) if attempted > 0 => {
+                    // Not by `embedded`: another flush may have written the vectors of the very rows this one took.
+                    this.raw_clock.lock().expect("raw clock").backlog = attempted >= RAW_FLUSH_ROWS;
+                    log(&format!("[embed] raw fallback flush attempted={attempted} embedded={embedded}\n"));
+                }
                 Ok(_) => {}
                 Err(error) => log(&format!("[embed] raw fallback flush failed: {error}\n")),
             }
@@ -462,8 +490,8 @@ impl Inner {
         let main = self.config.memory_section();
         *self.main_config.lock().expect("main config") = main.clone();
         let cycles_on = self.config.cycles_enabled();
-        let interval = main.get("cycle1").and_then(|c| c.get("interval")).filter(|v| truthy(Some(v))).cloned().unwrap_or_else(|| json!("10m"));
-        let cycle1_ms = parse_interval(&interval)?;
+        let interval = main.get("cycle1").and_then(|c| c.get("interval")).filter(|v| truthy(Some(v)));
+        let cycle1_ms = interval.map_or(Ok(DEFAULT_CYCLE1_INTERVAL_MS), parse_interval)?;
         let now = (self.now)();
         let last = self.last_run().await;
         let started_at = self.tick.lock().expect("tick").started_at;
@@ -471,9 +499,9 @@ impl Inner {
             self.enqueue_scheduled(cycle1_ms).await;
         }
         let unchunked = self.probe_backlog(now).await;
-        // `backlog-probe.mjs:42`: every tick flushes while rows are unchunked, whether or not the cycle runs.
-        if unchunked > 0 {
-            self.flush_raw_once(RAW_FLUSH_ROWS);
+        // Flushed while rows are unchunked, whether or not the cycle runs (`backlog-probe.mjs:42`).
+        if unchunked > 0 && self.raw_clock.lock().expect("raw clock").due(now, cycle1_ms) {
+            self.flush_raw_once(now);
         }
         Ok(())
     }
@@ -486,5 +514,26 @@ impl Inner {
             log(&format!("[cycle-tick] error: {}\n", error.message()));
         }
         self.checking.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: i64 = 60_000;
+    const DAY_MS: f64 = 86_400_000.0;
+
+    #[test]
+    fn raw_rows_are_flushed_once_an_interval_and_a_backlog_every_tick() {
+        let after = |last, backlog| RawFlushClock { last: Some(last), backlog };
+        assert!(RawFlushClock::default().due(0, DEFAULT_CYCLE1_INTERVAL_MS), "what the last run left waits for no interval");
+        let ticks: Vec<i64> = (1..=10).filter(|tick| after(0, false).due(tick * MINUTE, DEFAULT_CYCLE1_INTERVAL_MS)).collect();
+        assert_eq!(ticks, [10]);
+        assert!(after(0, true).due(MINUTE, DEFAULT_CYCLE1_INTERVAL_MS), "a backlog goes on at the next tick");
+        assert!(after(0, false).due(3 * MINUTE, 180_000.0), "a shorter cycle interval is followed");
+        assert!(after(0, false).due(10 * MINUTE, DAY_MS), "a longer one leaves no row without a vector for a day");
+        assert!(after(0, false).due(MINUTE, 0.0), "an interval of 0 flushes at every tick");
+        assert!(after(60 * MINUTE, false).due(0, DEFAULT_CYCLE1_INTERVAL_MS), "a clock set back holds nothing up");
     }
 }

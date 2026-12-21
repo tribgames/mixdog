@@ -258,6 +258,19 @@ impl Scope {
         !self.admits(&locked(&self.owner.registry), false)
     }
 
+    /// Resolves once outside callers are refused by this group.
+    pub async fn sealed(&self) {
+        loop {
+            let changed = self.owner.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.is_sealed() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Resolves once this group is closed to outside callers (sealed, or the owner left `Open`) and none of its slots is outstanding.
     pub async fn idle(&self) {
         loop {

@@ -19,7 +19,7 @@ use crate::memory::tests::support::TestPg;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// A memory over `db` whose raw flushes hold after their claim (transaction open, rows locked) until `release` has permits.
+/// A memory over `db` whose raw flushes hold after their claim until `release` has permits.
 fn memory_holding_claims(db: &Db, dir: &std::path::Path) -> (Arc<LocalMemory>, tokio::sync::mpsc::UnboundedReceiver<()>, Arc<tokio::sync::Semaphore>) {
     let lane = mixdog_rt::testing::tokens().durability_io;
     let recall = Recall::new(RecallDeps {
@@ -64,7 +64,7 @@ async fn ingest_then_cancel_the_caller(memory: &Arc<LocalMemory>, entered: &mut 
 }
 
 /// The own-row embedding (awaited by the ingest) and the deferred flush (queued) of an ingest whose caller was cancelled: a graceful shutdown waits
-/// for them, with their backlog chain, and no transaction is left open when it ends.
+/// for them, with their backlog chain; neither while they hold nor when they end is a transaction open.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn a_graceful_shutdown_waits_for_the_embedding_a_cancelled_ingest_left_behind() {
@@ -78,7 +78,7 @@ async fn a_graceful_shutdown_waits_for_the_embedding_a_cancelled_ingest_left_beh
         scope.seal();
         let mut idle = Box::pin(scope.idle());
         assert!(futures::poll!(&mut idle).is_pending(), "the embedding the cancelled caller left is still owned (embedWait={embed_wait})");
-        assert_eq!(open_transactions(&db).await, 1, "its claim is open");
+        assert_eq!(open_transactions(&db).await, 0, "its claim holds no transaction");
         // Every later batch of the chain (the backlog flush queued behind it) may pass too.
         release.add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
         mixdog_rt::time::timeout(LIMIT, idle).await.expect("the owned work ends");
@@ -87,19 +87,16 @@ async fn a_graceful_shutdown_waits_for_the_embedding_a_cancelled_ingest_left_beh
     }
 }
 
-/// The same work cut instead: the revocation drops it with its lease, so its claim's backend goes away (its transaction ends with it), the rows
-/// are unlocked, nothing of it runs afterwards, and no open transaction is left in the pool.
+/// The same work cut instead: the revocation drops it where it holds, nothing of it runs afterwards, and it leaves no open transaction and no locked
+/// row.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_forced_cut_discards_the_connection_of_an_embedding_a_cancelled_ingest_left_behind() {
+async fn a_forced_cut_ends_an_embedding_a_cancelled_ingest_left_behind() {
     let pg = TestPg::start().await;
     let db = pg.db(Schema::Memory).await;
     ensure_memory_schema(&db, 384, &Value::Null).await.expect("schema");
     let (memory, mut entered, release) = memory_holding_claims(&db, &pg.dir.path().join("data"));
     ingest_then_cancel_the_caller(&memory, &mut entered, true).await;
-    let held: i32 =
-        db.query("SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'", &[]).await.expect("activity")[0]
-            .get(0);
     // The observer is a handle of its own owner: the cut owner's transport admits nothing after its revocation.
     let observer = pg.db(Schema::Memory).await;
     let scope = db.scope().clone();
@@ -107,21 +104,10 @@ async fn a_forced_cut_discards_the_connection_of_an_embedding_a_cancelled_ingest
     assert_eq!(scope.running() + scope.transport().running(), 0, "the acknowledgement came after every piece of the work and every driver was destroyed");
     // A batch the revocation dropped can never pass its hold again: nothing is waiting on it.
     release.add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
-    let db = observer;
-    awaiting("the discarded connection's backend to end", async {
-        loop {
-            let alive: i64 = db.query("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", &[&held]).await.expect("activity")[0].get(0);
-            if alive == 0 {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert_eq!(open_transactions(&db).await, 0, "no open transaction is left on any connection");
-    let locked = db.query("SELECT id FROM entries WHERE session_id = 'lifecycle' FOR UPDATE NOWAIT", &[]).await;
-    assert!(locked.is_ok_and(|rows| rows.len() == 2), "the claim's row locks went with its backend");
-    let embedded: i64 = db.query("SELECT count(*) FROM entries WHERE embedding IS NOT NULL", &[]).await.expect("rows")[0].get(0);
+    assert_eq!(open_transactions(&observer).await, 0, "no open transaction is left on any connection");
+    let free = observer.query("SELECT id FROM entries WHERE session_id = 'lifecycle' FOR UPDATE NOWAIT", &[]).await;
+    assert!(free.is_ok_and(|rows| rows.len() == 2), "the cut work left no row locked");
+    let embedded: i64 = observer.query("SELECT count(*) FROM entries WHERE embedding IS NOT NULL", &[]).await.expect("rows")[0].get(0);
     assert_eq!(embedded, 0, "the cut work wrote nothing");
     assert!(scope.spawn("late", async {}).is_none());
 }

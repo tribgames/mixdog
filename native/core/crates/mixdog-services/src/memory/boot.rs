@@ -545,9 +545,12 @@ impl MemoryStack {
             };
             let (memory_db, search_db) = (deferred(Schema::Memory), deferred(Schema::SessionSearch));
             let search = SessionSearchIngest::new(SessionSearchDb::over(search_db.clone()), sensitive.clone());
+            // One flusher per database, as Node keeps one cache state, prune clock and in-flight flush
+            // per db handle: session ingest, the recall, the reindex and the memory cycles share it.
+            let embed_flush = Arc::new(RawEmbedFlush::new(memory_db.clone(), embedder.clone()));
             let query: Option<Arc<dyn QueryEmbedder>> = embedder.clone().map(|provider| {
-                Arc::new(crate::memory::recall::readiness::RecallEmbedder::new(provider, flags.secondary).with_schema(memory_db.clone()))
-                    as Arc<dyn QueryEmbedder>
+                let embedder = crate::memory::recall::readiness::RecallEmbedder::new(provider, flags.secondary);
+                Arc::new(embedder.with_schema(memory_db.clone()).with_rows(embed_flush.clone())) as Arc<dyn QueryEmbedder>
             });
             let recall = Recall::new(RecallDeps {
                 db: memory_db.clone(),
@@ -558,9 +561,6 @@ impl MemoryStack {
                 estimate_tokens: Arc::new(mixdog_js::token_estimate::estimate_tokens),
                 trace: None,
             });
-            // One flusher per database, as Node keeps one cache state, prune clock and in-flight flush
-            // per db handle: session ingest, the reindex and the memory cycles share it.
-            let embed_flush = Arc::new(RawEmbedFlush::new(memory_db.clone(), embedder.clone()));
             let ingest = SessionIngest::new(memory_db.clone(), embed_flush.clone(), None, system_now(), lane);
             let memory = Arc::new(LocalMemory::new(memory_db.clone(), data_dir.clone(), recall, ingest, lane));
             let transcripts = TranscriptIngest::new(memory_db.clone(), TranscriptIo { maintenance, durability: lane }, system_now());
