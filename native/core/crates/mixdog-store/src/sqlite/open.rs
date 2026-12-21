@@ -10,8 +10,9 @@ pub(crate) fn read_snapshot(c: &Connection) -> rusqlite::Result<Option<Transacti
 
 pub(crate) fn open_connection(path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(path)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // `synchronous` first: the switch of a new file to WAL writes at the level set by then.
     conn.pragma_update(None, "synchronous", crate::fsio::sqlite_synchronous())?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     conn.pragma_update(None, "foreign_keys", "OFF")?;
     // Page reads come from the OS page cache by mapping, not by a read call and a copy into the connection's 2 MB cache:
@@ -133,16 +134,36 @@ pub(super) fn runtime_ddl() -> String {
 /// The index database of a data dir.
 pub const INDEX_FILE: &str = "index/store.sqlite";
 
-/// The index at `path` opened for an in-place upgrade; `None` when there is no file or it is not an index of `version`.
+/// The index at `path` and its version; `None` when there is no file or it is not an index.
 #[allow(clippy::disallowed_methods, reason = "runs on the maintenance lane job of the index open")]
-pub(super) fn open_at_version(path: &Path, version: i32) -> Result<Option<Connection>, DbError> {
+fn open_with_version(path: &Path) -> Result<Option<(Connection, i32)>, DbError> {
     if !path.exists() {
         return Ok(None);
     }
     let conn = open_connection(path)?;
     let app: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let found: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    Ok((app == INDEX_APPLICATION_ID && found == version).then_some(conn))
+    Ok((app == INDEX_APPLICATION_ID).then_some((conn, found)))
+}
+
+/// The index at `path` opened for an in-place upgrade; `None` when there is no file or it is not an index of `version`.
+fn open_at_version(path: &Path, version: i32) -> Result<Option<Connection>, DbError> {
+    Ok(open_with_version(path)?.and_then(|(conn, found)| (found == version).then_some(conn)))
+}
+
+/// Brings an index of an earlier version to [`INDEX_USER_VERSION`] in place, each step in turn: an index of version 18 takes
+/// them all. `Ok(false)`: no step takes the file, which is left as it is. The steps open the file themselves, so an index
+/// that needs none of them is opened once.
+pub(super) fn upgrade_in_place(data: &Path, path: &Path) -> Result<bool, DbError> {
+    let found = open_with_version(path)?.map(|(_, found)| found);
+    if !found.is_some_and(|found| (18..INDEX_USER_VERSION).contains(&found)) {
+        return Ok(false);
+    }
+    let from_18 = upgrade_from_18(data, path)?;
+    let from_19 = upgrade_from_19(path)?;
+    let from_20 = upgrade_from_20(path)?;
+    let from_21 = upgrade_from_21(path)?;
+    Ok(from_18 || from_19 || from_20 || from_21)
 }
 
 /// The `modelParameters` member a version 19 `sessions.listed` takes, from the row's `summary` (which normalises the
@@ -163,7 +184,7 @@ pub(super) fn listed_model_parameters(summary: &serde_json::Value) -> Option<ser
 /// under `data` (a pending row of the migration, which its adoption writes whole) keeps its members as they are. `Ok(false)`:
 /// the file is not an index of version 18, and is left as it is.
 #[allow(clippy::disallowed_methods, reason = "runs on the maintenance lane job of the index open")]
-pub(super) fn upgrade_from_18(data: &Path, path: &Path) -> Result<bool, DbError> {
+fn upgrade_from_18(data: &Path, path: &Path) -> Result<bool, DbError> {
     let Some(mut conn) = open_at_version(path, 18)? else { return Ok(false) };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     {
@@ -197,7 +218,7 @@ pub(super) const HISTORY_TURN_INDEX: &str = "CREATE INDEX IF NOT EXISTS history_
 
 /// Brings an index of version 19 to 20 in place, in one transaction: `history` gains its `history_turn` index, built from
 /// the rows it holds (one pass over the table). `Ok(false)`: the file is not an index of version 19, and is left as it is.
-pub(super) fn upgrade_from_19(path: &Path) -> Result<bool, DbError> {
+fn upgrade_from_19(path: &Path) -> Result<bool, DbError> {
     let Some(mut conn) = open_at_version(path, 19)? else { return Ok(false) };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch(HISTORY_TURN_INDEX)?;
@@ -214,7 +235,7 @@ pub(super) const VERSION_21_COLUMNS: [(&str, &str, &str); 2] =
 /// columns of [`VERSION_21_COLUMNS`] at their defaults, which is what their logs say (a build that wrote an index of
 /// 20 reads no log holding a turn's end form), and `compactions` its `cid` index. A
 /// column that is there already is left. `Ok(false)`: the file is not an index of version 20, and is left as it is.
-pub(super) fn upgrade_from_20(path: &Path) -> Result<bool, DbError> {
+fn upgrade_from_20(path: &Path) -> Result<bool, DbError> {
     let Some(mut conn) = open_at_version(path, 20)? else { return Ok(false) };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for (table, column, declaration) in VERSION_21_COLUMNS {
@@ -248,7 +269,7 @@ END";
 /// Brings an index of version 21 to 22 in place, in one transaction: `session_search_update` is replaced by
 /// [`SESSION_SEARCH_UPDATE_TRIGGER`]; the search rows stay as they are. `Ok(false)`: the file is not an index of version
 /// 21, and is left as it is.
-pub(super) fn upgrade_from_21(path: &Path) -> Result<bool, DbError> {
+fn upgrade_from_21(path: &Path) -> Result<bool, DbError> {
     let Some(mut conn) = open_at_version(path, 21)? else { return Ok(false) };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch("DROP TRIGGER IF EXISTS session_search_update")?;

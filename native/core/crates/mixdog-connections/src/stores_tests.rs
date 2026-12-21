@@ -210,7 +210,8 @@ async fn presence_reports_online_and_offline_hosts_and_skips_an_unreachable_rela
         PresenceQuery { id: "a".into(), url: format!("{origin}/d/{DEVICE}/") },
         PresenceQuery { id: "b".into(), url: format!("{origin}/d/{other}/") },
         PresenceQuery { id: "c".into(), url: "not a link".into() },
-        PresenceQuery { id: "d".into(), url: format!("http://127.0.0.1:1/d/{DEVICE}/") },
+        // Nothing can listen on port 0: the connect fails at once, where Windows takes 2 s to refuse any other closed port.
+        PresenceQuery { id: "d".into(), url: format!("http://127.0.0.1:0/d/{DEVICE}/") },
     ];
     let online = fetch_host_presence(&hosts).await;
     let expected: std::collections::HashMap<String, bool> = [("a".to_string(), true), ("b".to_string(), false)].into_iter().collect();

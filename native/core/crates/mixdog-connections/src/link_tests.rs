@@ -678,12 +678,10 @@ async fn a_close_while_opening_cancels_the_attempt() {
 #[tokio::test]
 async fn a_failed_ssh_dial_is_reported_as_it_is_and_nothing_stays_open() {
     let rig = rig().await;
-    // Nothing answers /health through the tunnel: a transient failure of the dial itself.
-    let silent = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let silent_port = silent.local_addr().unwrap().port();
-    drop(silent);
+    // Nothing answers /health through the tunnel: a transient failure of the dial itself. Nothing can listen on port 0, so the
+    // connect fails at once, where Windows takes 2 s to refuse any other closed port.
     let lonely = Arc::new(FakeTransport {
-        companion: silent_port,
+        companion: 0,
         bootstraps: AtomicUsize::new(0),
         logins: Mutex::new(Vec::new()),
         forces: Mutex::new(Vec::new()),

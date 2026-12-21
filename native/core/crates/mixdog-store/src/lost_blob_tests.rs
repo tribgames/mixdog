@@ -22,6 +22,7 @@ use crate::encode::Encoded;
 use crate::encode::encode_record;
 use crate::fold::LineageIndex;
 use crate::log::*;
+use crate::projection::Projection;
 use crate::schema::blob::Slot;
 use crate::schema::bounded::Digest;
 use crate::schema::checkpoint::FramePos;
@@ -169,31 +170,30 @@ impl Env {
         header.insert("id".into(), id.into());
         let head = CatalogHead { session: id.into(), log_id: LOG_ID.into(), base_session: None, header: header.into() };
         self.store.upsert(head, DirtyMark::Set).await.unwrap();
-        let (dir, deps) = (self.dir(id), self.deps());
-        let (w, ack) = on_lane(move |l| LogWriter::create(l, &dir, record, deps).unwrap()).await;
-        self.store.project(ack.projection).await.unwrap();
+        let (w, projection) = self.create_log(id, record).await;
+        self.store.project(projection).await.unwrap();
         w
     }
 
     async fn commit(&self, w: LogWriter, batch: Vec<Encoded>) -> LogWriter {
-        let (w, ack) = on_lane(move |l| {
-            let mut w = w;
-            let ack = w.append_barrier(l, batch).unwrap();
-            (w, ack)
-        })
-        .await;
-        self.store.project(ack.projection).await.unwrap();
+        let (w, projection) = append_log(w, batch).await;
+        self.store.project(projection).await.unwrap();
         w
     }
 
     /// A clean close: the log ends with a checkpoint.
     async fn close(&self, w: LogWriter) {
-        let ack = on_lane(move |l| {
-            let mut w = w;
-            w.close(l).unwrap().expect("a checkpoint")
+        self.store.project(close_log(w).await).await.unwrap();
+    }
+
+    /// A session's log begun with `record`, and what the index is to be told of it.
+    async fn create_log(&self, id: &str, record: Encoded) -> (LogWriter, Projection) {
+        let (dir, deps) = (self.dir(id), self.deps());
+        on_lane(move |l| {
+            let (w, ack) = LogWriter::create(l, &dir, record, deps).unwrap();
+            (w, ack.projection)
         })
-        .await;
-        self.store.project(ack.projection).await.unwrap();
+        .await
     }
 
     async fn reopen(&self, id: &str) -> Result<OpenedLog, OpenError> {
@@ -206,6 +206,25 @@ impl Env {
         let deps = self.deps();
         on_lane(move |l| LogWriter::open(l, opened, deps).unwrap()).await
     }
+}
+
+/// `batch` written to the log of `w`, and what the index is to be told of it.
+async fn append_log(w: LogWriter, batch: Vec<Encoded>) -> (LogWriter, Projection) {
+    on_lane(move |l| {
+        let mut w = w;
+        let ack = w.append_barrier(l, batch).unwrap();
+        (w, ack.projection)
+    })
+    .await
+}
+
+/// The log of `w` closed cleanly, and what the index is to be told of it.
+async fn close_log(w: LogWriter) -> Projection {
+    on_lane(move |l| {
+        let mut w = w;
+        w.close(l).unwrap().expect("a checkpoint").projection
+    })
+    .await
 }
 
 /// A rewrite deletes no blob directly; once the rewrite settles (its `sessions-rewrite/<id>` folder is gone),
@@ -392,8 +411,8 @@ async fn a_lost_nested_body_marks_the_session_damaged_at_rebuild() {
 async fn three_sessions_without_an_index() -> tempfile::TempDir {
     let env = Env::new();
     for id in ["s1", "s2", "s3"] {
-        let w = env.create(id, session(id, None, json!({"title": "t"}))).await;
-        drop(env.commit(w, vec![item("a", "one"), meta("note", &big("a body out of line"))]).await);
+        let (w, _) = env.create_log(id, session(id, None, json!({"title": "t"}))).await;
+        append_log(w, vec![item("a", "one"), meta("note", &big("a body out of line"))]).await;
     }
     env.store.close();
     copy_data(&env.data)
@@ -769,8 +788,8 @@ async fn a_parent_archiving_a_child() -> tempfile::TempDir {
     let mut parent = listed("parent");
     parent["archivedAgentResults"] = json!({"c": {"result": "done"}});
     for (id, header) in [("p", parent), ("f", listed("other")), ("o", listed("third"))] {
-        let w = env.create(id, session(id, None, header)).await;
-        drop(env.commit(w, vec![item("a", "one"), meta("note", &big("a body out of line"))]).await);
+        let (w, _) = env.create_log(id, session(id, None, header)).await;
+        append_log(w, vec![item("a", "one"), meta("note", &big("a body out of line"))]).await;
     }
     env.store.close();
     copy_data(&env.data)
@@ -868,9 +887,9 @@ async fn a_worker_change_behind_the_index(holed: bool) {
     // The logs of the two sessions the interrupted rebuild had not reached: no row of theirs is in the index.
     let other = Env::new();
     for id in ["n1", "o1"] {
-        let w = other.create(id, session(id, None, json!({"title": "t"}))).await;
-        let w = other.commit(w, vec![item("a", "one")]).await;
-        other.close(w).await;
+        let (w, _) = other.create_log(id, session(id, None, json!({"title": "t"}))).await;
+        let (w, _) = append_log(w, vec![item("a", "one")]).await;
+        close_log(w).await;
     }
     other.store.close();
     for id in ["n1", "o1"] {
@@ -934,8 +953,9 @@ async fn a_deleted_base_with_a_long_fork() -> tempfile::TempDir {
     let w = env.create("p1", session("p1", None, json!({"title": "base"}))).await;
     let w = env.commit(w, vec![item("a", "hi"), meta("note", &big("a body out of line"))]).await;
     let mut fork = env.create("c1", session("c1", Some(("p1", 2)), json!({"title": "fork"}))).await;
-    for batch in 0..FORK_OWN / 100 {
-        fork = env.commit(fork, (0..100).map(|i| item(&format!("m{batch}-{i}"), "more")).collect()).await;
+    // Each batch takes more index rows than one append transaction holds, so its projection is not held for others to join it.
+    for batch in 0..FORK_OWN / 200 {
+        fork = env.commit(fork, (0..200).map(|i| item(&format!("m{batch}-{i}"), "more")).collect()).await;
     }
     drop(fork);
     drop(env.commit(w, vec![deleted()]).await);
@@ -965,9 +985,9 @@ fn killed_copy(data: &Path) -> tempfile::TempDir {
     killed
 }
 
-/// The data dir of [`a_deleted_base_with_a_long_fork`] as a kill of its rebuild leaves it at `point`.
-async fn killed_at(point: &str) -> tempfile::TempDir {
-    let whole = a_deleted_base_with_a_long_fork().await;
+/// The data dir `built` ([`a_deleted_base_with_a_long_fork`]) as a kill of its rebuild leaves it at `point`.
+async fn killed_at(built: &Path, point: &str) -> tempfile::TempDir {
+    let whole = copy_data(built);
     let progress = Arc::new(RebuildProgress::default());
     match point {
         "before the rename" => {
@@ -1037,8 +1057,9 @@ async fn recovers(killed: &Path, point: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rebuild_killed_at_any_point_keeps_a_deleted_base_until_its_fork_is_recovered() {
+    let built = a_deleted_base_with_a_long_fork().await;
     for point in ["before the rename", "after the first partial commit", "while the fork is withheld", "after the final commit, before the notification"] {
-        let killed = killed_at(point).await;
+        let killed = killed_at(built.path(), point).await;
         recovers(killed.path(), point).await;
     }
 }
@@ -1047,7 +1068,7 @@ async fn a_rebuild_killed_at_any_point_keeps_a_deleted_base_until_its_fork_is_re
 /// recovers the fork.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_repair_of_a_fork_leaves_every_deleted_log_for_the_next_start() {
-    let killed = killed_at("while the fork is withheld").await;
+    let killed = killed_at(a_deleted_base_with_a_long_fork().await.path(), "while the fork is withheld").await;
     let log = |id: &str| killed.path().join("sessions").join(id).join(log_name(0));
     crate::sqlite::reconcile_seam::fail_session(killed.path(), "c1");
     let failing = open_withholding(killed.path(), &Arc::new(RebuildProgress::default())).await;

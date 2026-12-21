@@ -1855,6 +1855,7 @@ fn an_amend_finds_its_rows_by_the_items_id() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn coalesced_projections_write_the_newest_header() {
+    crate::sqlite::keep_projection_window();
     let env = Env::new();
     let w = env.create("s1", None).await;
     let meta = |title: &str| rec(json!({"k":"meta","change":{"inline":{"set":{"title":title},"unset":[]}}}));
@@ -4186,8 +4187,8 @@ async fn the_store_opens_before_its_repairs_and_an_access_to_a_session_under_rep
 /// takes them all back (one frame whose updates are many rows) and one message after it.
 async fn long_log(env: &Env, id: &str, start: Encoded, messages: usize, rewound: bool) {
     let mut w = env.create_from(id, start).await;
-    for batch in 0..messages / 100 {
-        w = env.commit(w, (0..100).map(|i| item(&format!("{id}-{batch}-{i}"))).collect()).await.0;
+    for first in (0..messages).step_by(200) {
+        w = env.commit(w, (first..messages.min(first + 200)).map(|i| item(&format!("{id}-{i}"))).collect()).await.0;
     }
     if rewound {
         w = env.commit(w, vec![rec(json!({"k":"rewind","to_ordinal":1,"reason":"edit"})), item("after")]).await.0;

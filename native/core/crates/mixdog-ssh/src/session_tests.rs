@@ -243,9 +243,8 @@ async fn identity_mismatch_refused() {
 
 #[tokio::test]
 async fn a_core_that_does_not_answer_is_a_transient_failure_and_the_session_stays_usable() {
-    let silent = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let transport = FakeTransport::new(silent.local_addr().unwrap().port());
-    drop(silent);
+    // Nothing can listen on port 0: the connect fails at once, where Windows takes 2 s to refuse any other closed port.
+    let transport = FakeTransport::new(0);
     let session = session(&transport);
     let error = session.connect().await.unwrap_err();
     assert!(!error.is_terminal());

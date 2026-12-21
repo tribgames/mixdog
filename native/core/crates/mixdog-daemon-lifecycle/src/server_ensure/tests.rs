@@ -629,8 +629,8 @@ fn a_run_that_meets_a_live_install_before_its_core_is_published_waits_and_is_ser
 fn a_published_core_that_does_not_answer_is_not_attached_as_healthy() {
     let env = env();
     let paths = env.paths();
-    let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    publish_core(&paths, closed, "instance-1");
+    // Nothing can listen on port 0: the connect fails at once, where Windows takes 2 s to refuse any other closed port.
+    publish_core(&paths, 0, "instance-1");
     let host = env.host();
     let access = super::os::OsAccess::new(&host);
     let report = run(&args("1.4.6", "b6"), &host, &access, &env.exe).unwrap();

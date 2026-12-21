@@ -118,6 +118,26 @@ pub const APPEND_BYTES: usize = 1 << 20;
 pub const STEP_ROWS: usize = 500;
 /// The window a turn's projections gather in before their append transaction commits, after another committed.
 pub const COALESCE: Duration = Duration::from_millis(100);
+
+#[cfg(any(test, feature = "test-support"))]
+static KEEP_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The stores this process opens from now on keep [`COALESCE`]: for a test of projections that gather in it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn keep_projection_window() {
+    KEEP_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The window of a store being opened: [`COALESCE`], and none in a test run, which skips the flushes a gathered commit
+/// spares. The feature alone does not tell one: a development core is built with it (`mixdog-cli/dev-controls`).
+fn projection_window() -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if mixdog_fsio::elide::syncs_elided() && !KEEP_WINDOW.load(std::sync::atomic::Ordering::Relaxed) {
+        return Duration::ZERO;
+    }
+    COALESCE
+}
+
 /// SPEC R31: `wal_checkpoint(PASSIVE)` once the WAL holds this many pages.
 pub const WAL_CHECKPOINT_PAGES: i32 = 1000;
 /// Added to the [`rebuild_key`] value of a session a rebuild projects first (one that may hold a worker row): the order sorts
@@ -377,7 +397,8 @@ impl SqliteStore {
         let path = data.join(INDEX_FILE);
         let path = path.as_path();
         let mut boot_steps = Vec::new();
-        let writer = Writer::boot(lane, data, path, &mut boot_steps)?;
+        let mut writer = Writer::boot(lane, data, path, &mut boot_steps)?;
+        writer.coalesce = projection_window();
         let dirty = owed_repairs(&writer.conn)?;
         let rebuild = rebuild_order(&writer.conn)?;
         let workers = worker_order(&writer.conn)?;
