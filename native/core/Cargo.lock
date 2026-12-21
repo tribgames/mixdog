@@ -4612,6 +4612,7 @@ dependencies = [
  "mixdog-ledger",
  "mixdog-mcp",
  "mixdog-migrate",
+ "mixdog-office-base",
  "mixdog-protocol",
  "mixdog-remote",
  "mixdog-rt",

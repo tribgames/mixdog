@@ -77,6 +77,28 @@ pub fn read_office_journal<P: ReadProof>(proof: &P, id: &str, data_dir: &Path) -
     }
 }
 
+/// The name of an entry the listing reads: every `*.json`.
+fn journal_file_name(entry: &mixdog_fsio::DirEntry) -> Option<String> {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    name.ends_with(".json").then_some(name)
+}
+
+/// Whether the listing has a file to look at. A folder that is not there holds none; one that cannot be read is an error, never
+/// an empty folder.
+pub fn has_office_journals<P: ReadProof>(proof: &P, data_dir: &Path) -> io::Result<bool> {
+    let entries = match mixdog_fsio::read_dir(proof, office_journal_directory(data_dir)?) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        if journal_file_name(&entry?).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `listOfficeJournals`: the data directory's `office-transactions` folder is created, every `*.json` in it (in name
 /// order) is parsed, and the records come back newest first by `updatedAt`. With `cleanup`, a record whose `updatedAt`
 /// (else `startedAt`, else the file's modification time) is more than 30 days old is removed with the `checkpoint` file
@@ -144,8 +166,7 @@ fn list_at<P: WriteProof>(proof: &P, data_dir: &Path, cleanup: bool, now: f64) -
     mixdog_fsio::create_dir_all(proof, &directory)?;
     let mut names = Vec::new();
     for entry in mixdog_fsio::read_dir(proof, &directory)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".json") {
+        if let Some(name) = journal_file_name(&entry?) {
             names.push(name);
         }
     }
@@ -308,5 +329,20 @@ mod tests {
         write(&json!({ "id": "old", "updatedAt": "2001-01-01T00:00:00.000Z" }), dir.path());
         assert_eq!(ids(&list_at(&Unlaned, dir.path(), false, now_ms()).expect("list")), ["old"]);
         assert_eq!(ids(&list_at(&Unlaned, dir.path(), true, now_ms()).expect("list")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_a_folder_that_was_read_and_holds_no_journal_has_none() {
+        let dir = tempfile::tempdir().expect("dir");
+        let has = || has_office_journals(&Unlaned, dir.path());
+        assert!(!has().expect("an absent folder"));
+        put(dir.path(), "notes.txt", b"not a journal");
+        assert!(!has().expect("a folder without a journal"));
+        put(dir.path(), "torn.json", b"");
+        assert!(has().expect("a journal a crash left empty"));
+
+        let blocked = tempfile::tempdir().expect("dir");
+        mixdog_fsio::write(&Unlaned, blocked.path().join(JOURNAL_FOLDER), b"a file in the folder's place").expect("file");
+        assert!(has_office_journals(&Unlaned, blocked.path()).is_err(), "a folder that cannot be read is not an empty one");
     }
 }
