@@ -535,6 +535,31 @@ async fn a_quota_refusal_naming_no_meter_reports_the_refused_models_own_limit() 
     assert!(policy::scope_covers(scope, "grok-4") && !policy::scope_covers(scope, "other-9"), "{scope:?}");
 }
 
+/// A quota block is not a cooldown: auth-blocked plus quota-spent reports exhaustion, a rate-limit block still cools.
+#[tokio::test]
+async fn a_quota_block_beside_an_auth_block_reports_exhaustion_not_a_cooldown() {
+    mixdog_rt::testing::tokens();
+    for quota in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let pace = clock();
+        let now = pace.now_ms() as i64;
+        let (rot, s) = rotation(&dir, pace.clone()).await;
+        let s = s.with_clock(pace);
+        s.block(PROVIDER, ID_A, now + 300_000, "grok-4", BlockOptions { limit: policy::AUTH_BLOCK_LIMIT.into(), ..BlockOptions::default() }).await.unwrap();
+        s.block(PROVIDER, ID_B, now + 3_600_000, "", BlockOptions { quota, server_scheduled: quota, ..BlockOptions::default() }).await.unwrap();
+        let script = Script::new(vec![]);
+        let err = rot.pool_send(PROVIDER, &ctx(), &script).await.unwrap_err();
+        assert!(script.calls().is_empty());
+        if quota {
+            assert!(matches!(err.cause, Cause::AccountsExhausted { .. }), "{:?}", err.cause);
+            assert!(err.quota_exhausted.is_some());
+        } else {
+            assert!(matches!(err.cause, Cause::CoolingDown { retry_after_ms: Some(_) }), "{:?}", err.cause);
+            assert!(err.quota_exhausted.is_none());
+        }
+    }
+}
+
 #[tokio::test]
 async fn mixed_roster_reauth_required_is_false_regardless_of_attempt_order() {
     mixdog_rt::testing::tokens();

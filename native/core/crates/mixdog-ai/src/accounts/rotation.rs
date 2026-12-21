@@ -418,7 +418,7 @@ fn auth_failure_scope(error: &ProviderError) -> Option<AuthFailureScope> {
 }
 
 fn cooling_until(row: &Account, model: &str) -> i64 {
-    policy::account_blocked_until(&row.with_blocks(|b| !policy::is_auth_block(b)), model).unwrap_or(0)
+    policy::account_blocked_until(&row.with_blocks(|b| !policy::is_auth_block(b) && b.blocked_quota != Some(true)), model).unwrap_or(0)
 }
 
 fn earliest_cooldown_ms(rows: &[Account], now: i64, model: &str) -> Option<i64> {
