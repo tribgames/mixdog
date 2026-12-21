@@ -270,18 +270,7 @@ pub(super) fn send_kill(runtime: &ExecRuntime, processes: &dyn ProcessManager, j
 
 async fn cancel_outcome(runtime: &ExecRuntime, processes: &dyn ProcessManager, job: &Job) -> CancelOutcome {
     if job.survivors {
-        if !runtime.cancel_survivors_intent(job) && !job.termination_pending() {
-            return CancelOutcome::NotFound;
-        }
-        let terminated = match &runtime.config.survivors {
-            Some(watch) => watch.kill(&job.handle).await,
-            None => false,
-        };
-        if !terminated {
-            return CancelOutcome::Pending;
-        }
-        runtime.finish_survivors(job).await;
-        return CancelOutcome::Cancelled;
+        return cancel_survivors(runtime, job).await;
     }
     // Node answers a cancel of a task it still retains with the success text.
     if !job.is_running() {
@@ -294,6 +283,25 @@ async fn cancel_outcome(runtime: &ExecRuntime, processes: &dyn ProcessManager, j
     if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_err() {
         return CancelOutcome::Unconfirmed;
     }
+    // The command exited but left processes running: the cancel is confirmed only once they are gone too.
+    match job.survivor_successor() {
+        Some(next) if cancel_survivors(runtime, &next).await == CancelOutcome::Pending => CancelOutcome::Pending,
+        _ => CancelOutcome::Cancelled,
+    }
+}
+
+async fn cancel_survivors(runtime: &ExecRuntime, job: &Job) -> CancelOutcome {
+    if !runtime.cancel_survivors_intent(job) && !job.termination_pending() {
+        return CancelOutcome::NotFound;
+    }
+    let terminated = match &runtime.config.survivors {
+        Some(watch) => watch.kill(&job.handle).await,
+        None => false,
+    };
+    if !terminated {
+        return CancelOutcome::Pending;
+    }
+    runtime.finish_survivors(job).await;
     CancelOutcome::Cancelled
 }
 

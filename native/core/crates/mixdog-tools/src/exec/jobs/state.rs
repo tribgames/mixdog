@@ -297,6 +297,11 @@ impl Job {
         self.survivors && state.finished && state.cancelled && !state.confirmed
     }
 
+    /// The survivors task that took over this job's id when its command ended with processes still running.
+    pub(crate) fn survivor_successor(&self) -> Option<Arc<Job>> {
+        self.state().survivor_successor.clone()
+    }
+
     /// The result body of a survivors task read: it owns no output (its command's was delivered with the call, and its logs are not
     /// reopened). Node renders a body whenever a result object exists, and only a natural end has one (`readShellTaskOutput` with no
     /// log paths: `(no new output)`, `(no output)` for an explicit tail).

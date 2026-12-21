@@ -276,7 +276,7 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
             .as_ref()
             .map_or(TaskOutcome { status: SpawnStatus::Failed, exit_code: None }, |f| TaskOutcome { status: f.status.task_status(), exit_code: f.exit_code });
         let completion = if state.detached {
-            if outcome.status != SpawnStatus::Cancelled && has_live_survivors {
+            if has_live_survivors {
                 state.continuing_survivors = true;
             }
             let output = job.capture_detached_completion_locked(&mut state);
@@ -302,13 +302,17 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
         let notice = job.notification(output.as_str());
         drop(output);
         job.report_finished(runtime.config.notifier.as_deref(), prov.as_deref(), status, notice).await;
-        if outcome.status != SpawnStatus::Cancelled && has_live_survivors {
+        if has_live_survivors {
             // Write the terminal record with `processTreeGone: false` BEFORE spawning the
             // survivor watcher so `finish_survivors` patching `processTreeGone: true` is strictly ordered after it.
             logs.mark_finished(spill::LOG_STALL, end_record(false)).await;
             record_written = true;
             if let Some((tracked, _survivors)) = runtime.track_survivors(job) {
                 tracked_survivors = true;
+                if outcome.status == SpawnStatus::Cancelled {
+                    // The cancel that ended the command reaches the processes it left: they stay tracked until confirmed gone.
+                    let _ = runtime.cancel_survivors_intent(&tracked);
+                }
                 let fenced = match prov {
                     Some(prov) => {
                         matches!(prov.mark_shell_survivors(&tracked.id).await, Err(mixdog_core_api::work_provenance::AdmitError::Fenced { .. }))

@@ -1525,6 +1525,11 @@ fn process_env(name: &str) -> Option<String> {
 async fn cancel_foreground(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &Arc<Job>) {
     // A kill of a process that just exited is not an error.
     let _ = ctx.processes.kill(&job.handle);
+    release_when_settled(runtime, job).await;
+}
+
+/// Releases a killed foreground job once its exit is confirmed; until then its row is held and the job stays tracked.
+async fn release_when_settled(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) {
     if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_ok() {
         runtime.release(job);
         return;
@@ -1826,9 +1831,8 @@ impl ShellTool {
         let reason = tokio::select! {
             biased;
             error = &mut write_failed => {
-                let _ = mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await;
+                release_when_settled(runtime, job).await;
                 drop(lease);
-                runtime.release(job);
                 if ended_by_run_limit(job) {
                     return started.finish().await;
                 }

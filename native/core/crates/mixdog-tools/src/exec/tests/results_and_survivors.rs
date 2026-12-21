@@ -88,6 +88,31 @@ async fn survivors_that_resist_the_kill_keep_the_task_pending() {
     );
 }
 
+/// A `task cancel` whose kill ends the command but not the processes it started is not confirmed: it answers pending and the
+/// processes stay tracked with the folder held, until a cancel that terminates them confirms it.
+#[tokio::test]
+async fn a_cancel_that_leaves_live_descendants_stays_pending_and_tracked_until_they_are_gone() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = rig();
+    let watch = FakeSurvivors::new(false);
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(watch.clone());
+    let runtime = ExecRuntime::new(config);
+    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime.clone()));
+    shell.call(&ctx(&rig, "d1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let cancel = serde_json::json!({"action": "cancel", "task_id": "task-d1"});
+    let pending = body(task.call(&ctx(&rig, "d2"), cancel.clone()).await);
+    assert!(pending.starts_with("status: cancel-pending\n"), "{pending}");
+    let row = runtime.config.tasks.get("task-d1").expect("the descendants' row");
+    assert!(row.termination_unconfirmed && row.reserves_folder(), "the folder stays held while the descendants live");
+    assert!(runtime.get(&ThreadId::from("t"), "task-d1").is_some_and(|job| job.survivors), "the descendants stay tracked");
+
+    watch.kill_works.store(true, SeqCst);
+    let confirmed = body(task.call(&ctx(&rig, "d3"), cancel).await);
+    assert_eq!(confirmed, "status: completed\ntask_id: task-d1\ncancelled: shell/shell");
+    assert!(!runtime.config.tasks.get("task-d1").unwrap().reserves_folder(), "confirmed gone ends the hold");
+}
+
 /// A cancel whose kill could not confirm the survivors gone holds the row and keeps terminating on every observation pass,
 /// until a re-observation finds none: then the hold ends.
 #[tokio::test]
