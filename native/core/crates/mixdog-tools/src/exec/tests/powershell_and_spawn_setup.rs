@@ -32,7 +32,7 @@ async fn a_script_that_could_not_be_written_whole_is_ended_unrun_and_the_call_fa
 }
 
 /// A rig on a Windows PowerShell host whose runtime (with `survivors` as its observer) the test holds.
-fn windows_powershell_runtime(rig: &Rig, survivors: Option<Arc<FakeSurvivors>>) -> Arc<ExecRuntime> {
+fn windows_powershell_runtime(rig: &Rig, survivors: Option<Arc<dyn SurvivorWatch>>) -> Arc<ExecRuntime> {
     let mut config = rig.runtime.config.clone_for_test();
     config.windows = true;
     config.powershell = true;
@@ -88,6 +88,73 @@ async fn a_failed_script_write_hands_live_descendants_to_a_survivors_task() {
     assert!(error.message_for_model.contains("task_id: task-w2"), "{}", error.message_for_model);
     assert!(runtime.get_by_id("task-w2").is_some_and(|job| job.survivors), "the descendants are tracked");
     assert!(runtime.config.tasks.get("task-w2").is_some_and(|row| row.reserves_folder()), "and hold the folder");
+}
+
+/// A failed script write whose kill is not confirmed in time, and whose command then exits leaving a live descendant: a
+/// cancel holding the command's job after it settled, before any survivors task is installed for it, reaches the descendant
+/// through the command's own tree. It answers pending while the descendant resists and cancelled once it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_after_a_failed_write_settles_before_the_survivors_task_reaches_the_descendant() {
+    use std::sync::atomic::Ordering::SeqCst;
+    /// One descendant: hidden from the observer until `visible`, gone once a kill that works reaches it.
+    #[derive(Default)]
+    struct Descendant {
+        visible: std::sync::atomic::AtomicBool,
+        alive: std::sync::atomic::AtomicBool,
+        kill_works: std::sync::atomic::AtomicBool,
+        kills: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait]
+    impl SurvivorWatch for Descendant {
+        fn survivors(&self, _: &ProcessHandle) -> Option<Survivors> {
+            (self.visible.load(SeqCst) && self.alive.load(SeqCst)).then_some(Survivors { reachable: true })
+        }
+        async fn wait_gone(&self, _: &ProcessHandle, _: &CancellationToken) -> bool {
+            std::future::pending().await
+        }
+        async fn kill(&self, _: &ProcessHandle) -> bool {
+            self.kills.fetch_add(1, SeqCst);
+            if self.kill_works.load(SeqCst) {
+                self.alive.store(false, SeqCst);
+            }
+            !self.alive.load(SeqCst)
+        }
+    }
+    let rig = rig();
+    let descendant = Arc::new(Descendant::default());
+    descendant.alive.store(true, SeqCst);
+    let runtime = windows_powershell_runtime(&rig, Some(descendant.clone()));
+    runtime.set_kill_verify(std::time::Duration::from_millis(10));
+    rig.processes.refuse_write.store(true, SeqCst);
+    rig.processes.refuse_kill.store(true, SeqCst);
+    ShellTool::new(runtime.clone()).call(&ctx(&rig, "w3"), serde_json::json!({"command": "echo hi"})).await.unwrap_err();
+    let job = runtime.get_by_id("task-w3").expect("the command whose exit is unconfirmed stays tracked");
+
+    // The command exits; its release runs with the descendant not yet observed, so no survivors task is installed.
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.values_mut().next().expect("the command's process");
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
+    }
+    job.settled().await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while runtime.get_by_id("task-w3").is_some() || runtime.config.tasks.get("task-w3").is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("waited 30 s for the exited command's release");
+    assert!(job.survivor_successor().is_none(), "no survivors task was installed");
+
+    descendant.visible.store(true, SeqCst);
+    let cancel = super::task::cancel_job(&runtime, &*rig.manager, &job).await;
+    assert_eq!(cancel, super::task::CancelOutcome::Pending, "never cancelled while the descendant lives");
+    assert!(descendant.alive.load(SeqCst));
+    descendant.kill_works.store(true, SeqCst);
+    let cancel = super::task::cancel_job(&runtime, &*rig.manager, &job).await;
+    assert_eq!(cancel, super::task::CancelOutcome::Cancelled);
+    assert!(!descendant.alive.load(SeqCst), "the descendant ends");
+    assert_eq!(descendant.kills.load(SeqCst), 2);
 }
 
 #[tokio::test]

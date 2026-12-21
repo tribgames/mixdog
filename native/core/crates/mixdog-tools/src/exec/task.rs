@@ -287,7 +287,12 @@ async fn cancel_outcome(runtime: &ExecRuntime, processes: &dyn ProcessManager, j
     // The command exited but left processes running: the cancel is confirmed only once they are gone too.
     match job.survivor_successor() {
         Some(next) if cancel_survivors(runtime, &next).await == CancelOutcome::Pending => CancelOutcome::Pending,
-        _ => CancelOutcome::Cancelled,
+        Some(_) => CancelOutcome::Cancelled,
+        // Settled, but what it left is not handed to a survivors task yet: reach it through the command's own tree.
+        None => match &runtime.config.survivors {
+            Some(watch) if watch.survivors(&job.handle).is_some() && !watch.kill(&job.handle).await => CancelOutcome::Pending,
+            _ => CancelOutcome::Cancelled,
+        },
     }
 }
 
