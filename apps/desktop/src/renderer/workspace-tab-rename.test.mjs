@@ -45,6 +45,9 @@ async function mount(tabs, calls) {
         onReorderTab() {},
         onPinTab: (tab) => calls.pinned.push(tab.key),
         onRenameSession: (id, title) => calls.renamed.push([id, title]),
+        ...(calls.draftRenamed
+          ? { onRenameDraft: (draftKey, title) => calls.draftRenamed.push([draftKey, title]) }
+          : {}),
         onNewTask() {},
       })
     )
@@ -191,6 +194,47 @@ test("clicking a terminal tab focuses that tab's terminal", async () => {
   } finally {
     stop();
     clearTerminalFocusRequest();
+    await view.unmount();
+  }
+});
+
+test('a New task draft tab names the draft on double-click; an emptied name drops its title', async () => {
+  const draftTab = { key: 'new:d1', title: 'New task', selection: { kind: 'new', draftId: 'd1' } };
+  const calls = { pinned: [], renamed: [], draftRenamed: [] };
+  const view = await mount([draftTab, sessionTab], calls);
+  try {
+    const open = async () => {
+      await act(async () => dblclick(view.tab(draftTab.key).querySelector('.workspace-tab-main')));
+      return view.tab(draftTab.key).querySelector('.workspace-tab-title-input');
+    };
+    let input = await open();
+    assert.ok(input, 'rename field opens on the draft tab');
+    assert.equal(input.value, 'New task');
+    await act(async () => type(input, ' Release plan '));
+    await act(async () => key(input, 'Enter'));
+    assert.deepEqual(calls.draftRenamed, [['new:d1', 'Release plan']]);
+
+    input = await open();
+    await act(async () => type(input, '   '));
+    await act(async () => key(input, 'Enter'));
+    assert.deepEqual(calls.draftRenamed.at(-1), ['new:d1', '']);
+
+    input = await open();
+    await act(async () => key(input, 'Escape'));
+    assert.equal(calls.draftRenamed.length, 2, 'Escape names nothing');
+    assert.deepEqual(calls.renamed, [], 'a draft never renames a session');
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('without a draft rename a New task tab opens no rename field', async () => {
+  const draftTab = { key: 'new:d1', title: 'New task', selection: { kind: 'new', draftId: 'd1' } };
+  const view = await mount([draftTab], { pinned: [], renamed: [] });
+  try {
+    await act(async () => dblclick(view.tab(draftTab.key).querySelector('.workspace-tab-main')));
+    assert.equal(view.host.querySelector('.workspace-tab-title-input'), null);
+  } finally {
     await view.unmount();
   }
 });

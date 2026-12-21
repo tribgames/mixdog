@@ -39,10 +39,13 @@ export interface TabRename {
   cancel(): void;
 }
 
-/** Session tabs rename in place (same commit rules as the sidebar row): the
- *  returned function gives each tab its rename, null for a tab that cannot. */
+/** Session tabs rename in place (same commit rules as the sidebar row), and a
+ *  New task draft names itself before its first prompt (an emptied name drops
+ *  its title): the returned function gives each tab its rename, null for a tab
+ *  that cannot. */
 export function useTabRename(
-  onRenameSession: ((sessionId: string, title: string) => unknown) | undefined
+  onRenameSession: ((sessionId: string, title: string) => unknown) | undefined,
+  onRenameDraft?: (draftKey: string, title: string) => void
 ): (tab: WorkspaceTab) => TabRename | null {
   const [renaming, setRenaming] = useState<{ key: string; draft: string; opened: string } | null>(null);
   const renamingRef = useRef(renaming);
@@ -60,11 +63,16 @@ export function useTabRename(
       setRenaming(null);
       const title = current.draft.trim();
       // An untouched draft is no rename, even when the title changed under the open field.
-      if (!title || title === tab.title || current.draft === current.opened) return;
+      if (current.draft === current.opened) return;
+      if (tab.selection.kind === 'new') {
+        if (title !== tab.title) onRenameDraft?.(tab.key, title);
+        return;
+      }
+      if (!title || title === tab.title) return;
       if (tab.selection.kind !== 'session') return;
       void onRenameSession?.(tab.selection.id, title);
     },
-    [onRenameSession]
+    [onRenameSession, onRenameDraft]
   );
   // One identity for the rename actions: the memoised tab cells compare the
   // draft alone (sameTabCell).
@@ -78,7 +86,11 @@ export function useTabRename(
     [commitRename, cancelRename]
   );
   return (tab: WorkspaceTab): TabRename | null => {
-    if (!onRenameSession || tab.selection.kind !== 'session') return null;
+    const renames =
+      tab.selection.kind === 'session'
+        ? Boolean(onRenameSession)
+        : tab.selection.kind === 'new' && Boolean(onRenameDraft);
+    if (!renames) return null;
     return { draft: renaming?.key === tab.key ? renaming.draft : null, ...renameActions };
   };
 }

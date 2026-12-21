@@ -38,11 +38,11 @@ const releaseRow = {
   favorite: false,
 };
 
-async function mount(t, tab = releaseTab) {
+async function mount(t, tab = releaseTab, withDraftRename = false) {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  const calls = { favorites: [], renames: [], copies: [], selects: [] };
+  const calls = { favorites: [], renames: [], copies: [], selects: [], draftRenames: [] };
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
     value: { writeText: async (value) => calls.copies.push(value) },
@@ -65,6 +65,7 @@ async function mount(t, tab = releaseTab) {
           onFavoriteSession: async (id, favorite) => {
             calls.favorites.push([id, favorite]);
           },
+          ...(withDraftRename ? { onRenameDraft: (key, title) => calls.draftRenames.push([key, title]) } : {}),
         })
       )
     );
@@ -189,4 +190,33 @@ test('single tab: a bot chat’s title opens its profile and a new task’s is p
   await act(async () => current().click());
   assert.equal(document.querySelector('[role="menu"]'), null);
   assert.deepEqual(calls.selects, ['session:bot']);
+});
+
+test('single tab: a New task draft’s title names the draft in place, with no menu', async (t) => {
+  const draft = { key: 'new:d1', title: 'New task', selection: { kind: 'new', draftId: 'd1' } };
+  const { host, calls, title, render } = await mount(t, draft, true);
+  assert.equal(title().getAttribute('aria-haspopup'), null);
+  assert.equal(title().querySelector('.workspace-tab-compact-chevron'), null);
+
+  await act(async () => title().click());
+  assert.equal(document.querySelector('[role="menu"]'), null);
+  const field = host.querySelector('.workspace-tab-compact-title-input');
+  assert.ok(field, 'the title turns into a field');
+  assert.equal(field.value, 'New task');
+  assert.equal(document.activeElement, field);
+  await typeAndPress(field, 'Release plan', 'Enter');
+  assert.deepEqual(calls.draftRenames, [['new:d1', 'Release plan']]);
+  assert.equal(document.activeElement, title(), 'focus returns to the title');
+
+  // The app hands the named draft back under its title; it stays editable.
+  await render({ ...draft, title: 'Release plan' });
+  assert.equal(title().textContent, 'Release plan');
+  await act(async () => title().click());
+  await typeAndPress(host.querySelector('.workspace-tab-compact-title-input'), '', 'Enter');
+  assert.deepEqual(calls.draftRenames.at(-1), ['new:d1', ''], 'an emptied name drops the draft’s title');
+
+  await act(async () => title().click());
+  await typeAndPress(host.querySelector('.workspace-tab-compact-title-input'), 'Discarded', 'Escape');
+  assert.equal(calls.draftRenames.length, 2, 'Escape names nothing');
+  assert.deepEqual(calls.renames, [], 'a draft never renames a session');
 });

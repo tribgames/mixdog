@@ -11,6 +11,7 @@ import type { NavigationSelection } from './navigation';
 import type { PaneLeaf } from './pane-layout';
 import { asRecord, navigationKey } from './text-format';
 import { noteDraftPromotion } from './composer-draft';
+import { retainDraftTitles, takeDraftTitle } from './draft-title-store';
 import { submittedDraftRoute } from './draft-pane-prefs-store';
 import type { ResolvedDraftPrefs } from './use-draft-pane-preferences';
 import { sendDraftWithWorktreeIntent } from './worktree-branch-model';
@@ -40,6 +41,47 @@ function cachedSubmit(cache: Map<string, SubmitFn>, key: string, make: SubmitFn)
   return fn;
 }
 
+/** Saves a draft's user title as the created session's name (`thread/name/set`).
+ *  While the save is in flight `pendingRenames` keeps the chosen title over early
+ *  catalog pushes, matching manual session renames. */
+function lockCreatedSessionTitle(
+  host: NonNullable<Window['mixdogDesktop']>,
+  sessionId: string,
+  title: string,
+  pendingRenames?: MutableRefObject<Map<string, { title: string }>>,
+  refreshSessions?: () => Promise<unknown>
+): void {
+  const pending = { title };
+  pendingRenames?.current.set(sessionId, pending);
+  void Promise.resolve()
+    .then(async () => {
+      try {
+        await host.renameSession(sessionId, title);
+      } catch {
+        if (pendingRenames?.current.get(sessionId) === pending) {
+          pendingRenames.current.delete(sessionId);
+          try {
+            await refreshSessions?.();
+          } catch {
+            // Best-effort reprojection back to the core's actual title.
+          }
+        }
+        return;
+      }
+      if (!pendingRenames || pendingRenames.current.get(sessionId) === pending) {
+        try {
+          await refreshSessions?.();
+        } catch {
+          // Best-effort reconciliation with the core catalog.
+        }
+        if (pendingRenames?.current.get(sessionId) === pending) {
+          pendingRenames.current.delete(sessionId);
+        }
+      }
+    })
+    .catch(() => undefined);
+}
+
 export function useAppSubmitRouting({
   selectionRef,
   focusedLeafIdRef,
@@ -50,6 +92,8 @@ export function useAppSubmitRouting({
   clearNewTaskPreferences,
   setNewTaskDeferred,
   stageCreatedSession,
+  pendingRenames,
+  refreshSessions,
   activateSelection,
   promoteSelectionInLeaf,
   registerWorkspaceSelection,
@@ -64,6 +108,8 @@ export function useAppSubmitRouting({
   clearNewTaskPreferences(target?: NavigationSelection): void;
   setNewTaskDeferred(value: boolean): void;
   stageCreatedSession(session: DesktopSessionSummary): void;
+  pendingRenames?: MutableRefObject<Map<string, { title: string }>>;
+  refreshSessions?(): Promise<unknown>;
   activateSelection(selection: NavigationSelection, title: string, replaceKey?: string): void;
   promoteSelectionInLeaf(leafId: string, selection: NavigationSelection, replaceKey?: string): void;
   registerWorkspaceSelection(selection: NavigationSelection, title: string, replaceKey?: string): void;
@@ -93,11 +139,15 @@ export function useAppSubmitRouting({
   // Drafts whose session is minted; their mapping is retired once the draft tab leaves every pane.
   const endedDrafts = useRef(new Set<string>());
   useEffect(() => {
+    const draftOpen = (draftKey: string) =>
+      paneLeavesRef.current.some((leaf) => leaf.tabs.some((tab) => navigationKey(tab) === draftKey));
     for (const draftKey of endedDrafts.current) {
-      if (paneLeavesRef.current.some((leaf) => leaf.tabs.some((tab) => navigationKey(tab) === draftKey))) continue;
+      if (draftOpen(draftKey)) continue;
       endedDrafts.current.delete(draftKey);
       draftSubmissions.current.delete(draftKey);
     }
+    // A closed draft takes its title with it once no creation is still in flight for it.
+    retainDraftTitles((draftKey) => draftOpen(draftKey) || draftSubmissions.current.has(draftKey));
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: refs and stable setters are read at call time; the listed callbacks are the only inputs that change the identity
   const submitFromRoute = useCallback(
@@ -124,6 +174,8 @@ export function useAppSubmitRouting({
         navigationKey(selectionRef.current) === draftKey;
       let startedSessionId = '';
       let accepted: unknown;
+      // The title the user gave the draft before sending: it names the session.
+      let draftTitle = '';
       const submittedProjectPath =
         routeSelection.kind === 'new' ? effectiveDraftProjectPath(draftPrefs?.projectPath || '') : '';
       if (routeSelection.kind === 'new') {
@@ -158,6 +210,10 @@ export function useAppSubmitRouting({
             seedCreatedSessionLane(startedSessionId, result.snapshot);
             // The composer of this draft hands its late chips to exactly this session.
             noteDraftPromotion(draftPrefsKey, startedSessionId);
+            draftTitle = takeDraftTitle(draftKey);
+            if (draftTitle) {
+              lockCreatedSessionTitle(host, startedSessionId, draftTitle, pendingRenames, refreshSessions);
+            }
           }
           if (result.accepted && draftStillSelected()) {
             clearNewTaskPreferences(routeSelection);
@@ -165,6 +221,7 @@ export function useAppSubmitRouting({
           }
         } finally {
           settleDraftSession(startedSessionId);
+          if (!startedSessionId && !draftRouteStillExists()) takeDraftTitle(draftKey);
         }
       } else if (routeSelection.kind === 'session') {
         accepted = await host.submitToSession(routeSelection.id, content, options);
@@ -174,13 +231,14 @@ export function useAppSubmitRouting({
       if (accepted === true) {
         if (routeSelection.kind === 'new' && draftRouteStillExists()) {
           if (startedSessionId) {
-            const title = promptTitle(content, options?.displayText || '') || 'New task';
+            const preview = promptTitle(content, options?.displayText || '') || 'New task';
+            const title = draftTitle || preview;
             const sessionSelection = { kind: 'session', id: startedSessionId } as const;
             const submittedAt = Number(options?.submittedAt);
             const activityAt = Number.isFinite(submittedAt) && submittedAt > 0 ? submittedAt : Date.now();
             stageCreatedSession({
               id: startedSessionId,
-              preview: title,
+              preview,
               title,
               updatedAt: activityAt,
               activityAt,
@@ -215,6 +273,7 @@ export function useAppSubmitRouting({
       clearNewTaskPreferences,
       effectiveDraftProjectPath,
       promoteSelectionInLeaf,
+      refreshSessions,
       registerWorkspaceSelection,
       resolvedDraftPrefsFor,
       stageCreatedSession,
