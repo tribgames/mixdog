@@ -434,15 +434,16 @@ fn answer_for(request: &[u8], body: &[u8], length: Option<u16>) -> Vec<u8> {
 fn probe_stun_resends_the_same_request_on_the_doubling_schedule_and_answers_on_a_later_copy() {
     let rto = Duration::from_millis(20);
     let server = Endpoint::start(|count, request| (count == 3).then(|| vec![answer_for(request, &mapped([198, 51, 100, 7], 4000), None)]));
+    let before = Instant::now();
     let found = probe_stun("127.0.0.1", server.port, rto).expect("answered");
     assert_eq!(found, Mapped { address: Ipv4Addr::new(198, 51, 100, 7), port: 4000 });
     let log = server.received.lock().unwrap().clone();
     assert_eq!(log.len(), 3, "an answered transaction sends nothing more");
     assert!(log.iter().all(|(_, request)| *request == log[0].1), "every copy is the same transaction");
-    // The sends are at 0, 1 and 3 rto after the first (the timer may only fire late). The sender keeps an absolute schedule, so
-    // the distances from the first copy are what it promises; a late stamp of the middle copy says nothing about the third.
-    assert!(log[1].0 - log[0].0 >= rto - Duration::from_millis(2));
-    assert!(log[2].0 - log[0].0 >= 3 * rto - Duration::from_millis(2));
+    // The sends are at 0, 1 and 3 rto after the probe's start (the timer may only fire late), and the start is after `before`.
+    // A receive is stamped after its send, so a late stamp of the first copy would shorten the distances to the later ones.
+    let sent_at: Vec<Duration> = log.iter().map(|(at, _)| *at - before).collect();
+    assert!(sent_at[1] >= rto && sent_at[2] >= 3 * rto, "{sent_at:?}");
     std::thread::sleep(rto * 6);
     assert_eq!(server.count(), 3);
 }

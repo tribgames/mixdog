@@ -195,6 +195,13 @@ async fn read_reply(stream: &mut TcpStream) -> Reply {
     parse_reply(&out, closed)
 }
 
+/// Reads until the server closes the connection, however late its own timer fires.
+async fn read_until_closed(stream: &mut TcpStream) -> Reply {
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out).await;
+    parse_reply(&out, true)
+}
+
 fn request_head(method: &str, headers: &[(&str, String)]) -> String {
     let mut head = format!("{method} /feedback HTTP/1.1\r\nHost: relay\r\n");
     for (name, value) in headers {
@@ -404,7 +411,7 @@ async fn a_body_that_grows_past_the_cap_is_413_and_one_at_the_cap_is_read() {
 async fn a_body_that_does_not_arrive_in_time_is_408_and_the_connection_closes() {
     let rig = boot(Setup::with(Arc::new(Fake::default())).body_timeout(Duration::from_millis(200))).await;
     let mut stream = stalled(rig.addr).await;
-    let reply = read_reply(&mut stream).await;
+    let reply = read_until_closed(&mut stream).await;
     assert_eq!(reply.status, 408, "{reply:?}");
     assert_eq!(reply.json(), json!({ "error": "request_timeout" }));
     assert!(reply.has("Connection: close") && reply.closed);

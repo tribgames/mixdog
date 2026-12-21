@@ -314,7 +314,7 @@ struct Pki {
 
 fn pki() -> Pki {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()]).unwrap();
     let certificate = issued.cert.der().clone();
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
     let config = rustls::ServerConfig::builder_with_provider(provider)
@@ -681,7 +681,9 @@ async fn the_password_is_not_in_the_debug_text_of_the_config_or_of_an_error() {
 
 impl Fixture {
     fn config(&self) -> MailConfig {
-        let mut config = MailConfig::new("localhost", self.addr.port(), "bot@example.com", "s3cret");
+        // The address, not `localhost`: on Windows that name resolves to ::1 first, where nothing listens, and the dead attempt
+        // takes a quarter second of the timeout the silent-phase cases measure.
+        let mut config = MailConfig::new("127.0.0.1", self.addr.port(), "bot@example.com", "s3cret");
         config.secure = self.secure;
         config.timeout = Duration::from_secs(10);
         config
