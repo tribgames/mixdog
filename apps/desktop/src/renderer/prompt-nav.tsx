@@ -29,6 +29,7 @@ import {
   promptRailHeight,
   promptMarkTop,
   promptWindowStart,
+  sameNavPrompts,
   type StoredPrompt,
 } from './prompt-nav-model';
 import {
@@ -40,6 +41,7 @@ import {
   useReaderPane,
 } from './transcript-list-reader-place';
 import type { TranscriptRowModel } from './transcript-rows';
+import { useMediaBand } from './use-responsive-shell-bands';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 const ROW = '.transcript-virtual-row-content';
@@ -106,6 +108,29 @@ const identity = (prompt: NavPrompt): string => prompt.position ?? prompt.key;
 const paneOf = (view: HTMLElement): HTMLElement | null =>
   view.closest<HTMLElement>('.conversation') ?? view.parentElement;
 
+type ListStoredPrompts = NonNullable<NonNullable<typeof window.mixdogDesktop>['listRewindTargets']>;
+
+/** The session's stored prompts, oldest first, a page after the other while they are `wanted`. */
+async function readStoredPrompts(
+  list: ListStoredPrompts,
+  sessionId: string,
+  wanted: () => boolean
+): Promise<StoredPrompt[]> {
+  const prompts: StoredPrompt[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await list(sessionId, cursor ? { cursor, limit: STORED_PAGE } : { limit: STORED_PAGE });
+    prompts.push(...page.data);
+    cursor = page.nextCursor;
+  } while (cursor && wanted());
+  return prompts.reverse();
+}
+
+/** The newest stored prompt of the rows held: at the live end, another one says the stored prompts changed (a prompt
+ *  sent, an undo). */
+const newestStored = (held: readonly NavPrompt[]): string =>
+  held.filter((prompt) => prompt.position !== undefined).at(-1)?.position ?? '';
+
 /** The session's stored prompts, oldest first, read again when `refresh` changes; null when the host lists none. */
 function useStoredPrompts(sessionId: string, refresh: string): readonly StoredPrompt[] | null {
   const [stored, setStored] = useState<{ sessionId: string; prompts: StoredPrompt[] } | null>(null);
@@ -114,18 +139,13 @@ function useStoredPrompts(sessionId: string, refresh: string): readonly StoredPr
     const list = window.mixdogDesktop?.listRewindTargets;
     if (!sessionId || !list) return undefined;
     let live = true;
-    const read = async () => {
-      const prompts: StoredPrompt[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await list(sessionId, cursor ? { cursor, limit: STORED_PAGE } : { limit: STORED_PAGE });
-        prompts.push(...page.data);
-        cursor = page.nextCursor;
-      } while (cursor && live);
-      if (live) setStored({ sessionId, prompts: prompts.reverse() });
-    };
     // A host that cannot list them leaves the rows held to stand alone.
-    read().catch(() => undefined);
+    readStoredPrompts(list, sessionId, () => live).then(
+      (prompts) => {
+        if (live) setStored({ sessionId, prompts });
+      },
+      () => undefined
+    );
     return () => {
       live = false;
     };
@@ -133,18 +153,7 @@ function useStoredPrompts(sessionId: string, refresh: string): readonly StoredPr
   return stored && stored.sessionId === sessionId ? stored.prompts : null;
 }
 
-/** The user's own prompts as a rail of marks in the transcript's left gutter, with a list beside it on hover: a
- *  prompt picked there, or stepped to with Alt+Up/Down anywhere in the conversation, is opened at the top of the view
- *  and tinted a moment. The whole conversation's prompts are listed: one the rows held do not reach is read in. */
-export function PromptNav({
-  rows,
-  viewport,
-  sessionKey,
-  sessionId,
-  liveEnd,
-  pauseFollow,
-  toEnd,
-}: {
+interface PromptNavProps {
   rows: readonly TranscriptRowModel[];
   viewport: RefObject<HTMLDivElement | null>;
   sessionKey: string;
@@ -155,81 +164,50 @@ export function PromptNav({
   pauseFollow: () => void;
   /** Takes the reader to the live end (a prompt not stored yet). */
   toEnd: () => void;
-}) {
-  const held = useMemo(() => navPrompts(rows), [rows]);
-  // Read again when the newest stored prompt at the live end changes (a prompt sent, an undo).
-  const refreshRef = useRef('');
-  if (liveEnd) refreshRef.current = held.filter((prompt) => prompt.position !== undefined).at(-1)?.position ?? '';
-  const stored = useStoredPrompts(sessionId, refreshRef.current);
-  const prompts = useMemo(() => mergeStoredPrompts(held, stored), [held, stored]);
-  const count = prompts.length;
-  const shown = count >= PROMPT_NAV_MIN;
+}
+
+/** The jumps to one of the prompts `listed` now, and which of them the reader is at: a jump opens the prompt at the top of
+ *  the view and tints it a moment. `onCurrent` is told the prompt the reader is at as the view moves; without it a scroll
+ *  reads nothing but whether the last jump still stands. */
+function usePromptJumps(
+  { rows, viewport, sessionKey, liveEnd, pauseFollow, toEnd }: PromptNavProps,
+  listed: RefObject<readonly NavPrompt[]>,
+  onCurrent?: (index: number) => void
+) {
   const readerPane = useReaderPane();
-  const listId = useId();
-  const [current, setCurrent] = useState(-1);
-  const [hover, setHoverState] = useState<number | null>(null);
-  const [windowStart, setWindowStart] = useState(0);
-  const [gutter, setGutter] = useState<number | null>(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
-  const promptsRef = useRef(prompts);
-  promptsRef.current = prompts;
-  const hoverRef = useRef(hover);
-  hoverRef.current = hover;
-  const currentRef = useRef(current);
-  currentRef.current = current;
+  /** The prompt the reader was last read to be at. */
+  const currentRef = useRef(-1);
   // The prompt last jumped to and the top it was put at: the current one while the view stays where the jump left it
   // and no prompt has been added since (a send may move nothing when the jump sat at the view's end).
   const anchor = useRef<{ id: string; position: string | undefined; top: number; newest: string } | null>(null);
   const liveEndRef = useRef(liveEnd);
   liveEndRef.current = liveEnd;
   const stopLanding = useRef<(() => void) | null>(null);
-  const zoneRef = useRef<HTMLDivElement | null>(null);
-  const hitRef = useRef<HTMLButtonElement | null>(null);
-  const listRef = useRef<HTMLOListElement | null>(null);
 
-  const readNow = useCallback(
-    (list: readonly NavPrompt[]): number => {
-      const view = viewport.current;
-      if (!view || list.length === 0) return -1;
-      const jumped = anchor.current;
-      if (jumped) {
-        const kept = list.findIndex((prompt) => identity(prompt) === jumped.id);
-        const newest = list[list.length - 1];
-        if (kept >= 0 && newest && identity(newest) === jumped.newest) return kept;
-        anchor.current = null;
-      }
-      const found = promptAtRow(list, readingRow(view), liveEndRef.current);
-      return found >= 0 ? found : Math.min(currentRef.current, list.length - 1);
+  const setCurrent = useCallback(
+    (index: number) => {
+      currentRef.current = index;
+      onCurrent?.(index);
     },
-    [viewport]
+    [onCurrent]
   );
-  useLayoutEffect(() => setCurrent(readNow(prompts)), [readNow, prompts]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as rows come and go
-  useLayoutEffect(() => {
+  const readNow = useCallback((): number => {
     const view = viewport.current;
-    if (!view || !shown) return undefined;
-    const measure = () => {
-      const width = readGutter(view);
-      if (width !== null) setGutter(Math.round(width));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(view);
-    // A skin or theme changes the gutter without a resize.
-    const look = new MutationObserver(measure);
-    look.observe(view.ownerDocument.documentElement, { attributes: true });
-    return () => {
-      observer.disconnect();
-      look.disconnect();
-    };
-  }, [viewport, shown, rows]);
-
-  const setHover = useCallback((index: number | null, centre = true) => {
-    setHoverState(index);
-    if (index !== null && centre) setWindowStart(promptWindowStart(index, promptsRef.current.length));
-  }, []);
+    const list = listed.current;
+    if (!view || list.length === 0) return -1;
+    const jumped = anchor.current;
+    if (jumped) {
+      const kept = list.findIndex((prompt) => identity(prompt) === jumped.id);
+      const newest = list[list.length - 1];
+      if (kept >= 0 && newest && identity(newest) === jumped.newest) return kept;
+      anchor.current = null;
+    }
+    const found = promptAtRow(list, readingRow(view), liveEndRef.current);
+    return found >= 0 ? found : Math.min(currentRef.current, list.length - 1);
+  }, [listed, viewport]);
 
   /** The prompt's transcript row as drawn; null while the list has not drawn it. */
   const drawnRowOf = useCallback((view: HTMLElement, prompt: NavPrompt): HTMLElement | null => {
@@ -278,12 +256,12 @@ export function PromptNav({
 
   const land = useCallback(
     (index: number) => {
-      const prompt = promptsRef.current[index];
+      const prompt = listed.current[index];
       if (!prompt) return;
       const view = viewport.current;
       const element = view ? drawnRowOf(view, prompt) : null;
       const top = landingTop(view, index, element);
-      const newest = promptsRef.current[promptsRef.current.length - 1] ?? prompt;
+      const newest = listed.current[listed.current.length - 1] ?? prompt;
       anchor.current = { id: identity(prompt), position: prompt.position, top, newest: identity(newest) };
       setCurrent(index);
       if (prompt.position === undefined) {
@@ -298,7 +276,7 @@ export function PromptNav({
       }
       tintOnLanding(prompt);
     },
-    [drawnRowOf, pauseFollow, readerPane, sessionKey, tintOnLanding, toEnd, viewport]
+    [drawnRowOf, listed, pauseFollow, readerPane, sessionKey, setCurrent, tintOnLanding, toEnd, viewport]
   );
 
   /** Whether the view still stands where the last jump put it: the jump still being put, or its row at the top it was
@@ -315,7 +293,7 @@ export function PromptNav({
         )
           return true;
       }
-      const prompt = promptsRef.current.find((entry) => identity(entry) === jumped.id);
+      const prompt = listed.current.find((entry) => identity(entry) === jumped.id);
       const element = prompt ? drawnRowOf(view, prompt) : null;
       const space = view.querySelector(SPACE);
       if (!element || !space) return false;
@@ -324,8 +302,195 @@ export function PromptNav({
       const end = view.scrollHeight - view.clientHeight;
       return off > 0 ? view.scrollTop >= end - LANDED_SLACK : view.scrollTop <= LANDED_SLACK;
     },
-    [drawnRowOf, readerPane, sessionKey]
+    [drawnRowOf, listed, readerPane, sessionKey]
   );
+
+  useEffect(() => {
+    const view = viewport.current;
+    if (!view) return undefined;
+    const onScroll = () => {
+      if (anchor.current && !jumpStands(view)) {
+        anchor.current = null;
+        stopLanding.current?.();
+      }
+      if (onCurrent) setCurrent(readNow());
+    };
+    view.addEventListener('scroll', onScroll, { passive: true });
+    return () => view.removeEventListener('scroll', onScroll);
+  }, [viewport, jumpStands, onCurrent, readNow, setCurrent]);
+
+  useEffect(() => () => stopLanding.current?.(), []);
+
+  /** Jumps to the prompt before or after the one the reader is at; false: there is nowhere to go. */
+  const step = useCallback(
+    (direction: -1 | 1): boolean => {
+      const last = listed.current.length - 1;
+      if (last + 1 < PROMPT_NAV_MIN) return false;
+      land(clamp(readNow() + direction, 0, last));
+      return true;
+    },
+    [land, listed, readNow]
+  );
+
+  return { currentRef, land, readNow, setCurrent, step };
+}
+
+/** Alt+Up/Down anywhere in the conversation, the composer included, is given to `step`; taken before the transcript reads
+ *  it as paging, when `step` takes it. */
+function usePromptKeys(viewport: RefObject<HTMLDivElement | null>, step: (direction: -1 | 1) => boolean): void {
+  useEffect(() => {
+    const view = viewport.current;
+    const pane = view && paneOf(view);
+    if (!pane) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const direction = promptStepOf(event);
+      if (!direction || !step(direction)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    pane.addEventListener('keydown', onKeyDown, true);
+    return () => pane.removeEventListener('keydown', onKeyDown, true);
+  }, [viewport, step]);
+}
+
+/** A session's stored prompts as read for the newest of them the rows held then: undefined while the read is on its way
+ *  (`owed`: the steps pressed meanwhile), null when it failed. */
+interface StoredRead {
+  readonly of: string;
+  readonly newest: string;
+  prompts: readonly StoredPrompt[] | null | undefined;
+  readonly owed: (-1 | 1)[];
+}
+
+/** Where no pointer can open the rail's list (a touch layout), the keys alone: the rows, the view and the stored prompts
+ *  are read when one is pressed. */
+function PromptKeys(props: PromptNavProps) {
+  const { viewport } = props;
+  const latest = useRef(props);
+  latest.current = props;
+  const listed = useRef<readonly NavPrompt[]>([]);
+  const { step } = usePromptJumps(props, listed);
+  const stored = useRef<StoredRead | null>(null);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const stepNow = useCallback(
+    (direction: -1 | 1): boolean => {
+      const { rows, sessionId, liveEnd } = latest.current;
+      const held = navPrompts(rows);
+      const list = window.mixdogDesktop?.listRewindTargets;
+      const known = stored.current?.of === sessionId ? stored.current : null;
+      if (sessionId && list && (!known || (liveEnd && known.newest !== newestStored(held)))) {
+        const read: StoredRead = { of: sessionId, newest: newestStored(held), prompts: undefined, owed: [direction] };
+        stored.current = read;
+        const wanted = () => live.current && stored.current === read && latest.current.sessionId === sessionId;
+        const answered = (prompts: readonly StoredPrompt[] | null) => {
+          read.prompts = prompts;
+          if (wanted()) for (const each of read.owed.splice(0)) stepNow(each);
+        };
+        readStoredPrompts(list, sessionId, wanted).then(answered, () => answered(null));
+        return true;
+      }
+      if (known && known.prompts === undefined) {
+        known.owed.push(direction);
+        return true;
+      }
+      listed.current = mergeStoredPrompts(held, known?.prompts ?? null);
+      return step(direction);
+    },
+    [step]
+  );
+  usePromptKeys(viewport, stepNow);
+  return null;
+}
+
+/** The rows' prompts; the same list while it says the same, whatever else of the rows changed. */
+function useHeldPrompts(rows: readonly TranscriptRowModel[]): readonly NavPrompt[] {
+  const held = useRef<readonly NavPrompt[]>([]);
+  const read = navPrompts(rows);
+  if (!sameNavPrompts(held.current, read)) held.current = read;
+  return held.current;
+}
+
+/** The user's own prompts as a rail of marks in the transcript's left gutter, with a list beside it on hover: a
+ *  prompt picked there, or stepped to with Alt+Up/Down anywhere in the conversation, is opened at the top of the view
+ *  and tinted a moment. The whole conversation's prompts are listed: one the rows held do not reach is read in. */
+export function PromptNav(props: PromptNavProps) {
+  // A touch reader has no hover to open the list with. A viewer that cannot tell its pointer has the rail.
+  const touch = useMediaBand('not all and (pointer: fine)');
+  return touch ? <PromptKeys {...props} /> : <PromptRail {...props} />;
+}
+
+function PromptRail(props: PromptNavProps) {
+  const { rows, viewport, sessionKey, sessionId, liveEnd } = props;
+  const held = useHeldPrompts(rows);
+  const refreshRef = useRef('');
+  if (liveEnd) refreshRef.current = newestStored(held);
+  const stored = useStoredPrompts(sessionId, refreshRef.current);
+  // A prompt stored since the merge is merged with its record.
+  const sending = held.filter((prompt) => prompt.position === undefined).length;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `sending` tells that a prompt of `held` got its record
+  const prompts = useMemo(() => mergeStoredPrompts(held, stored), [held, stored, sending]);
+  const count = prompts.length;
+  const shown = count >= PROMPT_NAV_MIN;
+  const listId = useId();
+  const [current, setCurrentMark] = useState(-1);
+  const [hover, setHoverState] = useState<number | null>(null);
+  const [windowStart, setWindowStart] = useState(0);
+  const [gutter, setGutter] = useState<number | null>(null);
+  const promptsRef = useRef<readonly NavPrompt[]>(prompts);
+  promptsRef.current = prompts;
+  const hoverRef = useRef(hover);
+  hoverRef.current = hover;
+  const zoneRef = useRef<HTMLDivElement | null>(null);
+  const hitRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLOListElement | null>(null);
+  const { currentRef, land, readNow, setCurrent, step } = usePromptJumps(props, promptsRef, setCurrentMark);
+  usePromptKeys(viewport, step);
+
+  // Read again only as the list changes and as the view scrolls, never for a streamed delta: that read would lay the page
+  // out inside its commit.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `prompts` and `liveEnd` are what the read is of
+  useLayoutEffect(() => setCurrent(readNow()), [readNow, setCurrent, prompts, liveEnd]);
+
+  // The gutter is every row's: once a row drawn gave it, only the view's size and look change it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another session's rows are measured again
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    if (!view || !shown) return undefined;
+    const measure = () => {
+      const width = readGutter(view);
+      if (width === null) {
+        drawn.observe(view, { childList: true, subtree: true, attributeFilter: ['data-blank'] });
+        return;
+      }
+      drawn.disconnect();
+      setGutter(Math.round(width));
+    };
+    // While no row is drawn to measure: the first one drawn is.
+    const drawn = new MutationObserver(measure);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(view);
+    // A skin or theme changes the gutter without a resize.
+    const look = new MutationObserver(measure);
+    look.observe(view.ownerDocument.documentElement, { attributes: true });
+    return () => {
+      drawn.disconnect();
+      observer.disconnect();
+      look.disconnect();
+    };
+  }, [sessionKey, shown, viewport]);
+
+  const setHover = useCallback((index: number | null, centre = true) => {
+    setHoverState(index);
+    if (index !== null && centre) setWindowStart(promptWindowStart(index, promptsRef.current.length));
+  }, []);
 
   /** After a jump by pointer, keys stay in the conversation (the list's rows hide as it closes). */
   const keepPaneFocus = useCallback(() => {
@@ -336,37 +501,6 @@ export function PromptNav({
       return;
     view.focus({ preventScroll: true });
   }, [viewport]);
-
-  // Alt+Up/Down anywhere in the conversation, the composer included; taken before the transcript reads it as paging.
-  useEffect(() => {
-    const view = viewport.current;
-    const pane = view && paneOf(view);
-    if (!view || !pane) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      const direction = promptStepOf(event);
-      const list = promptsRef.current;
-      if (!direction || list.length < PROMPT_NAV_MIN) return;
-      event.preventDefault();
-      event.stopPropagation();
-      land(clamp(readNow(list) + direction, 0, list.length - 1));
-    };
-    const onScroll = () => {
-      if (anchor.current && !jumpStands(view)) {
-        anchor.current = null;
-        stopLanding.current?.();
-      }
-      setCurrent(readNow(promptsRef.current));
-    };
-    pane.addEventListener('keydown', onKeyDown, true);
-    view.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      pane.removeEventListener('keydown', onKeyDown, true);
-      view.removeEventListener('scroll', onScroll);
-    };
-  }, [viewport, readNow, land, jumpStands]);
-
-  useEffect(() => () => stopLanding.current?.(), []);
 
   // Wheel over the rail or the list steps one prompt per notch and keeps the transcript still.
   useEffect(() => {
@@ -391,7 +525,7 @@ export function PromptNav({
       for (const target of targets) target.removeEventListener('wheel', onWheel);
       zone.removeEventListener('mouseleave', close);
     };
-  }, [shown, setHover, viewport]);
+  }, [currentRef, shown, setHover, viewport]);
 
   if (!shown) return null;
 

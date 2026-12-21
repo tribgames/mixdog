@@ -1,3 +1,4 @@
+import { renderCount, resetRenderCount } from './test-support/react-render-count.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
@@ -218,4 +219,86 @@ test('a streaming spinner sample reaches the working band without drawing the tr
   await act(async () => new Promise((resolve) => setTimeout(resolve, 500)));
   assert.match(tokens(), /42 tokens/, 'the band follows the sample');
   assert.equal(renderers.length, 1, 'the rows are not drawn again');
+});
+
+test('a line the running command prints is drawn by its open row alone, and heard by no row while it is closed', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'Element', 'Node'] });
+  const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
+  const { desktopConversationShellSnapshotsEqual, paneConversationView } = await import('./desktop-snapshot-store.ts');
+  const { defaultSessionLaneStore: store, useSessionLane } = await import('./session-lane-store.ts');
+  const user = { id: 'u1', kind: 'user', text: 'Build it' };
+  const reply = { id: 'a1', kind: 'assistant', text: 'Building.' };
+  const command = (id, extra) => ({ id, kind: 'tool', name: 'shell', args: { command: `run ${id}` }, ...extra });
+  const settled = command('settled', { result: 'done', completedAt: 2 });
+  const running = command('running', { at: Date.now() - 1_000 });
+  const items = [user, settled, reply, running];
+  const row = (tag, item, extra) => ({ _tag: tag, key: item.id, turnKey: 'turn:u1', ...extra });
+  const rows = [
+    row('UserMessage', user, { item: user }),
+    row('ToolActivity', settled, { items: [settled] }),
+    row('AssistantPart', reply, { item: reply }),
+    row('ToolActivity', running, { items: [running], open: true }),
+  ];
+  const sessions = { lane: 'row-renderer-shell-output', none: 'row-renderer-no-lane' };
+  store.setShownSessionIds([sessions.lane]);
+  t.after(() => store.setShownSessionIds([]));
+  const snapshotOf = (sessionId, outputTail) => ({ sessionId, busy: true, items, progressHint: { outputTail } });
+
+  const renderAssistantRow = ({ item }) => React.createElement('p', null, item.text);
+  let drawn = 0;
+  const Rows = ({ snapshot }) => {
+    const { renderTranscriptRow } = useConversationRowRenderer({
+      snapshot,
+      disclosureScope: snapshot.sessionId,
+      readOnly: false,
+      transitioning: false,
+      renderAssistantRow,
+      onOpenSettings() {},
+      settledItems: items,
+      settledTurnKeys: items.map(() => 'turn:u1'),
+      optimisticActivityStartedAt: 0,
+      submit: async () => true,
+      questionCard: null,
+    });
+    return React.useMemo(() => {
+      drawn += 1;
+      return rows.map((each, index) =>
+        React.createElement('section', { key: each.key }, renderTranscriptRow(each, index, rows))
+      );
+    }, [renderTranscriptRow]);
+  };
+  const LaneRows = () => {
+    const lane = useSessionLane(sessions.lane, store, desktopConversationShellSnapshotsEqual);
+    return lane ? React.createElement(Rows, { snapshot: paneConversationView(lane) }) : null;
+  };
+  const cases = {
+    lane: async (tail) => {
+      store.apply({ sessionId: sessions.lane, frameSource: 'live', snapshot: snapshotOf(sessions.lane, tail) });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    },
+    none: async (tail) =>
+      root.render(React.createElement(Rows, { key: 'none', snapshot: snapshotOf(sessions.none, tail) })),
+  };
+  const shown = () => document.querySelector('[data-live-tail="true"]')?.textContent;
+  for (const [name, print] of Object.entries(cases)) {
+    await act(async () => root.render(name === 'lane' ? React.createElement(LaneRows, { key: 'lane' }) : null));
+    await act(async () => print('compiling'));
+    const group = () => [...document.querySelectorAll('section')].at(-1);
+    await act(async () => group().querySelector('.tool-activity-header').click());
+    const before = drawn;
+    resetRenderCount();
+    await act(async () => print('compiling 1 of 9'));
+    assert.equal(renderCount().names.ToolActivityItemRow, undefined, `${name}: a closed row draws nothing`);
+
+    await act(async () => group().querySelector('.tool-activity-item-header').click());
+    assert.equal(shown(), 'compiling 1 of 9', `${name}: opened, it shows what was printed by then`);
+    resetRenderCount();
+    await act(async () => print('compiling 1 of 9\ncompiling 2 of 9'));
+    assert.equal(shown(), 'compiling 1 of 9\ncompiling 2 of 9', `${name}: and each line after`);
+    const { names } = renderCount();
+    assert.equal(names.ToolActivityItemRow, 1, `${name}: its row`);
+    assert.equal(names.ToolActivityGroup, undefined, `${name}: no group`);
+    assert.equal(names.ToolActivityDetails, undefined, `${name}: no list of calls`);
+    assert.equal(drawn, before, `${name}: and no other row`);
+  }
 });

@@ -346,6 +346,9 @@ test('a read that fails with the link up offers Retry, which reads again from th
   assert.equal(retry(), undefined, 'Retry leaves once a read succeeds');
 });
 
+/** A running shell call's output that stands at `text`. */
+const printed = (text) => ({ get: () => text, subscribe: () => () => {} });
+
 test('ToolActivityGroup shows live last-five output lines inside an expanded running shell row', async (t) => {
   const { root, document } = mountDom(t);
   const runningItem = {
@@ -361,7 +364,7 @@ test('ToolActivityGroup shows live last-five output lines inside an expanded run
         disclosureScope: 'live-shell-tail',
         items: [runningItem],
         running: true,
-        liveOutput: 'l1\nl2\nl3\nl4\nl5\nl6\nl7\n',
+        liveOutput: printed('l1\nl2\nl3\nl4\nl5\nl6\nl7\n'),
       })
     );
   });
@@ -383,7 +386,7 @@ test('ToolActivityGroup shows live last-five output lines inside an expanded run
         disclosureScope: 'live-shell-tail',
         items: [{ ...runningItem, result: 'all 12 tests passed' }],
         running: false,
-        liveOutput: 'l3\nl4\nl5\nl6\nl7',
+        liveOutput: printed('l3\nl4\nl5\nl6\nl7'),
       })
     );
   });

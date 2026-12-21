@@ -24,10 +24,11 @@ globalThis.ResizeObserver = window.ResizeObserver = class {
   disconnect() {}
 };
 
-const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
+const { heldInPlace, setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 const { PaneKeyContext } = await import('./pane-key-context.ts');
 const { openReaderPlace, pendingReaderPlace, voidReaderPlace } = await import('./transcript-list-reader-place.ts');
-const { createWheelStepper, mergeStoredPrompts, promptRailHeight } = await import('./prompt-nav-model.ts');
+const { noteCarried } = await import('./list-carry.ts');
+const { createWheelStepper, mergeStoredPrompts, navPrompts, promptRailHeight } = await import('./prompt-nav-model.ts');
 const { PromptNav, promptStepOf } = await import('./prompt-nav.tsx');
 
 const PANE = 'pane-1';
@@ -67,8 +68,10 @@ async function mount(rows, { sessionId = '', liveEnd = true, before } = {}) {
   document.body.append(pane);
   before?.({ view, space });
   const calls = { paused: 0, toEnd: 0 };
+  const viewport = { current: view };
   const root = createRoot(shell);
   let shownRows = rows;
+  let shownKey = SESSION;
   const render = () =>
     root.render(
       React.createElement(
@@ -76,8 +79,8 @@ async function mount(rows, { sessionId = '', liveEnd = true, before } = {}) {
         { value: PANE },
         React.createElement(PromptNav, {
           rows: shownRows,
-          viewport: { current: view },
-          sessionKey: SESSION,
+          viewport,
+          sessionKey: shownKey,
           sessionId,
           liveEnd,
           pauseFollow: () => calls.paused++,
@@ -120,8 +123,9 @@ async function mount(rows, { sessionId = '', liveEnd = true, before } = {}) {
       await act(async () => node.dispatchEvent(event));
       return event;
     },
-    async update(next) {
+    async update(next, sessionKey = shownKey) {
       shownRows = next;
+      shownKey = sessionKey;
       await act(async () => render());
     },
     async scrollTo(top) {
@@ -495,6 +499,43 @@ test('a blank row is not measured as the gutter, and a skin change measures it a
   }
 });
 
+test('a layout switched to before any of its rows is drawn is measured on the first one drawn', async (t) => {
+  const resized = [];
+  const Observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class extends Observer {
+    constructor(callback) {
+      super(callback);
+      resized.push(callback);
+    }
+  };
+  t.after(() => {
+    globalThis.ResizeObserver = Observer;
+  });
+  const reply = (pad) => {
+    const node = drawnRow(1, 'AssistantPart');
+    node.style.paddingLeft = `${pad}px`;
+    return node;
+  };
+  const coding = reply(44);
+  const nav = await mount(turns(5), { before: ({ space }) => space.append(coding) });
+  try {
+    assert.equal(nav.nav().dataset.gutter, 'wide');
+    coding.remove();
+    await nav.update(turns(4), 'agent-chat');
+    await act(async () => resized.at(-1)());
+    assert.equal(nav.nav().dataset.gutter, 'wide', 'the gutter shown stays until there is one to measure');
+    // An agent chat's row is drawn blank until it has a text to show.
+    const chat = reply(28);
+    chat.dataset.blank = 'true';
+    await act(async () => nav.space.append(chat));
+    assert.equal(nav.nav().dataset.gutter, 'wide');
+    await act(async () => delete chat.dataset.blank);
+    assert.equal(nav.nav().dataset.gutter, 'narrow');
+  } finally {
+    await nav.unmount();
+  }
+});
+
 test('the whole conversation is listed from the stored prompts, and one not held is read in on a jump', async () => {
   // 250 stored prompts, newest first in pages of 200; the rows hold the last five.
   const stored = Array.from({ length: 250 }, (_, i) => ({ position: `s${i}`, text: `stored ${i + 1}` })).reverse();
@@ -726,4 +767,234 @@ test('a held prompt the store does not list keeps its place beside the held prom
     ),
     ['stored:p0', 'stored:p1', 'stored:p2', 'u3', 'sending']
   );
+});
+
+/** Counts, until `stop`, the layout reads, the observers made and the prompt pages asked for. */
+function countPageWork(t) {
+  const counts = { reads: 0, observers: 0, requests: 0 };
+  const undo = [];
+  const replace = (target, name, descriptor) => {
+    const own = Object.getOwnPropertyDescriptor(target, name);
+    Object.defineProperty(target, name, { configurable: true, ...descriptor(own) });
+    undo.push(() => (own ? Object.defineProperty(target, name, own) : delete target[name]));
+  };
+  for (const name of ['scrollHeight', 'scrollTop', 'clientHeight', 'offsetWidth', 'offsetHeight']) {
+    const owner = name.startsWith('offset') ? window.HTMLElement.prototype : window.Element.prototype;
+    replace(owner, name, (own) => ({
+      get() {
+        counts.reads += 1;
+        return own.get.call(this);
+      },
+      set: own.set,
+    }));
+  }
+  replace(window.Element.prototype, 'getBoundingClientRect', (own) => ({
+    value() {
+      counts.reads += 1;
+      return own.value.call(this);
+    },
+  }));
+  replace(window, 'getComputedStyle', (own) => ({
+    value(...args) {
+      counts.reads += 1;
+      return own.value.apply(window, args);
+    },
+  }));
+  for (const name of ['ResizeObserver', 'MutationObserver']) {
+    replace(globalThis, name, (own) => ({
+      value: class extends own.value {
+        constructor(...args) {
+          super(...args);
+          counts.observers += 1;
+        }
+      },
+    }));
+  }
+  const newestFirst = ['p4', 'p3', 'p2', 'p1', 'p0'].map((position) => ({ position, text: `stored ${position}` }));
+  window.mixdogDesktop = {
+    listRewindTargets: async () => {
+      counts.requests += 1;
+      return { data: newestFirst };
+    },
+  };
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    for (const back of undo.reverse()) back();
+    window.mixdogDesktop = undefined;
+  };
+  t.after(stop);
+  return { counts, reset: () => Object.assign(counts, { reads: 0, observers: 0, requests: 0 }), stop };
+}
+
+const NOTHING = { reads: 0, observers: 0, requests: 0 };
+/** The rows as a streamed delta leaves them: the reply being written is another row, the rest stay. */
+const streamed = (rows, text) => [...rows.slice(0, -1), { ...rows.at(-1), item: { kind: 'assistant', text } }];
+
+test('the prompts are read on from the rows a list left in place, and stay the same list while no prompt changes', () => {
+  let read = 0;
+  const rows = turns(4).map((row) => ({
+    ...row,
+    get item() {
+      read += 1;
+      return row.item;
+    },
+  }));
+  const carried = (next, prior, kept) => {
+    noteCarried(next, prior, kept);
+    read = 0;
+    return navPrompts(next);
+  };
+  const prompts = navPrompts(rows);
+  assert.deepEqual(
+    prompts.map(({ key, rowIndex }) => [key, rowIndex]),
+    [0, 1, 2, 3].map((n) => [`u${n}`, 2 * n])
+  );
+  const grown = streamed(rows, 'ok then');
+  assert.equal(carried(grown, rows, 7), prompts);
+  assert.equal(read, 0, 'no row left in place is read');
+  const [sent] = turns(5).slice(8);
+  const longer = carried([...grown, sent], grown, 8);
+  assert.deepEqual(longer, [...prompts, { key: 'u4', rowIndex: 8, position: 'p4', label: 'Prompt number 5' }]);
+  // An undo takes the last two turns away.
+  assert.deepEqual(
+    carried(grown.slice(0, 4), [...grown], 4),
+    prompts.slice(0, 2),
+    'a list that was not read is read whole'
+  );
+  assert.deepEqual(carried(rows.slice(0, 4), rows, 4), prompts.slice(0, 2));
+  assert.equal(prompts.length, 4, 'a list given out stays as it was');
+});
+
+for (const layout of ['the rail', 'a touch layout'])
+  test(`${layout}: a prompt stored while its row stays as drawn is jumped to at once and listed once`, async (t) => {
+    const touch = layout === 'a touch layout';
+    window.matchMedia = (query) => ({
+      matches: touch && query === 'not all and (pointer: fine)',
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    const data = ['p3', 'p2', 'p1', 'p0'].map((position) => ({ position, text: `stored ${position}` }));
+    let asked = 0;
+    // The rail lists the prompt once without waiting for the next read.
+    window.mixdogDesktop = {
+      listRewindTargets: () => (asked++ && !touch ? new Promise(() => {}) : Promise.resolve({ data })),
+    };
+    t.after(() => {
+      delete window.matchMedia;
+      window.mixdogDesktop = undefined;
+    });
+    const sent = { kind: 'user', typed: true, text: 'Prompt number 4' };
+    const rows = [...turns(3), { _tag: 'UserMessage', key: 'u3', turnKey: 't3', attachedUser: false, item: sent }];
+    const nav = await mount(rows, { sessionId: 'thread-1' });
+    try {
+      // The prompts are read once while the last one is still sending.
+      await nav.key(nav.view, ALT_UP);
+      assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
+      assert.equal(heldInPlace(setHistoryPositions({ ...sent }, 'p3', 'p3'), sent), sent);
+      await nav.key(nav.view, ALT_DOWN);
+      assert.equal(nav.calls.toEnd, 0, 'before anything is rendered again');
+      assert.deepEqual(placed(), { position: 'p3', key: 'u3', top: 20 });
+
+      const reply = { _tag: 'AssistantPart', key: 'a3', turnKey: 't3', item: { kind: 'assistant', text: 'o' } };
+      const next = [...rows, reply];
+      noteCarried(next, rows, rows.length);
+      await nav.update(next);
+      const listed = ['Prompt number 1', 'Prompt number 2', 'Prompt number 3', 'Prompt number 4'];
+      assert.deepEqual(nav.labels(), touch ? [] : listed);
+      await nav.key(nav.view, ALT_UP);
+      assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
+      await nav.key(nav.view, ALT_DOWN);
+      assert.deepEqual(placed(), { position: 'p3', key: 'u3', top: 20 });
+      assert.equal(nav.calls.toEnd, 0);
+    } finally {
+      await nav.unmount();
+    }
+  });
+
+test('a streamed delta reads no layout and keeps the observers; a new prompt, a scroll and a resize read again', async (t) => {
+  const work = countPageWork(t);
+  const resized = [];
+  const Observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class extends Observer {
+    constructor(callback) {
+      super(callback);
+      resized.push(callback);
+    }
+  };
+  t.after(() => {
+    globalThis.ResizeObserver = Observer;
+  });
+  let rows = turns(5);
+  const nav = await mount(rows, {
+    before: ({ space }) => {
+      const reply = drawnRow(1, 'AssistantPart');
+      reply.style.paddingLeft = '44px';
+      space.append(reply);
+    },
+  });
+  try {
+    assert.equal(nav.nav().dataset.gutter, 'wide', 'measured as it came');
+    work.reset();
+    for (const text of ['ok', 'ok then', 'ok then, on']) {
+      const next = streamed(rows, text);
+      if (text !== 'ok then') noteCarried(next, rows, rows.length - 1);
+      rows = next;
+      await nav.update(rows);
+    }
+    assert.deepEqual(work.counts, NOTHING, 'deltas, carried on from the rows before or not');
+
+    work.reset();
+    await nav.scrollTo(10);
+    assert.ok(work.counts.reads > 0, 'a scroll reads the prompt the reader is at');
+    work.reset();
+    await act(async () => resized.at(-1)());
+    assert.ok(work.counts.reads > 0, 'a resize measures the gutter');
+    work.reset();
+    await nav.update(turns(6));
+    assert.ok(work.counts.reads > 0, 'a prompt sent reads the prompt the reader is at');
+    assert.equal(work.counts.observers, 0, 'with the observers it has');
+    assert.equal(nav.current(), '5');
+  } finally {
+    await nav.unmount();
+  }
+});
+
+test('a touch layout mounts no rail: nothing is read, observed or asked for until Alt+Up/Down is pressed, which still jumps', async (t) => {
+  window.matchMedia = (query) => ({
+    matches: query === 'not all and (pointer: fine)',
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  t.after(() => {
+    delete window.matchMedia;
+  });
+  const work = countPageWork(t);
+  // The rows held are the last three turns; the conversation has two prompts before them.
+  const tail = (text) => streamed(turns(5).slice(4), text);
+  const nav = await mount(tail('o'), { sessionId: 'thread-1', before: (dom) => scroller(dom, [[0, 1000]]) });
+  try {
+    assert.equal(nav.nav(), null);
+    for (const text of ['ok', 'ok then']) await nav.update(tail(text));
+    for (const top of [100, 2000, 4500]) await nav.scrollTo(top);
+    await nav.update([...tail('ok then'), ...turns(6).slice(10)]);
+    assert.deepEqual(work.counts, NOTHING, 'opened, streaming, scrolling and sending');
+    await nav.update(tail('ok then'));
+
+    // Two presses before the stored prompts arrive are two steps.
+    const first = nav.key(nav.field, ALT_UP);
+    const second = nav.key(nav.view, ALT_UP);
+    assert.equal((await first).defaultPrevented, true);
+    await second;
+    assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
+    assert.equal(work.counts.requests, 1);
+    await nav.key(nav.view, ALT_UP);
+    assert.deepEqual(placed(), { position: 'p1', top: 20 }, 'and on to a prompt the rows do not hold');
+    await nav.key(nav.view, ALT_DOWN);
+    assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
+    assert.equal(work.counts.requests, 1, 'the stored prompts are kept while the newest is the same');
+  } finally {
+    await nav.unmount();
+  }
 });

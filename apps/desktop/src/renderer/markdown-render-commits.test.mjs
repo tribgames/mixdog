@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { STREAMED_REPLIES } from './test-support/streamed-replies.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 import { parseMarkdownToHast } from './markdown-ast';
@@ -297,25 +298,6 @@ test('streaming more text never changes the blocks that were already complete, a
     );
   });
 });
-
-// Each reply streams cold (no part of it parsed before) and is read whole after.
-const STREAMED_REPLIES = {
-  'fence in a list item': '1. Install:\n\n   ```bash\n   npm i\n   ```\n\n2. Next step\n\nAfter.',
-  'reference defined later': 'See [guide][g].\n\nMore.\n\n[g]: https://example.com\n\nEnd.',
-  'definition before its use': '[d]: https://example.com/docs\n\nSee [the docs][d] here.\n\nEnd.',
-  footnotes: 'A claim[^1] here and[^2] there.\n\nMore[^1].\n\n[^2]: Second.\n\n[^1]: The source.\n\nEnd.',
-  'display math with a blank line': 'Text\n\n$$\na = b\n\nc = d\n$$\n\nAfter.',
-  'nested quotes': '> a\n> > b\n\n> c\n\nd',
-  'a list that a full group of blocks grows': `${Array.from({ length: 31 }, (_, index) => `P${index}.`).join('\n\n')}\n\n- one\n\n- - - more`,
-  'a quote a setext underline continues': '> quoted\n---flag',
-  'a footnote that continues past a blank line': 'Call[^a].\n\n[^a]: first.\n\n    Second paragraph.\n\nEnd',
-  'a reference split across quote lines': '> [a\n> b]\n\n[a b]: /guide\n\nEnd',
-  'a reply that ends on a definition': 'See [g].\n\n[g]: /guide',
-  'an autolink literal': 'Contact help@example.com.',
-  'one plain line': 'Done.',
-  'lists, table and code':
-    '- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```\n\nTail **done**.',
-};
 
 test('a streamed reply ends, in the commit that ends it, as the same reply read whole', async () => {
   await withDom(async ({ host, root }) => {

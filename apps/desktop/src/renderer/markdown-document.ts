@@ -856,6 +856,44 @@ function sameNode(left: MarkdownAstChild, leftBase: number, right: MarkdownAstCh
   return true;
 }
 
+/** Whether two parses' nodes at one place are alike apart from their children. */
+function alike(left: MarkdownAstChild, right: MarkdownAstChild): boolean {
+  if (left.type !== right.type || left.tagName !== right.tagName) return false;
+  if (left.value !== right.value || left.offset !== right.offset) return false;
+  if (left.jumps !== right.jumps && String(left.jumps) !== String(right.jumps)) return false;
+  const a = left.properties;
+  const b = right.properties;
+  if (a === b) return true;
+  const names = Object.keys(a ?? {});
+  return (
+    names.length === Object.keys(b ?? {}).length &&
+    names.every((name) => a?.[name] === b?.[name] || JSON.stringify(a?.[name]) === JSON.stringify(b?.[name]))
+  );
+}
+
+/** `next`, a node of a block's new parse, with every node in it that is as `shown`, what the block's parse before had
+ *  there, held (or `shown` itself): what a parse leaves as it was stays the same object, so nothing of it renders again. */
+function holding(shown: MarkdownAstChild | undefined, next: MarkdownAstChild): MarkdownAstChild {
+  if (!shown) return next;
+  const before = shown.children ?? [];
+  const after = next.children ?? [];
+  const children = after.map((child, at) => holding(before[at], child));
+  if (before.length === after.length && children.every((child, at) => child === before[at]) && alike(shown, next))
+    return shown;
+  return children.some((child, at) => child !== after[at]) ? { ...next, children } : next;
+}
+
+/** `units`, a new parse of the block `shown` shows, holding what it leaves as it was. A row's own node is new at each
+ *  parse all the same: its body reads its fades again by it, and its box is measured again (MarkdownDocumentView). */
+function holdingUnits(shown: readonly MarkdownUnit[], units: MarkdownUnit[]): MarkdownUnit[] {
+  return units.map((unit, at) => {
+    const before = shown[at];
+    if (!unit.node || !before?.node || before.base !== unit.base) return unit;
+    const node = holding(before.node, unit.node);
+    return { ...unit, node: node === before.node ? { ...node } : node };
+  });
+}
+
 /** The pages of a finished reply, parsed whole as `root` from text of
  *  `length`. Each child the pages `shown` held (by key: role and place in the
  *  text) stays in its page under its key and takes its final node; the others
@@ -1131,7 +1169,7 @@ export class LiveMarkdownDocument {
           if (this.retired || this.generation !== generation) return;
           noteStreamWorkerParse(requestedAt);
           const end = block.start + block.text.length;
-          const parsed = unitsOf(root, block.start, block.start, end);
+          const parsed = holdingUnits(block.units, unitsOf(root, block.start, block.start, end));
           // I2: the parse replaces what shows of the block only when it keeps all of that.
           if (keeps(block.units, parsed, [block.start, end], block.text, block.start, this.reads)) block.units = parsed;
           block.parsed = true;
@@ -1217,7 +1255,7 @@ export class LiveMarkdownDocument {
       const through = Math.min(accountedThrough(floor, start, blockText), end);
       let units = rows.length > 0 ? extended(rows, start, blockText, through, this.reads) : null;
       if (root) {
-        const parsed = unitsOf(root, start, start, end);
+        const parsed = holdingUnits(rows, unitsOf(root, start, start, end));
         if (keeps(rows, parsed, [start, end], blockText, start, this.reads)) units = parsed;
       }
       this.waiting.push({
@@ -1316,7 +1354,8 @@ export class LiveMarkdownDocument {
   }
 
   private showTail(root: MarkdownAstRoot, parsedText: string, sourceLength: number): void {
-    this.tailUnits = unitsOf(root, this.tailStart, this.tailStart, this.tailStart + sourceLength);
+    const units = unitsOf(root, this.tailStart, this.tailStart, this.tailStart + sourceLength);
+    this.tailUnits = holdingUnits(this.tailUnits, units);
     this.tailShown = true;
     this.tailCapped = false;
     this.tailShownText = parsedText;

@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { commandSurfaceSnapshotsEqual } from './desktop-snapshot-store';
 import { announceDrawerDismiss, paintDrawerIntent, settleDrawerIntent } from './drawer-intent';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import {
@@ -186,7 +187,11 @@ function useCommandSurfaceState() {
   const [settingsSection, setSettingsSection] = useState<SettingsViewSection | null>(null);
   const [commandSurface, setCommandSurface] = useState<CommandSurfaceName | null>(null);
   const [commandSurfaceSessionId, setCommandSurfaceSessionId] = useState('');
-  const commandSurfaceLane = useSessionLane(commandSurfaceSessionId, defaultSessionLaneStore);
+  const commandSurfaceLane = useSessionLane(
+    commandSurfaceSessionId,
+    defaultSessionLaneStore,
+    commandSurfaceSnapshotsEqual
+  );
   const openConversationCommandSurface = useCallback((surface: CommandSurfaceName, sessionId = '') => {
     if (surface === 'stats' && !desktopFeatureEnabled('usage')) return;
     setSettingsOpen(false);

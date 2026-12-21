@@ -1,6 +1,7 @@
 import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isTranscriptCancelledStatusText } from '../../../../packages/protocol-client/src/shared/tool-execution-contract.mjs';
+import { carriedFold } from './list-carry';
 import { isVisibleTranscriptItem, userTranscriptDisplayText } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
 
@@ -25,7 +26,8 @@ export interface NavPrompt {
   readonly key: string;
   /** The prompt's row in the transcript's rows; -1 for a stored prompt the rows held do not reach. */
   readonly rowIndex: number;
-  /** The stored record it shows; none for a prompt still sending, at the live end. */
+  /** The stored record it shows, read as it is asked for: a prompt sent gets its record while its row stays as drawn
+   *  (protocol-client `heldInPlace`). None for a prompt still sending, at the live end. */
   readonly position: string | undefined;
   readonly label: string;
 }
@@ -38,16 +40,63 @@ export interface StoredPrompt {
 
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
-/** The prompts the transcript draws, in order, each as one line. */
-export function navPrompts(rows: readonly TranscriptRowModel[]): NavPrompt[] {
-  const prompts: NavPrompt[] = [];
-  rows.forEach((row, rowIndex) => {
-    if (row._tag !== 'UserMessage' || !isVisibleTranscriptItem(row.item)) return;
-    const text = userTranscriptDisplayText(row.item);
-    if (isTranscriptCancelledStatusText(text)) return;
-    prompts.push({ key: String(row.key), rowIndex, position: historyPositionOf(row.item), label: oneLine(text) });
-  });
-  return prompts;
+/** The prompts the transcript draws, in order, each as one line. Rows carried on from a list already read are read from
+ *  the ones it did not keep, and while none of those is a prompt the list is the one made before. */
+export const navPrompts = carriedFold<
+  TranscriptRowModel,
+  { prompts: NavPrompt[]; changed: boolean },
+  readonly NavPrompt[]
+>({
+  make: () => ({ prompts: [], changed: false }),
+  rewind(state, from) {
+    while ((state.prompts.at(-1)?.rowIndex ?? -1) >= from) {
+      state.prompts.pop();
+      state.changed = true;
+    }
+  },
+  read(state, rows, from) {
+    for (let rowIndex = from; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex] as TranscriptRowModel;
+      if (row._tag !== 'UserMessage' || !isVisibleTranscriptItem(row.item)) continue;
+      const text = userTranscriptDisplayText(row.item);
+      if (isTranscriptCancelledStatusText(text)) continue;
+      const { item } = row;
+      state.prompts.push({
+        key: String(row.key),
+        rowIndex,
+        label: oneLine(text),
+        get position() {
+          return historyPositionOf(item);
+        },
+      });
+      state.changed = true;
+    }
+  },
+  result(state, _rows, held) {
+    if (held && !state.changed) return held;
+    state.changed = false;
+    return [...state.prompts];
+  },
+});
+
+/** The two lists say the same. A prompt still sending is the same as itself alone: another made for it may be the one that
+ *  gets the record. */
+export function sameNavPrompts(left: readonly NavPrompt[], right: readonly NavPrompt[]): boolean {
+  if (left === right) return true;
+  return (
+    left.length === right.length &&
+    left.every((prompt, index) => {
+      const other = right[index] as NavPrompt;
+      return (
+        prompt === other ||
+        (prompt.key === other.key &&
+          prompt.rowIndex === other.rowIndex &&
+          prompt.position !== undefined &&
+          prompt.position === other.position &&
+          prompt.label === other.label)
+      );
+    })
+  );
 }
 
 /** The conversation's prompts: the stored ones, oldest first, with the rows held standing in for those they show; a

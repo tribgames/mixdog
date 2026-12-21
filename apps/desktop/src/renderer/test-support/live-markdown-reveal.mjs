@@ -442,8 +442,8 @@ export function owedLetters(text) {
 }
 
 /** A live reply driven by hand: its parses off the render wait in `pending` until a test answers them, in any order.
- *  `onParse` runs inside each main-thread parse. */
-export function heldLiveDocument(onParse = () => {}) {
+ *  `onParse` runs inside each main-thread parse; `shape`: what each parse gives, of its tree. */
+export function heldLiveDocument(onParse = () => {}, shape = (root) => root) {
   const pending = [];
   const parsedNow = [];
   const hold = (text) => new Promise((resolve) => pending.push({ text, resolve }));
@@ -454,14 +454,14 @@ export function heldLiveDocument(onParse = () => {}) {
       ((text) => {
         parsedNow.push(text.length);
         onParse();
-        return parse(text);
+        return shape(parse(text));
       })
     );
   };
   const doc = new LiveMarkdownDocument(() => {}, { block: hold, open: hold, sync });
   const answer = async (entry) => {
     pending.splice(pending.indexOf(entry), 1);
-    entry.resolve(parseMarkdownToHast(entry.text));
+    entry.resolve(shape(parseMarkdownToHast(entry.text)));
     await act(async () => {
       await new Promise((resolve) => setImmediate(resolve));
     });

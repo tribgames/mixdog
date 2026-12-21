@@ -1,7 +1,9 @@
+import { renderCount, resetRenderCount } from '../test-support/react-render-count.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { defaultSessionLaneStore } from '../session-lane-store.ts';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { useAppWorkbenchViews } from './use-app-workbench-views.tsx';
 
@@ -192,4 +194,44 @@ test('useAppWorkbenchViews resolves pane project path and renders workbench side
   assert.notEqual(visualizeOf('s1').key, visualizeOf('s2').key);
 
   await mounted.unmount();
+});
+
+test('the Changes view of a session with its own folder renders for that folder, not for a reply streaming in its lane', async (t) => {
+  const mounted = await mountViews({
+    sessions: [{ id: 'own', projectPath: '' }],
+    registeredProjectPath: () => '',
+    paneSideDocks: { entryFor: () => ({}) },
+  });
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  defaultSessionLaneStore.setShownSessionIds(['own']);
+  t.after(async () => {
+    defaultSessionLaneStore.setShownSessionIds([]);
+    await act(async () => root.unmount());
+    await mounted.unmount();
+  });
+  const items = [{ id: 'u1', kind: 'user', text: 'Go' }];
+  const publish = (cwd, text) =>
+    act(async () => {
+      defaultSessionLaneStore.apply({
+        sessionId: 'own',
+        frameSource: 'live',
+        snapshot: { sessionId: 'own', busy: true, items, cwd, streamingTail: { id: 'a1', kind: 'assistant', text } },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+  await publish('C:/work/one', 'Hello');
+  const view = mounted.views.renderWorkbenchSideView(
+    'right',
+    'session-diff',
+    false,
+    {},
+    { sessionId: 'own', leafId: 'leaf-1', projectPath: '' }
+  );
+  await act(async () => root.render(view));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 40)));
+  resetRenderCount();
+  await publish('C:/work/one', 'Hello world');
+  assert.equal(renderCount().names.SessionDiffPane, undefined, 'a streamed word');
+  await publish('C:/work/two', 'Hello world');
+  assert.ok(renderCount().names.SessionDiffPane > 0, 'the session moved to another folder');
 });

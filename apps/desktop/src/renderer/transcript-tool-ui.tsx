@@ -29,6 +29,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
+import type { LiveShellOutput } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
@@ -258,9 +259,11 @@ interface ToolActivityGroupProps {
   disclosureScope?: string;
   /** The turn the group belongs to; scopes what is asked once per task. */
   turnKey?: string;
-  /** Live trailing output reported by the currently running shell call. */
-  liveOutput?: string;
+  /** Live trailing output reported by the currently running shell call: its row alone hears it. */
+  liveOutput?: LiveShellOutput;
 }
+
+const NO_OUTPUT: LiveShellOutput = { get: () => '', subscribe: () => () => undefined };
 
 function foldCarriageReturns(line: string): string {
   if (!line.includes('\r')) return line;
@@ -288,7 +291,7 @@ export function liveTailLines(text: string | undefined, maxLines = 5): string {
 function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: ToolActivityGroupProps): boolean {
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
-  if ((previous.liveOutput ?? '') !== (next.liveOutput ?? '')) return false;
+  if (previous.liveOutput !== next.liveOutput) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -692,7 +695,7 @@ function ToolActivityDetails({
   disclosureKey: string;
   mode: ToolActivityExpansion;
   scope: string;
-  liveOutput?: string;
+  liveOutput?: LiveShellOutput;
 }) {
   const contentId = useId();
   // Match the group's live shell tail to the latest running shell call when the item carries no per-call tail of its own.
@@ -1376,7 +1379,7 @@ function ToolActivityItemRow({
   defaultOpen: boolean;
   contentId: string;
   scope: string;
-  liveOutput?: string;
+  liveOutput?: LiveShellOutput;
 }) {
   const [open, onToggle, chosen, keepOpen] = useRememberedDisclosure(disclosureKey, defaultOpen);
   const fullOutput = useFullToolOutput(scope, shownItem, open);
@@ -1429,7 +1432,10 @@ function ToolActivityItemRow({
   const previewing = previewedRef.current;
   const resolvedPreview =
     rendered && presentation.hasDetails ? resolveToolActivityPreviewState(presentation, previewing) : null;
-  const liveTail = presentation.pending && presentation.command ? liveTailLines(item.liveOutput || liveOutput, 5) : '';
+  // Heard only while the row shows it: a closed row does not draw again for each line.
+  const { get, subscribe } = (resolvedPreview && !item.liveOutput && liveOutput) || NO_OUTPUT;
+  const heardOutput = useSyncExternalStore(subscribe, get, get);
+  const liveTail = presentation.pending && presentation.command ? liveTailLines(item.liveOutput || heardOutput, 5) : '';
   const terminalRun = useMemo(() => desktopToolActivityTerminalRuns([item], scope)[0], [item, scope]);
   // What the body shows: a preview lifted or put back, a running command's tail changing (a line more, or one growing
   // until it wraps), its result or its whole output arriving each ease the body to its new height.

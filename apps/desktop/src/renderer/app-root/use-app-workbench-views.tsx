@@ -28,6 +28,7 @@ import { AgentSessionPanel } from '../AgentSessionPanel';
 import { prefetchDiffView } from '../lazy-widgets';
 import { SnapshotUtilityDock } from '../app-snapshot-views';
 import type { DesktopSnapshotStore } from '../desktop-snapshot-store';
+import type { Snapshot } from '../desktop-types';
 import type { UtilityDockTab } from '../UtilityDock';
 import { sidebarDiffColumnAvailable } from '../sidebar-diff-column';
 import type { SourceControlDiffRequest } from '../SourceControlDock';
@@ -48,7 +49,7 @@ import type { createSideFileGuard } from '../side-file-guard';
 import { WorkbenchProblemsPane } from '../WorkbenchProblems';
 import type { EditorSaveHandle } from '../use-pane-tab-close';
 import { cleanDiffTarget, sessionChangesCwd, sessionOwnsWorkspace } from './workspace-targets';
-import { useSessionLane } from '../session-lane-store';
+import { useSessionLaneSelector } from '../session-lane-store';
 import { showErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { resolveLocalLink } from '../local-link-resolver';
@@ -71,6 +72,8 @@ function VisualizePane(props: React.ComponentProps<typeof VisualizePaneComponent
   return module ? <module.VisualizePane {...props} /> : null;
 }
 
+const selectLaneCwd = (lane: Snapshot | null) => lane?.cwd;
+
 // The Changes and Ports views are side views no first screen shows: their
 // chunks load on first mount (or from the idle lane), behind the shared
 // delayed loading surface, which a warm or local load never shows.
@@ -81,8 +84,8 @@ function SessionDiffPane({
   const module = useDeferredModule(sessionDiffPaneModule, { bootSurface: props.active ? 'session-diff' : undefined });
   // Also while the module loads: a turn asked for and left before the pane mounted ends with this view.
   useSessionDiffTurnLifetime(props.sessionId, props.active);
-  const lane = useSessionLane(ownsWorkspace ? props.sessionId : '');
-  const cwd = sessionChangesCwd(ownsWorkspace, lane?.cwd, props.cwd ?? '');
+  const laneCwd = useSessionLaneSelector(ownsWorkspace ? props.sessionId : '', selectLaneCwd);
+  const cwd = sessionChangesCwd(ownsWorkspace, laneCwd, props.cwd ?? '');
   const loading = (
     <SessionDiffLoadingShell headerControlsExternal={props.headerControlsExternal} onClose={props.onClose} />
   );
@@ -168,7 +171,7 @@ export interface UseAppWorkbenchViewsOptions {
     leafId: string,
     warm: boolean,
     visible: boolean,
-    heldSnapshot: ReturnType<typeof useSessionLane>,
+    heldSnapshot: Snapshot | null,
     /** False: a conversation drawn in the dock, never in the pane's session panel. */
     paneOwned: boolean
   ) => React.ReactNode;

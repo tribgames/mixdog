@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { usePaneSpinner } from './desktop-snapshot-store';
+import { paneShellOutput, shellOutputOf, usePaneSpinner } from './desktop-snapshot-store';
 import { effortAutoKey } from './route-auto-effort';
 import { greetingSuggestions } from '../shared/greeting-suggestions';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
@@ -99,21 +99,22 @@ const NO_MEMBERS: string[] = [];
 
 type TranscriptRowNodeOptions = Parameters<typeof transcriptRowNode>[1];
 
-/** The conversation's latest spinner, heard by the working band alone. */
-type SpinnerFeed = {
-  get(): Snapshot['spinner'];
-  set(spinner: Snapshot['spinner']): void;
+/** A value of the conversation's latest snapshot, heard by the one row that shows it alone (the working band its spinner,
+ *  the running shell call its output). */
+type SnapshotFeed<T> = {
+  get(): T;
+  set(value: T): void;
   subscribe(listener: () => void): () => void;
 };
 
-function createSpinnerFeed(initial: Snapshot['spinner']): SpinnerFeed {
+function createSnapshotFeed<T>(initial: T): SnapshotFeed<T> {
   let current = initial;
   const listeners = new Set<() => void>();
   return {
     get: () => current,
-    set(spinner) {
-      if (Object.is(current, spinner)) return;
-      current = spinner;
+    set(value) {
+      if (Object.is(current, value)) return;
+      current = value;
       for (const listener of listeners) listener();
     },
     subscribe(listener) {
@@ -133,7 +134,7 @@ function LiveThinkingRow({
 }: {
   row: TranscriptRowModel;
   options: TranscriptRowNodeOptions;
-  feed: SpinnerFeed;
+  feed: SnapshotFeed<Snapshot['spinner']>;
 }): ReactNode {
   const shellSpinner = useSyncExternalStore(feed.subscribe, feed.get, feed.get);
   const spinner = usePaneSpinner(String(options.snapshot.sessionId || '').trim(), shellSpinner);
@@ -512,9 +513,15 @@ export function useConversationRowRenderer({
   const liveEffort = liveActive
     ? `${snapshot.turnEffort ?? ''}|${snapshot.effort ?? ''}|${effortAutoKey(snapshot.effortAuto)}|${snapshot.provider ?? ''}|${snapshot.model ?? ''}`
     : '';
-  const liveShellOutput = typeof snapshot.progressHint?.outputTail === 'string' ? snapshot.progressHint.outputTail : '';
-  const [spinnerFeed] = useState(() => createSpinnerFeed(snapshot.spinner));
+  const [spinnerFeed] = useState(() => createSnapshotFeed(snapshot.spinner));
   useLayoutEffect(() => spinnerFeed.set(snapshot.spinner), [spinnerFeed, snapshot.spinner]);
+  const shellOutput = shellOutputOf(snapshot);
+  const [shellOutputFeed] = useState(() => createSnapshotFeed(shellOutput));
+  useLayoutEffect(() => shellOutputFeed.set(shellOutput), [shellOutputFeed, shellOutput]);
+  const liveOutput = useMemo(
+    () => paneShellOutput(snapshotSessionId, shellOutputFeed),
+    [snapshotSessionId, shellOutputFeed]
+  );
   const roomTypingKey = roomTyping ? `${roomTyping.speaker}\0${roomTyping.name}\0${roomTyping.deciding ? 1 : 0}` : '';
   const askingKey = asking.length ? asking.join('\0') : '';
   const roomLabel = agentMode ? label : null;
@@ -613,6 +620,7 @@ export function useConversationRowRenderer({
           liveItems: currentLiveItems,
           latestCompletion,
           snapshot: currentSnapshot,
+          liveOutput,
           onRetryTurn: stableRetryTurn,
           onOpenSettings: stableOnOpenSettings,
           questionCard,
@@ -743,7 +751,7 @@ export function useConversationRowRenderer({
       liveCommandStatus,
       liveEffort,
       liveHasApproval,
-      liveShellOutput,
+      liveOutput,
       liveThinking,
       loopSettledKey,
       optimisticActivityStartedAt,

@@ -146,6 +146,35 @@ export function usePaneSpinner(
   return spinner === NO_LANE ? fallback : spinner;
 }
 
+/** What the running shell call prints now ('': nothing), heard only by the call's row that shows it: the conversation is
+ *  not drawn again for a line of output. */
+export interface LiveShellOutput {
+  get(): string;
+  subscribe(listener: () => void): () => void;
+}
+
+export function shellOutputOf(snapshot: Snapshot): string {
+  const tail = snapshot.progressHint?.outputTail;
+  return typeof tail === 'string' ? tail : '';
+}
+
+/** The shell output of a session's lane. `fallback` stands in while the session has no lane. */
+export function paneShellOutput(sessionId: string, fallback: LiveShellOutput): LiveShellOutput {
+  if (!sessionId) return fallback;
+  return {
+    get() {
+      const lane = defaultSessionLaneStore.get(sessionId);
+      return lane ? shellOutputOf(lane) : fallback.get();
+    },
+    subscribe(listener) {
+      const stops = [defaultSessionLaneStore.subscribe(sessionId, listener), fallback.subscribe(listener)];
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+  };
+}
+
 const COMPOSER_ROUTE_FIELDS = [
   'sessionId',
   'busy',
@@ -214,10 +243,10 @@ const CONVERSATION_FIELDS = [
   'agentWorkers',
   'agentJobs',
   'activeTools',
-  'progressHint',
 ];
 export const paneConversationView = snapshotView([
   ...CONVERSATION_FIELDS,
+  'progressHint',
   'spinner',
   'streamingTail',
   'shellJobs',
@@ -373,6 +402,32 @@ export function desktopHeaderSnapshotsEqual(left: Snapshot, right: Snapshot): bo
 }
 
 export const desktopJobsSnapshotsEqual = desktopHeaderSnapshotsEqual;
+
+// What /context and the fork dialog show of their conversation: its gauge, its route, whether it is at work and how much was
+// said (ContextBody.tsx, command-surface-inherit.tsx).
+const COMMAND_SURFACE_FIELDS: ReadonlyArray<keyof Snapshot> = [
+  'sessionId',
+  'provider',
+  'model',
+  'effort',
+  'effortAuto',
+  'fast',
+  'modelParameters',
+  'contextPercent',
+  'contextTokens',
+  'contextWindow',
+  'displayContextWindow',
+  'autoCompactTokenLimit',
+  'busy',
+  'items',
+];
+
+/** The app shell holds a command surface's lane by this: the whole window is not drawn again for a streamed token. */
+export function commandSurfaceSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
+  if (left === right) return true;
+  if (!preservesInitialBoundary(left, right)) return false;
+  return snapshotFieldsEqual(left, right, COMMAND_SURFACE_FIELDS) && headerStatsEqual(left, right);
+}
 
 export function desktopDockSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
   if (left === right) return true;

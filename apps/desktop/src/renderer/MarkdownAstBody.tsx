@@ -1,6 +1,5 @@
 import {
   createElement,
-  Fragment,
   memo,
   type ReactNode,
   useCallback,
@@ -12,11 +11,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { jsx, jsxs } from 'react/jsx-runtime';
-import { toJsxRuntime } from 'hast-util-to-jsx-runtime';
 
 import type { MarkdownAstRoot } from './markdown-ast';
-import { PLACE_PROP } from './markdown-block-parking';
+import { type HeldElements, markdownElements } from './markdown-held-elements';
 import { highlightMentions, MarkdownMentionNamesContext } from './markdown-mentions';
 import { markdownComponents, type MarkdownCopyControl } from './markdown-components';
 import { applyStreamFade, STREAM_FADE_BOX_TAGS, type StreamFadeTimeline } from './markdown-stream-fade';
@@ -141,27 +138,14 @@ export function useMarkdownAst(
   let components = base;
   if (boxed.current) components = { ...base, ...fadeBoxes };
   if (shown) for (const tag of shown.tags) (components as Record<string, unknown>)[tag] = StreamFadeWord;
-  let codes = 0;
-  // A code block is handed its tree node: a copy control tells a new text by it. No other component takes the node.
-  const created =
-    (create: typeof jsx): typeof jsx =>
-    (type, props, key) => {
-      const given = props as { node?: unknown };
-      if (type === components.pre) {
-        return create(type, place === null ? given : { ...given, [PLACE_PROP]: `${place}/${codes++}` }, key);
-      }
-      if (given.node !== undefined) delete given.node;
-      return create(type, given, key);
-    };
-  return toJsxRuntime((shown?.root ?? body) as never, {
-    Fragment,
-    jsx: created(jsx),
-    jsxs: created(jsxs),
-    components: components as never,
-    ignoreInvalidStyle: true,
-    passKeys: true,
-    passNode: true,
-  }) as ReactNode;
+  // A body rendered once (a settled reply's) holds nothing; one that renders again holds what it makes from then on, as
+  // long as it is made alike. Each fading stretch is a node of its own, so its component is always this one.
+  const making = useRef<{ base: object; boxed: boolean; place: string | null; held: HeldElements | null } | null>(null);
+  const last = making.current;
+  if (last?.base !== base || last.boxed !== boxed.current || last.place !== place || !last.held) {
+    making.current = { base, boxed: boxed.current, place, held: last ? new WeakMap() : null };
+  }
+  return markdownElements(shown?.root ?? body, components, place, making.current?.held ?? null);
 }
 
 // A streamed token re-renders the owner while the same parse stays on screen;

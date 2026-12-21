@@ -18,7 +18,7 @@ import {
 import { useAgentChatSession } from './agent-chat-mode';
 import { useRequester } from './ApprovalCard';
 import { petApproval } from './desktop-pet-approval';
-import type { Approval } from './desktop-types';
+import type { Approval, Snapshot } from './desktop-types';
 import { useRoomContacts } from './agent-room-parts';
 import { setPetIslandReserve } from './composer-island-state';
 import { isSshConnectionWindow } from './desktop-connection';
@@ -27,7 +27,7 @@ import { isMobileRemoteSurface } from './mobile-surface';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { useMixyCreated } from './mixy-first';
-import { useSessionLane } from './session-lane-store';
+import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { afterStartupReads } from './startup-reads';
 import { hasOpenModal, subscribeModals } from './settings/dialog-modality';
 import { subscribeTitleBarDim, titleBarDimHeld } from './titlebar-dim';
@@ -196,24 +196,40 @@ const COMPOSER_FIELD_SELECTOR = '.pane-cell.is-focused form.composer textarea';
 /** Stands in for the requester lookup while nothing is pending. */
 const NO_APPROVAL = {} as Approval;
 
+/** What the pet reads of Mixy's chat (null: its lane is not here yet). */
+function selectPetLane(lane: Snapshot | null) {
+  if (!lane) return null;
+  return {
+    active: Boolean(lane.busy || commandShowsActivity(lane)),
+    toolApproval: lane.toolApproval,
+    toolApprovalsWaiting: lane.toolApprovalsWaiting,
+    items: lane.items,
+  };
+}
+
+type PetLane = ReturnType<typeof selectPetLane>;
+
+function samePetLane(left: PetLane, right: PetLane): boolean {
+  if (!left || !right) return left === right;
+  return (Object.keys(left) as (keyof typeof left)[]).every((field) => Object.is(left[field], right[field]));
+}
+
 function PetPublish({ quiet }: { quiet: boolean }) {
   const sessionId = DESKTOP_PET_SESSION_ID;
-  const snapshot = useSessionLane(sessionId);
+  const lane = useSessionLaneSelector(sessionId, selectPetLane, defaultSessionLaneStore, samePetLane);
   const attention = useSessionAttentionIndex();
   const { label } = useRoomContacts(true);
   firstSeenAt ||= Date.now();
-  const working = Boolean(
-    snapshot && (snapshot.busy || commandShowsActivity(snapshot) || attention.waiting.has(sessionId))
-  );
+  const working = Boolean(lane && (lane.active || attention.waiting.has(sessionId)));
   if (working) sawWorking = true;
-  const approval = Boolean(snapshot?.toolApproval || attention.needsUser.has(sessionId));
-  const completion = useMemo(() => latestCompletion(snapshot?.items ?? []), [snapshot?.items]);
+  const approval = Boolean(lane?.toolApproval || attention.needsUser.has(sessionId));
+  const completion = useMemo(() => latestCompletion(lane?.items ?? []), [lane?.items]);
   // On Mixy's own view the chat shows everything: the pet goes quiet and a
   // reply arriving there counts as seen.
   if (quiet && completion) seenKey = completion.key;
   // The request itself, for the bubble to show and decide; a question is
   // answered in the chat (its "!" stays).
-  const pending = snapshot?.toolApproval;
+  const pending = lane?.toolApproval;
   const requester = useRequester(pending ?? NO_APPROVAL, useAgentChatSession(sessionId));
   const requesterName = requester.headAgent || requester.agentName;
   const approvals = useMemo(
@@ -223,7 +239,7 @@ function PetPublish({ quiet }: { quiet: boolean }) {
         : [],
     [pending, requesterName, requester.agentName]
   );
-  const waiting = 1 + (Number(snapshot?.toolApprovalsWaiting) || 0);
+  const waiting = 1 + (Number(lane?.toolApprovalsWaiting) || 0);
   let bubble: DesktopPetState['bubble'] = quiet
     ? { kind: 'idle' }
     : companionBubble({ working, approval, completion, dismissedKey: seenKey, firstSeenAt, sawWorking });

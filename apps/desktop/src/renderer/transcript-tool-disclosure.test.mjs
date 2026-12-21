@@ -158,6 +158,9 @@ test('a round opened again while it closes keeps the reader’s row held until i
   assert.deepEqual(round.landed, [true, false, true], 'it lands once open again');
 });
 
+/** A running shell call's output that stands at `text`. */
+const printed = (text) => ({ get: () => text, subscribe: () => () => {} });
+
 test('a running command’s one line growing until it wraps eases the call’s body to the line’s new height', async (t) => {
   const round = await mountRound(t, { expansion: 'commands' });
   const call = { id: 'c-wrap', kind: 'tool', name: 'shell', args: { command: 'npm run build' }, status: 'running' };
@@ -167,13 +170,13 @@ test('a running command’s one line growing until it wraps eases the call’s b
     return run ? Math.ceil(run[0].length / 40) : 0;
   };
   const body = () => round.height('.tool-activity-item-body');
-  await round.show([call], { liveOutput: '#'.repeat(30) });
+  await round.show([call], { liveOutput: printed('#'.repeat(30)) });
   await round.run(MOTION_MS);
   await round.run(MOTION_MS);
   assert.equal(tailLines(), 1);
   const oneLine = body();
 
-  await round.show([call], { liveOutput: '#'.repeat(60) });
+  await round.show([call], { liveOutput: printed('#'.repeat(60)) });
   assert.equal(tailLines(), 2, 'the line has wrapped');
   assert.equal(body(), oneLine, 'from the height it had');
   await round.run(90);

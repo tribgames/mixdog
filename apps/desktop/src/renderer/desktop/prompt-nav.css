@@ -10,13 +10,6 @@
   z-index: 3;
   pointer-events: none;
 }
-/* A touch reader has no hover to open the list with. */
-@media not (pointer: fine) {
-  .prompt-nav {
-    display: none;
-  }
-}
-
 /* 9px a prompt, never longer than 88px (prompt-nav-model.ts). */
 .prompt-nav-rail {
   position: absolute;
