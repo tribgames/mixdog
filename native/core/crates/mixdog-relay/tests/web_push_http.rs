@@ -259,10 +259,11 @@ impl Relay {
         drop(stream.write_all(body).await);
         let mut out = Vec::new();
         let mut chunk = [0u8; 4096];
+        // Every request asks for `Connection: close`: the answer ends with the connection.
         loop {
-            match tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk)).await {
-                Ok(Ok(0) | Err(_)) | Err(_) => break,
-                Ok(Ok(read)) => out.extend_from_slice(&chunk[..read]),
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => out.extend_from_slice(&chunk[..read]),
             }
         }
         Reply::parse(&out)

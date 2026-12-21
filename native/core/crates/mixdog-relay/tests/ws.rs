@@ -185,22 +185,15 @@ enum Step {
 struct Scenario {
     label: &'static str,
     steps: Vec<Step>,
-    /// How long the peer waits for more bytes before it takes the answer as complete.
-    quiet_ms: u64,
     /// Whether the socket is upgraded, so that a close event is expected.
     closes: bool,
 }
 
 fn scenario(label: &'static str, steps: Vec<Step>) -> Scenario {
-    Scenario { label, steps, quiet_ms: 1500, closes: true }
+    Scenario { label, steps, closes: true }
 }
 
 impl Scenario {
-    fn quiet(mut self, ms: u64) -> Self {
-        self.quiet_ms = ms;
-        self
-    }
-
     fn refused(mut self) -> Self {
         self.closes = false;
         self
@@ -208,8 +201,8 @@ impl Scenario {
 }
 
 impl Target {
-    /// Run one scenario on a fresh connection: the bytes the peer received until the server ended the connection or fell
-    /// quiet, and the events the server recorded meanwhile.
+    /// Run one scenario on a fresh connection: the bytes the peer received until the server ended the connection (every
+    /// scenario ends with it), and the events the server recorded meanwhile.
     async fn run(&self, scenario: &Scenario) -> (Vec<u8>, Vec<Value>) {
         let from = snapshot(&self.log).len();
         let mut wire = Vec::new();
@@ -226,8 +219,8 @@ impl Target {
             }
             let mut buffer = [0u8; 8192];
             loop {
-                match timeout(Duration::from_millis(scenario.quiet_ms), stream.read(&mut buffer)).await {
-                    Ok(Ok(count)) if count > 0 => wire.extend_from_slice(&buffer[..count]),
+                match stream.read(&mut buffer).await {
+                    Ok(count) if count > 0 => wire.extend_from_slice(&buffer[..count]),
                     _ => break,
                 }
             }
@@ -913,7 +906,7 @@ async fn a_protocol_violation_on_an_open_socket_is_answered_with_a_close_frame_o
 #[tokio::test]
 async fn a_close_the_server_starts_is_sent_and_the_connection_ends_when_the_peer_stays_silent() {
     let target = rust_target(1024, 300).await;
-    let (wire, events) = target.run(&scenario("close", vec![send(upgrade()), send(text("cmd:close:4003"))]).quiet(1500)).await;
+    let (wire, events) = target.run(&scenario("close", vec![send(upgrade()), send(text("cmd:close:4003"))])).await;
     let mut payload = vec![0x0f, 0xa3];
     payload.extend_from_slice(b"bye");
     assert_eq!(server_frames(&wire), vec![(8, payload)]);
@@ -932,10 +925,10 @@ async fn terminating_drops_the_connection_without_a_close_frame() {
 async fn an_upgrade_that_breaks_the_handshake_rules_is_refused_with_a_status_line() {
     let target = rust_target(1024, 300).await;
     let key = format!("Sec-WebSocket-Key: {KEY}");
-    let refuse = |lines: Vec<&str>| scenario("refused", vec![send(head(&lines))]).refused().quiet(500);
+    let refuse = |lines: Vec<&str>| scenario("refused", vec![send(head(&lines))]).refused();
     let mut put = upgrade();
     put[0..3].copy_from_slice(b"PUT");
-    let (wire, _) = target.run(&scenario("put", vec![send(put)]).refused().quiet(500)).await;
+    let (wire, _) = target.run(&scenario("put", vec![send(put)]).refused()).await;
     assert_eq!(status_line(&wire), "HTTP/1.1 405 Method Not Allowed");
     let base = ["GET /ws HTTP/1.1", "Host: relay", "Upgrade: websocket", "Connection: Upgrade"];
     fn with<'a>(base: &[&'a str], extra: &[&'a str]) -> Vec<&'a str> {

@@ -269,19 +269,73 @@ where
     (server, addr)
 }
 
-/// Sends `request` and reads until the server closes or nothing has come for 300 ms.
+/// Sends `request` and reads until the server closes the connection.
 async fn exchange(addr: SocketAddr, request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out).await;
+    mask_date(&latin1_text(&out))
+}
+
+/// Sends `request` and reads `responses` whole responses, whether or not the server keeps the connection open after them.
+async fn exchange_open(addr: SocketAddr, request: &[u8], responses: usize) -> String {
+    let head_only = request.starts_with(b"HEAD ");
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request).await.unwrap();
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        match timeout(Duration::from_millis(300), stream.read(&mut chunk)).await {
-            Ok(Ok(read)) if read > 0 => out.extend_from_slice(&chunk[..read]),
-            _ => break,
+        let (mut at, mut whole) = (0, 0);
+        while let Some(end) = response_end(&out[at..], head_only) {
+            at += end;
+            whole += 1;
         }
+        if whole >= responses {
+            break;
+        }
+        let read = stream.read(&mut chunk).await.unwrap_or(0);
+        if read == 0 {
+            // A response framed by neither a length nor chunks ends with the connection.
+            let unframed = out[at..].windows(4).any(|w| w == b"\r\n\r\n");
+            assert!(whole + usize::from(unframed) >= responses, "the connection ended after {whole} of {responses} responses: {:?}", latin1_text(&out));
+            break;
+        }
+        out.extend_from_slice(&chunk[..read]);
     }
     mask_date(&latin1_text(&out))
+}
+
+/// The length of the first whole response in `bytes`, framed by its status, its `Content-Length` or its chunks; `None` while it
+/// is incomplete or framed only by the close. The answer to a `HEAD` request is its head.
+pub(crate) fn response_end(bytes: &[u8], head_only: bool) -> Option<usize> {
+    let head_end = bytes.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let head = latin1_text(&bytes[..head_end]);
+    if head_only || matches!(head.split(' ').nth(1), Some("204" | "304")) {
+        return Some(head_end);
+    }
+    let header = |name: &str| {
+        head.lines().find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned()))
+    };
+    if let Some(length) = header("content-length") {
+        let end = head_end + length.parse::<usize>().ok()?;
+        return (bytes.len() >= end).then_some(end);
+    }
+    if !header("transfer-encoding").is_some_and(|coding| coding.eq_ignore_ascii_case("chunked")) {
+        return None;
+    }
+    let mut at = head_end;
+    loop {
+        let line_end = at + bytes[at..].windows(2).position(|w| w == b"\r\n")?;
+        let size = usize::from_str_radix(latin1_text(&bytes[at..line_end]).split(';').next()?.trim(), 16).ok()?;
+        at = line_end + 2 + size + 2;
+        if bytes.len() < at {
+            return None;
+        }
+        if size == 0 {
+            return Some(at);
+        }
+    }
 }
 
 const GET: &[u8] = b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n";
@@ -297,7 +351,7 @@ async fn a_panic_in_a_handler_answers_500_and_the_server_keeps_serving() {
         })
     })
     .await;
-    let text = exchange(addr, b"GET /boom HTTP/1.1\r\nHost: h\r\n\r\nGET /ok HTTP/1.1\r\nHost: h\r\n\r\n").await;
+    let text = exchange_open(addr, b"GET /boom HTTP/1.1\r\nHost: h\r\n\r\nGET /ok HTTP/1.1\r\nHost: h\r\n\r\n", 2).await;
     let expected_500 = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\nDate: <date>\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\n\r\nf\r\nInternal error.\r\n0\r\n\r\n";
     assert!(text.starts_with(expected_500), "{text:?}");
     assert!(text.ends_with("\r\n\r\nfine"), "{text:?}");
@@ -511,10 +565,10 @@ async fn a_connection_is_kept_alive_across_requests_until_a_response_says_close(
 #[tokio::test]
 async fn a_body_of_known_length_is_sent_with_its_length_and_a_streamed_one_in_chunks() {
     let (server, addr) = echo_server().await;
-    let known = exchange(addr, b"GET /json-cl HTTP/1.1\r\nHost: h\r\n\r\n").await;
+    let known = exchange_open(addr, b"GET /json-cl HTTP/1.1\r\nHost: h\r\n\r\n", 1).await;
     assert!(known.contains("Content-Length: 11\r\n") && !known.contains("Transfer-Encoding"), "{known}");
     assert!(known.ends_with("\r\n\r\n{\"ok\":true}"), "{known}");
-    let streamed = exchange(addr, b"GET /stream HTTP/1.1\r\nHost: h\r\n\r\n").await;
+    let streamed = exchange_open(addr, b"GET /stream HTTP/1.1\r\nHost: h\r\n\r\n", 1).await;
     assert!(streamed.contains("Transfer-Encoding: chunked\r\n") && !streamed.contains("Content-Length"), "{streamed}");
     assert!(streamed.ends_with("\r\n\r\n3\r\none\r\n3\r\ntwo\r\n5\r\nthree\r\n0\r\n\r\n"), "{streamed}");
     server.terminate_connections();
@@ -523,11 +577,11 @@ async fn a_body_of_known_length_is_sent_with_its_length_and_a_streamed_one_in_ch
 #[tokio::test]
 async fn head_204_and_304_answers_carry_no_body() {
     let (server, addr) = echo_server().await;
-    let head = exchange(addr, b"HEAD /hello HTTP/1.1\r\nHost: h\r\n\r\n").await;
+    let head = exchange_open(addr, b"HEAD /hello HTTP/1.1\r\nHost: h\r\n\r\n", 1).await;
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
     assert!(head.ends_with("\r\n\r\n"), "a HEAD answer has no body: {head}");
     for (path, status) in [("/nocontent", "HTTP/1.1 204 No Content\r\n"), ("/notmod", "HTTP/1.1 304 Not Modified\r\n")] {
-        let text = exchange(addr, format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes()).await;
+        let text = exchange_open(addr, format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes(), 1).await;
         assert!(text.starts_with(status), "{text}");
         assert!(!text.contains("Content-Length") && !text.contains("Transfer-Encoding"), "{text}");
         assert!(text.ends_with("\r\n\r\n"), "{text}");
@@ -538,7 +592,7 @@ async fn head_204_and_304_answers_carry_no_body() {
 #[tokio::test]
 async fn a_set_cookie_array_is_one_header_line_per_value() {
     let (server, addr) = echo_server().await;
-    let text = exchange(addr, b"GET /cookies HTTP/1.1\r\nHost: h\r\n\r\n").await;
+    let text = exchange_open(addr, b"GET /cookies HTTP/1.1\r\nHost: h\r\n\r\n", 1).await;
     assert!(text.contains("Set-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n"), "{text}");
     server.terminate_connections();
 }
@@ -556,9 +610,9 @@ async fn an_http_1_0_request_is_answered_and_the_connection_closed() {
 #[tokio::test]
 async fn request_bodies_are_read_by_length_or_in_chunks() {
     let (server, addr) = echo_server().await;
-    let sized = exchange(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello").await;
+    let sized = exchange_open(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello", 1).await;
     assert!(sized.ends_with("len=5 body=hello"), "{sized}");
-    let chunked = exchange(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n").await;
+    let chunked = exchange_open(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n", 1).await;
     assert!(chunked.ends_with("len=7 body=abcdefg"), "{chunked}");
     server.terminate_connections();
 }
@@ -566,7 +620,7 @@ async fn request_bodies_are_read_by_length_or_in_chunks() {
 #[tokio::test]
 async fn pipelined_requests_are_answered_in_the_order_they_arrived() {
     let (server, addr) = echo_server().await;
-    let text = exchange(addr, b"GET /slow HTTP/1.1\r\nHost: h\r\n\r\nGET /hello HTTP/1.1\r\nHost: h\r\n\r\n").await;
+    let text = exchange_open(addr, b"GET /slow HTTP/1.1\r\nHost: h\r\n\r\nGET /hello HTTP/1.1\r\nHost: h\r\n\r\n", 2).await;
     let slow = text.find("slow").expect("the slow answer");
     let hello = text.find("hello").expect("the hello answer");
     assert!(slow < hello, "{text}");
@@ -604,7 +658,7 @@ async fn an_expect_100_continue_is_answered_before_the_body_is_sent() {
 #[tokio::test]
 async fn an_expectation_other_than_100_continue_is_refused_with_417() {
     let (server, addr) = echo_server().await;
-    let text = exchange(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: nonsense\r\n\r\nok").await;
+    let text = exchange_open(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: nonsense\r\n\r\nok", 1).await;
     assert!(text.starts_with("HTTP/1.1 417 Expectation Failed\r\n"), "{text}");
     server.terminate_connections();
 }
@@ -621,8 +675,12 @@ async fn an_upgrade_request_is_handed_over_with_the_bytes_that_followed_its_head
 #[tokio::test]
 async fn the_request_headers_are_reported_lower_cased_with_repeats_joined_or_listed() {
     let (server, addr) = echo_server().await;
-    let text =
-        exchange(addr, b"GET /echo?q=1 HTTP/1.1\r\nHost: h\r\nX-A: 1\r\nx-a: 2\r\nCookie: a=1\r\nCookie: b=2\r\nSet-Cookie: s\r\nSet-Cookie: t\r\n\r\n").await;
+    let text = exchange_open(
+        addr,
+        b"GET /echo?q=1 HTTP/1.1\r\nHost: h\r\nX-A: 1\r\nx-a: 2\r\nCookie: a=1\r\nCookie: b=2\r\nSet-Cookie: s\r\nSet-Cookie: t\r\n\r\n",
+        1,
+    )
+    .await;
     assert!(text.contains("\"url\":\"/echo?q=1\"") && text.contains("\"httpVersion\":\"1.1\""), "{text}");
     assert!(text.contains("\"x-a\":\"1, 2\""), "repeated headers are joined: {text}");
     assert!(text.contains("\"cookie\":\"a=1; b=2\""), "cookies are joined with a semicolon: {text}");

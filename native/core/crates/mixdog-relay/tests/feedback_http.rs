@@ -177,29 +177,26 @@ fn parse_reply(raw: &[u8], closed: bool) -> Reply {
     Reply { status, head: head.to_owned(), body, closed }
 }
 
-/// Reads until the server closes the connection or has said nothing for 400 ms.
-async fn read_reply(stream: &mut TcpStream) -> Reply {
+/// Reads one whole response (a head only for `HEAD`), then on to the close when it says `Connection: close`.
+async fn read_reply(stream: &mut TcpStream, head_only: bool) -> Reply {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut closed = false;
-    loop {
-        match mixdog_rt::time::timeout(Duration::from_millis(400), stream.read(&mut chunk)).await {
-            Ok(Ok(0) | Err(_)) => {
+    while crate::http1::response_end(&out, head_only).is_none() {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => {
                 closed = true;
                 break;
             }
-            Ok(Ok(read)) => out.extend_from_slice(&chunk[..read]),
-            Err(_) => break,
+            Ok(read) => out.extend_from_slice(&chunk[..read]),
         }
     }
-    parse_reply(&out, closed)
-}
-
-/// Reads until the server closes the connection, however late its own timer fires.
-async fn read_until_closed(stream: &mut TcpStream) -> Reply {
-    let mut out = Vec::new();
-    let _ = stream.read_to_end(&mut out).await;
-    parse_reply(&out, true)
+    let mut reply = parse_reply(&out, closed);
+    if !closed && reply.has("Connection: close") {
+        let _ = stream.read_to_end(&mut Vec::new()).await;
+        reply.closed = true;
+    }
+    reply
 }
 
 fn request_head(method: &str, headers: &[(&str, String)]) -> String {
@@ -220,7 +217,7 @@ async fn call(addr: SocketAddr, method: &str, content_type: Option<&str>, body: 
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request_head(method, &headers).as_bytes()).await.unwrap();
     stream.write_all(body).await.unwrap();
-    read_reply(&mut stream).await
+    read_reply(&mut stream, method == "HEAD").await
 }
 
 async fn post(addr: SocketAddr, body: &Value) -> Reply {
@@ -373,7 +370,7 @@ async fn a_declared_body_over_the_cap_is_413_and_the_connection_closes() {
     let headers = [("Content-Type", "application/json".to_owned()), ("Content-Length", (MAX_BODY_BYTES + 1).to_string())];
     stream.write_all(request_head("POST", &headers).as_bytes()).await.unwrap();
     stream.write_all(b"x").await.unwrap();
-    let reply = read_reply(&mut stream).await;
+    let reply = read_reply(&mut stream, false).await;
     assert_eq!(reply.status, 413, "{reply:?}");
     assert_eq!(reply.json(), json!({ "error": "payload_too_large" }));
     assert!(reply.has("Connection: close") && reply.closed);
@@ -396,7 +393,7 @@ async fn a_body_that_grows_past_the_cap_is_413_and_one_at_the_cap_is_read() {
         }
         sent += piece.len();
     }
-    let reply = read_reply(&mut stream).await;
+    let reply = read_reply(&mut stream, false).await;
     assert_eq!(reply.status, 413, "{reply:?}");
     assert_eq!(reply.json(), json!({ "error": "payload_too_large" }));
     assert!(reply.has("Connection: close"));
@@ -411,7 +408,7 @@ async fn a_body_that_grows_past_the_cap_is_413_and_one_at_the_cap_is_read() {
 async fn a_body_that_does_not_arrive_in_time_is_408_and_the_connection_closes() {
     let rig = boot(Setup::with(Arc::new(Fake::default())).body_timeout(Duration::from_millis(200))).await;
     let mut stream = stalled(rig.addr).await;
-    let reply = read_until_closed(&mut stream).await;
+    let reply = read_reply(&mut stream, false).await;
     assert_eq!(reply.status, 408, "{reply:?}");
     assert_eq!(reply.json(), json!({ "error": "request_timeout" }));
     assert!(reply.has("Connection: close") && reply.closed);
@@ -458,7 +455,7 @@ async fn without_mail_a_post_is_503_unavailable_before_its_body_is_read_and_stor
     let server = Server::start(0, None, Arc::new(Route(endpoint)), Limits::default()).await.unwrap();
     let addr = ([127, 0, 0, 1], server.port()).into();
     let mut stream = stalled(addr).await;
-    let reply = read_reply(&mut stream).await;
+    let reply = read_reply(&mut stream, false).await;
     assert_eq!(reply.status, 503, "{reply:?}");
     assert_eq!(reply.json(), json!({ "error": "feedback_unavailable" }));
     assert!(reply.has("Connection: close") && reply.closed);
@@ -505,7 +502,7 @@ struct Smtp {
 /// An SMTP server over implicit TLS that accepts a message, or refuses the login with `auth_reply`.
 async fn smtp(auth_reply: &'static str) -> Smtp {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()]).unwrap();
     let certificate = issued.cert.der().clone();
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
     let config = rustls::ServerConfig::builder_with_provider(provider)
@@ -576,7 +573,8 @@ async fn smtp_session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(m
 }
 
 fn mailer(server: &Smtp) -> Mailer {
-    let mut config = MailConfig::new("localhost", server.port, "bot@example.com", "s3cret");
+    // The address, not `localhost`: on Windows that name resolves to ::1 first, where nothing listens.
+    let mut config = MailConfig::new("127.0.0.1", server.port, "bot@example.com", "s3cret");
     config.secure = true;
     config.timeout = Duration::from_secs(10);
     Mailer::new(config, "support@mixdog.ai".to_owned()).trusting(vec![server.root.clone()])
