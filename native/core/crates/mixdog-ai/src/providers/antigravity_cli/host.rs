@@ -7511,7 +7511,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn abandoned_parked_turn_triggers_idle_shutdown_after_watchdog() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::new("sess-abandoned");
@@ -7559,8 +7559,10 @@ mod tests {
         driver.await.expect("driver finished");
 
         // Caller never sends another run_step; post-watchdog idle timer must shut down the child.
-        mixdog_rt::time::sleep(Duration::from_millis(160)).await;
-        assert!(conn.was_shut_down(), "abandoned parked turn must be shut down after watchdog + idle_stop");
+        assert!(
+            wait_for_condition(&conn.shutdown_notify(), Duration::from_secs(60), || conn.was_shut_down()).await,
+            "abandoned parked turn must be shut down after watchdog + idle_stop"
+        );
     }
 
     #[tokio::test]
