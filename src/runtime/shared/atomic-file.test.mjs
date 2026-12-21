@@ -371,22 +371,18 @@ test('an async lock wait on a live foreign holder never blocks the event loop', 
   const { lock } = fixture(t);
   // Own pid + foreign token: a live holder that is never reclaimable.
   writeFileSync(lock, `${process.pid} ${Date.now()} foreign-token\n`);
-  let maxLagMs = 0;
-  let last = performance.now();
-  const probe = setInterval(() => {
-    const now = performance.now();
-    maxLagMs = Math.max(maxLagMs, now - last - 10);
-    last = now;
-  }, 10);
   const release = setTimeout(() => unlinkSync(lock), 600);
+  // Busy time counts only code running on the loop; timer lateness would also count the
+  // process being descheduled on a loaded runner.
+  const before = performance.eventLoopUtilization();
   try {
     assert.equal(await withFileLock(lock, () => 'acquired', { timeoutMs: 5000 }), 'acquired');
   } finally {
-    clearInterval(probe);
     clearTimeout(release);
   }
-  // A synchronous wait would have frozen the loop for the whole 600ms hold.
-  assert.ok(maxLagMs < 200, `event loop blocked for ${Math.round(maxLagMs)}ms during the lock wait`);
+  const busyMs = performance.eventLoopUtilization(before).active;
+  // A synchronous wait would have kept the loop busy for the whole 600ms hold.
+  assert.ok(busyMs < 200, `event loop busy for ${Math.round(busyMs)}ms during the lock wait`);
   assert.equal(existsSync(lock), false);
 });
 
