@@ -1332,6 +1332,8 @@ const LINUX_ONLY_BUILDS = {
   'mixdogd-build.yml#build step "Build the programs (glibc 2.28)"': 'the Linux legs, in their container (matrix.image)',
   'mixdogd-build.yml#build-macos-arm64 step "Build the programs (glibc 2.28)"':
     'no container on macOS (matrix.image is empty)',
+  'mixdogd-build.yml#build-macos-x64 step "Build the programs (glibc 2.28)"':
+    'no container on macOS (matrix.image is empty)',
   'mixdogd-build.yml#build-unix-extra step "Build the programs (glibc 2.28)"':
     'only the Linux arm64 leg has a container',
   // the step the Windows leg shares with the Unix legs (YAML anchor): its leg has no image, so it never runs there
@@ -1486,6 +1488,7 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
     'linux-arm-push.yml#core',
     'mixdogd-build.yml#build',
     'mixdogd-build.yml#build-macos-arm64',
+    'mixdogd-build.yml#build-macos-x64',
     'mixdogd-build.yml#build-unix-extra',
     'mixdogd-build.yml#build-windows',
     'release-gate.yml#core-build-linux',
@@ -3156,6 +3159,8 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   for (const [platforms, expected] of [
     ['linux-x64', ['x86_64-unknown-linux-gnu']],
     ['macos-arm64', ['aarch64-apple-darwin']],
+    ['macos-x64', ['x86_64-apple-darwin']],
+    ['macos', ['aarch64-apple-darwin', 'x86_64-apple-darwin']],
     ['unix-extra', ['aarch64-unknown-linux-gnu', 'x86_64-apple-darwin']],
     ['unix', unix],
     ['windows', ['x86_64-pc-windows-msvc']],
@@ -3169,6 +3174,39 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
       .sort();
     assert.deepEqual(targets, expected, `build with ${platforms}`);
   }
+  // The warm-up builds both darwin legs, each on its own runner only, into the kept folders the release reuses, uploads nothing,
+  // and a gate of a push to main cancels it (its group).
+  const warmWorkflow = parse(read('.github/workflows/mixdogd-warm.yml'));
+  const warm = warmWorkflow.jobs.warm;
+  assert.equal(warm.uses, './.github/workflows/mixdogd-build.yml');
+  assert.deepEqual(warm.with, { online_runners: '${{ needs.probe.outputs.online }}', platforms: 'macos', warm: true });
+  assert.deepEqual(Object.keys(warm.secrets).sort(), ['MIXDOG_GOOGLE_OAUTH_CLIENT_ID', 'MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET']);
+  const warmLegs = Object.values(mixdogdBuild.jobs).filter(
+    (build) => build.strategy && evalGha(build.if, { inputs: { platforms: 'macos' }, needs: { runners: { result: 'skipped' } } })
+  );
+  const owns = warmLegs.flatMap((build) => build.strategy.matrix.include.map((leg) => [leg.target, leg.own]));
+  assert.deepEqual(owns.sort(), [
+    ['aarch64-apple-darwin', 'mixdog-m4-build2'],
+    ['x86_64-apple-darwin', 'mixdog-m4-build'],
+  ]);
+  for (const [, own] of owns) {
+    assert.equal(
+      evalGha(warmLegs[0]['runs-on'], { inputs: { warm: true, online_runners: ',,' }, needs: {}, matrix: { own, runner: 'macos-15' } }),
+      own,
+      `the warm leg of ${own} never falls back to a hosted runner`
+    );
+    assert.match(warmWorkflow.jobs.probe.steps[0].run, new RegExp(`for own in .*\\b${own}\\b`), `warms only while ${own} is online`);
+  }
+  const pushOnMain = { github: { event_name: 'push', ref: 'refs/heads/main' } };
+  assert.equal(evalGha(gate.concurrency.group, pushOnMain), warm.concurrency.group);
+  assert.equal(evalGha(gate.concurrency['cancel-in-progress'], pushOnMain), true);
+  assert.equal(warm.concurrency['cancel-in-progress'], false, 'the warm-up cancels no gate');
+  assert.equal(warmWorkflow.concurrency['cancel-in-progress'], true);
+  const uploads = stepsOf(mixdogdBuild.jobs.build).filter(
+    (step) => step.uses?.startsWith('actions/upload-artifact@') || /relay-artifact\.mjs record/.test(step.run ?? '')
+  );
+  assert.equal(uploads.length, 5);
+  for (const step of uploads) assert.match(step.if, /!inputs\.warm/, 'a warm build uploads nothing');
   assert.equal(linuxVerifyWorkflow.jobs.mixdogd.with.online_runners, undefined);
   assert.equal(
     releaseWorkflow.jobs['desktop-darwin-arm64-prepare'].with.runner,
@@ -3235,7 +3273,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   );
   assert.ok(mixdogdCapStep, 'mixdogd-build.yml caps self-hosted compile jobs');
   assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=8/);
-  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=4/);
+  assert.match(mixdogdCapStep.run, /elif \[ "\$RUNNER_OS" = macOS \]; then\s+echo "CARGO_BUILD_JOBS=5"/);
   const mixdogdSteps = stepsOf(mixdogdBuild.jobs.build);
   const mixdogdLinuxContainerStep = mixdogdSteps.find((s) => /linux-build-core-old-glibc\.sh/.test(s.run ?? ''));
   assert.match(mixdogdLinuxContainerStep.run, /jobs=\(-e CARGO_BUILD_JOBS=5\)/);
