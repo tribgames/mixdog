@@ -595,15 +595,17 @@ test('the composer text field eases to the textarea border box, and the dock wit
   // Shown: taken at once, then held at its eased height.
   report(32);
   assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '32px');
-  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`, 'the field holds its eased height');
+  assert.equal(field.style.height, `var(${SLOT_HEIGHT})`, 'the field holds its eased height');
   assert.equal(onField().length, 0);
   // A pasted block grows the field from where it was painted.
   report(152);
   assert.equal(onField().length, 1);
   assert.deepEqual(onField()[0].keyframes, [{ [SLOT_HEIGHT]: '32px' }, { [SLOT_HEIGHT]: '152px' }]);
   assert.equal(field.hasAttribute('data-motion'), true);
+  assert.equal(field.style.height, `var(${SLOT_HEIGHT})`, 'the exact eased height while it eases');
   onField()[0].onfinish?.();
   assert.equal(field.hasAttribute('data-motion'), false);
+  assert.equal(field.style.height, `var(${SLOT_HEIGHT})`, 'the exact height at rest');
   // Shrunk by anything but a send (a block cut away): it eases back down too.
   report(32);
   assert.equal(onField().length, 2);
@@ -624,19 +626,103 @@ test('the composer text field eases to the textarea border box, and the dock wit
   report(56);
   assert.equal(onField().length, 2);
   assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '56px');
-  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`, 'held again once laid out');
+  assert.equal(field.style.height, `var(${SLOT_HEIGHT})`, 'held again once laid out');
   // Pasted lines keep the held height and ease.
   await type('one\ntwo\nthree\nfour', 'insertFromPaste');
-  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`);
+  assert.equal(field.style.height, `var(${SLOT_HEIGHT})`);
   report(104);
   assert.equal(onField().length, 3);
   // Hidden under a docked card, the field holds no height, so it shows again at its own in the layout that shows it.
   report(0, 0);
   assert.equal(field.style.height, '', 'a hidden field keeps no stale height');
   report(104);
-  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`);
+  assert.equal(field.style.height, `var(${SLOT_HEIGHT})`);
   assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '104px');
   assert.equal(onField().length, 3, 'shown again at once, with no motion');
+});
+
+test('IME composition at a fractional natural height leaves the resting text field where it lays out', async (t) => {
+  const view = dockFixture(t);
+  await view.render({ sessionId: 'field-ime' });
+  const area = view.host.querySelector('form.composer textarea');
+  const field = area.parentElement;
+  const natural = 33.6;
+  for (const observer of [...resizeObservers]) {
+    if (!observer.targets.has(area)) continue;
+    observer.callback(
+      [
+        {
+          target: area,
+          contentRect: { width: 380, height: natural - 8 },
+          borderBoxSize: [{ inlineSize: 400, blockSize: natural }],
+        },
+      ],
+      observer
+    );
+  }
+  // The height the field takes: its own layout when let go, else the held value resolved as the engine would.
+  const resolved = () => {
+    const held = field.style.height;
+    if (!held) return natural;
+    const slot = Number.parseFloat(field.style.getPropertyValue(SLOT_HEIGHT));
+    if (held === `var(${SLOT_HEIGHT})`) return slot;
+    if (held === `round(var(${SLOT_HEIGHT}), 1px)`) return Math.round(slot);
+    throw new Error(`unexpected held height ${held}`);
+  };
+  assert.equal(resolved(), natural);
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  for (const value of ['ㅎ', '하', '한']) {
+    await act(async () => {
+      setValue.call(area, value);
+      area.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertCompositionText' }));
+    });
+    assert.equal(resolved(), natural, `released for ${value}`);
+    await act(async () => flushFrames());
+    assert.equal(resolved(), natural, `one frame on for ${value}`);
+    await act(async () => flushFrames());
+    assert.notEqual(field.style.height, '', `held again for ${value}`);
+    assert.equal(resolved(), natural, `held again at its own height for ${value}`);
+  }
+  assert.equal(field.hasAttribute('data-motion'), false);
+});
+
+test('a motion to a fractional height ends where the field rests, with no step on finish', async (t) => {
+  const view = dockFixture(t);
+  await view.render({ sessionId: 'field-fraction' });
+  const area = view.host.querySelector('form.composer textarea');
+  const field = area.parentElement;
+  const report = (blockSize) => {
+    for (const observer of [...resizeObservers]) {
+      if (!observer.targets.has(area)) continue;
+      observer.callback(
+        [
+          {
+            target: area,
+            contentRect: { width: 380, height: blockSize - 8 },
+            borderBoxSize: [{ inlineSize: 400, blockSize }],
+          },
+        ],
+        observer
+      );
+    }
+  };
+  // The held value resolved as the engine would, for a given --island-slot-height.
+  const resolve = (held, slot) => {
+    if (held === `var(${SLOT_HEIGHT})`) return slot;
+    if (held === `round(var(${SLOT_HEIGHT}), 1px)`) return Math.round(slot);
+    throw new Error(`unexpected held height ${held}`);
+  };
+  report(42);
+  report(69.6);
+  const motion = view.metrics.animations.filter((anim) => anim.target === field).at(-1);
+  assert.deepEqual(motion.keyframes, [{ [SLOT_HEIGHT]: '42px' }, { [SLOT_HEIGHT]: '69.6px' }]);
+  assert.equal(field.hasAttribute('data-motion'), true);
+  const lastFrame = resolve(field.style.height, Number.parseFloat(motion.keyframes[1][SLOT_HEIGHT]));
+  motion.onfinish?.();
+  assert.equal(field.hasAttribute('data-motion'), false);
+  const rest = resolve(field.style.height, Number.parseFloat(field.style.getPropertyValue(SLOT_HEIGHT)));
+  assert.equal(rest, 69.6);
+  assert.equal(lastFrame, rest, 'the last motion frame is the resting height');
 });
 
 test('a sent draft clears the text field in the send commit, with no easing for the transcript to ride', async (t) => {

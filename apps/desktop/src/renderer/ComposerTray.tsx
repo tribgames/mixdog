@@ -44,7 +44,8 @@ export function useEasedHeight(
     const hold = () => {
       if (following) window.cancelAnimationFrame(following);
       following = 0;
-      box.style.height = `round(var(${SLOT_HEIGHT}), 1px)`;
+      // Never rounded: a rounded hold steps a fractional field when it is released or rests (#679).
+      box.style.height = `var(${SLOT_HEIGHT})`;
     };
     // Mounted hidden (under a docked card), it holds nothing: the observer holds it once it shows.
     if (width || height) {
