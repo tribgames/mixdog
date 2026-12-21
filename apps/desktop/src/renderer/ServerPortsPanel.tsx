@@ -106,7 +106,7 @@ function ForwardRow({ forward, onError }: { forward: DesktopPortForward; onError
       <div className="conn-row-actions">
         <button
           type="button"
-          className="conn-btn conn-btn--sm conn-btn--icon"
+          className="mx-icon-button"
           aria-label={t('Open in browser')}
           data-tooltip={t('Open in browser')}
           disabled={forward.status !== 'active'}
@@ -116,7 +116,7 @@ function ForwardRow({ forward, onError }: { forward: DesktopPortForward; onError
         </button>
         <button
           type="button"
-          className="conn-btn conn-btn--sm conn-btn--icon"
+          className="mx-icon-button"
           aria-label={t('Stop forwarding')}
           data-tooltip={t('Stop forwarding')}
           onClick={() => act(() => stopServerPortForward(forward.remotePort))}

@@ -192,7 +192,7 @@ export function StudioCleanupBar({
       {/* Icon-only trash trigger; the name rides the tooltip and the accessible label. */}
       <button
         type="button"
-        className="studio-cleanup-trigger"
+        className="mx-icon-button studio-cleanup-trigger"
         aria-label={t('Clean up')}
         data-tooltip={t('Clean up')}
         aria-haspopup="menu"

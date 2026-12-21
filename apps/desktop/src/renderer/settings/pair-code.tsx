@@ -148,7 +148,7 @@ export function PairCodeBlock({ pair }: { pair: PairCodeState }) {
         <span>{code ? t('{{time}} left', { time: remainingLabel(code.expiresAt, now) }) : ''}</span>
         <button
           type="button"
-          className="conn-btn conn-btn--sm conn-btn--icon"
+          className="mx-icon-button"
           aria-label={t('New code')}
           title={t('New code')}
           disabled={!code}
@@ -169,7 +169,7 @@ export function AddressRow({ address }: { address: string }) {
       <code title={address}>{address}</code>
       <button
         type="button"
-        className="conn-btn conn-btn--sm conn-btn--icon"
+        className="mx-icon-button"
         aria-label={copied ? t('Copied') : t('Copy')}
         title={copied ? t('Copied') : t('Copy')}
         onClick={() => {

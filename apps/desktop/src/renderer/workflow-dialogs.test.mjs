@@ -64,7 +64,7 @@ test('fallback rows reorder with tuning and save the reordered chain', async (t)
   const { dialog, saved } = await renderWorkerFallbackEditor(t);
   assert.equal(dialog.querySelectorAll('.route-chain-row').length, 2);
   assert.equal(dialog.querySelector('.route-chain-number'), null);
-  assert.ok(dialog.querySelector('.route-chain-heading [aria-label="Add fallback model"]'));
+  assert.ok(dialog.querySelector('.route-chain-heading [aria-label="Add fallback model"]').matches('.mx-icon-button'));
   assert.doesNotMatch(dialog.textContent, /Try models from top to bottom/);
   assert.equal(dialog.querySelector('.route-chain-hint'), null);
   assert.equal(dialog.querySelector('.route-chain-unavailable'), null);

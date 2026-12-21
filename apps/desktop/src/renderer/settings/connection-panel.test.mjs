@@ -706,6 +706,7 @@ test('a pending code request shows the loading tile; the code and its replacemen
   await click(buttonNamed(document, 'Connect a device'));
   assert.ok(document.querySelector('[aria-label="Getting a code…"].conn-code-tile--loading'));
   assert.equal(document.querySelector('button[aria-label="New code"]').disabled, true);
+  assert.ok(document.querySelector('button[aria-label="New code"]').matches('.mx-icon-button'));
   await publish({ code: '482917', expiresAt: Date.now() + 200_000 });
   assert.equal(document.querySelector('.conn-code-tile b').textContent, '482·917');
   await publish({ code: '731205', expiresAt: Date.now() + 200_000 });

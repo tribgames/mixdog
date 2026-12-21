@@ -323,7 +323,7 @@ function StudioTopbar({
         {!selecting && (
           <button
             type="button"
-            className="studio-select-mode"
+            className="mx-icon-button studio-select-mode"
             aria-label={t('Select')}
             data-tooltip={t('Select')}
             disabled={!selectable}

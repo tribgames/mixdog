@@ -926,12 +926,7 @@ button.session-rail-row:focus-visible {
   color: var(--mx-text-soft);
 }
 .session-rail-goal-actions .session-rail-icon[data-primary] {
-  margin-right: 3px;
   color: var(--mx-text-accent);
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-.session-rail-goal-actions .session-rail-icon[data-primary]:not(:disabled):hover {
-  background: color-mix(in srgb, currentColor 17%, transparent);
 }
 .session-rail-goal-divider {
   width: 1px;

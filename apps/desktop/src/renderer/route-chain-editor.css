@@ -16,22 +16,7 @@
 }
 .route-chain-heading > .route-chain-add {
   margin-left: auto;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  flex: none;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
 }
-.route-chain-add:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
-}
-.route-chain-add:disabled,
 .route-chain-handle:disabled,
 .route-chain-remove:disabled {
   opacity: var(--mx-op-disabled);

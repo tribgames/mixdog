@@ -1,4 +1,4 @@
-import { GripVertical, Plus, X } from 'lucide-react';
+import { GripVertical, X } from 'lucide-react';
 import type { DesktopModelOption, DesktopModelSelection } from '../shared/contract';
 import { canonicalJson } from '../shared/remote-view-resume';
 import type { RecordValue } from './desktop-types';
@@ -10,6 +10,7 @@ import {
   routeIdentity,
 } from '../shared/core-src/runtime/shared/model-route-chain.mjs';
 import { usePointerReorder } from './pointer-reorder';
+import { IconButton } from './ui/primitives';
 import './route-chain-editor.css';
 
 // The shared route helpers are untyped (.mjs): a model option or selection is read as the route record they take.
@@ -96,16 +97,13 @@ export function RouteChainEditor({
           {allowFallbacks && <small>{t('The first model is used first. If it fails, the next model is used.')}</small>}
         </div>
         {allowFallbacks && (
-          <button
-            type="button"
+          <IconButton
+            icon="plus"
+            label={t('Add fallback model')}
             className="route-chain-add"
             disabled={disabled || !canAdd}
-            aria-label={t('Add fallback model')}
-            title={t('Add fallback model')}
             onClick={() => save([...rows, {}])}
-          >
-            <Plus size={14} aria-hidden="true" />
-          </button>
+          />
         )}
       </header>
       <ol className="route-chain-list" ref={listRef}>
