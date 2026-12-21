@@ -83,7 +83,7 @@ pub(super) fn spawn_acp_steering(
             return SteeringStep::Idle;
         };
         let stable_id = entry.queued_ids.first().map(|id| id.as_str().to_owned()).unwrap_or_else(|| qid.as_str().to_owned());
-        let Ok(armed) = permit.try_arm(vec![cancel.clone(), session.gone().clone()]) else {
+        let Ok(armed) = permit.try_arm(vec![cancel.clone(), session.gone().clone(), turn_end.clone()]) else {
             return SteeringStep::Idle;
         };
         if armed.journal_intent().await.is_err() {

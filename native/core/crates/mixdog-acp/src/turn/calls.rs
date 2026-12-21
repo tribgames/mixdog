@@ -265,7 +265,6 @@ impl Reply<'_> {
     pub(super) async fn close_call(&mut self, surface: &dyn TurnSurface, agent_id: &str, instead: Option<(&str, bool)>) -> Result<(), RunError> {
         let (call_id, failed, pictures, prompt_aspect, fallback_text, diff, is_edit) = {
             let Some(call) = self.calls.get_mut(agent_id) else { return Ok(()) };
-            call.closed = true;
             // Embed `picture_result` directly on this call only when its assistant card was opened as `media`;
             // otherwise let `show_pictures` emit a standalone `media` artifact card once.
             let embed_media = instead.is_none() && call.opened_as_media && call.tool.status != "failed";
@@ -296,6 +295,9 @@ impl Reply<'_> {
         let row = rows::tool_result(new_item_id(), &call_id, result, failed, diff.clone());
         self.result_told(diff);
         surface.commit(row).await?;
+        if let Some(call) = self.calls.get_mut(agent_id) {
+            call.closed = true;
+        }
         self.show_late_pictures(agent_id, rest, &prompt, aspect.as_deref()).await
     }
 
