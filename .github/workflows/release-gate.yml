@@ -2755,7 +2755,7 @@ jobs:
         shell: bash
     steps:
       # The key names the features the build enables: a program built with others is never taken for these (run 46145354382 stored
-      # a mixdogd built with none, whose provider requests went to the real API).
+      # a mixdogd built with none, whose provider requests went to the real API). The PC's `codegen` changes no behaviour and is not named.
       - name: Detect cache archive compression
         id: store-compression
         run: |
@@ -2854,10 +2854,17 @@ jobs:
       # `--features dev-controls`, the feature of the selected mixdog-cli. Cargo reads `mixdog-cli/dev-controls` as the feature of a
       # dependency named mixdog-cli, here mixdog-cli's own dev-dependency on itself, which a build of the programs never uses: the
       # programs got it only while mixdog depended on mixdog-cli, and the mixdogd of run 46145354382 was built without it.
+      # On the PC, `codegen` too (type derives and the schema export, nothing the programs run): with it every library
+      # unit but mixdog-cli's own is the one core-tests (windows) compiles beside it, so the shared compile cache serves
+      # whichever build compiles a library second (without it, the protocol crates and all above them compiled twice).
       - name: Build the mixdogd the desktop replays drive, and the programs the npm package check starts
         if: steps.store.outputs.cache-hit != 'true'
+        env:
+          RUNNER_ENV: ${{ runner.environment }}
         run: |
-          cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features dev-controls
+          features=dev-controls
+          if [[ "$RUNNER_ENV" == self-hosted ]]; then features+=,mixdog-protocol/codegen,mixdog-app-protocol/codegen; fi
+          cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features "$features"
           target_dir="${CARGO_TARGET_DIR:-target}"
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
           cp "$target_dir/debug/mixdogd${{ matrix.exe }}" "$target_dir/debug/mixdog${{ matrix.exe }}" "$target_dir/debug/mixdog-askpass${{ matrix.exe }}" ../../mixdogd-store/

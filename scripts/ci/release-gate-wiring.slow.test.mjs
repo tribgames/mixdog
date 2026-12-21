@@ -2135,7 +2135,18 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
   for (const job of ['mixdogd-linux', 'mixdogd-windows']) {
     const steps = stepsOf(gate.jobs[job]);
     const build = steps.find((step) => /Build the mixdogd the desktop replays drive/.test(step.name ?? ''));
-    assert.match(build.run, /-p mixdog-cli --bin mixdogd .*--features dev-controls\s/, job);
+    if (job === 'mixdogd-windows') {
+      // On the PC, the protocol crates' `codegen` as the test build of core-tests (windows) has it, so the two builds share
+      // library units in the compile cache; a hosted runner builds dev-controls alone.
+      assert.match(build.run, /^features=dev-controls$/m, job);
+      assert.match(
+        build.run,
+        /^if \[\[ "\$RUNNER_ENV" == self-hosted \]\]; then features\+=,mixdog-protocol\/codegen,mixdog-app-protocol\/codegen; fi$/m,
+        job
+      );
+      assert.equal(build.env.RUNNER_ENV, '${{ runner.environment }}', job);
+      assert.match(build.run, /-p mixdog-cli --bin mixdogd .*--features "\$features"\s/, job);
+    } else assert.match(build.run, /-p mixdog-cli --bin mixdogd .*--features dev-controls\s/, job);
     assert.doesNotMatch(build.run, /mixdog-cli\/dev-controls/, job);
     assert.match(steps.find((step) => step.id === 'store').with.key, /-dev-controls-\$\{\{ needs\.changes/, job);
     const proof = steps.find((step) => step.id === 'dev-inputs');
