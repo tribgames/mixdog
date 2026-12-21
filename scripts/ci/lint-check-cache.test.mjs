@@ -14,7 +14,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { keptPackages, keptUnits, parseLsFiles, planTimes, restore, stash, timedPath } from './lint-check-cache.mjs';
+import {
+  checkMetadata,
+  keptPackages,
+  keptUnits,
+  parseLsFiles,
+  planTimes,
+  restore,
+  stash,
+  timedPath,
+} from './lint-check-cache.mjs';
 
 const UNIT = '0123456789abcdef';
 const RUN = '1111111111111111';
@@ -74,6 +83,40 @@ test('the kept packages are the path packages and every package that depends on 
     [...keptPackages(metadata)].sort(),
     [ws, vendored, reg('jsonschema'), reg('over-jsonschema'), reg('cycle-a'), reg('cycle-b')].sort()
   );
+});
+
+// Run 50717525598: metadata over every platform asked for crates no runner downloads, offline.
+test('the metadata is of the check alone: its features, on the host rustc names, never a foreign platform', () => {
+  const calls = [];
+  const metadata = { packages: [], resolve: { nodes: [] } };
+  const run = (program, args, options) => {
+    calls.push([program, args, options]);
+    if (program === 'rustc')
+      return 'rustc 1.99.1 (58cf8f9c3 2026-10-13)\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.1\r\n';
+    if (!args.includes('--filter-platform') || args.includes('--all-features'))
+      throw new Error('error: failed to download `android_system_properties v0.1.6`');
+    return JSON.stringify(metadata);
+  };
+  const manifestPath = join(tmpdir(), 'repo', 'native', 'core', 'Cargo.toml');
+  assert.deepEqual(checkMetadata({ manifestPath, features: 'a/test-support,b/fake-core', run }), metadata);
+  const [, args, options] = calls.at(-1);
+  assert.deepEqual(args, [
+    'metadata',
+    '--locked',
+    '--offline',
+    '--format-version',
+    '1',
+    '--filter-platform',
+    'x86_64-pc-windows-msvc',
+    '--features',
+    'a/test-support,b/fake-core',
+    '--manifest-path',
+    manifestPath,
+  ]);
+  assert.equal(options.cwd, dirname(manifestPath));
+  checkMetadata({ manifestPath, platform: 'aarch64-apple-darwin', run });
+  assert.deepEqual(calls.at(-1)[1].slice(5, 8), ['--filter-platform', 'aarch64-apple-darwin', '--manifest-path']);
+  assert.throws(() => checkMetadata({ manifestPath, run: () => 'rustc 1.99.1\n' }), /names no host/);
 });
 
 test('the units of the kept packages a check names, fresh or rebuilt; the others are left to the dependency cache', () => {

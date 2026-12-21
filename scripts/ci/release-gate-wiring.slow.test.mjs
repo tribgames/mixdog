@@ -2289,8 +2289,11 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   const stashAt = at((step) => step.id === 'units-stash');
   assert.match(
     lintSteps[stashAt].run,
-    /lint-check-cache\.mjs stash --target native\/core\/target --profile debug --stash "\$RUNNER_TEMP\/core-lint-units" --messages "\$RUNNER_TEMP\/core-lint-messages\.jsonl" --manifest-path native\/core\/Cargo\.toml$/
+    /lint-check-cache\.mjs stash --target native\/core\/target --profile debug --stash "\$RUNNER_TEMP\/core-lint-units" --messages "\$RUNNER_TEMP\/core-lint-messages\.jsonl" --manifest-path native\/core\/Cargo\.toml --features "\$FEATURES"$/
   );
+  // the kept set is the graph of the check's own features, on the platform the check compiles for (no --target: the host)
+  assert.equal(lintSteps[stashAt].env.FEATURES, plain.env.FEATURES);
+  assert.doesNotMatch(plain.run, /--target\b/);
   assert.match(
     lintSteps[stashAt].if,
     /^success\(\) && runner\.environment == 'github-hosted' && github\.ref == 'refs\/heads\/main' && inputs\.gate != 'release' && needs\.changes\.outputs\.core_scope == 'all'$/

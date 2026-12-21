@@ -128,8 +128,8 @@ export function planTimes(current, record) {
  * package that depends on one, directly or not. A dependent's unit left to the dependency cache (a registry crate over a
  * vendored one: jsonschema over fancy-regex, ast-grep-config over ast-grep-core) is older there than the path unit kept here
  * once that one was checked again, and cargo checks a unit again whenever a dependency's output is newer than its own: on
- * run 50713810678 that re-checked 7 such crates and the 48 workspace crates above them, every run. `metadata` is
- * `cargo metadata --all-features`: its edges are every one a selection of features can have.
+ * run 50713810678 that re-checked 7 such crates and the 48 workspace crates above them, every run. `metadata` is what
+ * checkMetadata returns: the graph of the check's own features on the platform it compiles for.
  */
 export function keptPackages(metadata) {
   const dependents = new Map();
@@ -281,6 +281,35 @@ export function restore({ root, target, profile, stashDir, files, attributes, no
 /** The times the restore gave the tracked files, beside the stash folder (which the restore empties). */
 export const timedPath = (stashDir) => `${stashDir}.times.json`;
 
+/**
+ * `cargo metadata` of what the check compiled: its features, on its platform (`platform`, the `--target` the check passes, else
+ * the host `rustc -vV` names), offline from the restored registry. Without the platform filter cargo asks for every
+ * platform's crates, which a runner never downloaded (run 50717525598: `failed to download android_system_properties`).
+ */
+export function checkMetadata({ manifestPath, features = '', platform = null, run }) {
+  const host = /^host: (\S+)\s*$/m.exec(run('rustc', ['-vV'], {}))?.[1];
+  const triple = platform || host;
+  if (!triple) throw new Error('rustc -vV names no host');
+  return JSON.parse(
+    run(
+      'cargo',
+      [
+        'metadata',
+        '--locked',
+        '--offline',
+        '--format-version',
+        '1',
+        '--filter-platform',
+        triple,
+        ...(features ? ['--features', features] : []),
+        '--manifest-path',
+        manifestPath,
+      ],
+      { cwd: dirname(manifestPath) }
+    )
+  );
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...rest] = process.argv.slice(2);
   const args = Object.fromEntries(
@@ -294,7 +323,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     (command === 'stash' && (!args.messages || !args['manifest-path']))
   )
     throw new Error(
-      'usage: restore|stash --target <dir> --profile <debug|release> --stash <dir> [--messages <file> --manifest-path <Cargo.toml>]'
+      'usage: restore|stash --target <dir> --profile <debug|release> --stash <dir> [--messages <file> --manifest-path <Cargo.toml> [--features <list>] [--platform <triple>]]'
     );
   if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.GITHUB_WORKSPACE || !process.env.RUNNER_TEMP)
     throw new Error('the lint check cache is restricted to GitHub Actions workspaces');
@@ -311,22 +340,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       `[lint-check-cache] restored ${done.moved} unit entries; ${done.kept} tracked files keep their checked time, ${done.changed} are new`
     );
   } else {
-    const metadata = JSON.parse(
-      execFileSync(
-        'cargo',
-        [
-          'metadata',
-          '--locked',
-          '--offline',
-          '--all-features',
-          '--format-version',
-          '1',
-          '--manifest-path',
-          resolve(args['manifest-path']),
-        ],
-        { cwd: dirname(resolve(args['manifest-path'])), encoding: 'utf8', maxBuffer: 1 << 28 }
-      )
-    );
+    const metadata = checkMetadata({
+      manifestPath: resolve(args['manifest-path']),
+      features: args.features ?? '',
+      platform: args.platform ?? null,
+      run: (program, programArgs, options) =>
+        execFileSync(program, programArgs, { ...options, encoding: 'utf8', maxBuffer: 1 << 28 }),
+    });
     const { hashes, rebuilt } = keptUnits(readFileSync(args.messages, 'utf8'), keptPackages(metadata));
     const timed = existsSync(timedPath(stashDir)) ? JSON.parse(readFileSync(timedPath(stashDir), 'utf8')) : null;
     const save = rebuilt > 0 && timed !== null;
