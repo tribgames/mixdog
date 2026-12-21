@@ -234,7 +234,7 @@ impl Pool {
         if message.thinking_blocks.is_none()
             && message.assistant_blocks.is_none()
             && message.gemini_metadata.is_none()
-            && kept.as_slice() == message.provider_replay()
+            && kept.iter().eq(message.provider_replay().iter().map(|replay| &**replay))
         {
             return None;
         }

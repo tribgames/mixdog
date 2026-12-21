@@ -109,7 +109,8 @@ impl FrameSink for Sink {
     }
 }
 
-/// Serves one scripted stream at `stream_path`, the user-JWT exchange where Devin asks for it, and an empty answer elsewhere.
+/// Serves one scripted stream at `stream_path`, the user-JWT exchange where Devin asks for it, one model where Cursor lists
+/// them (an empty list is asked again, with waits), and an empty answer elsewhere.
 struct Wire {
     stream_path: &'static str,
     frames: Mutex<Vec<Vec<u8>>>,
@@ -133,6 +134,9 @@ impl HttpSend for Wire {
         // The API key is exchanged for an access token before a Cursor run.
         if request.url.ends_with("exchange_user_api_key") {
             return Ok(response(200, vec![br#"{"accessToken":"cursor.access.token","refreshToken":"cursor-refresh"}"#.to_vec()]));
+        }
+        if request.url.ends_with("GetUsableModels") {
+            return Ok(response(200, vec![len_field(1, &[text_field(1, "another-model"), text_field(4, "Another Model")].concat())]));
         }
         if request.url.ends_with(self.stream_path) {
             return Ok(response(200, std::mem::take(&mut *self.frames.lock().unwrap())));

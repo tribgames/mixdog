@@ -511,11 +511,15 @@ mod container {
         }
     }
 
-    /// An AVIF of a `width` x `height` photograph-like picture (4:4:4, as the encoder writes), at 10 bits when `ten`, with an alpha
-    /// plane when `alpha`, in as many tiles as `threads` allow.
-    fn photo(width: usize, height: usize, ten: bool, alpha: bool, threads: usize) -> Vec<u8> {
+    /// The size of a [`photo`]: twelve tiles of 128x128, the smallest the encoder makes above quality 80 (256x256 below it).
+    const PHOTO: (usize, usize) = (512, 384);
+
+    /// An AVIF of a photograph-like picture (4:4:4, as the encoder writes), at 10 bits when `ten`, with an alpha plane when `alpha`,
+    /// in as many tiles as `threads` allow: with more than one, at a quality whose tiles are small.
+    fn photo(ten: bool, alpha: bool, threads: usize) -> Vec<u8> {
+        let (width, height) = PHOTO;
         let encoder = ravif::Encoder::new()
-            .with_quality(70.0)
+            .with_quality(if threads > 1 { 90.0 } else { 70.0 })
             .with_alpha_quality(70.0)
             .with_speed(10)
             .with_bit_depth(if ten { ravif::BitDepth::Ten } else { ravif::BitDepth::Eight })
@@ -531,24 +535,63 @@ mod container {
         }
     }
 
+    /// How many tiles a [`photo`] is coded in, as its frame header says: the reduced header of a still, with superblocks of 64x64
+    /// and no super-resolution, as the encoder writes it (AV1 specification, 5.9.2 and 5.9.15).
+    fn tiles_of(photo: &[u8]) -> usize {
+        const OBU_FRAME: u8 = 6;
+        let parsed = avif_parse::read_avif(&mut std::io::Cursor::new(photo)).unwrap();
+        let mut rest: &[u8] = &parsed.primary_item;
+        let frame = loop {
+            let kind = rest[0] >> 3 & 15;
+            let length = 1 + rest[1..].iter().position(|byte| byte & 0x80 == 0).unwrap();
+            let size = rest[1..=length].iter().rev().fold(0, |size, byte| size << 7 | usize::from(byte & 0x7F));
+            let payload = &rest[1 + length..][..size];
+            if kind == OBU_FRAME {
+                break payload;
+            }
+            rest = &rest[1 + length + size..];
+        };
+        let mut bits = frame.iter().flat_map(|byte| (0..8).rev().map(move |bit| byte >> bit & 1 == 1));
+        let mut bit = || bits.next().unwrap();
+        let _disable_cdf_update = bit();
+        let screen_content = bit();
+        if screen_content {
+            let _force_integer_mv = bit();
+        }
+        assert!(!bit(), "the photo is shown at another size than it is coded in");
+        if screen_content {
+            let _allow_intrabc = bit();
+        }
+        assert!(bit(), "the photo's tiles are not spaced uniformly");
+        let mut along = |side: usize| {
+            let blocks = side.div_ceil(64);
+            let mut parts = 1;
+            while parts < blocks && bit() {
+                parts *= 2;
+            }
+            blocks.div_ceil(blocks.div_ceil(parts))
+        };
+        along(PHOTO.0) * along(PHOTO.1)
+    }
+
     #[test]
     fn ordinary_avif_photos_import_and_decode_within_what_they_are_charged() {
-        let (width, height) = (1024, 768);
-        let eight = photo(width, height, false, false, 1);
+        let (eight, tiled) = (photo(false, false, 1), photo(false, false, 8));
+        assert_eq!((tiles_of(&eight), tiles_of(&tiled)), (1, 8));
         let profile = boxed(b"colr", &[b"prof".as_slice(), &linear_srgb_profile()].concat());
         let photos = [
             ("8-bit", eight.clone()),
-            ("10-bit", photo(width, height, true, false, 1)),
-            ("8-bit with alpha", photo(width, height, false, true, 1)),
-            ("10-bit with alpha", photo(width, height, true, true, 1)),
-            ("8-bit in eight tiles", photo(width, height, false, false, 8)),
+            ("10-bit", photo(true, false, 1)),
+            ("8-bit with alpha", photo(false, true, 1)),
+            ("10-bit with alpha", photo(true, true, 1)),
+            ("8-bit in eight tiles", tiled),
             ("with an ICC profile", with_properties(&eight, &[profile])),
             ("with nclx", with_properties(&eight, &[nclx(1, false)])),
             ("turned a quarter", with_properties(&eight, &[boxed(b"irot", &[1])])),
         ];
         for (name, bytes) in photos {
             let verdict = import(&bytes).unwrap_or_else(|reject| panic!("{name}: {reject:?}"));
-            assert!(verdict.width * verdict.height == (width * height) as u32, "{name}");
+            assert!(verdict.width * verdict.height == (PHOTO.0 * PHOTO.1) as u32, "{name}");
             let decoded = mixdog_imaging::decode::decode_within(&bytes, DECODE_PIXEL_LIMIT, charge_of(&bytes));
             decoded.unwrap_or_else(|error| panic!("{name}: {}", error.sentence()));
         }
@@ -695,13 +738,27 @@ mod container {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// A 4032x3024 picture of one colour at 10 bits, 4:4:4, full range: the AV1 item libaom writes of it as a still.
+    #[rustfmt::skip]
+    const PHONE_SIZED_ITEM: [u8; 183] = [
+        0x0a, 0x0a, 0x3c, 0x2e, 0xfe, 0xfe, 0xf3, 0xfa, 0xc0, 0x80, 0x81, 0x64, 0x32, 0xa8, 0x01, 0x1a,
+        0x45, 0x00, 0x00, 0x00, 0x48, 0x00, 0x10, 0x00, 0x25, 0x0c, 0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4,
+        0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c, 0x30, 0x4f, 0x9b, 0x3b, 0x37, 0x92, 0xd2,
+        0xf0, 0x8f, 0x7f, 0x4e, 0x90, 0x80, 0x7e, 0xd1, 0xd7, 0xec, 0x60, 0xc8, 0x9b, 0x56, 0xc0, 0x27,
+        0x0c, 0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4, 0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c,
+        0x30, 0x45, 0x7e, 0x2b, 0xc9, 0x96, 0xca, 0x14, 0xde, 0xc3, 0x58, 0x4b, 0x25, 0x3a, 0x2c, 0x42,
+        0xdd, 0x04, 0xc0, 0xdb, 0xd5, 0x32, 0x2c, 0x88, 0x25, 0x0c, 0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4,
+        0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c, 0x30, 0x4f, 0x9b, 0x3b, 0x37, 0x92, 0xd2,
+        0xf0, 0x8f, 0x7f, 0x4e, 0x90, 0x80, 0x7e, 0xd1, 0xd7, 0xec, 0x60, 0xc8, 0x9b, 0x4c, 0x80, 0x0c,
+        0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4, 0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c, 0x30,
+        0x45, 0x7e, 0x2b, 0xc9, 0x96, 0xca, 0x14, 0xde, 0xc3, 0x58, 0x4b, 0x25, 0x3a, 0x2c, 0x42, 0xdd,
+        0x04, 0xc0, 0xdb, 0xd5, 0x32, 0x28, 0x10,
+    ];
+
     #[test]
     fn a_phone_sized_10_bit_444_avif_is_imported() {
         // 4032x3024 at 10 bits, 4:4:4: within what v1.5.5 admitted (12.2 megapixels, a twelfth of the budget is 22).
-        let encoder = ravif::Encoder::new().with_quality(70.0).with_speed(10).with_bit_depth(ravif::BitDepth::Ten).with_num_threads(Some(1));
-        let pixels = vec![ravif::RGB8::new(90, 140, 200); 4032 * 3024];
-        let bytes = encoder.encode_rgb(ravif::Img::new(&pixels[..], 4032, 3024)).unwrap().avif_file;
-        drop(pixels);
+        let bytes = avif_of_item(&PHONE_SIZED_ITEM);
         let verdict = import(&bytes).unwrap_or_else(|reject| panic!("{reject:?}"));
         assert_eq!((verdict.width, verdict.height), (4032, 3024));
     }
@@ -728,14 +785,15 @@ mod container {
         let budget = WORKER_BYTES - bytes.len() as u64;
         let admitted = mixdog_imaging::decode::admit_within(&bytes, DECODE_PIXEL_LIMIT, budget);
         admitted.unwrap_or_else(|error| panic!("{}", error.sentence()));
-        let charged = charge_of(&bytes);
-        assert!(charged < bytes.len() as u64 + (1 << 20), "{charged} charged for {} bytes", bytes.len());
+        let charged_under = bytes.len() as u64 + (1 << 20);
+        assert!(!refused_within(&bytes, charged_under - 1), "{charged_under} or more charged for {} bytes", bytes.len());
         // The same with the first of them the primary's alpha plane: that one is copied out, the list it grows in charged.
         let bytes = avif_of_items(&[&primary, &other, &other], true);
         let parsed = avif_parse::read_avif(&mut std::io::Cursor::new(&bytes)).unwrap();
         assert_eq!(parsed.alpha_item.map(|alpha| alpha.len()), Some(30 << 20));
-        let charged = charge_of(&bytes);
-        assert!(charged >= bytes.len() as u64 + 3 * (30 << 20), "{charged} charged for {} bytes", bytes.len());
+        let charged_from = bytes.len() as u64 + 3 * (30 << 20);
+        assert!(refused_within(&bytes, charged_from - 1), "under {charged_from} charged for {} bytes", bytes.len());
+        assert!(!refused_within(&bytes, 1 << 40), "refused whatever the budget");
     }
 
     #[test]
@@ -1428,7 +1486,31 @@ fn png_with_profile(png: &[u8], profile: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     zlib.write_all(profile).unwrap();
-    png_with(png, &png_chunk(b"iCCP", &[&b"icc\0\0"[..], &zlib.finish().unwrap()].concat()))
+    png_with_deflated_profile(png, &zlib.finish().unwrap())
+}
+
+/// [`png_with_profile`] of a profile given as its zlib stream.
+fn png_with_deflated_profile(png: &[u8], profile: &[u8]) -> Vec<u8> {
+    png_with(png, &png_chunk(b"iCCP", &[&b"icc\0\0"[..], profile].concat()))
+}
+
+/// The zlib stream of `length` zeros. One MiB of them is deflated once, flushed so that it stands on its own, and repeated.
+fn zlib_of_zeros(length: usize) -> Vec<u8> {
+    use flate2::{Compress, Compression, FlushCompress};
+    const BLOCK: usize = 1 << 20;
+    let deflated = |zeros: usize, flush| {
+        let mut out = Vec::with_capacity(BLOCK / 64);
+        let mut deflate = Compress::new(Compression::best(), false);
+        deflate.compress_vec(&vec![0; zeros], &mut out, flush).unwrap();
+        assert!(deflate.total_in() == zeros as u64 && out.len() < out.capacity(), "the block is deflated whole");
+        out
+    };
+    let mut stream = vec![0x78, 0x01];
+    stream.extend(deflated(BLOCK, FlushCompress::Full).repeat(length / BLOCK));
+    stream.extend(deflated(length % BLOCK, FlushCompress::Finish));
+    // The Adler-32 of `length` zeros.
+    stream.extend((((length % 65_521) as u32) << 16 | 1).to_be_bytes());
+    stream
 }
 
 /// A TIFF EXIF block whose only entry is the orientation `value`.
@@ -1463,7 +1545,7 @@ fn a_png_profile_is_inflated_once_within_what_the_picture_leaves_and_never_for_a
     // 16 MiB of profile from 16 KiB of file beside a picture of one pixel: within a budget of 40 MiB it may be inflated once, never
     // twice, and admission inflates none of it.
     const BUDGET: u64 = 40 << 20;
-    let bytes = png_with_profile(&png(&solid(1, 1, [10, 20, 30])), &vec![0; 16 << 20]);
+    let bytes = png_with_deflated_profile(&png(&solid(1, 1, [10, 20, 30])), &zlib_of_zeros(16 << 20));
     assert!(bytes.len() < 64 << 10, "{} bytes", bytes.len());
     let (admitted, grown) = peak_during(|| mixdog_imaging::decode::admit_within(&bytes, DECODE_PIXEL_LIMIT, BUDGET));
     assert!(admitted.is_ok());
@@ -1475,13 +1557,7 @@ fn a_png_profile_is_inflated_once_within_what_the_picture_leaves_and_never_for_a
 
 /// An RGBA APNG of `frames` transparent frames, each the whole `width` x `height` canvas, the first the default image.
 fn apng(width: u32, height: u32, frames: u32) -> Vec<u8> {
-    use std::io::Write;
-    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    let row = vec![0u8; 1 + width as usize * 4];
-    for _ in 0..height {
-        zlib.write_all(&row).unwrap();
-    }
-    let data = zlib.finish().unwrap();
+    let data = zlib_of_zeros(height as usize * (1 + width as usize * 4));
     let control = |sequence: u32| [&sequence.to_be_bytes()[..], &width.to_be_bytes(), &height.to_be_bytes(), &[0; 8], &[0, 1, 0, 10, 0, 0]].concat();
     let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 6, 0, 0, 0]].concat();
     let signature = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -1505,7 +1581,7 @@ fn apng(width: u32, height: u32, frames: u32) -> Vec<u8> {
 fn an_apng_beside_a_large_profile_is_imported_within_the_worker_budget() {
     // 144 MiB of profile from a small file beside a 4096x4096 animation: with the canvases and frame buffers (64 MiB each) an
     // animation decoder holds, beyond what one import may hold; the frames alone are not.
-    let bytes = png_with_profile(&apng(4096, 4096, 2), &vec![0; 144 << 20]);
+    let bytes = png_with_deflated_profile(&apng(4096, 4096, 2), &zlib_of_zeros(144 << 20));
     assert!(bytes.len() < 1 << 20, "{} bytes", bytes.len());
     let budget = mixdog_image_egress::admission::WORKER_BYTES - bytes.len() as u64;
     let cancel = mixdog_image_egress::admission::Cancel::default();
@@ -1521,7 +1597,7 @@ fn a_thumbnail_takes_up_to_the_largest_picture_image_import_takes() {
     let canvas = solid(4096, 4096, [40, 160, 90]);
     let within = [
         ("jpeg", dct_jpeg(8192, 8192, &YCC_420, false)),
-        ("png", encode_in_format(&canvas, Format::Png).unwrap()),
+        ("png", blank_png(4096, 4096, 3, 8)),
         ("gif", encode_in_format(&canvas, Format::Gif).unwrap()),
         ("webp", encode_in_format(&canvas, Format::Webp).unwrap()),
     ];
@@ -1541,14 +1617,18 @@ fn a_thumbnail_takes_up_to_the_largest_picture_image_import_takes() {
     }
 }
 
+/// Whether `bytes` are refused from their headers as beyond `budget`.
+fn refused_within(bytes: &[u8], budget: u64) -> bool {
+    matches!(mixdog_imaging::decode::admit_within(bytes, DECODE_PIXEL_LIMIT, budget), Err(error) if error.sentence() == mixdog_imaging::error::PIXEL_LIMIT)
+}
+
 /// The budget `decode_within` charges `bytes` from their headers: the least it does not refuse them within.
 fn charge_of(bytes: &[u8]) -> u64 {
-    let refused = |budget: u64| matches!(mixdog_imaging::decode::admit_within(bytes, DECODE_PIXEL_LIMIT, budget), Err(error) if error.sentence() == mixdog_imaging::error::PIXEL_LIMIT);
     let (mut low, mut high) = (0u64, 1u64 << 40);
-    assert!(!refused(high));
+    assert!(!refused_within(bytes, high));
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        if refused(middle) {
+        if refused_within(bytes, middle) {
             low = middle;
         } else {
             high = middle;
@@ -1770,29 +1850,21 @@ fn blank_png(width: u32, height: u32, channels: usize, depth: u8) -> Vec<u8> {
 
 /// [`blank_png`], its rows in the seven Adam7 passes when `interlaced`.
 fn blank_png_laced(width: u32, height: u32, channels: usize, depth: u8, interlaced: bool) -> Vec<u8> {
-    use std::io::Write;
     let row = |columns: usize| 1 + columns * channels * usize::from(depth / 8);
     let (width_, height_) = (width as usize, height as usize);
     // Each pass: its first column and row, and the step between them.
     let passes: &[(usize, usize, usize, usize)] =
         if interlaced { &[(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] } else { &[(0, 0, 1, 1)] };
-    let mut left: usize = passes
+    let samples: usize = passes
         .iter()
         .map(|&(x, y, dx, dy)| (width_.saturating_sub(x).div_ceil(dx), height_.saturating_sub(y).div_ceil(dy)))
         .filter(|&(columns, rows)| columns > 0 && rows > 0)
         .map(|(columns, rows)| row(columns) * rows)
         .sum();
-    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    let zeros = vec![0u8; 1 << 20];
-    while left > 0 {
-        let step = left.min(zeros.len());
-        zlib.write_all(&zeros[..step]).unwrap();
-        left -= step;
-    }
     let colour = if channels == 4 { 6 } else { 2 };
     let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[depth, colour, 0, 0, u8::from(interlaced)]].concat();
     let signature = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    [&signature[..], &png_chunk(b"IHDR", &header), &png_chunk(b"IDAT", &zlib.finish().unwrap()), &png_chunk(b"IEND", &[])].concat()
+    [&signature[..], &png_chunk(b"IHDR", &header), &png_chunk(b"IDAT", &zlib_of_zeros(samples)), &png_chunk(b"IEND", &[])].concat()
 }
 
 #[test]
@@ -2052,9 +2124,8 @@ fn a_png_profile_declaring_more_than_the_limit_is_never_inflated() {
     // buffer grown as it fills, the profile was held twice over beside the picture.
     let mut profile = vec![0u8; 70 << 20];
     profile[..4].copy_from_slice(&(70u32 << 20).to_be_bytes());
-    let picture = Raster { width: 4096, height: 4096, has_alpha: true, data: vec![90; 4096 * 4096 * 4] };
-    let bytes = png_with_profile(&png(&picture), &profile);
-    drop((picture, profile));
+    let bytes = png_with_profile(&blank_png(4096, 4096, 4, 8), &profile);
+    drop(profile);
     assert!(bytes.len() < 1 << 20, "{} bytes", bytes.len());
     let (thumbnail, grown) = peak_during(|| mixdog_imaging::encode_attachment_thumbnail(&bytes, 320, 82));
     assert_eq!(thumbnail.map(|thumbnail| (thumbnail.width, thumbnail.height)).ok(), Some((320, 320)));

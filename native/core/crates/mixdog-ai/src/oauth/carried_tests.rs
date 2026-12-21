@@ -687,7 +687,7 @@ fn registries_of_512_and_10000_jwt_sized_values() {
     let mut part = |len: usize| -> String { (0..len).map(|_| char::from(URL[rng.below(URL.len())])).collect() };
     let values: Vec<String> = (0..10_200).map(|_| format!("eyJ{}.{}.{}", part(36), part(800), part(340))).collect();
     let event = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"the quick brown fox \\u00e9 jumps\"}}\n\n";
-    let text: Arc<Vec<u8>> = Arc::new(event.as_bytes().iter().copied().cycle().take(1 << 20).collect());
+    let text: Arc<Vec<u8>> = Arc::new(event.as_bytes().iter().copied().cycle().take(256 << 10).collect());
     for count in [512, 10_000] {
         let registry = registry(RETIRED_CAP, CARRIED_CAP);
         let started = std::time::Instant::now();
@@ -729,7 +729,7 @@ fn registries_of_512_and_10000_jwt_sized_values() {
         assert!(found.is_empty());
         let tries = (index.heads.footprint(|l| 16 + l.len() * 8), index.forms.footprint(|_| 16 + std::mem::size_of::<Entry>()), index.starts.footprint(|_| 0));
         println!("forms trie shape (nodes, slots allocated, leaves, depth): {:?}; heads {:?}", index.forms.shape(), index.heads.shape());
-        // Registrations while two scanners read 1 MiB texts against the registry without pause.
+        // Registrations while two scanners read 256 KiB texts against the registry without pause.
         let scanning = Arc::new(AtomicBool::new(true));
         let scanners: Vec<_> = (0..2)
             .map(|_| {
@@ -758,12 +758,12 @@ fn registries_of_512_and_10000_jwt_sized_values() {
         latencies.sort();
         assert_eq!(scrub.redact_str(&format!("echo {} and {} end", values[0], values[10_199])), "echo [REDACTED] and [REDACTED] end");
         println!(
-            "{count} JWT-sized values: registered in {filled:?} ({:?} each), one more {one_more:?} touching {entries} entries; ~{} MiB ({} bytes a value; tries heads/forms/starts {:?} bytes a value); 1 MiB scanned in 64 chunks {scanned:?}, whole {whole:?} ({:.1} MiB/s: view {viewed:?}, lookup {looked_up:?}); 200 registrations during {scans} scans of 1 MiB on two threads: median {:?}, max {:?}",
+            "{count} JWT-sized values: registered in {filled:?} ({:?} each), one more {one_more:?} touching {entries} entries; ~{} MiB ({} bytes a value; tries heads/forms/starts {:?} bytes a value); 256 KiB scanned in 16 chunks {scanned:?}, whole {whole:?} ({:.1} MiB/s: view {viewed:?}, lookup {looked_up:?}); 200 registrations during {scans} scans of 256 KiB on two threads: median {:?}, max {:?}",
             filled / (count as u32 - 1),
             footprint >> 20,
             footprint / count,
             (tries.0 / count, tries.1 / count, tries.2 / count),
-            1.0 / whole.as_secs_f64(),
+            0.25 / whole.as_secs_f64(),
             latencies[latencies.len() / 2],
             latencies[latencies.len() - 1],
         );

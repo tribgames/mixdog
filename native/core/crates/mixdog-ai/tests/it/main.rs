@@ -12,6 +12,7 @@ mod cache_wire_rules;
 mod call_site_deadlines;
 mod claude_floors;
 mod client_version_parsing;
+mod closed_port;
 mod codex_roster_cache;
 mod compat_chat_stream_rules;
 mod compat_listing_rules;

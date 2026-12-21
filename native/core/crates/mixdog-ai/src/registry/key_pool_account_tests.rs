@@ -369,7 +369,8 @@ async fn another_keys_chat_replay_keeps_only_its_reasoning_text() {
     drain(pool.attempt(Arc::new(request)).await.unwrap()).await;
 
     let sent = primary.histories.lock().unwrap()[0][0].provider_replay().to_vec();
-    assert_eq!(sent, [ProviderReplay { owner: owner_id, items: serde_json::json!({ "reasoningContent": "why", "reasoningField": "reasoning" }) }]);
+    let kept = ProviderReplay { owner: owner_id, items: serde_json::json!({ "reasoningContent": "why", "reasoningField": "reasoning" }) };
+    assert_eq!(sent, [Arc::new(kept)]);
 }
 
 /// A wrapper that leaves a provider method to the trait's default answers for the provider wrongly (a retry ladder of

@@ -27,11 +27,15 @@ struct Served {
     login: tokio::task::JoinHandle<String>,
 }
 
-/// A callback server for `pages` whose code exchange answers `outcome`; its end is the `Debug` text of how it settled.
 async fn serve(pages: CallbackPages, outcome: Result<Option<String>, Refusal>) -> Served {
+    serve_state(STATE, pages, outcome).await
+}
+
+/// A callback server for `pages` whose code exchange answers `outcome`; its end is the `Debug` text of how it settled.
+async fn serve_state(state: &str, pages: CallbackPages, outcome: Result<Option<String>, Refusal>) -> Served {
     mixdog_rt::testing::tokens();
     let redirect = Redirect { host: "127.0.0.1", port: 0, path: "/callback" };
-    let server = CallbackServer::bind(redirect, STATE.to_owned(), pages).await.unwrap();
+    let server = CallbackServer::bind(redirect, state.to_owned(), pages).await.unwrap();
     let port = url::Url::parse(&server.redirect_uri()).unwrap().port().unwrap();
     let codes = Arc::new(Mutex::new(Vec::new()));
     let seen = codes.clone();
@@ -102,10 +106,15 @@ async fn a_callback_with_the_logins_code_and_state_is_redeemed_and_ends_the_logi
 
 #[tokio::test]
 async fn a_login_that_is_over_refuses_further_connections() {
-    let served = serve(pages::GROK, account()).await;
-    request(served.port, "GET", &good()).await;
+    // A state of this process alone: no other test's callback server accepts it.
+    let state = format!("state-of-{}", std::process::id());
+    let target = callback(&format!("code=C1&state={state}"));
+    let served = serve_state(&state, pages::GROK, account()).await;
+    let port = served.port;
+    assert_eq!(request(port, "GET", &target).await.status, "HTTP/1.1 200 OK");
     served.login.await.unwrap();
-    assert_eq!(TcpStream::connect(("127.0.0.1", served.port)).await.unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+    let again = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    crate::closed_port::assert_closed(port, &again, "HTTP/1.1 200 OK").await;
 }
 
 #[tokio::test]

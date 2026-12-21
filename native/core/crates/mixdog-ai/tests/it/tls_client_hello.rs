@@ -49,7 +49,7 @@ fn alpn(record: &[u8]) -> Vec<String> {
 async fn the_https_and_wss_first_flights_are_client_hellos_with_their_alpn_offers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let url = format!("https://localhost:{port}/");
+    let url = format!("https://127.0.0.1:{port}/");
 
     let link = ReqwestLink::new(&KeepaliveSchedule::SPEC, false).unwrap();
     let request = WireRequest { transport: TransportKind::Http1, method: "GET".into(), url: url.clone(), headers: Vec::new(), body: Vec::new() };
