@@ -6,7 +6,7 @@ use super::scan::js_trim;
 
 /// Whether a backslash escapes the character after it: anything outside quotes, only `"` or `\`
 /// inside double quotes, never inside single quotes.
-fn starts_escape(quote: Option<char>, next: Option<char>) -> bool {
+pub(super) fn starts_escape(quote: Option<char>, next: Option<char>) -> bool {
     match quote {
         Some('\'') => false,
         Some(_) => matches!(next, Some('"' | '\\')),

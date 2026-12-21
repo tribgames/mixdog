@@ -106,43 +106,52 @@ fn command_texts(command: &str) -> Vec<String> {
     texts
 }
 
-/// `text` without its heredoc and here-string bodies, which are data.
-fn without_heredoc_bodies(text: &str) -> String {
-    let mut kept = Vec::new();
-    let mut end: Option<String> = None;
-    for line in text.lines() {
-        if let Some(delimiter) = &end {
-            if line.trim() == delimiter || (delimiter.ends_with('@') && line.trim_start().starts_with(delimiter.as_str())) {
-                end = None;
-            }
-            continue;
-        }
-        kept.push(line);
-        let trimmed = line.trim_end();
-        end = if trimmed.ends_with("@\"") {
-            Some("\"@".to_owned())
-        } else if trimmed.ends_with("@'") {
-            Some("'@".to_owned())
-        } else {
-            lazy_re!(r#"(?:^|[^<])<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)"#, "").captures(line).and_then(|m| m.get(1).map(str::to_owned))
-        };
-    }
-    kept.join("\n")
-}
-
-/// `text` without its comments, which are data, read in one pass in source order: a `#` that starts a word comments to the end of
-/// its line (its text opens no quote), and a PowerShell block comment (`<#` to `#>`, across lines) reads as one space, as the shell
-/// reads it. Neither starts inside quoted text; an unclosed one runs to the end.
-fn without_comments(text: &str) -> String {
+/// `text` without what the shell reads as data, read in one pass in source order: heredoc and here-string bodies, a `#` that
+/// starts a word (to the end of its line), and a PowerShell block comment (`<#` to `#>`, across lines), which reads as one space.
+/// None of them starts inside quotes or at an escaped character (a backslash escapes outside single quotes), a comment's text
+/// opens no quote and no heredoc, and a heredoc body starts on the line after its `<<`. An unclosed one runs to the end.
+fn without_data(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let (mut out, mut quote, mut i) = (String::new(), None::<char>, 0);
+    let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<String>::new());
+    let (mut i, mut escaped, mut last_literal) = (0, false, false);
     while i < chars.len() {
         let ch = chars[i];
-        if let Some(q) = quote {
+        let literal = std::mem::take(&mut escaped);
+        let follows_escape = std::mem::replace(&mut last_literal, literal);
+        if literal {
+            out.push(ch);
+        } else if ch == '\\' && super::benign::starts_escape(quote, chars.get(i + 1).copied()) {
+            escaped = true;
+            out.push(ch);
+        } else if let Some(q) = quote {
             if ch == q {
                 quote = None;
             }
             out.push(ch);
+        } else if ch == '\n' && !heredocs.is_empty() {
+            out.push(ch);
+            i += 1;
+            for delimiter in heredocs.drain(..) {
+                while i < chars.len() {
+                    let end = (i..chars.len()).find(|&k| chars[k] == '\n').unwrap_or(chars.len());
+                    let line: String = chars[i..end].iter().collect();
+                    i = end + 1;
+                    if line.trim() == delimiter {
+                        break;
+                    }
+                }
+            }
+            continue;
+        } else if ch == '@'
+            && let Some(&q @ ('\'' | '"')) = chars.get(i + 1)
+            && let Some(open_end) = (i + 2..chars.len()).find(|&k| chars[k] == '\n')
+            && chars[i + 2..open_end].iter().all(|c| c.is_whitespace())
+        {
+            let close = (open_end + 1..chars.len().saturating_sub(1))
+                .find(|&k| chars[k] == q && chars[k + 1] == '@' && chars[..k].iter().rev().take_while(|&&c| c != '\n').all(|&c| c == ' ' || c == '\t'));
+            out.extend(['@', q, q, '@']);
+            i = close.map_or(chars.len(), |k| k + 2);
+            continue;
         } else if ch == '\'' || ch == '"' {
             quote = Some(ch);
             out.push(ch);
@@ -151,7 +160,25 @@ fn without_comments(text: &str) -> String {
             out.push(' ');
             i = end + 2;
             continue;
-        } else if super::benign::opens_line_comment(&chars, i) {
+        } else if ch == '<' && chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') {
+            let mut k = i + 2;
+            if chars.get(k) == Some(&'-') {
+                k += 1;
+            }
+            while chars.get(k).is_some_and(|&c| c == ' ' || c == '\t') {
+                k += 1;
+            }
+            if chars.get(k).is_some_and(|&c| c == '\'' || c == '"') {
+                k += 1;
+            }
+            let delimiter: String = chars[k..].iter().take_while(|&&c| c.is_ascii_alphanumeric() || c == '_').collect();
+            if delimiter.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                heredocs.push(delimiter);
+            }
+            out.push_str("<<");
+            i += 2;
+            continue;
+        } else if !follows_escape && super::benign::opens_line_comment(&chars, i) {
             let Some(newline) = (i..chars.len()).find(|&k| chars[k] == '\n') else { break };
             i = newline;
             continue;
@@ -293,7 +320,7 @@ fn program_stages(command: &str, needle: &str) -> Vec<Vec<String>> {
         .iter()
         .filter(|text| text.to_ascii_lowercase().contains(needle))
         .flat_map(|text| {
-            split_segments(&without_comments(&without_heredoc_bodies(text)))
+            split_segments(&without_data(text))
                 .iter()
                 .flat_map(|segment| split_pipeline_segments(segment))
                 .filter_map(|stage| program_words(&stage))
@@ -372,7 +399,14 @@ fn gh_outbound_of(words: &[String]) -> Option<ActionKind> {
         return None;
     }
     let args = words.get(1..).unwrap_or_default();
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+    // A flag before it, unless `--flag=value`, may take it as its value, as `-b --help` does.
+    let takes_value = |word: &String| word.starts_with('-') && word.len() > 1 && !word.contains('=');
+    let help = args
+        .iter()
+        .enumerate()
+        .take_while(|(_, arg)| *arg != "--")
+        .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])));
+    if help {
         return None;
     }
     let mut plain: Vec<(usize, &str)> = Vec::new();
@@ -888,6 +922,36 @@ mod tests {
             "cat <<EOF > notes.md\ngh pr merge 7\nEOF",
             "$m = @'\ngh release delete v1\n'@",
             "ls # gh pr merge 7",
+        ] {
+            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+        }
+    }
+
+    /// Quotes (with their escapes), comments and heredoc bodies are read in one pass: an escaped quote does not close its
+    /// string, a `<<` in a comment or quotes opens no heredoc, and `--help` is a help request only as a flag of its own.
+    #[test]
+    fn quotes_comments_and_heredocs_are_read_in_one_pass_and_help_only_as_its_own_flag() {
+        use ActionKind::{Comment, Delete};
+        for (command, kind) in [
+            ("echo \"\\\" #\"; gh pr merge 7", Delete),
+            ("echo hi # <<EOF\ngh pr merge 7", Delete),
+            ("echo \"<<EOF\"\ngh pr merge 7", Delete),
+            ("echo \\ #; gh pr merge 7", Delete),
+            ("cat <<EOF\ngh pr view 7\nEOF\ngh pr merge 7", Delete),
+            ("gh pr comment 7 -b --help", Comment),
+            ("gh -R --help pr merge 7", Delete),
+            ("gh pr merge 7 -- --help", Delete),
+        ] {
+            assert_eq!(gh_outbound_kind(command), Some(kind), "{command:?}");
+        }
+        for command in [
+            "gh pr merge 7 --help",
+            "gh pr comment 7 -b x --help",
+            "gh pr merge --subject=x -h",
+            "echo \"a # b; gh pr merge 7\"",
+            "echo \"\\\" # gh pr merge 7\"",
+            "cat <<'EOF' > notes.md\ngh pr merge 7 # it's done\nEOF",
+            "cat <<-EOF\n\tgh repo delete o/r --yes\n\tEOF",
         ] {
             assert_eq!(gh_outbound_kind(command), None, "{command:?}");
         }
