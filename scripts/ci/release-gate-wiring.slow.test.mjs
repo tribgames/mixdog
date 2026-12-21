@@ -2289,7 +2289,7 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   const stashAt = at((step) => step.id === 'units-stash');
   assert.match(
     lintSteps[stashAt].run,
-    /lint-check-cache\.mjs stash --target native\/core\/target --profile debug --stash "\$RUNNER_TEMP\/core-lint-units" --messages "\$RUNNER_TEMP\/core-lint-messages\.jsonl"/
+    /lint-check-cache\.mjs stash --target native\/core\/target --profile debug --stash "\$RUNNER_TEMP\/core-lint-units" --messages "\$RUNNER_TEMP\/core-lint-messages\.jsonl" --manifest-path native\/core\/Cargo\.toml$/
   );
   assert.match(
     lintSteps[stashAt].if,

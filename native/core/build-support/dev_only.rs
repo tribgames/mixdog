@@ -6,8 +6,11 @@
 
 /// Fails the build when the profile inherits `release` and any of `features` (this package's) is on.
 pub fn refuse_in_release(features: &[&str]) {
-    // Without it Cargo reruns the script on every change in the package; a change of this file rebuilds the script.
-    println!("cargo::rerun-if-changed=build.rs");
+    // Without it Cargo reruns the script on every change in the package; a change of this file rebuilds the script. A
+    // package whose script lives elsewhere (mixdog-rt-feature-off: `build = "../build.rs"`) watches its manifest instead:
+    // a missing path is always changed, and reran the script and rebuilt the package on every build.
+    let watched = if std::path::Path::new("build.rs").exists() { "build.rs" } else { "Cargo.toml" };
+    println!("cargo::rerun-if-changed={watched}");
     if std::env::var("PROFILE").as_deref() != Ok("release") {
         return;
     }

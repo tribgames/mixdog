@@ -4275,7 +4275,7 @@ jobs:
       - name: Keep the checked workspace crates for the next run
         id: units-stash
         if: success() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && needs.changes.outputs.core_scope == 'all'
-        run: node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash "$RUNNER_TEMP/core-lint-units" --messages "$RUNNER_TEMP/core-lint-messages.jsonl"
+        run: node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash "$RUNNER_TEMP/core-lint-units" --messages "$RUNNER_TEMP/core-lint-messages.jsonl" --manifest-path native/core/Cargo.toml
       - name: Save the checked workspace crates
         if: success() && steps.units-stash.outputs.save == 'true' && steps.units.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -6,7 +6,8 @@
 // hold them (prune-core-target.mjs). This entry holds them with the file times their sources had when they were checked:
 //
 //   stash    after a check that passed with no clippy warning: moves out of the build folder the units of the path packages
-//            that this check's graph holds (cargo's JSON messages name each one, fresh or rebuilt), with a record of each
+//            and of every package that depends on one (keptPackages) that this check's graph holds (cargo's JSON
+//            messages name each one, fresh or rebuilt), with a record of each
 //            tracked file's blob and time (a file the run modified after the restore is left out) and of each tracked
 //            directory's time. A unit outside the graph (another feature set, a crate's earlier manifest) stays behind: its
 //            sources were not checked at this commit.
@@ -18,6 +19,7 @@
 //
 // Usage: node scripts/ci/lint-check-cache.mjs restore --target native/core/target --profile debug --stash <dir>
 //        node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash <dir> --messages <file>
+//          --manifest-path native/core/Cargo.toml
 //          (writes save=true to GITHUB_OUTPUT when the check rebuilt a unit: an all-fresh check leaves the restored entry valid)
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -121,8 +123,35 @@ export function planTimes(current, record) {
   return { kept, changed, keptDirs, changedDirs: changedDirList };
 }
 
-/** The unit hashes of the path packages a check's JSON messages name (fresh or rebuilt), and whether any was rebuilt. */
-export function workspaceUnits(messages) {
+/**
+ * The packages whose units are kept: the path packages (the workspace's, and the copies `[patch]` puts in `vendor/`), and every
+ * package that depends on one, directly or not. A dependent's unit left to the dependency cache (a registry crate over a
+ * vendored one: jsonschema over fancy-regex, ast-grep-config over ast-grep-core) is older there than the path unit kept here
+ * once that one was checked again, and cargo checks a unit again whenever a dependency's output is newer than its own: on
+ * run 50713810678 that re-checked 7 such crates and the 48 workspace crates above them, every run. `metadata` is
+ * `cargo metadata --all-features`: its edges are every one a selection of features can have.
+ */
+export function keptPackages(metadata) {
+  const dependents = new Map();
+  for (const node of metadata.resolve.nodes)
+    for (const dep of node.deps) {
+      if (!dependents.has(dep.pkg)) dependents.set(dep.pkg, []);
+      dependents.get(dep.pkg).push(node.id);
+    }
+  const kept = new Set(metadata.packages.filter((pkg) => pkg.source == null).map((pkg) => pkg.id));
+  const queue = [...kept];
+  while (queue.length) {
+    for (const dependent of dependents.get(queue.pop()) ?? []) {
+      if (kept.has(dependent)) continue;
+      kept.add(dependent);
+      queue.push(dependent);
+    }
+  }
+  return kept;
+}
+
+/** The unit hashes of the `kept` packages a check's JSON messages name (fresh or rebuilt), and how many were rebuilt. */
+export function keptUnits(messages, kept) {
   const hashes = new Set();
   let rebuilt = 0;
   const add = (path) => {
@@ -140,7 +169,7 @@ export function workspaceUnits(messages) {
     } catch {
       continue;
     }
-    if (!/(^|\()path\+file:/.test(message.package_id ?? '')) continue;
+    if (!kept.has(message.package_id)) continue;
     if (message.reason === 'compiler-artifact') {
       for (const file of message.filenames ?? []) add(file);
       if (message.fresh === false) rebuilt += 1;
@@ -262,9 +291,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     !args.target ||
     !args.profile ||
     !args.stash ||
-    (command === 'stash' && !args.messages)
+    (command === 'stash' && (!args.messages || !args['manifest-path']))
   )
-    throw new Error('usage: restore|stash --target <dir> --profile <debug|release> --stash <dir> [--messages <file>]');
+    throw new Error(
+      'usage: restore|stash --target <dir> --profile <debug|release> --stash <dir> [--messages <file> --manifest-path <Cargo.toml>]'
+    );
   if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.GITHUB_WORKSPACE || !process.env.RUNNER_TEMP)
     throw new Error('the lint check cache is restricted to GitHub Actions workspaces');
   const target = resolveVerifiedCacheRoot(args.target, process.env.GITHUB_WORKSPACE);
@@ -280,7 +311,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       `[lint-check-cache] restored ${done.moved} unit entries; ${done.kept} tracked files keep their checked time, ${done.changed} are new`
     );
   } else {
-    const { hashes, rebuilt } = workspaceUnits(readFileSync(args.messages, 'utf8'));
+    const metadata = JSON.parse(
+      execFileSync(
+        'cargo',
+        [
+          'metadata',
+          '--locked',
+          '--offline',
+          '--all-features',
+          '--format-version',
+          '1',
+          '--manifest-path',
+          resolve(args['manifest-path']),
+        ],
+        { cwd: dirname(resolve(args['manifest-path'])), encoding: 'utf8', maxBuffer: 1 << 28 }
+      )
+    );
+    const { hashes, rebuilt } = keptUnits(readFileSync(args.messages, 'utf8'), keptPackages(metadata));
     const timed = existsSync(timedPath(stashDir)) ? JSON.parse(readFileSync(timedPath(stashDir), 'utf8')) : null;
     const save = rebuilt > 0 && timed !== null;
     if (save) {

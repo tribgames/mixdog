@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { parseLsFiles, planTimes, restore, stash, timedPath, workspaceUnits } from './lint-check-cache.mjs';
+import { keptPackages, keptUnits, parseLsFiles, planTimes, restore, stash, timedPath } from './lint-check-cache.mjs';
 
 const UNIT = '0123456789abcdef';
 const RUN = '1111111111111111';
@@ -41,8 +41,45 @@ test('the index listing keeps regular files only', () => {
   );
 });
 
-test('the units of path packages a check names, fresh or rebuilt; registry units are not kept', () => {
+// Run 50713810678: the registry crates over vendored path crates (jsonschema over vendor/fancy-regex, ast-grep-config over
+// vendor/ast-grep-core, rtc-datachannel over vendor/rtc-sctp) were left to the dependency cache, older there than the
+// vendored units kept here, so cargo checked them and every crate above them again on each run.
+test('the kept packages are the path packages and every package that depends on one, through any chain or cycle', () => {
   const ws = 'path+file:///D:/a/mixdog/mixdog/native/core/crates/mixdog-core#0.1.0';
+  const vendored = 'path+file:///D:/a/mixdog/mixdog/native/core/vendor/fancy-regex#0.17.0';
+  const reg = (name) => `registry+https://github.com/rust-lang/crates.io-index#${name}@1.0.0`;
+  const metadata = {
+    packages: [
+      { id: ws, source: null },
+      { id: vendored, source: null },
+      { id: reg('jsonschema'), source: 'registry+https://github.com/rust-lang/crates.io-index' },
+      { id: reg('over-jsonschema'), source: 'registry+https://github.com/rust-lang/crates.io-index' },
+      { id: reg('cycle-a'), source: 'registry+https://github.com/rust-lang/crates.io-index' },
+      { id: reg('cycle-b'), source: 'registry+https://github.com/rust-lang/crates.io-index' },
+      { id: reg('serde'), source: 'registry+https://github.com/rust-lang/crates.io-index' },
+    ],
+    resolve: {
+      nodes: [
+        { id: ws, deps: [{ pkg: reg('over-jsonschema') }, { pkg: reg('serde') }] },
+        { id: vendored, deps: [{ pkg: reg('serde') }] },
+        { id: reg('jsonschema'), deps: [{ pkg: vendored }, { pkg: reg('serde') }] },
+        { id: reg('over-jsonschema'), deps: [{ pkg: reg('jsonschema') }] },
+        { id: reg('cycle-a'), deps: [{ pkg: reg('cycle-b') }] },
+        { id: reg('cycle-b'), deps: [{ pkg: reg('cycle-a') }, { pkg: vendored }] },
+        { id: reg('serde'), deps: [] },
+      ],
+    },
+  };
+  assert.deepEqual(
+    [...keptPackages(metadata)].sort(),
+    [ws, vendored, reg('jsonschema'), reg('over-jsonschema'), reg('cycle-a'), reg('cycle-b')].sort()
+  );
+});
+
+test('the units of the kept packages a check names, fresh or rebuilt; the others are left to the dependency cache', () => {
+  const ws = 'path+file:///D:/a/mixdog/mixdog/native/core/crates/mixdog-core#0.1.0';
+  const over = 'registry+https://github.com/rust-lang/crates.io-index#jsonschema@0.60.2';
+  const OVER = 'bbbbbbbbbbbbbbbb';
   const messages = [
     JSON.stringify({
       reason: 'compiler-artifact',
@@ -63,16 +100,23 @@ test('the units of path packages a check names, fresh or rebuilt; registry units
     }),
     JSON.stringify({
       reason: 'compiler-artifact',
+      package_id: over,
+      fresh: true,
+      filenames: [`/t/debug/deps/libjsonschema-${OVER}.rmeta`],
+    }),
+    JSON.stringify({
+      reason: 'compiler-artifact',
       package_id: 'registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0',
       fresh: false,
       filenames: [`/t/debug/deps/libserde-${THIRD}.rmeta`],
     }),
     'warning: rendered text is not a message',
   ].join('\n');
-  const { hashes, rebuilt } = workspaceUnits(messages);
-  assert.deepEqual([...hashes].sort(), [ORPHAN, RUN, UNIT].sort());
+  const kept = new Set([ws, over]);
+  const { hashes, rebuilt } = keptUnits(messages, kept);
+  assert.deepEqual([...hashes].sort(), [ORPHAN, OVER, RUN, UNIT].sort());
   assert.equal(rebuilt, 1);
-  assert.equal(workspaceUnits(messages.split('\n')[0]).rebuilt, 0, 'an all-fresh check rebuilt nothing');
+  assert.equal(keptUnits(messages.split('\n')[0], kept).rebuilt, 0, 'an all-fresh check rebuilt nothing');
 });
 
 test('a file keeps its time only with its recorded blob; a directory only when nothing under it changed', () => {
