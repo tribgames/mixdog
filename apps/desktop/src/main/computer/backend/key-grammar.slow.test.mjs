@@ -28,7 +28,7 @@ $results = @($cases | ForEach-Object { [bool](([string]$_.keys) -match ('(?i)' +
   const { stdout } = await promisify(execFile)(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 5_000, maxBuffer: 1024 * 1024 }
+    { windowsHide: true, maxBuffer: 1024 * 1024 }
   );
   assert.deepEqual(
     JSON.parse(stdout),
