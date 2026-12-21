@@ -18,6 +18,8 @@ const assets = {
   '.webm': 'empty',
 };
 
+const LEFT_OUT = 'is left out of the session-switch rig';
+
 let built;
 function bundle() {
   built ??= Promise.all([
@@ -49,14 +51,14 @@ function bundle() {
               loader: 'js',
             }));
             // The editor, terminal, diagram, chart and PDF libraries, which only panes and cards no case here opens load:
-            // left out, they would be most of the script every page parses. A case that reaches one gets a page error
-            // naming it.
+            // left out, they would be most of the script every page parses. A case that reaches one fails at once with a
+            // page error naming it.
             builder.onResolve({ filter: /^(monaco-editor|mermaid|echarts|unpdf|@xterm\/[^/]+)(\/|$)/ }, (args) => ({
               path: args.path,
               namespace: 'left-out',
             }));
             builder.onLoad({ filter: /.*/, namespace: 'left-out' }, (args) => ({
-              contents: `const error = new Error(${JSON.stringify(`${args.path} is left out of the session-switch rig`)});
+              contents: `const error = new Error(${JSON.stringify(`${args.path} ${LEFT_OUT}`)});
                 setTimeout(() => { throw error; });
                 throw error;`,
               loader: 'js',
@@ -95,14 +97,22 @@ export async function openSwitchPage(browser, { width = 1180, height = 820, phon
   const profile = await browser.createBrowserContext();
   const [page, installAssets] = await Promise.all([profile.newPage(), bundle()]);
   const errors = [];
-  page.on('pageerror', (error) =>
+  let leftOut;
+  // Rejects every wait on the page as soon as a case reaches a library left out of the bundle.
+  const reached = new Promise((_, reject) => {
+    leftOut = reject;
+  });
+  reached.catch(() => {});
+  page.on('pageerror', (error) => {
     errors.push(
       String(error.stack ?? error)
         .split('\n')
         .slice(0, 4)
         .join(' <- ')
-    )
-  );
+    );
+    if (String(error.message ?? error).includes(LEFT_OUT)) leftOut(error);
+  });
+  const onPage = (promise) => Promise.race([promise, reached]);
   if (phone) await page.setUserAgent('Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36');
   await page.setViewport({ width, height, hasTouch: phone });
   // A real origin: stores that persist (font settings, panel state) refuse an opaque one.
@@ -110,11 +120,11 @@ export async function openSwitchPage(browser, { width = 1180, height = 820, phon
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto('http://mixdog.test/');
   if (phone) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
-  await installAssets(page);
-  await page.waitForSelector('.pane-cell', { timeout: 10_000 }).catch((error) => {
+  await onPage(installAssets(page));
+  await onPage(page.waitForSelector('.pane-cell', { timeout: 10_000 })).catch((error) => {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);
   });
-  const run = (fn, ...args) => page.evaluate(fn, ...args);
+  const run = (fn, ...args) => onPage(page.evaluate(fn, ...args));
   await run(async () => {
     await window.rig.loadParser();
     await window.rig.settle();
