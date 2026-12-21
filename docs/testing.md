@@ -26,6 +26,30 @@ before calling `node --test`. The root default lane is sharded by
 `scripts/ci/node-shards.mjs`, which sizes the count from the files
 the lane discovers (one shard per 250 files, at most three; one today).
 
+## Writing fast tests
+
+Each rule below was a slow or intermittent test in this repository. The general method is the built-in
+`test-suite` skill.
+
+- Wait on what the code produces: its promise or message, the server's close, a reply read to its framing.
+  Never end a read on a silence window, a fixed frame count or a sleep. When time is the subject, use a
+  fake or paused clock (`t.mock.timers`, `tokio::time::pause`) or the code's own timestamps.
+- Dial the address the test server bound (`127.0.0.1` and the port it reported), never `localhost`:
+  Windows tries `::1` first and spends the test's budget there.
+- Start a browser, server or process once per file. Give each test a fresh context, page or data
+  directory instead of a fresh launch.
+- A page a test opens loads only what the test reaches. The session-switch rig leaves out the editor,
+  terminal, diagram, chart and PDF libraries, and a test that reaches one fails at once with its name.
+- In the Rust core, a test of public behaviour goes in the crate's replay `it` target
+  (`mixdog-core-session-replays`, `mixdog-core-replays`), not in a `#[cfg(test)]` module of a large
+  crate. A test-only edit then rebuilds the small target in seconds, not the crate's unit tests.
+  A test that needs private fixtures stays inline.
+- Independent slow stages, such as the PostgreSQL profiles, run beside the main test run, not after it.
+- Restore what a test changes in the process (environment, working directory, timers, mocks) in its
+  teardown. A test that starts a process ends the whole tree before it finishes.
+- A file over ~10s alone goes to the slow lane. A file that is slow only in a full run is contention:
+  find its cause, do not move it.
+
 ## Runner flags
 
 - `npm test -- src/runtime/office` narrows to a path substring; `--test-*`
