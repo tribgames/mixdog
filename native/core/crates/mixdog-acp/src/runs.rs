@@ -482,7 +482,8 @@ pub(crate) async fn steer_prompt_blocks(
     } else {
         None
     };
-    let input = match (&steer.content, label) {
+    let content = if is_typed { mixdog_agent::project::with_steering_note_value(&steer.content) } else { steer.content.clone() };
+    let input = match (&content, label) {
         (Value::String(text), Some(label)) => json!({ "role": "user", "content": format!("{label}\n{text}") }),
         (Value::String(text), None) => json!({ "role": "user", "content": text }),
         (Value::Array(items), Some(label)) => {

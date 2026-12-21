@@ -2141,10 +2141,18 @@ fn text_a_person_typed_is_their_words_whatever_it_looks_like() {
                 read_after_calls(provider, &serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body"))
             };
             for text in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Reference files: notes.md"] {
-                for person in [typed(text), steered(text)] {
+                for (person, mid_turn) in [(typed(text), false), (steered(text), true)] {
                     let (outputs, users) = read(person);
                     assert!(outputs.iter().all(|output| !output.contains(text)), "{provider}: {outputs:?}");
-                    assert_eq!(users.last().map(String::as_str), Some(text), "{provider}");
+                    let last = users.last().map(String::as_str).unwrap_or_default();
+                    if mid_turn {
+                        assert!(
+                            last.starts_with("<mixdog-runtime kind=\"steering\">") && last.ends_with(&format!("</mixdog-runtime>\n\n{text}")),
+                            "{provider}: {last}"
+                        );
+                    } else {
+                        assert_eq!(last, text, "{provider}");
+                    }
                 }
                 let wrapped = format!("<mixdog-runtime kind=\"context-attachment\">\n{text}\n</mixdog-runtime>");
                 for runtime in [AgentMessage::user(text), AgentMessage::sourced(Source::Skill, text)] {

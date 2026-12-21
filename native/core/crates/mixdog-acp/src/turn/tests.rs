@@ -3678,6 +3678,27 @@ async fn steered_task_notification_ends_with_the_tail_reminder_when_there_is_one
     assert_eq!(with_tail.last(), Some(&json!({ "type": "text", "text": tail })), "{with_tail:?}");
     assert_eq!(&with_tail[..with_tail.len() - 1], bare.as_slice());
     assert!(bare.iter().all(|block| block["text"].as_str().is_none_or(|text| !text.contains("system-reminder"))), "{bare:?}");
+    assert!(bare.iter().all(|block| block["text"].as_str().is_none_or(|text| !text.contains("kind=\"steering\""))), "{bare:?}");
+}
+
+/// A message the user typed mid-turn reaches an ACP agent with the same steering note the other providers get.
+#[tokio::test]
+async fn steered_typed_message_carries_the_steering_note() {
+    let steer = mixdog_core_session::session::SteerInput {
+        queued_ids: vec![mixdog_core_api::ids::QueuedId::from("q-typed")],
+        content: json!("what is the status?"),
+        text: None,
+        mode: mixdog_agent::env::SteerMode::Prompt,
+        execution: None,
+        submitted_at: None,
+        message_id: None,
+        originals_missing: 0,
+        transcript_meta: Some(json!({ mixdog_agent::message_row::TYPED: true })),
+        redelivery: false,
+    };
+    let blocks = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments, None).await.expect("steerable");
+    let note = format!("{}\n\nwhat is the status?", mixdog_agent::project::STEERING_NOTE);
+    assert_eq!(blocks, vec![json!({ "type": "text", "text": note })]);
 }
 
 /// Defect caught: passing raw `ask.name` (`"call_tool"`) instead of the wrapped target tool name caused

@@ -27,6 +27,8 @@ const TAG: &str = "mixdog-runtime";
 const PROCESS_RESTART_WIRE_TEXT: &str = "[mixdog-runtime] The app restarted mid-turn. Continue from where you left off. \
     For an unconfirmed tool result, check the current state. Skip work already applied. \
     Retry only if you can confirm the action was not applied and is no longer running. If you cannot tell, ask the user.";
+/// The note a steered message the user typed mid-turn carries to the model, ahead of their words.
+pub const STEERING_NOTE: &str = "<mixdog-runtime kind=\"steering\">\nThe user sent this message while you were working. Reply to it in visible text before you continue.\n</mixdog-runtime>";
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static pattern")
@@ -408,6 +410,48 @@ fn envelope_content(content: &Content, kind: SyntheticKind) -> Content {
     }
 }
 
+fn noted(text: &str) -> String {
+    format!("{STEERING_NOTE}\n\n{text}")
+}
+
+/// The note rides inside the first text part (or a trailing one when there is none) so image and part
+/// indices stay those of the stored message.
+fn with_steering_note(content: &Content) -> Content {
+    match content {
+        Content::Text(text) => Content::Text(noted(text).into()),
+        Content::Parts(parts) => {
+            let mut out = parts.clone();
+            match out.iter_mut().find_map(|p| match p {
+                ContentPart::Text(t, _) => Some(t),
+                _ => None,
+            }) {
+                Some(text) => *text = noted(text),
+                None => out.push(ContentPart::Text(STEERING_NOTE.to_owned(), None)),
+            }
+            Content::Parts(out)
+        }
+    }
+}
+
+/// [`with_steering_note`] for a stored-shape content value (`string` or parts array), for paths that send a
+/// steered message without [`project_for_wire`].
+pub fn with_steering_note_value(content: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match content {
+        Value::String(text) => Value::String(noted(text)),
+        Value::Array(parts) => {
+            let mut out = parts.clone();
+            let first_text = out.iter_mut().find(|p| p.get("type").and_then(Value::as_str) == Some("text") && p.get("text").is_some_and(Value::is_string));
+            match first_text {
+                Some(part) => part["text"] = Value::String(noted(part["text"].as_str().unwrap_or_default())),
+                None => out.push(serde_json::json!({ "type": "text", "text": STEERING_NOTE })),
+            }
+            Value::Array(out)
+        }
+        other => other.clone(),
+    }
+}
+
 /// The wire messages of a transcript: synthetic user rows wrapped, the
 /// prompts a person typed named as such, the rest lowered unchanged (a row
 /// without the record as it was before it existed).
@@ -429,6 +473,7 @@ pub fn project_for_wire(messages: &[AgentMessage]) -> Vec<Message> {
                     wire.content = envelope_content(source, kind);
                 }
                 None if wire.typed && wire.source.is_none() => wire.source = Some(MessageSource::Prompt),
+                None if m.typed && m.source == Some(Source::Steering) => wire.content = with_steering_note(&m.message.content),
                 None => {}
             }
             wire
@@ -438,6 +483,8 @@ pub fn project_for_wire(messages: &[AgentMessage]) -> Vec<Message> {
 
 #[cfg(test)]
 mod tests {
+    use mixdog_core_api::domain::provider::ImageSource;
+
     use super::*;
 
     fn wrapped(m: &AgentMessage) -> String {
@@ -458,6 +505,47 @@ mod tests {
         assert!(wrapped(&AgentMessage::user("<skill>body</skill>")).contains("kind=\"context-attachment\""));
         // a steering message is the human's own voice
         assert_eq!(wrapped(&AgentMessage::sourced(Source::Steering, "also b")), "also b");
+    }
+
+    #[test]
+    fn typed_steering_is_sent_with_a_mid_turn_note_and_stored_as_typed() {
+        let mut steered = AgentMessage::sourced(Source::Steering, "what is the status?");
+        steered.typed = true;
+        let note = format!("{STEERING_NOTE}\n\nwhat is the status?");
+        assert_eq!(wrapped(&steered), note);
+        assert_eq!(wrapped(&steered), note, "replays send the same bytes");
+        assert_eq!(user_text(&steered), "what is the status?");
+        let mut notice = AgentMessage::sourced(Source::TaskNotification, "Async shell task t1 (ls) finished.");
+        notice.typed = true;
+        assert!(!wrapped(&notice).contains("kind=\"steering\""));
+        let mut prompt = AgentMessage::user("fix the bug");
+        prompt.typed = true;
+        assert_eq!(wrapped(&prompt), "fix the bug");
+        // Image and part indices (what image refusal, recovery and overlays address) are the stored ones.
+        let image = ContentPart::Image(ImageSource::Base64 { data: "aGk=".into(), mime_type: "image/png".into(), width: None, height: None });
+        for (stored, noted_at) in [(vec![image.clone(), ContentPart::Text("look".into(), None), image.clone()], Some(1)), (vec![image.clone()], None)] {
+            let mut with_parts = steered.clone();
+            with_parts.message.content = Content::Parts(stored.clone());
+            let Content::Parts(sent) = project_for_wire(std::slice::from_ref(&with_parts)).remove(0).content else { panic!("parts") };
+            match noted_at {
+                Some(at) => {
+                    assert_eq!(sent.len(), stored.len());
+                    assert_eq!(sent[at], ContentPart::Text(format!("{STEERING_NOTE}\n\nlook"), None));
+                }
+                None => assert_eq!(sent[stored.len()..], [ContentPart::Text(STEERING_NOTE.into(), None)]),
+            }
+            for (i, part) in stored.iter().enumerate().filter(|(_, p)| matches!(p, ContentPart::Image(_))) {
+                assert_eq!(&sent[i], part, "image {i} keeps its index");
+            }
+            assert_eq!(with_parts.message.content, Content::Parts(stored));
+        }
+        // The send paths that bypass this projection (ACP, outside agents) carry the same note.
+        assert_eq!(with_steering_note_value(&serde_json::json!("hi")), serde_json::json!(format!("{STEERING_NOTE}\n\nhi")));
+        let parts = serde_json::json!([{ "type": "image", "data": "x" }, { "type": "text", "text": "hi" }]);
+        assert_eq!(
+            with_steering_note_value(&parts),
+            serde_json::json!([{ "type": "image", "data": "x" }, { "type": "text", "text": format!("{STEERING_NOTE}\n\nhi") }])
+        );
     }
 
     /// `İ` lower-cases to three bytes from two: the text after the envelope must be cut where the envelope ends, not one

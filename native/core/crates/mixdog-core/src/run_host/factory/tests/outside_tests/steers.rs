@@ -54,8 +54,8 @@ async fn outside_terminal_drain_distinguishes_task_notifications_from_user_steer
             notif_block.contains("[Background task notification — from the runtime, not the user]"),
             "notification must be labeled as runtime: {notif_block}"
         );
-        assert!(!notif_block.contains("[User message received while you were working]"), "notification must not be labeled as user speech: {notif_block}");
-        assert!(user_block.contains("[User message received while you were working]"), "user steer must be labeled as user speech: {user_block}");
+        assert!(!notif_block.contains("kind=\"steering\""), "notification must not be labeled as user speech: {notif_block}");
+        assert!(user_block.starts_with(mixdog_agent::project::STEERING_NOTE), "user steer must carry the steering note: {user_block}");
         assert!(!user_block.contains("[Background task notification"), "user steer must not carry notification label: {user_block}");
     }
 
@@ -97,7 +97,7 @@ async fn outside_terminal_drain_distinguishes_task_notifications_from_user_steer
         let notif_block = parts[0]["text"].as_str().expect("notification text");
         assert!(notif_block.contains("[Background task notification — from the runtime, not the user]"), "{notif_block}");
         assert!(notif_block.contains("<task-id>bg_8</task-id>"), "{notif_block}");
-        assert!(!notif_block.contains("[User message received while you were working]"), "{notif_block}");
+        assert!(!notif_block.contains("kind=\"steering\""), "{notif_block}");
     }
 }
 
@@ -156,18 +156,18 @@ fn outside_terminal_drain_distinguishes_user_steers_notifications_and_meta_promp
     let meta = parts[2]["text"].as_str().expect("meta prompt block");
 
     assert!(!user.contains("[delivery:"), "ordinary delivery must not add delivery tag: {user}");
-    assert!(user.contains("[User message received while you were working]\nalso check the logs"), "{user}");
+    assert_eq!(user, format!("{}\n\nalso check the logs", mixdog_agent::project::STEERING_NOTE));
     assert!(!user.contains("[Runtime notice") && !user.contains("[Background task notification"), "{user}");
 
     assert!(!notif.contains("[delivery:"), "notification must not add delivery tag: {notif}");
     assert!(notif.contains("[Background task notification — from the runtime, not the user]"), "{notif}");
     assert!(notif.contains("<task-id>bg_11</task-id>"), "{notif}");
-    assert!(!notif.contains("[User message received while you were working]"), "{notif}");
+    assert!(!notif.contains("kind=\"steering\""), "{notif}");
 
     assert!(!meta.contains("[delivery:"), "meta prompt must not add delivery tag: {meta}");
     assert!(meta.contains("[Runtime notice — from the runtime, not the user]"), "{meta}");
     assert!(meta.contains("<goal_deadline>deadline approaching</goal_deadline>"), "{meta}");
-    assert!(!meta.contains("[User message received while you were working]"), "meta prompt must not be labeled as user speech: {meta}");
+    assert!(!meta.contains("kind=\"steering\""), "meta prompt must not be labeled as user speech: {meta}");
 }
 
 /// Finding 3 regression: stopping a turn after round 1 completes and Terminal drain peeks queued steers —
@@ -793,7 +793,8 @@ async fn outside_delivery_tag_omitted_on_ordinary_delivery_and_kept_on_uncertain
     })
     .await;
     let first_attempt = lock(&agent.turns)[1].1.clone();
-    assert_eq!(first_attempt["content"], json!("exact user words"), "ordinary delivery must send user's words unchanged: {first_attempt}");
+    let words = format!("{}\n\nexact user words", mixdog_agent::project::STEERING_NOTE);
+    assert_eq!(first_attempt["content"], json!(words), "ordinary delivery must send user's words unchanged after the steering note: {first_attempt}");
 
     let qid = world
         .rig

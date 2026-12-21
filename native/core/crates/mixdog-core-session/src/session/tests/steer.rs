@@ -253,7 +253,9 @@ async fn a_typed_message_taken_with_a_completion_is_stored_as_the_persons_words(
     let codec = AnthropicCodec::new(Flavor::ApiKey, AnthropicConfig::new(Arc::new(|_: &str| None)));
     let wire: Value = serde_json::from_slice(&codec.encode(&request).expect("the request encodes").body).expect("a JSON body");
     assert_eq!(wire["messages"][2]["content"], json!([{ "type": "tool_result", "tool_use_id": "call_1", "content": RESULT }]), "{wire}");
-    assert_eq!((&wire["messages"][3]["role"], &wire["messages"][3]["content"][0]["text"]), (&json!("user"), &json!(TEXT)), "{wire}");
+    assert_eq!(&wire["messages"][3]["role"], &json!("user"), "{wire}");
+    let sent = wire["messages"][3]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(sent.starts_with("<mixdog-runtime kind=\"steering\">") && sent.ends_with(&format!("</mixdog-runtime>\n\n{TEXT}")), "{wire}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

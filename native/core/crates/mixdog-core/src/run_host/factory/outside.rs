@@ -178,7 +178,6 @@ fn append_text_to_input(input: &Value, extra: &str) -> Value {
     out
 }
 
-const TERMINAL_USER_STEER_LABEL: &str = "[User message received while you were working]";
 const TERMINAL_NOTIFICATION_LABEL: &str = "[Background task notification — from the runtime, not the user]";
 const TERMINAL_RUNTIME_META_LABEL: &str = "[Runtime notice — from the runtime, not the user]";
 
@@ -237,8 +236,6 @@ pub(super) fn input_from_steers(steers: &[SteerInput], extras: &[String]) -> Val
             Some(TERMINAL_NOTIFICATION_LABEL)
         } else if !is_typed_prompt(steer) {
             Some(TERMINAL_RUNTIME_META_LABEL)
-        } else if needs_labels {
-            Some(TERMINAL_USER_STEER_LABEL)
         } else {
             None
         };
@@ -248,7 +245,8 @@ pub(super) fn input_from_steers(steers: &[SteerInput], extras: &[String]) -> Val
             (None, Some(label)) => Some(label.to_owned()),
             (None, None) => None,
         };
-        match &steer.content {
+        let content = if is_typed_prompt(steer) { mixdog_agent::project::with_steering_note_value(&steer.content) } else { steer.content.clone() };
+        match &content {
             Value::String(text) => {
                 if !text.is_empty() {
                     let rendered = match header {
