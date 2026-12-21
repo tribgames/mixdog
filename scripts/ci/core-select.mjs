@@ -531,14 +531,17 @@ export function storeInputs({ root, crates, stage, paths = stagePaths(stage), pa
   return { built, inputs };
 }
 
-// dev-controls links session::tests and worktree_tests through test-support. For every other candidate,
-// dev-store.mjs must prove absence from Cargo's dep-info before the job may save under the reduced key.
+// dev-controls links session::tests (with its submodules in session/tests/) and worktree_tests through test-support, so
+// their contents stay in the dev key. For every other candidate, dev-store.mjs must prove absence from Cargo's dep-info before
+// the job may save under the reduced key.
+const DEV_LINKED_TESTS = 'native/core/crates/mixdog-core-session/src/session/tests/';
 export function devTestSource(path) {
   return (
     path.startsWith('native/core/crates/') &&
     path.endsWith('.rs') &&
     TEST_ONLY.test(path) &&
     path !== 'native/core/crates/mixdog-core-session/src/session/tests.rs' &&
+    !path.startsWith(DEV_LINKED_TESTS) &&
     path !== 'native/core/crates/mixdog-core-session/src/session/worktree_tests.rs'
   );
 }

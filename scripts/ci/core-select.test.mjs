@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { parse } from 'yaml';
 
-import { gateRunners, SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
+import { devTestSource, gateRunners, SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
 import { devStoreProblem } from './dev-store.mjs';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'core-select-')));
@@ -305,6 +305,11 @@ test('a dev key may omit test edits only when every cached program excludes thos
       name === 'mixdogd' ? rule('mixdog-cli/src/main.rs') : rule('mixdog-entry/src/main.rs', extra)
     );
   assert.equal(check('mixdog-core-session/src/session/tests.rs'), null);
+  // session::tests' submodules are linked too (run 50692425438 refused to save over approvals.rs): their contents stay keyed
+  const linked = 'mixdog-core-session/src/session/tests/approvals.rs';
+  assert.equal(check(linked), null);
+  assert.equal(devTestSource(`native/core/crates/${linked}`), false);
+  assert.equal(devTestSource('native/core/crates/mixdog-core-session/tests/it.rs'), true);
   assert.match(check('alpha/src/exec/tests.rs'), /mixdog reads native\/core\/crates\/alpha\/src\/exec\/tests\.rs/);
   assert.match(devStoreProblem(root, ['mixdogd'], () => ''), /missing main source/);
 });
