@@ -414,6 +414,11 @@ impl OauthModelCache {
     /// which no reader opens) proves nothing. The Codex backend lists what the reported client version unlocks, so a roster
     /// fetched for an older client (or one that recorded none) is stale (`fetchedForOlderClient`).
     pub async fn read_for(&self, identity: &RosterIdentity) -> Cached {
+        self.read_aged_for(identity).await.0
+    }
+
+    /// [`Self::read_for`], and when the roster it read was fetched (ms), for a file that says.
+    pub async fn read_aged_for(&self, identity: &RosterIdentity) -> (Cached, Option<u64>) {
         let key = roster_key(identity);
         // The key is known before the file is: the first listing of a roster has no file to read, and the readers must still
         // go by the account that listing is for once it has written one. The route's account changed: the lists kept for
@@ -426,7 +431,7 @@ impl OauthModelCache {
                 self.discard_others(key.as_deref()).await;
             }
         }
-        let Some(key) = key else { return Cached::Missing };
+        let Some(key) = key else { return (Cached::Missing, None) };
         self.read_key(&key, identity.client_version.as_deref()).await
     }
 
@@ -467,19 +472,19 @@ impl OauthModelCache {
         }
     }
 
-    async fn read_key(&self, key: &str, client_version: Option<&str>) -> Cached {
-        let Some(bytes) = self.read_bytes(self.path_of(key)).await else { return Cached::Missing };
+    async fn read_key(&self, key: &str, client_version: Option<&str>) -> (Cached, Option<u64>) {
+        let Some(bytes) = self.read_bytes(self.path_of(key)).await else { return (Cached::Missing, None) };
         let file = self.roster.keyed_file(key);
         let damaged = |why: &str| {
             let why = format!("{file} is damaged ({why}); fetching a new roster");
             tracing::warn!(provider = self.roster.provider(), "[{}] {why}", self.roster.provider());
             Cached::Damaged(why)
         };
-        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else { return damaged("not JSON") };
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else { return (damaged("not JSON"), None) };
         let (fetched_at, models) = match validated(&record, self.roster, key) {
             Ok(valid) => valid,
-            Err(Invalid::Missing) => return Cached::Missing,
-            Err(Invalid::Damaged(why)) => return damaged(why),
+            Err(Invalid::Missing) => return (Cached::Missing, None),
+            Err(Invalid::Damaged(why)) => return (damaged(why), None),
         };
         let rows: Vec<ModelRecord> = models.iter().filter_map(|row| self.roster.record_of(row)).collect();
         let older_client = if self.roster == Roster::Codex {
@@ -500,13 +505,14 @@ impl OauthModelCache {
                 sent.is_none_or(|sent| crate::client_versions::compare_semver(current, sent) == std::cmp::Ordering::Greater)
             })
         };
-        if (self.now_ms)() as f64 - fetched_at > self.roster.ttl_ms() {
+        let cached = if (self.now_ms)() as f64 - fetched_at > self.roster.ttl_ms() {
             Cached::Stale(rows)
         } else if older_client {
             Cached::OlderClient(rows)
         } else {
             Cached::Fresh(rows)
-        }
+        };
+        (cached, Some(fetched_at.max(0.0) as u64))
     }
 
     /// One fetch of the roster, coalesced per route and sampled identity key: callers that ask while one is in flight share

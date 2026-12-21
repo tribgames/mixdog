@@ -210,6 +210,18 @@ export function createSectionStore(source: SectionsSource): SectionStore {
   };
 }
 
+/** `listener` after each change of `section` past the store's first snapshot, which says how the section stands. */
+export function subscribeSectionChanges(store: SectionStore, section: string, listener: () => void): () => void {
+  let folded = false;
+  const fold = () => {
+    folded = true;
+  };
+  void store.ready().then(fold, fold);
+  return store.subscribe(section, () => {
+    if (folded) listener();
+  });
+}
+
 // ── The window's store ──
 
 let installed: SectionStore | undefined;

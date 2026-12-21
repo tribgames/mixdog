@@ -82,6 +82,53 @@ async fn a_snapshot_the_provider_listing_produced_reaches_the_rows() {
     assert_eq!(silent["autoEffortCapable"], json!(false));
 }
 
+/// The first read after a start is answered with the roster on disk, and asks the provider again itself when that roster aged.
+#[tokio::test]
+async fn the_first_read_after_a_start_asks_the_provider_of_an_aged_disk_roster_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counted(Arc<AtomicUsize>);
+    #[async_trait]
+    impl mixdog_core_api::domain::provider::ModelListing for Counted {
+        async fn list_models(&self) -> Result<Vec<mixdog_core_api::domain::provider::ModelRecord>, ProviderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(["old", "new"].map(mixdog_core_api::domain::provider::ModelRecord::new).to_vec())
+        }
+    }
+
+    const NOW: u64 = 10 * mixdog_ai::catalog::REVALIDATE_AFTER_MS;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let saved = vec![mixdog_ai::catalog::ModelRecord::new("deepseek".into(), "old")];
+    let source = ModelSource::new("deepseek".into(), Arc::new(Counted(asked.clone()))).with_saved_roster(saved, NOW - mixdog_ai::catalog::REVALIDATE_AFTER_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
+    let catalog = Arc::new(CatalogService::cold_start(CatalogSnapshot::default(), vec![source], metadata).await.with_clock(Arc::new(|| NOW)));
+    let (tx, mut changed) = tokio::sync::mpsc::unbounded_channel();
+    catalog.on_revalidated(move || tx.send(()).unwrap());
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let path = dir.path().join("mixdog-config.json");
+    std::fs::write(&path, serde_json::to_vec(&json!({ "agent": {} })).unwrap()).unwrap();
+    let (config, _) = Config::open(path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    let service = ModelListService {
+        catalog,
+        config,
+        primary_provider: Arc::new(|| "deepseek".to_owned()),
+        unsupported: Arc::new(UnsupportedEfforts::default()),
+        host: None,
+    };
+    let ids = |rows: Vec<Value>| {
+        let mut ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(service.rows(false, false).await.unwrap()), ["old"], "the read does not wait for the provider");
+    tokio::time::timeout(std::time::Duration::from_secs(10), changed.recv()).await.expect("the provider was not asked again").unwrap();
+    assert_eq!(ids(service.rows(false, false).await.unwrap()), ["new", "old"]);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
 struct NeverListed;
 
 /// The listing of a recorded load scenario: its rows as the provider's typed records, and, when the scenario says so,

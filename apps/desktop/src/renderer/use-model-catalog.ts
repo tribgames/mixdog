@@ -10,11 +10,12 @@ import {
   providerSetupStillCurrent,
   readProviderSetup,
   requestModelCatalog,
+  revalidateSharedModelCatalog,
   subscribeModelCatalogInvalidation,
 } from './model-catalog-cache';
 import { t } from './i18n';
 import { record } from './record-utils';
-import { type SectionStore, windowSectionStore } from './section-store';
+import { type SectionStore, subscribeSectionChanges, windowSectionStore } from './section-store';
 import { afterStartupReads } from './startup-reads';
 
 /** The settings value's `acpAgents` last seen by any picker of this window. */
@@ -277,7 +278,13 @@ export function useProviderModelCatalog({ load = true }: { load?: boolean } = {}
     if (!store) return;
     const follow = () => followAcpAgents(store);
     follow();
-    return store.subscribe('toolModules', follow);
+    const stopFollowing = store.subscribe('toolModules', follow);
+    // The core pushes its rows when a provider's listing changed them (a model released since the catalog was read).
+    const stopCatalog = subscribeSectionChanges(store, 'modelCatalog', revalidateSharedModelCatalog);
+    return () => {
+      stopFollowing();
+      stopCatalog();
+    };
   }, []);
 
   useDesktopProvidersRetry(state.desktopProvidersAway, invalidateSharedModelCatalogRequest);

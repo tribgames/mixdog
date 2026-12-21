@@ -319,6 +319,9 @@ pub const LIST_DEADLINE: Duration = Duration::from_secs(4);
 /// Backoff before a provider that failed is asked again by a non-forced
 /// refresh (`PROVIDER_CATALOG_RETRY_MS`).
 pub const RETRY_AFTER_MS: u64 = 30_000;
+/// How old the providers' answers a read is given may grow before that read has them asked again in the background
+/// ([`ProviderCatalog::claim_revalidation`]).
+pub const REVALIDATE_AFTER_MS: u64 = 5 * 60_000;
 
 /// Which providers a refresh asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -345,6 +348,7 @@ struct ListedAnswer {
     complete: bool,
     reason: Option<ProviderError>,
     saved: bool,
+    saved_at: Option<u64>,
     rest: Option<RosterRest>,
     on_published: Option<mixdog_core_api::domain::provider::RosterEffect>,
 }
@@ -356,6 +360,7 @@ impl From<super::sources::SourceListing> for ListedAnswer {
             complete: listed.complete,
             reason: listed.reason,
             saved: listed.saved,
+            saved_at: listed.saved_at,
             rest: listed.rest,
             on_published: listed.on_published,
         }
@@ -469,6 +474,8 @@ struct Landing {
     status: ProviderStatus,
     failed: Option<ProviderError>,
     saved: bool,
+    /// When the rows were fetched from the provider: now for its answer, the file's time for a saved roster.
+    fetched_at: u64,
     /// What the listing's adapter takes on with these rows, run only when this answer lands.
     effect: Option<mixdog_core_api::domain::provider::RosterEffect>,
 }
@@ -479,6 +486,9 @@ struct Board {
     current: Arc<ArcSwap<CatalogSnapshot>>,
     epoch: Arc<AtomicU64>,
     publish_lock: Arc<Mutex<Landed>>,
+    /// Per provider, when the rows it shows were fetched from it.
+    fetched: Arc<Mutex<HashMap<ProviderId, u64>>>,
+    rows_changed: Arc<arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>>,
 }
 
 pub struct ProviderCatalog {
@@ -497,6 +507,12 @@ pub struct ProviderCatalog {
     now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// Told when a late listing was published ([`Self::on_late_answer`]).
     landed: Arc<arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>>,
+    /// Per provider, when the rows it shows were fetched from it ([`Board::fetched`]).
+    fetched: Arc<Mutex<HashMap<ProviderId, u64>>>,
+    /// Told when a listing no reader waited for changed the rows ([`Self::on_rows_changed`]).
+    rows_changed: Arc<arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>>,
+    /// When a revalidation was last claimed on the catalog's clock.
+    revalidated: Mutex<Option<u64>>,
     /// Test-only seam: runs after a listing is spawned and before the caller polls its deadline, standing in for a
     /// caller descheduled there while another worker runs the listing.
     #[cfg(test)]
@@ -625,6 +641,34 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no other listing was started");
     }
 
+    /// A listing that lands behind its refresh, or the retry of a failed one, tells the readers of the rows when it changed
+    /// them and only then.
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_no_reader_waited_for_tells_a_change_of_the_rows_and_nothing_else() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let catalog = clocked(&clock);
+        let told = Arc::new(AtomicU64::new(0));
+        let count = told.clone();
+        catalog.on_rows_changed(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let (late, _) = slow("late", Some(LIST_DEADLINE + Duration::from_secs(1)));
+        for _ in ["new rows", "the same rows"] {
+            catalog.refresh(std::slice::from_ref(&late)).await;
+            mixdog_rt::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(catalog.snapshot().models_of(&"late".into()).len(), 1);
+            assert_eq!(told.load(Ordering::SeqCst), 1);
+        }
+
+        let (ids, fail) = (Arc::new(Mutex::new(vec!["m"])), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        let retried = [ModelSource::new("retried".into(), Arc::new(Shifting { ids, fail: fail.clone(), calls: Arc::default() }))];
+        catalog.refresh(&retried).await;
+        clock.store(RETRY_AFTER_MS, Ordering::SeqCst);
+        fail.store(false, Ordering::SeqCst);
+        catalog.refresh_claimed(&catalog.claim_overdue(&retried)).await;
+        assert_eq!(told.load(Ordering::SeqCst), 2, "the retry's rows");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_overdue_failure_is_claimed_once_and_its_retry_time_moves_ahead() {
         let clock = Arc::new(AtomicU64::new(0));
@@ -642,6 +686,114 @@ mod tests {
         catalog.refresh_claimed(&claimed).await;
         assert_eq!(bad_calls.load(Ordering::SeqCst), 2);
         assert!(catalog.snapshot().retry_at().is_some_and(|at| at > RETRY_AFTER_MS), "the retry time handed out is ahead of now");
+    }
+
+    /// Lists the ids it holds now, or fails while `fail` is set; counts the calls.
+    struct Shifting {
+        ids: Arc<Mutex<Vec<&'static str>>>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<AtomicU64>,
+    }
+
+    #[async_trait]
+    impl ModelListing for Shifting {
+        async fn list_models(&self) -> Result<Vec<ListedRecord>, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent));
+            }
+            Ok(self.ids.lock().unwrap().iter().map(|id| ListedRecord::new(*id)).collect())
+        }
+    }
+
+    struct Revalidated {
+        catalog: ProviderCatalog,
+        clock: Arc<AtomicU64>,
+        sources: [ModelSource; 1],
+        ids: Arc<Mutex<Vec<&'static str>>>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<AtomicU64>,
+        told: Arc<AtomicU64>,
+    }
+
+    /// A catalog listed once with `claude-opus-5-5` fetched just now, whose revalidation clock the first read started.
+    async fn listed_once() -> Revalidated {
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let catalog = clocked(&clock);
+        let told = Arc::new(AtomicU64::new(0));
+        catalog.on_late_answer({
+            let told = told.clone();
+            move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (ids, fail, calls) = (Arc::new(Mutex::new(vec!["claude-opus-5-5"])), Arc::default(), Arc::new(AtomicU64::new(0)));
+        let source = ModelSource::new("anthropic".into(), Arc::new(Shifting { ids: ids.clone(), fail: Arc::clone(&fail), calls: calls.clone() }));
+        let sources = [source];
+        catalog.refresh(&sources).await;
+        assert!(catalog.claim_revalidation(&sources).is_empty(), "rows fetched just now are not asked again on the first read");
+        Revalidated { catalog, clock, sources, ids, fail, calls, told }
+    }
+
+    fn listed_ids(catalog: &ProviderCatalog) -> Vec<String> {
+        catalog.snapshot().models_of(&"anthropic".into()).iter().map(|r| r.id.clone()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_roster_read_from_disk_is_revalidated_by_the_first_read_that_finds_it_aged() {
+        let clock = Arc::new(AtomicU64::new(10 * REVALIDATE_AFTER_MS));
+        let catalog = clocked(&clock);
+        let (ids, calls) = (Arc::new(Mutex::new(vec!["claude-opus-5-5", "claude-opus-5-6"])), Arc::new(AtomicU64::new(0)));
+        let four_minutes_ago = clock.load(Ordering::SeqCst) - 4 * 60_000;
+        let sources = [ModelSource::new("anthropic".into(), Arc::new(Shifting { ids, fail: Arc::default(), calls: calls.clone() }))
+            .with_saved_roster(vec![ModelRecord::new("anthropic".into(), "claude-opus-5-5")], four_minutes_ago)];
+        catalog.refresh(&sources).await;
+        assert!(catalog.claim_revalidation(&sources).is_empty(), "a roster fetched within the age is not asked again");
+        clock.fetch_add(60_000 - 1, Ordering::SeqCst);
+        assert!(catalog.claim_revalidation(&sources).is_empty());
+
+        clock.fetch_add(1, Ordering::SeqCst);
+        let claimed = catalog.claim_revalidation(&sources);
+        assert_eq!(claimed.len(), 1, "the reads that asked nothing did not put it off");
+        assert!(catalog.claim_revalidation(&sources).is_empty(), "once");
+        assert!(catalog.revalidate(&claimed).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(listed_ids(&catalog), ["claude-opus-5-5", "claude-opus-5-6"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_aged_catalog_is_revalidated_once_in_the_background_and_the_new_model_lands() {
+        let r = listed_once().await;
+        *r.ids.lock().unwrap() = vec!["claude-opus-5-5", "claude-opus-5-6"];
+        r.clock.fetch_add(REVALIDATE_AFTER_MS, Ordering::SeqCst);
+        let claimed = r.catalog.claim_revalidation(&r.sources);
+        assert_eq!(claimed.len(), 1);
+        assert!(r.catalog.claim_revalidation(&r.sources).is_empty(), "a second read while one is claimed asks nothing");
+        assert!(r.catalog.revalidate(&claimed).await, "the rows changed");
+        assert_eq!(r.calls.load(Ordering::SeqCst), 2, "exactly one more listing");
+        assert_eq!(listed_ids(&r.catalog), ["claude-opus-5-5", "claude-opus-5-6"]);
+        assert_eq!(r.told.load(Ordering::SeqCst), 1, "the readers were told");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fresh_catalog_is_not_revalidated() {
+        let r = listed_once().await;
+        r.clock.fetch_add(REVALIDATE_AFTER_MS - 1, Ordering::SeqCst);
+        assert!(r.catalog.claim_revalidation(&r.sources).is_empty());
+        assert_eq!(r.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_revalidation_keeps_the_rows_and_says_nothing() {
+        let r = listed_once().await;
+        r.fail.store(true, Ordering::SeqCst);
+        r.clock.fetch_add(REVALIDATE_AFTER_MS, Ordering::SeqCst);
+        let claimed = r.catalog.claim_revalidation(&r.sources);
+        assert!(!r.catalog.revalidate(&claimed).await);
+        assert_eq!(r.calls.load(Ordering::SeqCst), 2, "the provider was asked");
+        assert_eq!(listed_ids(&r.catalog), ["claude-opus-5-5"]);
+        assert_eq!(r.catalog.snapshot().status.get(&ProviderId::from("anthropic")), Some(&ProviderStatus::Ok), "no failure is shown");
+        assert_eq!(r.told.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -796,7 +948,7 @@ mod tests {
     }
 
     fn whole(rows: Vec<ModelRecord>, saved: bool) -> crate::catalog::SourceListing {
-        crate::catalog::SourceListing { rows, complete: true, reason: None, saved, rest: None, on_published: None }
+        crate::catalog::SourceListing { rows, complete: true, reason: None, saved, saved_at: None, rest: None, on_published: None }
     }
 
     fn failed(kind: ErrorKind, message: &str, answered: bool) -> Listing {
@@ -990,6 +1142,9 @@ impl ProviderCatalog {
             flights: Arc::default(),
             now_ms: Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)),
             landed: Arc::default(),
+            fetched: Arc::default(),
+            rows_changed: Arc::default(),
+            revalidated: Mutex::new(None),
             #[cfg(test)]
             after_spawn: None,
         }
@@ -999,6 +1154,16 @@ impl ProviderCatalog {
     /// published it missing: its readers are told as a refresh's are.
     pub fn on_late_answer(&self, landed: impl Fn() + Send + Sync + 'static) {
         self.landed.store(Some(Arc::new(Box::new(landed))));
+    }
+
+    /// Binds what is told when a listing no reader waited for changed the rows.
+    pub fn on_rows_changed(&self, told: impl Fn() + Send + Sync + 'static) {
+        self.rows_changed.store(Some(Arc::new(Box::new(told))));
+    }
+
+    /// Tells the bound readers when the rows are other ones than at `before`.
+    pub(super) fn tell_rows_changed_since(&self, before: &CatalogSnapshot) {
+        self.board().tell_rows_changed_since(before);
     }
 
     /// Replaces the wall clock that stamps `retry_at` (tests).
@@ -1153,11 +1318,66 @@ impl ProviderCatalog {
     /// Lists the providers [`Self::claim_overdue`] claimed; their answer is told to the readers as a late answer is.
     pub async fn refresh_claimed(&self, claimed: &[ModelSource]) {
         let listed = self.list_all(claimed, Ask::All).await;
+        let before = self.snapshot();
         if self.publish_told(listed).1
             && let Some(landed) = self.landed.load_full()
         {
             landed();
         }
+        self.tell_rows_changed_since(&before);
+    }
+
+    /// Claims the providers of `sources` that answered and whose rows were fetched [`REVALIDATE_AFTER_MS`] ago or longer (a
+    /// roster read from disk keeps the time it was fetched), to be asked again in the background; a claim is followed by no
+    /// other for that long. A provider revalidated on open, or one still failing (its retry is [`Self::claim_overdue`]'s),
+    /// is not claimed.
+    pub fn claim_revalidation(&self, sources: &[ModelSource]) -> Vec<ModelSource> {
+        let now = (self.now_ms)();
+        let aged = |at: u64| now.saturating_sub(at) >= REVALIDATE_AFTER_MS;
+        let mut last = self.revalidated.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.is_some_and(|at| !aged(at)) {
+            return Vec::new();
+        }
+        let current = self.current.load();
+        let fetched = self.fetched.lock().unwrap_or_else(PoisonError::into_inner);
+        let claimed: Vec<ModelSource> = sources
+            .iter()
+            .filter(|s| !Self::revalidates_on_open(s) && matches!(current.status.get(s.provider()), Some(ProviderStatus::Ok)))
+            .filter(|s| fetched.get(s.provider()).is_some_and(|at| aged(*at)))
+            .cloned()
+            .map(ModelSource::revalidating)
+            .collect();
+        if !claimed.is_empty() {
+            *last = Some(now);
+        }
+        claimed
+    }
+
+    /// Asks the providers [`Self::claim_revalidation`] claimed again. Only a provider's own complete answer lands, whenever
+    /// it comes: a failure, a deadline, an offline floor or a seed keeps the rows shown and says nothing. Whether the rows
+    /// changed; the readers are told as of a late answer when they did.
+    pub async fn revalidate(&self, claimed: &[ModelSource]) -> bool {
+        let provider_answered = |listing: &Listing| matches!(listing, Ok(answer) if answer.complete && answer.reason.is_none());
+        let before = self.snapshot();
+        let mut listed = self.list_all(claimed, Ask::All).await;
+        let (epoch, late) = (listed.epoch, std::mem::take(&mut listed.late));
+        listed.entries.retain(|(_, (_, listing), _)| provider_answered(listing));
+        if !listed.entries.is_empty() {
+            self.publish_told(listed);
+        }
+        let board = self.board();
+        for (source, work) in late {
+            let (place, listing) = work.await;
+            if provider_answered(&listing) {
+                board.publish(Listed::one(epoch, source.provider().clone(), (place, listing), (self.now_ms)()), false);
+            }
+        }
+        let changed = before.models != self.snapshot().models;
+        if changed && let Some(landed) = self.landed.load_full() {
+            landed();
+        }
+        board.tell_rows_changed_since(&before);
+        changed
     }
 
     /// Lists every source concurrently and publishes one new snapshot. A
@@ -1181,7 +1401,13 @@ impl ProviderCatalog {
     }
 
     fn board(&self) -> Board {
-        Board { current: self.current.clone(), epoch: self.epoch.clone(), publish_lock: self.publish_lock.clone() }
+        Board {
+            current: self.current.clone(),
+            epoch: self.epoch.clone(),
+            publish_lock: self.publish_lock.clone(),
+            fetched: self.fetched.clone(),
+            rows_changed: self.rows_changed.clone(),
+        }
     }
 
     /// Publishes the refresh, then each listing it stopped waiting for when that one lands, after the refresh's own
@@ -1211,25 +1437,28 @@ impl ProviderCatalog {
     fn publish_later(&self, epoch: u64, source: ModelSource, late: Late) {
         let (board, now_ms, landed) = (self.board(), self.now_ms.clone(), self.landed.clone());
         tokio::spawn(async move {
-            let tell = |published: bool| {
+            let publish = |listed: Listed, late: bool| {
+                let before = board.current.load_full();
+                let (outcome, published) = board.publish(listed, late);
                 if let Some(landed) = landed.load_full().filter(|_| published) {
                     landed();
                 }
+                board.tell_rows_changed_since(&before);
+                outcome
             };
             let provider = source.provider().clone();
             let (rest, place) = match late {
                 Late::Answer(work) => {
                     let (place, listing) = work.await;
                     let rest = listing.as_ref().ok().and_then(|listed| listed.rest.clone());
-                    let (outcome, published) = board.publish(Listed::one(epoch, provider.clone(), (place, listing), now_ms()), true);
-                    tell(published);
+                    let outcome = publish(Listed::one(epoch, provider.clone(), (place, listing), now_ms()), true);
                     let Some(rest) = rest.filter(|_| outcome.refreshed.contains(&provider)) else { return };
                     (rest, place)
                 }
                 Late::Rest(rest, place) => (rest, place),
             };
             let Some(whole) = source.completed(&rest).await else { return };
-            tell(board.publish(Listed::one(epoch, provider, (place, Ok(whole.into())), now_ms()), false).1);
+            publish(Listed::one(epoch, provider, (place, Ok(whole.into())), now_ms()), false);
         });
     }
 
@@ -1280,6 +1509,14 @@ impl ProviderCatalog {
 }
 
 impl Board {
+    fn tell_rows_changed_since(&self, before: &CatalogSnapshot) {
+        if before.models != self.current.load().models
+            && let Some(told) = self.rows_changed.load_full()
+        {
+            told();
+        }
+    }
+
     /// `late`: one listing that landed after its refresh published it missing; it replaces only that missing answer,
     /// never a status published since. Per provider, a result lands only while no result obtained after it has landed,
     /// and a saved roster read, which is no answer of the provider, only where no reason stands. Each result that lands
@@ -1308,7 +1545,8 @@ impl Board {
                     } else {
                         ProviderStatus::Stale { retry_at, reason: listed.reason.as_ref().map(|error| ListingReason::answered(provider.as_str(), error)) }
                     };
-                    Landing { provider, place, rows: Some(listed.rows), status, failed: None, saved: listed.saved, effect: listed.on_published }
+                    let fetched_at = listed.saved_at.filter(|_| listed.saved).unwrap_or(ended_at);
+                    Landing { provider, place, rows: Some(listed.rows), status, failed: None, saved: listed.saved, fetched_at, effect: listed.on_published }
                 }
                 Err(Unlisted { error, answered }) => {
                     let reason = if answered {
@@ -1323,6 +1561,7 @@ impl Board {
                         status: ProviderStatus::Missing { retry_at, reason },
                         failed: Some(error),
                         saved: false,
+                        fetched_at: ended_at,
                         effect: None,
                     }
                 }
@@ -1353,6 +1592,9 @@ impl Board {
             // The adapter's state is the published roster's: taken on here, in landing order, and nowhere else.
             if let Some(effect) = answer.effect {
                 effect.run();
+            }
+            if answer.rows.is_some() {
+                self.fetched.lock().unwrap_or_else(PoisonError::into_inner).insert(answer.provider.clone(), answer.fetched_at);
             }
             if let Some(rows) = answer.rows
                 && models.get(&answer.provider).is_none_or(|prev| prev.as_slice() != rows.as_slice())

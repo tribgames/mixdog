@@ -154,6 +154,33 @@ async fn a_load_that_adopts_other_rows_publishes_nothing_until_a_trigger() {
     sync.task.await.unwrap();
 }
 
+/// The 24 h catalog refresh pushes the rows it changed, as a background revalidation does, and nothing when it changed none.
+#[tokio::test(start_paused = true)]
+async fn the_timed_catalog_refresh_publishes_the_rows_it_changed_and_nothing_else() {
+    let rig = rig(&custom_discovery(), &seeds(), false).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_config, changes) = tokio::sync::watch::channel(0);
+    let feed = ModelCatalogFeed::start(rig.service.clone(), Arc::new(Channel(tx)), changes);
+    let service = rig.service.clone();
+    rig.readiness.bind_invalidation(Arc::new(FeedToldDrop { drop: Arc::new(move || service.invalidate()), feed: feed.clone() })).is_ok().then_some(()).unwrap();
+    rig.catalog.on_revalidated(move || feed.revalidated());
+    assert_eq!(ids(&rig.service.rows(false, false).await.unwrap()), ["disc-a", "disc-c", "m1"]);
+    rig.readiness.settle_refreshes().await;
+    // Past the interval, so the timer due at its end has run.
+    let day = mixdog_ai::catalog::CATALOG_REFRESH_INTERVAL + std::time::Duration::from_secs(1);
+
+    tokio::time::sleep(day).await;
+    assert_eq!(rig.readiness.catalog_timer_fires(), 1);
+    tokio::time::sleep(day / 2).await;
+    assert!(rx.try_recv().is_err(), "neither the startup refresh nor a timed one that changed nothing publishes");
+
+    rig.serve(&json!({ "/c/v1/models": { "object": "list", "data": [{ "id": "disc-a", "object": "model" }, { "id": "disc-z", "object": "model" }] } }));
+    tokio::time::sleep(day).await;
+    assert_eq!(rig.readiness.catalog_timer_fires(), 2);
+    assert_eq!(rx.try_recv().expect("the changed rows were not published"), ["disc-a", "disc-z", "m1"]);
+    assert!(rx.try_recv().is_err(), "once");
+}
+
 /// A change that arrives after the sync subscribed and before its first load is taken in by that load alone: neither the
 /// config's tick nor a credential touch is left for the loop, which would rebuild, publish and count the same change again.
 #[tokio::test]

@@ -636,6 +636,39 @@ async fn a_read_past_a_failed_providers_retry_time_asks_it_once_without_waiting(
     rig.gate.send_replace(true);
 }
 
+/// A quick read of a loaded catalog answers as the full catalog, so no full read follows it: it asks the aged providers again
+/// itself, once per age, and answers without waiting for them.
+#[tokio::test]
+async fn a_quick_read_of_a_loaded_catalog_asks_an_aged_provider_again_once() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let now = clock.clone();
+    let rig = rig_on(&custom_discovery(), &seeds(), false, Some(Arc::new(move || now.load(Ordering::SeqCst)))).await;
+    let (tx, mut changed) = tokio::sync::mpsc::unbounded_channel();
+    rig.catalog.on_revalidated(move || tx.send(()).unwrap());
+    rig.service.rows(false, false).await.unwrap();
+    rig.readiness.settle_refreshes().await;
+    rig.service.rows(false, false).await.unwrap();
+    let ids = |rows: Vec<Value>| rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let quick = rig.service.rows(false, true).await.unwrap();
+    assert!(quick.iter().all(|row| row["catalogComplete"] == true), "no full read follows: {quick:?}");
+    assert_eq!(ids(quick), ["disc-a", "disc-c", "m1"]);
+    let asked = rig.hits.load(Ordering::SeqCst);
+
+    rig.serve(&json!({ "/c/v1/models": { "object": "list", "data": [{ "id": "disc-a", "object": "model" }, { "id": "disc-z", "object": "model" }] } }));
+    clock.fetch_add(mixdog_ai::catalog::REVALIDATE_AFTER_MS, Ordering::SeqCst);
+    rig.gate.send_replace(false);
+    for _ in 0..2 {
+        let held = tokio::time::timeout(Duration::from_secs(10), rig.service.rows(false, true)).await.expect("a quick read waited for the listing");
+        assert_eq!(ids(held.unwrap()), ["disc-a", "disc-c", "m1"]);
+    }
+    rig.gate.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(10), changed.recv()).await.expect("the provider was not asked again").unwrap();
+    assert_eq!(rig.hits.load(Ordering::SeqCst), asked + 1, "once for both reads");
+    assert_eq!(ids(rig.service.rows(false, false).await.unwrap()), ["disc-a", "disc-z", "m1"]);
+}
+
 #[tokio::test]
 async fn an_undisturbed_warm_load_fills_the_cache() {
     let rig = warm_parked().await;

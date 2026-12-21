@@ -170,6 +170,25 @@ impl CatalogService {
         }
     }
 
+    /// Binds what is told when a listing no reader waited for changed the rows: a background revalidation, the 24 h refresh,
+    /// or a listing that landed after its refresh.
+    pub fn on_revalidated(&self, told: impl Fn() + Send + Sync + 'static) {
+        self.catalog.on_rows_changed(told);
+    }
+
+    /// A read of the listed catalog: the providers whose answers grew older than [`super::store::REVALIDATE_AFTER_MS`] are
+    /// asked again in the background, the read keeps the rows it has, and the change is told once it lands.
+    pub fn revalidate_aged(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let claimed = self.catalog.claim_revalidation(&self.sources());
+        if claimed.is_empty() {
+            return None;
+        }
+        let catalog = self.catalog.clone();
+        Some(mixdog_rt::spawn("catalog.revalidate", mixdog_rt::TaskClass::Work, async move {
+            catalog.revalidate(&claimed).await;
+        }))
+    }
+
     /// `reg().getProvider(name)`; `None` when none is registered (or none is bound).
     pub(super) fn route_provider(&self, name: &str) -> Option<RouteProvider> {
         (self.providers.load().as_ref()?)(name)

@@ -2515,6 +2515,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         state.publisher.clone(),
         provider_sync.applied.clone(),
     );
+    b.catalog.on_revalidated({
+        let feed = Arc::downgrade(&model_catalog);
+        move || {
+            if let Some(feed) = feed.upgrade() {
+                feed.revalidated();
+            }
+        }
+    });
     let web_search_models = Arc::new(mixdog_core_domains::domains::ai_admin::web_search_models::WebSearchModelsService::new(
         b.catalog.clone(),
         config.clone(),

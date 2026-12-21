@@ -1,10 +1,11 @@
 //! The `modelCatalog` section (`model/catalog/updated`): the `model/list` rows, pushed when a trigger changes them.
 //!
 //! Triggers: the readiness' invalidation (the rows are loaded again; not the one a settled startup catalog refresh
-//! makes, see [`FeedToldDrop`]) and a stored config change that leaves `providers` alone (the rows are read again
-//! when they were loaded). A change of the stored providers waits for its invalidation. Rows equal to the published
-//! ones publish nothing, and a catalog load that completes on its own publishes nothing: the rows go out at the
-//! next trigger.
+//! makes, see [`FeedToldDrop`]), a stored config change that leaves `providers` alone (the rows are read again when they
+//! were loaded), and a listing no reader waited for that changed the rows (a background revalidation, the 24 h refresh, one
+//! that landed after its refresh: they are loaded again). A change of the stored providers waits for its invalidation. Rows
+//! equal to the published ones publish nothing, and a catalog load that completes on its own publishes nothing: the rows go
+//! out at the next trigger.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -87,6 +88,12 @@ impl ModelCatalogFeed {
     /// `invalidateProviderCaches` ran: the rows may have moved, and the catalog has to be loaded again to say.
     pub fn invalidated(&self) {
         self.invalidations.fetch_add(1, Ordering::SeqCst);
+        self.reload.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
+    /// A listing no reader waited for changed the catalog's rows: they are loaded again and pushed.
+    pub fn revalidated(&self) {
         self.reload.store(true, Ordering::SeqCst);
         self.wake.notify_one();
     }

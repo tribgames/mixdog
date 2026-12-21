@@ -8,8 +8,10 @@ import {
 } from './desktop-provider-retry';
 import {
   fetchProviderModels,
+  forgetProviderModels,
   invalidateSharedModelCatalogRequest,
   partialModelCatalogExpiry,
+  subscribeModelRowsReread,
 } from './model-catalog-cache';
 import { invalidateWorkflowOptions } from './workflow-options-cache';
 
@@ -24,7 +26,7 @@ import { canonicalJson } from '../shared/remote-view-resume';
 import { record, rows } from './record-utils';
 import { errorMessage } from './editor-pane-session-errors';
 import { awaitEntry, readHeldCapability, sectionSourceOf } from './section-capabilities';
-import { sectionStoreFor } from './section-store';
+import { sectionStoreFor, subscribeSectionChanges } from './section-store';
 import type { RecordValue } from './desktop-types';
 
 type SidebarReferenceApi = Partial<
@@ -204,11 +206,21 @@ let followedSections: (() => void) | undefined;
 /** A pushed section that changed makes the reference keys read from it untrue: they are read again from the store. */
 function followPushedSections(api: SidebarReferenceApi | undefined): void {
   followedSections?.();
-  followedSections = undefined;
+  const stops = [subscribeModelRowsReread(rereadModelRows)];
+  followedSections = () => {
+    for (const stop of stops) stop();
+  };
   const store = sectionStoreFor(api);
   if (!store) return;
-  const stops = Object.entries(SECTION_OF).map(([key, section]) =>
-    store.subscribe(section as string, () => invalidateKeys([key as SidebarReferenceKey], false))
+  for (const [key, section] of Object.entries(SECTION_OF)) {
+    stops.push(store.subscribe(section as string, () => invalidateKeys([key as SidebarReferenceKey], false)));
+  }
+  // The model rows are read by request; the core's push says they changed.
+  stops.push(
+    subscribeSectionChanges(store, 'modelCatalog', () => {
+      if (api) forgetProviderModels(api);
+      rereadModelRows();
+    })
   );
   // An external agent's models come and go with its readiness, which the core announces only in the settings value.
   let heldAcpAgents: string | undefined;
@@ -221,9 +233,6 @@ function followPushedSections(api: SidebarReferenceApi | undefined): void {
   };
   followAcpAgents();
   stops.push(store.subscribe('toolModules', followAcpAgents));
-  followedSections = () => {
-    for (const stop of stops) stop();
-  };
 }
 
 interface CacheEntry {
@@ -439,17 +448,27 @@ export function useProviderModelsSync(api: Parameters<typeof subscribeProviderMo
   useEffect(() => subscribeProviderModelsSync(api), [api]);
 }
 
-function invalidateKeys(keys: readonly SidebarReferenceKey[], notifyMain: boolean): void {
-  // Only a server window must bypass the daemon's proxied provider cache.
-  const forced = isSshConnectionWindow();
+function markKeysUntrue(keys: readonly SidebarReferenceKey[]): void {
   for (const key of keys) {
-    if (forced) forcedKeys.add(key);
     bumpGeneration(key);
     const entry = entries.get(key);
     if (entry) entry.invalid = true;
     // An explicit truth change outranks the failure backoff: retry at once.
     failures.delete(key);
   }
+}
+
+/** The catalog's rows changed while the providers did not: only the held model rows are read again. The route picker
+ *  follows the same change itself, so its shared catalog is not retired as a provider change does. */
+function rereadModelRows(): void {
+  markKeysUntrue(['quickProviderModels']);
+  scheduleInvalidationNotice(['quickProviderModels']);
+}
+
+function invalidateKeys(keys: readonly SidebarReferenceKey[], notifyMain: boolean): void {
+  // Only a server window must bypass the daemon's proxied provider cache.
+  if (isSshConnectionWindow()) for (const key of keys) forcedKeys.add(key);
+  markKeysUntrue(keys);
   // The route picker keeps its own day-long catalog share, outside these
   // entries. A provider change retires that snapshot too, otherwise a newly
   // connected provider stays missing from the picker until the app restarts.

@@ -5,8 +5,8 @@
   },
   "anthropic": [
     {
-      "id": "claude-opus-5-5",
-      "name": "Claude Opus 5.5",
+      "id": "claude-opus-5-6",
+      "name": "Claude Opus 5.6",
       "family": "opus",
       "contextWindow": 1000000
     },
@@ -17,8 +17,8 @@
       "contextWindow": 1000000
     },
     {
-      "id": "claude-sonnet-5-5",
-      "name": "Claude Sonnet 5.5",
+      "id": "claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
       "family": "sonnet",
       "contextWindow": 1000000
     }

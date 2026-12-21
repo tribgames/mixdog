@@ -471,6 +471,24 @@ export function fetchProviderModels(
   return request;
 }
 
+/** Neither the rows held for a plain read nor one still on its way answers for rows that changed since. */
+export function forgetProviderModels(api: object): void {
+  PROVIDER_MODEL_FETCHES.delete(api);
+}
+
+const modelRowsListeners = new Set<() => void>();
+
+/** `listener` after the window read the catalog again behind rows it held: a revalidation of the shared catalog, or a
+ *  forced Model management read. An invalidation is told apart (`subscribeModelCatalogInvalidation`). */
+export function subscribeModelRowsReread(listener: () => void): () => void {
+  modelRowsListeners.add(listener);
+  return () => void modelRowsListeners.delete(listener);
+}
+
+function tellModelRowsReread(): void {
+  for (const listener of [...modelRowsListeners]) listener();
+}
+
 // The settings sweep and manual refresh share the last usable rows, including
 // when the Models page is closed. Keep them separate from the picker's
 // provisional quick answers, which cannot establish removals.
@@ -556,6 +574,11 @@ export function readModelManagementCatalog(api: ModelManagementApi, force: boole
     cache.models = reconciled;
     cache.state = Array.isArray(payload.completeProviders) ? { complete, failed } : undefined;
     for (const listener of cache.listeners) listener();
+    if (force) {
+      // Rows read past the plain read's hold leave that one with the older ones.
+      if (Array.isArray(rows)) forgetProviderModels(api);
+      tellModelRowsReread();
+    }
     return reconciled;
   });
   cache.pending = { generation, force, result: issued };
@@ -730,11 +753,66 @@ export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest 
   const scope = catalogStorageScope();
   const current = sharedModelCatalogRequest;
   if (current && current.api === api && current.scope === scope && Date.now() < current.expiresAt) {
+    const aged = Date.now() - current.startedAt >= SHARED_MODEL_CATALOG_REVALIDATE_MS;
+    if (current.settled && aged && !revalidatingModelCatalog) readModelCatalogBehind(current);
     return current;
   }
+  // Asked now, this request answers for every change of the rows so far.
+  modelCatalogReadOwed = false;
   const forceSetup = forceNextCatalog;
   forceNextCatalog = false;
-  const generation = ++catalogGeneration;
+  const request = startModelCatalogRequest(api, scope, ++catalogGeneration, forceSetup);
+  sharedModelCatalogRequest = request;
+  return request;
+}
+
+/** The age past which a read of the shared catalog is answered with it and has it read again behind it. */
+export const SHARED_MODEL_CATALOG_REVALIDATE_MS = 5 * 60_000;
+let revalidatingModelCatalog: SharedModelCatalogRequest | null = null;
+/** The rows changed after a read of the held catalog began: one more is owed once no read of it is on its way. */
+let modelCatalogReadOwed = false;
+
+/** The rows changed at the core: the shared catalog is read again behind the one held, once a read of it already on its
+ *  way settles. Calls until then come to one read. Nothing to do while no catalog is held. */
+export function revalidateSharedModelCatalog(): void {
+  const held = sharedModelCatalogRequest;
+  if (!held) return;
+  forgetProviderModels(held.api);
+  modelCatalogReadOwed = true;
+  queueMicrotask(readOwedModelCatalog);
+}
+
+function readOwedModelCatalog(): void {
+  const held = sharedModelCatalogRequest;
+  if (!modelCatalogReadOwed || !held?.settled || revalidatingModelCatalog) return;
+  modelCatalogReadOwed = false;
+  readModelCatalogBehind(held);
+}
+
+/** Reads the shared catalog again behind `held`, which stays the answer until the new catalog lands: then the readers are
+ *  told and take it in place. A read that fails or answers nothing keeps the held one and says nothing. */
+function readModelCatalogBehind(held: SharedModelCatalogRequest): void {
+  if (held.scope !== catalogStorageScope()) return;
+  const next = startModelCatalogRequest(held.api, held.scope, catalogGeneration, false);
+  revalidatingModelCatalog = next;
+  void Promise.allSettled([next.full, next.setup]).then(([full, setup]) => {
+    revalidatingModelCatalog = null;
+    const answered = full.status === 'fulfilled' && full.value.length > 0 && setup.status === 'fulfilled';
+    if (answered && sharedModelCatalogRequest === held && next.isCurrent()) {
+      sharedModelCatalogRequest = next;
+      notifyModelCatalogListeners();
+      tellModelRowsReread();
+    }
+    readOwedModelCatalog();
+  });
+}
+
+function startModelCatalogRequest(
+  api: DesktopApi,
+  scope: string,
+  generation: number,
+  forceSetup: boolean
+): SharedModelCatalogRequest {
   const isCurrent = () => generation === catalogGeneration && scope === catalogStorageScope();
   const quick = fetchProviderModels(api, { quick: true }).then(normalizeModelCatalog);
   const quickSettled = quick.catch(() => []);
@@ -762,9 +840,9 @@ export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest 
     full,
     setup,
   };
-  sharedModelCatalogRequest = request;
   void Promise.allSettled([full, setup]).then(() => {
     request.settled = true;
+    readOwedModelCatalog();
   });
   // Eviction rides a DERIVED promise: the caller still receives the original
   // rejection, and the derived one is handled so nothing reports unhandled.

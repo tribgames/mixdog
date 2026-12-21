@@ -107,6 +107,7 @@ pub use store::ProviderCatalog;
 pub use store::ProviderModels;
 pub use store::ProviderStatus;
 pub use store::RETRY_AFTER_MS;
+pub use store::REVALIDATE_AFTER_MS;
 pub use store::RefreshOutcome;
 pub use traits::CatalogTraits;
 pub use traits::ModelTraits;

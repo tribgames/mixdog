@@ -472,7 +472,7 @@ impl ModelListService {
                     });
                 }
                 if quick {
-                    ask_overdue_non_codex(&self.catalog);
+                    ask_in_background(&self.catalog);
                     true
                 } else {
                     // The one load in flight is joined, never raced (`startSharedLoad`); a read that finds none starts it.
@@ -491,7 +491,7 @@ impl ModelListService {
             }
             None => {
                 if !force && quick && self.cache_loaded() {
-                    ask_overdue_non_codex(&self.catalog);
+                    ask_in_background(&self.catalog);
                 } else {
                     self.ready(force, provider).await;
                 }
@@ -652,19 +652,24 @@ fn collect_picker_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot, mut
     }
     rows
 }
-/// The listings a load asks for: every due provider on an unloaded cache, else the overdue ones in the background and a
-/// revalidation on open. The load's rows go to the route memo while `current` holds (`catalog-load.mjs` `remember`).
+/// The listings a load asks for: every due provider on an unloaded cache, else a revalidation on open; and behind either,
+/// what [`ask_in_background`] asks. The load's rows go to the route memo while `current` holds (`catalog-load.mjs`
+/// `remember`).
 async fn list_due(catalog: &CatalogService, loaded: bool, current: impl FnOnce() -> bool) {
-    let listed = if loaded {
-        ask_overdue_non_codex(catalog);
-        catalog.catalog().revalidate_on_open(&catalog.sources()).await
-    } else {
+    if !loaded {
         catalog.refresh_due().await;
-        true
-    };
+    }
+    ask_in_background(catalog);
+    let listed = !loaded || catalog.catalog().revalidate_on_open(&catalog.sources()).await;
     if listed && current() {
         remember_loaded_rows(catalog);
     }
+}
+
+/// What a read of a listed catalog asks without waiting for it: the overdue providers and the aged ones.
+fn ask_in_background(catalog: &CatalogService) {
+    ask_overdue_non_codex(catalog);
+    drop(catalog.revalidate_aged());
 }
 
 /// Claims overdue non-Codex providers for background refresh; Codex is revalidated on picker open through

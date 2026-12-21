@@ -1180,17 +1180,22 @@ impl ProviderReadiness {
             let Some(this) = this.upgrade() else { return };
             #[cfg(any(test, feature = "test-support"))]
             this.reach(Point::TimerBeforeLock);
-            let mut refreshes = this.refreshes();
-            // The abort of a replaced timer cannot stop one already past its sleep: only the armed timer fires, and only
-            // past the boundary (`clearTimeout`, and `refreshCatalogs`' `Date.now() < _catalogRefreshNotBefore`).
-            let armed = refreshes.timer.as_ref().is_some_and(|(armed, _)| *armed == id);
-            if !armed || refreshes.not_before.is_some_and(|not_before| tokio::time::Instant::now() < not_before) {
-                return;
-            }
-            // The timer that fired is no longer armed (`_catalogRefreshTimer = null`); the refresh arms the next.
-            refreshes.timer = None;
-            refreshes.timer_fires += 1;
-            drop(this.start_full(&mut refreshes));
+            let (before, full) = {
+                let mut refreshes = this.refreshes();
+                // The abort of a replaced timer cannot stop one already past its sleep: only the armed timer fires, and only
+                // past the boundary (`clearTimeout`, and `refreshCatalogs`' `Date.now() < _catalogRefreshNotBefore`).
+                let armed = refreshes.timer.as_ref().is_some_and(|(armed, _)| *armed == id);
+                if !armed || refreshes.not_before.is_some_and(|not_before| tokio::time::Instant::now() < not_before) {
+                    return;
+                }
+                // The timer that fired is no longer armed (`_catalogRefreshTimer = null`); the refresh arms the next.
+                refreshes.timer = None;
+                refreshes.timer_fires += 1;
+                (this.catalog.snapshot(), this.start_full(&mut refreshes))
+            };
+            // No reader waits for this refresh, and no invalidation follows it as one follows a forced refresh.
+            full.await;
+            this.catalog.catalog().tell_rows_changed_since(&before);
         });
         refreshes.timer = Some((id, task));
     }

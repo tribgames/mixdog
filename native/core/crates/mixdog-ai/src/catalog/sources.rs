@@ -34,9 +34,15 @@ pub struct ModelSource {
     cache: Option<OauthModelCache>,
     /// A forced refresh (`refreshCodexCatalog`: "ignores the 24h TTL"): the roster is fetched whatever the file holds, and written.
     bypass_cache: bool,
+    /// The catalog shows rows of this provider already ([`Self::revalidating`]): a seed, or an empty list of a route that
+    /// keeps a roster, is no complete answer even when no roster is kept.
+    revalidating: bool,
     /// A recorded answer that stands in for the listing ([`Self::answering`]).
     #[cfg(any(test, feature = "test-support"))]
     answer: Option<Result<Vec<ModelRecord>, ProviderError>>,
+    /// When `answer` is a saved roster ([`Self::with_saved_roster`]), its fetch time; `None` answers it as a listing.
+    #[cfg(any(test, feature = "test-support"))]
+    answer_saved_at: Option<u64>,
 }
 
 /// The offline floors of Node's providers (`listModels` answering its static list), generated from Node's own lists by
@@ -336,6 +342,44 @@ mod floor_tests {
         catalog.refresh(&[source("anthropic", Some(vec![mixdog_core_api::domain::provider::ModelRecord::new("claude-x")]))]).await;
         assert!(catalog.snapshot().reason(&provider).is_none(), "the provider's listing clears it");
     }
+
+    /// A background revalidation of a provider that answers with nothing: neither its floor nor its seed, which no listing
+    /// states a cause for, takes the place of the rows shown.
+    #[tokio::test]
+    async fn a_revalidation_answered_by_the_floor_or_the_seed_keeps_the_rows() {
+        use mixdog_core_api::domain::provider::ModelRecord as Listed;
+
+        struct Seeded;
+
+        #[async_trait]
+        impl ModelListing for Seeded {
+            async fn list_models(&self) -> Result<Vec<Listed>, ProviderError> {
+                Ok(vec![Listed::new("seed")])
+            }
+            async fn list_roster(&self) -> Result<ListedRoster, ProviderError> {
+                Ok(ListedRoster { provenance: Provenance::Seed, ..ListedRoster::fetched(self.list_models().await?, Default::default()) })
+            }
+        }
+
+        let (dir, tokens) = (tempfile::tempdir().unwrap(), mixdog_rt::testing::tokens());
+        let io = crate::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+        let seeded = ModelSource::new("mimo-oauth".into(), Arc::new(Seeded)).with_oauth_cache(OauthModelCache::new(dir.path().to_path_buf(), io));
+        for degraded in [source("anthropic", Some(Vec::new())), seeded] {
+            let provider = degraded.provider().clone();
+            let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+            let now = clock.clone();
+            let catalog = crate::catalog::ProviderCatalog::new(crate::catalog::CatalogSnapshot::default())
+                .with_clock(Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst)));
+            catalog.refresh(&[source(provider.as_str(), Some(vec![Listed::new("live")]))]).await;
+            clock.fetch_add(crate::catalog::REVALIDATE_AFTER_MS, std::sync::atomic::Ordering::SeqCst);
+            let claimed = catalog.claim_revalidation(&[degraded]);
+            assert_eq!(claimed.len(), 1, "{provider:?}");
+            assert!(!catalog.revalidate(&claimed).await, "{provider:?}");
+            let snapshot = catalog.snapshot();
+            assert_eq!(ids(snapshot.models_of(&provider)), ["live"], "{provider:?}");
+            assert_eq!(snapshot.status.get(&provider), Some(&crate::catalog::ProviderStatus::Ok), "{provider:?}");
+        }
+    }
 }
 
 impl ModelSource {
@@ -346,8 +390,11 @@ impl ModelSource {
             floor: None,
             cache: None,
             bypass_cache: false,
+            revalidating: false,
             #[cfg(any(test, feature = "test-support"))]
             answer: None,
+            #[cfg(any(test, feature = "test-support"))]
+            answer_saved_at: None,
         }
     }
 
@@ -363,6 +410,13 @@ impl ModelSource {
             }
         }
         Self { answer: Some(answer), ..Self::new(provider, Arc::new(Unused)) }
+    }
+
+    /// Answers `rows` as the saved roster fetched at `fetched_at` (ms), until a refresh bypasses it for the listing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_saved_roster(mut self, rows: Vec<ModelRecord>, fetched_at: u64) -> Self {
+        (self.answer, self.answer_saved_at) = (Some(Ok(rows)), Some(fetched_at));
+        self
     }
 
     /// Gives an OAuth route that keeps a live roster its disk cache (`anthropic-oauth-models.json`,
@@ -385,6 +439,12 @@ impl ModelSource {
     pub fn bypassing_cache(mut self) -> Self {
         self.bypass_cache = true;
         self
+    }
+
+    /// The same source for a background refresh behind rows already shown: past the saved roster, and with no answer settled
+    /// that the provider did not give.
+    pub fn revalidating(self) -> Self {
+        Self { revalidating: true, ..self.bypassing_cache() }
     }
 
     pub fn provider(&self) -> &ProviderId {
@@ -425,15 +485,23 @@ impl ModelSource {
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub async fn listing(&self) -> Result<SourceListing, ProviderError> {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(answer) = &self.answer {
-            return answer.clone().map(|rows| SourceListing { rows, complete: true, reason: None, saved: false, rest: None, on_published: None });
+        if let Some(answer) = self.answer.as_ref().filter(|_| self.answer_saved_at.is_none() || !self.bypass_cache) {
+            return answer.clone().map(|rows| SourceListing {
+                rows,
+                complete: true,
+                reason: None,
+                saved: self.answer_saved_at.is_some(),
+                saved_at: self.answer_saved_at,
+                rest: None,
+                on_published: None,
+            });
         }
         let env = |name: &str| std::env::var(name).ok();
         let Some(cache) = &self.cache else {
             return match crate::client_versions::for_listing(self.listing.list_roster()).await {
                 Ok(listed) if listed.rows.is_empty() && listed.provenance == Provenance::Fetched && self.floor.is_some_and(Floor::covers_empty) => {
                     let floor = self.floor.expect("checked").rows(&self.provider, &env);
-                    Ok(SourceListing { rows: floor, complete: false, reason: None, saved: false, rest: None, on_published: None })
+                    Ok(SourceListing { rows: floor, complete: false, reason: None, saved: false, saved_at: None, rest: None, on_published: None })
                 }
                 Ok(listed) => Ok(self.answered(listed)),
                 Err(error) => self.failed(error, &env),
@@ -458,7 +526,7 @@ impl ModelSource {
             }
             return match answer {
                 Answer::Rows { rows, complete, reason, rest, effect } => Ok(SourceListing { complete, reason, rest, ..self.shown(rows, effect) }),
-                Answer::Saved(rows) => Ok(SourceListing { saved: true, ..self.shown(rows, None) }),
+                Answer::Saved(rows, fetched_at) => Ok(SourceListing { saved: true, saved_at: fetched_at, ..self.shown(rows, None) }),
                 Answer::Failed { error, previous, within_ttl } => self.roster_failed(cache.roster(), error, previous, within_ttl, &env),
             };
         }
@@ -467,8 +535,9 @@ impl ModelSource {
     /// The answer of a kept roster to a listing for `identity` (its key `sampled`), not yet delivered; `None` when the fetch
     /// was made with another account's credential.
     async fn answer_for(&self, cache: &OauthModelCache, identity: &RosterIdentity, sampled: Option<&str>) -> Option<Answer> {
-        let (previous, within_ttl) = match cache.read_for(identity).await {
-            Cached::Fresh(rows) if !self.bypass_cache => return Some(Answer::Saved(rows)),
+        let (cached, fetched_at) = cache.read_aged_for(identity).await;
+        let (previous, within_ttl) = match cached {
+            Cached::Fresh(rows) if !self.bypass_cache => return Some(Answer::Saved(rows, fetched_at)),
             Cached::Fresh(rows) | Cached::OlderClient(rows) => (Some(rows), true),
             Cached::Stale(rows) => (Some(rows), false),
             Cached::Missing | Cached::Damaged(_) => (None, false),
@@ -489,12 +558,12 @@ impl ModelSource {
             // A seed shown for a listing that answered with nothing, with no roster kept, is all there is to show: settled, as
             // in v1.5.0, and not asked again on the retry schedule.
             (provenance @ (Provenance::Seed | Provenance::Partial), _) => {
-                let settled = provenance == Provenance::Seed && cause.is_none() && previous.is_none();
+                let settled = provenance == Provenance::Seed && cause.is_none() && previous.is_none() && !self.revalidating;
                 Answer::Rows { rows: previous.unwrap_or_else(|| listed.rows.clone()), complete: settled, reason: cause, rest, effect }
             }
             (Provenance::Fetched, Published::Empty) => match previous {
                 Some(rows) => Answer::Rows { rows, complete: false, reason: None, rest: None, effect },
-                None => Answer::Rows { rows: listed.rows.clone(), complete: true, reason: None, rest: None, effect },
+                None => Answer::Rows { rows: listed.rows.clone(), complete: !self.revalidating, reason: None, rest: None, effect },
             },
             // A newer fetch of this roster was written first: that is the roster, not this older answer, whose own state
             // the adapter does not take on.
@@ -533,6 +602,7 @@ impl ModelSource {
             complete: true,
             reason: None,
             saved: false,
+            saved_at: None,
             rest: None,
             on_published: Some(RosterEffect::new(move || listing.show_roster(&described)).then(effect)),
         }
@@ -591,6 +661,7 @@ impl ModelSource {
                 complete: false,
                 reason: Some(error),
                 saved: false,
+                saved_at: None,
                 rest: None,
                 on_published: None,
             });
@@ -610,6 +681,8 @@ pub struct SourceListing {
     pub reason: Option<ProviderError>,
     /// `rows` are the saved roster, read without asking the provider: no answer of the provider, so they clear no reason.
     pub saved: bool,
+    /// When the saved roster was fetched (ms), when its file says.
+    pub saved_at: Option<u64>,
     /// For a partial roster: the whole roster of the same answer, which [`ModelSource::completed`] gives once it is there.
     pub rest: Option<RosterRest>,
     /// What the listing's adapter takes on with these rows, run where the catalog publishes them.
@@ -626,8 +699,8 @@ enum Answer {
         rest: Option<RosterRest>,
         effect: Option<RosterEffect>,
     },
-    /// The saved roster, fresh enough to answer without a fetch.
-    Saved(Vec<mixdog_core_api::domain::provider::ModelRecord>),
+    /// The saved roster, fresh enough to answer without a fetch, and when it was fetched.
+    Saved(Vec<mixdog_core_api::domain::provider::ModelRecord>, Option<u64>),
     /// The fetch failed: the account's kept roster, and whether it is within its TTL.
     Failed { error: ProviderError, previous: Option<Vec<mixdog_core_api::domain::provider::ModelRecord>>, within_ttl: bool },
 }
