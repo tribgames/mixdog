@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use bytes::Bytes;
 use mixdog_core_api::CoreRequest;
@@ -25,6 +24,7 @@ use mixdog_rt::CpuInteractive;
 use mixdog_rt::InLane;
 use serde_json::Value;
 use serde_json::json;
+use tokio::time::Instant;
 
 use super::Client;
 use super::Rig;
@@ -39,6 +39,8 @@ const HISTORY: u64 = 8;
 const MISSED: u64 = 4;
 const HEAD: u64 = HISTORY + MISSED;
 
+// Read on the paused clock: the inline backend runs the storm, its encodes and the abort on this one thread, so wall time
+// would be the storm's CPU on a busy machine rather than how long the abort waited.
 const SUBSCRIPTIONS_LIVE_WITHIN: Duration = Duration::from_secs(2);
 const ABORT_REPLY_WITHIN: Duration = Duration::from_millis(50);
 
