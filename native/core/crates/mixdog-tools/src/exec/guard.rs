@@ -939,6 +939,8 @@ mod tests {
             ("echo \\ #; gh pr merge 7", Delete),
             ("cat <<EOF\ngh pr view 7\nEOF\ngh pr merge 7", Delete),
             ("gh pr comment 7 -b --help", Comment),
+            ("gh pr merge 7 \"\\\\\"", Delete),
+            ("gh pr comment 7 -b \"a\\\\\" && echo \"\\\\\"", Comment),
             ("gh -R --help pr merge 7", Delete),
             ("gh pr merge 7 -- --help", Delete),
         ] {
@@ -950,6 +952,7 @@ mod tests {
             "gh pr merge --subject=x -h",
             "echo \"a # b; gh pr merge 7\"",
             "echo \"\\\" # gh pr merge 7\"",
+            "echo \"\\\\\" # gh pr merge 7",
             "cat <<'EOF' > notes.md\ngh pr merge 7 # it's done\nEOF",
             "cat <<-EOF\n\tgh repo delete o/r --yes\n\tEOF",
         ] {

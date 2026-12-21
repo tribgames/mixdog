@@ -88,7 +88,7 @@ pub fn tokenize(segment: &str) -> Option<Vec<String>> {
         let ch = chars[i];
         if ch == '\\' && quote != Some('\'') {
             let next = chars.get(i + 1).copied();
-            let escapes = if quote == Some('"') { next == Some('"') } else { next.is_some_and(|n| ESCAPABLE.is_match(&n.to_string())) };
+            let escapes = if quote == Some('"') { matches!(next, Some('"' | '\\')) } else { next.is_some_and(|n| ESCAPABLE.is_match(&n.to_string())) };
             if !escapes {
                 current.push(ch);
             } else if let Some(n) = next {
