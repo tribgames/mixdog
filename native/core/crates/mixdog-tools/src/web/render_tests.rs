@@ -368,9 +368,10 @@ async fn render_refuses_a_private_document_before_it_reaches_the_browser() {
 }
 #[tokio::test]
 async fn render_reports_an_unreachable_browser() {
-    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/devtools/browser/x", free.local_addr().unwrap());
-    drop(free);
+    // It hangs up on every connection: Windows takes 2 s to refuse a closed loopback port.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/devtools/browser/x", listener.local_addr().unwrap());
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
     let renderer = BrowserRenderer::new(
         Arc::new(Endpoint(endpoint)),
         "test",

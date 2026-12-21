@@ -844,11 +844,83 @@ impl StatControl {
 
 // One broad search at a time (`search-admission-*`, `record-tools-fs-search.mjs` `recordAdmission`)
 
-/// The local file service, whose walks ignore the caller's name rule: they enter every folder, as an unpruned walk does.
-struct Unpruned(Arc<dyn FileService>);
+type Walked = Result<DirEntry, FsError>;
+type Walks = Arc<std::sync::Mutex<Vec<(mixdog_core_api::domain::fs::WalkRequest, Vec<Walked>)>>>;
+
+/// The local file service over a tree nobody changes: each distinct walk and each path's metadata is read once and answered
+/// again from what it read. With `unguarded`, a walk ignores the caller's name rule: it enters every folder, as an unpruned
+/// walk does.
+struct StillTree(Arc<dyn FileService>, Seen);
+
+#[derive(Default)]
+struct Seen {
+    unguarded: bool,
+    walks: Walks,
+    /// By path and whether a link is followed.
+    stats: std::sync::Mutex<std::collections::HashMap<(AbsPath, bool), mixdog_core_api::domain::fs::LocatorStat>>,
+}
+
+/// A walk under way, kept for its next asker once it ends.
+struct RecordedWalk {
+    request: mixdog_core_api::domain::fs::WalkRequest,
+    walk: Box<dyn EventSource<Walked>>,
+    seen: Vec<Walked>,
+    walks: Walks,
+}
 
 #[async_trait::async_trait]
-impl FileService for Unpruned {
+impl EventSource<Walked> for RecordedWalk {
+    async fn next(&mut self) -> Option<Walked> {
+        let entry = self.walk.next().await;
+        match &entry {
+            Some(entry) => self.seen.push(entry.clone()),
+            None => self.walks.lock().unwrap().push((self.request.clone(), std::mem::take(&mut self.seen))),
+        }
+        entry
+    }
+
+    async fn close(&mut self) {
+        self.walk.close().await;
+    }
+}
+
+struct ReplayedWalk(std::vec::IntoIter<Walked>);
+
+#[async_trait::async_trait]
+impl EventSource<Walked> for ReplayedWalk {
+    async fn next(&mut self) -> Option<Walked> {
+        self.0.next()
+    }
+}
+
+#[async_trait::async_trait]
+impl FileService for StillTree {
+    async fn stat_for_locator(
+        &self,
+        lane: mixdog_rt::InteractiveIo,
+        path: AbsPath,
+    ) -> Result<mixdog_core_api::domain::fs::LocatorStat, mixdog_core_api::domain::fs::FsError> {
+        let key = (path.clone(), true);
+        if let Some(stat) = self.1.stats.lock().unwrap().get(&key) {
+            return Ok(*stat);
+        }
+        let stat = self.0.stat_for_locator(lane, path).await?;
+        self.1.stats.lock().unwrap().insert(key, stat);
+        Ok(stat)
+    }
+    async fn lstat_for_locator(
+        &self,
+        lane: mixdog_rt::InteractiveIo,
+        path: AbsPath,
+    ) -> Result<mixdog_core_api::domain::fs::LocatorStat, mixdog_core_api::domain::fs::FsError> {
+        let key = (path.clone(), false);
+        if let Some(stat) = self.1.stats.lock().unwrap().get(&key) {
+            return Ok(*stat);
+        }
+        let stat = self.0.lstat_for_locator(lane, path).await?;
+        self.1.stats.lock().unwrap().insert(key, stat);
+        Ok(stat)
+    }
     async fn stat(&self, lane: mixdog_rt::InteractiveIo, path: AbsPath) -> Result<mixdog_core_api::domain::fs::FileStat, mixdog_core_api::domain::fs::FsError> {
         self.0.stat(lane, path).await
     }
@@ -898,8 +970,14 @@ impl FileService for Unpruned {
         lane: mixdog_rt::MaintenanceIo,
         mut request: mixdog_core_api::domain::fs::WalkRequest,
     ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::DirEntry, mixdog_core_api::domain::fs::FsError>>> {
-        request.descent.guard = None;
-        self.0.walk(lane, request)
+        if self.1.unguarded {
+            request.descent.guard = None;
+        }
+        if let Some((_, seen)) = self.1.walks.lock().unwrap().iter().find(|(walked, _)| *walked == request) {
+            return Box::new(ReplayedWalk(seen.clone().into_iter()));
+        }
+        let walk = self.0.walk(lane, request.clone());
+        Box::new(RecordedWalk { request, walk, seen: Vec::new(), walks: self.1.walks.clone() })
     }
     fn search_text(
         &self,
@@ -2755,9 +2833,9 @@ async fn a_named_find_that_skips_folders_it_keeps_nothing_under_lists_what_a_ful
     .iter()
     .map(|rel| (rel.to_string(), b"1\n".to_vec()))
     .collect();
-    // One tree, walked with the guard and (through `Unpruned`) without it, so sizes and dates are the same files'.
-    let pruned = context_seeded_local(&real_root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds);
-    let unpruned = context_seeded(&real_root, Arc::new(Unpruned(local_ctx_files())), Vec::new()).await;
+    // One tree, walked with the guard and without it, so sizes and dates are the same files'.
+    let pruned = context_seeded_local(&real_root, Arc::new(StillTree(local_ctx_files(), Seen::default())), seeds);
+    let unpruned = context_seeded(&real_root, Arc::new(StillTree(local_ctx_files(), Seen { unguarded: true, ..Seen::default() })), Vec::new()).await;
     let tool = ListTool::new();
     let pages = [
         serde_json::json!({ "sort": "name", "head_limit": 0 }),

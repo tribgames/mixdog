@@ -203,23 +203,14 @@ fn idle_grown_threads_end_on_the_lane_clock_and_the_warm_ones_stay() {
     // Idle, but not yet for the idle time: nothing ends.
     rt().0.sweep_leases(Instant::now());
     assert_eq!(snapshot(LaneKind::InteractiveIo).grown, 2);
-    // Past the idle time on the lane's clock: the grown threads end, the warm two stay.
-    let freed = rt().0.capacity_notify(LaneKind::InteractiveIo).unwrap();
-    rt().0.sweep_leases(Instant::now() + IDLE_GROWN * 2);
-    block_on(async {
-        let ended = async {
-            loop {
-                let notified = freed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if snapshot(LaneKind::InteractiveIo).threads == 2 {
-                    break;
-                }
-                notified.await;
-            }
-        };
-        mixdog_rt::time::timeout(WAIT, ended).await.expect("the grown threads end");
-    });
+    // Past the idle time on the lane's clock: the grown threads end, the warm two stay. A handle is answered before its thread
+    // enters the idle list, so a pass can miss one; the pass repeats, as the lane's watchdog does every half idle time.
+    let deadline = Instant::now() + WAIT;
+    while snapshot(LaneKind::InteractiveIo).threads > 2 {
+        assert!(Instant::now() < deadline, "the grown threads end");
+        rt().0.sweep_leases(Instant::now() + IDLE_GROWN * 2);
+        std::thread::yield_now();
+    }
     let lane = snapshot(LaneKind::InteractiveIo);
     assert_eq!((lane.threads, lane.grown), (2, 0));
 }

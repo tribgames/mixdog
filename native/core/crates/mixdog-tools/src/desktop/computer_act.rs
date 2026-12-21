@@ -710,7 +710,7 @@ Elements: total=0", "window_id": "hwnd:0x2", "total_elements": 0, "elements": []
     }
 
     /// `autoCapture`: a window operation's reply carries the observation of the window it named.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_window_operation_is_followed_by_the_observation_of_its_window() {
         let manager = window_helper(json!({ "action": "focus_window", "text": "focused", "window_id": "hwnd:0x2", "delivery_accepted": true }));
         let request = ComputerRequest { action: ComputerAction::Window, input: json!({ "operation": "focus", "window_id": "hwnd:0x2" }) };
@@ -721,7 +721,7 @@ Elements: total=0", "window_id": "hwnd:0x2", "total_elements": 0, "elements": []
     }
 
     /// A launch the shell accepted but whose window is not known is not a failed launch, and nothing is captured for it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_launch_without_a_window_is_not_followed_by_a_capture() {
         let manager = window_helper(json!({ "action": "launch", "text": "launched", "delivery_accepted": true }));
         let request = ComputerRequest { action: ComputerAction::Launch, input: json!({ "app": "notepad" }) };
@@ -733,7 +733,7 @@ Elements: total=0", "window_id": "hwnd:0x2", "total_elements": 0, "elements": []
     }
 
     /// A launch with a window waits for its layout to settle: two reads that agree, then the capture.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_launch_waits_for_the_layout_of_its_window() {
         let manager = window_helper(json!({ "action": "launch", "text": "launched", "window_id": "hwnd:0x2", "delivery_accepted": true }));
         let request = ComputerRequest { action: ComputerAction::Launch, input: json!({ "app": "notepad" }) };

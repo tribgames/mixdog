@@ -717,7 +717,10 @@ async fn admission_queues_beyond_max_concurrency() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unsupported_transport_fails_with_a_typed_cause() {
     let dir = tempfile::tempdir().unwrap();
-    let entry = json!({"type": "sse", "url": "http://127.0.0.1:1/sse"});
+    // It hangs up on every connection: Windows takes 2 s to refuse a closed loopback port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let entry = json!({"type": "sse", "url": format!("http://{}/sse", listener.local_addr().unwrap())});
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
     let config = McpServerConfig::from_entry("sse", &entry, &Default::default()).unwrap();
     let spiller = Spiller::new(dir.path().to_path_buf(), io().durability);
     let server = McpServer::new(config, io(), spiller, OutputPolicy::default(), None);
