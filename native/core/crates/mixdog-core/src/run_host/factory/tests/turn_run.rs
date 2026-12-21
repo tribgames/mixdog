@@ -1063,7 +1063,8 @@ async fn native_terminal_steer_commits_answer_before_atomic_dequeue_and_row() {
             .into_iter()
             .rev()
             .collect();
-        assert_eq!(tail, vec![(Role::Assistant, "first answer".to_owned()), (Role::User, "follow-up steer".to_owned())]);
+        let steer = format!("{}\n\nfollow-up steer", mixdog_agent::project::STEERING_NOTE);
+        assert_eq!(tail, vec![(Role::Assistant, "first answer".to_owned()), (Role::User, steer)]);
     }
     directory.shutdown().await;
 }
