@@ -11,7 +11,7 @@ use serde_json::json;
 use super::*;
 
 fn done(text: &str) -> FinalAnswer {
-    FinalAnswer { id: json!("turn"), at: i64::MAX, status: FinalAnswerStatus::Done, text: text.into(), reacted: false }
+    FinalAnswer { id: json!("turn"), at: i64::MAX, status: FinalAnswerStatus::Done, text: text.into(), reacted: false, requester: Requester::User }
 }
 
 fn facts(working: bool) -> TurnFacts {

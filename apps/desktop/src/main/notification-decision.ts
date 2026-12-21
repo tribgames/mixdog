@@ -4,7 +4,7 @@
 // caller supplies the device's preferences, the conversation overrides, the
 // clock and what the device is showing. Order (design C):
 //   1 quiet hours   2 conversation override   3 device scope   4 event toggle
-//   5 automatic runs   6 presence
+//   5 automatic runs and another session's request   6 presence
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import {
   roomIdOfSession,
@@ -25,6 +25,9 @@ import type {
 export type NotificationConversationKind = 'bot' | 'room' | 'task' | 'coding';
 /** What started the turn: the user, or a schedule or webhook. */
 export type NotificationOrigin = 'user' | 'schedule' | 'webhook';
+/** Who asked for a turn's work: the user, or another session (a bot's or the
+ *  Lead's send, a hand-off), which relays the result itself. */
+export type NotificationRequester = 'user' | 'session';
 
 /** The conversation a notification is about, as the decision reads it. */
 export interface NotificationConversation {
@@ -36,6 +39,8 @@ export interface NotificationConversation {
   agentId: string;
   /** The room a room override reaches; '' for none. */
   roomId: string;
+  /** Who asked for the turn a result is of; the user when absent. */
+  requester?: NotificationRequester;
 }
 
 /** One device's preferences and every conversation override, read at delivery. */
@@ -116,6 +121,7 @@ export type NotificationSkipReason =
   | 'scope'
   | 'event'
   | 'automatic-runs'
+  | 'requested-by-session'
   | 'foreground'
   | 'desktop-active';
 
@@ -154,6 +160,16 @@ export function decideNotification(input: NotificationDecisionInput): Notificati
   const automatic = conversation.origin !== 'user';
   const result = event === 'finished' || event === 'error';
   if (automatic && result && !preferences.automaticRuns) return skip('automatic-runs');
+  // The session that asked for the work relays its result; a bot's chat and a
+  // room are still told.
+  if (
+    !automatic &&
+    result &&
+    conversation.requester === 'session' &&
+    (conversation.kind === 'task' || conversation.kind === 'coding')
+  ) {
+    return skip('requested-by-session');
+  }
   // A schedule's or webhook's result notifies even on screen: nobody asked
   // for it in that moment.
   if (input.foreground && !(automatic && result)) return skip('foreground');

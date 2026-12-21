@@ -343,7 +343,7 @@ pub fn device_notice(view: &PreferencesView, title: &str, body: &str, now_ms: i6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::decision::{DevicePreferences, Origin, Scope};
+    use crate::notify::decision::{DevicePreferences, Origin, Requester, Scope};
 
     fn view(preferences: DevicePreferences) -> PreferencesView {
         PreferencesView { preferences, overrides: vec![] }
@@ -355,6 +355,7 @@ mod tests {
             origin: Origin::User,
             agent_id: String::new(),
             room_id: String::new(),
+            requester: Requester::User,
         }
     }
     fn event() -> ThreadEvent {

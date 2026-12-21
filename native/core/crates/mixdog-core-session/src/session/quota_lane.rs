@@ -238,6 +238,13 @@ fn previous_completions(transcript: &Value) -> Vec<Value> {
     completions
 }
 
+/// `meta.transcript` key of a retry's row: who asked for the retry ([`RETRIED_BY_USER`] or [`RETRIED_BY_RUNTIME`]).
+pub(crate) const RETRIED_BY: &str = "retriedBy";
+/// A person asked for the retry from a connection (Retry on a failed turn).
+pub(crate) const RETRIED_BY_USER: &str = "user";
+/// The runtime started the retry (a quota auto-resume): it continues the work of the turn it retries.
+pub(crate) const RETRIED_BY_RUNTIME: &str = "runtime";
+
 /// The retry a resume admits (`retryFailedTurn(key)`'s queued entry): the turn the session
 /// starts once the Goal is revived.
 #[derive(Clone)]
@@ -248,6 +255,8 @@ pub(crate) struct RetryTurn {
     pub provenance: Option<Value>,
     /// The failed message a retained retry resends: the row keeps its id and its recorded completions.
     pub prior: Option<Prior>,
+    /// A person asked for it from a connection; else the runtime did. Stored on the retry row as [`RETRIED_BY`].
+    pub by_user: bool,
 }
 
 /// `failedTurnProvenance(messages, input)` as the object a retry row stores: the `{ source, origin }` of the

@@ -21,6 +21,7 @@ use mixdog_app_server_client::api::{
     CallOptions, ClientError, ClientEvent, ConnectionStatus, FoldStore, Json, ProtocolClient, RequestId, RpcNotification, SectionName, ServerRequest,
     StoreChange,
 };
+use mixdog_core_domains::notify::decision::Requester;
 use mixdog_protocol::ThreadSummary;
 use mixdog_rt::CancellationToken;
 use serde_json::json;
@@ -191,6 +192,8 @@ pub struct FinalAnswer {
     pub text: String,
     /// The turn answered with a reaction on the user's message alone: done, with no text.
     pub reacted: bool,
+    /// Who asked for the turn's work: another session relays the answer itself (`requester: "session"`).
+    pub requester: Requester,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +204,8 @@ pub enum FinalAnswerStatus {
 }
 
 impl FinalAnswer {
-    /// The answer a read returned: `{ id, at, status: done | failed | cancelled, text, reacted? }`; `None` for no answer yet.
+    /// The answer a read returned: `{ id, at, status: done | failed | cancelled, text, reacted?, requester? }`; `None` for no answer
+    /// yet.
     pub fn parse(value: &Json) -> Option<Self> {
         let fields = value.as_object()?;
         let status = match fields.get("status")?.as_str()? {
@@ -218,6 +222,7 @@ impl FinalAnswer {
             status,
             text: fields.get("text").and_then(Json::as_str).unwrap_or_default().to_owned(),
             reacted: fields.get("reacted").and_then(Json::as_bool) == Some(true),
+            requester: if fields.get("requester").and_then(Json::as_str) == Some("session") { Requester::Session } else { Requester::User },
         })
     }
 }

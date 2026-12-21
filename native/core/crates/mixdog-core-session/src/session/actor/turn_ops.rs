@@ -171,7 +171,7 @@ impl SessionActor {
                     StartHold::Held if matches!(req.ctx.caller, Caller::Connection(_)) => Err(mixdog_core_base::support::failed("session", HOLD_REFUSAL)),
                     StartHold::Closed(drain_reason) => Err(CoreError::ServerShuttingDown { drain_reason }),
                     _ => {
-                        self.retry_failed(req.op.clone(), tx, params.turn_key);
+                        self.retry_failed(req.op.clone(), tx, params.turn_key, matches!(req.ctx.caller, Caller::Connection(_)));
                         return Ok(());
                     }
                 }
@@ -652,8 +652,8 @@ impl SessionActor {
             return;
         }
         let retries = std::mem::take(&mut self.settling_retries);
-        for (op, tx, key) in retries {
-            self.retry_failed(op, tx, key);
+        for (op, tx, key, by_user) in retries {
+            self.retry_failed(op, tx, key, by_user);
         }
     }
 
@@ -661,7 +661,7 @@ impl SessionActor {
     pub(super) fn refuse_settling_retries(&mut self) -> bool {
         let retries = std::mem::take(&mut self.settling_retries);
         let refused = !retries.is_empty();
-        for (op, tx, _) in retries {
+        for (op, tx, _, _) in retries {
             self.replied(op, tx, Ok(Value::Bool(false)));
         }
         refused
@@ -676,16 +676,17 @@ impl SessionActor {
         mixdog_core_goal::quota_settlement::latest_quota_failure(&self.failed_turn_items()).is_some()
     }
 
-    fn retry_failed(&mut self, op: Option<OpId>, tx: Waiter, key: String) {
+    /// `by_user`: a person asked for the retry from a connection.
+    fn retry_failed(&mut self, op: Option<OpId>, tx: Waiter, key: String, by_user: bool) {
         if key.is_empty()
             || self.retry_blocked_hard()
             || self.retry_claim == format!("{}\0{key}", self.id.as_str())
-            || self.settling_retries.iter().any(|(_, _, pending_key)| pending_key == &key)
+            || self.settling_retries.iter().any(|(_, _, pending_key, _)| pending_key == &key)
         {
             return self.replied(op, tx, Ok(Value::Bool(false)));
         }
         if self.retry_settling() {
-            self.settling_retries.push((op, tx, key));
+            self.settling_retries.push((op, tx, key, by_user));
             return;
         }
         if super::super::quota_lane::latest_failed_turn_key(&self.failed_turn_items()) != key {
@@ -694,16 +695,17 @@ impl SessionActor {
         let (check, jobs) = (self.resume_check(), self.jobs_tx.clone());
         tokio::spawn(async move {
             let basis = check.retry_basis().await;
-            let _ = jobs.send(JobDone::RetryChecked { op, tx, key, retained: basis.retained, provenance: basis.provenance });
+            let _ = jobs.send(JobDone::RetryChecked { op, tx, key, retained: basis.retained, provenance: basis.provenance, by_user });
         });
     }
 
     /// `retryFailedTurn(key)`'s entry: the retained failed message resent as stored (already on
-    /// screen), else the prompt the failed turn replays.
+    /// screen), else the prompt the failed turn replays. `by_user`: a person asked for it from a connection.
     fn retry_turn(
         retained: Option<super::super::quota_lane::Retained>,
         prompt: Option<RetryPrompt>,
         provenance: Option<Value>,
+        by_user: bool,
     ) -> Result<Option<super::super::quota_lane::RetryTurn>, CoreError> {
         if let Some(retained) = retained {
             let prior = retained.prior();
@@ -721,6 +723,7 @@ impl SessionActor {
                 continuation: retained.continuation,
                 provenance,
                 prior: Some(prior),
+                by_user,
             }));
         }
         Ok(prompt.map(|prompt| {
@@ -734,6 +737,7 @@ impl SessionActor {
                 continuation,
                 provenance,
                 prior: None,
+                by_user,
             }
         }))
     }
@@ -752,6 +756,8 @@ impl SessionActor {
             body["meta"]["synthetic"] = Value::Bool(true);
             body["meta"]["transcript"]["retryContinuation"] = Value::Bool(true);
         }
+        let by = if retry.by_user { super::super::quota_lane::RETRIED_BY_USER } else { super::super::quota_lane::RETRIED_BY_RUNTIME };
+        body["meta"]["transcript"][super::super::quota_lane::RETRIED_BY] = json!(by);
         self.retry_hidden = retry.prior.is_some() && !retry.continuation;
         self.retry_provenance = Some(retry.provenance);
         self.retry_prior = retry.prior;
@@ -767,6 +773,7 @@ impl SessionActor {
         key: String,
         retained: Option<super::super::quota_lane::Retained>,
         provenance: Option<Value>,
+        by_user: bool,
     ) {
         let items = self.failed_turn_items();
         let goal_id = self.deps.quota.goals.suspended(self.id.as_str(), &key);
@@ -780,13 +787,13 @@ impl SessionActor {
             return self.replied(op, tx, Ok(Value::Bool(false)));
         }
         let generation = self.deps.quota.goals.entry_generation(self.id.as_str());
-        let retry = match Self::retry_turn(retained, prompt, provenance) {
+        let retry = match Self::retry_turn(retained, prompt, provenance, by_user) {
             Ok(retry) => retry,
             Err(error) => return self.replied(op, tx, Err(error)),
         };
         self.retry_claim = claim;
         if !goal_id.is_empty() {
-            return self.resume_goal(op, tx, key, goal_id, generation, retry);
+            return self.resume_goal(op, tx, key, goal_id, generation, retry, by_user);
         }
         if let Some(retry) = retry {
             self.begin_retry(retry);
@@ -934,7 +941,7 @@ impl SessionActor {
             FireStep::Retry { turn_key } => (turn_key, String::new()),
         };
         let prompt = mixdog_core_goal::quota_settlement::failed_turn_retry_prompt(&self.failed_turn_items(), &turn_key);
-        let retry = match Self::retry_turn(retained, prompt, provenance) {
+        let retry = match Self::retry_turn(retained, prompt, provenance, false) {
             Ok(retry) => retry,
             Err(error) => return drop(tx.send(Err(error_text(&error)))),
         };
@@ -949,7 +956,7 @@ impl SessionActor {
         // `resumeGoal(...).then((accepted) => (accepted ? 'fired' : 'rejected'))`; its failure is
         // the rejection the fire raises.
         let (answer_tx, answer) = oneshot::channel();
-        self.resume_goal(None, answer_tx, turn_key, goal_id, Some(generation), retry);
+        self.resume_goal(None, answer_tx, turn_key, goal_id, Some(generation), retry, false);
         tokio::spawn(async move {
             let outcome = match answer.await {
                 Ok(Ok(Reply::Value(Value::Bool(true)))) => Ok(FireOutcome::Fired),
@@ -964,6 +971,7 @@ impl SessionActor {
     /// `resumeGoal`: the Goal runtime revives the suspended Goal through the lane's admission;
     /// the retry is let through only while the failed turn is still the latest, unsuperseded
     /// and its queued resume (by generation) is the one answered.
+    #[allow(clippy::too_many_arguments, reason = "the resume as its two callers hold it")]
     fn resume_goal(
         &mut self,
         op: Option<OpId>,
@@ -972,6 +980,7 @@ impl SessionActor {
         goal_id: String,
         generation: Option<u64>,
         retry: Option<super::super::quota_lane::RetryTurn>,
+        by_user: bool,
     ) {
         let token = Arc::new(super::super::quota_lane::ResumeToken::default());
         let (settlement, goals, cell, id) = (self.quota.settlement.clone(), self.deps.quota.goals.clone(), self.cell.clone(), self.id.as_str().to_owned());
@@ -1007,14 +1016,14 @@ impl SessionActor {
         let jobs = self.jobs_tx.clone();
         tokio::spawn(async move {
             let result = goals.resume(&id, &goal_id, admission).await;
-            let _ = jobs.send(JobDone::Resumed(Box::new(ResumeDone { op, tx, key, goal_id, generation, token, result })));
+            let _ = jobs.send(JobDone::Resumed(Box::new(ResumeDone { op, tx, key, goal_id, generation, token, result, by_user })));
         });
     }
 
     /// The Goal resume answered: a revived Goal finishes the resume and lets its retry (or the
     /// Goal's own continuation) run; a refusal frees the claim; a failure shows its notice.
     pub(super) fn resumed(&mut self, done: ResumeDone) {
-        let ResumeDone { op, tx, key, goal_id, generation, token, result } = done;
+        let ResumeDone { op, tx, key, goal_id, generation, token, result, by_user } = done;
         let admitted = token.admitted.lock().unwrap_or_else(|p| p.into_inner()).take();
         let (accepted, answer, release) = match &result {
             Ok(goal) => (goal.as_ref().is_some_and(|goal| mixdog_core_goal::goal::js::string(goal, "status") == "active") && admitted.is_some(), Ok(()), true),
@@ -1039,7 +1048,11 @@ impl SessionActor {
             self.quota_pending = None;
             match admitted.filter(|_| accepted) {
                 Some(Some(retry)) => self.begin_retry(retry),
-                Some(None) => self.schedule_goal_continuation(),
+                Some(None) => {
+                    // A person's Retry with no retry turn of its own: the Goal's continuation carries on the work they asked for.
+                    self.goal_retried_by_user = by_user;
+                    self.schedule_goal_continuation();
+                }
                 None => self.start_next_queued(),
             }
         }

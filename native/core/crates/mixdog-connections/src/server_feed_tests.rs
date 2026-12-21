@@ -138,6 +138,19 @@ fn notification(method: &str, params: Json) -> ClientEvent {
     ClientEvent::Notification(serde_json::from_value(json!({ "method": method, "params": params })).unwrap())
 }
 
+/// #675: an answer names the session that asked for its turn (`requester: "session"`); one that names none is the user's.
+#[test]
+fn an_answer_says_whether_another_session_asked_for_its_turn() {
+    let read = |extra: Json| {
+        let mut answer = json!({ "id": "t1", "at": 2, "status": "done", "text": "Done." });
+        answer.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        FinalAnswer::parse(&answer).unwrap().requester
+    };
+    assert_eq!(read(json!({ "requester": "session" })), Requester::Session);
+    assert_eq!(read(json!({})), Requester::User);
+    assert_eq!(read(json!({ "requester": "other" })), Requester::User);
+}
+
 /// The address a request arrives with on the one socket these stubs stand for.
 fn address_of(request: &ServerRequest) -> mixdog_app_server_client::ReplyAddress {
     mixdog_app_server_client::ReplyAddress { attachment: mixdog_app_server_client::AttachmentId::detached(), request_id: request.id().clone() }

@@ -144,7 +144,7 @@ impl ProducerTexts for Texts {
 }
 
 fn done(text: &str) -> FinalAnswer {
-    FinalAnswer { id: json!("turn"), at: i64::MAX, status: FinalAnswerStatus::Done, text: text.into(), reacted: false }
+    FinalAnswer { id: json!("turn"), at: i64::MAX, status: FinalAnswerStatus::Done, text: text.into(), reacted: false, requester: Requester::User }
 }
 
 struct Rig {
@@ -465,6 +465,41 @@ async fn an_automatic_run_still_notifies_on_screen() {
         advance(LEAD_FINISHED_MS + 50).await;
         assert_eq!(rig.toasts().len(), 1, "{source}");
     }
+}
+
+/// #675: a turn another session asked for (a bot's `session create`) is that session's to relay: its own chat tells this PC and
+/// the phones nothing, while the bot's chat that relays it and a schedule's run are told. The user's own prompt in that chat is
+/// told again, and a wait it raises still needs the user.
+#[tokio::test(start_paused = true)]
+async fn a_turn_another_session_asked_for_is_left_to_it_to_relay() {
+    let rig = rig();
+    rig.phone("phone", DevicePreferences::default());
+    let task = |working: bool| row_with("task", "Bot task", working, json!({ "taskAgent": "secretary" }));
+    let asked = FinalAnswer { requester: Requester::Session, ..done("Done.") };
+    for id in ["task", "home", "run"] {
+        rig.answer(id, Ok(Some(asked.clone())));
+    }
+    let roster =
+        vec![task(false), row_with("home", "", false, json!({ "agentHome": "secretary" })), row_with("run", "Run", false, json!({ "sourceType": "schedule" }))];
+    finish_all(&rig, roster).await;
+    advance(LEAD_FINISHED_MS + 50).await;
+    assert_eq!(rig.titles(), vec!["Run".to_owned(), "비서".to_owned()]);
+    let mut pushed: Vec<String> = rig.pushes().iter().map(|push| push.thread_id.clone()).collect();
+    pushed.sort();
+    assert_eq!(pushed, ["home", "run"]);
+    let log = rig.log.lock().unwrap().join("\n");
+    assert!(log.contains("\"reason\":\"requested-by-session\""), "{log}");
+
+    rig.answer("task", Ok(Some(done("Typed."))));
+    rig.input.row(task(true));
+    settle().await;
+    rig.input.row(task(false));
+    advance(LEAD_FINISHED_MS + 50).await;
+    assert!(rig.titles().contains(&"Bot task".to_owned()), "the user's own prompt there is told");
+
+    rig.input.session_state(waiting("task", shell()));
+    advance(0).await;
+    assert!(rig.titles().contains(&"Bot task · 승인을 기다리고 있습니다.".to_owned()), "{:?}", rig.titles());
 }
 /// DTN "scope produces an explicit suppression", "this PC's preferences decide at delivery: bot chats only, a muted bot, quiet
 /// hours", "an 'always' conversation notifies even with this PC's notifications off".

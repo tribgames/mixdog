@@ -1,7 +1,7 @@
 //! The one decision every notification channel makes. Pure: the caller supplies the device's
 //! preferences, the conversation overrides, the clock and what the device is showing.
 //! Order: 1 quiet hours, 2 conversation override, 3 device scope, 4 event toggle,
-//! 5 automatic runs, 6 presence.
+//! 5 automatic runs and another session's request, 6 presence.
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,15 @@ pub enum Origin {
     Webhook,
 }
 
+/// Who asked for the work a turn did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Requester {
+    #[default]
+    User,
+    /// Another session (a bot's or the Lead's send, a hand-off): it relays the result itself.
+    Session,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conversation {
     pub session_id: String,
@@ -158,6 +167,8 @@ pub struct Conversation {
     pub agent_id: String,
     /// The room a room override reaches; empty for none.
     pub room_id: String,
+    /// Who asked for the turn a result is of; the user for every other event.
+    pub requester: Requester,
 }
 
 /// What a session row says about its conversation, beyond what its id says.
@@ -199,7 +210,7 @@ impl Conversation {
         } else {
             ConversationKind::Coding
         };
-        Self { session_id: session_id.to_owned(), kind, origin: fields.origin.unwrap_or(Origin::User), agent_id, room_id }
+        Self { session_id: session_id.to_owned(), kind, origin: fields.origin.unwrap_or(Origin::User), agent_id, room_id, requester: Requester::User }
     }
 }
 
@@ -287,6 +298,7 @@ pub enum SkipReason {
     Scope,
     Event,
     AutomaticRuns,
+    RequestedBySession,
     Foreground,
     DesktopActive,
 }
@@ -301,6 +313,7 @@ impl SkipReason {
             Self::Scope => "scope",
             Self::Event => "event",
             Self::AutomaticRuns => "automatic-runs",
+            Self::RequestedBySession => "requested-by-session",
             Self::Foreground => "foreground-visible",
             Self::DesktopActive => "desktop-active",
         }
@@ -350,6 +363,10 @@ pub fn decide(input: &DecisionInput<'_>) -> Decision {
     let result = event.is_result();
     if automatic && result && !prefs.automatic_runs {
         return Decision::Skip(SkipReason::AutomaticRuns);
+    }
+    // The session that asked for the work relays its result; a bot's chat and a room are still told.
+    if !automatic && result && conversation.requester == Requester::Session && matches!(conversation.kind, ConversationKind::Task | ConversationKind::Coding) {
+        return Decision::Skip(SkipReason::RequestedBySession);
     }
     // A schedule's or webhook's result notifies even on screen: nobody asked for it in that moment.
     if input.foreground && !(automatic && result) {
@@ -480,8 +497,14 @@ mod tests {
 
     #[test]
     fn most_specific_override_wins_and_expired_mutes_are_gone() {
-        let conversation =
-            Conversation { session_id: "s1".into(), kind: ConversationKind::Room, origin: Origin::User, agent_id: "gh".into(), room_id: "r1".into() };
+        let conversation = Conversation {
+            session_id: "s1".into(),
+            kind: ConversationKind::Room,
+            origin: Origin::User,
+            agent_id: "gh".into(),
+            room_id: "r1".into(),
+            requester: Requester::User,
+        };
         let mute_bot = ov(TargetKind::Agent, "gh", OverrideSetting::Muted { until: None });
         let always_room = ov(TargetKind::Room, "r1", OverrideSetting::Always);
         let mute_session = ov(TargetKind::Session, "s1", OverrideSetting::Muted { until: None });
@@ -529,6 +552,24 @@ mod tests {
         assert_eq!(run_decision(Event::Finished, &coding(), &auto, FRIDAY_NOON, false, true), Decision::Skip(SkipReason::DesktopActive));
         let hold_off = view(DevicePreferences { hold_while_desktop_active: false, ..Default::default() }, vec![]);
         assert_eq!(run_decision(Event::Finished, &coding(), &hold_off, FRIDAY_NOON, false, true), Decision::Notify);
+    }
+
+    #[test]
+    fn a_result_another_session_asked_for_is_left_to_it_and_its_waits_are_told() {
+        let asked = |c: Conversation| Conversation { requester: Requester::Session, ..c };
+        let all = view(DevicePreferences::default(), vec![]);
+        for c in [task(), coding()] {
+            assert_eq!(d(Event::Finished, &asked(c.clone()), &all), Decision::Skip(SkipReason::RequestedBySession));
+            assert_eq!(d(Event::Finished, &c, &all), Decision::Notify, "the user's own turn");
+            for event in [Event::Question, Event::Approval] {
+                assert_eq!(d(event, &asked(c.clone()), &all), Decision::Notify, "a wait needs the user whoever asked");
+            }
+        }
+        assert_eq!(d(Event::Finished, &asked(bot()), &all), Decision::Notify, "a bot's chat reports its relays");
+        assert_eq!(d(Event::Finished, &asked(room()), &all), Decision::Notify);
+        assert_eq!(d(Event::Finished, &asked(run()), &all), Decision::Notify, "a schedule's run follows automatic runs");
+        let no_auto = view(DevicePreferences { automatic_runs: false, ..Default::default() }, vec![]);
+        assert_eq!(d(Event::Finished, &asked(run()), &no_auto), Decision::Skip(SkipReason::AutomaticRuns));
     }
 
     #[test]

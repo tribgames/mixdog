@@ -1658,6 +1658,8 @@ pub(in crate::session) enum JobDone {
         key: String,
         retained: Option<super::quota_lane::Retained>,
         provenance: Option<Value>,
+        /// A person asked for the retry from a connection.
+        by_user: bool,
     },
     /// `finish_quota_settlement`'s `finish_goal` finished on the quota lane.
     QuotaSettlementFinished,
@@ -1705,6 +1707,8 @@ pub(crate) struct ResumeDone {
     generation: Option<u64>,
     token: Arc<super::quota_lane::ResumeToken>,
     result: Result<Option<Goal>, mixdog_core_goal::goal::error::GoalError>,
+    /// A person asked for the resume from a connection (Retry).
+    by_user: bool,
 }
 
 pub(crate) struct InputStart {
@@ -2156,6 +2160,8 @@ pub(crate) struct SessionActor {
     goal_suppressed: String,
     /// A continuation decision is on its way.
     goal_scheduled: bool,
+    /// A person's Retry revived the Goal with no retry turn of its own: the continuation it decides next is theirs.
+    goal_retried_by_user: bool,
     /// The Goal the lane last saw and the deadline warning it last delivered.
     goal_watch: super::goal_lane::GoalWatch,
     /// A turn ended and its settlement (`turn_settled`) is not back yet: no turn starts.
@@ -2352,7 +2358,7 @@ pub(crate) struct SessionActor {
     pending_retry: Option<super::quota_lane::RetryTurn>,
     /// `turn/retryFailed` calls that arrived while the failed turn was still settling; run as soon
     /// as Goal and quota settlement complete.
-    settling_retries: Vec<(Option<OpId>, Waiter, String)>,
+    settling_retries: Vec<(Option<OpId>, Waiter, String, bool)>,
     /// The next run's input row shows no bubble: it is already on screen (a retained retry's `suppressDisplay`), or it is
     /// for the model alone (a kickoff).
     retry_hidden: bool,
@@ -2610,6 +2616,7 @@ impl SessionActor {
             closed_acks: Vec::new(),
             goal_suppressed: String::new(),
             goal_scheduled: false,
+            goal_retried_by_user: false,
             settling: false,
             settling_wake: false,
             agent_done: Vec::new(),
@@ -3650,7 +3657,7 @@ impl SessionActor {
             JobDone::IdlePrepDue(generation) => self.idle_prep_due(generation),
             JobDone::IdlePrepChecked(generation, worth) => self.idle_prep_checked(generation, worth),
             JobDone::SetupUiExpired(id) => self.setup_ui_settled(&id),
-            JobDone::RetryChecked { op, tx, key, retained, provenance } => self.retry_checked(op, tx, key, retained, provenance),
+            JobDone::RetryChecked { op, tx, key, retained, provenance, by_user } => self.retry_checked(op, tx, key, retained, provenance, by_user),
             JobDone::QuotaSettlementFinished => {
                 self.quota.settling = self.quota.settling.saturating_sub(1);
                 self.flush_settling_retries();

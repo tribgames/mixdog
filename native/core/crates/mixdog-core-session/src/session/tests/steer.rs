@@ -1568,3 +1568,71 @@ async fn native_steer_permit_is_session_bound_and_rejects_acp_attempt() {
 
     directory.shutdown().await;
 }
+
+/// #675: a person's typed words steered into a turn another session started make that turn's work the user's, stored with
+/// the steer's commit: the desktop's default Enter (queued at `next` while the turn runs) and `turn/steer` (a queued prompt
+/// sent now) alike. A bot's own untyped send leaves the turn the bot's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_steer_into_another_sessions_turn_makes_its_work_the_users() {
+    use super::super::run::DrainRequest;
+    use super::super::run::DrainStage;
+    use super::super::run::Priority;
+    use mixdog_core_api::ids::QueuedId;
+    use std::sync::atomic::Ordering::SeqCst;
+    use tokio::sync::Notify;
+
+    let rig = Rig::new();
+    let (ready, consumed, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()), Arc::new(Notify::new()));
+    rig.set_script(Arc::new({
+        let (ready, consumed, release) = (ready.clone(), consumed.clone(), release.clone());
+        move |run| {
+            let (ready, consumed, release) = (ready.clone(), consumed.clone(), release.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                ready.notified().await;
+                let req = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let qids: Vec<QueuedId> = run.port.peek_steers(req).await.expect("peek steers").into_iter().flat_map(|s| s.queued_ids).collect();
+                run.port.consume_steers(req, qids, 2_000).await.expect("consume steers");
+                consumed.notify_one();
+                release.notified().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let requester = |handle: &SessionHandle| handle.live_header().header().get("turnRequester").map_or(Value::Null, |stored| stored["requester"].clone());
+    for (way, sender) in [("enter", "person"), ("turn/steer", "person"), ("enter", "bot")] {
+        let handle = start_thread(&directory).await;
+        assert!(directory.submit_session_message(&handle.id, &json!("From a bot"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+        let turn = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
+        assert_eq!(requester(&handle), json!("session"), "{way}: the bot asked for the turn");
+        let priority = if way == "enter" { "next" } else { "later" };
+        if sender == "person" {
+            let input = json!({ "prompt": "also check the tests", "options": { "priority": priority } });
+            let params = json!({ "threadId": handle.id, "opId": "op-typed", "input": input });
+            let Reply::Value(queued) = handle.request(request("turn/start", params, "op-typed")).await.expect("queued") else {
+                panic!("turn/start answers a value")
+            };
+            eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+            if way == "turn/steer" {
+                let qid = queued["queuedId"].as_str().expect("queued id").to_owned();
+                handle.cell.steer(Some(&turn), QueuedId::from(qid.as_str())).expect("turn/steer");
+                eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0
+                    && handle.cell.queue.load().first().is_some_and(|queued| queued.entry["priority"] == "now"))
+                .then_some(()))
+                .await;
+            }
+        } else {
+            assert!(directory.submit_session_message(&handle.id, &json!("More from the bot"), "send_2", 1, &["bob".to_owned()], Some("bob")).await);
+            eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        }
+        ready.notify_one();
+        consumed.notified().await;
+        eventually_on!(&[&handle.cell.stepped], || handle.cell.queue.load().is_empty().then_some(())).await;
+        let want = if sender == "person" { json!("user") } else { json!("session") };
+        assert_eq!(requester(&handle), want, "{way} by the {sender}: the steer's commit");
+        release.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    }
+    directory.shutdown().await;
+}

@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use mixdog_app_protocol::v2::host::HostNotificationShowParams;
 use mixdog_app_server_client::api::RequestId;
 use mixdog_core_domains::notify::decision::{
-    Conversation, Decision, DecisionInput, Event, LocalClock, Origin, PreferencesView, SessionFields, allows_device_notice, decide,
+    Conversation, Decision, DecisionInput, Event, LocalClock, Origin, PreferencesView, Requester, SessionFields, allows_device_notice, decide,
 };
 use mixdog_core_domains::notify::engine::ToastStyle;
 use mixdog_core_domains::notify::preview::notification_preview;
@@ -220,6 +220,8 @@ pub struct Settled<T> {
     /// The turn failed: an error notification with no answer text.
     pub failed: bool,
     pub text: String,
+    /// Who asked for the turn's work.
+    pub requester: Requester,
 }
 
 struct Watch<T> {
@@ -429,7 +431,7 @@ impl<T> AnswerWatch<T> {
             FinalAnswerStatus::Failed => (true, String::new()),
             FinalAnswerStatus::Done => (false, answer.text),
         };
-        Some(Settled { session_id: session_id.to_owned(), detail, failed, text })
+        Some(Settled { session_id: session_id.to_owned(), detail, failed, text, requester: answer.requester })
     }
 }
 
@@ -735,10 +737,10 @@ impl Notifier {
 
     /// A turn whose answer is ready: a failed one is an error notification, an answer is told by its preview.
     fn settled(&mut self, settled: Settled<Turn>) {
-        let Settled { session_id, detail, failed, text } = settled;
+        let Settled { session_id, detail, failed, text, requester } = settled;
         let completion = Completion {
             session_id: session_id.clone(),
-            conversation: detail.conversation,
+            conversation: Conversation { requester, ..detail.conversation },
             title: detail.title,
             event: if failed { Event::Error } else { Event::Finished },
             preview: if failed { String::new() } else { notification_preview(&text) },

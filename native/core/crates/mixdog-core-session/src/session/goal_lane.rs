@@ -242,11 +242,16 @@ pub fn input_row(entry: &Value) -> Value {
     let mode = entry.get("mode").and_then(Value::as_str).unwrap_or(CONTINUATION_MODE);
     // `newTranscriptMessageId`.
     let message_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
-    json!({
+    let mut row = json!({
         "role": "user",
         "content": entry.get("message").and_then(Value::as_str).unwrap_or_default(),
         "meta": { "source": mode, "synthetic": true, "transcript": { "messageId": message_id } },
-    })
+    });
+    // A person's Retry that revived the Goal asked for this continuation's work.
+    if let Some(by) = entry.get(super::quota_lane::RETRIED_BY) {
+        row["meta"]["transcript"][super::quota_lane::RETRIED_BY] = by.clone();
+    }
+    row
 }
 
 /// Whether a turn's input row is an automatic Goal turn (`promptSource === 'goal-continuation'`).

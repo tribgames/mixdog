@@ -9,7 +9,7 @@ use mixdog_core_api::domain::approval::ApprovalKind;
 use mixdog_core_api::host::{HostCapability, HostChannel};
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::server_request::PendingServerRequest;
-use mixdog_core_domains::notify::decision::{Conversation, DESKTOP_HOLD_MS, Event, Origin, SessionFields};
+use mixdog_core_domains::notify::decision::{Conversation, DESKTOP_HOLD_MS, Event, Origin, Requester, SessionFields};
 use mixdog_core_domains::notify::engine::{Audience, HostToast, NotificationEngine, PushApproval, PushRequest, PushSchedule, ThreadEvent};
 use mixdog_core_domains::notify::service::{AudienceSource, PushSink};
 use mixdog_core_session::session::approval_notification::allow_once_decision;
@@ -727,13 +727,13 @@ impl Ctx {
         self.pushes(&event, &mut audience, Some(&held), &due).await;
     }
 
-    /// A turn's answer: the toast in this PC's words and the push in English.
-    async fn result(&self, completion: Completion, event: Event, text: String, due: Delivery) {
+    /// A turn's answer: the toast in this PC's words and the push in English. `requester` asked for the turn's work.
+    async fn result(&self, completion: Completion, event: Event, requester: Requester, text: String, due: Delivery) {
         if !self.enabled() {
             return;
         }
         let title = self.bot_name(completion.agent_home.as_deref()).await.unwrap_or_else(|| completion.title.clone());
-        let conversation = self.conversation(&completion.session_id, &completion.fields).await;
+        let conversation = Conversation { requester, ..self.conversation(&completion.session_id, &completion.fields).await };
         let failed = event == Event::Error;
         let toast = ThreadEvent {
             thread_id: completion.session_id.clone(),
@@ -1104,7 +1104,7 @@ impl Notifier {
 
     /// A turn whose answer is ready: a failed one is an error notification, an answer is told by its text.
     fn settled(&mut self, settled: Settled<Completion>) {
-        let Settled { session_id, detail: completion, failed, text } = settled;
+        let Settled { session_id, detail: completion, failed, text, requester } = settled;
         let event = if failed { Event::Error } else { Event::Finished };
         let due = Delivery::new(session_id.clone());
         if let Some(previous) = self.results_live.insert(session_id, due.clone()) {
@@ -1113,7 +1113,7 @@ impl Notifier {
         let ctx = self.ctx.clone();
         drop(tokio::spawn(async move {
             let delivery = due.clone();
-            delivery.run(ctx.result(completion, event, text, due)).await;
+            delivery.run(ctx.result(completion, event, requester, text, due)).await;
         }));
     }
 

@@ -2,6 +2,223 @@
 
 use super::*;
 
+/// #675: a retry a person asks for from a connection records that on its row, and its turn is stored as the user's
+/// request (`turnRequester`) whoever asked for the turn it retries.
+#[tokio::test(start_paused = true)]
+async fn a_retry_asked_from_a_connection_is_recorded_as_the_users() {
+    let rig = Rig::new();
+    let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let log = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let first = {
+                let mut seen = super::super::testing::lock(&log);
+                seen.push(run.input_body.pointer("/meta/transcript/retriedBy").cloned().unwrap_or(Value::Null));
+                seen.len() == 1
+            };
+            if first { RunOutcome::Failed(super::super::testing::quota_error(5000)) } else { RunOutcome::Completed(Default::default()) }
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_routed_thread(&directory).await;
+    turn(&handle, "write the report", "op-1").await;
+    let id = handle.id.as_str().to_owned();
+    let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id)).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    retry_when_settled(&handle, &entry.turn_key, "r-user").await;
+    eventually_on!(&[&handle.cell.stepped], || (super::super::testing::lock(&seen).len() == 2).then_some(())).await;
+    assert_eq!(*super::super::testing::lock(&seen), [Value::Null, json!("user")], "the person's Retry is recorded on its row");
+    assert_eq!(requester_stored(&handle), json!("user"), "the retried turn is stored as the user's request");
+}
+
+/// Who asked for the work of the newest admitted turn, as the session's header stores it.
+fn requester_stored(handle: &SessionHandle) -> Value {
+    handle.live_header().header().get("turnRequester").map_or(Value::Null, |stored| stored["requester"].clone())
+}
+
+/// Runs that fail on quota `failures` times, then [`answer_done`].
+fn answers_after_quota_failures(rig: &Rig, failures: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    rig.set_script(Arc::new(move |run| {
+        let runs = runs.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            if runs.fetch_add(1, SeqCst) < failures {
+                return RunOutcome::Failed(super::super::testing::quota_error(5000));
+            }
+            answer_done(&run).await
+        })
+    }));
+}
+
+/// The run answers `Done.` as its result, as the runtime keeps it (`lastHandoff`).
+async fn answer_done(run: &super::super::RunStart) -> RunOutcome {
+    let mut set = serde_json::Map::new();
+    set.insert("lastHandoff".into(), json!("Done."));
+    set.insert("lastHandoffTurn".into(), json!(run.turn.as_str()));
+    run.port.save_header(mixdog_store::schema::record::HeaderChange { set, ..Default::default() }).await.expect("result kept");
+    let result = mixdog_agent::agent_tool::flow::seams::TurnResult { content: "Done.".into(), iterations: 1, ..Default::default() };
+    RunOutcome::Completed(Box::new(result))
+}
+
+/// A directory over `rig`'s store whose history reads the stored records, as a reopened daemon's does.
+fn record_directory(rig: &Rig) -> SessionDirectory {
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(super::super::testing::RecordTranscript::new());
+    SessionDirectory::new(Arc::new(deps))
+}
+
+/// The session's `thread/finalAnswer/read`.
+async fn final_answer_of(directory: &SessionDirectory, id: &str) -> Value {
+    let read = CoreRequest {
+        method: Method("thread/finalAnswer/read"),
+        params: json!({ "threadId": id, "startedAt": 0 }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    match mixdog_core_api::ThreadDirectory::request(directory, read).await.expect("final answer read") {
+        Reply::Value(answer) => answer,
+        other => panic!("a value reply, got {other:?}"),
+    }
+}
+
+/// The scheduler's auto-resume of the session's queued quota stop, once nothing holds it back.
+async fn auto_resume(rig: &Rig, handle: &SessionHandle) {
+    use super::super::actor::Inbox;
+    use super::super::quota_resume_scheduler::FireOutcome;
+    use std::sync::atomic::Ordering::SeqCst;
+    let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(handle.id.as_str())).await;
+    eventually_on!(&[&handle.cell.stepped, &rig.quota_changed], || (!handle.cell.retry_blocked.load(SeqCst)).then_some(())).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.inbox.send(Inbox::QuotaResumeFire { generation: entry.generation, tx }).await.expect("fire sent");
+    assert_eq!(rx.await.expect("fire answered"), Ok(FireOutcome::Fired));
+    eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(handle.id.as_str()).is_none().then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || super::super::tests::settled_idle(handle).then_some(())).await;
+}
+
+/// #675: another session asks for a turn, which fails on quota; the person's Retry fails on quota again; the daemon
+/// restarts; the scheduler's auto-resume then succeeds. The resumed work is the person's Retry's, so its answer names no
+/// requester and is told.
+#[tokio::test(start_paused = true)]
+async fn a_persons_retry_stays_theirs_through_a_restart_and_the_auto_resume_after_it() {
+    let rig = Rig::new();
+    answers_after_quota_failures(&rig, 2);
+    let directory = record_directory(&rig);
+    let handle = start_routed_thread(&directory).await;
+    let id = handle.id.clone();
+    assert!(directory.submit_session_message(&id, &json!("From a bot"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+    let first = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(id.as_str())).await;
+    assert_eq!(requester_stored(&handle), json!("session"), "the bot asked for the turn");
+    retry_when_settled(&handle, &first.turn_key, "r-user").await;
+    eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(id.as_str()).filter(|entry| entry.turn_key != first.turn_key)).await;
+    eventually_on!(&[&handle.cell.stepped], || super::super::tests::settled_idle(&handle).then_some(())).await;
+    assert_eq!(requester_stored(&handle), json!("user"), "the person's Retry");
+    drop(handle);
+    directory.shutdown().await;
+
+    let reopened = record_directory(&rig);
+    let handle = reopened.open_handle(&id, &CallContext::internal("test")).await.expect("reopened");
+    auto_resume(&rig, &handle).await;
+    assert_eq!(requester_stored(&handle), json!("user"), "the auto-resume continues the person's Retry");
+    let answer = final_answer_of(&reopened, id.as_str()).await;
+    assert_eq!((&answer["status"], &answer["text"]), (&json!("done"), &json!("Done.")), "{answer}");
+    assert!(answer.get("requester").is_none(), "the person's work is told: {answer}");
+    reopened.shutdown().await;
+}
+
+/// #675: another session asks for a turn, which fails on quota; the scheduler's auto-resume succeeds. The resumed work is still
+/// the session's, which relays its answer: the answer names it.
+#[tokio::test(start_paused = true)]
+async fn an_auto_resume_of_another_sessions_turn_stays_that_sessions() {
+    let rig = Rig::new();
+    answers_after_quota_failures(&rig, 1);
+    let directory = record_directory(&rig);
+    let handle = start_routed_thread(&directory).await;
+    assert!(directory.submit_session_message(&handle.id, &json!("From a bot"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+    auto_resume(&rig, &handle).await;
+    assert_eq!(requester_stored(&handle), json!("session"));
+    let answer = final_answer_of(&directory, handle.id.as_str()).await;
+    assert_eq!((&answer["status"], &answer["requester"]), (&json!("done"), &json!("session")), "{answer}");
+    directory.shutdown().await;
+}
+
+/// #675: a person's Retry that revives a suspended Goal with no retry turn of its own (the failed Goal turn left nothing to
+/// resend or replay) makes the work the Goal continues the user's, though another session asked for the work before it. The
+/// failed turn stays the session's: its answer, read before the continuation starts, still names it.
+#[tokio::test(start_paused = true)]
+async fn a_persons_retry_reviving_a_goal_makes_its_continuation_the_users() {
+    use super::super::ItemCommit;
+    use mixdog_core_api::ids::ItemId;
+
+    let rig = Rig::new();
+    let inputs: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let log = inputs.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let n = {
+                let mut seen = super::super::testing::lock(&log);
+                seen.push(run.input_body.clone());
+                seen.len()
+            };
+            if n != 1 {
+                return answer_done(&run).await;
+            }
+            // The Goal turn's last model message is a hidden one with no message id: no failed message is retained to resend.
+            let body = json!({ "role": "user", "content": "skill steps" });
+            run.port
+                .commit_item(ItemCommit { iid: ItemId::from("hidden-row"), role: Some("user".into()), model: true, visible: false, body, prompt: None })
+                .await
+                .expect("commit");
+            RunOutcome::Failed(super::super::testing::quota_error(5000))
+        })
+    }));
+    let directory = record_directory(&rig);
+    let handle = start_routed_thread(&directory).await;
+    let id = handle.id.as_str().to_owned();
+    // The work before the Goal is another session's, as the record of a bot's turn stores it. A bot's own prompt row is not sent
+    // here: the Goal turn shows no row of its own, so the failed turn would read as that prompt's and replay it.
+    let set = json!({ "turnRequester": { "turnId": "bot-turn", "requester": "session" } });
+    let patch = CoreRequest {
+        method: Method("thread/header/patch"),
+        params: json!({ "threadId": handle.id, "set": set, "unset": [] }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    handle.request(patch).await.expect("the bot's record");
+    rig.goals.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship it" })).await.expect("create");
+    let goal_id = rig.goals.goal_status(&handle.id).await.expect("status").expect("a goal")["id"].as_str().expect("goal id").to_owned();
+    let key = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id).map(|entry| entry.turn_key)).await;
+    eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || (rig.quota.suspended_goal(&id, &key) == goal_id).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(requester_stored(&handle), json!("session"), "the Goal turn continues the bot's work");
+
+    // The continuation the Retry schedules is held before it starts.
+    let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
+    let (go, go_rx) = tokio::sync::oneshot::channel::<super::super::goal_lane::DecisionFault>();
+    super::super::goal_lane::DECISION_HOLDS.lock().unwrap().push((id.clone(), arrived_tx, go_rx));
+    retry_when_settled(&handle, &key, "r-goal").await;
+    arrived.await.expect("the continuation's decision is held");
+    let failed = final_answer_of(&directory, &id).await;
+    assert_eq!((&failed["status"], &failed["requester"]), (&json!("failed"), &json!("session")), "the failed turn stays the session's: {failed}");
+    assert_eq!(requester_stored(&handle), json!("session"), "the ended turn's record is left as it is");
+    drop(go);
+
+    eventually_on!(&[&handle.cell.stepped], || (super::super::testing::lock(&inputs).len() >= 2).then_some(())).await;
+    let continued = super::super::testing::lock(&inputs)[1].clone();
+    assert_eq!(continued.pointer("/meta/source"), Some(&json!(super::super::goal_lane::CONTINUATION_MODE)), "the Goal's own continuation: {continued}");
+    eventually_on!(&[&handle.cell.stepped], || super::super::tests::settled_idle(&handle).then_some(())).await;
+    assert_eq!(requester_stored(&handle), json!("user"), "the person's Retry made the continued work theirs");
+    let answer = final_answer_of(&directory, &id).await;
+    assert_eq!((&answer["status"], &answer["text"]), (&json!("done"), &json!("Done.")), "{answer}");
+    assert!(answer.get("requester").is_none(), "the person's work is told: {answer}");
+    directory.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_turn_is_retried_once_with_its_prompt_and_its_resume_entry_finished() {
     let rig = Rig::new();

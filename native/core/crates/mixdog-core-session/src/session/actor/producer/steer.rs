@@ -361,6 +361,7 @@ impl SessionActor {
             }
         };
         let mut records = Vec::with_capacity(prepared.len());
+        let typed = prepared.iter().any(|(item, _)| item.role.as_deref() == Some("user") && mixdog_protocol::message_class::is_typed(&item.body));
         for (item, facts) in prepared {
             let role = item.role.clone();
             let count_model = item.model && matches!(role.as_deref(), Some("user" | "assistant"));
@@ -386,6 +387,9 @@ impl SessionActor {
         let first = self.outbox.next_id();
         self.outbox.begin_unit(false);
         let mut delta = self.finish_steers_recorded(&attempt.turn, &attempt.qids, &[], true);
+        if typed {
+            self.requested_by_user(attempt.turn.as_str());
+        }
         let last_model_before = self.run.as_ref().filter(|r| r.turn == attempt.turn).and_then(|r| r.last_model.clone());
         let mut last_model_after_iid = None;
         let mut unsaved_messages = 0u64;
@@ -1085,6 +1089,9 @@ impl SessionActor {
             self.commit_steer_before(&attempt.turn, *before);
         }
         self.finish_steers(&attempt.turn, &attempt.qids, &[]);
+        if attempt.frozen_rows.iter().any(|(_, body, _)| mixdog_protocol::message_class::is_typed(body)) {
+            self.requested_by_user(attempt.turn.as_str());
+        }
         for (_, body, facts) in attempt.frozen_rows {
             self.commit_steer_row(&attempt.turn, body, facts);
         }
@@ -1330,11 +1337,16 @@ impl SessionActor {
             self.commit_steer_before(&turn, *before);
         }
         self.finish_steers(&turn, &taken, &[]);
+        let mut typed = false;
         for input in &out {
             let Some((body, facts)) = prepared.remove(&input.queued_ids) else {
                 continue;
             };
+            typed |= mixdog_protocol::message_class::is_typed(&body);
             self.commit_steer_row(&turn, body, facts);
+        }
+        if typed {
+            self.requested_by_user(turn.as_str());
         }
         self.commit_turn_chain(first, chain_before);
         let (ack_tx, ack_rx) = oneshot::channel();

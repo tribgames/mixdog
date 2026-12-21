@@ -41,6 +41,29 @@ fn prompt_state(input: &TurnInput, submitter: Option<&Submitter>, wake: bool) ->
     }))
 }
 
+/// Who asked for the work of the turn whose input row is `body` ([`TURN_REQUESTER`](super::super::reads::TURN_REQUESTER)): a
+/// person's typed prompt, a routine's fire and a person's Retry from a connection are the user's; a prompt with no source and
+/// typed by nobody is another session's (a send or create, a hand-off, a worker's start). The runtime's continuations (a quota
+/// auto-resume, a completion's wake, a Goal's continuation, an untyped steer) are the requester of the work they continue,
+/// `inherited`: the newest admitted turn's.
+fn requester_of(body: &Value, wake: bool, inherited: &'static str) -> &'static str {
+    use super::super::reads::{REQUESTED_BY_SESSION, REQUESTED_BY_USER};
+    let transcript = body.pointer("/meta/transcript");
+    if let Some(by) = transcript.and_then(|transcript| transcript.get(super::super::quota_lane::RETRIED_BY)).and_then(Value::as_str) {
+        return if by == super::super::quota_lane::RETRIED_BY_USER { REQUESTED_BY_USER } else { inherited };
+    }
+    if wake {
+        return inherited;
+    }
+    if mixdog_protocol::message_class::is_typed(body) || transcript.and_then(|transcript| transcript.get("routineTrigger")).is_some_and(Value::is_object) {
+        return REQUESTED_BY_USER;
+    }
+    if mixdog_protocol::message_class::meta_source(body).is_some_and(|source| !source.is_empty()) {
+        return inherited;
+    }
+    REQUESTED_BY_SESSION
+}
+
 struct TurnLaunch {
     turn: TurnId,
     admitted_pick: Option<Value>,
@@ -423,6 +446,23 @@ impl SessionActor {
         goal_reminder
     }
 
+    /// Stores who asked for the work of `turn` ([`TURN_REQUESTER`](super::super::reads::TURN_REQUESTER)).
+    fn store_requester(&mut self, turn: &str, requester: &'static str) {
+        let mut set = serde_json::Map::new();
+        set.insert(super::super::reads::TURN_REQUESTER.into(), json!({ "turnId": turn, "requester": requester }));
+        self.accept_header(Some(HeaderChange { set, ..Default::default() }));
+    }
+
+    /// A person took part in the work of the newest admitted turn, `turn` (a typed steer it took): from now on that work, and
+    /// what continues it, is the user's. Another turn's record, and a session that stored none (the user's already), are left
+    /// as they are.
+    pub(super) fn requested_by_user(&mut self, turn: &str) {
+        let (stored, requester) = super::super::reads::turn_requester(&self.projected.header);
+        if stored == Some(turn) && requester != super::super::reads::REQUESTED_BY_USER {
+            self.store_requester(turn, super::super::reads::REQUESTED_BY_USER);
+        }
+    }
+
     fn stamp_retry(&mut self, body: &mut Value) {
         if let Some(Some(provenance)) = self.retry_provenance.take() {
             body["meta"]["provenance"] = provenance;
@@ -598,6 +638,11 @@ impl SessionActor {
         // `startUsageMetricsTurn` goes out with the turn's first save (the user message's), not the debounce: a process
         // killed before that save keeps neither.
         self.accept_header(super::super::usage_books::turn_started(&self.projected.header));
+        // Who asked for the turn's work goes out with its start, so a reopen reads it for the turn's answer and a continuation
+        // admitted after it inherits it.
+        let requester = requester_of(&input_body, wake, super::super::reads::turn_requester(&self.projected.header).1);
+        self.store_requester(turn.as_str(), requester);
+        self.goal_retried_by_user = false;
         let started = Record::Run(RunRecord {
             rid: id(turn.as_str()),
             phase: RunPhase::Started,

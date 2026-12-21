@@ -1285,6 +1285,22 @@ pub(super) fn holds_final_turn(rows: &[Value]) -> bool {
     rows.iter().filter(|row| row.get("kind") == Some(&json!("turndone"))).take(2).count() == 2
 }
 
+/// Header field of who asked for the work of the newest admitted turn, stored with its start:
+/// `{ turnId, requester: "user" | "session" }`.
+pub(super) const TURN_REQUESTER: &str = "turnRequester";
+pub(super) const REQUESTED_BY_USER: &str = "user";
+/// Another session asked for the turn's work and relays its answer itself.
+pub(super) const REQUESTED_BY_SESSION: &str = "session";
+
+/// The stored [`TURN_REQUESTER`] of `fields`: the turn it names, and who asked for that turn's work. A session that
+/// stored none (one older than the field) is the user's.
+pub(super) fn turn_requester(fields: &serde_json::Map<String, Value>) -> (Option<&str>, &'static str) {
+    let stored = fields.get(TURN_REQUESTER);
+    let turn = stored.and_then(|stored| stored.get("turnId")).and_then(Value::as_str);
+    let session = stored.and_then(|stored| stored.get("requester")).and_then(Value::as_str) == Some(REQUESTED_BY_SESSION);
+    (turn, if session { REQUESTED_BY_SESSION } else { REQUESTED_BY_USER })
+}
+
 /// `sessionFinalAnswer(snapshot, startedAt)` over display rows: the answer of the turn that
 /// ended at or after `started_at`, by id; `None` while it is pending (a busy thread, a newer
 /// prompt, a streaming or blank answer). `result` is the newest turn's result as its record
@@ -1802,12 +1818,16 @@ impl DirInner {
             if complete || holds_final_turn(&shown) {
                 // The record's result is the newest ended turn's only when it names that turn.
                 let ended = rows.iter().rev().find_map(|(item, _)| matches!(item, ThreadItem::TurnEnd { .. }).then(|| meta(item).turn_id.clone()).flatten());
-                let kept = self.stored_fields(id, &["lastHandoff", "lastHandoffTurn"]).await.unwrap_or_default();
-                let result = kept
-                    .get("lastHandoff")
-                    .and_then(Value::as_str)
-                    .filter(|_| ended.is_some_and(|turn| kept.get("lastHandoffTurn").and_then(Value::as_str) == Some(turn.as_str())));
-                return Ok(Reply::Value(final_answer(&shown, self.busy(id), p.started_at, result).unwrap_or(Value::Null)));
+                let kept = self.stored_fields(id, &["lastHandoff", "lastHandoffTurn", TURN_REQUESTER]).await.unwrap_or_default();
+                let names_ended = |turn: Option<&str>| ended.as_ref().is_some_and(|ended| turn == Some(ended.as_str()));
+                let result = kept.get("lastHandoff").and_then(Value::as_str).filter(|_| names_ended(kept.get("lastHandoffTurn").and_then(Value::as_str)));
+                let mut answer = final_answer(&shown, self.busy(id), p.started_at, result);
+                // The session that asked for the ended turn's work relays its answer itself (`requester`); the user's names none.
+                let (requested, requester) = turn_requester(&kept);
+                if let Some(answer) = answer.as_mut().filter(|_| requester == REQUESTED_BY_SESSION && names_ended(requested)) {
+                    answer["requester"] = json!(REQUESTED_BY_SESSION);
+                }
+                return Ok(Reply::Value(answer.unwrap_or(Value::Null)));
             }
             want = want.saturating_mul(2);
         }

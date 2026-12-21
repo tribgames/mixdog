@@ -202,3 +202,29 @@ async fn a_scheduler_fire_replays_the_failed_turn_once() {
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     assert_eq!(host.fire(&id, entry.generation).await, Ok(FireOutcome::Stale), "after the retry ran");
 }
+
+/// #675: a quota auto-resume records on its row that the runtime started it, so the turn it replays stays the request of
+/// whoever asked for the failed turn (a person's prompt notifies again) and is never read as another session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduler_fire_records_its_retry_as_the_runtimes() {
+    use super::super::quota_resume_host::SessionResumeHost;
+    use super::super::quota_resume_scheduler::FireOutcome;
+    use super::super::quota_resume_scheduler::ResumeHost;
+
+    let rig = Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    rig.set_script(quota_failure());
+    let handle = start_routed_thread(&directory).await;
+    let id = handle.id.as_str().to_owned();
+    turn(&handle, "build the parser", "op-failed").await;
+    let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id)).await;
+    rig.set_script(echo());
+    let host = SessionResumeHost::new(directory.clone(), Arc::new(NoUsage));
+    host.materialize(&id).await.expect("loaded");
+    eventually_on!(&[&handle.cell.stepped, &rig.quota_changed], || (!handle.cell.retry_blocked.load(std::sync::atomic::Ordering::SeqCst)).then_some(())).await;
+    assert_eq!(host.fire(&id, entry.generation).await, Ok(FireOutcome::Fired));
+    eventually_on!(&[&handle.cell.stepped], || rows(&handle).iter().any(|(role, text)| *role == "assistant" && text.starts_with("re: ")).then_some(())).await;
+    let context = directory.model_context(&handle.id).read().await.expect("context");
+    let retried: Vec<Value> = context.into_iter().filter_map(|(_, message)| message.pointer("/meta/transcript/retriedBy").cloned()).collect();
+    assert_eq!(retried, [json!("runtime")], "only the resumed turn's row says who retried it");
+}

@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::decision::{
     Conversation, ConversationKind, ConversationOverride, Decision, DecisionInput, DevicePreferences, Event, LocalClock, Origin, OverrideSetting,
-    PreferencesView, SessionFields, SkipReason, TargetKind, active_overrides, allows_device_notice, allows_taskbar_flash, conversation_override, decide,
-    in_quiet_hours,
+    PreferencesView, Requester, SessionFields, SkipReason, TargetKind, active_overrides, allows_device_notice, allows_taskbar_flash, conversation_override,
+    decide, in_quiet_hours,
 };
 
 const NOW_MS: i64 = 1_000_000;
@@ -75,7 +75,9 @@ fn origin_of(name: &str) -> Origin {
     }
 }
 
+/// The conversation of the case, with the case's `requester` (the user when it names none) as the turn's.
 fn conversation_of(input: &Value) -> Conversation {
+    let requester = if text(input, "requester") == "session" { Requester::Session } else { Requester::User };
     if let Some(given) = input.get("conversation") {
         return Conversation {
             session_id: text(given, "sessionId").to_owned(),
@@ -88,6 +90,7 @@ fn conversation_of(input: &Value) -> Conversation {
             origin: origin_of(text(given, "origin")),
             agent_id: text(given, "agentId").to_owned(),
             room_id: text(given, "roomId").to_owned(),
+            requester,
         };
     }
     let session = &input["session"];
@@ -99,7 +102,7 @@ fn conversation_of(input: &Value) -> Conversation {
         origin: session["origin"].as_str().map(origin_of),
         run_owner: session["runOwner"].as_str().map(str::to_owned),
     };
-    Conversation::of(text(session, "id"), &fields)
+    Conversation { requester, ..Conversation::of(text(session, "id"), &fields) }
 }
 
 fn conversation_json(conversation: &Conversation) -> Value {
@@ -160,6 +163,7 @@ fn reason_name(reason: SkipReason) -> &'static str {
         SkipReason::Scope => "scope",
         SkipReason::Event => "event",
         SkipReason::AutomaticRuns => "automatic-runs",
+        SkipReason::RequestedBySession => "requested-by-session",
         SkipReason::Foreground => "foreground",
         SkipReason::DesktopActive => "desktop-active",
     }

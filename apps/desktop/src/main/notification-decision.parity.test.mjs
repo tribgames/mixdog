@@ -5,6 +5,7 @@
 //   clock: { weekday (0 = Sunday), hour, minute } on this PC's local clock; an override's `untilOffsetMs` is relative to it
 //   session: { id, agentHome?, agentRoomId?, taskAgent?, agentMode?, origin?, runOwner? }, or conversation: the fields as given
 //   (runOwner is recorded as the session's unattended-run owner before the conversation is read)
+//   requester: 'user' | 'session', who asked for the turn (the user when absent)
 import test from 'node:test';
 
 import { assertCase, loadCases } from '../../../../scripts/parity/cases.mjs';
@@ -37,7 +38,7 @@ const preferencesOf = (spec = {}) => {
   };
 };
 
-const conversationOf = (input) => {
+const baseConversationOf = (input) => {
   if (input.conversation) return input.conversation;
   const s = input.session;
   if (s.runOwner) recordRunOwner(s.id, s.runOwner);
@@ -49,6 +50,11 @@ const conversationOf = (input) => {
     ...(s.agentMode ? { sessionMode: 'agent' } : {}),
     ...(s.origin && s.origin !== 'user' ? { sourceType: s.origin } : {}),
   });
+};
+
+const conversationOf = (input) => {
+  const conversation = baseConversationOf(input);
+  return input.requester ? { ...conversation, requester: input.requester } : conversation;
 };
 
 const settingOf = (entry, now) => {
