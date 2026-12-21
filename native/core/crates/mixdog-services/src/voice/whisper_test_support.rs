@@ -233,7 +233,7 @@ impl ProcessManager for Scripted {
             let port: u16 = args[port_at.unwrap() + 1].parse().unwrap();
             let host = args[args.iter().position(|a| a == "--host").unwrap() + 1].clone();
             self.listener_port.store(u32::from(port), Ordering::SeqCst);
-            let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|_| ProcessError::Io { os_code: None })?;
+            let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|e| ProcessError::Io { os_code: e.raw_os_error() })?;
             let task = tokio::spawn(serve(
                 listener,
                 self.requests_shared.clone(),
