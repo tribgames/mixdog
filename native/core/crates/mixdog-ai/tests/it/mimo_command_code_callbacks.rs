@@ -12,6 +12,7 @@ use bytes::Bytes;
 use mixdog_ai::accounts::AccountStore;
 use mixdog_ai::oauth::CredentialFile;
 use mixdog_ai::oauth::CredentialIo;
+use mixdog_ai::providers::compat::login::command_code::CALLBACK_PORT;
 use mixdog_ai::providers::compat::login::command_code::CommandCodeLogin;
 use mixdog_ai::providers::compat::login::mimo::MimoLogin;
 use mixdog_ai::transport::BodyStream;
@@ -213,9 +214,13 @@ struct Studio {
     session: Box<dyn LoginSession>,
     port: u16,
     state: String,
+    _registered_port: std::io::Result<tokio::net::TcpListener>,
 }
 
 async fn studio_started(http: Arc<Script>, dir: &std::path::Path) -> Studio {
+    // Studio's registered port is shared by every process on the machine, so a closed login could not be told from
+    // another listener there: the login runs with it taken, on the port the OS chose for it alone.
+    let registered_port = tokio::net::TcpListener::bind(("127.0.0.1", CALLBACK_PORT)).await;
     let tokens = mixdog_rt::testing::tokens();
     let accounts = AccountStore::new(dir.to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
     let flow = CommandCodeLogin::new(http, credential(dir, "command-code-oauth.json"), credential(dir, "cli-auth.json"), accounts);
@@ -223,7 +228,7 @@ async fn studio_started(http: Arc<Script>, dir: &std::path::Path) -> Studio {
     let url = authorize(session.as_ref()).await;
     let query = query(&url);
     let port = url::Url::parse(&query["callback"]).unwrap().port().unwrap();
-    Studio { session, port, state: query["state"].clone() }
+    Studio { session, port, state: query["state"].clone(), _registered_port: registered_port }
 }
 
 impl Studio {
