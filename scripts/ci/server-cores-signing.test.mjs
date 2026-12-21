@@ -120,6 +120,7 @@ test('a package takes a kept mixdogd only when it has the digest of the run’s 
   const kept = pack.findIndex((step) => step.id === 'mixdogd-kept');
   const download = pack.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
   assert.ok(takesDigests >= 0 && takesDigests < kept && kept < download);
+  assert.equal(pack[takesDigests].with['digest-mismatch'], 'error', 'the digests that decide trust arrive intact');
   for (const step of [pack[takesDigests], pack[kept]])
     assert.equal(step.if, "runner.environment == 'self-hosted' && runner.os == 'macOS'");
   assert.equal(pack[download].if, "steps.mixdogd-kept.outputs.taken != 'true'");
