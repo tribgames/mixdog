@@ -4241,12 +4241,16 @@ jobs:
         run: >-
           node scripts/ci/forget-kept-programs.mjs
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
+      # The macOS shipping build is the gate's last job to finish: with 4 jobs on the M4's 10 cores its timings averaged 8.5 ready
+      # crates waiting for a job slot through the first 11 of 13 minutes (run 50697300765), while the Mac's other gate jobs end minutes earlier.
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
         run: |
           if [[ "${{ matrix.os }}" == macos && "${{ env.SHIPPING }}" != true ]]; then
             echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
             echo "MIXDOG_RUSTC_THREADS=2" >> "$GITHUB_ENV"
+          elif [[ "${{ matrix.os }}" == macos ]]; then
+            echo "CARGO_BUILD_JOBS=8" >> "$GITHUB_ENV"
           else
             echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
             if [[ "${{ env.SHIPPING }}" != true ]]; then echo "MIXDOG_RUSTC_THREADS=3" >> "$GITHUB_ENV"; fi
