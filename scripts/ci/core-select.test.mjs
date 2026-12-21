@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { parse } from 'yaml';
 
-import { devTestSource, gateRunners, SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
+import { devTestSources, gateRunners, SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
 import { devStoreProblem } from './dev-store.mjs';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'core-select-')));
@@ -201,9 +201,10 @@ test("a stored program's key moves with the inputs its build compiles, and with 
     });
     const meta = {
       packages: [
-        member('mixdog-cli', [['alpha'], ['codegen', 'build'], ['probe', 'dev']]),
+        member('mixdog-cli', [['alpha'], ['mixdog-mcp'], ['codegen', 'build'], ['probe', 'dev']]),
         member('mixdog-relay'),
         member('alpha'),
+        member('mixdog-mcp'),
         member('codegen'),
         member('probe'),
         member('named'),
@@ -234,6 +235,22 @@ test("a stored program's key moves with the inputs its build compiles, and with 
     write('native/mixdog-tool/src/lib.rs', 'mod inner;\n');
     write('native/mixdog-tool/src/inner.rs', '');
     write('native/core/crates/alpha/src/exec/tests.rs', '#[test] fn local() {}');
+    // a support module its crate's tests alone compile (#[cfg(test)]), and one the product compiles
+    write('native/core/crates/alpha/src/lib.rs', 'mod voice;\n');
+    write(
+      'native/core/crates/alpha/src/voice/mod.rs',
+      '#[cfg(test)]\nmod whisper_test_support;\nmod plain_test_support;\n'
+    );
+    write('native/core/crates/alpha/src/voice/whisper_test_support.rs', '');
+    write('native/core/crates/alpha/src/voice/plain_test_support.rs', '');
+    // an OUT_DIR include resolves to the crate root, so included() matches every file of mixdog-mcp
+    write(
+      'native/core/crates/mixdog-mcp/src/lib.rs',
+      'include!(concat!(env!("OUT_DIR"), "/google_client.rs"));\n#[cfg(test)]\nmod client_test_support;\n'
+    );
+    write('native/core/crates/mixdog-mcp/src/client_test_support.rs', '');
+    write('native/core/crates/mixdog-mcp/tests/it/main.rs', 'mod flow;\n');
+    write('native/core/crates/mixdog-mcp/tests/it/flow.rs', '#[test] fn flow() {}');
     const files = [
       'native/core/Cargo.toml',
       'native/core/crates/mixdog-cli/Cargo.toml',
@@ -244,6 +261,12 @@ test("a stored program's key moves with the inputs its build compiles, and with 
       ...meta.packages.map((crate) => `native/core/crates/${crate.name}/src/lib.rs`),
       'native/core/crates/alpha/tests/it.rs',
       'native/core/crates/alpha/src/exec/tests.rs',
+      'native/core/crates/alpha/src/voice/mod.rs',
+      'native/core/crates/alpha/src/voice/whisper_test_support.rs',
+      'native/core/crates/alpha/src/voice/plain_test_support.rs',
+      'native/core/crates/mixdog-mcp/src/client_test_support.rs',
+      'native/core/crates/mixdog-mcp/tests/it/main.rs',
+      'native/core/crates/mixdog-mcp/tests/it/flow.rs',
       'native/core/Cargo.lock',
       'src/runtime/manifest.json',
       'src/runtime/unread.json',
@@ -255,12 +278,37 @@ test("a stored program's key moves with the inputs its build compiles, and with 
     const keys = (changed) => selectCore({ root: where, changed: [], metadata: meta, stage: stage(changed) });
     const base = keys();
     assert.notEqual(base.store_key_mixdogd, base.store_key_mixdogd_dev);
-    for (const path of ['native/core/crates/alpha/tests/it.rs', 'native/core/crates/alpha/src/exec/tests.rs']) {
+    for (const path of [
+      'native/core/crates/alpha/tests/it.rs',
+      'native/core/crates/alpha/src/exec/tests.rs',
+      'native/core/crates/alpha/src/voice/whisper_test_support.rs',
+      'native/core/crates/mixdog-mcp/tests/it/main.rs',
+      'native/core/crates/mixdog-mcp/tests/it/flow.rs',
+    ]) {
       const edited = keys(path);
       assert.equal(edited.store_key_mixdogd_dev, base.store_key_mixdogd_dev, `dev controls rebuild for ${path}`);
       assert.equal(edited.store_key_mixdogd_nonshipping, base.store_key_mixdogd_nonshipping);
       assert.equal(edited.store_key_mixdogd, base.store_key_mixdogd, 'the shipping key leaves test sources out too');
     }
+    const plain = keys('native/core/crates/alpha/src/voice/plain_test_support.rs');
+    assert.notEqual(
+      plain.store_key_mixdogd,
+      base.store_key_mixdogd,
+      'a test-named module outside #[cfg(test)] is product'
+    );
+    assert.notEqual(plain.store_key_mixdogd_dev, base.store_key_mixdogd_dev);
+    // a #[cfg(test)] module of a crate whose include!() may read any of its files is not proved test-only
+    const reached = keys('native/core/crates/mixdog-mcp/src/client_test_support.rs');
+    assert.notEqual(reached.store_key_mixdogd_dev, base.store_key_mixdogd_dev);
+    // and a build that compiles the left-out module is not kept under the key
+    const depInfo = (file) => () =>
+      `mixdogd: ${['mixdog-cli/src/main.rs', file].map((path) => join(where, 'native/core/crates', path)).join(' ')}`;
+    const left = devTestSources({ root: where, metadata: meta });
+    assert.match(
+      devStoreProblem(where, ['mixdogd'], depInfo('alpha/src/voice/whisper_test_support.rs'), left),
+      /reads native\/core\/crates\/alpha\/src\/voice\/whisper_test_support\.rs/
+    );
+    assert.equal(devStoreProblem(where, ['mixdogd'], depInfo('alpha/src/voice/plain_test_support.rs'), left), null);
     const production = keys('native/core/crates/alpha/src/lib.rs');
     assert.notEqual(production.store_key_mixdogd_dev, base.store_key_mixdogd_dev);
     assert.notEqual(production.store_key_mixdogd_nonshipping, base.store_key_mixdogd_nonshipping);
@@ -300,19 +348,24 @@ test("a stored program's key moves with the inputs its build compiles, and with 
 test('a dev key may omit test edits only when every cached program excludes those sources', () => {
   const rule = (...files) =>
     `program: ${files.map((file) => join(root, 'native/core/crates', file).replaceAll(' ', '\\ ')).join(' ')}`;
+  const devTestSource = devTestSources({ root, metadata });
   const check = (extra) =>
-    devStoreProblem(root, ['mixdogd', 'mixdog'], (name) =>
-      name === 'mixdogd' ? rule('mixdog-cli/src/main.rs') : rule('mixdog-entry/src/main.rs', extra)
+    devStoreProblem(
+      root,
+      ['mixdogd', 'mixdog'],
+      (name) => (name === 'mixdogd' ? rule('mixdog-cli/src/main.rs') : rule('mixdog-entry/src/main.rs', extra)),
+      devTestSource
     );
   assert.equal(check('mixdog-core-session/src/session/tests.rs'), null);
   // session::tests' submodules are linked too (run 50692425438 refused to save over approvals.rs): their contents stay keyed
   const linked = 'mixdog-core-session/src/session/tests/approvals.rs';
   assert.equal(check(linked), null);
   assert.equal(devTestSource(`native/core/crates/${linked}`), false);
-  assert.equal(devTestSource('native/core/crates/mixdog-core-session/tests/it.rs'), true);
+  assert.equal(devTestSource('native/core/crates/alpha/tests/it.rs'), true);
+  assert.equal(devTestSource('native/core/crates/unowned/tests/it.rs'), false, 'a file no crate owns stays keyed');
   assert.match(check('alpha/src/exec/tests.rs'), /mixdog reads native\/core\/crates\/alpha\/src\/exec\/tests\.rs/);
   assert.match(
-    devStoreProblem(root, ['mixdogd'], () => ''),
+    devStoreProblem(root, ['mixdogd'], () => '', devTestSource),
     /missing main source/
   );
 });

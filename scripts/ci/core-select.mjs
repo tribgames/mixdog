@@ -658,8 +658,19 @@ export function storeInputs({ root, crates, stage, paths = stagePaths(stage), pa
 // their contents stay in the dev key. For every other candidate, dev-store.mjs must prove absence from Cargo's dep-info before
 // the job may save under the reduced key.
 const DEV_LINKED_TESTS = 'native/core/crates/mixdog-core-session/src/session/tests/';
-export function devTestSource(path) {
-  return path.startsWith('native/core/crates/') && path.endsWith('.rs') && TEST_ONLY.test(path) && !devLinked(path);
+// The sources the dev keys leave out: a test-named file, or a module its crate's tests alone compile (testModule) on the
+// conditions classifyChanges sets for one. A file no crate owns is not proved and stays in the key. dev-store.mjs still
+// refuses a build that compiled any of them.
+export function devTestSources({ root, crates, metadata }) {
+  const all = crates ?? readWorkspace({ root, metadata });
+  const owner = ownerOf(all);
+  const { included, testModule } = crateReaders(root, all);
+  return (path) => {
+    if (!path.startsWith('native/core/crates/') || !path.endsWith('.rs') || devLinked(path)) return false;
+    const crate = owner(path);
+    if (!crate) return false;
+    return TEST_ONLY.test(path) || (testModule(crate, path) && !included(crate, path));
+  };
 }
 
 const stagePaths = (stage) => stage.map((entry) => entry.slice(entry.indexOf('\t') + 1));
@@ -667,6 +678,7 @@ const stagePaths = (stage) => stage.map((entry) => entry.slice(entry.indexOf('\t
 function programKeys({ root, crates, stage }) {
   const keys = {};
   const paths = stagePaths(stage);
+  const devTestSource = devTestSources({ root, crates });
   for (const [name, packages] of Object.entries(STORES)) {
     const { inputs } = storeInputs({ root, crates, paths, packages });
     const key = (dev) => {

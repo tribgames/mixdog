@@ -1238,8 +1238,8 @@ jobs:
           if-no-files-found: error
 
   # Every *.test.mjs under apps/desktop runs here by existing. The fast lane is
-  # split in three; the slow lane (*.slow.test.mjs, git-cli owns minutes of real
-  # git process work) is its own job (desktop-slow), in five shards; the gate finishes at the longest of them.
+  # split in four; the slow lane (*.slow.test.mjs, git-cli owns minutes of real
+  # git process work) is its own job (desktop-slow), in seven shards; the gate finishes at the longest of them.
   # Depends on nothing a producer builds, so its receipts do not wait on or die with the Windows boot's inputs (desktop-computer).
   desktop-tests:
     needs: changes
@@ -1247,12 +1247,12 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-22.04
     env:
-      MIXDOG_LEG: linux/desktop-fast/${{ matrix.shard }}of3
+      MIXDOG_LEG: linux/desktop-fast/${{ matrix.shard }}of4
       MIXDOG_LEG_OS: linux
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1324,12 +1324,12 @@ jobs:
           wait "$desktop_pid" || status=1
           wait "$root_pid" || status=1
           exit "$status"
-      - name: Run the desktop fast lane (shard ${{ matrix.shard }}/3)
+      - name: Run the desktop fast lane (shard ${{ matrix.shard }}/4)
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-fast.json
         # --expose-gc: two session-lane suites measure retention with globalThis.gc and skip without it.
-        run: npm test --prefix apps/desktop -- --expose-gc --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/protocol/event-loop-lag.test.mjs
+        run: npm test --prefix apps/desktop -- --expose-gc --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/4 --exclude-path src/main/protocol/event-loop-lag.test.mjs
       # The main-loop bound of event-loop-lag.test.mjs is wall time: beside the shard's other test processes, the time the OS gives
       # them reads as a blocked loop (52.6 ms against 50 on run 44959677392), so that file runs once by itself on shard 1.
       - name: Run the main-loop bound by itself
@@ -1363,7 +1363,7 @@ jobs:
       - name: Upload the evidence of this leg
         uses: ./.github/actions/upload-evidence
         with:
-          name: linux-desktop-fast-${{ matrix.shard }}of3
+          name: linux-desktop-fast-${{ matrix.shard }}of4
 
   # The Windows computer leg, and the real offscreen boot (app-start.electron.test.mjs, in its electron lane): the built app of
   # `desktop` against the Windows mixdogd of `mixdogd`, neither built again here. It is its own job so that producer

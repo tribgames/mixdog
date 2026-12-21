@@ -47,7 +47,7 @@
       ]
     },
     {
-      "id": "linux/desktop-fast/1of3",
+      "id": "linux/desktop-fast/1of4",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-tests",
@@ -63,7 +63,7 @@
       ]
     },
     {
-      "id": "linux/desktop-fast/2of3",
+      "id": "linux/desktop-fast/2of4",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-tests",
@@ -75,7 +75,19 @@
       ]
     },
     {
-      "id": "linux/desktop-fast/3of3",
+      "id": "linux/desktop-fast/3of4",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-tests",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-fast/4of4",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-tests",
@@ -769,10 +781,7 @@
       "name": "ci-scripts",
       "family": "node",
       "owner": "release-engineering",
-      "include": [
-        "scripts/ci/**/*.test.mjs",
-        "scripts/ci/**/*-test.mjs"
-      ],
+      "include": ["scripts/ci/**/*.test.mjs", "scripts/ci/**/*-test.mjs"],
       "exclude": [
         "scripts/ci/**/*.slow.test.mjs",
         "scripts/ci/**/*.live.test.mjs",
@@ -853,7 +862,12 @@
       ],
       "requires": [
         {
-          "anyOf": ["linux/desktop-fast/1of3#root", "linux/desktop-fast/2of3#root", "linux/desktop-fast/3of3#root"]
+          "anyOf": [
+            "linux/desktop-fast/1of4#root",
+            "linux/desktop-fast/2of4#root",
+            "linux/desktop-fast/3of4#root",
+            "linux/desktop-fast/4of4#root"
+          ]
         }
       ]
     },
@@ -864,7 +878,7 @@
       "include": ["apps/desktop/src/main/protocol/event-loop-lag.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-fast/1of3#desktop-fast-event-loop"]
+          "anyOf": ["linux/desktop-fast/1of4#desktop-fast-event-loop"]
         }
       ]
     },

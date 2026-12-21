@@ -537,7 +537,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
   const slowSteps = stepsOf(gate.jobs['desktop-slow']);
   assert.match(
     runOf(gate.jobs['desktop-tests']),
-    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/3/
+    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/4/
   );
   assert.match(
     runOf(gate.jobs['desktop-slow']),
@@ -1774,7 +1774,7 @@ test('release-gate.yml: nextest inputs and the computer helper select their PR c
     "needs.changes.outputs.desktop_windows == 'true' || needs.changes.outputs.desktop_computer == 'true'"
   );
   assert.equal(gate.jobs['desktop-tests'].if, "needs.changes.outputs.desktop_tests == 'true'");
-  assert.deepEqual(gate.jobs['desktop-tests'].strategy.matrix, { shard: [1, 2, 3] });
+  assert.deepEqual(gate.jobs['desktop-tests'].strategy.matrix, { shard: [1, 2, 3, 4] });
   assert.match(gate.jobs.packages.if, /needs\.changes\.outputs\.desktop_sources == 'true'/);
   assert.match(
     stepsOf(gate.jobs.changes).find((step) => step.id === 'core').env.MIXDOGD_WINDOWS,

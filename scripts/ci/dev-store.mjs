@@ -3,11 +3,11 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { parseDepInfo } from '../../apps/desktop/scripts/deploy-core-artifact.mjs';
-import { devTestSource } from './core-select.mjs';
+import { devTestSources } from './core-select.mjs';
 
 const programs = { mixdogd: 'mixdog-cli', mixdog: 'mixdog-entry', 'mixdog-askpass': 'mixdog-askpass' };
 
-export function devStoreProblem(root, names, read) {
+export function devStoreProblem(root, names, read, devTestSource = devTestSources({ root })) {
   for (const name of names) {
     const files = parseDepInfo(read(name));
     if (files.some((file) => !isAbsolute(file))) return `${name}: relative path in Cargo dep-info`;
