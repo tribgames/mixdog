@@ -20,8 +20,6 @@ import {
   getReleaseByTag,
   renderReport,
   runSections,
-  waitForNpm,
-  waitForNpmPackages,
 } from './post-release-check.mjs';
 
 const VERSION = '1.2.3';
@@ -78,6 +76,24 @@ test('the asset contract matches the exact set release.yml verifies', () => {
   // The package points at the archives: they are public, and download as it names them, before npm has it.
   assert.ok(reachable >= 0 && reachable < npm, 'npm publishes only once the archives it names are publicly downloadable');
   assert.deepEqual([...ASSET_CONTRACT].sort(), [...DESKTOP_ASSET_NAMES].sort());
+});
+
+test('the release ends once npm accepts the package; confirm-npm, not the release or this check, waits for the registry', () => {
+  const workflow = (name) => parse(readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8'));
+  const release = workflow('release.yml');
+  const publisher = release.jobs['publish-npm'];
+  assert.ok(!publisher.steps.some((step) => /publish-npm\.mjs confirm /.test(step.run ?? '')), 'publish-npm does not wait for the registry');
+  assert.equal(publisher.outputs.integrity, '${{ steps.npm-publish.outputs.integrity }}');
+  assert.equal(release.on.workflow_call.outputs.npm_integrity.value, '${{ jobs.publish-npm.outputs.integrity }}');
+  const { jobs } = workflow('deploy.yml');
+  const confirm = jobs['confirm-npm'];
+  assert.ok(confirm.needs.includes('release'));
+  assert.match(confirm.if, /!inputs\.rehearsal && !cancelled\(\) && needs\.release\.outputs\.npm_integrity != ''/);
+  assert.ok(confirm['timeout-minutes'] > 0, 'a version the registry never serves fails the job at its timeout');
+  assert.ok(!confirm['continue-on-error'] && confirm.steps.every((step) => !step['continue-on-error']), 'a failed confirmation fails the run');
+  const step = confirm.steps.find((candidate) => /publish-npm\.mjs confirm /.test(candidate.run ?? ''));
+  assert.equal(step.env.NPM_INTEGRITY, '${{ needs.release.outputs.npm_integrity }}');
+  assert.ok(!readFileSync(new URL('./post-release-check.mjs', import.meta.url), 'utf8').includes('registry.npmjs.org'));
 });
 
 test('Latest must be the new app tag', () => {
@@ -221,43 +237,6 @@ test('an unparseable feed is reported, not thrown', async () => {
   assert.match((await checkMac('files:\n  - bogus\n'))[0], /unsupported line|missing/);
 });
 
-test('npm resolution retries with backoff until the package appears', async () => {
-  let calls = 0;
-  const sleeps = [];
-  const fetchFn = async () =>
-    ++calls < 4 ? { ok: false, status: 404 } : { ok: true, status: 200, json: async () => ({ version: VERSION }) };
-  assert.deepEqual(
-    await waitForNpm({ name: 'mixdog', version: VERSION, fetchFn, sleep: async (ms) => sleeps.push(ms) }),
-    []
-  );
-  assert.deepEqual(sleeps, [5000, 10_000, 20_000]);
-});
-
-test('npm resolution bypasses the registry cache that holds the publish preflight 404', async () => {
-  const requests = [];
-  const fetchFn = async (url, init) => {
-    requests.push(init?.headers?.['Cache-Control']);
-    return { ok: true, status: 200, json: async () => ({ version: VERSION }) };
-  };
-  await waitForNpm({ name: 'mixdog', version: VERSION, fetchFn, sleep: async () => {} });
-  assert.deepEqual(requests, ['no-cache']);
-});
-
-test('npm resolution gives up once the time budget is spent', async () => {
-  const sleeps = [];
-  const problems = await waitForNpm({
-    name: 'mixdog',
-    version: VERSION,
-    fetchFn: async () => ({ ok: false, status: 404 }),
-    sleep: async (ms) => sleeps.push(ms),
-  });
-  assert.equal(
-    sleeps.reduce((a, b) => a + b, 0),
-    600_000
-  );
-  assert.match(problems[0], /mixdog@1\.2\.3 not resolvable on npm after 600s \(HTTP 404\)/);
-});
-
 const page =
   (body, status = 200) =>
   async (url) =>
@@ -391,17 +370,4 @@ test('detectPublished retries API errors with backoff, recovers, and otherwise f
   );
   assert.equal(attempts, 4);
   assert.deepEqual(sleeps, [10, 20, 40]);
-});
-
-test('npm checks the one package the release publishes, at the release version', async () => {
-  const requested = [];
-  const answer = (published) => async (url) => {
-    requested.push(new URL(url).pathname);
-    return published ? { ok: true, status: 200, json: async () => ({ version: VERSION }) } : { ok: false, status: 404 };
-  };
-  assert.deepEqual(await waitForNpmPackages({ version: VERSION, budgetMs: 0, fetchFn: answer(true) }), []);
-  assert.deepEqual(requested, ['/mixdog/1.2.3']);
-  const problems = await waitForNpmPackages({ version: VERSION, budgetMs: 0, fetchFn: answer(false) });
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /mixdog@1\.2\.3 not resolvable/);
 });

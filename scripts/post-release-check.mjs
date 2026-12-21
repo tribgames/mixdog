@@ -5,10 +5,11 @@
 //   - the release asset set matches the asset contract (release.yml
 //     "Verify complete hidden release"), and every url/sha512 listed in
 //     latest.yml, latest-mac.yml and latest-linux*.yml matches the uploaded assets
-//   - mixdog resolves at the release version on npm (its native runtime archives are release assets)
 //   - production relay /app answers 200 and links an existing, published
 //     mobile-v* release
 //   - the effort-judge manifest release exists, is published, and is not Latest
+//
+// It does not wait for npm to serve the package: deploy.yml confirm-npm, beside this job, fails the run if it never does.
 //
 // `check-feed <feed> <file>...` holds one feed to the files beside it before they are uploaded (desktop-package.yml, Linux):
 // RELEASE_VERSION, and the files' own sizes and sha512.
@@ -129,44 +130,6 @@ export async function checkFeed({ text, label, version, assets, hashAsset, requi
     problems.push(`${label}: top-level sha512 does not match ${topPath}`);
   }
   return problems;
-}
-
-export async function waitForNpm({
-  name,
-  version,
-  fetchFn = fetch,
-  sleep = defaultSleep,
-  budgetMs = 10 * 60 * 1000,
-  firstDelayMs = 5000,
-  maxDelayMs = 60_000,
-}) {
-  let waited = 0;
-  let delay = firstDelayMs;
-  let last = 'not queried';
-  for (;;) {
-    try {
-      // The publish preflight's 404 for this version is cached by the registry's CDN; no-cache reaches the origin
-      // (scripts/ci/publish-npm.mjs sends the same header).
-      const response = await fetchFn(`https://registry.npmjs.org/${name}/${version}`, {
-        headers: { 'Cache-Control': 'no-cache' },
-      });
-      if (response.ok && (await response.json()).version === version) return [];
-      last = `HTTP ${response.status}`;
-    } catch (error) {
-      last = error.message;
-    }
-    if (waited >= budgetMs)
-      return [`${name}@${version} not resolvable on npm after ${Math.round(waited / 1000)}s (${last})`];
-    const step = Math.min(delay, budgetMs - waited);
-    await sleep(step);
-    waited += step;
-    delay = Math.min(delay * 2, maxDelayMs);
-  }
-}
-
-/** The package is published at the release version; it carries no native program, so nothing else is on npm. */
-export async function waitForNpmPackages(options) {
-  return waitForNpm({ ...options, name: 'mixdog' });
 }
 
 const ANDROID_LINK_RE =
@@ -381,7 +344,6 @@ async function main() {
           getRelease,
         }),
     ],
-    ['npm', () => waitForNpmPackages({ version })],
   ];
   const results = await runSections(sections);
 

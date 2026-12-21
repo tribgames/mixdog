@@ -621,7 +621,7 @@ jobs:
           done < /tmp/candidates
 
   # Last job: confirm what users will actually see once publish and the relay
-  # deploy are done (Latest pointer, update feeds, npm, relay /app link).
+  # deploy are done (Latest pointer, update feeds, relay /app link); confirm-npm checks npm beside it.
   # It runs whenever the release call was not cancelled, even if it failed: the
   # Android release (or the relay deploy) can turn `release` red after the
   # desktop release is already public, and that state is exactly what needs
