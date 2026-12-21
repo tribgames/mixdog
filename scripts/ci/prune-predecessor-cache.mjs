@@ -41,6 +41,7 @@ export const CACHE_FAMILIES = [
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-nonshipping-)/i,
   /^(mixdogd-deps-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(core-clippy-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
+  /^(core-lint-units-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-release-(?:linux|macos|windows)-(?:X64|ARM64)-shipping-)/i,
   /^(core-release-(?:linux|macos|windows)-(?:X64|ARM64)-(?:shipping|nolto)-)/i,
   // dependency-audit.yml

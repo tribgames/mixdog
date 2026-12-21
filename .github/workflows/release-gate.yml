@@ -3196,6 +3196,55 @@ jobs:
           path: rust-lists
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
+      - name: Unpack the PostgreSQL runtime
+        id: pg_runtime
+        if: ${{ !cancelled() && steps.ignored-audit.outcome == 'success' }}
+        run: |
+          test "$(id -u)" != 0
+          node scripts/ci/provision-pg-runtime.mjs "$RUNNER_TEMP/pg-runtime" | tee -a "$GITHUB_ENV"
+      # The PostgreSQL profiles run beside the tests, one after the other as they ran as steps (each of their own clusters
+      # one at a time: nextest.toml `pg-cluster`). After the tests they added 146 s to the leg on the critical path of the
+      # full gate (run 50702927915: tests 392 s, then services-pg 59 s and pg 87 s, mostly waiting on their clusters). Each
+      # profile is its own slot of this leg, running whatever the tests end, never after a failed listing or PostgreSQL
+      # runtime setup; the steps after the tests report them, and the evidence upload follows any receipt-writing step that ran.
+      - name: Start the PostgreSQL profiles beside the tests
+        id: pg_start
+        if: ${{ !cancelled() && steps.pg_runtime.outcome == 'success' }}
+        env:
+          SERVICES_PG: ${{ contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'services-pg') }}
+          PG: ${{ contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'pg') }}
+          RUSTC_WORKSPACE_WRAPPER: ""
+        run: |
+          target_dir="${CARGO_TARGET_DIR:-native/core/target}"
+          RECEIPTS="$RUNNER_TEMP/receipts"
+          out="$RUNNER_TEMP/pg-profiles"
+          rm -rf "$out" && mkdir -p "$out"
+          finish() { printf '%s' "$2" > "$out/$1.status.tmp" && mv "$out/$1.status.tmp" "$out/$1.status"; }
+          (
+            if [[ "$SERVICES_PG" == true ]]; then
+              status=0
+              MIXDOG_SLOT=services-pg MIXDOG_RECEIPT="$RECEIPTS/services-pg.json" node scripts/ci/run-nextest.mjs \
+                --junit native/core/target/nextest/services-pg/junit.xml -- \
+                --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
+                --config-file native/core/.config/nextest.toml --profile services-pg \
+                -- --run-ignored only \
+                --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never \
+                > "$out/services-pg.log" 2>&1 || status=$?
+              finish services-pg "$status"
+            fi
+            if [[ "$PG" == true ]]; then
+              status=0
+              MIXDOG_SLOT=pg MIXDOG_RECEIPT="$RECEIPTS/pg.json" node scripts/ci/run-nextest.mjs \
+                --junit native/core/target/nextest/pg/junit.xml -- \
+                --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
+                --config-file native/core/.config/nextest.toml --profile pg \
+                -- --run-ignored only \
+                --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never \
+                > "$out/pg.log" 2>&1 || status=$?
+              finish pg "$status"
+            fi
+          ) < /dev/null > "$out/chain.log" 2>&1 &
+          echo "$!" > "$out/pid"
       # Every test of the selection in one leg: the #[ignore]d tests it selects are recorded as skipped (the `ci` profile's
       # junit.report-skipped = "ignored").
       - name: Run the tests
@@ -3216,42 +3265,28 @@ jobs:
             --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
             --config-file native/core/.config/nextest.toml --profile ci -E "$FILTER" \
             -- --no-tests=fail
-      - name: Unpack the PostgreSQL runtime
-        id: pg_runtime
-        if: ${{ !cancelled() && steps.ignored-audit.outcome == 'success' }}
-        run: |
-          test "$(id -u)" != 0
-          node scripts/ci/provision-pg-runtime.mjs "$RUNNER_TEMP/pg-runtime" | tee -a "$GITHUB_ENV"
-      # Each profile is its own slot of this leg, running even if earlier test steps failed, never after a failed listing or
-      # PostgreSQL runtime setup; the evidence upload follows any receipt-writing step that ran.
-      - name: Run the services-pg profile
+      # The output and the result of a profile started beside the tests, once it has ended.
+      - name: Run the services-pg profile (beside the tests)
         id: services_pg
-        if: ${{ !cancelled() && steps.pg_runtime.outcome == 'success' && contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'services-pg') }}
+        if: ${{ !cancelled() && steps.pg_start.outcome == 'success' && contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'services-pg') }}
         env:
-          MIXDOG_SLOT: services-pg
-          MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/services-pg.json
-          RUSTC_WORKSPACE_WRAPPER: ""
-        run: |
-          target_dir="${CARGO_TARGET_DIR:-native/core/target}"
-          node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/services-pg/junit.xml -- \
-            --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
-            --config-file native/core/.config/nextest.toml --profile services-pg \
-            -- --run-ignored only \
-            --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never
-      - name: Run the pg profile
+          PROFILE: services-pg
+        run: &await-pg-profile |
+          out="$RUNNER_TEMP/pg-profiles"
+          while [[ ! -f "$out/$PROFILE.status" ]] && kill -0 "$(cat "$out/pid")" 2>/dev/null; do sleep 2; done
+          cat "$out/$PROFILE.log" 2>/dev/null || true
+          if [[ ! -f "$out/$PROFILE.status" ]]; then
+            echo "::error::the $PROFILE profile ended without a result"
+            cat "$out/chain.log" >&2
+            exit 1
+          fi
+          exit "$(cat "$out/$PROFILE.status")"
+      - name: Run the pg profile (beside the tests)
         id: pg
-        if: ${{ !cancelled() && steps.pg_runtime.outcome == 'success' && contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'pg') }}
+        if: ${{ !cancelled() && steps.pg_start.outcome == 'success' && contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'pg') }}
         env:
-          MIXDOG_SLOT: pg
-          MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/pg.json
-          RUSTC_WORKSPACE_WRAPPER: ""
-        run: |
-          target_dir="${CARGO_TARGET_DIR:-native/core/target}"
-          node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/pg/junit.xml -- \
-            --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
-            --config-file native/core/.config/nextest.toml --profile pg \
-            -- --run-ignored only \
-            --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never
+          PROFILE: pg
+        run: *await-pg-profile
       # The hand-off of mixdog-entry (tests/handoff.rs, and the execs against the stand-in provider) against the mixdogd of this
       # build, which holds mixdog-cli: the macOS variant's `handoff` profile, after earlier tests whatever they ended, never
       # after a failed listing.
@@ -3961,12 +3996,42 @@ jobs:
           if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
           mkdir -p "$CARGO_TARGET_DIR"
           printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
-      # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported. Keep fresh
-      # workspace crates only when the previous run passed with zero warnings under the exact same compiler, clippy,
-      # dispatch script, lint config and daemon graph (`.lint-passed` is removed before `cargo check` and restored only on a
-      # clean zero-warning exit); otherwise clean workspace crates while keeping third-party dependencies.
-      - name: Keep only the third-party dependencies in the kept build folder (the project's own machine)
+      - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
+        run: |
+          if [[ "${{ matrix.os }}" == macos ]]; then
+            echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          elif [[ "${{ matrix.os }}" == linux ]]; then
+            echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
+          else
+            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+          fi
+      # A hosted runner's entry only: the project's own machine keeps its build folder.
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the checked dependencies
+        id: deps
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
+            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
+            native/core/target
+          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
+          restore-keys: |
+            core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+      # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported. Fresh workspace
+      # crates are kept (the project's own machine's build folder, a hosted runner's entry below) only from a run that passed with
+      # zero warnings under the exact same compiler, clippy, dispatch script, lint config and daemon graph: this stamp.
+      - name: Resolve the lint stamp
+        id: lint-stamp
         env:
           CORE_DAEMON: ${{ needs.changes.outputs.core_daemon }}
         run: |
@@ -4030,11 +4095,19 @@ jobs:
               console.log(h.digest("hex"));
             '
           )
+          printf 'MIXDOG_LINT_STAMP=%s\n' "$lint_stamp" >> "$GITHUB_ENV"
+          printf 'stamp=%s\n' "$lint_stamp" >> "$GITHUB_OUTPUT"
+      # Keep fresh workspace crates only when the previous run passed under this stamp (`.lint-passed` is removed before
+      # `cargo check` and restored only on a clean zero-warning exit); otherwise clean workspace crates while keeping third-party
+      # dependencies.
+      - name: Keep only the third-party dependencies in the kept build folder (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
           prev_stamp="$(cat "$CARGO_TARGET_DIR/.lint-passed" 2>/dev/null || true)"
           rm -f "$CARGO_TARGET_DIR/.lint-passed"
-          printf 'MIXDOG_LINT_STAMP=%s\n' "$lint_stamp" >> "$GITHUB_ENV"
-          if [[ "$prev_stamp" == "$lint_stamp" ]]; then
-            echo "Lint stamp matches last clean pass ($lint_stamp); keeping fresh workspace crates for incremental check."
+          if [[ "$prev_stamp" == "$MIXDOG_LINT_STAMP" ]]; then
+            echo "Lint stamp matches last clean pass ($MIXDOG_LINT_STAMP); keeping fresh workspace crates for incremental check."
             exit 0
           fi
           echo "Lint stamp changed or previous run did not pass cleanly; cleaning workspace crates."
@@ -4043,37 +4116,22 @@ jobs:
             | node -e 'let text = ""; process.stdin.on("data", (part) => (text += part)).on("end", () => console.log(JSON.parse(text).packages.map((pkg) => `-p ${pkg.name}`).join(" ")))')
           # shellcheck disable=SC2086
           cargo clean --locked $packages
-      - name: Cap parallel compile jobs on self-hosted runners
-        if: runner.environment == 'self-hosted'
-        run: |
-          if [[ "${{ matrix.os }}" == macos ]]; then
-            echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
-          elif [[ "${{ matrix.os }}" == linux ]]; then
-            echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
-          else
-            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-          fi
-      # A hosted runner's entry only: the project's own machine keeps its build folder.
-      - name: Resolve the version-neutral Cargo cache key
-        id: cargo-key
-        if: runner.environment == 'github-hosted'
-        shell: bash
-        run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
-          test -n "$key"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Restore the checked dependencies
-        id: deps
+      # A hosted runner's counterpart of `.lint-passed`: the workspace crates the last passing main run checked under this stamp,
+      # with the times their sources had (scripts/ci/lint-check-cache.mjs). Every tracked file whose blob differs gets a later
+      # time, so cargo checks every crate a change reaches; the restore also runs without an entry, to give the files whole-second
+      # times the next record can put back exactly.
+      - name: Restore the checked workspace crates
+        id: units
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
-            ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
-            native/core/target
-          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
+          path: ${{ runner.temp }}/core-lint-units
+          key: core-lint-units-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.lint-stamp.outputs.stamp }}-${{ inputs.ref || github.sha }}
           restore-keys: |
-            core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+            core-lint-units-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.lint-stamp.outputs.stamp }}-
+      - name: Put the checked workspace crates back and give unchanged sources their checked times
+        if: runner.environment == 'github-hosted'
+        run: node scripts/ci/lint-check-cache.mjs restore --target native/core/target --profile debug --stash "$RUNNER_TEMP/core-lint-units"
       # The drift check's script imports tomllib (Python 3.11+); the image's own python3 is 3.10.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: matrix.os == 'linux'
@@ -4140,8 +4198,11 @@ jobs:
             rm -f "$MIXDOG_CLIPPY_WARNINGS_FILE"
           fi
           cd native/core
+          # The JSON messages name every unit of the check's graph, fresh or rebuilt (lint-check-cache.mjs stash); the
+          # diagnostics are still rendered to the log.
           # shellcheck disable=SC2086
-          cargo check --color never --manifest-path Cargo.toml --locked --all-targets $ARCHIVE_ARGS "${features[@]}"
+          cargo check --color never --manifest-path Cargo.toml --locked --all-targets $ARCHIVE_ARGS "${features[@]}" \
+            --message-format json-render-diagnostics > "$RUNNER_TEMP/core-lint-messages.jsonl"
           if [[ "$CORE_DAEMON" == true && -s "$MIXDOG_CLIPPY_WARNINGS_FILE" ]]; then
             echo "::error::clippy reported warnings in:"
             sort -u "$MIXDOG_CLIPPY_WARNINGS_FILE" >&2
@@ -4150,6 +4211,17 @@ jobs:
           if [[ -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
             printf '%s' "$MIXDOG_LINT_STAMP" > "$CARGO_TARGET_DIR/.lint-passed"
           fi
+      # After a pass with no clippy warning only (see "Resolve the lint stamp"), and before the dependencies' pruning below.
+      - name: Keep the checked workspace crates for the next run
+        id: units-stash
+        if: success() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && needs.changes.outputs.core_scope == 'all'
+        run: node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash "$RUNNER_TEMP/core-lint-units" --messages "$RUNNER_TEMP/core-lint-messages.jsonl"
+      - name: Save the checked workspace crates
+        if: success() && steps.units-stash.outputs.save == 'true' && steps.units.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/core-lint-units
+          key: ${{ steps.units.outputs.cache-primary-key }}
       # Also after a finding: the compile that found it is what the entry saves, so a failing clippy does not leave every
       # later run to compile the dependencies again (cargo writes CACHEDIR.TAG when it creates the target folder).
       - name: Keep only the third-party dependencies in the cache
