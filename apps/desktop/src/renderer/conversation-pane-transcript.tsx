@@ -13,6 +13,7 @@ import {
   MarkdownProjectContext,
   MarkdownSessionContext,
 } from './MarkdownLink';
+import { PromptNav } from './prompt-nav';
 import { ReplySelectionMenu } from './ReplySelectionMenu';
 import { TranscriptDevicesContext, TranscriptViewerDeviceContext } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
@@ -368,6 +369,17 @@ export function ConversationTranscript({
       </div>
       {!draftMode && routeSessionId && (
         <ReplySelectionMenu key={routeSessionId} viewport={viewport} sessionId={routeSessionId} sideChat={!agentMode} />
+      )}
+      {revealed && (
+        <PromptNav
+          rows={timeline.transcriptRows}
+          viewport={viewport}
+          sessionKey={sessionKey}
+          sessionId={draftMode ? '' : routeSessionId}
+          liveEnd={!transcriptHistoryActive}
+          pauseFollow={follow.pause}
+          toEnd={timeline.jumpToLatest}
+        />
       )}
       {itemCount > 0 && <JumpToLatestButton visible={follow.showJump} onJump={timeline.jumpToLatest} />}
       {/* Over the rows, never above them in flow: the rows in hand stay where they are. */}

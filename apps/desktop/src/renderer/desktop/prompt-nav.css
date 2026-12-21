@@ -1,0 +1,223 @@
+/* The user's prompts as marks in the transcript's left gutter, with a list beside them on hover (prompt-nav.tsx;
+   design/mockups/600-prompt-nav-final). Inside the transcript shell, which ends at the dock's top edge. */
+.prompt-nav {
+  --prompt-nav-mark-on: var(--mx-text);
+  --prompt-nav-mark-off: var(--mx-border-strong);
+  --prompt-nav-mark-hover: var(--mx-text-muted);
+  --prompt-nav-list-left: 44px;
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+/* A touch reader has no hover to open the list with. */
+@media not (pointer: fine) {
+  .prompt-nav {
+    display: none;
+  }
+}
+
+/* 9px a prompt, never longer than 88px (prompt-nav-model.ts). */
+.prompt-nav-rail {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  width: 26px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+}
+.prompt-nav-hit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: transparent;
+  cursor: pointer;
+}
+/* The end marks sit on the rail's edges: the target reaches past them. */
+.prompt-nav-hit::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.prompt-nav-hit:focus-visible {
+  outline: 0;
+  box-shadow: var(--mx-list-focus-ring);
+}
+/* A dash: 10px at rest, 14px when current or pointed at. */
+.prompt-nav-mark {
+  position: absolute;
+  left: 0;
+  display: block;
+  width: 14px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: var(--mx-radius-pill);
+  background: var(--prompt-nav-mark-off);
+  transform: scaleX(calc(10 / 14));
+  transform-origin: left;
+  pointer-events: none;
+  transition:
+    transform 200ms var(--mx-ease-standard),
+    background-color 200ms var(--mx-ease-standard);
+}
+.prompt-nav-mark[data-hover] {
+  background: var(--prompt-nav-mark-hover);
+  transform: none;
+}
+.prompt-nav-mark[data-active] {
+  background: var(--prompt-nav-mark-on);
+  transform: none;
+}
+
+/* Every prompt up to seven, else a seven-row window centred on the one pointed at: the popup's tokens (16-overlays.css). */
+.prompt-nav-list {
+  position: absolute;
+  top: 50%;
+  left: var(--prompt-nav-list-left);
+  width: max-content;
+  min-width: min(240px, calc(100% - var(--prompt-nav-list-left) - 8px));
+  max-width: min(320px, calc(100% - var(--prompt-nav-list-left) - 8px));
+  margin: 0;
+  padding: var(--mx-menu-inset);
+  list-style: none;
+  border: var(--mx-popup-border);
+  border-radius: var(--mx-popup-radius);
+  background: var(--mx-popup-bg);
+  box-shadow: var(--mx-popup-shadow);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: auto;
+  overscroll-behavior: contain;
+  transform: translateY(-50%);
+  transition:
+    opacity 120ms ease-out,
+    visibility 120ms;
+}
+.prompt-nav[data-open] .prompt-nav-list {
+  opacity: 1;
+  visibility: visible;
+}
+/* Bridges the gap to the rail, so the pointer crossing it keeps the list open. */
+.prompt-nav-list::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 10px;
+}
+.prompt-nav-row {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--mx-menu-row-height);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-motion-fast) var(--mx-ease-standard),
+    color var(--mx-motion-fast) var(--mx-ease-standard);
+}
+.prompt-nav-row[data-hover] {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.prompt-nav-row:focus-visible {
+  outline: 0;
+  color: var(--mx-text);
+  background: var(--mx-hover);
+  box-shadow: var(--mx-list-focus-ring);
+}
+.prompt-nav-row:active {
+  background: var(--mx-pressed);
+}
+/* The current prompt takes the menu's chosen-option plate (16-overlays.css). */
+.prompt-nav-row[aria-current="true"] {
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-2);
+}
+.prompt-nav-row[aria-current="true"][data-hover] {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-layer-2);
+}
+.prompt-nav-num {
+  flex: none;
+  min-width: 18px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.prompt-nav-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A gutter narrower than the rail (a narrow pane, a skin, an agent chat): an edge strip as wide as the gutter allows,
+   its marks shown while it is pointed at, focused or open. */
+.prompt-nav[data-gutter="narrow"] {
+  --prompt-nav-rail-width: min(26px, max(4px, calc(var(--prompt-nav-gutter) - 4px)));
+  --prompt-nav-list-left: calc(var(--prompt-nav-rail-width) + 8px);
+}
+.prompt-nav[data-gutter="narrow"] .prompt-nav-rail {
+  left: 0;
+  width: var(--prompt-nav-rail-width);
+}
+.prompt-nav[data-gutter="narrow"] .prompt-nav-mark {
+  left: 2px;
+  opacity: 0;
+  transition:
+    transform 200ms var(--mx-ease-standard),
+    background-color 200ms var(--mx-ease-standard),
+    opacity 150ms var(--mx-ease-standard);
+}
+.prompt-nav[data-gutter="narrow"]:is(:hover, :focus-within, [data-open]) .prompt-nav-mark {
+  opacity: 1;
+}
+.prompt-nav[data-gutter="none"] {
+  display: none;
+}
+
+/* The prompt jumped to: its bubble takes a faint accent wash that fades out, over the bubble's own fill and edges. */
+@property --prompt-nav-landing {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+.transcript-shell .transcript-virtual-row-content[data-prompt-landing] .message.user > .message-body {
+  background-image: linear-gradient(var(--prompt-nav-landing), var(--prompt-nav-landing));
+  animation: prompt-nav-landing 1.2s ease-out;
+}
+@keyframes prompt-nav-landing {
+  from {
+    --prompt-nav-landing: color-mix(in srgb, var(--mx-accent) 12%, transparent);
+  }
+  to {
+    --prompt-nav-landing: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt-nav-mark,
+  .prompt-nav[data-gutter="narrow"] .prompt-nav-mark,
+  .prompt-nav-list {
+    transition: none;
+  }
+  .transcript-shell .transcript-virtual-row-content[data-prompt-landing] .message.user > .message-body {
+    animation-timing-function: step-end;
+  }
+}
