@@ -785,9 +785,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // Before anything can fail: the CI uploads this file whatever the run's end, and the folder outlives the run.
   rmSync(options.junit, { force: true });
   const env = { ...process.env };
-  // The tests' physical flushes are skipped, as in the local merge check (mixdog-fsio elide.rs): no test observes a power
-  // loss, and a test of the flush itself keeps its own.
+  // The tests' physical flushes are skipped, as in the local merge check (mixdog-fsio elide.rs), and those of the git they
+  // run: no test observes a power loss, and a test of the flush itself keeps its own.
   env.MIXDOG_TEST_ELIDE_SYNCS ??= '1';
+  env.GIT_TEST_FSYNC ??= '0';
   const receipt = receiptPath(env);
   delete env.MIXDOG_RECEIPT;
   delete env.MIXDOG_CHILD_RECEIPTS;
