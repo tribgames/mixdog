@@ -309,7 +309,7 @@ const DOCTEST_DIRS = JSON.parse(
 
 // Where the macOS jobs outside the core's single-job build/test run while the project's own Mac is on (GitHub's macOS runners
 // are few: a job waiting for one was cancelled unacquired, run 46456221656, and a release failed for it).
-// `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` and `core-lint (macos)` below.
+// `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` below.
 const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
 // A push can overlap both Mac release builds. Releases retain the warm runners even when occupied.
@@ -668,28 +668,24 @@ export function selectCore({
   // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median
   // 367 s against 364 s, ending at 497 s against 429 s, 5 and 12 runs), far inside the Windows job.
   const windowsOnPc = build.windows.some(({ runner }) => runner === 'mixdog-pc');
-  const realOnGate = real.some(({ os, runner }) => os === 'macos' && runner === REAL.macos.ownRunner);
   // Clippy and the plain stable compile on the systems the core is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
       ? []
-      : // macOS lint never runs on `mixdog-m4-build`, so it never delays core-tests-macos (below: `mixdog-m4-gate` or
-        // `mixdog-m4-build2`). Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
+      : // macOS lint never runs on `mixdog-m4-build`, so it never delays core-tests-macos (below: `mixdog-m4-build2`).
+        // Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
         // runner does not recompile workspace crates, unless the dev daemon builds there: queued behind that build it ended
         // the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends (613-973 s on release calls) before
         // desktop-computer, which waits for that build. Linux lint uses `mixdog-pc-linux2` unless a manual shipping
         // build needs it (keeping `mixdog-pc-linux` free for `core-build-linux` and `mixdogd-linux`). On release calls, both stay on
         // their hosted runners so `mixdog-pc2` and `mixdog-pc-linux2` stay free for `mixdogd-build.yml`.
-        // macOS lint takes `mixdog-m4-gate` only when core-real (macos) of the run is not there: run 50726876715 linted there
-        // (532 s) while core-real (macos) queued behind it (ending at 945 s); on `mixdog-m4-build2` the lint and the side jobs
-        // (227 s), which only the final gate needs, end before core-tests on both systems. A call and a shipping run keep it
-        // off: core-real builds the shipping mixdogd there, and a release signs there.
+        // macOS lint stays off `mixdog-m4-gate`: run 50726876715 linted there (532 s) while core-real (macos) queued behind it
+        // (ending at 945 s); on `mixdog-m4-build2` the lint and the side jobs (227 s), which only the final gate needs, end before
+        // core-tests on both systems.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
           runner:
-            os === 'macos' && !release && !shippingDispatch && !realOnGate && ownMachines.includes(REAL.macos.ownRunner)
-              ? REAL.macos.ownRunner
-              : os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
+            os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
               ? OWN_MACS.macos_side
               : os === 'windows' && !reserveForMixdogd && !daemonOnPc2 && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
