@@ -668,6 +668,7 @@ export function selectCore({
   // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median
   // 367 s against 364 s, ending at 497 s against 429 s, 5 and 12 runs), far inside the Windows job.
   const windowsOnPc = build.windows.some(({ runner }) => runner === 'mixdog-pc');
+  const realOnGate = real.some(({ os, runner }) => os === 'macos' && runner === REAL.macos.ownRunner);
   // Clippy and the plain stable compile on the systems the core is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
@@ -679,13 +680,14 @@ export function selectCore({
         // desktop-computer, which waits for that build. Linux lint uses `mixdog-pc-linux2` unless a manual shipping
         // build needs it (keeping `mixdog-pc-linux` free for `core-build-linux` and `mixdogd-linux`). On release calls, both stay on
         // their hosted runners so `mixdog-pc2` and `mixdog-pc-linux2` stay free for `mixdogd-build.yml`.
-        // A push or a manual run without the shipping build lints macOS on `mixdog-m4-gate`, which then holds only the dev
-        // core-real: `mixdog-m4-build2` queued the side jobs behind the lint (half its jobs waited 30 s or more, up to 11.5 min).
-        // A call keeps it off: core-real builds the shipping mixdogd there, and a release signs there.
+        // macOS lint takes `mixdog-m4-gate` only when core-real (macos) of the run is not there: run 50726876715 linted there
+        // (532 s) while core-real (macos) queued behind it (ending at 945 s); on `mixdog-m4-build2` the lint and the side jobs
+        // (227 s), which only the final gate needs, end before core-tests on both systems. A call and a shipping run keep it
+        // off: core-real builds the shipping mixdogd there, and a release signs there.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
           runner:
-            os === 'macos' && !release && !shippingDispatch && ownMachines.includes(REAL.macos.ownRunner)
+            os === 'macos' && !release && !shippingDispatch && !realOnGate && ownMachines.includes(REAL.macos.ownRunner)
               ? REAL.macos.ownRunner
               : os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
               ? OWN_MACS.macos_side
