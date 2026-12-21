@@ -49,7 +49,7 @@ import { pageLanded, pageWindow, remoteSession } from '../shared/core-lanes/sess
 import { coreErrorForWindow } from '../main/protocol/core-error';
 import { routeService } from '../main/protocol/service-route';
 import { reissuedOnceIfNotApplied } from '../shared/outcome-unknown';
-import { summariesOfThreadRows } from '../main/protocol/thread-rows';
+import { createThreadRowSummaries } from '../main/protocol/thread-rows';
 import { findToolRecord, remoteToolOutput, remoteTranscriptSnapshot } from '../main/remote-transcript';
 import { approvalAllowIsPointerOnly } from '../shared/approval-enter-rule';
 import { normalizedProviderModels } from '../shared/desktop-transcript-limits';
@@ -514,7 +514,7 @@ export function createChatAdapter(options: {
   sharedFor(client: ChatClient): ChatHostShared;
   /** The `hostState` value of key `remoteSession` this client holds (remote-chat-host.ts `ChatHostOptions`). */
   remoteSession(client: ChatClient): unknown;
-  roster: { summaries(rows: ThreadRow[]): unknown[]; timers?: RosterTimers };
+  roster: { summaries(rows: readonly ThreadRow[]): unknown[]; timers?: RosterTimers };
 }): PhoneProtocolAdapter {
   // One roster feed per page context: a feed publishes into the catalog of the page it was made for, so a second page served by this
   // adapter (another phone, or a page made again after a core restarted) gets its own and not the first page's.
@@ -849,7 +849,7 @@ export const phoneChatAdapter = (timers?: RosterTimers): PhoneProtocolAdapter =>
   createChatAdapter({
     sharedFor,
     remoteSession,
-    roster: { summaries: summariesOfThreadRows, ...(timers ? { timers } : {}) },
+    roster: { summaries: createThreadRowSummaries(), ...(timers ? { timers } : {}) },
   });
 
 export const adapter: PhoneProtocolAdapter = phoneChatAdapter();

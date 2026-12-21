@@ -105,28 +105,46 @@ function taskAgentSource(row: Record<string, unknown>): string[] {
   return taskRow && sourceName.startsWith('agent:') ? sourceName.slice(6).split('@') : [];
 }
 
+/** What `readWithIds` reads of one row. */
+export interface RowLineage {
+  readonly id: string;
+  /** A task session a bot made. */
+  readonly delegated: boolean;
+  /** The chat it was made from, or ''. */
+  readonly home: string;
+  /** The sessions an agent-owned row may work under, nearest first; null for any other row. */
+  readonly above: readonly string[] | null;
+}
+
+export function rowLineage(row: Record<string, unknown>): RowLineage {
+  const [agent, from] = taskAgentSource(row);
+  return {
+    id: String(row.id || ''),
+    delegated: Boolean(agent),
+    home: agent && from === 'home' ? agentHomeSessionId(agent) : '',
+    above:
+      row.owner === 'agent' || row.visibility === 'agent-only'
+        ? [row.parentSessionId, row.ownerSessionId].map((value) => String(value || '').trim()).filter(Boolean)
+        : null,
+  };
+}
+
 /** The session whose reading also reads each delegated row (`readWith`): a
  *  task session a bot made from its chat → that chat; an agent-owned session
  *  below a task session (child, grandchild…) → the session it works under. */
-function readWithIds(rows: ReadonlyArray<Record<string, unknown>>): Map<string, string> {
+export function readWithIds(rows: readonly RowLineage[]): Map<string, string> {
   const upper = new Map<string, string>();
   const delegated = new Set<string>();
   for (const row of rows) {
-    const [agent, from] = taskAgentSource(row);
-    if (!agent) continue;
-    const id = String(row.id || '');
-    delegated.add(id);
-    const home = from === 'home' ? agentHomeSessionId(agent) : '';
-    if (home) upper.set(id, home);
+    if (!row.delegated) continue;
+    delegated.add(row.id);
+    if (row.home) upper.set(row.id, row.home);
   }
   for (let grew = delegated.size > 0; grew; ) {
     grew = false;
-    for (const row of rows) {
-      const id = String(row.id || '');
-      if (delegated.has(id) || !(row.owner === 'agent' || row.visibility === 'agent-only')) continue;
-      const link = [row.parentSessionId, row.ownerSessionId]
-        .map((value) => String(value || '').trim())
-        .find((value) => value && delegated.has(value));
+    for (const { id, above } of rows) {
+      if (!above || delegated.has(id)) continue;
+      const link = above.find((value) => delegated.has(value));
       if (link) {
         delegated.add(id);
         upper.set(id, link);
@@ -195,12 +213,14 @@ function sessionTitle(
   return manualTitle || sharedTitle || legacyDesktopTitle || previewTitle || generatedSessionTitle(preview);
 }
 
-function summarizeSessionRow(
+/** One row's summary, or null for a row that is no session to list. `readWith` (`readWithIds` of the whole list) is all
+ *  it takes from other rows. */
+export function sessionSummaryOf(
   row: SessionRow,
   readWith: ReadonlyMap<string, string>,
-  titles: Readonly<Record<string, string>>,
-  names: Readonly<Record<string, string>>,
-  taskWorkspace: string
+  titles: Readonly<Record<string, string>> = {},
+  names: Readonly<Record<string, string>> = {},
+  taskWorkspace = ''
 ): DesktopSessionSummary | null {
   const placement = sessionPlacement(row, taskWorkspace);
   if (!placement) return null;
@@ -210,6 +230,7 @@ function summarizeSessionRow(
   const lastMessageRoutine = normalizeRoutineProvenance(row.lastMessageRoutine);
   const incomingTail = cleanIncomingTail(row.incomingTail);
   const id = String(row.id || '');
+  if (!isSessionId(id)) return null;
   const ownWorking = row.working === true;
   const agentWorking = row.agentWorking === true;
   const working = ownWorking || agentWorking;
@@ -282,11 +303,11 @@ export function desktopSessionSummaries(
   taskWorkspace = '',
   projectionInput?: (row: SessionRow) => SessionRow
 ): DesktopSessionSummary[] {
-  const readWith = readWithIds(rows);
+  const readWith = readWithIds(rows.map(rowLineage));
   const summaries: DesktopSessionSummary[] = [];
   for (const row of rows) {
-    const summary = summarizeSessionRow(projectionInput ? projectionInput(row) : row, readWith, titles, names, taskWorkspace);
-    if (summary && isSessionId(summary.id)) summaries.push(summary);
+    const summary = sessionSummaryOf(projectionInput ? projectionInput(row) : row, readWith, titles, names, taskWorkspace);
+    if (summary) summaries.push(summary);
   }
   return summaries;
 }

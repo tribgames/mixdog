@@ -82,8 +82,9 @@ export function catalogEqual<S>(a: readonly S[] | null, b: readonly S[]): boolea
 }
 
 export function createRosterFeed<S>(options: {
-  /** The sidebar projection of core rows (`summariesOfThreadRows`, main/protocol/thread-rows.ts). */
-  summaries(rows: ThreadRow[]): S[];
+  /** The sidebar projection of core rows (`createThreadRowSummaries`, main/protocol/thread-rows.ts). A row that did not
+   *  change is the same object at every call. */
+  summaries(rows: readonly ThreadRow[]): S[];
   /** `ctx.sessionsCatalog`: what `subscribeSessions` listeners hear. */
   publish(rows: S[]): void;
   /** The core's `thread/deleted` for `id`, told as it arrives: the one sign a session is gone (a row a list or push
@@ -93,6 +94,8 @@ export function createRosterFeed<S>(options: {
 }) {
   const timers = options.timers ?? realTimers;
   let held = new Map<string, ThreadRow>();
+  // `held` in catalog order; null once a row came, left or moved. Never written to: a summary list may be it.
+  let ordered: readonly ThreadRow[] | null = null;
   // What was last published (a refresh that changes nothing is not heard: remote-relay-catalog.ts:79-91 isNoListDelta).
   let shown: readonly S[] | null = null;
   let refreshTimer: unknown = null;
@@ -102,7 +105,7 @@ export function createRosterFeed<S>(options: {
     publishRows();
   };
   const publishRows = (): void => {
-    const rows = project(held.values());
+    const rows = projectHeld();
     if (catalogEqual(shown, rows)) return;
     shown = rows;
     options.publish(rows);
@@ -137,11 +140,24 @@ export function createRosterFeed<S>(options: {
   const edges = new Map<string, ThreadRow | null>();
   // An archive change whose row the listing has not brought yet.
   const pendingArchive = new Map<string, boolean>();
-  const project = (rows: Iterable<ThreadRow>): S[] => options.summaries([...rows].sort(inCatalogOrder));
+  const inOrder = (rows: Iterable<ThreadRow>): ThreadRow[] => [...rows].sort(inCatalogOrder);
+  const projectHeld = (): S[] => {
+    ordered ??= inOrder(held.values());
+    return options.summaries(ordered);
+  };
 
   const apply = (target: Map<string, ThreadRow>, id: string, row: ThreadRow | null): void => {
     if (row) target.set(id, row);
     else target.delete(id);
+  };
+  const applyHeld = (id: string, row: ThreadRow | null): void => {
+    const was = held.get(id);
+    apply(held, id, row);
+    if (ordered && was && row && inCatalogOrder(was, row) === 0) {
+      const next = ordered.slice();
+      next[next.indexOf(was)] = row;
+      ordered = next;
+    } else ordered = null;
   };
 
   /** The edges heard since the read began, and the archive changes still waiting for their rows, laid over `listed`. */
@@ -166,10 +182,7 @@ export function createRosterFeed<S>(options: {
     const mine = generation;
     const superseded = (): Promise<S[]> => {
       if (retired) return Promise.reject(remoteConnectionInterruptedError());
-      return (
-        reading ??
-        (known ? Promise.resolve(project(held.values())) : Promise.reject(remoteConnectionInterruptedError()))
-      );
+      return reading ?? (known ? Promise.resolve(projectHeld()) : Promise.reject(remoteConnectionInterruptedError()));
     };
     const first: { show?: (rows: S[]) => void; shown?: boolean } = {};
     firstPage = everKnown ? null : new Promise<S[]>((resolve) => (first.show = resolve));
@@ -183,13 +196,18 @@ export function createRosterFeed<S>(options: {
         };
         clean.clean = false;
         if (mine !== generation) return superseded();
-        for (const row of page.data ?? []) listed.set(idOf(row), row);
+        for (const row of page.data ?? []) {
+          const id = idOf(row);
+          const was = held.get(id);
+          // An unchanged row stays the object it was, and with it what is projected from it.
+          listed.set(id, was && rowsEqual(was, row) ? was : row);
+        }
         if (!page.nextCursor) break;
         if (!cursor && first.show) {
           // The edges heard so far outrank the page, as they do the whole listing below.
           const early = new Map(listed);
           overlayEdges(early);
-          first.show(project(early.values()));
+          first.show(options.summaries(inOrder(early.values())));
           first.shown = true;
         }
         cursor = page.nextCursor;
@@ -200,10 +218,11 @@ export function createRosterFeed<S>(options: {
       edges.clear();
       pendingArchive.clear();
       held = listed;
+      ordered = null;
       known = true;
       everKnown = true;
       firstPage = null;
-      const rows = project(held.values());
+      const rows = projectHeld();
       shown = rows;
       options.publish(rows);
       return rows;
@@ -246,13 +265,16 @@ export function createRosterFeed<S>(options: {
       else if (edges.has(id)) edges.set(id, archiveOf(flag)(edges.get(id)) ?? null);
       else pendingArchive.set(id, flag);
       // The list the page was handed loses the row now, whatever the read in flight comes to.
-      if (gone && shown && held.delete(id)) publishRows();
+      if (gone && shown && held.has(id)) {
+        applyHeld(id, null);
+        publishRows();
+      }
     } else {
       const was = held.get(id);
       const next = flag === undefined ? row : archiveOf(flag)(was);
       // CatalogChannel.publish skipped an unchanged roster.
       if (next !== undefined && !rowsEqual(was, next)) {
-        apply(held, id, next);
+        applyHeld(id, next);
         // A row that leaves the list leaves with its event, not a debounce later.
         if (gone) publishHeld();
         else scheduleRefresh();
@@ -274,7 +296,7 @@ export function createRosterFeed<S>(options: {
       return Promise.race([whole, firstPage.then(markPartialCatalog)]);
     },
     /** The list the roster holds while it is exact (a read is not under way and every attach has been read); undefined when it must be read. */
-    current: (): S[] | undefined => (known && !reading ? project(held.values()) : undefined),
+    current: (): S[] | undefined => (known && !reading ? projectHeld() : undefined),
     /** One live, non-debounced row while the roster is exact; undefined when unread, reading, or absent. */
     get(id: string): S | undefined {
       if (!known || reading) return undefined;
@@ -286,6 +308,7 @@ export function createRosterFeed<S>(options: {
       retired = true;
       generation += 1;
       held = new Map();
+      ordered = null;
       known = false;
       reading = null;
       firstPage = null;

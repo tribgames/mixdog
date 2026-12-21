@@ -27,7 +27,7 @@ import type { ProtocolConnection } from '../../main/protocol/connection';
 import { coreErrorForWindow } from './core-error';
 import { pageLanded, pageWindow, remoteSession } from './session-page';
 import { createStatePublisher } from './state-publisher';
-import { summariesOfThreadRows } from './thread-rows';
+import { createThreadRowSummaries } from './thread-rows';
 
 type Client = ProtocolClient<SessionFold>;
 type ChatModules = readonly [
@@ -125,7 +125,7 @@ export function createSessionLane({
     store: { subscribe: (listener) => protocol.onStoreChange(listener) },
   };
   const roster = createRosterFeed<DesktopSessionSummary>({
-    summaries: (rows) => summariesOfThreadRows(rows),
+    summaries: createThreadRowSummaries(),
     publish: (rows) => {
       for (const listener of [...sessionListeners]) listener(rows);
     },
