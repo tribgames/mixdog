@@ -356,6 +356,10 @@ export interface BrowserDiagnostics {
    *  newest entry recorded, and while a switch is replaying, the newest one
    *  the replay may skip. */
   consoleReplay: { seen: Map<string, number>; floor: Map<string, number> };
+  /** Console calls of the current document in the running window; once
+   *  `tripped`, the document's console calls are dropped until a new document
+   *  commits, and `muted` once its console domains were switched off. */
+  consoleFlood: { windowStart: number; count: number; tripped: boolean; muted: boolean };
   fault: string;
 }
 

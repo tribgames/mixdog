@@ -57,8 +57,8 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
 
   /** The debugger detached (page gone or Chromium dropped it): forget every
    *  per-guest record, settle the prompts it held, and leave the reason on
-   *  the guest as its fault. */
-  function onDetached(guest: WebContents, cdp: Electron.Debugger, lifetime: AbortController, reason: string): void {
+   *  the guest as its fault (a crash keeps its own). */
+  function onDetached(guest: WebContents, cdp: Electron.Debugger, lifetime: AbortController, reason?: string): void {
     if (debuggerLifetime.get(guest) !== lifetime) return;
     debuggerLifetime.delete(guest);
     const listener = debuggerListeners.get(guest);
@@ -71,8 +71,20 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     const record = state.for(guest);
     record.performanceTrace?.resolveComplete();
     record.performanceTrace = undefined;
-    record.fault = reason;
+    if (reason !== undefined) record.fault = reason;
   }
+
+  // A dead renderer's debugger is dropped, so a page that flooded it leaves
+  // nothing routing in main; the next command reattaches after the reload.
+  state.onChange((guest, event) => {
+    if (event.kind !== 'changed' || event.reason !== 'crash' || !state.peek(guest)?.crashed) return;
+    const lifetime = debuggerLifetime.get(guest);
+    // A destroyed page's debugger is gone; its own detach cleans up.
+    if (!lifetime || guest.isDestroyed()) return;
+    lifetime.abort(new Error('browser page crashed'));
+    onDetached(guest, guest.debugger, lifetime);
+    detachDebugger(guest);
+  });
 
   /** Attach, wire the message and detach listeners, and bring the root session up. */
   async function attach(

@@ -102,6 +102,7 @@ export class BrowserGuestStateStore {
       cdpSessions: new Map(),
       browserComponentContexts: new Set(),
       consoleReplay: { seen: new Map(), floor: new Map() },
+      consoleFlood: { windowStart: 0, count: 0, tripped: false, muted: false },
       fault: '',
     };
     this.states.set(guest, created);
@@ -296,6 +297,8 @@ export class BrowserGuestStateStore {
     state.dismissedDialogAt = undefined;
     state.userInputAt = undefined;
     state.windowOpens = [];
+    // Only a committed replacement ends a flood: until then the flooding page is still the one running.
+    state.consoleFlood = { windowStart: 0, count: 0, tripped: false, muted: false };
     state.documentCommits += 1;
     this.changed(guest, 'document');
   }

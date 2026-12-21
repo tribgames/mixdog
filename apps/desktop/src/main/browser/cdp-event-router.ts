@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron';
 
+import { boundedConsoleCall } from './console-format';
 import {
   onConsoleApiCalled,
   onExceptionThrown,
@@ -38,6 +39,8 @@ interface BrowserCdpEventRouterHost extends RequestPauseHost, TargetAttachHost {
   targetDetached(guest: WebContents, sessionId: string): void;
   /** Present when the engine lane exists; used only while it is active. */
   engine?: EngineEventSink;
+  /** The page's document flooded its console and is no longer heard. */
+  consoleFlooded?(guest: WebContents): void;
 }
 
 interface EventContext {
@@ -87,11 +90,46 @@ function freshEntry(diagnostics: GuestRecord, key: string, timestamp: unknown): 
   return true;
 }
 
+/** Console calls a document may make within one window before its console is
+ *  cut off: well past what a reader can use, since the ledger keeps 200. */
+const CONSOLE_FLOOD_LIMIT = 500;
+const CONSOLE_FLOOD_WINDOW_MS = 1_000;
+
+/** The page error the console and the snapshot's new errors show once a document trips. */
+const CONSOLE_FLOOD_NOTICE = `console flood: this page made over ${CONSOLE_FLOOD_LIMIT} console calls within ${CONSOLE_FLOOD_WINDOW_MS} ms; its console messages, exceptions and dialog notices are paused until it navigates`;
+
+/** Counts one console call of the document, made at the page's `timestamp`
+ *  (its own clock, so a main busy with the calls cannot slow the count); false once it has flooded. */
+function consoleAdmitted(diagnostics: GuestRecord, timestamp: unknown): boolean {
+  const flood = diagnostics.consoleFlood;
+  const now = typeof timestamp === 'number' ? timestamp : Date.now();
+  if (now - flood.windowStart >= CONSOLE_FLOOD_WINDOW_MS) {
+    flood.windowStart = now;
+    flood.count = 0;
+  }
+  if (++flood.count <= CONSOLE_FLOOD_LIMIT) return true;
+  flood.tripped = true;
+  return false;
+}
+
 export function createBrowserCdpEventRouter(host: BrowserCdpEventRouterHost) {
   const { state } = host;
   const endChildSession = (guest: WebContents, ended: string) => {
     state.endTargetSession(guest, ended);
     host.targetDetached(guest, ended);
+  };
+  /** A dropped call asks again for the mute until it was sent. */
+  const admitted = (guest: WebContents, diagnostics: GuestRecord, timestamp: unknown, engine?: EngineEventSink): boolean => {
+    const tripping = !diagnostics.consoleFlood.tripped;
+    if (tripping && consoleAdmitted(diagnostics, timestamp)) return true;
+    if (tripping) {
+      // Recorded as the page's error, so it reaches the snapshot's new errors in either lane.
+      const notice = { entry: { level: 'error', text: CONSOLE_FLOOD_NOTICE } };
+      if (engine) engine.forward(guest, 'Log.entryAdded', notice, undefined);
+      else onLogEntryAdded(state, guest, notice);
+    }
+    host.consoleFlooded?.(guest);
+    return false;
   };
   const noteDismissedDialog = (
     guest: WebContents,
@@ -173,7 +211,7 @@ export function createBrowserCdpEventRouter(host: BrowserCdpEventRouterHost) {
       if (!freshEntry(diagnostics, `${sessionId ?? ''}|runtime`, params.timestamp)) return;
       const dismissed = parseDialogBridgeNotice(params);
       if (dismissed) noteDismissedDialog(guest, dismissed);
-      else onConsoleApiCalled(state, guest, params, sessionId);
+      else if (admitted(guest, diagnostics, params.timestamp)) onConsoleApiCalled(state, guest, params, sessionId);
     },
     'Log.entryAdded': ({ guest, params, sessionId, diagnostics }) => {
       const entry = params.entry as { timestamp?: unknown } | undefined;
@@ -212,7 +250,9 @@ export function createBrowserCdpEventRouter(host: BrowserCdpEventRouterHost) {
         if (!freshEntry(diagnostics, `${sessionId ?? ''}|runtime`, params.timestamp)) return true;
         const dismissed = parseDialogBridgeNotice(params);
         if (dismissed) noteDismissedDialog(guest, dismissed);
-        else if (!component(params.executionContextId)) engine.forward(guest, name, params, sessionId);
+        else if (!component(params.executionContextId) && admitted(guest, diagnostics, params.timestamp, engine)) {
+          engine.forward(guest, name, boundedConsoleCall(params, (text) => state.redactText(guest, text)), sessionId);
+        }
         return true;
       }
       case 'Runtime.exceptionThrown': {

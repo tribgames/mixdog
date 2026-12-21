@@ -138,6 +138,7 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
       readyDebugger: (guest) => attachment.readyDebugger(guest),
       attachedDebugger: (guest) => attachment.attachedDebugger(guest),
       sendBrowserCdp,
+      dispatchCdp: dispatch,
     },
     sendCdp
   );
@@ -159,6 +160,7 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
     initializeTargetSession: sessions.initializeTargetSession,
     lifetimeSignal: attachment.lifetimeSignal,
     engine: host.engine,
+    consoleFlooded: sessions.muteConsole,
   });
   async function guestDebugger(guest: WebContents, answeringDialog = false): Promise<Electron.Debugger> {
     const cdp = await attachment.guestDebugger(guest, answeringDialog);

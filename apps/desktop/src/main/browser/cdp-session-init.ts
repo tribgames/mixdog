@@ -36,8 +36,12 @@ interface BrowserCdpSessionInitHost {
   attachedDebugger?(guest: WebContents): Electron.Debugger | undefined;
   /** Fence-free browser-process CDP send; falls back to `sendCdp` if omitted. */
   sendBrowserCdp?: BrowserProcessCdpSend;
+  /** Sends one command past the page-execution fence. */
+  dispatchCdp?: BrowserCdpDispatch;
   lingerMs?: number;
 }
+
+type BrowserCdpDispatch = ReturnType<typeof createBrowserCdpExecution>['dispatch'];
 
 const NETWORK_BODY_BUFFER_BYTES = 16_000_000;
 const NETWORK_RESOURCE_BUFFER_BYTES = 8_000_000;
@@ -114,6 +118,8 @@ const driveCommands = (on: boolean): Command[] => [
   [on ? 'Log.enable' : 'Log.disable'],
   [on ? 'Accessibility.enable' : 'Accessibility.disable'],
 ];
+/** The driving domains that carry console output. */
+const consoleCommands = (on: boolean): Command[] => driveCommands(on).slice(0, 2);
 
 export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sendCdp: BrowserCdpSend) {
   const { state, interceptFetchPatterns } = host;
@@ -121,6 +127,10 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
   const sendBrowserCdp: BrowserProcessCdpSend =
     host.sendBrowserCdp ??
     ((guest, cdp, method, params, timeoutMs, signal) => sendCdp(guest, cdp, method, params, timeoutMs, signal));
+  const dispatchCdp: BrowserCdpDispatch =
+    host.dispatchCdp ??
+    (<T>(_guest: WebContents, cdp: Electron.Debugger, method: string, params: Record<string, unknown>, sessionId?: string) =>
+      cdp.sendCommand(method, params, sessionId) as Promise<T>);
   const driving = new WeakMap<WebContents, DriveRecord>();
 
   const recordFor = (guest: WebContents): DriveRecord => {
@@ -268,35 +278,107 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     return step;
   }
 
+  /** Replay floors per guest and `session|domain` key: every switch that is
+   *  turning a session on holds its own, and the highest one held applies. */
+  const floorHolds = new WeakMap<WebContents, Map<string, number[]>>();
+
+  function holdReplayFloor(guest: WebContents, key: string, value: number): () => void {
+    const floor = state.for(guest).consoleReplay.floor;
+    let holds = floorHolds.get(guest);
+    if (!holds) {
+      holds = new Map();
+      floorHolds.set(guest, holds);
+    }
+    const held = holds.get(key) ?? [];
+    holds.set(key, held);
+    held.push(value);
+    floor.set(key, Math.max(...held));
+    return () => {
+      held.splice(held.indexOf(value), 1);
+      if (held.length) {
+        floor.set(key, Math.max(...held));
+      } else {
+        if (holds.get(key) === held) holds.delete(key);
+        floor.delete(key);
+      }
+    };
+  }
+
+  /** Pages whose console a flood switched off, with the newest replayed entry
+   *  to skip when it next comes on: all of them while the flood lasts, then
+   *  only those from before the next document committed. */
+  const replaySkipped = new WeakMap<WebContents, number>();
+
   /** Switch the driving domains of one session. Turning them on replays what
    *  the page logged meanwhile; entries this host already recorded are
-   *  skipped by the event router through the session's replay floor. */
+   *  skipped by the event router through the session's replay floor. A
+   *  flooded document's console domains stay off. */
   async function switchDriving(
     guest: WebContents,
     cdp: Electron.Debugger,
     on: boolean,
     sessionId?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    commands: Command[] = driveCommands(on).slice(on && state.peek(guest)?.consoleFlood.tripped ? 2 : 0)
   ): Promise<void> {
     const replay = state.for(guest).consoleReplay;
     const keys = [`${sessionId ?? ''}|runtime`, `${sessionId ?? ''}|log`];
-    if (on) for (const key of keys) replay.floor.set(key, replay.seen.get(key) ?? Number.NEGATIVE_INFINITY);
+    const skip = replaySkipped.get(guest) ?? Number.NEGATIVE_INFINITY;
+    const releases = on
+      ? keys.map((key) =>
+          holdReplayFloor(guest, key, Math.max(skip, replay.seen.get(key) ?? Number.NEGATIVE_INFINITY))
+        )
+      : [];
     try {
       await Promise.allSettled(
-        driveCommands(on).map(([method, params]) =>
+        commands.map(([method, params]) =>
           sendCdp(guest, cdp, method, params ?? {}, CDP_REQUEST_TIMEOUT_MS, signal, sessionId)
         )
       );
     } finally {
-      if (on) for (const key of keys) replay.floor.delete(key);
+      for (const release of releases) release();
     }
   }
+
+  /** Every session of the page switched on; a muted stretch ends here once its document is gone. */
+  function driveAllSessions(guest: WebContents, cdp: Electron.Debugger, commands?: Command[]): void {
+    for (const sessionId of sessionIdsOf(guest)) void switchDriving(guest, cdp, true, sessionId, undefined, commands);
+    if (!state.peek(guest)?.consoleFlood.tripped) replaySkipped.delete(guest);
+  }
+
+  /** The document flooded its console: its console domains go off, so Chromium
+   *  stops sending main every call. Sent past the command fence, which a
+   *  settling page may hold for long; the router calls again until it is sent. */
+  function muteConsole(guest: WebContents): void {
+    const flood = state.peek(guest)?.consoleFlood;
+    const live = liveDebuggerFor(guest);
+    if (!flood || flood.muted || !live || guest.isDestroyed()) return;
+    for (const sessionId of sessionIdsOf(guest)) {
+      for (const [method] of consoleCommands(false)) {
+        void dispatchCdp(guest, live, method, {}, sessionId).catch(() => undefined);
+      }
+    }
+    flood.muted = true;
+    replaySkipped.set(guest, Number.POSITIVE_INFINITY);
+  }
+
+  // A committed new document gets its console back once; what the page logs from here on is the new document's.
+  state.onChange((guest, event) => {
+    if (event.kind !== 'changed' || event.reason !== 'document' || !replaySkipped.has(guest)) return;
+    if (state.peek(guest)?.consoleFlood.tripped) return;
+    if (replaySkipped.get(guest) === Number.POSITIVE_INFINITY) replaySkipped.set(guest, Date.now());
+    const live = liveDebuggerFor(guest);
+    // Not driven now: the next drive turns everything on, skipping only the flooded document's replay.
+    if (!live || guest.isDestroyed() || !driving.get(guest)?.domainsOn) return;
+    driveAllSessions(guest, live, consoleCommands(true));
+  });
 
   function switchDrivingSessions(guest: WebContents, on: boolean): void {
     const live = host.readyDebugger?.(guest);
     if (live) {
       if (guest.isDestroyed()) return;
-      for (const sessionId of sessionIdsOf(guest)) void switchDriving(guest, live, on, sessionId);
+      if (on) driveAllSessions(guest, live);
+      else for (const sessionId of sessionIdsOf(guest)) void switchDriving(guest, live, on, sessionId);
       return;
     }
     if (!on) return;
@@ -308,7 +390,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
       (cdp) => {
         const record = driving.get(guest);
         if (!record || record.domainsOn !== on || guest.isDestroyed()) return;
-        for (const sessionId of sessionIdsOf(guest)) void switchDriving(guest, cdp, on, sessionId);
+        driveAllSessions(guest, cdp);
       },
       () => undefined
     );
@@ -566,6 +648,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
   return {
     applyFetchPatterns,
     initializeTargetSession,
+    muteConsole,
     drive,
     stopDriving,
     inheritDrive,
