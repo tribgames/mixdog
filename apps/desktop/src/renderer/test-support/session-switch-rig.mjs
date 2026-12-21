@@ -48,6 +48,19 @@ function bundle() {
               contents: 'export default class {};',
               loader: 'js',
             }));
+            // The editor, terminal, diagram, chart and PDF libraries, which only panes and cards no case here opens load:
+            // left out, they would be most of the script every page parses. A case that reaches one gets a page error
+            // naming it.
+            builder.onResolve({ filter: /^(monaco-editor|mermaid|echarts|unpdf|@xterm\/[^/]+)(\/|$)/ }, (args) => ({
+              path: args.path,
+              namespace: 'left-out',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'left-out' }, (args) => ({
+              contents: `const error = new Error(${JSON.stringify(`${args.path} is left out of the session-switch rig`)});
+                setTimeout(() => { throw error; });
+                throw error;`,
+              loader: 'js',
+            }));
           },
         },
       ],
