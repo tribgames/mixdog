@@ -145,14 +145,27 @@ function closedNote(result: string): string {
   return t('Question closed · the agent decided');
 }
 
-/** A finished login takeover: "로그인됨 · <site>" (or not signed in), one head line. A takeover whose result a restart
- *  lost claims neither. */
-function LoginRecord({ url, done, unknown }: { url: string; done: boolean; unknown: boolean }) {
-  const site = loginSiteLabel(url);
-  let title = done ? t('Signed in') : t('Not signed in');
-  if (unknown) title = t('Interrupted');
+/** What a hand-over's answer from the core says the user did (handoff.rs `takeover_outcome`, `HANDOFF_OUTCOMES`; `done` and
+ *  `denied` in older transcripts). Finishing it is no word that a sign-in worked. */
+function handoffEnd(result: string): string {
+  if (/^(?:done$|entered$|User pressed Done|User chose a saved login)/.test(result)) return 'done';
+  if (result === 'user_skipped' || result === 'denied') return 'cancelled';
+  return result === 'expired' ? 'expired' : 'failed';
+}
+
+/** A finished hand-over: "완료 · <site>" (or how else it ended), one head line. One stopped, or whose result a restart lost,
+ *  claims nothing. */
+function HandoffRecord({ url, result, interrupted }: { url: string; result: string; interrupted: boolean }) {
+  const site = url && loginSiteLabel(url);
+  const end = handoffEnd(result);
+  const done = !interrupted && end === 'done';
+  let title = t('Failed');
+  if (interrupted) title = t('Interrupted');
+  else if (done) title = t('Done');
+  else if (end === 'cancelled') title = t('Cancelled');
+  else if (end === 'expired') title = t('Expired');
   return (
-    <article className="question-card" data-settled data-approval="login" aria-label={title}>
+    <article className="question-card" data-settled data-approval="handoff" aria-label={title}>
       <div className="question-head">
         <span className="question-icon" data-tone={done ? 'done' : undefined} aria-hidden="true">
           {done ? '✓' : '?'}
@@ -174,9 +187,11 @@ export function AskUserRecord({ item }: { item: TranscriptItem }) {
   const answerUnknown = item.answerUnknown === true;
   const args = askUserArgs(item);
   const handoff = asRecord(args?.handoff);
-  const unknown = toolCallOutcome(item).state === 'unknown';
-  if (handoff?.purpose === 'login') {
-    return <LoginRecord url={String(handoff.url ?? '')} done={result === 'done'} unknown={unknown} />;
+  const { state } = toolCallOutcome(item);
+  const unknown = state === 'unknown';
+  if (handoff) {
+    const interrupted = unknown || state === 'stopped';
+    return <HandoffRecord url={String(handoff.url ?? '')} result={result} interrupted={interrupted} />;
   }
   const questions = (Array.isArray(args?.questions) ? (args.questions as unknown[]) : [])
     .map((entry) => asRecord(entry))

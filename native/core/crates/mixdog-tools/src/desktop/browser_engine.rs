@@ -1,6 +1,6 @@
 //! The `browser` and `browser_devtools` host commands: run by the core's browser engine when the connected desktop serves the
-//! engine's host lane (`host/browser/*`), forwarded as `host/browser/command` otherwise. A command that is not an action of the
-//! Browser Use contract, and every `visualize` command, is always forwarded.
+//! engine's host lane (`host/browser/*`), forwarded as `host/browser/command` otherwise. The core's own actions
+//! (`browser_internal`) and every `visualize` command are always forwarded.
 
 use std::sync::Arc;
 
@@ -67,6 +67,17 @@ impl EngineHostCommands {
         Arc::new(Self { switch: Some(switch), ..(*self).clone() })
     }
 
+    async fn while_on<T>(&self, action: &str, command: impl Future<Output = Result<T, HostCommandError>>) -> Result<T, HostCommandError> {
+        let Some(switch) = &self.switch else { return command.await };
+        if !switch.enabled() {
+            return Err(HostCommandError::NoHost);
+        }
+        tokio::select! {
+            answer = command => answer,
+            () = switch.off() => Err(super::host::browser_connection_lost(action)),
+        }
+    }
+
     fn runs_in_engine(&self, action: &str) -> bool {
         is_action(action) && self.channel.serves(HostCapability::BrowserEngine)
     }
@@ -124,16 +135,11 @@ impl HostCommands for EngineHostCommands {
         input: JsonValue,
         cancel: &CancellationToken,
     ) -> Result<BrowserToolReply, HostCommandError> {
-        let Some(switch) = &self.switch else {
-            return self.browser_command(thread, action, input, cancel).await;
-        };
-        if !switch.enabled() {
-            return Err(HostCommandError::NoHost);
-        }
-        tokio::select! {
-            answer = self.browser_command(thread, action, input, cancel) => answer,
-            () = switch.off() => Err(super::host::browser_connection_lost(action)),
-        }
+        self.while_on(action, self.browser_command(thread, action, input, cancel)).await
+    }
+
+    async fn browser_internal(&self, thread: &ThreadId, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
+        self.while_on(action, self.forward.browser_internal(thread, action, input, cancel)).await
     }
 
     async fn visualize(&self, thread: &ThreadId, cwd: &str, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
@@ -166,6 +172,7 @@ mod tests {
     use mixdog_browser_engine::types::FileFacts;
     use mixdog_browser_engine::types::TakeoverGuard;
     use mixdog_browser_policy::url_policy::UrlPolicy;
+    use mixdog_core_api::browser_action;
     use mixdog_core_api::domain::tool::ToolError;
     use mixdog_core_api::ids::Method;
     use serde_json::json;
@@ -176,22 +183,28 @@ mod tests {
     struct Channel {
         serves_engine: bool,
         sent: Mutex<Vec<(HostCapability, &'static str)>>,
+        marked: Mutex<usize>,
     }
 
     impl Channel {
         fn new(serves_engine: bool) -> Arc<Self> {
-            Arc::new(Self { serves_engine, sent: Mutex::default() })
+            Arc::new(Self { serves_engine, sent: Mutex::default(), marked: Mutex::default() })
         }
 
         fn sent(&self) -> Vec<(HostCapability, &'static str)> {
             self.sent.lock().unwrap().clone()
         }
+
+        fn marked(&self) -> usize {
+            *self.marked.lock().unwrap()
+        }
     }
 
     #[async_trait]
     impl HostChannel for Channel {
-        async fn request(&self, capability: HostCapability, method: Method, _: Value) -> Result<Value, HostError> {
+        async fn request(&self, capability: HostCapability, method: Method, params: Value) -> Result<Value, HostError> {
             self.sent.lock().unwrap().push((capability, method.as_str()));
+            *self.marked.lock().unwrap() += usize::from(params["internal"] == true);
             Ok(json!({ "text": "from the pane" }))
         }
 
@@ -345,13 +358,8 @@ mod tests {
         let thread = ThreadId::from("s1");
         let live = CancellationToken::new();
         tx.send_replace(false);
-        for action in ["list_tabs", "begin_turn"] {
-            assert_eq!(
-                commands.browser(&thread, action, json!({}), &live).await,
-                Err(HostCommandError::NoHost),
-                "{action}: the engine's and the forwarded path both"
-            );
-        }
+        assert_eq!(commands.browser(&thread, "list_tabs", json!({}), &live).await, Err(HostCommandError::NoHost));
+        assert_eq!(commands.browser_internal(&thread, "begin_turn", json!({}), &live).await, Err(HostCommandError::NoHost), "the forwarded path too");
         assert!(channel.sent().is_empty() && host.calls().is_empty(), "nothing was sent anywhere while it was off");
         tx.send_replace(true);
         assert!(commands.browser(&thread, "list_tabs", json!({}), &live).await.is_ok());
@@ -369,7 +377,7 @@ mod tests {
             tokio::task::yield_now().await;
             tx.send_replace(false);
         };
-        let (state_changing, _) = tokio::join!(commands.browser(&thread, "begin_turn", json!({}), &live), off);
+        let (state_changing, _) = tokio::join!(commands.browser_internal(&thread, "begin_turn", json!({}), &live), off);
         assert!(
             matches!(&state_changing, Err(HostCommandError::Rpc { message, .. }) if message.contains("may have executed and was not replayed")),
             "{state_changing:?}"
@@ -379,16 +387,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_runtime_only_actions_always_go_the_way_they_went() {
+    async fn the_cores_own_actions_are_forwarded_marked_and_no_other_name_is() {
         let channel = Channel::new(true);
         let host = Arc::new(FakeHost::scripted(Vec::new()));
         let thread = ThreadId::from("s1");
         let commands = commands(&channel, &host, None);
-        for action in ["secret_precheck", "secret_fill", "saved_login_admit", "secret_bind", "login_accounts", "page_url", "begin_turn"] {
+        for action in browser_action::INTERNAL {
             assert!(!is_action(action), "{action}");
-            commands.browser(&thread, action, json!({}), &CancellationToken::new()).await.expect(action);
+            commands.browser_internal(&thread, action, json!({}), &CancellationToken::new()).await.expect(action);
         }
-        assert_eq!(channel.sent().len(), 7);
+        assert_eq!(channel.sent().len(), browser_action::INTERNAL.len());
+        assert_eq!(channel.marked(), browser_action::INTERNAL.len(), "each is marked as the core's own");
+        for action in browser_action::INTERNAL.iter().chain(&browser_action::CLIENT).chain(&["saved_login_type", "teleport"]) {
+            let refused = commands.browser(&thread, action, json!({}), &CancellationToken::new()).await;
+            assert!(matches!(&refused, Err(HostCommandError::Rpc { message, .. }) if *message == browser_action::unknown(action)), "{action}: {refused:?}");
+        }
+        for action in browser_action::TOOL.iter().chain(&["saved_login_type", "secret_input", "teleport"]) {
+            assert!(commands.browser_internal(&thread, action, json!({}), &CancellationToken::new()).await.is_err(), "{action}");
+        }
+        assert_eq!(channel.sent().len(), browser_action::INTERNAL.len(), "a refused action reaches no desktop");
         assert!(host.calls().is_empty());
         commands.visualize(&thread, "/w", "open", json!({}), &CancellationToken::new()).await.expect("visualize");
         assert_eq!(channel.sent().last(), Some(&(HostCapability::Visualize, "host/visualize/command")));

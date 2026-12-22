@@ -11,6 +11,7 @@ use mixdog_core_api::CoreError;
 use mixdog_core_api::HostCapability;
 use mixdog_core_api::HostChannel;
 use mixdog_core_api::HostError;
+use mixdog_core_api::browser_action;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolErrorCode;
 use mixdog_core_api::domain::tool::ToolOutcome;
@@ -76,6 +77,11 @@ pub trait HostCommands: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<BrowserToolReply, HostCommandError> {
         self.browser(thread, action, input, cancel).await.map(Into::into)
+    }
+    /// An action only the core's own code asks ([`browser_action::INTERNAL`]). [`HostCommands::browser`] refuses these names, so a
+    /// caller's command never reaches one; a host without a desktop behind it answers both alike.
+    async fn browser_internal(&self, thread: &ThreadId, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
+        self.browser(thread, action, input, cancel).await
     }
     /// `cwd` is the session's working directory (`options.cwd`), which the pane resolves files against.
     async fn visualize(&self, thread: &ThreadId, cwd: &str, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError>;
@@ -378,7 +384,7 @@ mod tests {
         let commands = ChannelHostCommands::with_timing(channel.clone(), log);
         channel.claim(HostCapability::Browser);
         channel.fail(Method("host/browser/command"), HOST_COMMAND_FAILED, "Error: gone", Some(json!({ "timing": { "commandMs": 2 } })));
-        assert!(commands.browser(&ThreadId::from("t1"), "saved_login_admit", json!({ "turn_id": 7 }), &CancellationToken::new()).await.is_err());
+        assert!(commands.browser_internal(&ThreadId::from("t1"), "saved_login_admit", json!({ "turn_id": 7 }), &CancellationToken::new()).await.is_err());
         let row = only_row(&rows);
         assert_eq!(row["status"], json!(200), "a refusal is an answer too");
         assert_eq!(row["context"], json!({ "sessionId": "t1", "turnId": 7, "action": "saved_login_admit" }));
@@ -571,18 +577,33 @@ impl ChannelHostCommands {
     pub fn with_timing(channel: Arc<dyn HostChannel>, timing: BrowserTimingLog) -> Arc<Self> {
         Arc::new(Self { channel, timing: Some(timing) })
     }
-}
-#[async_trait]
-impl HostCommands for ChannelHostCommands {
-    async fn browser(&self, thread: &ThreadId, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
+
+    async fn send(&self, thread: &ThreadId, action: &str, input: JsonValue, internal: bool, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
+        let listed = if internal { browser_action::is_internal(action) } else { browser_action::TOOL.contains(&action) };
+        if !listed {
+            return Err(HostCommandError::Rpc { code: HOST_COMMAND_FAILED, message: browser_action::unknown(action), timing: None });
+        }
         let turn_id = self.timing.as_ref().and_then(|_| input.get("turn_id").cloned());
-        let params = serde_json::json!({ "threadId": thread, "action": action, "input": input });
+        let mut params = serde_json::json!({ "threadId": thread, "action": action, "input": input });
+        if internal {
+            params["internal"] = Value::Bool(true);
+        }
         let clock = BrowserCommandClock::start(self.timing.as_ref());
         let answer = self.channel.request_scoped(HostCapability::Browser, Method("host/browser/command"), params, cancel).await;
         if let Some(clock) = clock {
             clock.stop(thread, action, turn_id, answer.as_ref());
         }
         browser_answer(answer, cancel, action)
+    }
+}
+#[async_trait]
+impl HostCommands for ChannelHostCommands {
+    async fn browser(&self, thread: &ThreadId, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
+        self.send(thread, action, input, false, cancel).await
+    }
+
+    async fn browser_internal(&self, thread: &ThreadId, action: &str, input: JsonValue, cancel: &CancellationToken) -> Result<JsonValue, HostCommandError> {
+        self.send(thread, action, input, true, cancel).await
     }
 
     async fn visualize(

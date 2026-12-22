@@ -515,8 +515,8 @@ export default defineConfig({
           index: resolve(__dirname, 'src/preload/index.ts'),
           'computer-overlay': resolve(__dirname, 'src/preload/computer-overlay.ts'),
           'remote-window': resolve(__dirname, 'src/preload/remote-window.ts'),
-          'browser-login': resolve(__dirname, 'src/preload/browser-login.ts'),
           'browser-page': resolve(__dirname, 'src/preload/browser-page.ts'),
+          'browser-site': resolve(__dirname, 'src/preload/browser-site.ts'),
           'desktop-pet': resolve(__dirname, 'src/preload/desktop-pet.ts'),
           // Main's own confirm surface, e.g. "Allow all actions" (main/developer-risk-confirm.ts).
           'host-confirm': resolve(__dirname, 'src/preload/host-confirm.ts'),

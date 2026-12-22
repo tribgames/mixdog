@@ -1,4 +1,5 @@
 import { bridgeDiscoveryDirectory } from '../bridge/discovery-file';
+import { assertLoopbackAction } from './command-actions';
 import type { BrowserCommand } from './host-types';
 import { BridgeCommandFailure, BrowserBridgeServer } from './bridge-server';
 import { assertBrowserTaskCleanupContext } from './host-policy';
@@ -83,6 +84,11 @@ export function forwardBrowserCommand(
     } catch (error) {
       return Promise.reject(error);
     }
+  }
+  try {
+    assertLoopbackAction(fields);
+  } catch (error) {
+    return Promise.reject(error);
   }
   const signalId = `browser-bridge-${++nextSignal}`;
   const running = request(RUN, { command, signalId });

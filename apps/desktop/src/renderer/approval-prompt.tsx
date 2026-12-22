@@ -145,6 +145,18 @@ export interface ApprovalPlateHead {
   pinAddress?: boolean;
 }
 
+/** A sign-in's head, in place of the title row and the plate: the site's icon, the title and, unless it says nothing new, a
+ *  line under it. */
+export interface ApprovalSiteHead {
+  /** The site's favicon; `icon` stands in without one. */
+  favicon?: string;
+  icon: ReactNode;
+  /** '' leaves the title alone beside the icon. */
+  line: string;
+  /** Said politely to a screen reader when it changes ('' says nothing). */
+  announce: string;
+}
+
 export interface ApprovalPromptProps {
   /** The question ("이 메일을 보낼까요?"). */
   title: string;
@@ -166,6 +178,7 @@ export interface ApprovalPromptProps {
   corner?: string;
   /** The plate's header; a plate without one is rows alone. */
   head?: ApprovalPlateHead;
+  site?: ApprovalSiteHead;
   /** The plate's picture: the page, the diff, the document pages. */
   visual?: ReactNode;
   /** The plate's rows: the command, the message, the files, the fields. */
@@ -174,15 +187,14 @@ export interface ApprovalPromptProps {
   more?: ReactNode;
   /** Left to right, the primary last. */
   buttons: ApprovalButton[];
-  /** Which button takes focus: the allow, or deny for anything risky. */
-  focus: 'deny' | 'primary';
+  /** Which button takes focus: the allow, or deny for anything risky. `card`: none; only its own fields and buttons
+   *  answer Enter, and Esc answers from its fields too. */
+  focus: 'deny' | 'primary' | 'card';
   /** Enter allows (the primary); false for payment, delete, an Office rollback or
    *  recovery discard (shared/approval-enter-rule.ts) and unconfirmed targets. */
   enterAllows: boolean;
   /** Deny the request; the card always passes '' (no reason). */
   onDeny?: (reason: string) => void;
-  /** "Decide later" (✕ and Esc) instead of Esc denying. */
-  onClose?: () => void;
   /** Replaces the buttons: how it ended ("Allowed from Pixel"). */
   status?: string;
   error?: ScreenNotice;
@@ -389,7 +401,8 @@ interface ApprovalLiveState {
   primaryIndex: number;
   denyIndex: number;
   enterAllows: boolean | undefined;
-  onClose: (() => void) | undefined;
+  /** Enter and Esc in the card's own fields answer it. */
+  fieldKeys: boolean;
 }
 
 /** Enter / Esc answer the card while it owns the keyboard. */
@@ -407,10 +420,12 @@ function useApprovalKeys(
     const node = ref.current;
     if (!node || decided || !surfaceActive) return;
     return bindCardKeys(node, (event) => {
-      if (!armed.current || isTypingTarget(event.target)) return;
       const target = event.target instanceof Node ? event.target : null;
       const inside = Boolean(target && node.contains(target));
-      if (!document.hasFocus() || !keysOpen(node, document.activeElement)) return;
+      const inField = isTypingTarget(event.target);
+      const ownField = inField && inside && live.current.fieldKeys;
+      if (!ownField && (!armed.current || inField || !keysOpen(node, document.activeElement))) return;
+      if (!document.hasFocus()) return;
       const state = live.current;
       const settling = settleLeft(mountedAt.current) > 0;
       const handled = () => {
@@ -421,8 +436,7 @@ function useApprovalKeys(
         // Like Enter, a key meant for the previous card never lands here.
         if (settling) return handled();
         handled();
-        if (state.onClose) state.onClose();
-        else if (state.denyIndex >= 0) state.press(state.buttons[state.denyIndex]);
+        if (state.denyIndex >= 0) state.press(state.buttons[state.denyIndex]);
         return;
       }
       if (event.key !== 'Enter') return;
@@ -431,7 +445,7 @@ function useApprovalKeys(
       const control = event.target instanceof Element && event.target.closest('button, a');
       if (settling) return handled();
       if (control && inside) return;
-      if (!state.enterAllows || state.primaryIndex < 0) return;
+      if (!(state.enterAllows || ownField) || state.primaryIndex < 0) return;
       handled();
       state.press(state.buttons[state.primaryIndex]);
     });
@@ -450,6 +464,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     deadline,
     corner,
     head,
+    site,
     visual,
     preview,
     more,
@@ -457,7 +472,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     focus,
     enterAllows,
     onDeny,
-    onClose,
     status,
     error,
     busy = false,
@@ -475,7 +489,8 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   const primaryIndex = buttons.findIndex((button) => button.tone);
   const denyIndex = buttons.findIndex((button) => button.deny);
   const primaryIsAlways = Boolean(buttons[primaryIndex]?.always);
-  const initialIndex = (focus === 'deny' || primaryIsAlways) && denyIndex >= 0 ? denyIndex : primaryIndex;
+  let initialIndex = (focus === 'deny' || primaryIsAlways) && denyIndex >= 0 ? denyIndex : primaryIndex;
+  if (focus === 'card') initialIndex = -1;
 
   // The one dispatch path of an accepted decision (click, pane Enter, Esc):
   // it restarts every other card's settle window before the answer goes out.
@@ -485,9 +500,10 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     if (button.deny && onDeny) return onDeny('');
     button.onClick?.();
   };
-  const enterPresses = enterAllows && !primaryIsAlways;
-  const live = useRef({ press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, onClose });
-  live.current = { press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, onClose };
+  const enterPresses = enterAllows && !primaryIsAlways && focus !== 'card';
+  const state = { press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, fieldKeys: focus === 'card' };
+  const live = useRef(state);
+  live.current = state;
 
   // Read during render: by the effects the commit may already have hidden the composer and dropped its focus.
   // A static render (renderToStaticMarkup) has no document.
@@ -513,22 +529,15 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
       aria-busy={busy || undefined}
       {...data}
     >
-      <div className="approval-title-row">
-        <h3 id={titleId} className="approval-title">
-          {title}
-        </h3>
-        {onClose && !decided && (
-          <button
-            type="button"
-            className="approval-close"
-            aria-label={t('Decide later')}
-            title={t('Decide later')}
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        )}
-      </div>
+      {site ? (
+        <ApprovalSite head={site} title={title} titleId={titleId} />
+      ) : (
+        <div className="approval-title-row">
+          <h3 id={titleId} className="approval-title">
+            {title}
+          </h3>
+        </div>
+      )}
       {(head || visual || preview) && <ApprovalPlate head={head} visual={visual} rows={preview} more={more} />}
       {children}
       {error && <ErrorNotice {...screenNoticeProps(error)} />}
@@ -569,7 +578,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
             <div className="approval-buttons" data-count={buttons.length}>
               {buttons.map((button, index) => {
                 let shortcut = '';
-                if (button.deny && !onClose) shortcut = 'Esc';
+                if (button.deny) shortcut = 'Esc';
                 else if (index === primaryIndex && enterPresses) shortcut = 'Enter';
                 const pointerOnly = !enterAllows && !button.deny;
                 const blockKey = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -612,6 +621,26 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
         )}
       </div>
     </section>
+  );
+}
+
+function ApprovalSite({ head, title, titleId }: { head: ApprovalSiteHead; title: string; titleId: string }) {
+  const favicon = safeApprovalImageUrl(head.favicon, MAX_FAVICON_URL_CHARS);
+  return (
+    <div className="approval-site">
+      <span className="approval-site-icon" aria-hidden="true">
+        {favicon ? <img src={favicon} alt="" /> : head.icon}
+      </span>
+      <div className="approval-site-text">
+        <h3 id={titleId} className="approval-title">
+          {title}
+        </h3>
+        {head.line && <p className="approval-site-line">{head.line}</p>}
+        <span className="sr-only" role="status">
+          {head.announce}
+        </span>
+      </div>
+    </div>
   );
 }
 

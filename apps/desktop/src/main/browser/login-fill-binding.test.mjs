@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createSecretInputs } from '../secret-input.ts';
+import { registerSignIn } from '../host/browser-engine/signin.ts';
+import { createSecretInputs, secretInputs } from '../secret-input.ts';
+import { formActions } from './actions/forms.ts';
 import { createBrowserCredentialFill } from './credential-autofill.ts';
-import { fillBoundLogin, handoffPageFacts } from './host-agent.ts';
+import { createBrowserHostAgent, fillBoundLogin, handoffPageFacts } from './host-agent.ts';
 
 const BIND = 'secret_login-0123456789';
 const CREDENTIAL = 'c'.repeat(24);
@@ -12,6 +14,9 @@ const LOGIN = 'https://bank.example/login';
 const EVIL = 'https://evil.example/login';
 /** The main frame's document the bound page shows (frame id : loader id). */
 const DOCUMENT = 'main:L1';
+/** The load that document came from. */
+const LOAD = 'p1:1';
+const loadId = () => LOAD;
 /** The password and username elements bound at request time. */
 const TARGETS = [
   { node: 42, type: 'password' },
@@ -74,6 +79,7 @@ test("a login takeover's saved logins are offered and bound only for a page on i
     guest: () => guest,
     pageId: () => 'p1',
     document: async () => DOCUMENT,
+    loadId,
     // Request time binds the password and username elements the fill writes.
     inspect: async (_guest, request) => {
       assert.equal(request.form, 'login');
@@ -96,6 +102,7 @@ test("a login takeover's saved logins are offered and bound only for a page on i
     sessionId: 's1',
     pageId: 'p1',
     document: DOCUMENT,
+    loadId: LOAD,
     origin: 'https://bank.example',
     form: 'login',
     targets: TARGETS,
@@ -122,6 +129,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
       sessionId: 's1',
       pageId: 'p1',
       document: DOCUMENT,
+      loadId: LOAD,
       origin: 'https://bank.example',
       form: 'login',
       targets: TARGETS,
@@ -142,7 +150,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
   });
   await pageChanged(
     fillBoundLogin(
-      { pageById: pages(page(at)), useCredential: v.useCredential, fill: iso.fill.fillSecretField },
+      { pageById: pages(page(at)), loadId, useCredential: v.useCredential, fill: iso.fill.fillSecretField },
       's1',
       BIND,
       CREDENTIAL,
@@ -160,7 +168,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
   });
   await pageChanged(
     fillBoundLogin(
-      { pageById: pages(page(at)), useCredential: vault().useCredential, fill: iso.fill.fillSecretField },
+      { pageById: pages(page(at)), loadId, useCredential: vault().useCredential, fill: iso.fill.fillSecretField },
       's1',
       BIND,
       CREDENTIAL,
@@ -175,7 +183,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
   v = vault();
   await pageChanged(
     fillBoundLogin(
-      { pageById: pages(page(at)), useCredential: v.useCredential, fill: iso.fill.fillSecretField },
+      { pageById: pages(page(at)), loadId, useCredential: v.useCredential, fill: iso.fill.fillSecretField },
       's1',
       BIND,
       CREDENTIAL,
@@ -186,7 +194,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
   at = { url: LOGIN };
   await pageChanged(
     fillBoundLogin(
-      { pageById: pages(page(at)), useCredential: v.useCredential, fill: iso.fill.fillSecretField },
+      { pageById: pages(page(at)), loadId, useCredential: v.useCredential, fill: iso.fill.fillSecretField },
       's2',
       BIND,
       CREDENTIAL,
@@ -199,7 +207,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
   // Still there: filled into the bound page, and the binding is used up.
   iso = isolatedFill();
   const filled = await fillBoundLogin(
-    { pageById: pages(page(at)), useCredential: vault().useCredential, fill: iso.fill.fillSecretField },
+    { pageById: pages(page(at)), loadId, useCredential: vault().useCredential, fill: iso.fill.fillSecretField },
     's1',
     BIND,
     CREDENTIAL,
@@ -212,7 +220,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
   inputs = createSecretInputs();
   await pageChanged(
     fillBoundLogin(
-      { pageById: pages(page(at)), useCredential: vault().useCredential, fill: iso.fill.fillSecretField },
+      { pageById: pages(page(at)), loadId, useCredential: vault().useCredential, fill: iso.fill.fillSecretField },
       's1',
       BIND,
       CREDENTIAL,
@@ -228,6 +236,7 @@ test('the saved-login fill goes to the bound page only, and a navigation after t
     fillBoundLogin(
       {
         pageById: pages(page(at)),
+        loadId,
         useCredential: async () => {
           throw new Error('savedAccount is not a stored login for https://bank.example');
         },
@@ -249,6 +258,7 @@ test('the saved-login fill refuses a login bound to no element, and answers a st
     sessionId: 's1',
     pageId: 'p1',
     document: DOCUMENT,
+    loadId: LOAD,
     origin: 'https://bank.example',
     form: 'login',
   });
@@ -257,7 +267,12 @@ test('the saved-login fill refuses a login bound to no element, and answers a st
   const unfillable = { usernameFilled: false, passwordFilled: false, reason: 'password-field-unavailable' };
   assert.deepEqual(
     await fillBoundLogin(
-      { pageById: () => page({ url: LOGIN }), useCredential: v.useCredential, fill: iso.fill.fillSecretField },
+      {
+        pageById: () => page({ url: LOGIN }),
+        loadId,
+        useCredential: v.useCredential,
+        fill: iso.fill.fillSecretField,
+      },
       's1',
       BIND,
       CREDENTIAL,
@@ -287,4 +302,113 @@ test('a stored-login fill is held to the address checked before the vault read, 
     /page changed/
   );
   assert.deepEqual(iso.sent, [], 'nothing was dispatched to the page it navigated to');
+});
+
+/** A stand-in for every host part these fills never reach. */
+const unused = new Proxy(() => unused, { get: (_target, key) => (key === 'then' ? undefined : unused) });
+
+test('with saved logins turned off neither engine fills or names one, and the login card still does', async (t) => {
+  const setting = { on: false };
+  const guest = page({ url: LOGIN });
+  const reads = [];
+  const use = (fill) => fill({ username: 'data-team', password: SENTINEL }, CREDENTIAL);
+  const record = { documentCommits: 1, loadGeneration: 1, agentEdits: false };
+  const iso = isolatedFill();
+  const filled = [];
+  const agent = createBrowserHostAgent({
+    hostId: 'host',
+    base: {
+      cdp: unused,
+      partition: unused,
+      linkedSignIns: unused,
+      pageIdentity: unused,
+      commandChains: new Map(),
+      pendingReads: new Map(),
+      state: { for: () => record, pageId: () => 'p1' },
+      sessions: {
+        onTurnFinished() {},
+        onTurnForgotten() {},
+        visibleGuests: () => [guest],
+        backgroundPages: () => new Map(),
+      },
+      profileImporter: {
+        useCredentialByAccount: async (_url, account, fill) => {
+          reads.push(account);
+          if (account !== 'data-team') throw new Error('not a stored login; stored: d•••m');
+          return use(fill);
+        },
+        useCredential: async (_url, _id, fill) => use(fill),
+      },
+    },
+    tools: {
+      snapshots: unused,
+      credentialFill: {
+        ...iso.fill,
+        fillCredentialInGuest: async (_guest, credential) => {
+          filled.push(credential.password);
+          return { usernameFilled: true, passwordFilled: true };
+        },
+      },
+    },
+    lifecycle: unused,
+    tabs: unused,
+    taskLifecycle: unused,
+    retainGuest() {},
+    autoSignInEnabled: () => setting.on,
+  });
+  const handlers = new Map();
+  registerSignIn(
+    { handleRequest: (method, handler) => handlers.set(method, handler), onClose() {} },
+    {
+      page: () => ({ guest, state: { pageId: 'p1', documentGeneration: 1, cdpSessions: new Map() } }),
+      events: { flush() {}, facts: () => ({ pageId: 'p1' }) },
+      redactKnown: (_id, text) => text,
+      isEngineMode: () => true,
+    },
+    agent.signIn,
+    unused
+  );
+  const engines = {
+    core: (account) =>
+      handlers.get('host/browser/credentials/fill')({ pageId: 'p1', account }, new AbortController().signal),
+    desktop: (savedAccount) =>
+      formActions.fill({
+        guest,
+        command: { action: 'fill', savedAccount },
+        services: {
+          credentials: { fillStored: agent.signIn.fillStored },
+          state: { invalidateInteraction() {} },
+          reply: { decorateRecovery: (reply) => reply },
+        },
+        refRecovery: {},
+        actionSnapshot: async () => ({ text: 'settled' }),
+      }),
+  };
+  for (const [name, fill] of Object.entries(engines)) {
+    for (const account of ['data-team', 'nobody']) {
+      await assert.rejects(fill(account), (error) => {
+        assert.match(error.message, /^The user turned off .*handoff_user takeover with purpose:"login"\.$/, name);
+        return true;
+      });
+    }
+  }
+  assert.deepEqual([reads, filled], [[], []], 'the vault is not read');
+
+  t.after(() => secretInputs.discard(BIND));
+  secretInputs.bind(BIND, {
+    sessionId: 's1',
+    pageId: 'p1',
+    document: DOCUMENT,
+    loadId: LOAD,
+    origin: 'https://bank.example',
+    form: 'login',
+    targets: TARGETS,
+  });
+  assert.equal((await agent.loginFill('s1', BIND, CREDENTIAL)).passwordFilled, true, 'the user’s own choice');
+  assert.equal(iso.credentialsSent(), true);
+
+  setting.on = true;
+  for (const fill of Object.values(engines)) await fill('data-team');
+  assert.deepEqual(filled, [SENTINEL, SENTINEL]);
+  for (const fill of Object.values(engines)) await assert.rejects(fill('nobody'), /stored: d•••m/);
 });

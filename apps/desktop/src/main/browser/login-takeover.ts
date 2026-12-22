@@ -1,12 +1,13 @@
 import type { WebContents } from 'electron';
 
-import type { DesktopBrowserLoginStatus } from '../../shared/contract';
-import type { BrowserNetworkLedger } from './network';
+import { SIGN_IN_STATE } from './auto-sign-in';
+import type { BrowserGuestState } from './host-types';
+import type { BrowserNetworkLedger, InflightRequestTypes } from './network';
 import { isLoopbackHostname, normalizePageUrl, type BrowserUrlPolicy } from './url-policy';
 
 export { loginTakeoverOf } from './login-takeover-snapshot';
 
-/** A page the sign-in window may show: the Browser Use URL policy, and HTTPS
+/** The address a sign-in takeover may open: the Browser Use URL policy, and HTTPS
  *  except on loopback (a local site). Throws otherwise. */
 export function loginNavigationUrl(raw: string, policy: BrowserUrlPolicy): string {
   const href = normalizePageUrl(raw, policy);
@@ -17,27 +18,12 @@ export function loginNavigationUrl(raw: string, policy: BrowserUrlPolicy): strin
   return href;
 }
 
-/** A site whose signed-in state its navigation alone shows: the window then
- *  closes by itself as done. Only explicit, trusted rules; none ship yet. */
-export interface LoginAutoCloseRule {
-  host: string;
-  signedIn(url: URL): boolean;
-}
-export const LOGIN_AUTO_CLOSE_RULES: readonly LoginAutoCloseRule[] = [];
-
 function parseUrl(raw: string): URL | null {
   try {
     return new URL(raw);
   } catch {
     return null;
   }
-}
-
-export function loginAutoClose(rawUrl: string, rules: readonly LoginAutoCloseRule[]): boolean {
-  const url = parseUrl(rawUrl);
-  return Boolean(
-    url && url.protocol === 'https:' && rules.some((rule) => rule.host === url.hostname && rule.signedIn(url))
-  );
 }
 
 /** Providers that refuse sign-in inside an embedded browser, by the page they
@@ -50,56 +36,50 @@ export function loginRefusal(rawUrl: string): string {
   return LOGIN_REFUSALS.find((rule) => url?.hostname === rule.host && rule.path.test(url.pathname))?.provider ?? '';
 }
 
-export type BrowserLoginStatus = DesktopBrowserLoginStatus;
-
-/** About 480×720, centred on the Mixdog window and kept inside the work area. */
-export function loginPopupBounds(
-  parent: Electron.Rectangle | null,
-  workArea: Electron.Rectangle,
-  size = { width: 480, height: 720 }
-): Electron.Rectangle {
-  const width = Math.min(size.width, workArea.width);
-  const height = Math.min(size.height, workArea.height);
-  const center = parent
-    ? { x: parent.x + parent.width / 2, y: parent.y + parent.height / 2 }
-    : { x: workArea.x + workArea.width / 2, y: workArea.y + workArea.height / 2 };
-  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-  return {
-    x: clamp(Math.round(center.x - width / 2), workArea.x, workArea.x + workArea.width - width),
-    y: clamp(Math.round(center.y - height / 2), workArea.y, workArea.y + workArea.height - height),
-    width,
-    height,
-  };
-}
-
 /** The agent's page reloads after a sign-in only when nothing would be lost:
- *  no input a person made, no edited form field, and a document fetched by GET
- *  (a reload would resend a POST). An unknown method is not safe. */
+ *  no edit a person made, a document fetched by GET (a reload would resend a
+ *  POST; an unknown method is not safe), and no edited form field unless the
+ *  edits are the agent's. A challenge shown in a document the agent typed into
+ *  may be a later step only that document holds, so it stays. */
 export function safeToReloadAfterSignIn(page: {
-  userInput: boolean;
+  userEdits: boolean;
+  agentEdits: boolean;
   editedFields: boolean;
+  challenge: boolean;
   documentMethod: string;
 }): boolean {
-  return !page.userInput && !page.editedFields && page.documentMethod.toUpperCase() === 'GET';
+  if (page.userEdits || page.documentMethod.toUpperCase() !== 'GET') return false;
+  return page.agentEdits ? !page.challenge : !page.editedFields;
 }
 
-/** Reloads the agent's page after a sign-in when that is safe; true when it did. */
+/** Reloads the agent's page after a sign-in when that is safe; true when it
+ *  did. A person's click alone keeps nothing: on a handed-over page it is how
+ *  the sign-in in another window starts. */
 export async function reloadPageAfterSignIn(
   guest: WebContents | null,
-  record: { userInput: boolean; network: BrowserNetworkLedger } | undefined
+  record:
+    | (Pick<BrowserGuestState, 'userEdits' | 'agentEdits'> & {
+        network: BrowserNetworkLedger;
+        requestTypes?: Pick<InflightRequestTypes, 'documentMethod'>;
+      })
+    | undefined
 ): Promise<boolean> {
   if (!guest || guest.isDestroyed()) return false;
   const address = guest.getURL().split('#', 1)[0];
   // The ledger lists newest first: the request behind the current document.
+  // While the core drives the browser the ledger is the core's, and the page's
+  // own record keeps the method.
   const document = record?.network
     .list({ resourceTypes: ['document'], limit: 200 })
     .requests.find((request) => request.sessionId === undefined && request.url.split('#', 1)[0] === address);
-  const editedFields = await pageHasEditedFields(guest);
+  const form = await readPageForm(guest);
   if (
+    guest.isDestroyed() ||
     !safeToReloadAfterSignIn({
-      userInput: record?.userInput === true,
-      editedFields,
-      documentMethod: document?.method ?? '',
+      ...form,
+      userEdits: record?.userEdits === true,
+      agentEdits: record?.agentEdits === true,
+      documentMethod: document?.method ?? record?.requestTypes?.documentMethod(address) ?? '',
     })
   ) {
     return false;
@@ -108,19 +88,18 @@ export async function reloadPageAfterSignIn(
   return true;
 }
 
-/** Whether any form field of the page differs from what it loaded with; an
- *  unreadable page counts as edited. */
-function pageHasEditedFields(guest: WebContents): Promise<boolean> {
-  return guest.executeJavaScriptInIsolatedWorld(EDITED_FIELDS_WORLD, [{ code: EDITED_FIELDS_SCRIPT }]).then(
-    (edited) => edited !== false,
-    () => true
+/** Whether any form field of the page differs from what it loaded with, and
+ *  whether it shows a sign-in challenge; an unreadable page counts as both. */
+function readPageForm(guest: WebContents): Promise<{ editedFields: boolean; challenge: boolean }> {
+  return guest.executeJavaScriptInIsolatedWorld(PAGE_FORM_WORLD, [{ code: PAGE_FORM_SCRIPT }]).then(
+    (form) => ({ editedFields: form?.editedFields !== false, challenge: form?.challenge !== false }),
+    () => ({ editedFields: true, challenge: true })
   );
 }
 
-const EDITED_FIELDS_WORLD = 1_197;
+const PAGE_FORM_WORLD = 1_197;
 
-/** Script for an isolated world of the agent's page: any form field whose
- *  value differs from what the document loaded with. */
+/** Any form field whose value differs from what the document loaded with. */
 const EDITED_FIELDS_SCRIPT = `(() => {
   for (const field of document.querySelectorAll('input, textarea, select')) {
     if (field instanceof HTMLSelectElement) {
@@ -133,3 +112,6 @@ const EDITED_FIELDS_SCRIPT = `(() => {
   }
   return false;
 })()`;
+
+/** Script for an isolated world of the agent's page (readPageForm). */
+const PAGE_FORM_SCRIPT = `({ editedFields: ${EDITED_FIELDS_SCRIPT}, challenge: ${SIGN_IN_STATE}.challenge })`;

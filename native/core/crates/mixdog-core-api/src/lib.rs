@@ -12,6 +12,7 @@
 //!   only the response carrying their [`sink::LaneRelease`] ungates them.
 //! - **Lanes**: blocking and CPU work goes through `mixdog-rt` lane tokens.
 
+pub mod browser_action;
 pub mod call;
 pub mod domain;
 pub mod error;

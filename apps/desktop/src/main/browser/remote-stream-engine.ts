@@ -1,8 +1,12 @@
 import type { WebContents } from 'electron';
 
+import { BROWSER_DIALOG_BLOCKING } from '../../shared/browser-input-policy';
 import type { DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
+import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import { browserDocumentId } from './host-state';
+import { CDP_REQUEST_TIMEOUT_MS } from './host-types';
 import { dropNewestFrame, freeFrames, handOffEnded, pictureMade } from './remote-capture-pace';
+import { createFocusMemory, type FocusMemory, type FocusReaderPage, readFocus } from './remote-field';
 import { buildFrame, frameSignature } from './remote-frame';
 import { schedulePublish } from './remote-frame-publish';
 import { lockRemoteGeometry, readRemotePagePixelRatio } from './remote-geometry';
@@ -52,6 +56,14 @@ function fitApplied(stream: RemoteStream, guest: WebContents, documentId: string
       stream.driven.key === viewportKey(stream.viewport))
   );
 }
+
+/** The page cannot tell: whatever is typed may be a secret. */
+const UNKNOWN_FIELD: DesktopRemoteBrowserFocusedField = { id: '', secret: true };
+/** It has not yet. */
+const PENDING_FIELD: DesktopRemoteBrowserFocusedField = { ...UNKNOWN_FIELD, pending: true };
+
+const fieldOf = (stream: RemoteStream, documentId: string) =>
+  stream.field?.documentId === documentId ? stream.field.focused : PENDING_FIELD;
 
 /** The geometry lock of a session's streams, shared by their screencast runs. */
 function createGeometryLock(host: StreamEngineHost) {
@@ -187,9 +199,10 @@ function createStreamFeed(
     /** `view` is a picture of the capture run at the stream's current size. */
     current: boolean
   ): void {
-    stream.signature = frameSignature(host, sessionId, guest, documentId, view);
+    const field = fieldOf(stream, documentId);
+    stream.signature = frameSignature(host, sessionId, guest, documentId, view, field);
     stream.seq += 1;
-    const frame = buildFrame(host, sessionId, stream.seq, guest, documentId, view, image);
+    const frame = buildFrame(host, sessionId, stream.seq, guest, documentId, view, image, field);
     if (stream.fitFailed) {
       // Definite: the fit asked for will not come; a take-over stops waiting.
       stream.pending = { ...frame, fitFailed: true };
@@ -240,7 +253,8 @@ function createStreamFeed(
     const run = stream.run;
     const live = run?.guest === guest && run.documentId === documentId && run.size === sizeKey(stream);
     const view = (live && run.view) || NO_PICTURE;
-    if (frameSignature(host, sessionId, guest, documentId, view) === stream.signature) return;
+    const signature = frameSignature(host, sessionId, guest, documentId, view, fieldOf(stream, documentId));
+    if (signature === stream.signature) return;
     // A metadata-only frame must not discard an image still waiting to go out.
     const waiting = live && stream.pending?.documentId === documentId ? stream.pending.image : undefined;
     composeFrame(sessionId, stream, guest, documentId, view, waiting, live);
@@ -255,6 +269,21 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
   const { lock } = geometry;
   const { shoot, onScreencastImage, publishFacts } = createStreamFeed(host, streams, geometry);
 
+  const focusPage = (guest: WebContents, port: Electron.Debugger): FocusReaderPage => ({
+    port,
+    sessions: () => state.peek(guest)?.cdpSessions,
+    focusedFrame: () => (guest.isDestroyed() ? null : guest.focusedFrame),
+  });
+  /** A field keeps its number for as long as its document is there, whoever reads it. */
+  const memories = new WeakMap<WebContents, { documentId: string; memory: FocusMemory }>();
+  const focusMemory = (guest: WebContents, documentId: string): FocusMemory => {
+    const known = memories.get(guest);
+    if (known?.documentId === documentId) return known.memory;
+    const memory = createFocusMemory();
+    memories.set(guest, { documentId, memory });
+    return memory;
+  };
+
   /** Push the page's facts, then reconcile the screencast and push what that changed. */
   async function check(sessionId: string, stream: RemoteStream): Promise<void> {
     publishFacts(sessionId, stream);
@@ -263,6 +292,7 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
     if (Date.now() < stream.reactingUntil && loading && !loading.isDestroyed() && loading.isLoadingMainFrame()) {
       stream.reactingUntil = Date.now() + REACTION_MS;
     }
+    stream.run?.readField();
     if (stream.checking) return;
     stream.checking = true;
     try {
@@ -314,6 +344,14 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
       if (locked) lock(sessionId, stream, { width: locked.cssWidth, height: locked.cssHeight });
     }
     await startScreencastRun(cdp, stream, target, {
+      focusPage: focusPage(guest, port),
+      focusMemory: focusMemory(guest, documentId),
+      onField: (run, focused) => {
+        // The answer stands for its document, also when the run it came through was restarted or could not start.
+        if (streams.get(sessionId) !== stream || (stream.run && stream.run.documentId !== run.documentId)) return;
+        stream.field = { documentId: run.documentId, focused: focused ?? UNKNOWN_FIELD };
+        publishFacts(sessionId, stream);
+      },
       onPageEvent: () => void check(sessionId, stream),
       onImage: (run, data, viewport) => onScreencastImage(sessionId, stream, run, data, viewport),
       // A failed capture leaves the screencast to deliver the first frame.
@@ -331,10 +369,23 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
     });
   }
 
-  /** The viewer acts on the page: what it paints next is captured and sent without holding anything back. */
+  /** The viewer acts on the page: what it paints next is captured and sent without holding anything back, and the
+   *  focus may have moved. */
   function react(stream: RemoteStream): void {
     stream.reactingUntil = Date.now() + REACTION_MS;
-    if (stream.run) freeFrames(cdp, stream, stream.run);
+    if (!stream.run) return;
+    freeFrames(cdp, stream, stream.run);
+    stream.run.readField();
+  }
+
+  /** The focused field of `guest` as it is now; null when it cannot be told. */
+  async function focusOf(guest: WebContents, signal?: AbortSignal): Promise<DesktopRemoteBrowserFocusedField | null> {
+    // The dialog holds the page: it answers nothing until the dialog is gone.
+    if (state.for(guest).pendingDialog) throw new Error(BROWSER_DIALOG_BLOCKING);
+    await cdp.waitForIdle(guest, signal);
+    const port = await cdp.guestDebugger(guest);
+    const memory = focusMemory(guest, browserDocumentId(state, guest));
+    return cdp.bounded(readFocus(focusPage(guest, port), memory), CDP_REQUEST_TIMEOUT_MS, 'focused field', signal);
   }
 
   function reconcile(sessionId: string, stream: RemoteStream): Promise<void> {
@@ -346,6 +397,7 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
   return {
     publishFacts,
     react,
+    focusOf,
     check,
     reconcile,
     stopRun: (stream: RemoteStream) => stopRun(cdp, stream),

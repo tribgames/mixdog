@@ -60,6 +60,17 @@ test('a PC without the scaled thumbnail, or with none for the image, falls back 
   assert.equal(await adapter.calls.readAttachmentThumbnail([REF], missing.host), null);
 });
 
+test('a thumbnail whose call the link lost fails, and the original is not sent in its place', async () => {
+  for (const kind of ['connectionLost', 'requestTimeout']) {
+    const { host, sent } = hostOf((method, params) => {
+      if (method === 'desktop/attachment/thumbnail') throw Object.assign(new Error(kind), { detail: { kind } });
+      return blobPage(Buffer.concat([PNG, Buffer.alloc(300 * 1024)]), params);
+    });
+    await assert.rejects(adapter.calls.readAttachmentThumbnail([REF], host), new RegExp(kind));
+    assert.deepEqual(sent, ['desktop/attachment/thumbnail']);
+  }
+});
+
 test('an attachment opened from a local path is read several ranges at a time and joined in order', async () => {
   const size = 7 * 1024 * 1024 + 11;
   const bytes = Buffer.alloc(size);

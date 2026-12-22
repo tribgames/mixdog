@@ -1,7 +1,12 @@
 import { join } from 'node:path';
-import type { Session } from 'electron';
-import { createBrowserPageIdentityStore } from './page-identity';
-import { readBrowserPagePreview } from './page-identity-capture';
+import type { Session, WebContents } from 'electron';
+import { type BrowserPagePictures, createBrowserPageIdentityStore, trackBrowserPageIdentity } from './page-identity';
+import {
+  browserPageTyped,
+  captureBrowserPageThumbnail,
+  readBrowserFavicon,
+  readBrowserPagePreview,
+} from './page-identity-capture';
 import { createBrowserPageIdentityFile } from './page-identity-file';
 import { createBrowserPagePreviews } from './page-preview';
 import { createDiskPageThumbnailStorage } from './page-thumbnail-disk';
@@ -18,10 +23,14 @@ export function createBrowserHostPageIdentity(options: {
   // One change notice per site and tick: a load reports title, icon and
   // thumbnail in quick succession.
   const changedOrigins = new Set<string>();
+  const watchers = new Set<(origin: string) => void>();
   const announceChange = (origin: string) => {
     if (!changedOrigins.size)
       setImmediate(() => {
-        for (const changed of changedOrigins) options.announce(changed);
+        for (const changed of changedOrigins) {
+          options.announce(changed);
+          for (const watcher of watchers) watcher(changed);
+        }
         changedOrigins.clear();
       });
     changedOrigins.add(origin);
@@ -68,6 +77,7 @@ export function createBrowserHostPageIdentity(options: {
     snapshot: () => innerStore.snapshot(),
     restore: (saved) => innerStore.restore(saved),
     dropThumbnail: (key, url) => innerStore.dropThumbnail(key, url),
+    forgetThumbnail: (url, picture) => innerStore.forgetThumbnail(url, picture),
   };
   const rawPreviews = createBrowserPagePreviews({
     ready: ensureLoaded,
@@ -84,5 +94,22 @@ export function createBrowserHostPageIdentity(options: {
     request: rawPreviews.request,
     dispose,
   };
-  return { store, file, previews, dispose };
+  /** Each site the browser learned something of, in this process. */
+  const watch = (watcher: (origin: string) => void): void => void watchers.add(watcher);
+  const pictures = new WeakMap<WebContents, BrowserPagePictures>();
+  const track = (guest: WebContents): void => {
+    pictures.set(
+      guest,
+      trackBrowserPageIdentity(guest, store, {
+        // The page's own session: its cookies and cache, as the page loads it.
+        favicon: (url, pageUrl, timeoutMs) => readBrowserFavicon(guest.session, url, pageUrl, timeoutMs),
+        thumbnail: captureBrowserPageThumbnail,
+        typed: browserPageTyped,
+      })
+    );
+  };
+  // Both as `BrowserPagePictures` has them.
+  const painting = (guest: WebContents): void => pictures.get(guest)?.painting();
+  const handOver = (guest: WebContents): (() => void) => pictures.get(guest)?.handOver() ?? (() => undefined);
+  return { store, file, previews, watch, track, painting, handOver, dispose };
 }

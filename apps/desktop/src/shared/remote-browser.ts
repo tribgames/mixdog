@@ -16,6 +16,8 @@ export const REMOTE_BROWSER_OPEN_EVENT = 'browserOpenRequested';
 
 /** Encrypted relay push carrying the full DesktopRemoteBrowserTab[] list. */
 export const REMOTE_BROWSER_TABS_EVENT = 'browserRemoteTabs';
+/** A site whose icon or page picture changed after a paired device asked for it, and when (`sites` beside the tab list). */
+export type BrowserSiteChange = [origin: string, at: number];
 /** Encrypted relay push carrying a DesktopBrowserImportProgress. */
 export const REMOTE_BROWSER_IMPORT_PROGRESS_EVENT = 'browserProfileImportProgress';
 
@@ -142,10 +144,15 @@ export function normalizeRemoteBrowserControl(value: unknown): DesktopRemoteBrow
     ) {
       throw new TypeError('remote browser text is invalid.');
     }
+    const { secretField } = input;
+    if (secretField !== undefined && (typeof secretField !== 'string' || !/^\d{0,16}$/u.test(secretField))) {
+      throw new TypeError('remote browser secret field is invalid.');
+    }
     // The local pane's validator owns phases, buttons, modifiers, click counts,
     // bounded coordinates/deltas and dialog answers, so both surfaces admit
     // the same input.
-    return normalizeBrowserPageControl(input) as DesktopRemoteBrowserPageInput;
+    const control = normalizeBrowserPageControl(input) as DesktopRemoteBrowserPageInput;
+    return secretField === undefined ? control : { ...control, secretField };
   }
   throw new TypeError(`unknown remote browser control "${type || '(none)'}".`);
 }

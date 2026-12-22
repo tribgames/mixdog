@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { beginComputerOperation } from '../human-only-approval.ts';
-import { createTakeoverGate, TAKEOVER_EXPIRY_MS } from '../takeover-gate.ts';
+import { createTakeoverGate } from '../takeover-gate.ts';
 
 const login = (id = 't1') => ({
   id,
@@ -77,37 +77,26 @@ test('Computer Use is blocked only by a screen takeover', async () => {
   gate.dispose();
 });
 
-test("a takeover nobody finishes settles 'expired' after the timeout and frees its session", async (t) => {
+test('a takeover is held for as long as the core has it open: nothing here ends it on its own', async (t) => {
   mock.timers.enable({ apis: ['setTimeout'] });
   t.after(() => mock.timers.reset());
-  assert.equal(TAKEOVER_EXPIRY_MS, 15 * 60_000);
   const gate = createTakeoverGate(async (work) => work());
-  const expired = [];
-  gate.onExpire((sessionId, id) => expired.push([sessionId, id]));
   const state = { sessionId: 'A', snapshot: { toolApproval: login() } };
   gate.onSessionState(state);
   assert.equal(await gate.ready('A', 't1'), true);
-  mock.timers.tick(TAKEOVER_EXPIRY_MS - 1);
+  mock.timers.tick(60 * 60_000);
   await tick();
-  assert.deepEqual(expired, []);
   assert.throws(() => gate.beginOperation('A'), /taken over/);
-  mock.timers.tick(1);
-  await tick();
-  assert.deepEqual(expired, [['A', 't1']]);
+  assert.equal(gate.pending(), 1);
+  // The core's word that it ended frees the session; a later takeover is held anew.
+  gate.onSessionState({ sessionId: 'A', snapshot: { toolApproval: null } });
   gate.beginOperation('A').release();
-  // A snapshot still showing it (the settle in flight) does not hold it again.
-  assert.equal(gate.onSessionState(state), '');
-  gate.assertFree('A');
-  assert.equal(gate.pending(), 0);
-  // A later takeover of the session is held anew.
   gate.onSessionState({ sessionId: 'A', snapshot: { toolApproval: login('t2') } });
   assert.throws(() => gate.assertFree('A'), /taken over/);
   gate.dispose();
 });
 
-test('a screen takeover that ends while still draining or queued gives up the screen', async (t) => {
-  mock.timers.enable({ apis: ['setTimeout'] });
-  t.after(() => mock.timers.reset());
+test('a screen takeover that ends while still draining or queued gives up the screen', async () => {
   const gate = createTakeoverGate();
   const screen = (id) => ({ id, kind: 'takeover', takeover: { surface: 'computer', target: 'Solve the CAPTCHA' } });
   // Draining: the session's command was aborted but never returns.
@@ -116,7 +105,7 @@ test('a screen takeover that ends while still draining or queued gives up the sc
   gate.onSessionState({ sessionId: 'C', snapshot: { toolApproval: screen('c1') } });
   await tick();
   assert.throws(() => beginComputerOperation(), /human-only approval is pending/, 'held while it drains');
-  mock.timers.tick(TAKEOVER_EXPIRY_MS);
+  gate.onSessionState({ sessionId: 'C', snapshot: { toolApproval: null } });
   await tick();
   assert.equal(gate.pending(), 0);
   assert.equal(await ready, false);

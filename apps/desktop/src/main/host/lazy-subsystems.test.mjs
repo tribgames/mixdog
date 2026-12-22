@@ -232,8 +232,8 @@ test('createDesktopHost claims without loading browser/visualize and serves firs
   await assert.rejects(aborted);
 
   // First live browser command succeeds seamlessly.
-  const browserResult = await wire.call('host/browser/command', { action: 'ping', threadId: 't1' });
-  assert.deepEqual(browserResult, { ok: true, action: 'ping' });
+  const browserResult = await wire.call('host/browser/command', { action: 'status', threadId: 't1' });
+  assert.deepEqual(browserResult, { ok: true, action: 'status' });
   assert.ok(browserLoads >= 1);
 
   // Attaching the lazily created browser after claim syncs lifecycle and remote tabs.

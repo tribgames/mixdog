@@ -34,7 +34,6 @@
     "verify:packaging-artifact": "node ../../scripts/test.mjs --import ./scripts/test-env.mjs --import ./scripts/test-tsx.mjs --lane live packaging-artifact",
     "test:browser-host:integration": "node scripts/run-browser-host-integration.mjs",
     "test:browser-login-persistence:integration": "node scripts/run-browser-login-persistence-integration.mjs",
-    "test:browser-login-popup:integration": "node scripts/run-browser-login-popup-integration.mjs",
     "test:browser-profile-import:integration": "node scripts/run-browser-profile-import-integration.mjs",
     "test:remote-webrtc-sender:integration": "node scripts/run-remote-webrtc-sender-integration.mjs",
     "test:computer-host:integration": "node scripts/run-computer-host-integration.mjs",

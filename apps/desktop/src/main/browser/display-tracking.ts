@@ -22,8 +22,7 @@ export function createBrowserDisplayTracking(sessions: DisplaySessions) {
     if (isNativeShown(guest)) return 'native';
     return isRemoteShown(guest) ? 'remote' : null;
   };
-  const isPainted = (guest: WebContents) =>
-    panelPixelGuests.has(guest) || isNativeShown(guest) || isRemoteShown(guest);
+  const isPainted = (guest: WebContents) => panelPixelGuests.has(guest) || isNativeShown(guest) || isRemoteShown(guest);
   const power = createBrowserPagePower<WebContents>({
     isDisplayed: (guest) => shownBy(guest) !== null,
     isPainted,
@@ -70,6 +69,10 @@ export function createBrowserDisplayTracking(sessions: DisplaySessions) {
       shownChanged();
     },
     isShown,
+    /** A pane the user can see draws the page: mounted, in front and its window visible. */
+    isOnScreen: (guest: WebContents) => panelPixelGuests.has(guest),
+    /** Calls `listener` after each change of what panels and native views show. */
+    onShownChanged: (listener: () => void): void => void shownWaiters.add(listener),
     /** What currently counts the page as displayed, for diagnostics; null when nothing does. */
     shownBy,
 

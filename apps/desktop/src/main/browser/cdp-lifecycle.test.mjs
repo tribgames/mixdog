@@ -708,6 +708,28 @@ test('WebAuthn suppression installs unverified CTAP2 authenticators across all t
   await f.cdp.detach(f.guest);
 });
 
+test('the passkey fence goes up again after a hand-over with nothing driving the page, on a debugger attached then or later', async () => {
+  const f = fixture();
+  const sent = (method) => f.calls.filter((call) => call.method === method).length;
+  await f.cdp.guestDebugger(f.guest);
+  f.cdp.drive(f.guest)();
+  await f.cdp.waitForWebAuthn(f.guest);
+  await f.cdp.stopDriving(f.guest);
+  assert.equal(f.cdp.isWebAuthnSuppressed(f.guest), false);
+  assert.equal(sent('WebAuthn.disable'), 1);
+  f.calls.length = 0;
+  f.cdp.suppressWebAuthn(f.guest);
+  await f.cdp.waitForWebAuthn(f.guest);
+  assert.equal(f.cdp.isWebAuthnSuppressed(f.guest), true);
+  assert.deepEqual([sent('WebAuthn.enable'), sent('WebAuthn.addVirtualAuthenticator')], [1, 5]);
+  assert.equal(sent('Runtime.enable'), 0, 'no observation comes with it');
+  f.debug.detach();
+  f.calls.length = 0;
+  await f.cdp.guestDebugger(f.guest);
+  assert.equal(sent('WebAuthn.enable'), 1);
+  await f.cdp.detach(f.guest);
+});
+
 test('popup first-document Fetch request waits for WebAuthn suppression ack and aborts if enable fails', async () => {
   const state = new BrowserGuestStateStore();
   const makeGuest = (onSend, url = '') => {

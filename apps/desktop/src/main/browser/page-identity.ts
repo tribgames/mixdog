@@ -1,6 +1,6 @@
 import type { WebContents } from 'electron';
 import type { DesktopBrowserPageIdentity } from '../../shared/contract';
-import { isHttpUrl } from './favicon-fetch';
+import { FAVICON_TIMEOUT_MS, isHttpUrl } from './favicon-fetch';
 
 const PAGE_LIMIT = 300;
 const ORIGIN_LIMIT = 300;
@@ -239,27 +239,57 @@ export function createBrowserPageIdentityStore(
     options.onChange?.(new URL(normalized).origin);
   }
 
-  return { update, lookup, snapshot, restore, dropThumbnail };
+  /** Deletes `picture`, its file included, while it is still the one kept for `url`. */
+  function forgetThumbnail(url: string, picture: string): void {
+    const key = pageIdentityKey(url);
+    if (!key || !thumbnails.deleteIf(key, picture)) return;
+    thumbStorage?.remove?.(picture);
+    options.onChange?.(new URL(key).origin);
+  }
+
+  return { update, lookup, snapshot, restore, dropThumbnail, forgetThumbnail };
 }
 
 export type BrowserPageIdentityStore = ReturnType<typeof createBrowserPageIdentityStore>;
 
+export interface BrowserPagePictures {
+  /** The page starts to be shown or driven, and so to paint: a picture that
+   *  could not be taken so far is tried again. */
+  painting(): void;
+  /** The page is the user's until the returned release: no picture is made of
+   *  its document, nor of any it loads meanwhile, then or later. */
+  handOver(): () => void;
+}
+
 /** Feed `store` from one guest: its title and favicon as the page reports
- *  them, and a thumbnail once a load has stopped. A redirected load is filed
- *  under the address that was asked for as well as the one that answered. */
+ *  them, and a thumbnail once its document is there and again once the load has
+ *  stopped (which a frame that never answers keeps from happening). A
+ *  redirected load is filed under the address that was asked for as well as the
+ *  one that answered. */
 export function trackBrowserPageIdentity(
   guest: WebContents,
   store: BrowserPageIdentityStore,
   read: {
     /** `url` is an icon address `pageUrl` declared; it is loaded as that
-     *  page's subresource. */
-    favicon(url: string, pageUrl: string): Promise<string | null>;
-    thumbnail(guest: WebContents): Promise<string | null>;
+     *  page's subresource, within `timeoutMs`. */
+    favicon(url: string, pageUrl: string, timeoutMs: number): Promise<string | null>;
+    /** Null when the page could not be pictured yet, false when it may not be. */
+    thumbnail(guest: WebContents): Promise<string | null | false>;
+    /** Whether anything is typed into the page. */
+    typed(guest: WebContents): Promise<boolean>;
   }
-): void {
+): BrowserPagePictures {
   let requested = '';
   let faviconGeneration = 0;
   let captureTimer: ReturnType<typeof setTimeout> | null = null;
+  let handOvers = 0;
+  /** The document is, or was, the user's in a hand-over. */
+  let withheld = false;
+  /** Moves on when a picture still being taken is no longer one to keep. */
+  let subject = 0;
+  /** The document's picture could not be taken. */
+  let owed = false;
+  let kept: Array<[url: string, picture: string]> = [];
   const pageUrls = () => {
     const current = guest.getURL();
     return requested && requested !== current ? [current, requested] : [current];
@@ -267,11 +297,46 @@ export function trackBrowserPageIdentity(
   const record = (urls: string[], patch: BrowserPageIdentityPatch) => {
     for (const url of urls) store.update(url, patch);
   };
+  const cancelPicture = () => {
+    if (captureTimer) clearTimeout(captureTimer);
+    captureTimer = null;
+  };
+  const takePicture = async () => {
+    const urls = pageUrls();
+    if (withheld || !pageIdentityKey(urls[0])) return;
+    const taken = ++subject;
+    const thumbnail = await read.thumbnail(guest).catch(() => null);
+    if (guest.isDestroyed() || taken !== subject || guest.getURL() !== urls[0]) return;
+    owed = thumbnail === null;
+    if (!thumbnail) return;
+    record(urls, { thumbnail });
+    kept = urls.flatMap((url): typeof kept => {
+      const picture = store.lookup(url)?.thumbnail;
+      return picture ? [[url, picture]] : [];
+    });
+  };
+  const schedulePicture = () => {
+    cancelPicture();
+    captureTimer = setTimeout(() => {
+      captureTimer = null;
+      if (!guest.isDestroyed()) void takePicture();
+    }, CAPTURE_DELAY_MS);
+    captureTimer.unref?.();
+  };
+  /** What the document showed until now is no longer to be pictured. */
+  const forsakeDocument = () => {
+    subject++;
+    withheld = handOvers > 0;
+    owed = false;
+    kept = [];
+  };
   guest.on('did-start-navigation', (details) => {
     if (!details.isMainFrame || details.isSameDocument) return;
     requested = details.url;
     faviconGeneration++;
+    cancelPicture();
   });
+  guest.on('did-navigate', forsakeDocument);
   guest.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
     if (isMainFrame) requested = '';
   });
@@ -281,38 +346,52 @@ export function trackBrowserPageIdentity(
       .slice(0, TITLE_MAX_CHARS);
     if (value) record(pageUrls(), { title: value });
   });
-  guest.on('page-favicon-updated', (_event, favicons) => {
-    // Only an address the page itself declared, on any http(s) origin (a CDN
-    // included); anything else keeps the globe.
+  /** Files the first of the `declared` icons that can be used. */
+  const readFavicon = async (declared: Iterable<string>) => {
     const pageUrl = guest.getURL();
-    const source = favicons.find((url) => /^data:image\//i.test(url) || isHttpUrl(url));
-    if (!source) return;
     const urls = pageUrls();
     const generation = ++faviconGeneration;
-    void read.favicon(source, pageUrl).then(
-      (favicon) => {
-        if (favicon && generation === faviconGeneration) record(urls, { favicon });
-      },
-      () => undefined
-    );
+    const until = Date.now() + FAVICON_TIMEOUT_MS;
+    for (const source of declared) {
+      const left = until - Date.now();
+      if (left <= 0) return;
+      const favicon = await read.favicon(source, pageUrl, left).catch(() => null);
+      if (generation !== faviconGeneration) return;
+      if (favicon) {
+        record(urls, { favicon });
+        return;
+      }
+    }
+  };
+  guest.on('page-favicon-updated', (_event, favicons) => {
+    // Only addresses the page itself declared, on any http(s) origin (a CDN
+    // included); anything else keeps the globe.
+    const declared = new Set(favicons.filter((url) => /^data:image\//i.test(url) || isHttpUrl(url)));
+    if (declared.size) void readFavicon(declared);
   });
-  guest.on('did-stop-loading', () => {
-    if (captureTimer) clearTimeout(captureTimer);
-    captureTimer = setTimeout(() => {
-      captureTimer = null;
-      if (guest.isDestroyed() || guest.isLoadingMainFrame()) return;
-      const urls = pageUrls();
-      if (!pageIdentityKey(urls[0])) return;
-      void read.thumbnail(guest).then(
-        (thumbnail) => {
-          if (thumbnail && !guest.isDestroyed() && guest.getURL() === urls[0]) record(urls, { thumbnail });
-        },
-        () => undefined
-      );
-    }, CAPTURE_DELAY_MS);
-    captureTimer.unref?.();
-  });
-  guest.once('destroyed', () => {
-    if (captureTimer) clearTimeout(captureTimer);
-  });
+  guest.on('dom-ready', schedulePicture);
+  guest.on('did-stop-loading', schedulePicture);
+  guest.once('destroyed', cancelPicture);
+  return {
+    painting() {
+      if (owed) schedulePicture();
+    },
+    handOver() {
+      const pictures = kept;
+      handOvers++;
+      forsakeDocument();
+      cancelPicture();
+      if (pictures.length) {
+        void read
+          .typed(guest)
+          .catch(() => true)
+          .then((typed) => {
+            if (typed) for (const [url, picture] of pictures) store.forgetThumbnail(url, picture);
+          });
+      }
+      return () => {
+        handOvers--;
+      };
+    },
+  };
 }

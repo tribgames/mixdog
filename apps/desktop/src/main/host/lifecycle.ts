@@ -6,6 +6,7 @@ import type {
   JsonValue,
 } from '../../../../../packages/protocol/src/index.ts';
 import { BROWSER_DIALOG_APPROVAL_SESSIONS_KEY } from '../../shared/browser-approval-sessions';
+import { type DesktopLoginTakeoverState, LOGIN_TAKEOVER_STATE_KEY } from '../../shared/contract-browser';
 import { sendHostState } from './browser-tabs';
 import { HOST_METHOD, type HostConnection, HostRpcError, HOST_INVALID_PARAMS, objectParams } from './connection';
 
@@ -39,6 +40,25 @@ export function createHostReports(
     void sendHostState(connection, { key: BROWSER_DIALOG_APPROVAL_SESSIONS_KEY, value: browserApprovalSessions }).catch(
       () => undefined
     );
+  };
+  let loginTakeovers: DesktopLoginTakeoverState = {};
+  let takeoversDue = false;
+  let sendingTakeovers = false;
+  // One at a time, the newest state last: the core may take two requests in either order.
+  const sendLoginTakeovers = async (): Promise<void> => {
+    takeoversDue = true;
+    if (sendingTakeovers) return;
+    sendingTakeovers = true;
+    while (takeoversDue) {
+      takeoversDue = false;
+      const value = Object.fromEntries(Object.entries(loginTakeovers).map(([id, state]) => [id, { ...state }]));
+      try {
+        await sendHostState(connection, { key: LOGIN_TAKEOVER_STATE_KEY, value });
+      } catch {
+        // Not connected: the next claim sends it.
+      }
+    }
+    sendingTakeovers = false;
   };
 
   if (updater) {
@@ -91,6 +111,11 @@ export function createHostReports(
       browserApprovalSessions = sessionIds;
       sendBrowserApprovalSessions();
     },
+    /** The open sign-in takeovers by session; `{}` clears the last ones. */
+    loginTakeovers(state: DesktopLoginTakeoverState): void {
+      loginTakeovers = state;
+      void sendLoginTakeovers();
+    },
     /** The SSH tunnel to a server core, or null for the local core. */
     setRemoteTarget(next: RemoteTarget | null): Promise<unknown> {
       target = next;
@@ -103,6 +128,7 @@ export function createHostReports(
       }
       if (target) void sendTarget().catch(() => undefined);
       sendBrowserApprovalSessions();
+      void sendLoginTakeovers();
     },
   };
 }

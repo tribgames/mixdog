@@ -5,9 +5,10 @@ import { BROWSER_PARTITION } from './host-types';
 import { createBrowserDownloadLedger } from './downloads';
 import { installBrowserPageZoom } from './page-zoom';
 import { type BrowserPermissionPolicyStore, createBrowserPermissions } from './permissions';
+import { builtPreloadPath } from './preload-path';
 import { redactBrowserText } from './redaction';
 import { browserRequestDisposition } from './request-scheme';
-import { browserAcceptLanguages, browserPartitionUserAgent } from './user-agent';
+import { browserAcceptLanguages, browserPartitionUserAgent, ENGINE_AGENT_ORIGIN, engineUserAgent } from './user-agent';
 
 /** The app's own agent string (Electron and the app name in it), read once,
  *  before the fallback names Chrome. */
@@ -17,6 +18,24 @@ let browserSession: Session | undefined;
 
 function keepAppUserAgent(owned: Session): void {
   if (owned !== browserSession) owned.setUserAgent(appUserAgent as string);
+}
+
+/** What a page of the partition is told apart from the session's agent string: the header half of the engine's own
+ *  agent on Google's sign-in, and the preload (preload/browser-site.ts) with the script half. */
+function installSiteIdentity(partition: Session): void {
+  const versions = { chrome: process.versions.chrome, electron: process.versions.electron };
+  partition.webRequest.onBeforeSendHeaders({ urls: [`${ENGINE_AGENT_ORIGIN}/*`] }, (details, callback) => {
+    const { requestHeaders } = details;
+    if (new URL(details.url).origin === ENGINE_AGENT_ORIGIN) {
+      for (const name of Object.keys(requestHeaders)) {
+        if (name.toLowerCase() === 'user-agent') requestHeaders[name] = engineUserAgent(requestHeaders[name], versions);
+      }
+    }
+    callback({ requestHeaders });
+  });
+  const filePath = builtPreloadPath('browser-site.js');
+  partition.registerPreloadScript({ type: 'frame', filePath });
+  partition.registerPreloadScript({ type: 'service-worker', filePath });
 }
 
 interface BrowserPartitionHost {
@@ -58,6 +77,8 @@ export function createBrowserPartition(host: BrowserPartitionHost) {
     appUserAgent = app.userAgentFallback;
     app.on('session-created', keepAppUserAgent);
   }
+  // Kept for the process, like the agent strings: a page may outlive the host that opened it.
+  if (browserSession !== partitionSession) installSiteIdentity(partitionSession);
   browserSession = partitionSession;
   const userAgent = browserPartitionUserAgent(appUserAgent);
   const acceptLanguages =

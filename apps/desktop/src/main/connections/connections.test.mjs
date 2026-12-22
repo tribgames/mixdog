@@ -202,6 +202,7 @@ test('a server window refuses the features that act on this PC', async (t) => {
     DESKTOP_IPC.requestLinuxInputAccess,
     DESKTOP_IPC.browserPageFrame,
     DESKTOP_IPC.browserProfileImportSources,
+    DESKTOP_IPC.browserTakeoverOpen,
     DESKTOP_IPC.chooseFile,
     DESKTOP_IPC.openFilePath,
     DESKTOP_IPC.openProjectInExplorer,

@@ -156,6 +156,10 @@ const UNATTENDED_OWN: [&str; 5] = ["save_automation", "set_automation_enabled", 
 const DESKTOP_ROUTED: [&str; 6] =
     ["set_desktop_settings", "set_appearance", "save_project", "remove_project", "revoke_linked_device", "set_activity_rail_pins"];
 
+/// `set_desktop_settings` keys that let the agent use or keep the user's logins, with their English names in Settings
+/// (`approval-card-model.ts` translates the card by these names).
+const SAVED_LOGIN_SWITCHES: [(&str, &str); 2] = [("browserAutoSignIn", "Auto login"), ("saveChatLogins", "Save logins entered in chat")];
+
 /// `SETUP_OPEN_TARGETS` with `OPEN_TARGET_HINTS` :
 /// the surfaces `open` can take the user to, and what it tells the model when no UI is attached.
 const OPEN_TARGETS: [(&str, &str); 21] = [
@@ -653,6 +657,10 @@ impl SetupService {
             }
             "status" => self.read_status(call).await,
             "open" => self.open_target(call).await,
+            "set_desktop_settings" => {
+                self.confirm_saved_logins_on(args).await?;
+                self.hosted(call.thread, args).await
+            }
             action if DESKTOP_ROUTED.contains(&action) => self.hosted(call.thread, args).await,
             other => Err(PortError::Unavailable { capability: format!("setup.{other}"), message: format!("setup {other} is not served by the config actor") }),
         }
@@ -712,6 +720,26 @@ impl SetupService {
         self.settings
             .as_ref()
             .ok_or_else(|| PortError::Unavailable { capability: "config.settings".into(), message: "the scalar settings are not wired".into() })
+    }
+
+    /// The saved-login switches the user turned off come back on only by the user's own answer.
+    async fn confirm_saved_logins_on(&self, args: &Value) -> Result<(), PortError> {
+        let turning_on: Vec<&str> = SAVED_LOGIN_SWITCHES
+            .into_iter()
+            .filter(|(key, _)| args["desktop"][*key] == Value::Bool(true) && self.config.get(&format!("desktop.{key}")) == Some(Value::Bool(false)))
+            .map(|(_, name)| name)
+            .collect();
+        if turning_on.is_empty() {
+            return Ok(());
+        }
+        let names = turning_on.join(", ");
+        let why = match GateWidenCards::confirm(args, format!("The agent wants to turn on: {names}")).await {
+            CardOutcome::Settled(Some(answer)) if answer.approved => return Ok(()),
+            CardOutcome::Settled(Some(answer)) if answer.timed_out => "the approval card timed out",
+            CardOutcome::Settled(_) => "the user did not approve it",
+            CardOutcome::NoHook => "nobody is here to approve it",
+        };
+        Err(PortError::Denied(format!("{names} stays off and nothing was changed: {why}. The user can turn it on in Settings → Authentication.")))
     }
 
     /// Browser, computer and the desktop domains run in the desktop window; nobody claiming is an error.

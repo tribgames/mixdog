@@ -68,6 +68,7 @@ pub use fill::SecretOutcome;
 pub use gates::TakeoverGates;
 pub use gates::TakeoverHold;
 pub use gates::TakeoverHolds;
+pub(crate) use gates::handover_hold;
 pub(crate) use gates::takeover_hold;
 pub use human_only::GatedComputerBackend;
 pub use human_only::HumanOnlyLock;
@@ -112,8 +113,10 @@ pub const PROVIDE_SECRET: &str = "approval/provideSecret";
 
 /// `SECRET_INPUT_TIMEOUT_MS`: how long a provided value waits to be filled.
 pub const SECRET_INPUT_TIMEOUT: Duration = Duration::from_millis(120_000);
-/// `BINDING_TIMEOUT_MS`: a binding outlives the card's own wait (the runtime's 120 s) a little.
+/// `BINDING_TIMEOUT_MS`: a computer binding outlives its card's own wait (the runtime's 120 s) a little.
 pub const SECRET_BINDING_TIMEOUT: Duration = Duration::from_millis(180_000);
+/// A browser binding outlives its sign-in card's 15-minute wait a little. It holds no value.
+pub const BROWSER_BINDING_TIMEOUT: Duration = Duration::from_secs(16 * 60);
 const MAX_SECRET_LENGTH: usize = 4_096;
 /// `shared/secret-slots.ts`.
 pub const SECRET_USERNAME_SUFFIX: &str = "-username";
@@ -203,6 +206,7 @@ struct State {
 struct Inner {
     timeout: Duration,
     binding_timeout: Duration,
+    browser_binding_timeout: Duration,
     state: Mutex<State>,
 }
 
@@ -247,11 +251,15 @@ pub struct SecretSlots {
 
 impl SecretSlots {
     pub fn new(timeout: Duration) -> Self {
-        Self::with_binding_timeout(timeout, SECRET_BINDING_TIMEOUT)
+        Self::with_timeouts(timeout, SECRET_BINDING_TIMEOUT, BROWSER_BINDING_TIMEOUT)
     }
 
     pub fn with_binding_timeout(timeout: Duration, binding_timeout: Duration) -> Self {
-        Self { inner: Arc::new(Inner { timeout, binding_timeout, state: Mutex::new(State::default()) }) }
+        Self::with_timeouts(timeout, binding_timeout, binding_timeout)
+    }
+
+    fn with_timeouts(timeout: Duration, binding_timeout: Duration, browser_binding_timeout: Duration) -> Self {
+        Self { inner: Arc::new(Inner { timeout, binding_timeout, browser_binding_timeout, state: Mutex::new(State::default()) }) }
     }
 
     fn timer(&self, which: Which, id: &str, generation: u64, deadline: Instant) -> Timer {
@@ -278,7 +286,11 @@ impl SecretSlots {
         let mut state = self.inner.state();
         state.generation += 1;
         let generation = state.generation;
-        let deadline = Instant::now() + self.inner.binding_timeout;
+        let lasts = match bound.target {
+            Target::Browser { .. } => self.inner.browser_binding_timeout,
+            Target::Computer { .. } => self.inner.binding_timeout,
+        };
+        let deadline = Instant::now() + lasts;
         let timer = self.timer(Which::Binding, id, generation, deadline);
         state.bindings.insert(id.to_owned(), Held { value: bound, generation, deadline, _timer: timer });
     }

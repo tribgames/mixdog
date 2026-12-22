@@ -113,12 +113,14 @@ export async function bundleElectronEntry({
     sourcemap,
     logLevel: 'warning',
   });
-  // Every Browser Use page window loads the page preload from the app path
-  // (the entry's own directory) under out/preload, as the built app does
-  // (src/main/browser/preload-path.ts).
+  // Every Browser Use page window loads the page preload, and its partition
+  // the site preload, from the app path (the entry's own directory) under
+  // out/preload, as the built app does (src/main/browser/preload-path.ts).
   await build({
-    entryPoints: [fileURLToPath(new URL('../src/preload/browser-page.ts', import.meta.url))],
-    outfile: join(dirname(outfile), 'out', 'preload', 'browser-page.js'),
+    entryPoints: ['browser-page', 'browser-site'].map((name) =>
+      fileURLToPath(new URL(`../src/preload/${name}.ts`, import.meta.url))
+    ),
+    outdir: join(dirname(outfile), 'out', 'preload'),
     bundle: true,
     platform: 'node',
     format: 'cjs',

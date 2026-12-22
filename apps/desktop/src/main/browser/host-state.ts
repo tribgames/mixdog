@@ -58,6 +58,12 @@ export class BrowserGuestStateStore {
     this.emit(guest, { kind: 'changed', reason });
   }
 
+  /** A person, on this PC or a paired client, presses, taps or types in the page, or moves it on. Scrolling it is only
+   *  looking. */
+  personActed(guest: WebContents): void {
+    this.emit(guest, { kind: 'personActed' });
+  }
+
   /** The next notification number of the page. */
   nextSeq(guest: WebContents): number {
     return ++this.for(guest).seq;
@@ -142,6 +148,8 @@ export class BrowserGuestStateStore {
     // The guest's numbers were issued globally when its record was made, so
     // none was ever used under any tab id: only the id changes.
     (this.for(guest) as { pageId: string }).pageId = pageId;
+    // Given out before this store was made (the browser was built again): no later page may get it too.
+    this.nextPageId = Math.max(this.nextPageId, Number(pageId.slice(1)) || 0);
   }
 
   private issue(): number {
@@ -312,14 +320,15 @@ export class BrowserGuestStateStore {
 
   /** What reclaiming the page would lose because only its live document has
    *  it: a person's edits, a dialog or file chooser waiting for an answer, a
-   *  secret typed for a sign-in, and while `turnLive` (its session's turn is
-   *  running or waiting on the user) the agent's own edits. Every idle
-   *  reclaim keeps such a page. */
+   *  secret typed for a sign-in, a hand-over to the user still open, and while
+   *  `turnLive` (its session's turn is running or waiting on the user) the
+   *  agent's own edits. Every idle reclaim keeps such a page. */
   holdsUnfinishedWork(guest: WebContents, turnLive: boolean): boolean {
     const state = this.states.get(guest);
     return Boolean(
       state &&
-        (state.userEdits ||
+        (state.handedOver ||
+          state.userEdits ||
           (turnLive && state.agentEdits) ||
           state.pendingDialog ||
           state.pendingFileChooser ||
@@ -354,6 +363,12 @@ export class BrowserGuestStateStore {
  *  navigation retires it, so nothing observed before can act afterwards. */
 export function browserDocumentId(state: Pick<BrowserGuestStateStore, 'pageId' | 'for'>, guest: WebContents): string {
   return `${state.pageId(guest)}:${state.for(guest).documentGeneration}`;
+}
+
+/** The document a page loaded: a reload or navigation retires it, an address
+ *  changed inside the document (a hash, pushState, replaceState) does not. */
+export function browserLoadId(state: Pick<BrowserGuestStateStore, 'pageId' | 'for'>, guest: WebContents): string {
+  return `${state.pageId(guest)}:${state.for(guest).loadGeneration}`;
 }
 
 /** An edit about to reach the page `record` describes, a person's

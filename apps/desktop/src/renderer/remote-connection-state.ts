@@ -294,3 +294,27 @@ export function subscribeRemoteConnectionState(listener: () => void): () => void
   target.addEventListener(REMOTE_CONNECTION_STATE_EVENT, listener);
   return () => target.removeEventListener(REMOTE_CONNECTION_STATE_EVENT, listener);
 }
+
+/** Calls `listener` when what failed for want of the PC can be asked again: the link is up after an outage (a resumed session
+ *  dispatches no ready event), or the page is shown again with the link up (its timers ran out while it was frozen). */
+export function subscribeRemoteReturn(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  const page = document;
+  const linkUp = (): boolean => currentRemoteConnectionState() === 'connected' && !isRemoteConnectionOutage(false);
+  let down = !linkUp();
+  const stateChanged = (): void => {
+    if (isRemoteConnectionOutage(false)) down = true;
+    if (!down || !linkUp()) return;
+    down = false;
+    listener();
+  };
+  const shown = (): void => {
+    if (page.visibilityState === 'visible' && linkUp()) listener();
+  };
+  const unsubscribe = subscribeRemoteConnectionState(stateChanged);
+  page.addEventListener('visibilitychange', shown);
+  return () => {
+    unsubscribe();
+    page.removeEventListener('visibilitychange', shown);
+  };
+}

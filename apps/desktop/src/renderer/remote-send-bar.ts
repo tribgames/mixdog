@@ -5,9 +5,14 @@
  *  key). It is never part of the text. */
 export const SEND_BAR_SENTINEL = '\u200b';
 
-/** The parts of the textarea the bar reads and writes. */
+/** What was typed: the value without that character. */
+export const sendBarText = (value: string): string => value.split(SEND_BAR_SENTINEL).join('');
+
+/** The parts of the textarea, or of the password input, the bar reads and writes. */
 export interface SendBarField {
   value: string;
+  readonly type?: string;
+  readonly selectionStart?: number | null;
   setSelectionRange?(start: number, end: number): void;
 }
 
@@ -96,10 +101,21 @@ export function createSendBar(target: SendBarTarget, options: { enterAfterText?:
   let discardEnd = false;
   /** A paste is landing: its newlines are text, not Send. */
   let pasting = false;
-  const textOf = (field: SendBarField): string => field.value.split(SEND_BAR_SENTINEL).join('');
+  const textOf = (field: SendBarField): string => sendBarText(field.value);
   const reset = (field: SendBarField): void => {
     field.value = SEND_BAR_SENTINEL;
     field.setSelectionRange?.(SEND_BAR_SENTINEL.length, SEND_BAR_SENTINEL.length);
+  };
+  /** A password input would show the sentinel beside its text as one more dot. */
+  const bare = (field: SendBarField): void => {
+    const text = textOf(field);
+    if (field.type !== 'password' || !text || field.value === text) return;
+    const caret = field.value
+      .slice(0, field.selectionStart ?? undefined)
+      .split(SEND_BAR_SENTINEL)
+      .join('').length;
+    field.value = text;
+    field.setSelectionRange?.(caret, caret);
   };
   /** The soft keyboard's Enter arrived as text: the line break is Send, the
    *  text before it (the IME's last syllable included, already in the field)
@@ -219,6 +235,7 @@ export function createSendBar(target: SendBarTarget, options: { enterAfterText?:
       settle();
       pasting = false;
       hadText = text !== '';
+      bare(field);
     },
     compositionStart(): void {
       composing = true;
@@ -240,11 +257,34 @@ export function createSendBar(target: SendBarTarget, options: { enterAfterText?:
         return;
       }
       hadText = textOf(field) !== '';
+      bare(field);
     },
     /** The round button (`focused`: the bar has focus), or the soft keyboard's Enter. */
     send(field: SendBarField, focused = true): void {
       settle();
       send(field, focused);
+    },
+    /** Forgets what the bar holds: none of it goes to the page. */
+    clear(field: SendBarField, focused: boolean): void {
+      settle();
+      if (composing) {
+        composing = false;
+        discardEnd = true;
+      }
+      hadText = false;
+      if (focused) reset(field);
+      else field.value = '';
+    },
+    /** Another line takes over, holding `text`. A composition in the one left
+     *  is over: its late events are not passed here. */
+    move(to: SendBarField, text: string): void {
+      settle();
+      composing = false;
+      discardEnd = false;
+      pasting = false;
+      echo = null;
+      hadText = text !== '';
+      to.value = text;
     },
   };
 }

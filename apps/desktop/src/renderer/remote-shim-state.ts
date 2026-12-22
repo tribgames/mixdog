@@ -226,6 +226,7 @@ export interface RemoteShimCollaborators {
   browserOpenListeners: Set<(request: DesktopBrowserOpenRequest) => void>;
   terminalRunListeners: Set<(request: DesktopTerminalRunRequest) => void>;
   remoteBrowserTabListeners: Set<(tabs: DesktopRemoteBrowserTab[]) => void>;
+  browserPageIdentityListeners: Set<(origin: string) => void>;
   browserImportProgressListeners: Set<(progress: DesktopBrowserImportProgress) => void>;
   lspDiagnosticsListeners: Set<(event: DesktopLspDiagnosticEvent) => void>;
   lspStatusListeners: Set<(event: DesktopLspStatusEvent) => void>;
@@ -500,6 +501,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     browserOpenListeners: new Set(),
     terminalRunListeners: new Set(),
     remoteBrowserTabListeners: new Set(),
+    browserPageIdentityListeners: new Set(),
     browserImportProgressListeners: new Set(),
     lspDiagnosticsListeners: new Set(),
     lspStatusListeners: new Set(),

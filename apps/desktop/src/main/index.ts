@@ -27,7 +27,7 @@ import {
   webContents,
 } from 'electron';
 
-import { TAKEOVER_EXPIRED_REASON, takeoverGate } from './takeover-gate';
+import { type CoreTakeoverState, takeoverGate } from './takeover-gate';
 import {
   allowsTaskbarFlash,
   decideNotification,
@@ -39,8 +39,8 @@ import { captureTakeoverOrDecline } from './takeover-capture';
 import { createTakeoverFeed } from './takeover-feed';
 import { observeCoreForMain } from './core-observers';
 import { observeCoreWork } from './core-work';
-import { createTakeoverStateHandler } from './takeover-state';
-import { createComputerStart, createLoginPopupStart, createVisualizeIpcProxy } from './lazy-start';
+import { createTakeoverState } from './takeover-state';
+import { createComputerStart, createVisualizeIpcProxy } from './lazy-start';
 import { electronWindowForNativeId } from './computer/observation/window-handles';
 import {
   ConnectionPool,
@@ -113,7 +113,7 @@ import {
   type GpuFallbackEnvironment,
 } from './gpu-recovery';
 import { registerDesktopIpc } from './ipc';
-import type { BrowserIpcHost, BrowserLoginIpcHost } from './ipc-browser';
+import type { BrowserIpcHost } from './ipc-browser';
 import { HOST_CAPABILITIES } from './host/connection';
 import { notifyHostListsChanged } from './host-lists-changed';
 import { watchHostListsFeed } from './remote-hosts';
@@ -149,7 +149,6 @@ import { reportDefaultsSeparation } from './protocol/defaults-separation';
 import { ensurePrivateRuntimeRoot, resolveRuntimeRoot } from '../shared/core-src/runtime/shared/runtime-root.mjs';
 import type { BrowserHost } from './browser/host-types';
 import { claimResources } from './host/claim-resources';
-import type { BrowserLoginPopup } from './browser/login-popup';
 import type { ComputerHost } from './computer';
 import type { ComputerCommand } from './computer/shared/types';
 import { bridgeDiscoveryDirectory } from './bridge/discovery-file';
@@ -972,7 +971,6 @@ const awakeService = new AgentAwakeService(powerSaveBlocker);
 let turnAttention: TurnAttention | null = null;
 let unsubscribeCoreWork: (() => void) | null = null;
 let unsubscribeServiceSettings: (() => void) | null = null;
-let unsubscribeTakeovers: (() => void) | null = null;
 let unsubscribeUpdaterRelay: (() => void) | null = null;
 let unsubscribeCoreObservers: (() => void) | null = null;
 const pcNotificationView = createPcNotificationView({ snapshot: () => localProtocol.snapshot() });
@@ -1140,86 +1138,38 @@ function applyComputerObserveOnlySetting(enabled: boolean): void {
   computerObserveOnly = enabled;
   computerStart.host()?.setObserveOnly(computerObserveOnly);
 }
-let browserLoginQueue: Promise<void> = Promise.resolve();
-const browserLoginStart = createLoginPopupStart<BrowserLoginPopup>({
-  // Without the host the sign-in would miss last run's cookies and its own would go unsaved, then be overwritten by
-  // the host's restore when it starts.
-  startHost: ensureBrowserHost,
-  onHostFailed: (error) => console.error('Browser sign-in continues without the Browser Use host:', error),
-  createPopup: () =>
-    loadBrowserSubsystem().then((mod) => {
-      if (appClosing()) {
-        throw new Error('Browser login is unavailable while the app is closing.');
-      }
-      return mod.createBrowserLoginPopup({
-        parent: () => mainWindow,
-        session: () => browserHost?.ensurePartitionSession() ?? session.fromPartition(mod.BROWSER_PARTITION),
-        partitionReady: () => browserHost?.partitionReady() ?? Promise.resolve(),
-        urlPolicy: mod.browserUrlPolicyFromEnvironment({ remote: false }),
-        ready: (sessionId, id) => takeoverGate.ready(sessionId, id),
-        settle: (sessionId, id) =>
-          localService.resolveToolApprovalForSession(sessionId, id, { approved: true, response: 'done' }),
-        afterSignIn: (sessionId, id) => browserHost?.reloadAfterSignIn(sessionId, id),
-      });
-    }),
-});
-
-function ensureBrowserLogin(): Promise<BrowserLoginPopup> {
-  if (appClosing()) {
-    return Promise.reject(new Error('Browser login is unavailable while the app is closing.'));
-  }
-  return browserLoginStart.ensure();
-}
-
-const browserLoginProxy: BrowserLoginIpcHost & { sync(sessionId: string, login: unknown): void } = {
-  sync(sessionId, login) {
-    if (!browserLoginStart.started() && !login) return;
-    browserLoginQueue = browserLoginQueue
-      .then(async () => {
-        const popup = await ensureBrowserLogin();
-        popup.sync(sessionId, login as Parameters<BrowserLoginPopup['sync']>[1]);
-      })
-      .catch(() => undefined);
-  },
-  async status(sessionId, id) {
-    await browserLoginQueue;
-    const popup = browserLoginStart.current();
-    if (!popup) return { state: 'unavailable' };
-    return popup.status(sessionId, id);
-  },
-  async open(sessionId, id) {
-    await browserLoginQueue;
-    return (await ensureBrowserLogin()).open(sessionId, id);
-  },
+const takeoverReport = (event: string, details: Record<string, unknown>): void => {
+  diagnostics?.write(event, details);
+  console.error(`[mixdog-takeover] ${event}`, details);
 };
-takeoverGate.onExpire((sessionId, id) => {
-  browserHost?.endTakeoverPage(sessionId, '');
-  return localService.resolveToolApprovalForSession(sessionId, id, {
-    approved: false,
-    reason: TAKEOVER_EXPIRED_REASON,
-  });
-});
-const takeoverCapture = {
-  capture: (sessionId: string, id: string, tab: string) => browserHost?.captureTakeoverPage(sessionId, id, tab),
-  decline: (sessionId: string, id: string, reason: string) =>
-    localService.resolveToolApprovalForSession(sessionId, id, { approved: false, reason }),
-  report: (event: string, details: Record<string, unknown>) => {
-    diagnostics?.write(event, details);
-    console.error(`[mixdog-takeover] ${event}`, details);
-  },
-};
-const onTakeoverState = createTakeoverStateHandler({
+const takeovers = createTakeoverState({
   gate: takeoverGate,
-  login: browserLoginProxy,
   loginOf: loginTakeoverOf,
+  // Both sides have stopped the agent: this process's own commands and the core's.
+  ready: async (sessionId, id) =>
+    (await takeoverGate.ready(sessionId, id)) &&
+    ((await localProtocol.call('takeover/ready', { sessionId, takeoverId: id })) as { ready?: unknown } | null)
+      ?.ready === true,
   browser: () => browserHost,
-  openForTakeover: (sessionId, id) =>
-    void ensureBrowserHost()
-      .then((host) => host.openForTakeover(sessionId, id))
-      .catch((error: unknown) => console.error('Failed to open the browser for a takeover:', error)),
-  capture: (sessionId, id, tab) => captureTakeoverOrDecline(takeoverCapture, sessionId, id, tab),
+  ensureBrowser: ensureBrowserHost,
+  capture: (sessionId, takeover) =>
+    captureTakeoverOrDecline(
+      {
+        capture: () => browserHost?.captureTakeoverPage(sessionId, takeover),
+        decline: (_sessionId, id, reason) =>
+          localService.resolveToolApprovalForSession(sessionId, id, { approved: false, reason }),
+        report: takeoverReport,
+      },
+      sessionId,
+      takeover.id,
+      takeover.tab
+    ),
+  publish: (state) => hostRole.host.reports.loginTakeovers(state),
+  tell: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(DESKTOP_IPC.browserTakeoverState, state);
+  },
+  onOpenFailed: (sessionId, id, message) => takeoverReport('takeover-open-failed', { sessionId, id, message }),
 });
-unsubscribeTakeovers = localService.subscribeSessionStates(onTakeoverState);
 unsubscribeServiceSettings = localService.subscribeDesktopEvents(({ name, value }) => {
   if (name === 'desktop-settings-changed' && value && typeof value === 'object') {
     applyDesktopSettings(value as DesktopSettings);
@@ -1290,7 +1240,7 @@ const hostRole = createLocalHostRole({
       ...errorDiagnosticFields(error),
     }),
   files: () => ({
-    captureFileSnapshot: (root, rel, grant) => fileSnapshots.capture(root, rel, grant),
+    captureFileSnapshot: (root, rel, grant, signal) => fileSnapshots.capture(root, rel, grant, signal),
     trashItem: (path) => shell.trashItem(path),
   }),
   resolveProxy: (url) => session.defaultSession.resolveProxy(url),
@@ -1513,8 +1463,25 @@ localProtocol.onEvent((event) => {
   else if (typeof thread.id === 'string' && thread.id) turnEdgesBeforeVisualize.add(thread.id);
 });
 // The core owns a takeover card as a server request: it starts the takeover here, and its resolution - an answer, or the
-// card's own 15-minute expiry - ends it and the page it handed over.
-localProtocol.onEvent(createTakeoverFeed((update) => onTakeoverState(update)));
+// card's own 15-minute limit - ends it and the page it handed over. A session snapshot never does: it shows one card of a
+// chat, not every takeover open.
+const takeoverFeed = createTakeoverFeed((update) => takeovers.onState(update));
+localProtocol.onEvent(takeoverFeed.onEvent);
+onProtocolAttached(localProtocol, () => {
+  const followed = takeoverFeed.following();
+  if (!followed.length) return;
+  // The answer comes after the requests the core still has open were offered again.
+  void localProtocol
+    .call('takeover/state', { secretRequestIds: [] })
+    .then((state) =>
+      takeoverFeed.reconcile(
+        followed,
+        localProtocol.pendingServerRequests().map(({ id }) => id),
+        (state as CoreTakeoverState).held
+      )
+    )
+    .catch((error: unknown) => console.warn('[takeover] reading the open takeovers failed:', error));
+});
 localProtocol.onEvent(
   createOpenRequestedHandler({
     // Not delivered here: this process's browser host handed the request to its window directly before it reported it
@@ -1910,10 +1877,7 @@ function disposeDesktopResources(): Promise<void> {
   unsubscribeSessionSources = null;
   unsubscribeServiceSettings?.();
   unsubscribeServiceSettings = null;
-  unsubscribeTakeovers?.();
-  unsubscribeTakeovers = null;
   resolveLocalWindowReady?.();
-  browserLoginStart.current()?.dispose();
   takeoverGate.dispose();
   unsubscribeUpdaterRelay?.();
   unsubscribeUpdaterRelay = null;
@@ -3044,6 +3008,7 @@ function createLocalBrowserHost(
     publishRemoteTabs: (tabs) => hostRole.host.publishRemoteTabs(tabs),
     // The streamed page's document and geometry reach the core as `host/browser/page`.
     onStreamedPageChanged: (sessionId) => hostRole.host.streamedPageChanged(sessionId),
+    onTakeoverChanged: (sessionId, takeover) => takeovers.pageChanged(sessionId, takeover),
     publishRemoteImportProgress: async (progress) => {
       await localService.invokeDesktopOperation('browserRemoteImportProgress', [progress]);
     },
@@ -3089,6 +3054,8 @@ function attachLocalWindowLifecycle(
   window.on('focus', () => {
     turnAttention?.onFocus();
   });
+  // A renderer that starts over is told of the sign-ins still open.
+  window.webContents.on('did-finish-load', () => takeovers.retell());
   window.on('close', (event) => {
     backgroundWindow.onClose(event, () => window.hide());
   });
@@ -3103,8 +3070,6 @@ function attachLocalWindowLifecycle(
     // dispose is idempotent, so a later quit-time dispose is a no-op.
     const windowBrowserHost = target.host;
     if (windowBrowserHost && browserHost === windowBrowserHost) browserHost = null;
-    // The partition's guards go with the host: a sign-in popup on that partition must not outlive them.
-    browserLoginStart.current()?.closeWindows();
     const disposeWindowHost = windowBrowserHost
       ? windowBrowserHost.dispose()
       : target.creating
@@ -3425,7 +3390,7 @@ function installWindowIpc(
     ...(windowBrowserHost
       ? {
           browserHost: windowBrowserHost,
-          browserLogin: browserLoginProxy,
+          browserTakeovers: takeovers,
           decideBrowserApproval: async (sender, id, decision, reason) => {
             const mod = await loadBrowserSubsystem();
             mod.decideBrowserApproval(sender, id, decision, reason);

@@ -8,6 +8,7 @@ import type {
   DesktopRemoteBrowserViewport,
 } from '../../shared/contract';
 import type { RemoteWebrtcGeometry } from '../../shared/remote-webrtc';
+import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import type { BrowserGuestCdp } from './cdp';
 import type { RemoteLockedGeometry } from './remote-geometry';
 import type { CapturePace } from './remote-capture-pace';
@@ -19,7 +20,7 @@ import type { BrowserUrlPolicy } from './url-policy';
 
 export interface BrowserRemoteControlHost {
   state: BrowserGuestStateStore;
-  cdp: Pick<BrowserGuestCdp, 'call' | 'guestDebugger' | 'waitForInitialDocument'> &
+  cdp: Pick<BrowserGuestCdp, 'bounded' | 'call' | 'guestDebugger' | 'waitForIdle' | 'waitForInitialDocument'> &
     Partial<Pick<BrowserGuestCdp, 'stopDriving' | 'waitForWebAuthn'>>;
   urlPolicy: BrowserUrlPolicy;
   ensureGuest(sessionId: string, options?: { reveal?: boolean; user?: boolean }): Promise<WebContents>;
@@ -28,7 +29,8 @@ export interface BrowserRemoteControlHost {
   /** A paired client started or stopped streaming this session; the display
    *  client keeps a watched guest where Chromium still composes frames. */
   viewerChanged?(sessionId: string, active: boolean): void;
-  onUserControl?(guest: WebContents): void;
+  /** A person at a paired client uses the page; `acts`: more than scrolling it. */
+  onUserControl?(guest: WebContents, acts: boolean): void;
   /** Runs a person's request that may leave the page (see leave-confirmation). */
   leave?: Pick<BrowserLeaveConfirmation, 'request'>;
   /** The dialog a view of this page offers, as the local pane shows it; the
@@ -97,6 +99,8 @@ export interface ScreencastRun {
   seen: string;
   /** A screenshot or a restart made Chromium send the page again: the next frame may show nothing new. */
   refreshed: boolean;
+  /** Asks the page which field has the focus (remote-field.ts). */
+  readField(): void;
 }
 
 export interface RemoteStream {
@@ -130,6 +134,8 @@ export interface RemoteStream {
   geometry: RemoteLockedGeometry | null;
   /** The page's device pixel ratio, read when a run starts; null if unreadable. */
   pixelRatio: number | null;
+  /** The focused field of document `documentId`, as the page last said; null before it did. */
+  field: { documentId: string; focused: DesktopRemoteBrowserFocusedField } | null;
 }
 
 export const viewportKey = (viewport: DesktopRemoteBrowserViewport): string =>
@@ -167,6 +173,7 @@ export function createRemoteStream(
     driven: null,
     geometry: null,
     pixelRatio: null,
+    field: null,
   };
   created.watch.unref?.();
   return created;

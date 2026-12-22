@@ -4,6 +4,7 @@
 //! `fixtures/browser-parity/remote-browser.json` is read by the desktop's own test too.
 
 use mixdog_core_api::CoreError;
+use mixdog_core_api::browser_action;
 use mixdog_js::utf16_len as len16;
 use mixdog_js::value_to_string;
 use serde_json::Map;
@@ -160,6 +161,9 @@ fn page_control(input: &Map<String, Value>) -> Checked<()> {
             if carries_text && !input.get("text").and_then(Value::as_str).is_some_and(|s| len16(s) <= MAX_REMOTE_BROWSER_TEXT) {
                 return invalid("remote browser text is invalid.");
             }
+            if !input.get("secretField").is_none_or(|v| v.as_str().is_some_and(|id| id.len() <= 16 && id.bytes().all(|b| b.is_ascii_digit()))) {
+                return invalid("remote browser secret field is invalid.");
+            }
             // `normalizeBrowserPageControl` switches on the raw `type`: a non-string that coerces to a kind is unknown there.
             if !input.get("type").is_some_and(Value::is_string) {
                 return invalid("Unknown browser input.");
@@ -215,13 +219,16 @@ fn import_request(request: &Map<String, Value>) -> Checked<()> {
     Ok(())
 }
 
-/// The check the host applies to a UI action's `input`; an action outside the table is a tool
-/// action and passes (its contract is checked where it runs). `input` is the command's `input`
+/// The check the host applies to a UI action's `input`; a tool action passes (its contract is checked
+/// where it runs), and any other name, the core's own actions among them, is refused. `input` is the command's `input`
 /// (null when it carried none); an input that is not an object passes, for the host refuses it
 /// with its own text (`objectParams`: `input expects an object.`). A credential action's
 /// `session_id` is checked as the host's `requiredSessionId` does; a gesture's session is the
 /// caller's (`domain_browser`).
 pub fn validate_ui_action(action: &str, input: &mut Value) -> Result<(), CoreError> {
+    if !browser_action::is_public(action) {
+        return Err(refused(browser_action::unknown(action)));
+    }
     let empty = Map::new();
     let fields = match &*input {
         Value::Object(fields) => fields,
@@ -235,7 +242,7 @@ pub fn validate_ui_action(action: &str, input: &mut Value) -> Result<(), CoreErr
             Some(Value::String(query)) if len16(query) <= 500 => Ok(()),
             _ => invalid("Browser history query is invalid."),
         },
-        "tabOpen" => match fields.get("url") {
+        "tabOpen" | "pageIdentity" => match fields.get("url") {
             Some(Value::String(url)) if (1..=MAX_TAB_URL).contains(&len16(url)) => Ok(()),
             _ => invalid("remote browser url is invalid."),
         },
@@ -288,6 +295,8 @@ mod tests {
         assert_eq!(refusal("input", json!({"type": "navigate"})).as_deref(), Some("remote browser url is invalid."));
         assert_eq!(refusal("tabOpen", json!({"url": "x".repeat(4096)})), None);
         assert_eq!(refusal("tabOpen", json!({"url": "x".repeat(4097)})).as_deref(), Some("remote browser url is invalid."));
+        assert_eq!(refusal("pageIdentity", json!({"url": "https://example.com"})), None);
+        assert_eq!(refusal("pageIdentity", json!({})).as_deref(), Some("remote browser url is invalid."));
     }
 
     #[test]
@@ -357,6 +366,16 @@ mod tests {
         let key = |k: &str| refusal("input", json!({"type": "key", "documentId": DOC, "key": k}));
         assert_eq!(key("Enter"), None);
         assert_eq!(key(&"k".repeat(65)).as_deref(), Some("Browser key is invalid."));
+    }
+
+    #[test]
+    fn a_secret_is_typed_for_a_field_named_by_digits_or_by_nothing() {
+        let secret = |id: Value| refusal("input", json!({"type": "text", "documentId": DOC, "text": "a", "secretField": id}));
+        assert_eq!(secret(json!("12")), None);
+        assert_eq!(secret(json!("")), None);
+        for bad in [json!("main.7"), json!("1".repeat(17)), json!(12), json!(null)] {
+            assert_eq!(secret(bad.clone()).as_deref(), Some("remote browser secret field is invalid."), "{bad}");
+        }
     }
 
     #[test]

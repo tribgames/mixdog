@@ -801,6 +801,23 @@ async fn a_sub_agents_approval_is_told_as_the_chat_it_shows_in() {
     assert_eq!(shown[0]["title"], "Fix the bug · 승인을 기다리고 있습니다.");
     assert_eq!(shown[0]["threadId"], "code");
 }
+/// The takeover a person's own answer to a secret card opened is no second notification; any other takeover is told.
+#[tokio::test(start_paused = true)]
+async fn a_takeover_the_persons_own_answer_opened_is_not_told_again() {
+    let rig = rig_with_chats();
+    rig.phone("phone", DevicePreferences::default());
+    rig.input.approval_state("code", Some(json!({ "id": "s1", "kind": "secret" })), false);
+    advance(0).await;
+    assert_eq!((rig.toasts().len(), rig.pushes().len()), (1, 1));
+    rig.input.approval_state("code", None, false);
+    rig.input.approval_state("code", Some(json!({ "id": "t1", "kind": "takeover", "takeover": { "opened": true, "suppressNotify": true } })), false);
+    advance(0).await;
+    assert_eq!((rig.toasts().len(), rig.pushes().len()), (1, 1));
+    rig.input.approval_state("code", None, false);
+    rig.input.approval_state("code", Some(json!({ "id": "t2", "kind": "takeover", "takeover": {} })), false);
+    advance(0).await;
+    assert_eq!((rig.toasts().len(), rig.pushes().len()), (2, 2));
+}
 /// DTN "a replayed wait is not a new one".
 #[tokio::test(start_paused = true)]
 async fn a_replayed_wait_is_not_a_new_one() {

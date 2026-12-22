@@ -2,11 +2,14 @@ import { stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import {
   cookiePartitionKey,
+  CookieStorageError,
   isBrowserInternalCookiePartition,
   storedCookieSetDetails,
   type BrowserCookie,
   type BrowserCookieJar,
+  type BrowserCookieSetDetails,
 } from './cookie-jar';
+import { cookieKey, cookieMark, cookieSite, ownSignInGuard } from './profile-import-own-cookies';
 
 /** Identity of the Cookies database the native importer reads for a profile
  *  (`Network/Cookies`, else the legacy `Cookies`), from file stats alone: size
@@ -114,18 +117,36 @@ export function parseBrowserCookieReport(output: unknown): NativeCookieImportRep
   return report as NativeCookieImportReport;
 }
 
+/** Why a cookie that Chrome's database gave up intact is not in the built-in
+ *  browser: its value is not text, its partition has no form here, the row is
+ *  malformed, or the browser refused to set it. */
+export type CookieSkipReason = 'encoding' | 'partition' | 'malformed' | 'refused';
+
+export interface CookieImportOutcome {
+  imported: number;
+  skipped: Record<CookieSkipReason, number>;
+  /** Set when an automatic import left a site alone only because it changed here meanwhile. */
+  leftForNextRun?: true;
+}
+
+export function skippedCookies(skipped: CookieImportOutcome['skipped']): number {
+  return Object.values(skipped).reduce((sum, count) => sum + count, 0);
+}
+
+/** Cookies that should have come over were lost: Chrome's data did not decrypt
+ *  or verify, or the destination's storage failed. */
 export class CookieImportError extends Error {
   constructor(
     readonly imported: number,
     readonly failed: number,
+    readonly skipped: number,
     sourceFailures?: NativeCookieImportFailures
   ) {
     const detail = sourceFailures
-      ? ` Source failures: ${sourceFailures.decryption} decryption, ${sourceFailures.domainMismatch} domain integrity,` +
-        ` ${sourceFailures.invalidEncoding} invalid encoding, ${sourceFailures.invalidPartition} invalid partition.`
+      ? ` Source failures: ${sourceFailures.decryption} decryption, ${sourceFailures.domainMismatch} domain integrity.`
       : '';
     super(
-      `Cookie import incomplete: ${imported} imported, ${failed} failed.${detail} Existing cookies were not cleared. Sign-in has not been verified.`
+      `Cookie import incomplete: ${imported} imported, ${failed} failed, ${skipped} skipped.${detail} Existing cookies were not cleared. Sign-in has not been verified.`
     );
   }
 }
@@ -144,9 +165,76 @@ function sameSite(value: unknown): Electron.CookiesSetDetails['sameSite'] {
   }
 }
 
-function cookieKey(cookie: { domain?: unknown; name?: unknown; path?: unknown; partitionKey?: unknown }): string {
-  const key = cookie.partitionKey as BrowserCookie['partitionKey'];
-  return JSON.stringify([cookie.domain, cookie.name, cookie.path || '/', key?.topLevelSite, key?.hasCrossSiteAncestor]);
+/** A source cookie the jar can be asked to store, under the domain Chrome keeps it by. */
+type StorableCookie = Required<Pick<BrowserCookieSetDetails, 'url' | 'name' | 'value' | 'path' | 'httpOnly'>> &
+  BrowserCookieSetDetails & { storedDomain: string };
+
+/** `url` with its host exactly as given, or '' for a host that is no plain host name. */
+function cookieUrl(host: string, path: string): string {
+  const url = `https://${host}${path}`;
+  return URL.canParse(url) && new URL(url).hostname === host.toLowerCase() ? url : '';
+}
+
+/** The cookie to store, why it cannot be, or nothing for one that is left out as a matter of course. */
+function storableCookie(
+  cookie: BrowserImportCookie,
+  supportsPartitions: boolean
+): StorableCookie | CookieSkipReason | undefined {
+  const { name = '', value, domain, path = '/', expires } = cookie;
+  if (typeof name !== 'string' || typeof value !== 'string' || typeof domain !== 'string') return 'malformed';
+  if (typeof path !== 'string' || !path.startsWith('/')) return 'malformed';
+  // Import is a privileged local operation, not an HTTP response. Use a
+  // trustworthy registration URL even for non-Secure cookies; otherwise
+  // Chromium refuses valid overlapping Secure/non-Secure source cookies.
+  // The cookie's own Secure attribute remains unchanged.
+  const url = cookieUrl(domain.replace(/^\./, ''), path);
+  if (!url) return 'malformed';
+  const isSession = cookie.session === true || (cookie.session === undefined && expires === undefined);
+  if (!isSession) {
+    if (typeof expires !== 'number' || !Number.isFinite(expires)) return 'malformed';
+    // Expired cookies cannot authenticate and must not become session cookies.
+    if (expires <= Date.now() / 1000) return undefined;
+  }
+  let partitionKey: ReturnType<typeof cookiePartitionKey>;
+  try {
+    // These cookies belong to Chrome's own UI, not to a web browsing
+    // context in this app. Exclude normally without widening their scope.
+    if (isBrowserInternalCookiePartition(cookie.partitionKey)) return undefined;
+    partitionKey = cookiePartitionKey(cookie.partitionKey);
+  } catch {
+    return 'partition';
+  }
+  if (partitionKey && !supportsPartitions) return 'partition';
+  return {
+    storedDomain: domain,
+    url,
+    name,
+    value,
+    // Supplying domain, even without a leading dot, makes a domain cookie.
+    ...(domain.startsWith('.') ? { domain } : {}),
+    path,
+    secure: cookie.secure === true,
+    httpOnly: cookie.httpOnly === true,
+    sameSite: sameSite(cookie.sameSite),
+    ...(!isSession ? { expirationDate: expires as number } : {}),
+    ...(partitionKey ? { partitionKey } : {}),
+  };
+}
+
+const sourceRow = ({ storedDomain, ...cookie }: StorableCookie) => ({ ...cookie, domain: storedDomain });
+
+/** The sites whose cookies change here from now on. The import's own writes are
+ *  reported too, known by Chrome's value: a page storing that same value changes
+ *  nothing either. */
+function watchChangedSites(jar: BrowserCookieJar, source: readonly StorableCookie[]) {
+  const valueKey = ({ domain, name, value }: Pick<BrowserCookie, 'domain' | 'name' | 'value'>) =>
+    JSON.stringify([domain, name, value]);
+  const sites = new Set<string>();
+  const written = new Set(source.map((cookie) => valueKey(sourceRow(cookie))));
+  const stop = jar.watch?.((cookie, removed) => {
+    if (removed || !written.has(valueKey(cookie))) sites.add(cookieSite(cookie));
+  });
+  return { sites, stop };
 }
 
 /** The old importer widened host-only cookies to .host. Electron's URL/name
@@ -174,95 +262,94 @@ export function importBrowserCookies(
   partition: { cookies: BrowserCookieJar },
   cookies: BrowserImportCookie[],
   backup: (cookies: BrowserCookie[]) => Promise<void>,
-  sourceFailures?: NativeCookieImportFailures
-): Promise<number>;
+  sourceFailures?: NativeCookieImportFailures,
+  stillSelected?: undefined,
+  marks?: Set<string>
+): Promise<CookieImportOutcome>;
 export function importBrowserCookies(
   partition: { cookies: BrowserCookieJar },
   cookies: BrowserImportCookie[],
   backup: (cookies: BrowserCookie[]) => Promise<void>,
   sourceFailures: NativeCookieImportFailures,
-  stillSelected: () => boolean
-): Promise<number | undefined>;
+  stillSelected: () => boolean,
+  marks?: Set<string>
+): Promise<CookieImportOutcome | undefined>;
 /** Preserve host-only identity, including Chromium's mandatory __Host- rules.
- * With a source lease, only write while selected and never run legacy cleanup:
- * an existing domain cookie may have been restored deliberately. */
+ * With a source lease (an automatic import), only write while selected, leave
+ * every sign-in made here alone, before the run (ownSignInGuard) or during it
+ * (watchChangedSites), and never run legacy cleanup: an existing domain cookie
+ * may have been restored deliberately. `marks` (the cookies here that an import
+ * wrote) is brought up to date in place. */
 export async function importBrowserCookies(
   partition: { cookies: BrowserCookieJar },
   cookies: BrowserImportCookie[],
   backup: (cookies: BrowserCookie[]) => Promise<void>,
   sourceFailures?: NativeCookieImportFailures,
-  stillSelected?: () => boolean
-): Promise<number | undefined> {
-  const existing = await partition.cookies.get({});
-  // Persist an OS-encrypted recovery snapshot before any changes.
-  await backup(existing);
-  if (stillSelected && !stillSelected()) return undefined;
-  const existingKeys = new Set(existing.map(cookieKey));
-  const sourceKeys = new Set(cookies.map(cookieKey));
-  let imported = 0;
-  let failed = sourceFailures ? FAILURE_KEYS.reduce((sum, key) => sum + sourceFailures[key], 0) : 0;
+  stillSelected?: () => boolean,
+  marks: Set<string> = new Set()
+): Promise<CookieImportOutcome | undefined> {
+  const skipped: CookieImportOutcome['skipped'] = {
+    encoding: sourceFailures?.invalidEncoding ?? 0,
+    partition: sourceFailures?.invalidPartition ?? 0,
+    malformed: 0,
+    refused: 0,
+  };
+  const storable: StorableCookie[] = [];
   for (const cookie of cookies) {
-    if (stillSelected && !stillSelected()) {
-      if (imported) await partition.cookies.flushStore();
-      return undefined;
-    }
-    const name = typeof cookie.name === 'string' ? cookie.name : '';
-    const domain = typeof cookie.domain === 'string' ? cookie.domain : '';
-    const host = domain.replace(/^\./, '');
-    const path = typeof cookie.path === 'string' ? cookie.path : '/';
-    if (!name || typeof cookie.value !== 'string' || !/^[a-z0-9.-]+$/i.test(host) || !path.startsWith('/')) {
-      failed += 1;
-      continue;
-    }
-    const isSession = cookie.session === true || (cookie.session === undefined && cookie.expires === undefined);
-    const expirationDate = cookie.expires;
-    if (!isSession && (typeof expirationDate !== 'number' || !Number.isFinite(expirationDate))) {
-      failed += 1;
-      continue;
-    }
-    // Expired cookies cannot authenticate and must not become session cookies.
-    if (!isSession && (expirationDate as number) <= Date.now() / 1000) continue;
-    const secure = cookie.secure === true;
-    // Import is a privileged local operation, not an HTTP response. Use a
-    // trustworthy registration URL even for non-Secure cookies; otherwise
-    // Chromium refuses valid overlapping Secure/non-Secure source cookies.
-    // The cookie's own Secure attribute remains unchanged.
-    const url = `https://${host}${path}`;
-    try {
-      // These cookies belong to Chrome's own UI, not to a web browsing
-      // context in this app. Exclude normally without widening their scope.
-      if (isBrowserInternalCookiePartition(cookie.partitionKey)) continue;
-      const partitionKey = cookiePartitionKey(cookie.partitionKey);
-      if (partitionKey && partition.cookies.supportsPartitions !== true) {
-        throw new Error('The destination does not support partitioned cookies.');
-      }
-      if (!stillSelected && !domain.startsWith('.')) {
-        const wrongDomainKey = cookieKey({ domain: `.${host}`, name, path, partitionKey });
-        if (!sourceKeys.has(wrongDomainKey) && existingKeys.has(wrongDomainKey)) {
-          await removeWidenedHostCookie(partition.cookies, { url, name, partitionKey }, wrongDomainKey);
-        }
-      }
-      await partition.cookies.set({
-        url,
-        name,
-        value: cookie.value,
-        // Supplying domain, even without a leading dot, makes a domain cookie.
-        ...(domain.startsWith('.') ? { domain } : {}),
-        path,
-        secure,
-        httpOnly: cookie.httpOnly === true,
-        sameSite: sameSite(cookie.sameSite),
-        ...(!isSession ? { expirationDate: expirationDate as number } : {}),
-        ...(partitionKey ? { partitionKey } : {}),
-      });
-      imported += 1;
-    } catch {
-      // Continue independent entries, but never report a partial import as success.
-      // Raw Chromium errors may contain cookie values; report only counts.
-      failed += 1;
-    }
+    const plan = storableCookie(cookie, partition.cookies.supportsPartitions === true);
+    if (typeof plan === 'string') skipped[plan] += 1;
+    else if (plan) storable.push(plan);
   }
-  await partition.cookies.flushStore();
-  if (failed) throw new CookieImportError(imported, failed, sourceFailures);
-  return imported;
+  const changed = stillSelected ? watchChangedSites(partition.cookies, storable) : undefined;
+  try {
+    const existing = await partition.cookies.get({});
+    // Persist an OS-encrypted recovery snapshot before any changes.
+    await backup(existing);
+    if (stillSelected && !stillSelected()) return undefined;
+    const held = new Set(existing.map(cookieMark));
+    for (const mark of marks) if (!held.has(mark)) marks.delete(mark);
+    const existingKeys = new Set(existing.map(cookieKey));
+    const sourceKeys = new Set(storable.map((cookie) => cookieKey(sourceRow(cookie))));
+    const keepsOwn = stillSelected ? ownSignInGuard(existing, storable.map(sourceRow), marks) : () => false;
+    let imported = 0;
+    let failed = (sourceFailures?.decryption ?? 0) + (sourceFailures?.domainMismatch ?? 0);
+    let leftForNextRun = false;
+    for (const cookie of storable) {
+      if (stillSelected && !stillSelected()) {
+        if (imported) await partition.cookies.flushStore();
+        return undefined;
+      }
+      const row = sourceRow(cookie);
+      if (keepsOwn(row)) continue;
+      if (changed?.sites.has(cookieSite(row))) {
+        leftForNextRun = true;
+        continue;
+      }
+      const { storedDomain, ...details } = cookie;
+      let asked = false;
+      try {
+        if (!stillSelected && details.domain === undefined) {
+          const wrongDomainKey = cookieKey({ ...row, domain: `.${storedDomain}` });
+          if (!sourceKeys.has(wrongDomainKey) && existingKeys.has(wrongDomainKey)) {
+            const { url, name, partitionKey } = details;
+            await removeWidenedHostCookie(partition.cookies, { url, name, partitionKey }, wrongDomainKey);
+          }
+        }
+        asked = true;
+        await partition.cookies.set(details);
+        marks.add(cookieMark(row));
+        imported += 1;
+      } catch (error) {
+        // Raw Chromium errors may contain cookie values; report only counts.
+        // Only an answer about this very cookie makes it a skipped one.
+        if (asked && !(error instanceof CookieStorageError)) skipped.refused += 1;
+        else failed += 1;
+      }
+    }
+    await partition.cookies.flushStore();
+    if (failed) throw new CookieImportError(imported, failed, skippedCookies(skipped), sourceFailures);
+    return { imported, skipped, ...(leftForNextRun ? { leftForNextRun } : {}) };
+  } finally {
+    changed?.stop?.();
+  }
 }

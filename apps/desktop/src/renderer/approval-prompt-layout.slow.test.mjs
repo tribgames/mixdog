@@ -10,7 +10,9 @@ const registered = (css('./font-faces.css').match(/@property[^}]*\}/g) ?? []).jo
 // @test-input ./desktop/15-approval-prompt.css
 const STYLES = [
   registered,
+  css('./styles.css'),
   css('./desktop/01-tokens.css'),
+  css('./desktop/02-base.css'),
   css('./desktop/15-composer.css'),
   css('./desktop/15-approval-prompt.css'),
 ].join('\n');
@@ -21,12 +23,40 @@ const PAGE = `
   import { createRoot } from 'react-dom/client';
   import { ComposerDock } from './ComposerDock.tsx';
   import { ApprovalPrompt, ApprovalPreviewRow } from './approval-prompt.tsx';
-  import { ApprovalPendingChip } from './ApprovalCard.tsx';
+  import i18next from 'i18next';
+  import german from './locales/de.json';
+  import korean from './locales/ko.json';
+  import { ApprovalCard } from './ApprovalCard.tsx';
+  import { onBrowserPageRevealRequested } from './browser-page-request.ts';
   import { PixelIcon } from './pixel-icon.tsx';
+  // What only the PC's own window has: a paired phone's page has none of it.
+  const PC_ONLY = ['browserPageControl', 'browserTakeoverOpen', 'browserCredentialFill', 'provideSecretInput'];
+  let pairedPhone = false;
+  let tellBrowser = () => {};
+  let siteIcon = '';
+  let tellSite = () => {};
+  window.__siteRead = (origin, icon) => {
+    siteIcon = icon;
+    tellSite(origin);
+  };
   window.mixdogDesktop = new Proxy({}, {
-    // No \`sections\`: a window without the section source gets no section store (a function there is read as a source).
-    get: (_, name) => (name === 'sections' ? undefined : String(name).startsWith('subscribe') ? () => () => {} : async () => []),
+    get: (_, name) => {
+      // No \`sections\`: a window without the section source gets no section store (a function there is read as a source).
+      if (name === 'sections' || (pairedPhone && PC_ONLY.includes(name))) return undefined;
+      if (name === 'takeoverReady') return async () => true;
+      if (name === 'browserPageIdentity') return async (url) => (siteIcon ? { url, favicon: siteIcon } : null);
+      if (name === 'onBrowserPageIdentityChanged') return (listener) => {
+        tellSite = listener;
+        return () => {};
+      };
+      if (name === 'onBrowserTakeoverState') return (listener) => {
+        tellBrowser = listener;
+        return () => {};
+      };
+      return /^(subscribe|on[A-Z])/.test(String(name)) ? () => () => {} : async () => [];
+    },
   });
+  onBrowserPageRevealRequested(() => {});
   // The cards' key settle reads Date.now(): the test moves this clock past it instead of waiting.
   const realNow = Date.now;
   let skew = 0;
@@ -237,32 +267,80 @@ const PAGE = `
       addressHeight: addrRect.height,
     };
   };
-  // The sign-in card set aside with ✕: its chip docked over a composer
-  // holding a draft and an image (or empty).
-  window.__renderChip = ({ label, draft = true }) => flushSync(() => root.render(h('section', { className: 'conversation', style: { display: 'flex', flexDirection: 'column', height: '100vh', position: 'relative' } },
-    h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
-    h(ComposerDock, {
-      sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
-      reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
-      approval: h(ApprovalPendingChip, { label, agentMode: false, onOpen: () => {} }),
-      children: h('form', { className: 'composer' },
-        draft ? h('div', { style: { height: '92px' } }) : null,
-        h('div', { className: 'composer-input-row' }, h('textarea', { 'aria-label': 'Message', defaultValue: draft ? 'one\\ntwo\\nthree' : '' }))),
-    }))));
-  window.__chipMeasure = () => {
-    const r = (selector) => document.querySelector(selector).getBoundingClientRect();
-    const label = document.querySelector('.question-chip > span:not(.question-chip-open)');
-    const open = r('.question-chip-open');
-    const island = r('.composer-island');
+  // The real sign-in card at each step, docked under a transcript.
+  const SIGN_INS = {
+    asked: ['takeover', {}],
+    open: ['takeover', { opened: true }],
+    refused: ['takeover', {}],
+    accounts: ['takeover', { fillId: 'f1', accounts: [{ id: 'c1', label: 'h•••3' }, { id: 'c2', label: 's•••e@example.com' }] }],
+    form: ['secret', { form: 'login' }],
+    code: ['secret', { form: 'otp', length: 6 }],
+  };
+  window.__renderSignIn = async ({ step, site, language, paired }) => {
+    pairedPhone = paired;
+    i18next.addResourceBundle('de', 'translation', german);
+    i18next.addResourceBundle('ko', 'translation', korean);
+    await i18next.changeLanguage(language);
+    const [kind, asks] = SIGN_INS[step.startsWith('accounts') ? 'accounts' : step];
+    const id = 'sign-in-' + step;
+    const approval = { id, kind, name: 'ask_user', sessionId: 'sess',
+      [kind]: { surface: 'browser', purpose: 'login', instructions: '', requestId: id, tab: 'p1', ...site, ...asks } };
+    flushSync(() => root.render(h('section', { className: 'conversation', style: { display: 'flex', flexDirection: 'column', width: '100%', height: '100vh', position: 'relative' } },
+      h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
+      h(ComposerDock, {
+        sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
+        reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
+        approval: h(ApprovalCard, { key: [step, language, paired, site.url].join(), approval, hostSessionId: 'sess', resolve: async () => true }),
+        children: h('form', { className: 'composer', style: { height: '96px' } }),
+      }))));
+    if (step === 'refused') flushSync(() => tellBrowser({ sessionId: 'sess', id, opened: true, refusedProvider: 'Google' }));
+    if (step.startsWith('accounts-')) flushSync(() => tellBrowser({ sessionId: 'sess', id, opened: true, inView: true }));
+    if (step === 'accounts-by-hand') flushSync(() => [...document.querySelectorAll('.approval-account input')].at(-1).click());
+  };
+  window.__signInMeasure = () => {
+    const box = (node) => {
+      const { left, right, top, bottom, width, height } = node.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    };
+    const rgb = (color) => {
+      const paint = document.createElement('canvas').getContext('2d');
+      paint.fillStyle = color;
+      paint.fillRect(0, 0, 1, 1);
+      return [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    };
+    const luminance = (color) => {
+      const [r, g, b] = rgb(color).map((part) => part / 255).map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (one, other) => {
+      const [low, high] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+      return (high + 0.05) / (low + 0.05);
+    };
+    const prompt = document.querySelector('.approval-prompt');
+    const card = box(prompt);
+    const shown = [...prompt.querySelectorAll('*')].filter((node) => !node.closest('[role="status"], svg') && node.getClientRects().length > 0);
+    const name = (node) => node.className + ': ' + node.textContent;
+    const primary = prompt.querySelector('.approval-button[data-tone="primary"]');
+    const field = prompt.querySelector('.approval-control');
     return {
-      island: { top: island.top, bottom: island.bottom, left: island.left, right: island.right, height: island.height },
-      chip: { top: r('.question-chip').top, bottom: r('.question-chip').bottom, left: r('.question-chip').left, right: r('.question-chip').right },
-      open: { left: open.left, right: open.right },
-      shellBottom: r('.transcript-shell').bottom,
-      composer: { top: r('form.composer').top, left: r('form.composer').left, right: r('form.composer').right },
-      pill: Number.parseFloat(getComputedStyle(document.querySelector('.composer-region')).getPropertyValue('--island-pill-height')),
-      labelCut: label.scrollWidth > label.clientWidth,
-      hit: Boolean(document.elementFromPoint(open.left + open.width / 2, (open.top + open.bottom) / 2)?.closest('.question-chip')),
+      step: prompt.dataset.step,
+      card,
+      padding: Number.parseFloat(getComputedStyle(prompt).paddingLeft),
+      island: box(document.querySelector('.composer-island')),
+      islandScrolls: document.querySelector('.composer-island').scrollHeight > document.querySelector('.composer-island').clientHeight + 1,
+      site: box(prompt.querySelector('.approval-site')),
+      buttons: [...prompt.querySelectorAll('.approval-buttons > .approval-button')].map((node) => ({ ...box(node), tone: node.dataset.tone ?? '', label: node.textContent })),
+      rows: [...prompt.querySelectorAll('.approval-account, .approval-check, .approval-control')].map(box),
+      outside: shown.filter((node) => box(node).left < card.left - 0.5 || box(node).right > card.right + 0.5).map(name),
+      clipped: shown
+        .filter((node) => node.tagName !== 'INPUT' && node.clientWidth > 0)
+        .filter((node) => node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1)
+        .map(name),
+      primaryContrast: contrast(getComputedStyle(primary).color, getComputedStyle(primary).backgroundColor),
+      icon: box(prompt.querySelector('.approval-site-icon')),
+      iconShown: Boolean(prompt.querySelector('.approval-site-icon img')),
+      title: box(prompt.querySelector('.approval-title')),
+      titleInk: luminance(getComputedStyle(prompt.querySelector('.approval-title')).color),
     };
   };
   window.__desktopShortMeasure = () => {
@@ -455,7 +533,7 @@ async function page(_t, { phone = false } = {}) {
   await tab.setContent(`<!doctype html>${shell}
     body { margin: 0; font-family: sans-serif; }
     ${STYLES}
-    #root { position: fixed; right: 0; bottom: 0; left: 0; height: 100vh; display: flex; flex-direction: column; justify-content: flex-end; }
+    #root { position: fixed; right: 0; bottom: 0; left: 0; width: auto; height: 100vh; display: flex; flex-direction: column; justify-content: flex-end; }
     .composer-region { --pane-column: 800px; --pane-inset: 16px; display: flex; flex-direction: column; max-height: 100%; }
     ${phone ? '#root { position: static; justify-content: stretch; }' : ''}
   </style></head><body>${root}</body></html>`);
@@ -972,39 +1050,135 @@ test('a card that docks while the user types takes none of their keys; it answer
   );
 });
 
-test('decided later, the chip is the island itself: one pill on the dock floor, clear of the transcript and the composer, at every composer height and width', async (t) => {
-  const tab = await page(t);
-  const label = 'Approval pending · oraclecloud.com sign-in required';
-  for (const [width, height, draft] of [
-    [1200, 800, false],
-    [1200, 800, true],
-    [620, 640, true],
-    [340, 600, true],
-  ]) {
+const SITES = [
+  { url: 'https://forum.example.com/login', pageTitle: 'Community Forum | Login' },
+  { url: 'https://anmeldung.sehrlangerunternehmensnameohnebindestriche.example.com/login' },
+];
+const SIGN_IN_STEPS = [
+  ...['asked', 'open', 'refused', 'form', 'code'],
+  // Saved accounts; with the page already in view; and 다른 계정 입력 picked there.
+  ...['accounts', 'accounts-in-view', 'accounts-by-hand'],
+];
+const DONE = { en: 'Done', de: 'Fertig', ko: '완료' };
+
+/** Every step at each size, in English, German (long labels) and Korean (short ones), on a site with a short name and one with none but a long host. */
+async function eachSignIn(tab, { sizes, paired, shot }, check) {
+  for (const [width, height] of sizes) {
     await tab.setViewport({ width, height });
-    await tab.evaluate((props) => window.__renderChip(props), { label, draft });
-    await idle(tab);
-    const m = await tab.evaluate(() => window.__chipMeasure());
-    if (process.env.APPROVAL_SHOTS)
-      await tab.screenshot({
-        path: `${process.env.APPROVAL_SHOTS}/chip-${width}x${height}${draft ? '-draft' : ''}.png`,
-      });
-    const at = `${width}×${height}${draft ? ' with a draft' : ''} ${JSON.stringify(m)}`;
-    for (const edge of ['top', 'bottom', 'left', 'right'])
-      assert.ok(
-        near(m.chip[edge], m.island[edge]),
-        `${at}: the chip fills the island (${edge}), no frame drawn around it`
-      );
-    assert.ok(near(m.island.height, m.pill), `${at}: the island rests at the status pill's height`);
-    assert.ok(m.island.top >= m.shellBottom - 0.5, `${at}: the chip does not reach over the transcript`);
-    assert.ok(m.island.bottom <= m.composer.top - 0.5, `${at}: the chip sits clear of the composer`);
-    assert.ok(
-      m.island.left >= m.composer.left - 0.5 && m.island.right <= m.composer.right + 0.5,
-      `${at}: the chip is never wider than the composer's column`
-    );
-    assert.ok(m.open.right <= m.island.right + 0.5 && m.hit, `${at}: Open stays visible and clickable`);
-    if (width === 340) assert.ok(m.labelCut, `${at}: a label too long for the pane is shortened, not wrapped`);
+    for (const language of ['en', 'de', 'ko']) {
+      for (const step of SIGN_IN_STEPS) {
+        for (const site of SITES) {
+          // A paired phone never types a secret or holds a saved login; its touch sizes hold wherever they show.
+          const phone = paired && ['asked', 'open', 'refused'].includes(step);
+          await tab.evaluate((scene) => window.__renderSignIn(scene), { step, site, language, paired: phone });
+          await idle(tab);
+          const m = await tab.evaluate(() => window.__signInMeasure());
+          if (process.env.APPROVAL_SHOTS && site === SITES[0])
+            await tab.screenshot({
+              path: `${process.env.APPROVAL_SHOTS}/sign-in-${shot}-${step}-${width}x${height}-${language}.png`,
+            });
+          const at = `${step} ${width}×${height} ${language} ${JSON.stringify(m)}`;
+          assert.equal(m.step, step.startsWith('accounts') ? 'accounts' : step, at);
+          if (step.startsWith('accounts-')) assert.equal(m.buttons[1].label, DONE[language], at);
+          assert.ok(m.card.left >= 0 && m.card.right <= width, `${at}: the card is inside the pane`);
+          assert.deepEqual([m.outside, m.clipped], [[], []], `${at}: nothing is cut or leaves the card`);
+          assert.deepEqual(
+            m.buttons.map((button) => button.tone),
+            [...Array(m.buttons.length - 1).fill(''), 'primary'],
+            `${at}: one filled button, the last`
+          );
+          const [first] = m.buttons;
+          for (const [i, button] of m.buttons.entries()) {
+            assert.ok(near(button.width, first.width), `${at}: equal widths`);
+            assert.ok(near(button.top, first.top) && near(button.height, first.height), `${at}: one row`);
+            if (i > 0) assert.ok(button.left > m.buttons[i - 1].right, `${at}: left to right, apart`);
+          }
+          assert.ok(near(m.buttons.at(-1).right, m.card.right - m.padding), `${at}: the filled button is rightmost`);
+          assert.ok(m.island.top >= -0.5 && m.buttons.at(-1).bottom <= height, `${at}: the buttons stay in view`);
+          check(m, at, { width, height, step, site });
+        }
+      }
+    }
   }
+}
+
+test('the sign-in card at every step: buttons of one width, 80px at least, beside the site while there is room and under it in a narrow pane; nothing clips, German included', async (t) => {
+  const tab = await page(t);
+  const sizes = [
+    [1160, 740],
+    [620, 640],
+    [360, 640],
+    [320, 640],
+  ];
+  await eachSignIn(tab, { sizes, paired: false, shot: 'pc' }, (m, at, { width, step, site }) => {
+    // A pane of the least width has no room for three such buttons: they share it.
+    if (width > 320) assert.ok(m.buttons[0].width >= 80, `${at}: a button's least width`);
+    assert.ok(m.buttons[0].height >= 30, `${at}: a button's least height`);
+    const beside = m.buttons[0].left >= m.site.right && m.buttons[0].top < m.site.bottom;
+    if (width === 1160 && site === SITES[0])
+      assert.equal(beside, ['asked', 'open', 'refused'].includes(step), `${at}: beside the site, under what is typed`);
+    if (width <= 360) assert.equal(beside, false, `${at}: under the site`);
+  });
+});
+
+test('the sign-in card on a phone: every touch target 40px, the buttons share the card’s width, the keyboard up or not', async (t) => {
+  const tab = await page(t, { phone: true });
+  const sizes = [
+    [390, 844],
+    [390, 508],
+    [360, 640],
+    [360, 400],
+  ];
+  await eachSignIn(tab, { sizes, paired: true, shot: 'phone' }, (m, at) => {
+    for (const target of [...m.buttons, ...m.rows]) assert.ok(target.height >= 40, `${at}: a finger's height`);
+    assert.ok(near(m.buttons[0].left, m.card.left + m.padding), `${at}: the buttons span the card`);
+  });
+});
+
+test('a title that names the host stands alone, centred beside the icon, in a card of the same height; the icon that comes later moves nothing', async (t) => {
+  const icon = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>')}`;
+  for (const phone of [false, true]) {
+    const tab = await page(t, { phone });
+    await tab.setViewport({ width: phone ? 390 : 1160, height: 740 });
+    const measure = async (site) => {
+      await tab.evaluate((shown) => window.__renderSignIn(shown), {
+        step: 'asked',
+        site,
+        language: 'ko',
+        paired: false,
+      });
+      await idle(tab);
+      return tab.evaluate(() => window.__signInMeasure());
+    };
+    const lined = await measure(SITES[0]);
+    const alone = await measure({ url: 'https://quasarzone.com/login' });
+    const middle = (box) => (box.top + box.bottom) / 2;
+    const at = JSON.stringify({ phone, alone, lined });
+    assert.ok(near(middle(alone.title), middle(alone.icon)), `${at}: centred beside the icon`);
+    assert.ok(near(alone.card.height, lined.card.height), `${at}: as tall as with a line`);
+    assert.equal(alone.iconShown, false);
+    await tab.evaluate((read) => window.__siteRead('https://quasarzone.com', read), icon);
+    await tab.waitForFunction(() => document.querySelector('.approval-site-icon img')?.complete);
+    await idle(tab);
+    const later = await tab.evaluate(() => window.__signInMeasure());
+    assert.deepEqual({ ...later, iconShown: false }, alone, `${at}: nothing moved`);
+  }
+});
+
+test('the sign-in card in the dark and the light theme: its text turns with the theme, the filled button stays readable', async (t) => {
+  const tab = await page(t);
+  await tab.setViewport({ width: 1160, height: 740 });
+  const scene = { step: 'open', site: SITES[0], language: 'en', paired: false };
+  const ink = {};
+  for (const theme of ['dark', 'light']) {
+    await tab.evaluate((name) => document.documentElement.setAttribute('data-mixdog-theme', name), theme);
+    await tab.evaluate((shown) => window.__renderSignIn(shown), scene);
+    await idle(tab);
+    const m = await tab.evaluate(() => window.__signInMeasure());
+    ink[theme] = m.titleInk;
+    assert.ok(m.primaryContrast >= 4.5, `${theme}: ${m.primaryContrast}`);
+  }
+  assert.ok(ink.dark > 0.5 && ink.light < 0.1, JSON.stringify(ink));
 });
 
 test('a long page title and a pinned page address each stay on one truncating line at desktop and phone widths', async (t) => {

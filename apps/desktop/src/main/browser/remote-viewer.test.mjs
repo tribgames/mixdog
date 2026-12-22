@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 
+import { BROWSER_TAB_GONE_MESSAGE } from '../../shared/browser-page-control.ts';
 import { createBrowserRemoteHostMethods } from './host-methods.ts';
 import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
 import { createBrowserRemoteControl } from './remote-control.ts';
@@ -49,6 +50,8 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
     leave,
     state,
     cdp: {
+      bounded: (promise) => promise,
+      waitForIdle: async () => {},
       waitForInitialDocument: async () => {},
       guestDebugger: async (guest) => {
         await gates.debugger;
@@ -73,7 +76,10 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
     ensureGuest: async () => current.guest,
     currentGuest: () => current.guest,
     viewerChanged: (sessionId, active) => changes.push([sessionId, active]),
-    dispatchPageInput: async (guest, input) => dispatched.push([guest.id, input.type]),
+    dispatchPageInput: async (guest, input) => {
+      dispatched.push([guest.id, input.type]);
+      gates.input?.(input);
+    },
     publishFrame: async (frame) => {
       frames.push(frame);
       await gates.publish?.(frame);
@@ -135,6 +141,7 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
     a,
     b,
     current,
+    portOf: (guest) => ports.get(guest),
     screencastFrame,
     advance,
   };
@@ -193,6 +200,43 @@ test('tab controls go to the session tab strip and frames carry that strip', asy
   await f.advance(200);
   assert.ok(f.frames.length > count, 'a tab change pushes a metadata frame');
   assert.equal(f.frames.at(-1).tabs.length, 2);
+});
+
+test('a closed tab is refused by name; a new tab sent to its address is streamed under its own id', async (t) => {
+  const loads = [];
+  const page = (id, url) => ({ id, title: '', url, active: true, loading: false, kind: 'page' });
+  let strip = [page('p1', 'https://a.test/')];
+  const f = fixture(t, {
+    leave: { request: (_guest, run) => run() },
+    tabs: {
+      list: () => strip,
+      create: () => {
+        f.current.guest = f.b;
+        strip = [page('p2', 'about:blank')];
+      },
+      select: (_sessionId, tabId) => {
+        if (!strip.some((tab) => tab.id === tabId)) throw new Error(BROWSER_TAB_GONE_MESSAGE);
+      },
+      close: () => {},
+    },
+  });
+  for (const guest of [f.a, f.b]) guest.loadURL = async (url) => void loads.push([guest.id, url]);
+  strip = [];
+  await assert.rejects(f.control('s', { type: 'select-tab', tabId: 'p1' }), { message: BROWSER_TAB_GONE_MESSAGE });
+  await f.control('s', { type: 'new-tab' });
+  await f.control('s', { type: 'navigate', url: 'https://a.test/login' });
+  assert.deepEqual(loads, [[2, 'https://a.test/login']], 'the new tab is the one that loads');
+
+  await f.remote.remoteBrowserStream('s', SIZE);
+  f.screencastFrame(f.b);
+  await settle();
+  const frame = f.frames.at(-1);
+  assert.equal(frame.documentId, browserDocumentId(f.state, f.b));
+  assert.deepEqual(
+    frame.tabs.map((tab) => tab.id),
+    ['p2'],
+    'the strip no longer lists the closed one'
+  );
 });
 
 test('close-tab replies with the tabs left after the window actually closed', async (t) => {
@@ -335,6 +379,8 @@ test('a frame is acknowledged once its hand-off ended, also a refused, a throwin
   const f = fixture(t);
   const page = chromium(f, f.a);
   await f.remote.remoteBrowserStream('s', SIZE);
+  // The page's facts, then what its focused field is.
+  await f.advance(100);
   await f.advance(100);
   let answer;
   f.gates.publish = () => new Promise((resolve) => (answer = resolve));
@@ -970,6 +1016,7 @@ test('a page with more device pixels than CSS pixels is captured at its device p
   await f.remote.remoteBrowserStream('s', { maxWidth: 1080, maxHeight: 2100 });
   f.screencastFrame(f.a, 1, { deviceWidth: 411, deviceHeight: 782 });
   await f.advance(100);
+  await f.advance(100);
   const geometry = f.geometries.at(-1)[1];
   assert.deepEqual([geometry.pixelWidth, geometry.pixelHeight, geometry.deviceScaleFactor], [1078, 2052, 2.625]);
   assert.ok(f.calls.some(([, method]) => method === 'Page.captureScreenshot'));
@@ -1075,6 +1122,222 @@ test('a title change alone pushes a metadata-only frame', async (t) => {
   assert.equal(f.frames.length, count + 1);
   assert.equal(f.frames.at(-1).title, 'Renamed');
   assert.equal(f.frames.at(-1).image, undefined, 'the unchanged image is not resent');
+});
+
+/** The page's side of remote-field.ts; the live read is remote-field.electron.test.mjs. */
+function pageFocus(port, answer, world = () => 7) {
+  port.sendCommand = async (method, params) => {
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: world() };
+    return answer(params.contextId);
+  };
+}
+/** What the viewer is told where the PC cannot tell what has the focus, and before it could. */
+const UNKNOWN = { id: '', secret: true };
+const PENDING = { ...UNKNOWN, pending: true };
+
+test('frames tell whether the focused field takes a secret, on a focus change alone, and only for its document', async (t) => {
+  const f = fixture(t);
+  let answer = '1:';
+  pageFocus(f.portOf(f.a), () => ({ result: { value: answer } }));
+  /** The next check asks the page, and its answer goes out at the pace of publishing. */
+  const told = async () => {
+    await f.advance(200);
+    await f.advance(200);
+  };
+  await f.remote.remoteBrowserStream('s', SIZE);
+  f.screencastFrame(f.a);
+  await told();
+  const { id: name, secret } = f.frames.at(-1).focusedField;
+  assert.match(name, /^\d+$/, 'the id names no frame, script world or element');
+  assert.equal(secret, false);
+
+  const count = f.frames.length;
+  answer = '2:secret';
+  await told();
+  assert.equal(f.frames.length, count + 1, 'one frame for the change');
+  const password = f.frames.at(-1).focusedField;
+  assert.match(password.id, /^\d+$/);
+  assert.notEqual(password.id, name);
+  assert.equal(password.secret, true);
+  assert.equal(f.frames.at(-1).image, undefined);
+  answer = '';
+  await told();
+  assert.deepEqual(f.frames.at(-1).focusedField, { id: '', secret: false }, 'no field has the focus');
+
+  answer = '2:secret';
+  await told();
+  assert.deepEqual(f.frames.at(-1).focusedField, password, 'a field keeps its number');
+  pageFocus(f.portOf(f.a), () => new Promise(() => {}));
+  f.a.url = 'https://a.test/next';
+  f.state.beginDocument(f.a);
+  f.a.emit('did-navigate');
+  await f.advance(300);
+  assert.equal(f.frames.at(-1).url, 'https://a.test/next');
+  assert.deepEqual(f.frames.at(-1).focusedField, PENDING, 'the new document has not told');
+});
+
+test('a page whose focus cannot be read streams on, its field taken for a secret one', async (t) => {
+  const f = fixture(t);
+  pageFocus(f.portOf(f.a), () => {
+    throw new Error('the page is gone');
+  });
+  await f.remote.remoteBrowserStream('s', SIZE);
+  f.screencastFrame(f.a);
+  await f.advance(200);
+  await f.advance(200);
+  assert.ok(f.frames.at(-1).url);
+  assert.deepEqual(f.frames.at(-1).focusedField, UNKNOWN);
+});
+
+test('a first read that comes late is told from one that fails, and stands though its run could not start', async (t) => {
+  for (const [answer, told] of [
+    [{ result: { value: '1:' } }, { secret: false }],
+    [{ exceptionDetails: {} }, UNKNOWN],
+  ]) {
+    const f = fixture(t);
+    const asked = [];
+    pageFocus(f.portOf(f.a), () => new Promise((resolve) => asked.push(() => resolve(answer))));
+    f.gates.call = async (_guest, method) => {
+      if (method === 'Page.startScreencast') throw new Error('the page cannot be captured');
+    };
+    await f.remote.remoteBrowserStream('s', SIZE).catch(() => undefined);
+    await f.advance(3_000);
+    assert.deepEqual(f.frames.at(-1).focusedField, PENDING);
+    const known = f.frames.length;
+    for (let index = 0; index < asked.length; index += 1) {
+      asked[index]();
+      await settle();
+    }
+    await f.advance(200);
+    assert.ok(f.frames.length > known);
+    const { id, ...field } = f.frames.at(-1).focusedField;
+    assert.deepEqual(field, { secret: told.secret });
+    assert.equal(id === '', told === UNKNOWN);
+    f.remote.releaseViewer('s');
+    t.mock.timers.reset();
+  }
+});
+
+test('the focus is read as a run starts and as the viewer acts, and once more after a read that was under way', async (t) => {
+  const f = fixture(t);
+  const asked = [];
+  pageFocus(f.portOf(f.a), () => new Promise((resolve) => asked.push((value) => resolve({ result: { value } }))));
+  await f.remote.remoteBrowserStream('s', SIZE);
+  await settle();
+  assert.equal(asked.length, 1, 'no check of the page came yet');
+  f.remote.viewerActed('s');
+  await settle();
+  assert.equal(asked.length, 1);
+  asked[0]('1:');
+  await settle();
+  assert.equal(asked.length, 2, 'the focus may have moved while the first read was answered');
+  asked[1]('2:secret');
+  await settle();
+  f.remote.viewerActed('s');
+  await settle();
+  assert.equal(asked.length, 3);
+});
+
+test('a frame that loaded another document is read again at once', async (t) => {
+  const f = fixture(t);
+  let world = 1;
+  const answer = (contextId) => {
+    if (contextId !== world) throw new Error('Cannot find context with specified id');
+    return { result: { value: '1:secret' } };
+  };
+  pageFocus(f.portOf(f.a), answer, () => world);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  f.screencastFrame(f.a);
+  await f.advance(200);
+  await f.advance(200);
+  const { id } = f.frames.at(-1).focusedField;
+  const known = f.frames.length;
+  world = 2;
+  await f.advance(200);
+  await f.advance(200);
+  assert.deepEqual(
+    f.frames.slice(known).map((frame) => [frame.focusedField.id === id, frame.focusedField.id !== '']),
+    [[false, true]],
+    'never told as unknown in between'
+  );
+});
+
+/** A page whose focus the test sets, streamed; `type` sends typed input tagged with the field a secret was typed for. */
+async function secretPage(t) {
+  const f = fixture(t);
+  const page = { focus: '2:secret' };
+  pageFocus(f.portOf(f.a), () => {
+    if (page.focus === null) throw new Error('the page does not tell');
+    return { result: { value: page.focus } };
+  });
+  await f.remote.remoteBrowserStream('s', SIZE);
+  f.screencastFrame(f.a);
+  const field = async () => {
+    await f.advance(200);
+    await f.advance(200);
+    return f.frames.at(-1).focusedField.id;
+  };
+  const documentId = browserDocumentId(f.state, f.a);
+  const type = async (secretField, control = { type: 'text', text: 'hunter2' }) => {
+    const before = f.dispatched.length;
+    const refused = await f.control('s', { ...control, documentId, secretField }).then(
+      () => '',
+      (error) => error.message
+    );
+    await settle();
+    return refused || f.dispatched.length - before;
+  };
+  return { ...f, page, field, type };
+}
+const ENTER = { type: 'key', key: 'Enter' };
+const REFUSED = 'The focus left the field; input was not sent.';
+
+test('a secret is typed only into the field it was typed for, and refused with its Enter once the focus moved', async (t) => {
+  const f = await secretPage(t);
+  const password = await f.field();
+  assert.equal(await f.type(password), 1);
+  assert.equal(await f.type(password, ENTER), 1);
+
+  f.page.focus = '1:';
+  assert.equal(await f.type(password), REFUSED);
+  assert.equal(await f.type(password, { type: 'composition-end', text: 'hunter2' }), REFUSED);
+  assert.equal(await f.type(password, ENTER), REFUSED, 'the text its Enter would send never arrived');
+  assert.equal(await f.type(undefined), 1, 'what was typed for the plain field goes to it');
+  f.page.focus = '';
+  assert.equal(await f.type(password), REFUSED, 'no field has the focus');
+  f.page.focus = null;
+  assert.equal(await f.type(password), REFUSED, 'nobody can tell where it would go');
+
+  f.page.focus = '2:secret';
+  assert.equal(await f.type(password, ENTER), 1);
+  f.page.focus = '1:';
+  assert.equal(await f.type(password, ENTER), 1, 'an Enter behind text that arrived is no secret');
+});
+
+test('a secret typed while nobody could tell its field is refused only by a plain one', async (t) => {
+  const f = await secretPage(t);
+  assert.equal(await f.type(''), 1);
+  f.page.focus = null;
+  assert.equal(await f.type(''), 1);
+  f.page.focus = '1:';
+  assert.equal(await f.type(''), REFUSED);
+  f.page.focus = '';
+  assert.equal(await f.type(''), REFUSED);
+});
+
+test('a one-time code goes on through the boxes the page moves the focus to', async (t) => {
+  const f = await secretPage(t);
+  f.page.focus = '1:secret';
+  const box = await f.field();
+  let next = 2;
+  f.gates.input = () => {
+    f.page.focus = `${next++}:`;
+  };
+  for (let digit = 0; digit < 4; digit += 1) assert.equal(await f.type(box), 1, `digit ${digit}`);
+  f.gates.input = undefined;
+  f.page.focus = '9:';
+  assert.equal(await f.type(box), REFUSED, 'the page did not move it there for the code');
 });
 
 test('frames carry the dialog the pane offers, and a new or answered dialog pushes a frame', async (t) => {

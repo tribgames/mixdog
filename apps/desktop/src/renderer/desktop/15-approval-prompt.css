@@ -103,39 +103,6 @@
   > :is(.composer, .composer-context-line) {
   display: none;
 }
-/* Decided later, the docked card folds into its chip and the island becomes
-   that chip's pill, resting where the status pill rests: one frame (the
-   island's), not a transcript chip drawn inside the card's box. */
-.composer-island[data-mode="approval"]:has(> .composer-island-approval > .question-chip) {
-  border-radius: var(--mx-radius-pill, 999px);
-}
-.composer-island-approval:has(> .question-chip) {
-  width: auto;
-}
-.composer-island-approval > .question-chip {
-  max-width: 100%;
-  min-height: var(--island-pill-height);
-  margin: 0;
-  border-radius: inherit;
-  background: transparent;
-  box-shadow: none;
-}
-.composer-island-approval > .question-chip:hover {
-  background: var(--composer-island-wash);
-}
-/* The island clips: the ring goes inside. */
-.composer-island-approval > .question-chip:focus-visible {
-  outline-offset: -2px;
-}
-.composer-island-approval > .question-chip > span:not(.question-chip-open) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.composer-island-approval > .question-chip > :is(.question-need, .question-chip-open) {
-  flex: none;
-}
 /* Short room (a phone with its keyboard up): the card's own spacing tightens.
    Should it still not fit, data-approval-fit (see the end of this file)
    reclaims the rest in order. */
@@ -159,24 +126,86 @@
   font-weight: var(--mx-weight-semibold, 600);
   letter-spacing: -0.005em;
 }
-.approval-close {
-  width: 24px;
-  height: 24px;
+
+/* ── sign-in: the site's icon, the title and one line, the buttons beside them
+   while the card has the width; what is typed or picked takes its own row ── */
+.approval-prompt[data-approval="sign-in"] {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 14px 16px;
+}
+.approval-prompt[data-approval="sign-in"] > :is(.approval-controls, .approval-accounts, .error-notice),
+.approval-prompt[data-approval="sign-in"][data-fields] > :is(.approval-site, .approval-actions),
+.approval-prompt[data-approval="sign-in"] > .approval-actions:has(> .approval-lead > :not(:empty)) {
+  flex: 1 1 100%;
+}
+.approval-prompt[data-approval="sign-in"] > :is(.approval-controls, .approval-accounts) {
+  padding: 0;
+}
+.approval-prompt[data-approval="sign-in"] > .approval-actions {
+  max-width: 100%;
+  margin-left: auto;
+}
+.approval-prompt[data-approval="sign-in"] .approval-lead:not(:has(> :not(:empty))) {
+  display: none;
+}
+.approval-site {
+  flex: 1 1 240px;
+  /* The title and its line, whether the line is there or not. */
+  min-height: calc(22px + var(--mx-line-minor, 18px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.approval-site-icon {
+  width: 36px;
+  height: 36px;
   flex: none;
   display: grid;
   place-items: center;
-  margin: -1px -4px 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--mx-text-muted);
-  font: inherit;
-  cursor: pointer;
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-surface-plate);
+  color: var(--mx-icon-muted, var(--mx-text-muted));
 }
-.approval-close:hover {
-  background: var(--mx-hover);
-  color: var(--mx-text);
+.approval-site-icon > :is(img, svg) {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+.approval-site-text {
+  min-width: 0;
+}
+.approval-site-line {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta, 13px);
+  line-height: var(--mx-line-minor, 18px);
+}
+/* Equal widths, 80px at least while the card has room for them; a label that
+   does not fit wraps. */
+.approval-prompt[data-approval="sign-in"] .approval-buttons {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+.approval-prompt[data-approval="sign-in"] .approval-button {
+  height: auto;
+  min-height: 30px;
+  padding-block: 5px;
+  white-space: normal;
+}
+@container approval-prompt (min-width: 256px) {
+  .approval-prompt[data-approval="sign-in"] .approval-button {
+    min-width: 80px;
+  }
+}
+.approval-prompt[data-approval="sign-in"] .approval-button-label {
+  max-height: none;
+  overflow: visible;
+  text-align: center;
+}
+.composer-island-slot[data-approval-tight] .approval-prompt[data-approval="sign-in"] {
+  gap: 8px 16px;
 }
 
 /* ── plate ── */
@@ -849,9 +878,6 @@ html[data-mixdog-mobile-tabs] .approval-rows-scroll[data-open] {
   font-size: var(--mx-font-meta, 13px);
   line-height: 30px;
 }
-.approval-prompt > .progress-spinner {
-  align-self: center;
-}
 .approval-buttons {
   flex: none;
   max-width: 100%;
@@ -938,6 +964,14 @@ html[data-mixdog-mobile-tabs] .approval-button-label {
 }
 html[data-mixdog-mobile-tabs] .approval-control {
   height: 44px;
+}
+/* A finger's height for what is picked in a card. */
+html[data-mixdog-mobile-tabs]
+  :is(.approval-account, .approval-check, .approval-prompt[data-approval="sign-in"] .approval-button) {
+  min-height: var(--mx-touch-min, 40px);
+}
+html[data-mixdog-mobile-tabs] .approval-prompt[data-approval="sign-in"] > :is(.approval-site, .approval-actions) {
+  flex: 1 1 100%;
 }
 html[data-mixdog-mobile-tabs] .approval-plate-toggle {
   width: 32px;

@@ -56,7 +56,7 @@ function Get-SavedLoginPageUri([string]$url) {
     return $uri
 }
 
-# The page's origin as Browser Use's secureOrigin spells it (URL.origin):
+# The page's origin as Browser Use's exactOrigin spells it (URL.origin):
 # scheme, the lower-case ASCII host and the port only when not 443. The path,
 # query and fragment never take part. The host checks it agrees with its own.
 function Get-SavedLoginOrigin($uri) {

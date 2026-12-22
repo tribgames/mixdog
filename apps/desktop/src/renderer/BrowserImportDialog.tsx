@@ -77,6 +77,12 @@ function supportedItems(source: DesktopBrowserImportSource | undefined): Record<
   };
 }
 
+/** The profile the automatic import is bound to, else the one Chrome was last used with, else the first. */
+function preselectedProfile(source: DesktopBrowserImportSource | undefined, boundProfileId: string | undefined) {
+  const listed = (id: string | undefined) => source?.profiles.find((profile) => profile.id === id);
+  return listed(boundProfileId) ?? listed(source?.lastUsedProfileId) ?? source?.profiles[0];
+}
+
 function ImportItemRow({
   item,
   label,
@@ -111,6 +117,9 @@ function ImportItemRow({
   const importedCount = itemProgress?.count
     ? ` · ${t('{{total}} imported', { total: itemProgress.count.toLocaleString(uiFormatLocale()) })}`
     : '';
+  const notImported = itemProgress?.skipped
+    ? ` · ${t('{{count}} cookies could not be imported', { count: itemProgress.skipped.toLocaleString(uiFormatLocale()) })}`
+    : '';
   let control: React.ReactNode = (
     <input
       type="checkbox"
@@ -139,6 +148,7 @@ function ImportItemRow({
         {showProgress && progressState === 'completed' ? (
           <small>
             {t('{{total}} imported', { total: itemProgress?.count?.toLocaleString(uiFormatLocale()) || '0' })}
+            {notImported}
           </small>
         ) : null}
         {showProgress && progressState === 'failed' ? (
@@ -199,13 +209,16 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
     setError('');
     setProgress({});
     setAdministratorApproved(false);
-    void desktopApi
-      .browserProfileImportSources()
-      .then((nextSources) => {
+    void Promise.all([
+      desktopApi.browserProfileImportSources(),
+      // Where automatic import does not exist, nothing is bound.
+      desktopApi.browserCookieAutoImportStatus?.().catch(() => undefined),
+    ])
+      .then(([nextSources, autoImport]) => {
         if (!live) return;
         setSources(nextSources);
         const source = nextSources[0];
-        const profile = source?.profiles[0];
+        const profile = preselectedProfile(source, autoImport?.profileId);
         setSourceId(source?.id || '');
         setProfileId(profile?.id || '');
         setItems(supportedItems(source));
@@ -238,6 +251,18 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
   const selectedSource = sources.find((source) => source.id === sourceId);
   const selectedItems = checkedItems(items);
   const sensitiveSelected = includesSensitiveItem(selectedItems, selectedSource);
+  /** The PC may be asking now, for what is still being read. */
+  const promptExpected =
+    busy &&
+    includesSensitiveItem(
+      selectedItems.filter(
+        (item) =>
+          selectedSource?.mayPrompt?.[item] !== false &&
+          progress[item]?.state !== 'completed' &&
+          progress[item]?.state !== 'failed'
+      ),
+      selectedSource
+    );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopApi is the constant window bridge read once per render; listing it is harmless and only matters if the bridge object is replaced
   const startImport = useCallback(() => {
@@ -278,6 +303,7 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
                 item,
                 state: result.errors[item] ? 'failed' : 'completed',
                 count: result.counts[item],
+                skipped: result.skipped?.[item],
                 error: result.errors[item],
               },
             ])
@@ -420,6 +446,9 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
               {t('I understand the app requests administrator approval to import Chrome data')}
             </span>
           </label>
+        )}
+        {promptExpected && desktopApi?.remoteBrowserStream && (
+          <p role="status">{t('Approve it in the confirmation prompt on the PC.')}</p>
         )}
         {errors.map((notice, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: one notice per failed kind, replaced as a whole on each run.

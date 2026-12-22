@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 
+import actions from '../../../../../../native/core/crates/mixdog-core-api/src/browser_actions.json' with {
+  type: 'json',
+};
+import { BROWSER_ACTIONS } from '../../../shared/core-src/runtime/browser-bridge/browser-action-contract.mjs';
+import { INTERNAL_BROWSER_ACTIONS } from '../../browser/command-actions.ts';
 import { beginEdit, BrowserGuestStateStore } from '../../browser/host-state.ts';
 import { BrowserSessionRegistry } from '../../browser/session-registry.ts';
 import { createBrowserTaskLifecycle } from '../../browser/task-lifecycle.ts';
@@ -161,7 +166,10 @@ test("a core link's live turn ends when the link closes, and the next link's tur
     serveBrowserEngine(h.connection, () => ({ ...h.ports, signIn }));
     const turn = (params) =>
       h.requests.get('host/browser/turn')({ sessionId: 's1', ...params }, new AbortController().signal);
-    return { turn, close: () => h.closers.forEach((close) => close()) };
+    const close = () => {
+      for (const closer of h.closers) closer();
+    };
+    return { turn, close };
   };
 
   const first = link();
@@ -196,7 +204,8 @@ test('the lane volunteers nothing before the core uses it', async () => {
   assert.deepEqual(h.sent, []);
 });
 
-test('host/browser/command refuses a tool action in engine mode and serves the rest', async () => {
+test('host/browser/command runs each action of the table only for the caller that may name it', async () => {
+  assert.deepEqual([INTERNAL_BROWSER_ACTIONS, BROWSER_ACTIONS], [actions.internal, actions.tool], 'one table');
   const h = harness();
   let engine = false;
   const ran = [];
@@ -213,7 +222,25 @@ test('host/browser/command refuses a tool action in engine mode and serves the r
   engine = true;
   await assert.rejects(command({ action: 'snapshot', threadId: 't1' }, signal), /engine methods/);
   assert.equal(await command({ action: 'importSources', threadId: 't1' }, signal), 'remote importSources');
-  assert.deepEqual(ran, ['snapshot']);
+  // The core's own actions run, in either mode, only on a command it marked as its own.
+  ran.length = 0;
+  for (const mode of [false, true]) {
+    engine = mode;
+    for (const action of [...actions.internal, 'saved_login_check', 'saved_login_type', 'secret_input', 'teleport']) {
+      for (const params of [
+        { action },
+        { action, input: { internal: true } },
+        { action, internal: 'true' },
+        { action: ` ${action} `, internal: true },
+        ...(actions.internal.includes(action) ? [] : [{ action, internal: true }]),
+      ]) {
+        await assert.rejects(command({ threadId: 't1', ...params }, signal), /unknown browser action/);
+      }
+    }
+    assert.deepEqual(ran, []);
+    for (const action of actions.internal) await command({ action, threadId: 't1', internal: true }, signal);
+    assert.deepEqual(ran.splice(0), actions.internal);
+  }
 });
 
 /** A page as the lane follows it: an emitter with the getters the facts read, destroyed when the test says so. */

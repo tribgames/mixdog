@@ -24,14 +24,16 @@ const bundled = (relativePath) =>
 async function runFixture(softwareRendering) {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-page-zoom-'));
   try {
-    const [main, preload] = await Promise.all([
+    const [main, preload, sitePreload] = await Promise.all([
       bundled('./test-fixtures/page-zoom.ts'),
       bundled('../../preload/browser-page.ts'),
+      bundled('../../preload/browser-site.ts'),
     ]);
     await Promise.all([mkdir(join(directory, 'main')), mkdir(join(directory, 'preload'))]);
     await Promise.all([
       writeFile(join(directory, 'main/index.js'), main),
       writeFile(join(directory, 'preload/browser-page.js'), preload),
+      writeFile(join(directory, 'preload/browser-site.js'), sitePreload),
     ]);
     const env = { ...process.env, PAGE_ZOOM_DIRECTORY: directory, PAGE_ZOOM_SOFTWARE: softwareRendering ? '1' : '0' };
     delete env.ELECTRON_RUN_AS_NODE;

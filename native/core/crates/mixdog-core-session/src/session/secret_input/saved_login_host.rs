@@ -53,7 +53,8 @@ impl HostSavedLogins {
     /// Asks the desktop to admit this fill; it answers whether Auto login is on (an off setting admits
     /// nothing, and every later lookup is refused).
     pub async fn admit(host: Arc<dyn HostCommands>, thread: ThreadId, turn: u64) -> Result<Self, String> {
-        let reply = host.browser(&thread, "saved_login_admit", json!({ "turn_id": turn }), &mixdog_rt::CancellationToken::new()).await.map_err(failure)?;
+        let reply =
+            host.browser_internal(&thread, "saved_login_admit", json!({ "turn_id": turn }), &mixdog_rt::CancellationToken::new()).await.map_err(failure)?;
         let enabled = reply.get("enabled") == Some(&Value::Bool(true));
         Ok(Self { host, thread, turn, enabled: AtomicBool::new(enabled) })
     }
@@ -61,7 +62,7 @@ impl HostSavedLogins {
     /// The fill's turn settled: the desktop ends its admission (and those of older turns of the session).
     pub async fn release(&self) {
         // Nothing to undo when the desktop is gone: its admissions went with it.
-        let _ = self.host.browser(&self.thread, "saved_login_release", json!({ "turn_id": self.turn }), &mixdog_rt::CancellationToken::new()).await;
+        let _ = self.host.browser_internal(&self.thread, "saved_login_release", json!({ "turn_id": self.turn }), &mixdog_rt::CancellationToken::new()).await;
     }
 }
 
@@ -168,7 +169,7 @@ impl SavedLogins for HostSavedLogins {
 impl SavedLoginVault for HostSavedLogins {
     async fn value(&self, url: &str, account: &str, field: SavedLoginField) -> Result<SavedLoginValue, String> {
         let input = json!({ "turn_id": self.turn, "origin": url, "account": account, "field": field.as_str() });
-        let mut reply = self.host.browser(&self.thread, "saved_login_value", input, &mixdog_rt::CancellationToken::new()).await.map_err(failure)?;
+        let mut reply = self.host.browser_internal(&self.thread, "saved_login_value", input, &mixdog_rt::CancellationToken::new()).await.map_err(failure)?;
         let malformed = || "saved login answer is malformed".to_owned();
         // Auto login read at the desktop, with each answer.
         self.enabled.store(reply.get("enabled") == Some(&Value::Bool(true)), Ordering::SeqCst);

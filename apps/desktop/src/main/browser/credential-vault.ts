@@ -1,11 +1,12 @@
 /** The saved-login vault: one sealed file (`browser-password-vault.bin`) in the `{ version: 1, credentials }`
  *  format the Chrome import wrote, so older vaults keep opening; fields added since are optional. One login per
- *  HTTPS origin and exact username. Passwords and authenticator keys never leave this process: listings
+ *  HTTPS site (secureOrigin) and exact username. Passwords and authenticator keys never leave this process: listings
  *  carry only the site, the username and masked labels. */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { app, safeStorage } from 'electron';
+import { getDomain } from 'tldts';
 
 import {
   addPendingPause,
@@ -102,7 +103,7 @@ function recency(login: StoredVaultLogin): number {
 }
 
 /** `scheme://host[:port]` of an HTTPS URL with no credentials; '' otherwise. */
-export function secureOrigin(value: string): string {
+export function exactOrigin(value: string): string {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.username || url.password) return '';
@@ -110,6 +111,28 @@ export function secureOrigin(value: string): string {
   } catch {
     return '';
   }
+}
+
+/** The site whose saved logins an HTTPS page may use: its exact origin, with
+ *  `www.` dropped in front of a registrable domain (public suffix list, private
+ *  suffixes included), so `example.com` and `www.example.com` are one site. Only
+ *  for matching logins: a page is bound and shown by exactOrigin. */
+export function secureOrigin(value: string): string {
+  const origin = exactOrigin(value);
+  if (!origin.startsWith('https://www.')) return origin;
+  const bare = new URL(origin).hostname.slice('www.'.length);
+  return getDomain(bare, { allowPrivateDomains: true }) === bare ? origin.replace('www.', '') : origin;
+}
+
+/** The logins of `origin`'s site. When a username is saved for both of the
+ *  site's forms, only the one of the page's own form. */
+function loginsFor(logins: readonly StoredVaultLogin[], origin: string): StoredVaultLogin[] {
+  const site = secureOrigin(origin);
+  if (!site) return [];
+  const own = exactOrigin(origin);
+  const onSite = logins.filter((login) => secureOrigin(login.url) === site);
+  const ownNames = new Set(onSite.filter((login) => exactOrigin(login.url) === own).map((login) => login.username));
+  return onSite.filter((login) => exactOrigin(login.url) === own || !ownNames.has(login.username));
 }
 
 /** A login's masked display label: the first and last visible character with
@@ -246,7 +269,7 @@ export class CredentialVault {
     // Which sites were signed out cannot be told: refuse, as for a damaged vault.
     // Clearing the imported data (the vault and this record) is the way out.
     if (!recorded) throw new Error('The stored browser credential vault could not be opened.');
-    const pending = new Set(recorded);
+    const pending = new Set(recorded.map(secureOrigin));
     if (!pending.size) return logins;
     let changed = false;
     for (const login of logins) {
@@ -280,7 +303,7 @@ export class CredentialVault {
   private static summary(login: StoredVaultLogin): VaultLoginSummary {
     return {
       id: login.id,
-      origin: secureOrigin(login.url),
+      origin: exactOrigin(login.url),
       username: login.username,
       hasPassword: Boolean(login.password),
       hasTotp: Boolean(login.totpSecret),
@@ -308,10 +331,8 @@ export class CredentialVault {
   }
 
   private async accountsForCore(origin: string): Promise<Array<{ id: string; label: string }>> {
-    const wanted = secureOrigin(origin);
-    if (!wanted) return [];
-    return (await this.load())
-      .filter((login) => secureOrigin(login.url) === wanted && login.password && login.autoSignIn)
+    return loginsFor(await this.load(), origin)
+      .filter((login) => login.password && login.autoSignIn)
       .map((login) => ({ id: login.id, label: maskedCredentialLabel(login.username) }))
       .sort((a, b) => a.label.localeCompare(b.label));
   }
@@ -327,14 +348,12 @@ export class CredentialVault {
    *  caller must not pick. Masked labels only. */
   preferredAccountsFor(origin: string, prefilled = ''): Promise<VaultSignInAccount[]> {
     return this.transaction(async () => {
-      const wanted = secureOrigin(origin);
-      if (!wanted) return [];
       const typed = prefilled.trim();
       const folded = (username: string) =>
         Boolean(typed) && username !== typed && username.toLowerCase() === typed.toLowerCase();
-      const accounts = (await this.load())
+      const accounts = loginsFor(await this.load(), origin)
         .map((login, index) => ({ login, index }))
-        .filter(({ login }) => secureOrigin(login.url) === wanted && login.password && login.autoSignIn);
+        .filter(({ login }) => login.password && login.autoSignIn);
       const variants = new Set(
         accounts.filter(({ login }) => folded(login.username)).map(({ login }) => login.username)
       );
@@ -356,8 +375,8 @@ export class CredentialVault {
     });
   }
 
-  /** The current one-time code of login `id` on `origin` from its stored
-   *  authenticator key; '' without a key, for another origin, or a bad key.
+  /** The current one-time code of login `id` on `origin`'s site from its stored
+   *  authenticator key; '' without a key, for another site, or a bad key.
    *  Made here and handed to the host's fill only. */
   totpCodeFor(id: string, origin: string, nowMs: number = Date.now()): Promise<string> {
     return this.transaction(async () => {
@@ -384,7 +403,7 @@ export class CredentialVault {
     });
   }
 
-  /** Save one login (origin+username, exactly, is one entry): its password,
+  /** Save one login (site+username, exactly, is one entry): its password,
    *  source and authenticator key are replaced, note kept unless the entry is
    *  new, and the auto sign-in pause is cleared. */
   upsert(entry: VaultLoginEntry): Promise<void> {
@@ -397,10 +416,11 @@ export class CredentialVault {
     await this.save(logins);
   }
 
-  /** Merge an import (Chrome or CSV) into the vault: the same origin+username
+  /** Merge an import (Chrome or CSV) into the vault: the same site+username
    *  (exactly) has its password and note replaced, takes Chrome's last-use date
    *  when the import carries a newer one than is stored, and keeps everything else; new logins are
-   *  added. The vault is never wiped first. Returns how many
+   *  added. A row of the site's other form that Chrome used before the login was last used or saved
+   *  leaves its password alone. The vault is never wiped first. Returns how many
    *  were stored. */
   mergeImport(source: VaultLoginSource, entries: readonly VaultImportEntry[]): Promise<number> {
     return this.transaction(() => this.mergeImportCore(source, entries));
@@ -409,25 +429,23 @@ export class CredentialVault {
   private async mergeImportCore(source: VaultLoginSource, entries: readonly VaultImportEntry[]): Promise<number> {
     const logins = await this.load();
     const index = new Map<string, StoredVaultLogin>();
-    for (const login of logins) index.set(`${secureOrigin(login.url)}\0${login.username}`, login);
+    const add = (login: StoredVaultLogin) => {
+      index.set(`${exactOrigin(login.url)}\0${login.username}`, login);
+      const siteKey = `${secureOrigin(login.url)}\0${login.username}`;
+      if (!index.has(siteKey)) index.set(siteKey, login);
+    };
+    logins.forEach(add);
     let stored = 0;
-    // Chrome keeps one row per sign-in URL, so one login may arrive twice: the later date wins.
-    const usedAt = new Map<string, number>();
     for (const entry of entries) {
-      const origin = secureOrigin(entry.url);
+      const origin = exactOrigin(entry.url);
       const username = field(entry.username).trim();
       const password = field(entry.password);
       if (!origin || !username || !password) continue;
       const totpSecret = entry.totpSecret ? normalizeTotpSecret(entry.totpSecret) : undefined;
-      const key = `${origin}\0${username}`;
-      const existing = index.get(key);
-      if (existing) {
-        existing.password = password;
-        existing.note = field(entry.note) || existing.note;
-        existing.source = source;
-        if (totpSecret) existing.totpSecret = totpSecret;
-      } else {
-        const login: StoredVaultLogin = {
+      const usedAt = Math.max(0, Number(entry.lastUsedAt ?? 0));
+      let login = index.get(`${origin}\0${username}`) ?? index.get(`${secureOrigin(origin)}\0${username}`);
+      if (!login) {
+        login = {
           id: loginId(entry.url, username),
           url: entry.url,
           username,
@@ -438,14 +456,16 @@ export class CredentialVault {
           autoSignIn: true,
         };
         logins.push(login);
-        index.set(key, login);
+        add(login);
+      } else if (exactOrigin(login.url) === origin || !usedAt || usedAt >= recency(login)) {
+        login.password = password;
+        login.note = field(entry.note) || login.note;
+        login.source = source;
+        if (totpSecret) login.totpSecret = totpSecret;
       }
-      if (Number(entry.lastUsedAt) > 0) usedAt.set(key, Math.max(usedAt.get(key) ?? 0, Number(entry.lastUsedAt)));
+      // Chrome keeps one row per sign-in URL, so one login may arrive twice: the later date wins.
+      if (usedAt) login.chromeUsedAt = Math.max(login.chromeUsedAt ?? 0, usedAt);
       stored += 1;
-    }
-    for (const [key, chromeUsedAt] of usedAt) {
-      const login = index.get(key);
-      if (login) login.chromeUsedAt = Math.max(login.chromeUsedAt ?? 0, chromeUsedAt);
     }
     await this.save(logins);
     return stored;
@@ -461,10 +481,12 @@ export class CredentialVault {
     const logins = await this.load();
     const login = logins.find((candidate) => candidate.id === id);
     if (!login) throw new Error('The saved login no longer exists.');
-    const origin = patch.origin !== undefined ? secureOrigin(patch.origin) : secureOrigin(login.url);
+    const saved = exactOrigin(login.url);
+    const origin = patch.origin !== undefined ? exactOrigin(patch.origin) : saved;
     if (!origin) throw new Error('A saved login needs an HTTPS site.');
     const username = patch.username !== undefined ? field(patch.username).trim() : login.username;
     if (!username) throw new Error('A saved login needs a username.');
+    const moved = origin !== saved || username !== login.username;
     const credentialResaved = patch.password !== undefined && patch.password.trim() !== '';
     if (credentialResaved) login.password = field(patch.password);
     if (!login.password) throw new Error('A saved login needs a password.');
@@ -477,7 +499,10 @@ export class CredentialVault {
     login.url = origin;
     login.username = username;
     const nextId = loginId(origin, username);
-    if (nextId !== login.id && logins.some((candidate) => candidate !== login && candidate.id === nextId)) {
+    const taken = (candidate: StoredVaultLogin) =>
+      (nextId !== login.id && candidate.id === nextId) ||
+      (moved && candidate.username === username && secureOrigin(candidate.url) === secureOrigin(origin));
+    if (logins.some((candidate) => candidate !== login && taken(candidate))) {
       throw new Error('A login for that site and username already exists.');
     }
     login.id = nextId;
@@ -550,7 +575,7 @@ export class CredentialVault {
     return true;
   }
 
-  /** Stop auto sign-in for every login of `origin` (a sign-out here): the
+  /** Stop auto sign-in for every login of `origin`'s site (a sign-out here): the
    *  password stays, but the agent no longer signs straight back in. */
   pauseOrigin(origin: string): Promise<void> {
     return this.transaction(() => this.pauseOriginCore(origin));
@@ -580,14 +605,14 @@ export class CredentialVault {
 }
 
 function upsertInto(logins: StoredVaultLogin[], entry: VaultLoginEntry): StoredVaultLogin {
-  const origin = secureOrigin(entry.origin);
+  const origin = exactOrigin(entry.origin);
   if (!origin) throw new Error('A saved login needs an HTTPS site.');
   const username = field(entry.username).trim();
   const password = field(entry.password);
   if (!username || !password) throw new Error('A saved login needs a username and a password.');
   if (!SOURCES.includes(entry.source)) throw new Error('A saved login needs a known source.');
   const totpSecret = entry.totpSecret ? normalizeTotpSecret(entry.totpSecret) : undefined;
-  const existing = logins.find((login) => secureOrigin(login.url) === origin && login.username === username);
+  const existing = loginsFor(logins, origin).find((login) => login.username === username);
   if (existing) {
     existing.password = password;
     existing.source = entry.source;

@@ -1,13 +1,16 @@
 import type { WebContents } from 'electron';
 
+import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import type { BrowserGuestCdp } from './cdp';
 import { acknowledge, createCapturePace, endPace, frameArrived } from './remote-capture-pace';
+import { createFocusReader, type FocusMemory, type FocusReaderPage } from './remote-field';
 import type { RemoteStream, ScreencastRun } from './remote-stream';
 
 /** Guest events that change what a frame reports; each triggers an immediate check. */
 const PAGE_EVENTS = [
   'did-navigate',
   'did-navigate-in-page',
+  'did-frame-navigate',
   'page-title-updated',
   'did-start-loading',
   'did-stop-loading',
@@ -31,6 +34,11 @@ interface ScreencastHandlers {
   onImage(run: ScreencastRun, data: string, viewport: { width: number; height: number }): boolean;
   /** No frame arrived in time; capture one directly. */
   onFirstFrameDue(run: ScreencastRun): void;
+  /** Where the focused field is read, and what earlier reads of the document learned. */
+  focusPage: FocusReaderPage;
+  focusMemory: FocusMemory;
+  /** The page said which field has the focus; null: it could not be told. */
+  onField(run: ScreencastRun, field: DesktopRemoteBrowserFocusedField | null): void;
 }
 
 function detachRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream, 'run'>, run: ScreencastRun): void {
@@ -124,6 +132,7 @@ export async function startScreencastRun(
     video: false,
     seen: '',
     refreshed: false,
+    readField: createFocusReader(handlers.focusPage, handlers.focusMemory, (field) => handlers.onField(run, field)),
     detachGuest: () => {
       for (const name of PAGE_EVENTS) (guest as NodeJS.EventEmitter).removeListener(name, handlers.onPageEvent);
     },
@@ -144,6 +153,7 @@ export async function startScreencastRun(
   stream.run = run;
   port.on('message', run.listener);
   for (const name of PAGE_EVENTS) (guest as NodeJS.EventEmitter).on(name, handlers.onPageEvent);
+  run.readField();
   try {
     await run.start();
   } catch (error) {

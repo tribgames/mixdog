@@ -13,7 +13,7 @@ import { ipcErrorEnvelope } from '../shared/coded-error';
 import { translateNativeUi } from './native-ui';
 import type { DesktopService } from './desktop-service-contract';
 import type { DesktopSettingsStore } from './settings-store';
-import type { BrowserIpcHost, BrowserLoginIpcHost } from './ipc-browser';
+import type { BrowserIpcHost, BrowserTakeoverIpcHost } from './ipc-browser';
 import type { ProtocolConnection } from './protocol/connection';
 import type { ComputerIpcHost } from './ipc-computer';
 import { registerPaneLayoutIpc } from './ipc-pane-layout';
@@ -66,8 +66,8 @@ interface DesktopIpcDependencies {
   previewNotificationSound?: () => Promise<string>;
   /** Browser Use pane: local profile import without renderer-visible secrets. */
   browserHost?: BrowserIpcHost;
-  /** Login takeovers' sign-in windows (this PC's window only). */
-  browserLogin?: BrowserLoginIpcHost;
+  /** The pages open browser takeovers hand over (this PC's window only). */
+  browserTakeovers?: BrowserTakeoverIpcHost;
   /** Resolves an in-app browser approval dialog. */
   decideBrowserApproval?: (
     sender: Electron.WebContents,
@@ -284,7 +284,7 @@ export function registerDesktopIpc(
     settingsStore,
     previewNotificationSound,
     browserHost,
-    browserLogin,
+    browserTakeovers,
     decideBrowserApproval,
     updater,
     computer,
@@ -365,7 +365,7 @@ export function registerDesktopIpc(
     (await import('./ipc-browser')).registerBrowserIpc({
       handle: register,
       browserHost,
-      browserLogin,
+      browserTakeovers,
       decideApproval: decideBrowserApproval,
     })
   );

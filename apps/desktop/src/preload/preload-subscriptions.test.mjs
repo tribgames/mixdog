@@ -32,7 +32,6 @@ registerHooks({
 
 import { REMOTE_WEBRTC_SENDER_IPC } from '../shared/remote-webrtc-sender.ts';
 
-await import('./browser-login.ts');
 await import('./remote-transport-peer.ts');
 await import('./remote-webrtc-sender.ts');
 
@@ -42,7 +41,6 @@ const emit = (channel, payload) => {
 
 test('preload bridges return working unsubscribe functions that remove their ipcRenderer listeners', () => {
   const cases = [
-    ['mixdogBrowserLogin', 'onState', 'browser-login-state', { status: 'open' }],
     ['mixdogTransportPeer', 'onCommand', 'remote-transport-peer:command', { type: 'ping' }],
     ['mixdogWebrtcSender', 'onCommand', REMOTE_WEBRTC_SENDER_IPC.command, { type: 'stop' }],
   ];

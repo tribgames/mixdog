@@ -9,7 +9,7 @@ import { errorMessage } from '../error-message';
 import type { BrowserCookieJar } from './cookie-jar';
 import { CookieSignOutScopes, signOutCookieMatcher } from './cookie-sign-out-scopes';
 import { clearPendingPauses, readVaultFile } from './credential-vault-file';
-import { CredentialVault, maskedCredentialLabel, secureOrigin } from './credential-vault';
+import { CredentialVault, exactOrigin, maskedCredentialLabel, secureOrigin } from './credential-vault';
 import { prepareChromeForImport } from './profile-import-chrome-close';
 import {
   NATIVE_FAILURE,
@@ -19,10 +19,12 @@ import {
   type NativeBrowserImporter,
 } from './profile-import-native';
 import {
+  type CookieImportOutcome,
   CookieImportError,
   cookieStoreIdentity,
   importBrowserCookies,
   parseBrowserCookieReport,
+  skippedCookies,
   type NativeAppBoundKey,
 } from './profile-import-cookies';
 import {
@@ -33,6 +35,7 @@ import {
   type KeyEncryption,
 } from './profile-import-key';
 import { CookieAutoImportStateStore, type AutoCookieImportOutcome } from './profile-import-auto';
+import { ImportedCookieMarks } from './profile-import-own-cookies';
 import {
   type BrowserHistoryEntry,
   importChromeHistory,
@@ -54,6 +57,7 @@ const AUTOMATIC_BACKUPS_KEPT = 3;
 const AUTOMATIC_JOB_ID = 'automatic-cookie-import';
 const AUTO_STATE_FILE = 'browser-cookie-auto-import.json';
 const SIGN_OUT_SCOPES_FILE = 'browser-cookie-sign-out-scopes.json';
+const IMPORTED_COOKIE_MARKS_FILE = 'browser-imported-cookie-marks.bin';
 const execFileAsync = promisify(execFile);
 const unsealVault = (sealed: Buffer): string => safeStorage.decryptString(sealed);
 
@@ -70,9 +74,12 @@ export interface BrowserImportSource {
   id: string;
   name: string;
   profiles: BrowserImportProfile[];
+  /** The profile Chrome itself was last used with, when it is one of `profiles`. */
+  lastUsedProfileId?: string;
   supports: Record<BrowserImportItem, boolean>;
   supportReasons?: Partial<Record<BrowserImportItem, DesktopBrowserImportUnsupportedReason>>;
   passwordSupportReason?: DesktopBrowserImportUnsupportedReason;
+  mayPrompt?: Partial<Record<BrowserImportItem, boolean>>;
 }
 
 export interface BrowserImportRequest {
@@ -88,12 +95,15 @@ export interface BrowserImportProgress {
   item: BrowserImportItem;
   state: BrowserImportItemState;
   count?: number;
+  /** What the source held and this browser could not store; the rest is in. */
+  skipped?: number;
   error?: string;
 }
 
 export interface BrowserImportResult {
   jobId: string;
   counts: Record<BrowserImportItem, number>;
+  skipped?: Partial<Record<BrowserImportItem, number>>;
   errors: Partial<Record<BrowserImportItem, string>>;
 }
 
@@ -121,6 +131,7 @@ interface ChromeProfileCacheEntry {
 interface ChromeLocalState {
   profile?: {
     info_cache?: Record<string, ChromeProfileCacheEntry>;
+    last_used?: unknown;
   };
 }
 
@@ -231,6 +242,7 @@ export class BrowserProfileImportService {
   private readonly keyStore: AppBoundKeyStore;
   private readonly autoState: CookieAutoImportStateStore;
   private readonly signOutScopes: CookieSignOutScopes;
+  private readonly importedCookies: ImportedCookieMarks;
   private readonly keyReuseSupport = new Map<string, boolean>();
   private activeJobId = '';
   private cookieMutations: Promise<unknown> = Promise.resolve();
@@ -243,6 +255,10 @@ export class BrowserProfileImportService {
     );
     this.autoState = new CookieAutoImportStateStore(join(options.userDataDirectory, AUTO_STATE_FILE));
     this.signOutScopes = new CookieSignOutScopes(join(options.userDataDirectory, SIGN_OUT_SCOPES_FILE));
+    this.importedCookies = new ImportedCookieMarks(
+      join(options.userDataDirectory, IMPORTED_COOKIE_MARKS_FILE),
+      options.keyEncryption ?? safeStorage
+    );
   }
 
   withCookieMutation<T>(work: () => Promise<T>): Promise<T> {
@@ -311,6 +327,7 @@ export class BrowserProfileImportService {
       // The saved Chrome key is imported data too; the import record goes with it.
       this.keyStore.forget(),
       this.autoState.clear(),
+      this.importedCookies.clear(),
     ]);
     await this.signOutScopes.clear();
   }
@@ -357,6 +374,7 @@ export class BrowserProfileImportService {
     }
     const profiles = chromeProfiles(userData, localState);
     if (!profiles.length) return [];
+    const lastUsed = profiles.find((profile) => profile.id === localState.profile?.last_used);
     const [passwordImporter, cookieImporter] = await Promise.all([
       this.nativeImporter('passwords'),
       this.nativeImporter('cookies'),
@@ -374,6 +392,7 @@ export class BrowserProfileImportService {
         id: CHROME_SOURCE_ID,
         name: 'Google Chrome',
         profiles,
+        ...(lastUsed ? { lastUsedProfileId: lastUsed.id } : {}),
         supports: {
           passwords: passwordSupport,
           cookies: cookieSupport,
@@ -384,8 +403,24 @@ export class BrowserProfileImportService {
           ...(cookieSupportReason ? { cookies: cookieSupportReason } : {}),
         },
         ...(passwordSupportReason ? { passwordSupportReason } : {}),
+        // Left out, a prompt is taken for possible.
+        mayPrompt: await this.mayPrompt(cookieImporter).catch(() => undefined),
       },
     ];
+  }
+
+  /** What may raise the elevated helper's prompt now: whatever Chrome's App-Bound key locks, but the cookies a saved
+   *  key opens. */
+  private async mayPrompt(
+    cookieImporter: NativeBrowserImporter | undefined
+  ): Promise<Partial<Record<BrowserImportItem, boolean>>> {
+    const locked = (await this.currentKeyBinding()) !== undefined;
+    const opened =
+      locked &&
+      cookieImporter !== undefined &&
+      (this.options.readNativeCookies !== undefined || (await this.importerReusesKeys(cookieImporter))) &&
+      (await this.savedKeyStatus()).saved;
+    return { passwords: locked, cookies: locked && !opened };
   }
 
   async searchHistory(query: string, limit = HISTORY_SEARCH_LIMIT): Promise<BrowserHistoryEntry[]> {
@@ -444,10 +479,13 @@ export class BrowserProfileImportService {
     const exact = matches.filter((credential) => credential.username.trim() === wanted);
     const named = exact.length ? exact : matches;
     // Chrome keeps one row per sign-in URL, so the same account can appear
-    // more than once for one origin; identical usernames are one login.
+    // more than once for one origin; identical usernames are one login. The
+    // site's other form (`www.` or bare) may hold an older password: the
+    // page's own form comes first.
     const usernames = new Set(named.map((credential) => credential.username.trim()));
+    const login = named.find((credential) => exactOrigin(credential.url) === exactOrigin(url)) ?? named[0];
     // biome-ignore lint/correctness/useHookAtTopLevel: useCredential is this class's vault method, not a React hook
-    if (usernames.size === 1) return await this.useCredential(url, named[0].id, use, signal);
+    if (usernames.size === 1) return await this.useCredential(url, login.id, use, signal);
     const labels = [...new Set(candidates.map((credential) => maskedCredentialLabel(credential.username)))]
       .sort()
       .join(', ');
@@ -560,6 +598,7 @@ export class BrowserProfileImportService {
         history: 0,
       };
       const errors: Partial<Record<BrowserImportItem, string>> = {};
+      const skipped: Partial<Record<BrowserImportItem, number>> = {};
       for (const item of items) onProgress({ jobId: request.jobId, item, state: 'running' });
       // Passwords and cookies both drive the elevated helper over a single
       // fixed-name pipe, so items must run sequentially. Running them together
@@ -568,11 +607,16 @@ export class BrowserProfileImportService {
       for (const item of items) {
         try {
           let count: number;
-          if (item === 'cookies') count = await this.importCookies(profile.id);
-          else if (item === 'history') count = await this.importHistory(profile.id, request.jobId);
+          let left = 0;
+          if (item === 'cookies') {
+            const outcome = await this.importCookies(profile.id);
+            count = outcome.imported;
+            left = skippedCookies(outcome.skipped);
+          } else if (item === 'history') count = await this.importHistory(profile.id, request.jobId);
           else count = await this.importPasswords(profile.id);
           counts[item] = count;
-          onProgress({ jobId: request.jobId, item, state: 'completed', count });
+          if (left) skipped[item] = left;
+          onProgress({ jobId: request.jobId, item, state: 'completed', count, ...(left ? { skipped: left } : {}) });
         } catch (error) {
           if (error instanceof CookieImportError) counts[item] = error.imported;
           const message = cleanError(error);
@@ -580,7 +624,7 @@ export class BrowserProfileImportService {
           onProgress({ jobId: request.jobId, item, state: 'failed', count: counts[item], error: message });
         }
       }
-      return { jobId: request.jobId, counts, errors };
+      return { jobId: request.jobId, counts, ...(Object.keys(skipped).length ? { skipped } : {}), errors };
     } finally {
       this.activeJobId = '';
     }
@@ -615,8 +659,9 @@ export class BrowserProfileImportService {
       if (identity !== undefined && (await this.autoState.read()).importedStores?.[profileId] === identity) {
         return { state: 'skipped', reason: 'unchanged' };
       }
-      const count = await this.importCookies(profileId, stillSelected);
-      return count === undefined ? { state: 'skipped', reason: 'selection-changed' } : { state: 'imported', count };
+      const outcome = await this.importCookies(profileId, stillSelected);
+      if (!outcome) return { state: 'skipped', reason: 'selection-changed' };
+      return { state: 'imported', count: outcome.imported };
     } catch (error) {
       return await this.recordAutomaticFailure(profileId, error);
     } finally {
@@ -657,9 +702,12 @@ export class BrowserProfileImportService {
     }
   }
 
-  private importCookies(profileId: string): Promise<number>;
-  private importCookies(profileId: string, stillSelected: () => boolean): Promise<number | undefined>;
-  private async importCookies(profileId: string, stillSelected?: () => boolean): Promise<number | undefined> {
+  private importCookies(profileId: string): Promise<CookieImportOutcome>;
+  private importCookies(profileId: string, stillSelected: () => boolean): Promise<CookieImportOutcome | undefined>;
+  private async importCookies(
+    profileId: string,
+    stillSelected?: () => boolean
+  ): Promise<CookieImportOutcome | undefined> {
     const automatic = stillSelected !== undefined;
     const blocked = automatic ? signOutCookieMatcher(await this.signOutScopes.read()) : undefined;
     // Measured before the read: a change made while reading shows up at the next run.
@@ -692,19 +740,26 @@ export class BrowserProfileImportService {
         { mode: 0o600, flag: 'wx' }
       );
     };
-    const imported = stillSelected
-      ? await importBrowserCookies(partition, cookies, backup, report.failures, stillSelected)
-      : await importBrowserCookies(partition, cookies, backup, report.failures);
-    if (imported === undefined) return undefined;
+    const marks = await this.importedCookies.read();
+    let outcome: CookieImportOutcome | undefined;
+    try {
+      outcome = stillSelected
+        ? await importBrowserCookies(partition, cookies, backup, report.failures, stillSelected, marks)
+        : await importBrowserCookies(partition, cookies, backup, report.failures, undefined, marks);
+    } finally {
+      // A partial import wrote cookies too; a mark that is lost only makes later automatic runs leave its cookie alone.
+      await this.importedCookies.write(marks).catch(() => undefined);
+    }
+    if (!outcome) return undefined;
     // Status for the settings page; failing to write it must not undo an import that worked.
-    await this.autoState
-      .recordImport(profileId, { lastImportAt: Date.now(), lastCount: imported }, identity)
-      .catch(() => undefined);
+    // Without the database's identity, the next automatic run comes back for the sites this one left alone.
+    const storeIdentity = outcome.leftForNextRun ? undefined : identity;
+    await this.autoState.recordImport(profileId, outcome, storeIdentity).catch(() => undefined);
     // Only a key that is saved now proves the next run can read this profile without a prompt.
     if ((await this.savedKeyStatus().catch(() => undefined))?.saved) {
       await this.autoState.markReady(profileId).catch(() => undefined);
     }
-    return imported;
+    return outcome;
   }
 
   private async readCookieReport(profileId: string, automatic: boolean): Promise<unknown> {

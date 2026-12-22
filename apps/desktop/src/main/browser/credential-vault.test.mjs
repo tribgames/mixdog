@@ -19,7 +19,7 @@ registerHooks({
   },
 });
 
-const { CredentialVault, maskedCredentialLabel, secureOrigin } = await import('./credential-vault.ts');
+const { CredentialVault, exactOrigin, maskedCredentialLabel, secureOrigin } = await import('./credential-vault.ts');
 const { VAULT_FILE_NAME } = await import('./credential-vault.ts');
 
 const seal = (plaintext) => Buffer.from(plaintext, 'utf8').reverse();
@@ -630,5 +630,113 @@ test('a prefilled identifier still outranks every recency', async (t) => {
   assert.deepEqual(
     ranked.slice(0, 2).map((entry) => entry.ambiguous),
     [true, true]
+  );
+});
+
+test('secureOrigin: only www. in front of a registrable domain is the same site; scheme, port and other hosts are not', () => {
+  for (const [a, b] of [
+    ['https://example.com/login', 'https://www.example.com/'],
+    ['https://example.co.kr', 'https://www.example.co.kr'],
+    ['https://user.github.io', 'https://www.user.github.io'],
+    ['https://example.com:8443', 'https://www.example.com:8443'],
+  ]) {
+    assert.equal(secureOrigin(a), secureOrigin(b), b);
+    assert.notEqual(secureOrigin(a), '');
+  }
+  for (const [a, b] of [
+    ['https://example.com', 'https://login.example.com'],
+    ['https://login.example.com', 'https://www.login.example.com'],
+    ['https://www.example.com', 'https://www.www.example.com'],
+    ['https://example.com', 'https://www.example.com:8443'],
+    ['https://example.com', 'https://wwwexample.com'],
+    ['https://co.kr', 'https://www.co.kr'],
+    ['https://github.io', 'https://www.github.io'],
+    ['https://localhost', 'https://www.localhost'],
+  ]) {
+    assert.notEqual(secureOrigin(a), secureOrigin(b), b);
+  }
+  assert.equal(secureOrigin('http://www.example.com'), '');
+  assert.equal(exactOrigin('https://www.example.com/login'), 'https://www.example.com');
+});
+
+const BARE = 'https://example.com';
+const WWW = 'https://www.example.com';
+const KEY = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+test('a login of one form is offered, coded, saved and paused on the other, both ways, as one entry', async (t) => {
+  for (const [from, to] of [
+    [BARE, WWW],
+    [WWW, BARE],
+  ]) {
+    const { dir, vault } = makeVault(t);
+    await vault.upsert({ origin: from, username: 'u', password: 'p1', source: 'chat', totpSecret: KEY });
+    const [{ id }] = await vault.list();
+    assert.deepEqual(
+      (await vault.accountsFor(to)).map((account) => account.id),
+      [id]
+    );
+    assert.deepEqual(
+      (await vault.preferredAccountsFor(to)).map((account) => account.id),
+      [id]
+    );
+    assert.equal(await vault.totpCodeFor(id, to, 59_000), '287082');
+    assert.deepEqual(await vault.accountsFor('https://login.example.com'), []);
+    assert.equal(await vault.totpCodeFor(id, 'https://login.example.com'), '');
+
+    await vault.upsert({ origin: to, username: 'u', password: 'p2', source: 'chat' });
+    await vault.mergeImport('csv', [{ url: `${to}/login`, username: 'u', password: 'p3' }]);
+    assert.deepEqual(
+      stored(dir).map((row) => [row.id, row.url, row.password]),
+      [[id, from, 'p3']]
+    );
+    assert.equal((await vault.list())[0].origin, from, 'shown as it was saved');
+
+    await vault.pauseOrigin(to);
+    assert.deepEqual(await vault.accountsFor(from), []);
+  }
+});
+
+test('an import of both forms keeps the password Chrome used last; a rename cannot make a second entry', async (t) => {
+  const row = (origin, password, lastUsedAt) => ({ url: `${origin}/login`, username: 'u', password, lastUsedAt });
+  const older = row(WWW, 'stale', 1_600_000_000_000);
+  const newer = row(BARE, 'current', 1_700_000_000_000);
+  for (const rows of [
+    [older, newer],
+    [newer, older],
+  ]) {
+    const { dir, vault } = makeVault(t);
+    await vault.mergeImport('chrome', rows);
+    assert.deepEqual(passwordsByUsername(stored(dir)), { u: 'current' });
+    assert.equal(stored(dir).length, 1);
+    await vault.upsert({ origin: WWW, username: 'other', password: 'p', source: 'manual' });
+    const other = (await vault.list()).find((login) => login.username === 'other');
+    await assert.rejects(vault.update(other.id, { username: 'u' }), /already exists/);
+  }
+});
+
+test('a vault that already holds both forms keeps both: each page uses, saves and edits its own', async (t) => {
+  const { dir, vault } = makeVault(t);
+  const entry = (letter, url, extra) => ({
+    id: letter.repeat(24),
+    url,
+    username: 'u',
+    password: `pw-${letter}`,
+    ...extra,
+  });
+  const credentials = [entry('a', BARE), entry('b', WWW, { autoSignIn: false })];
+  writeFileSync(join(dir, VAULT_FILE_NAME), seal(JSON.stringify({ version: 1, credentials })));
+  assert.deepEqual(
+    (await vault.accountsFor(BARE)).map((account) => account.id),
+    ['a'.repeat(24)]
+  );
+  assert.deepEqual(await vault.accountsFor(WWW), [], 'the site signed out here is not signed in by the other form');
+  await vault.upsert({ origin: WWW, username: 'u', password: 'new', source: 'chat' });
+  await vault.update('b'.repeat(24), { note: 'mine' });
+  assert.deepEqual(
+    stored(dir).map((row) => [row.url, row.password]),
+    [
+      [BARE, 'pw-a'],
+      [WWW, 'new'],
+    ]
   );
 });

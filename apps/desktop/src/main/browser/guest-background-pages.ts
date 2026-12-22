@@ -171,12 +171,13 @@ export function createBrowserBackgroundPages(
     return trackBackgroundPage(sessionId, name, pages.create(), 'agent');
   }
 
-  /** Recreate a saved page of an unloaded session; its debugger waits for
-   *  the restored page's first document. */
-  function restorePage(sessionId: string, name: string, kind: BackgroundPage['kind'], pageId: string): BackgroundPage {
+  /** Recreate a page that went away, under the tab id it had: a saved page of
+   *  an unloaded session, or a handed-over tab the user closed. Its debugger
+   *  waits for the restored page's first document. */
+  function restorePage(sessionId: string, name: string, kind: BackgroundPage['kind'], pageId?: string): BackgroundPage {
     const page = pages.create();
     // Before the page is tracked, so nothing is ever published under another id.
-    state.adoptPage(page.guest, pageId);
+    if (pageId) state.adoptPage(page.guest, pageId);
     return trackBackgroundPage(sessionId, name, page, kind, undefined, 'restored');
   }
 

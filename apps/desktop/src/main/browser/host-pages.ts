@@ -12,8 +12,6 @@ import type { createBrowserHostPageIdentity } from './host-page-identity';
 import type { createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserNativeViews } from './native-view';
 import { createPageFullscreen } from './page-fullscreen';
-import { trackBrowserPageIdentity } from './page-identity';
-import { captureBrowserPageThumbnail, readBrowserFavicon } from './page-identity-capture';
 import { browserPageWindow } from './page-window';
 import { type BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
 import { createBrowserTaskLifecycle } from './task-lifecycle';
@@ -28,7 +26,7 @@ function watchBrowserGuest(
     nativeViews: ReturnType<typeof createBrowserNativeViews> | null;
     fullscreen: ReturnType<typeof createPageFullscreen> | null;
     leave: ReturnType<typeof createBrowserLeaveConfirmation>;
-    pageIdentity: ReturnType<typeof createBrowserHostPageIdentity>['store'];
+    pageIdentity: ReturnType<typeof createBrowserHostPageIdentity>;
     linkedSignIns: BrowserHostFoundation['linkedSignIns'];
   }
 ): void {
@@ -45,11 +43,7 @@ function watchBrowserGuest(
   guest.on('did-start-navigation', (details) => {
     if (details.isMainFrame) leave.settled(guest, details.isSameDocument);
   });
-  trackBrowserPageIdentity(guest, watchers.pageIdentity, {
-    // The page's own session: its cookies and cache, as the page loads it.
-    favicon: (url, pageUrl) => readBrowserFavicon(guest.session, url, pageUrl),
-    thumbnail: captureBrowserPageThumbnail,
-  });
+  watchers.pageIdentity.track(guest);
 }
 
 function createBrowserHostTaskLifecycle(sessions: BrowserSessionRegistry, state: BrowserGuestStateStore) {
@@ -121,7 +115,7 @@ export function createBrowserHostPages(options: {
         nativeViews,
         fullscreen,
         leave: base.leave,
-        pageIdentity: base.pageIdentity.store,
+        pageIdentity: base.pageIdentity,
         linkedSignIns: base.linkedSignIns,
       });
       options.onGuest?.(guest);
@@ -135,10 +129,11 @@ export function createBrowserHostPages(options: {
         // Native input bypasses browserPageControl, so it takes over from the
         // agent here, exactly as a relayed local gesture would. The page
         // already has the input, so nothing waits on the passkey prompt's return.
-        humanInput: (guest, typing, pointer) => {
+        humanInput: (guest, typing, pointer, acts) => {
           if (guest.isDestroyed()) return;
           const owner = sessions.sessionIdForGuest(guest) ?? DEFAULT_BROWSER_SESSION_ID;
           const pageId = state.pageId(guest);
+          if (acts) state.personActed(guest);
           if (pointer === false) {
             options.interruptForLocal({ action: 'remote_control', session_id: owner, tab: pageId }, 'pointer', false);
             return;

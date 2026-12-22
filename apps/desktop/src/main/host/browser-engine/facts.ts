@@ -15,7 +15,7 @@ import type {
   HostBrowserPageFactsParams,
   PageFacts,
 } from '../../../../../../packages/protocol/src/index.ts';
-import { type BrowserGuestStateStore, browserDocumentId } from '../../browser/host-state';
+import { type BrowserGuestStateStore, browserDocumentId, browserLoadId } from '../../browser/host-state';
 import { titleIsPageUrl } from '../../browser/approval-card-media';
 import { redactBrowserUrl } from '../../browser/redaction';
 import type { HostConnection } from '../connection';
@@ -106,7 +106,7 @@ export function createPageFacts(options: PageFactsOptions): PageFactsPublisher {
       pageId: record.pageId,
       seq: record.seq,
       documentId: browserDocumentId(state, guest),
-      loadId: `${record.pageId}:${record.loadGeneration}`,
+      loadId: browserLoadId(state, guest),
       url: destroyed ? '' : known(redactBrowserUrl(liveUrl)),
       title: rawTitle && !titleIsPageUrl(rawTitle, liveUrl) ? known(rawTitle) : '',
       ...(favicon ? { favicon } : {}),
@@ -216,6 +216,6 @@ export function bindGuestState(
     if (!isEngineMode()) return;
     if (event.kind === 'changed') publisher.changed(guest);
     else if (event.kind === 'internalConsole') pushInternalConsole(events, state.pageId(guest), event.text);
-    else pushRequestRefused(events, state.pageId(guest), event.url, event.reason);
+    else if (event.kind === 'requestRefused') pushRequestRefused(events, state.pageId(guest), event.url, event.reason);
   });
 }

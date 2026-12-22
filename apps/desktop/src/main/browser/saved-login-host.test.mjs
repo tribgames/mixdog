@@ -27,7 +27,7 @@ function vault() {
 
 /** credential-vault.ts's rules (that module needs Electron): https origins only, a masked label. */
 const text = async () => ({
-  secureOrigin(value) {
+  exactOrigin(value) {
     try {
       const url = new URL(value);
       return url.protocol !== 'https:' || url.username || url.password ? '' : url.origin;

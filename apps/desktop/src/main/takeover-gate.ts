@@ -5,11 +5,6 @@ interface TakeoverSnapshotUpdate {
   snapshot?: unknown;
 }
 
-/** A takeover nobody finishes ends on its own after this long, settled with
- *  reason 'expired' (the runtime's handoff_user maps exactly that string). */
-export const TAKEOVER_EXPIRY_MS = 15 * 60_000;
-export const TAKEOVER_EXPIRED_REASON = 'expired';
-
 interface TakeoverRequest {
   surface?: unknown;
   purpose?: unknown;
@@ -53,7 +48,6 @@ interface HeldTakeover {
   /** Aborted when it ends (settled, expired, replaced): its hand-over, still
    *  queued for the screen or draining, gives up at once. */
   ended: AbortController;
-  expiry: ReturnType<typeof setTimeout>;
 }
 
 const browserRefusal = (entry: { step: string }): Error =>
@@ -103,16 +97,11 @@ function createOperationTracker() {
   };
 }
 
-export function createTakeoverGate(
-  hold: typeof withHumanOnlyApproval = withHumanOnlyApproval,
-  expiryMs = TAKEOVER_EXPIRY_MS
-) {
-  /** sessionId → the takeover held, its release and its expiry. */
+/** Holds from a takeover's start until it is told of its end: the core alone
+ *  limits how long one may last, so nothing here times it out. */
+export function createTakeoverGate(hold: typeof withHumanOnlyApproval = withHumanOnlyApproval) {
+  /** sessionId → the takeover held. */
   const held = new Map<string, HeldTakeover>();
-  /** `${sessionId}\0${id}` of takeovers that expired here, ignored while a
-   *  snapshot still shows them (the settle may lag or fail). */
-  const expired = new Set<string>();
-  let expire: (sessionId: string, id: string) => unknown = () => {};
   /** `${sessionId}\0${id}` → human control ready (true) or never (false). */
   const readiness = new Map<string, Deferred>();
   const readyOf = (key: string): Deferred => {
@@ -127,7 +116,6 @@ export function createTakeoverGate(
   const release = (sessionId: string): void => {
     const entry = held.get(sessionId);
     if (!entry) return;
-    clearTimeout(entry.expiry);
     held.delete(sessionId);
     entry.ended.abort(new Error('takeover ended'));
     readiness.get(`${sessionId}\0${entry.id}`)?.resolve(false);
@@ -155,24 +143,12 @@ export function createTakeoverGate(
       const takeoverId = approval?.kind === 'takeover' && !copy ? String(approval.id ?? 'takeover') : '';
       if (held.get(sessionId)?.id === takeoverId) return '';
       release(sessionId);
+      if (!takeoverId) return '';
       const key = `${sessionId}\0${takeoverId}`;
-      for (const stale of expired) if (stale.startsWith(`${sessionId}\0`) && stale !== key) expired.delete(stale);
-      if (!takeoverId || expired.has(key)) return '';
       const ended = new AbortController();
       const surface = String(approval?.takeover?.surface || '');
       const step = takeoverStep(approval?.takeover);
-      // Nobody finished it: it ends on its own, and the session is free even
-      // before (or without) the settle reaching its snapshot.
-      const expiry = setTimeout(() => {
-        if (held.get(sessionId)?.id !== takeoverId) return;
-        expired.add(key);
-        release(sessionId);
-        void Promise.resolve()
-          .then(() => expire(sessionId, takeoverId))
-          .catch((error) => console.warn('[takeover] expiry settle failed:', (error as Error)?.message || error));
-      }, expiryMs);
-      expiry.unref?.();
-      held.set(sessionId, { id: takeoverId, step, ended, expiry });
+      held.set(sessionId, { id: takeoverId, step, ended });
       const ready = readyOf(key);
       const handOver = async () => {
         await drainOperations(sessionId, ended.signal);
@@ -190,11 +166,6 @@ export function createTakeoverGate(
           : handOver();
       void handedOver.catch(() => ready.resolve(false));
       return surface;
-    },
-    /** Called once per takeover that expires (TAKEOVER_EXPIRY_MS) to settle it
-     *  with reason TAKEOVER_EXPIRED_REASON. */
-    onExpire(handler: (sessionId: string, id: string) => unknown): void {
-      expire = handler;
     },
     /** Resolves true once the user may act on takeover `id` of `sessionId`,
      *  false when it ends first (or is never seen). */
@@ -231,7 +202,6 @@ export function createTakeoverGate(
     },
     dispose(): void {
       for (const sessionId of [...held.keys()]) release(sessionId);
-      expired.clear();
     },
   };
 }

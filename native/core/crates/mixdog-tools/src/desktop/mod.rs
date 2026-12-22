@@ -44,6 +44,7 @@ pub mod computer_recovery;
 mod computer_reply;
 #[cfg_attr(not(windows), allow(dead_code, reason = "the screen stream is built for Windows alone"))]
 mod computer_screen;
+pub use computer_screen::pc_access_first_install;
 #[cfg(windows)]
 pub use computer_screen::pc_access_helper;
 #[cfg(windows)]

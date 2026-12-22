@@ -2134,48 +2134,12 @@ ul.composer-island-jobs > .composer-island-row {
   opacity: 0.6;
   cursor: default;
 }
-/* The "decide later" chip's need mark (a login takeover, ApprovalCard.tsx). */
-.question-chip .question-need {
-  color: var(--mx-warning);
-}
-/* ✕ = decide later: the card folds into one line that reopens it. */
-.question-chip {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  margin: 4px 0 12px;
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-bg-layer-1);
-  color: var(--mx-text-soft);
-  font-size: var(--mx-font-meta);
-  min-height: 36px;
-  gap: 8px;
-  padding: 0 10px;
-  border: 0;
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-  font-family: inherit;
-  cursor: pointer;
-}
-.question-chip:hover {
-  background: var(--mx-hover);
-}
-.question-chip:focus-visible {
-  outline: 2px solid var(--mx-accent);
-  outline-offset: 2px;
-}
-.question-chip-open {
-  margin-left: 4px;
-  color: var(--mx-accent);
-  font-weight: var(--mx-weight-medium);
-}
 /* One width for every decision card, so the question and approval cards never
    drift apart: coding mode keeps the question card's 560px; agent mode (a home
    thread or a room, agent-chat-mode.ts) narrows both to the bubble column, on
    the bubbles' left edge (--mx-agent-bubble-inset, agent-chat.css) with the
    same gutters. */
-.question-card[data-agent-mode],
-.question-chip[data-agent-mode] {
+.question-card[data-agent-mode] {
   margin-inline-start: var(--mx-agent-bubble-inset, 0px);
   max-width: calc(100% - var(--mx-agent-bubble-inset, 0px));
 }
@@ -2186,8 +2150,7 @@ html[data-mixdog-mobile-tabs] .question-card[data-agent-mode] {
   width: min(var(--mx-agent-bubble-max, 100%), 86%);
 }
 html[data-mixdog-mobile-tabs] .question-option,
-html[data-mixdog-mobile-tabs] .question-other,
-html[data-mixdog-mobile-tabs] .question-chip {
+html[data-mixdog-mobile-tabs] .question-other {
   min-height: var(--mx-touch-min);
 }
 /* A narrow card stacks the meta under the title instead of cutting the title. */

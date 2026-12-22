@@ -511,9 +511,10 @@ markers are read with `status desktop`.
   `autoClose` and `scale` (50–200, step 10). Enabling needs the
   representative bot; `status desktop` returns `botOverlay`. Reset position
   stays in the UI.
-- Saved logins: `browserAutoSignIn` (the agent signs in by itself),
+- Saved logins: `browserAutoSignIn` (the agent may sign in with them),
   `saveChatLogins` (keep logins the user types in chat) and `browserHidDevices`
-  (sites may offer a HID device the person picks) are only switches. The logins
+  (sites may offer a HID device the person picks) are only switches; turning
+  either of the first two on asks the user. The logins
   themselves (passwords, authenticator keys, imports, sign-out, delete, clear
   all) are managed by the user in Settings → Authentication; never ask for or
   type them in chat.

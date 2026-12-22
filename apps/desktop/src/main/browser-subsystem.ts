@@ -6,7 +6,6 @@ export { approvalSurfaceSessionId, createApprovalRequesterResolver } from './bro
 export { createBrowserHost } from './browser/host';
 export { browserUrlPolicyFromEnvironment } from './browser/host-policy';
 export { BROWSER_PARTITION } from './browser/host-types';
-export { createBrowserLoginPopup } from './browser/login-popup';
 export { loginTakeoverOf } from './browser/login-takeover';
 export { setPageFaultDiagnosticSink } from './browser/page-fault-diagnostics';
 export { browserPageWindow } from './browser/page-window';

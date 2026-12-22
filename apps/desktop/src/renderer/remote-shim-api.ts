@@ -56,6 +56,8 @@ type BrowserGatedKey =
   | 'remoteBrowserOpenTab'
   | 'remoteBrowserCloseTab'
   | 'onRemoteBrowserTabs'
+  | 'browserPageIdentity'
+  | 'onBrowserPageIdentityChanged'
   | 'browserHistorySearch'
   | 'browserCredentialSuggestions'
   | 'browserCredentialFill'
@@ -708,6 +710,9 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     remoteBrowserOpenTab: (url) => call('browserRemoteTabOpen', [url]),
     remoteBrowserCloseTab: (id) => call('browserRemoteTabClose', [id]),
     onRemoteBrowserTabs: (listener) => listenOn(ctx.remoteBrowserTabListeners, listener),
+    // What the PC recorded, never `preview`: a remote read makes the PC request nothing.
+    browserPageIdentity: (url) => call('browserPageIdentity', [url]),
+    onBrowserPageIdentityChanged: (listener) => listenOn(ctx.browserPageIdentityListeners, listener),
     browserHistorySearch: (query) => call('browserHistorySearch', [query]),
     browserCredentialSuggestions: (sessionId) => call('browserCredentialSuggestions', [sessionId]),
     browserCredentialFill: (sessionId, credentialId) => call('browserCredentialFill', [sessionId, credentialId]),

@@ -6,7 +6,7 @@ import type {
 import type { RemoteWebrtcGeometry, RemoteWebrtcResize, RemoteWebrtcVideoLimit } from '../../shared/remote-webrtc';
 import { browserDocumentId } from './host-state';
 import { navigatePage } from './page-surface-control';
-import { isPageInputControl, pageInputGuard } from './remote-input';
+import { createSecretInput, isPageInputControl, pageInputGuard } from './remote-input';
 import { createRemoteStreamEngine } from './remote-stream-engine';
 import { type BrowserRemoteControlHost, createRemoteStream, type RemoteStream, viewportKey } from './remote-stream';
 import { controlSessionTab, isSessionTabControl } from './tabs-close-result';
@@ -53,10 +53,11 @@ export function createBrowserRemoteControl(
    *  until it settles: the session's next stream waits for it, so a stale
    *  restore can never undo the viewport a newer stream applied. */
   const teardowns = new Map<string, Promise<void>>();
-  const { publishFacts, react, check, reconcile, stopRun, forgetGeometry } = createRemoteStreamEngine(
+  const { publishFacts, react, focusOf, check, reconcile, stopRun, forgetGeometry } = createRemoteStreamEngine(
     engineHost,
     streams
   );
+  const dispatchSecret = createSecretInput(focusOf);
 
   /** Nobody streams this session any more: stop composing frames for it. */
   function stopStream(sessionId: string): void {
@@ -216,15 +217,18 @@ export function createBrowserRemoteControl(
     const hover = control.type === 'pointer' && control.phase === 'mouseMoved' && control.buttons === 0;
     const takeOver = async () => {
       await host.cdp.stopDriving?.(guest, signal);
-      host.onUserControl?.(guest);
+      host.onUserControl?.(guest, control.type !== 'wheel');
     };
     if (isPageInputControl(control)) {
       // Input for a document the page already left takes nothing over.
       const assertCurrent = pageInputGuard(state, host, sessionId, guest, control.documentId);
       assertCurrent();
       if (!hover) await takeOver();
-      assertCurrent();
-      await host.dispatchPageInput(guest, control, assertCurrent, signal);
+      const dispatch = () => {
+        assertCurrent();
+        return host.dispatchPageInput(guest, control, assertCurrent, signal);
+      };
+      await dispatchSecret(guest, control, dispatch, signal);
       return;
     }
     await takeOver();

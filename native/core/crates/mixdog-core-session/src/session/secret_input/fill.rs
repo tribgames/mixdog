@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_app_protocol::v2::browser_engine::BROWSER_ENGINE_ERR_PRECONDITION_FAILED;
 use mixdog_core_api::ClaimedHostChannel;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::HostCapability;
@@ -31,10 +32,22 @@ use super::SECRET_USERNAME_SUFFIX;
 use super::SecretSlots;
 use super::redact::SessionSecrets;
 
+/// What became of the account name a sign-in's card can take beside its password.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AccountName {
+    /// The user gave none.
+    NotGiven,
+    Filled,
+    /// The user gave one and the page does not hold it.
+    NotPlaced,
+    /// The desktop did not say, or the field is no sign-in's.
+    Unknown,
+}
+
 /// What the agent hears about a fill (`human-gate/requests.mjs` `HANDOFF_OUTCOMES`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SecretOutcome {
-    Entered,
+    Entered(AccountName),
     NoField,
     PageChanged,
     Blocked,
@@ -44,7 +57,7 @@ pub enum SecretOutcome {
 impl SecretOutcome {
     pub fn text(self) -> &'static str {
         match self {
-            Self::Entered => "entered",
+            Self::Entered(_) => "entered",
             Self::NoField => "no_field",
             Self::PageChanged => "page_changed",
             Self::Blocked => "blocked",
@@ -53,7 +66,18 @@ impl SecretOutcome {
     }
 
     fn from_text(text: &str) -> Option<Self> {
-        [Self::Entered, Self::NoField, Self::PageChanged, Self::Blocked, Self::Expired].into_iter().find(|o| o.text() == text)
+        [Self::Entered(AccountName::Unknown), Self::NoField, Self::PageChanged, Self::Blocked, Self::Expired].into_iter().find(|o| o.text() == text)
+    }
+
+    /// The answer of `secret_input`: the outcome, and for an entered secret what became of the account name.
+    fn answer(self) -> JsonValue {
+        let account = match self {
+            Self::Entered(AccountName::NotGiven) => "not_given",
+            Self::Entered(AccountName::Filled) => "filled",
+            Self::Entered(AccountName::NotPlaced) => "not_placed",
+            _ => return json!({ "text": self.text() }),
+        };
+        json!({ "text": self.text(), "account": account })
     }
 }
 
@@ -160,6 +184,11 @@ impl SecretFill {
         self.sessions.clear_focus(thread.as_str());
     }
 
+    /// The request is over: its slots and binding leave memory, unused.
+    pub fn discard(&self, request_id: &str) {
+        self.slots.discard(request_id);
+    }
+
     fn refuse(&self, request_id: &str, outcome: SecretOutcome) -> SecretOutcome {
         self.slots.discard(request_id);
         outcome
@@ -222,12 +251,16 @@ impl SecretFill {
                 command_params(thread, "secret_precheck", json!({ "request_id": request_id })),
             )
             .await;
+        if moved(&check) {
+            stop(&check);
+            return self.refuse(request_id, SecretOutcome::PageChanged);
+        }
         let answer = check.as_ref().ok();
         let text = answer.as_ref().and_then(|a| a.get("text")).and_then(Value::as_str).unwrap_or_default();
         let from_bound_host = answer.as_ref().and_then(|a| a.get("hostId")).and_then(Value::as_str) == Some(binding.claim.host.as_str());
         if text != "ready" || !from_bound_host {
             stop(&check);
-            let refusal = SecretOutcome::from_text(text).filter(|o| *o != SecretOutcome::Entered).unwrap_or(SecretOutcome::Blocked);
+            let refusal = SecretOutcome::from_text(text).filter(|o| !matches!(o, SecretOutcome::Entered(_))).unwrap_or(SecretOutcome::Blocked);
             return self.refuse(request_id, refusal);
         }
         // Phase two: the value is taken and sent, to the desktop that answered and only while it
@@ -242,11 +275,25 @@ impl SecretFill {
         let save = self.slots.take(&format!("{request_id}{SECRET_SAVE_SUFFIX}")) == "1";
         self.slots.discard(request_id);
         self.sessions.remember(session, &value);
-        let input = json!({ "request_id": request_id, "value": value, "username": username, "save": save });
+        let named = !username.is_empty();
+        let mut input = json!({ "request_id": request_id, "value": value, "username": username, "save": save });
+        // The page state the request was bound to, as the desktop named it: the fill is refused when the page left it.
+        if let Some(expect) = check.as_ref().ok().and_then(|answer| answer.get("expect")) {
+            input["expect"] = expect.clone();
+        }
         let sent = self.channel.request_to(&binding.claim, HostCapability::Browser, BROWSER_COMMAND, command_params(thread, "secret_fill", input)).await;
         stop(&sent);
-        match sent {
-            Ok(answer) => answer.get("text").and_then(Value::as_str).and_then(SecretOutcome::from_text).unwrap_or(SecretOutcome::Blocked),
+        match &sent {
+            Ok(answer) => match answer.get("text").and_then(Value::as_str).and_then(SecretOutcome::from_text) {
+                Some(SecretOutcome::Entered(_)) => SecretOutcome::Entered(match answer.get("usernameFilled").and_then(Value::as_bool) {
+                    _ if !named => AccountName::NotGiven,
+                    Some(true) => AccountName::Filled,
+                    Some(false) => AccountName::NotPlaced,
+                    None => AccountName::Unknown,
+                }),
+                outcome => outcome.unwrap_or(SecretOutcome::Blocked),
+            },
+            Err(_) if moved(&sent) => SecretOutcome::PageChanged,
             Err(_) => SecretOutcome::Blocked,
         }
     }
@@ -314,7 +361,7 @@ impl SecretFill {
         self.sessions.remember(session, &value);
         self.sessions.arm_focus(session);
         match self.type_into(thread, &value, &binding.window_id, &binding.reference).await {
-            Ok(()) => SecretOutcome::Entered,
+            Ok(()) => SecretOutcome::Entered(AccountName::Unknown),
             // The window or field went away: the input path refuses a stale target before typing.
             Err(message) if stale_target(&message) => SecretOutcome::PageChanged,
             Err(_) => SecretOutcome::Blocked,
@@ -355,8 +402,14 @@ fn is_one_character_box(field: &BoundField, first: Option<&String>) -> bool {
 /// The `host/browser/command` method the desktop serves.
 const BROWSER_COMMAND: Method = Method("host/browser/command");
 
+/// Whether the desktop refused because the page is no longer the one the request was bound to.
+fn moved(answer: &Result<JsonValue, HostError>) -> bool {
+    matches!(answer, Err(HostError::Rpc { code, .. }) if *code == i64::from(BROWSER_ENGINE_ERR_PRECONDITION_FAILED))
+}
+
+/// The params of an action the core asks for itself.
 fn command_params(thread: &ThreadId, action: &str, input: JsonValue) -> JsonValue {
-    json!({ "threadId": thread, "action": action, "input": input })
+    json!({ "threadId": thread, "action": action, "input": input, "internal": true })
 }
 
 /// A host failure as the browser tools read it (`ChannelHostCommands`).
@@ -390,13 +443,23 @@ fn request_id_of(input: &JsonValue) -> &str {
 #[async_trait]
 impl HostCommands for SecretHostCommands {
     async fn browser(&self, thread: &ThreadId, action: &str, input: JsonValue, cancel: &mixdog_rt::CancellationToken) -> Result<JsonValue, HostCommandError> {
+        self.inner.browser(thread, action, input, cancel).await
+    }
+
+    async fn browser_internal(
+        &self,
+        thread: &ThreadId,
+        action: &str,
+        input: JsonValue,
+        cancel: &mixdog_rt::CancellationToken,
+    ) -> Result<JsonValue, HostCommandError> {
         match action {
             "secret_input" => {
                 let outcome = self.fill.fill_browser(thread, request_id_of(&input)).await;
-                Ok(json!({ "text": outcome.text() }))
+                Ok(outcome.answer())
             }
             "secret_bind" => self.fill.bind_through(thread, input).await,
-            _ => self.inner.browser(thread, action, input, cancel).await,
+            _ => self.inner.browser_internal(thread, action, input, cancel).await,
         }
     }
 
@@ -407,10 +470,7 @@ impl HostCommands for SecretHostCommands {
         input: JsonValue,
         cancel: &mixdog_rt::CancellationToken,
     ) -> Result<BrowserToolReply, HostCommandError> {
-        match action {
-            "secret_input" | "secret_bind" => self.browser(thread, action, input, cancel).await.map(Into::into),
-            _ => self.inner.browser_for_tool(thread, action, input, cancel).await,
-        }
+        self.inner.browser_for_tool(thread, action, input, cancel).await
     }
 
     async fn visualize(

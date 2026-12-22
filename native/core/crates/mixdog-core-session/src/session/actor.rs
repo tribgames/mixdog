@@ -2131,6 +2131,8 @@ pub(crate) struct SessionActor {
     /// The calls, by id, that their runs let go of to go on in the background ([`Ctl::Detach`]): their approvals are
     /// asked and answered whether or not their run still runs.
     detached: std::collections::HashSet<String>,
+    /// The secret ask answered by taking its page over, and its run, until the call's takeover card is open ([`Self::hold_handover`]).
+    handover: Option<(TurnId, ApprovalAsk)>,
     /// By detached call id: the provisional result row a failed turn recorded its completion on, and that completion,
     /// which the call's final result carries over ([`Self::settle_detached_result`]).
     detached_failures: std::collections::HashMap<String, (ItemRecord, Value)>,
@@ -2616,6 +2618,7 @@ impl SessionActor {
             steer_attempts: Default::default(),
             abort_ended: Default::default(),
             detached: Default::default(),
+            handover: None,
             detached_failures: Default::default(),
             restored_queue: false,
             held_display: None,
@@ -3980,10 +3983,7 @@ impl SessionActor {
             // `onSessionApprovalWaitChange`: the wait this session's turn holds changed.
             self.deps.agent_signals.approval_wait(self.id.as_str());
         }
-        let takeover = super::secret_input::takeover_hold(self.book.open_requests());
-        if **self.cell.takeover.load() != takeover {
-            self.cell.takeover.store(Arc::new(takeover));
-        }
+        self.publish_takeover();
         let shown = self.book.shown();
         if self.cell.shown_approval.load().as_ref().map(|request| request.id) != shown.map(|request| request.id) {
             self.cell.shown_approval.store(shown.cloned().map(Arc::new));
@@ -4444,9 +4444,13 @@ impl SessionActor {
         self.run.as_ref().is_some_and(|run| &run.turn == turn)
     }
 
-    /// `ask` of run `turn` is put to the person: the run still runs, or its call went on past it ([`Ctl::Detach`]).
+    /// `ask` of run `turn` is put to the person: the run still runs and was not stopped, or its call went on past it
+    /// ([`Ctl::Detach`]).
     fn asks_for(&self, turn: &TurnId, ask: &ApprovalAsk) -> bool {
-        self.active(turn) || ask.call_id.as_ref().is_some_and(|call| self.detached.contains(call.as_str()))
+        match &self.run {
+            Some(run) if run.turn == *turn => !run.cancel.is_aborted(),
+            _ => ask.call_id.as_ref().is_some_and(|call| self.detached.contains(call.as_str())),
+        }
     }
 
     /// The call `call_id` its run let go of ended ([`Ctl::Released`]): its approvals still open close, as nobody waits

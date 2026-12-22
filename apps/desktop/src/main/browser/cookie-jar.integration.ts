@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { safeStorage, session } from 'electron';
 import { createBrowserCookieJar, storedCookieSetDetails, type BrowserCookie } from './cookie-jar';
-import { CookieImportError, importBrowserCookies } from './profile-import-cookies';
+import { importBrowserCookies } from './profile-import-cookies';
 
 export async function verifyPartitionedCookieImport() {
   const owner = session.fromPartition(`chips-owner-${Date.now()}`);
@@ -36,7 +36,7 @@ export async function verifyPartitionedCookieImport() {
       secure: true,
       partitionKey: sameSite,
     });
-    const count = await importBrowserCookies(
+    const { imported: count } = await importBrowserCookies(
       { cookies: jar },
       [
         ...fixtures,
@@ -93,24 +93,62 @@ export async function verifyPartitionedCookieImport() {
     assert.equal((await jar.get({})).length, 3);
     assert.equal((await jar.get({ partitionKey: withAncestor }))[0].value, 'cross-ancestor');
 
-    // An Electron-only seam must refuse partition metadata, never discard it.
-    await assert.rejects(
-      importBrowserCookies(
-        other,
-        [
-          {
-            ...fixtures[1],
-            name: 'must-not-widen',
-          },
-        ],
-        async () => {}
-      ),
-      (error: unknown) => {
-        assert.ok(error instanceof CookieImportError);
-        assert.equal(error.failed, 1);
-        return true;
-      }
+    // The browser's own answer about a partitioned cookie is a skip, not a storage failure.
+    const refusing = await importBrowserCookies(
+      { cookies: jar },
+      [{ ...fixtures[1], name: 'not;a;name' }, fixtures[1]],
+      async () => {}
     );
+    assert.deepEqual([refusing.imported, refusing.skipped.refused], [1, 1]);
+
+    // A sign-in and a sign-out made while an automatic import runs are left alone,
+    // and the import's own writes do not count as changes.
+    const page = (site: string, name: string, value: string) =>
+      owner.cookies.set({ url: `https://${site}/`, name, value, secure: true, httpOnly: true });
+    await page('signed-out.test', 'session', 'old');
+    const chrome = (host: string, name: string) => ({ ...fixtures[0], domain: host, name, value: 'chrome' });
+    const automatic = await importBrowserCookies(
+      { cookies: jar },
+      [
+        chrome('signed-in.test', 'session'),
+        chrome('signed-in.test', 'csrf'),
+        chrome('signed-out.test', 'session'),
+        ...['one', 'two', 'three'].map((name) => chrome('untouched.test', name)),
+        { ...chrome('untouched.test', 'one'), partitionKey: withAncestor },
+      ],
+      async () => {
+        await page('signed-in.test', 'session', 'mixdog');
+        await owner.cookies.set({
+          url: 'https://signed-out.test/',
+          name: 'session',
+          value: '',
+          httpOnly: true,
+          expirationDate: 1,
+        });
+      },
+      { decryption: 0, domainMismatch: 0, invalidEncoding: 0, invalidPartition: 0 },
+      () => true
+    );
+    assert.deepEqual([automatic?.imported, automatic?.leftForNextRun], [4, true]);
+    const valuesAt = async (host: string) =>
+      (await jar.get({ url: `https://${host}/` })).map((cookie) => `${cookie.name}=${cookie.value}`);
+    assert.deepEqual(await valuesAt('signed-in.test'), ['session=mixdog']);
+    assert.deepEqual(await valuesAt('signed-out.test'), []);
+    assert.equal((await valuesAt('untouched.test')).length, 4);
+    assert.equal(owner.cookies.listenerCount('changed'), 0);
+
+    // An Electron-only seam must refuse partition metadata, never discard it.
+    const widening = await importBrowserCookies(
+      other,
+      [
+        {
+          ...fixtures[1],
+          name: 'must-not-widen',
+        },
+      ],
+      async () => {}
+    );
+    assert.deepEqual([widening.imported, widening.skipped.partition], [0, 1]);
     assert.equal((await otherJar.get({ name: 'must-not-widen' })).length, 0);
   } finally {
     await jar.dispose();

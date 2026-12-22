@@ -86,6 +86,29 @@ test('a notification open before the renderer subscribes is held for it', () => 
   assert.deepEqual(seen, ['s2']);
 });
 
+test('a card that mounts later, or again, starts from where its sign-in page stands', () => {
+  const { deps, handlers, calls } = makeDeps();
+  const api = createHostApi(deps);
+  const tell = (state) => handlers.get(DESKTOP_IPC.browserTakeoverState)({}, state);
+  // Told by main as the document loads, before any card is there.
+  tell({ sessionId: 's1', id: 't1', opened: true });
+  tell({ sessionId: 's2', id: 't2', opened: true, refusedProvider: 'Google' });
+  tell({ sessionId: 's1', id: 't1', opened: true, tabGone: true });
+  const seen = [];
+  const stop = api.onBrowserTakeoverState((state) => seen.push(state));
+  assert.deepEqual(seen, [
+    { sessionId: 's1', id: 't1', opened: true, tabGone: true },
+    { sessionId: 's2', id: 't2', opened: true, refusedProvider: 'Google' },
+  ]);
+  tell({ sessionId: 's2', id: 't2', opened: false });
+  assert.deepEqual(seen.at(-1), { sessionId: 's2', id: 't2', opened: false });
+  stop();
+  tell({ sessionId: 's1', id: 't3', opened: false });
+  assert.equal(seen.length, 3);
+  api.browserTakeoverOpen('s1', 't3');
+  assert.deepEqual(calls.at(-1), ['invoke', DESKTOP_IPC.browserTakeoverOpen, 's1', 't3']);
+});
+
 test('folderPathForFile answers an empty path when webUtils throws', () => {
   const { deps } = makeDeps();
   deps.webUtils = {

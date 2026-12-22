@@ -1825,7 +1825,7 @@
    },
    "host/state/set": {
     "/value": {
-     "source": "native/core/crates/mixdog-core-domains/src/domains/host.rs state_set; the desktop sends browserTabs (apps/desktop/src/main/host/browser-tabs.ts `{tabs}`, protocol/desktop-operation-route.ts the tab list itself: shared/contract-browser.ts DesktopRemoteBrowserTab), browserImport (DesktopBrowserImportProgress) and displayPreferences (protocol/section-reads.ts readDisplayPreferences: {theme, language})",
+     "source": "native/core/crates/mixdog-core-domains/src/domains/host.rs state_set; the desktop sends browserTabs (apps/desktop/src/main/host/browser-tabs.ts `{tabs}`, protocol/desktop-operation-route.ts the tab list itself: shared/contract-browser.ts DesktopRemoteBrowserTab), browserImport (DesktopBrowserImportProgress), loginTakeover (host/lifecycle.ts: DesktopLoginTakeover by session id, whose refusedProvider is a name of this app's own) and displayPreferences (protocol/section-reads.ts readDisplayPreferences: {theme, language})",
      "fields": [
       "/tabs/*/id",
       "/tabs/*/title",
@@ -1833,6 +1833,7 @@
       "/*/id",
       "/*/title",
       "/*/url",
+      "/*/refusedProvider",
       "/jobId",
       "/item",
       "/state",
@@ -3088,6 +3089,7 @@
     "request host/state/set /value/*/goneOpens/*/call",
     "request host/state/set /value/*/goneOpens/*/tab",
     "request host/state/set /value/*/history/*/kind",
+    "request host/state/set /value/*/refusedProvider",
     "request host/state/set /value/*/tabs/*/annotations/*/selector",
     "request host/state/set /value/*/tabs/*/panes/*/inline/kind",
     "request host/state/set /value/*/tabs/*/panes/*/inline/source",

@@ -105,37 +105,3 @@ export function createComputerStart<Mod, Host extends StartedHost, Bridge extend
     },
   };
 }
-
-export interface LoginPopupStartOptions<Popup> {
-  /** Starts the in-app browser host, which restores the saved cookies and saves new ones; rejects without a window. */
-  startHost(): Promise<unknown>;
-  /** The sign-in popup; it signs in on the host's session when there is one, else on the bare partition. */
-  createPopup(): Promise<Popup>;
-  onHostFailed(error: unknown): void;
-}
-
-/** The browser sign-in popup counts as a use of the in-app browser: the host starts before the popup opens. */
-export function createLoginPopupStart<Popup>(options: LoginPopupStartOptions<Popup>) {
-  let popup: Popup | null = null;
-  let pending: Promise<Popup> | null = null;
-  return {
-    current: (): Popup | null => popup,
-    /** A popup exists or is being made. */
-    started: (): boolean => popup !== null || pending !== null,
-    ensure(): Promise<Popup> {
-      if (popup) return Promise.resolve(popup);
-      pending ??= options
-        .startHost()
-        .then(() => undefined, options.onHostFailed)
-        .then(() => options.createPopup())
-        .then((created) => {
-          popup = created;
-          return created;
-        })
-        .finally(() => {
-          pending = null;
-        });
-      return pending;
-    },
-  };
-}

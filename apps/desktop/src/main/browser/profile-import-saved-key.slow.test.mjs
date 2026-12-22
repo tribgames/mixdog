@@ -239,6 +239,20 @@ test('a manual import elevates once, keeps the key encrypted, and the next one n
   assert.equal(elevations(w.calls()), 1, 'still one elevation in total');
 });
 
+test('a source says what may raise the prompt: all that Chrome locks, but the cookies a saved key opens', {
+  skip: !isWindows,
+}, async (t) => {
+  const w = world(t);
+  const mayPrompt = async () => (await w.service.sources())[0].mayPrompt;
+  assert.deepEqual(await mayPrompt(), { passwords: true, cookies: true });
+  await w.manual();
+  assert.deepEqual(await mayPrompt(), { passwords: true, cookies: false });
+  w.writeLocalState(ROTATED_BLOB);
+  assert.deepEqual(await mayPrompt(), { passwords: true, cookies: true });
+  w.writeLocalState(undefined);
+  assert.deepEqual(await mayPrompt(), { passwords: false, cookies: false }, 'nothing is locked');
+});
+
 test('an unreadable Local State refuses the import with a fixed reason that names no path or content', {
   skip: !isWindows,
 }, async (t) => {

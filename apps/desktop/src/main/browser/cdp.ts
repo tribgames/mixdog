@@ -98,6 +98,9 @@ export interface BrowserGuestCdp {
    *  immediately (even while an agent hold/lease is active) and resolve only
    *  once Chromium acknowledges WebAuthn.disable (or reject on failure). */
   stopDriving(guest: WebContents, signal?: AbortSignal): Promise<void>;
+  /** The person is done with the page: agent WebAuthn suppression is on again,
+   *  with no driving domain, until they next take control. */
+  suppressWebAuthn(guest: WebContents): void;
   /** Carry active agent suppression onto a popup opened by an agent-owned page
    *  before the popup's debugger attaches. */
   inheritDrive(opener: WebContents, child: WebContents): void;
@@ -194,6 +197,7 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
     applyFetchPatterns,
     drive: sessions.drive,
     stopDriving: sessions.stopDriving,
+    suppressWebAuthn: sessions.suppressWebAuthn,
     inheritDrive: sessions.inheritDrive,
     waitForWebAuthn: sessions.waitForWebAuthn,
     isWebAuthnSuppressed: sessions.isWebAuthnSuppressed,

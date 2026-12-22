@@ -1,28 +1,36 @@
-import { ArrowLeft, ArrowRight, ArrowUp, ExternalLink, Keyboard, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, ExternalLink, Globe, Keyboard, RotateCw, X } from 'lucide-react';
 import {
   useEffect,
   useRef,
+  useState,
   type CSSProperties,
   type Dispatch,
   type FormEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   type SetStateAction,
+  type SyntheticEvent,
 } from 'react';
 
+import { BROWSER_INPUT_FOCUS_MOVED, BROWSER_TYPING_LOST } from '../shared/browser-input-policy';
 import type { DesktopBrowserTab, DesktopRemoteBrowserControl } from '../shared/contract';
+import type { DesktopRemoteBrowserFocusedField } from '../shared/contract-browser';
 import type { useHistorySuggestions } from './browser-pane-hooks';
 import { BrowserTabStrip } from './BrowserTabStrip';
+import { type BrowserTakeoverRequest, finishBrowserTakeover } from './browser-takeover-input';
 import { BrowserZoomPill } from './BrowserZoomPill';
 import { emptyStateHost } from './empty-state-host';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { DockHeaderRow, DockOverflowMenu, type DockAction } from './pane-dock-chrome';
 import { ProgressSpinner } from './ProgressSpinner';
 import type { RemoteZoom } from './remote-browser-view';
 import type { createPhoneTouchController } from './remote-browser-touch';
-import type { useBrowserPageInput } from './use-browser-page-input';
+import { SEND_BAR_SENTINEL } from './remote-send-bar';
+import { REMOTE_WEBRTC_REJECTED_MESSAGE } from './remote-webrtc-viewer';
+import type { PageTypingField, useBrowserPageInput } from './use-browser-page-input';
 import type { StreamFrameMeta } from './use-remote-browser-stream';
+import { useTypingLine } from './use-typing-line';
 import { useZoomBarVisible } from './zoom-bar-pref';
 
 export type TouchDot = { x: number; y: number; size?: number; key: number };
@@ -252,17 +260,30 @@ export function RemoteToolbarActions({
 
 type PageInput = ReturnType<typeof useBrowserPageInput>;
 
-/** One persistent textarea: the visible phone keyboard bar when open,
- *  otherwise an invisible focus target for desktop key/IME/paste. */
+/** One persistent line: the visible phone keyboard bar when open, otherwise an
+ *  invisible focus target for desktop key/IME/paste. */
 export function RemoteKeyboardBar({
   keyboardRef,
+  secretFieldRef,
+  documentId,
+  field,
+  active,
   open,
   phone,
   onClose,
   onSend,
+  onLost,
   input,
 }: {
-  keyboardRef: RefObject<HTMLTextAreaElement | null>;
+  keyboardRef: RefObject<PageTypingField | null>;
+  /** Set to the page field a secret is typed for (use-typing-line.ts). */
+  secretFieldRef: RefObject<string | null | undefined>;
+  /** The page's document. */
+  documentId: string;
+  /** Its focused field; absent when the PC does not tell. */
+  field: DesktopRemoteBrowserFocusedField | undefined;
+  /** The view is open. */
+  active: boolean;
   open: boolean;
   phone: boolean;
   onClose(): void;
@@ -270,30 +291,52 @@ export function RemoteKeyboardBar({
    *  to the page in one piece, followed by an Enter key (only the Enter when
    *  the bar is empty). */
   onSend(): void;
+  /** Text was forgotten unsent. */
+  onLost(): void;
   input: PageInput;
 }) {
+  const { plainShown, secretShown, plainRef, secretRef } = useTypingLine({
+    keyboardRef,
+    secretFieldRef,
+    documentId,
+    field,
+    active,
+    input,
+    lost: onLost,
+  });
+  /** The line just left still tells of its focus and composition ending: none of it is typing. */
+  const own =
+    <Event extends SyntheticEvent<PageTypingField>>(handler: (event: Event) => void) =>
+    (event: Event) => {
+      if (event.currentTarget === keyboardRef.current) handler(event);
+      else event.currentTarget.value = '';
+    };
+  const line = {
+    maxLength: 2_000,
+    inputMode: 'text',
+    autoComplete: 'off',
+    autoCorrect: 'off',
+    autoCapitalize: 'none',
+    spellCheck: false,
+    'aria-label': t('Type on page'),
+    placeholder: t('Type into selected page element'),
+    onKeyDown: own(input.onKeyDown),
+    onKeyUp: own(input.onKeyUp),
+    onInput: own(input.onInput),
+    onPaste: own(input.onPaste),
+    onFocus: own(input.onFocus),
+    onBlur: own(input.onBlur),
+    onCompositionStart: own(input.onCompositionStart),
+    onCompositionUpdate: own(input.onCompositionUpdate),
+    onCompositionEnd: own(input.onCompositionEnd),
+  } as const;
   return (
     <div className={`browser-remote-keyboard${phone ? ' is-composer' : ''}`} data-open={open ? 'true' : 'false'}>
-      <textarea
-        ref={keyboardRef}
-        rows={1}
-        maxLength={2_000}
-        inputMode="text"
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        aria-label={t('Type on page')}
-        placeholder={t('Type into selected page element')}
-        onKeyDown={input.onKeyDown}
-        onKeyUp={input.onKeyUp}
-        onInput={input.onInput}
-        onPaste={input.onPaste}
-        onFocus={input.onFocus}
-        onBlur={input.onBlur}
-        onCompositionStart={input.onCompositionStart}
-        onCompositionUpdate={input.onCompositionUpdate}
-        onCompositionEnd={input.onCompositionEnd}
-      />
+      <textarea {...line} ref={plainRef} rows={1} hidden={!plainShown} />
+      {secretShown && (
+        // Invalid while it holds the bar's own character alone, whose dot is then not drawn.
+        <input {...line} ref={secretRef} type="password" pattern={`.*[^${SEND_BAR_SENTINEL}].*`} aria-invalid={false} />
+      )}
       {phone ? (
         <button
           type="button"
@@ -309,6 +352,41 @@ export function RemoteKeyboardBar({
           <X size={16} />
         </button>
       )}
+    </div>
+  );
+}
+
+/** Under the page while it is handed over for a sign-in: the user finishes the
+ *  request from here, without going back to its card. */
+export function RemoteTakeoverRow({ request }: { request: BrowserTakeoverRequest }) {
+  const [answer, setAnswer] = useState<'none' | 'sending' | 'failed' | 'taken'>('none');
+  if (answer === 'taken') return null;
+  const finish = () => {
+    setAnswer('sending');
+    finishBrowserTakeover(request).then(
+      (taken) => setAnswer(taken ? 'taken' : 'failed'),
+      () => setAnswer('failed')
+    );
+  };
+  return (
+    <div className="browser-remote-takeover" aria-busy={answer === 'sending' || undefined}>
+      <span className="browser-remote-takeover-icon" aria-hidden="true">
+        {request.favicon ? <img src={request.favicon} alt="" draggable={false} /> : <Globe strokeWidth={1.5} />}
+      </span>
+      <p aria-live="polite" data-failed={answer === 'failed' || undefined}>
+        {answer === 'failed'
+          ? t('This decision could not be saved. Please try again.')
+          : t("Press Done once you're signed in")}
+      </p>
+      <button
+        type="button"
+        disabled={answer === 'sending'}
+        // The soft keyboard stays: closing it would move the button from under the finger.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={finish}
+      >
+        {t('Done')}
+      </button>
     </div>
   );
 }
@@ -392,6 +470,13 @@ export function RemoteBrowserContent({
   zoomPill: boolean;
 }) {
   const zoomBarVisible = useZoomBarVisible();
+  // The page did not take what was typed, and it is kept nowhere.
+  const actionNotice =
+    actionFailure.includes(BROWSER_INPUT_FOCUS_MOVED) ||
+    actionFailure === REMOTE_WEBRTC_REJECTED_MESSAGE ||
+    actionFailure === BROWSER_TYPING_LOST
+      ? new WordedError(t('Input was not sent.'))
+      : actionFailure;
   useTouchContactReader(contentRef, touch);
   const pointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType !== 'touch') {
@@ -478,7 +563,7 @@ export function RemoteBrowserContent({
       {(actionFailure || (failure && imageUrl)) && (
         <div className="browser-remote-status">
           <ErrorNotice
-            errors={[imageUrl ? failure : '', actionFailure]}
+            errors={[imageUrl ? failure : '', actionNotice]}
             role="status"
             onDismiss={actionFailure ? () => setActionFailure('') : undefined}
           />

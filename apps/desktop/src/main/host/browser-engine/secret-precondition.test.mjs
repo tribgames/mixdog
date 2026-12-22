@@ -7,9 +7,8 @@ import { test } from 'node:test';
 
 import { createSecretInputs } from '../../secret-input.ts';
 import { createBrowserCredentialFill } from '../../browser/credential-autofill.ts';
-import { runSecretFill } from '../../browser/host-agent.ts';
+import { precheckSecretFill, runSecretFill } from '../../browser/host-agent.ts';
 import { createSavedLoginHost } from '../../browser/saved-login-host.ts';
-import { HostRpcError } from '../connection.ts';
 import { createEngineEvents } from './events.ts';
 import { registerInputBatch } from './input-batch.ts';
 import { createLeases } from './lease.ts';
@@ -34,7 +33,7 @@ const FACTS = (pageId) => ({ pageId, seq: 1 });
 /** One page: its guest, its state (document generation, child sessions) and the CDP the fill sends through. */
 function world({ onWorld } = {}) {
   const guest = { url: `${ORIGIN}/login`, getURL: () => guest.url, isDestroyed: () => false };
-  const state = { pageId: 'p1', documentGeneration: 1, cdpSessions: new Map([['c1', {}]]) };
+  const state = { pageId: 'p1', documentGeneration: 1, loadGeneration: 1, cdpSessions: new Map([['c1', {}]]) };
   const sent = [];
   const secrets = new Set();
   const cdp = {
@@ -74,9 +73,9 @@ function host(w, extra = {}) {
   return {
     hostId: 'h',
     pageById: () => w.guest,
+    loadId: () => `p1:${w.state.loadGeneration}`,
     fill: w.fill.fillSecretField,
     assertFree: () => undefined,
-    engine: w.engine,
     ...extra,
   };
 }
@@ -87,6 +86,7 @@ function bound() {
     sessionId: 's1',
     pageId: 'p1',
     document: 'main:L1',
+    loadId: 'p1:1',
     origin: ORIGIN,
     form: 'otp',
     targets: [{ node: 5, type: 'text' }],
@@ -94,49 +94,30 @@ function bound() {
   return registry;
 }
 
-const fillWith = (w, expect, extra) =>
-  runSecretFill(
-    host(w, extra),
-    's1',
-    REQUEST,
-    { value: SECRET, username: '', save: false, expect },
-    undefined,
-    bound()
-  );
+const fillWith = (w, extra) =>
+  runSecretFill(host(w, extra), 's1', REQUEST, { value: SECRET, username: '', save: false }, undefined, bound());
 
 test('a cross-origin navigation between the precheck and the fill refuses it and nothing is typed', async () => {
   const w = world({
     onWorld: ({ guest, state }) => {
-      state.documentGeneration += 1;
+      state.loadGeneration += 1;
       guest.url = 'https://evil.example/';
     },
   });
-  const out = await fillWith(w, { documentId: documentIdOf(w.state) });
+  const out = await fillWith(w);
   assert.deepEqual(out, { text: 'page_changed' });
   assert.ok(!w.sent.includes('Runtime.callFunctionOn'), 'no write reached the page');
 });
 
-test('a same-address reload between the precheck and the fill is refused as document, nothing typed', async () => {
-  const w = world({ onWorld: ({ state }) => (state.documentGeneration += 1) });
-  await assert.rejects(
-    fillWith(w, { documentId: documentIdOf(w.state) }),
-    (e) => e instanceof HostRpcError && e.code === -32010 && e.data.reason === 'document'
-  );
+test('a same-address reload between the precheck and the fill is a changed page, nothing typed', async () => {
+  const w = world({ onWorld: ({ state }) => (state.loadGeneration += 1) });
+  assert.deepEqual(await fillWith(w), { text: 'page_changed' });
   assert.ok(!w.sent.includes('Runtime.callFunctionOn'), 'no write reached the page');
 });
 
-test('a child session that went away refuses the write with childSession', async () => {
-  const w = world({ onWorld: ({ state }) => state.cdpSessions.clear() });
-  await assert.rejects(
-    fillWith(w, { documentId: documentIdOf(w.state), childSessions: ['c1'] }),
-    (e) => e.code === -32010 && e.data.reason === 'childSession'
-  );
-  assert.ok(!w.sent.includes('Runtime.callFunctionOn'));
-});
-
-test('a state that still holds is typed once, and the value is kept for redaction', async () => {
+test('a page that still holds is typed once, and the value is kept for redaction', async () => {
   const w = world();
-  const out = await fillWith(w, { documentId: documentIdOf(w.state), origin: ORIGIN, childSessions: ['c1'] });
+  const out = await fillWith(w);
   assert.deepEqual(out, { text: 'entered' });
   assert.equal(w.sent.filter((m) => m === 'Runtime.callFunctionOn').length, 1);
   assert.ok(w.secrets.has(SECRET));
@@ -145,34 +126,28 @@ test('a state that still holds is typed once, and the value is kept for redactio
 test('the takeover taken meanwhile blocks the write of a bound call', async () => {
   const w = world();
   let free = true;
-  const out = await fillWith(
-    w,
-    { documentId: documentIdOf(w.state) },
-    {
-      assertFree: () => {
-        if (!free) throw new Error('takeover');
-      },
-      fill: (guest, request, signal) => {
-        free = false;
-        return w.fill.fillSecretField(guest, request, signal);
-      },
-    }
-  );
+  const out = await fillWith(w, {
+    assertFree: () => {
+      if (!free) throw new Error('takeover');
+    },
+    fill: (guest, request, signal) => {
+      free = false;
+      return w.fill.fillSecretField(guest, request, signal);
+    },
+  });
   assert.deepEqual(out, { text: 'blocked' });
   assert.ok(!w.sent.includes('Runtime.callFunctionOn'));
 });
 
-test('engine mode refuses a secret fill without expect with -32010 document, nothing typed', async () => {
+test('the precheck answers for the load the request was bound to, not for its address or its interaction state', () => {
   const w = world();
-  await assert.rejects(fillWith(w, undefined), (e) => e.code === -32010 && e.data.reason === 'document');
-  assert.deepEqual(w.sent, []);
-  await assert.rejects(fillWith(w, 'p1:1'), (e) => e.code === -32010);
-});
-
-test('the forward path without an engine lane fills without expect', async () => {
-  const w = world();
-  const out = await fillWith(w, undefined, { engine: undefined });
-  assert.deepEqual(out, { text: 'entered' });
+  const registry = bound();
+  w.state.documentGeneration += 1;
+  w.guest.url = `${ORIGIN}/login#code`;
+  assert.deepEqual(precheckSecretFill(host(w), 's1', REQUEST, registry), { text: 'ready', hostId: 'h' });
+  w.state.loadGeneration += 1;
+  assert.deepEqual(precheckSecretFill(host(w), 's1', REQUEST, registry), { text: 'page_changed' });
+  assert.equal(registry.binding(REQUEST), null, 'the request is over');
 });
 
 test('saved_login_type is refused without expect in engine mode and checked beside the dispatch otherwise', async () => {
@@ -293,7 +268,7 @@ test('after a typed secret and a submit, no engine reply, error, event or transc
   const dir = mkdtempSync(join(tmpdir(), 'engine-secret-'));
   try {
     const w = world();
-    assert.deepEqual(await fillWith(w, { documentId: documentIdOf(w.state) }), { text: 'entered' });
+    assert.deepEqual(await fillWith(w), { text: 'entered' });
     assert.ok(w.secrets.has(SECRET), 'the host remembers the typed value for masking');
 
     const wire = [];

@@ -45,7 +45,7 @@ export function pageOfDocument(documentId: unknown): string {
 }
 
 /**
- * The guard of a secret, vault or saved-login write that came with `expect` (the call's `input.expect`).
+ * The guard of a saved-login write that came with `expect` (the call's `input.expect`).
  * Synchronous throughout: it refuses with -32010 reason `document` when, in engine mode, the call carries no
  * `expect` (it was bound to no state), or when an `expect` cannot be held to a live page; the returned guard
  * throws for the first part of `expect` that no longer holds (session children, https origin and main-frame
@@ -408,8 +408,10 @@ export const BROWSER_SECRET_FILL_FUNCTION = `async function(request, ...targets)
     return { filled: all };
   }
   if (request.form !== 'login') return { filled: await setValue(targets[0], value) };
-  const usernameFilled = request.username && targets[1] ? await setValue(targets[1], request.username) : false;
-  return { filled: await setValue(targets[0], value), usernameFilled };
+  const named = Boolean(request.username && targets[1]) && await setValue(targets[1], request.username);
+  const filled = await setValue(targets[0], value);
+  // The page may take the name back while the password is written.
+  return { filled, usernameFilled: named && targets[1].value === request.username };
 }`;
 
 interface BrowserCredentialFillHost {
@@ -434,11 +436,11 @@ function createIsolatedWorldOpener(cdp: BrowserCdpPort, redactText: BrowserCrede
     bound: { url?: string; document?: string; pin?: boolean; guard?: FillGuard } = {}
   ) {
     signal?.throwIfAborted();
-    const url = bound.url || guest.getURL();
+    const url = bound.url || (bound.guard ? '' : guest.getURL());
     const check = () => {
       signal?.throwIfAborted();
-      if (guest.isDestroyed() || guest.getURL() !== url) throw new BrowserPageChangedError();
-      // The call's own binding (its `expect`), in the same synchronous step as the dispatch that follows.
+      if (guest.isDestroyed() || (url && guest.getURL() !== url)) throw new BrowserPageChangedError();
+      // The caller's own binding, in the same synchronous step as the dispatch that follows.
       bound.guard?.();
     };
     const dispatch = <R>(method: string, params: Record<string, unknown>): Promise<R> => {
@@ -661,7 +663,8 @@ function createSecretFieldFill(
       document: string;
       /** The page address the caller checked (before it read the vault, say). */
       url?: string;
-      /** The call's `expect` (fillGuard), checked before every dispatch: a refusal types nothing. */
+      /** What the caller holds the page to, checked before every dispatch: a refusal types nothing. Given without
+       *  `url`, it answers for the address too, which may then change inside the document. */
       guard?: FillGuard;
     },
     signal?: AbortSignal

@@ -822,6 +822,19 @@ mod tests {
         );
     }
 
+    /// The full action table through the agent's two tools: the core's own and a client's actions are no tool's, however written.
+    #[test]
+    fn a_tool_takes_no_internal_client_or_unlisted_action() {
+        use mixdog_core_api::browser_action;
+        for action in browser_action::INTERNAL.iter().chain(&browser_action::CLIENT).chain(&["saved_login_type", "secret_input", "teleport"]) {
+            for named in [action.to_string(), format!(" {action} "), action.to_uppercase()] {
+                for tool in ["browser", "browser_devtools"] {
+                    assert!(check(tool, json!({"action": named, "input": {}})).is_err(), "{tool} {named}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn action_belongs_to_one_tool() {
         assert_eq!(

@@ -253,7 +253,7 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
   background: var(--mx-surface-plate);
 }
 
-.browser-remote-keyboard textarea {
+.browser-remote-keyboard :is(textarea, input) {
   min-width: 0;
   height: 30px;
   flex: 1;
@@ -267,7 +267,7 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
   font: inherit;
 }
 
-.browser-remote-keyboard textarea:focus {
+.browser-remote-keyboard :is(textarea, input):focus {
   border-color: var(--mx-focus);
 }
 
@@ -283,8 +283,8 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
   box-shadow: var(--mx-composer-edge), var(--mx-composer-lift);
 }
 
-.browser-remote-keyboard.is-composer textarea,
-.browser-remote-keyboard.is-composer textarea:focus {
+.browser-remote-keyboard.is-composer :is(textarea, input),
+.browser-remote-keyboard.is-composer :is(textarea, input):focus {
   height: 28px;
   padding: 2px 12px;
   border: 0;
@@ -298,8 +298,14 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
   letter-spacing: 0;
 }
 
-.browser-remote-keyboard.is-composer textarea::placeholder {
+.browser-remote-keyboard.is-composer :is(textarea, input)::placeholder {
   color: var(--mx-text-faint);
+}
+
+/* Only the bar's own character is in it (remote-send-bar.ts): an empty line. */
+.browser-remote-keyboard input:invalid {
+  color: transparent;
+  caret-color: var(--mx-text);
 }
 
 .browser-remote-keyboard.is-composer .send-button {
@@ -328,6 +334,103 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
   border: 0;
   opacity: 0;
   pointer-events: none;
+}
+
+/* Under the page while it is handed over for a sign-in. */
+.browser-remote-takeover {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  margin: 6px 8px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 18px;
+  background: var(--mx-island-frame);
+  box-shadow:
+    inset 0 0 0 0.5px var(--mx-border),
+    var(--mx-raised);
+}
+
+/* The typing bar's own top margin is the gap between the two. */
+.browser-remote-takeover:has(+ .browser-remote-keyboard) {
+  margin-bottom: 0;
+}
+
+.browser-remote-takeover-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--mx-surface-plate);
+}
+
+.browser-remote-takeover-icon > * {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.browser-remote-takeover > p {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-medium);
+  line-height: var(--mx-line-ui);
+  overflow-wrap: anywhere;
+}
+
+.browser-remote-takeover > p[data-failed] {
+  color: var(--mx-danger);
+}
+
+.browser-remote-takeover > button {
+  min-width: 80px;
+  height: 40px;
+  flex: none;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--mx-accent-bg);
+  color: var(--mx-accent-fg, var(--mx-grey-50));
+  font: inherit;
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-medium);
+}
+
+.browser-remote-takeover > button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-accent-bg) 88%, var(--mx-grey-50));
+}
+
+.browser-remote-takeover > button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 45%, transparent);
+}
+
+.browser-remote-takeover > button:disabled {
+  opacity: var(--mx-op-disabled);
+}
+
+/* A phone on its side with its keyboard up leaves under 200px: the row gives up
+   its frame, and the navigation row its place while the user types, so the page
+   keeps the height it has without the row. */
+.browser-remote-pane:has(> .browser-remote-takeover) {
+  container: browser-remote-pane / size;
+}
+
+@container browser-remote-pane (max-height: 260px) {
+  .browser-remote-takeover {
+    margin-block: 4px 0;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .browser-pane-toolbar:has(~ .browser-remote-keyboard.is-composer :focus) {
+    display: none;
+  }
 }
 
 .browser-remote-touch-dot {
@@ -392,7 +495,7 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
   padding: 7px 8px 7px 10px;
   border: 1px solid color-mix(in srgb, var(--mx-danger) 45%, var(--mx-border-muted));
   border-radius: var(--mx-radius-lg);
-  background: color-mix(in srgb, var(--mx-surface-plate) 92%, transparent);
+  background: var(--mx-popup-bg);
   color: var(--mx-danger);
   box-shadow: var(--mx-floating);
 }

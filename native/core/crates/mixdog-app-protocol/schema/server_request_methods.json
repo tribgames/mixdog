@@ -3044,6 +3044,13 @@
           "type": "string"
         },
         "input": true,
+        "internal": {
+          "description": "Set by the core of the desktop's own PC on an action it asks for itself (a secret's page, a saved login), and never on a command it forwards: the desktop runs such an action only with it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "threadId": {
           "type": [
             "string",

@@ -18,6 +18,7 @@ const guestOf = (extra = {}) => ({
   ...extra,
 });
 const view = { size: { width: 4, height: 3 }, viewport: { width: 2, height: 1 } };
+const field = { id: '1', secret: false };
 
 test('jpegSize reads the start-of-frame marker and rejects non-JPEG data', () => {
   const sof = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 20, 0, 30, 3, 0, 0, 0, 0, 0, 0]);
@@ -34,11 +35,12 @@ test('viewportKey and sizeKey name what restarts a screencast', () => {
 });
 
 test('buildFrame falls back to about:blank and includes only present facts', () => {
-  const frame = buildFrame({}, 's', 35, guestOf(), 'doc', view, undefined);
+  const frame = buildFrame({}, 's', 35, guestOf(), 'doc', view, undefined, field);
   assert.equal(frame.frameId, 'rbf_z');
   assert.equal(frame.url, 'about:blank');
   assert.equal(frame.canGoBack, true);
   assert.deepEqual([frame.width, frame.height, frame.viewportWidth, frame.viewportHeight], [4, 3, 2, 1]);
+  assert.deepEqual(frame.focusedField, field);
   for (const key of ['tabs', 'dialog', 'image']) assert.equal(key in frame, false);
   const full = buildFrame(
     { tabs: { list: () => [{ id: 't' }] }, dialog: () => ({ id: 'd' }) },
@@ -47,18 +49,20 @@ test('buildFrame falls back to about:blank and includes only present facts', () 
     guestOf(),
     'doc',
     view,
-    { mimeType: 'image/jpeg', data: 'x' }
+    { mimeType: 'image/jpeg', data: 'x' },
+    field
   );
   assert.deepEqual([full.tabs, full.dialog, full.image.data], [[{ id: 't' }], { id: 'd' }, 'x']);
 });
 
 test('frameSignature changes with the picture and the page facts', () => {
   const guest = guestOf();
-  const base = frameSignature({}, 's', guest, 'doc', view);
-  assert.equal(frameSignature({}, 's', guest, 'doc', view), base);
-  assert.notEqual(frameSignature({}, 's', guest, 'doc', { ...view, size: { width: 9, height: 3 } }), base);
-  assert.notEqual(frameSignature({}, 's', guestOf({ getTitle: () => 'U' }), 'doc', view), base);
-  assert.notEqual(frameSignature({ dialog: () => ({ id: 'd' }) }, 's', guest, 'doc', view), base);
+  const base = frameSignature({}, 's', guest, 'doc', view, field);
+  assert.equal(frameSignature({}, 's', guest, 'doc', view, { ...field }), base);
+  assert.notEqual(frameSignature({}, 's', guest, 'doc', { ...view, size: { width: 9, height: 3 } }, field), base);
+  assert.notEqual(frameSignature({}, 's', guestOf({ getTitle: () => 'U' }), 'doc', view, field), base);
+  assert.notEqual(frameSignature({ dialog: () => ({ id: 'd' }) }, 's', guest, 'doc', view, field), base);
+  assert.notEqual(frameSignature({}, 's', guest, 'doc', view, { ...field, secret: true }), base);
 });
 
 test('schedulePublish sends the newest frame once and holds the next until the service is free', async (t) => {

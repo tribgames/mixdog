@@ -169,14 +169,34 @@ impl GateWidenCards {
             ApprovalResolution::Interrupted { .. } | ApprovalResolution::Cancelled { .. } | ApprovalResolution::Withdrawn { .. } => CardOutcome::Settled(None),
         }
     }
+
+    /// Asks on the calling turn's approval gate. A setup call no turn's tool made has none.
+    async fn settle(ask: impl FnOnce(mixdog_protocol::ToolCallId) -> ApprovalAsk + Send) -> CardOutcome {
+        let Some(approvals) = mixdog_tools::orch::service::call_approvals() else { return CardOutcome::NoHook };
+        let ask = ask(approvals.call_id);
+        Self::outcome(approvals.gate.request(ask).await)
+    }
+
+    /// Asks once, with nothing remembered, whether this setup call may run.
+    pub(super) async fn confirm(args: &Value, reason: String) -> CardOutcome {
+        Self::settle(|call_id| ApprovalAsk {
+            kind: ApprovalKind::Tool,
+            call_id: Some(call_id),
+            tool: Some("setup".to_owned()),
+            action_kind: None,
+            payload: json!({ "name": "setup", "kind": "approval", "args": args, "reason": reason, "remember": ["once"] }),
+            reason: Some(reason),
+            remember: Vec::new(),
+            expires_after: None,
+        })
+        .await
+    }
 }
 
 #[async_trait]
 impl WidenCards for GateWidenCards {
     async fn ask(&self, _: &mixdog_protocol::ThreadId, card: &WidenCard) -> CardOutcome {
-        // A setup call no turn's tool made has no approval hook.
-        let Some(approvals) = mixdog_tools::orch::service::call_approvals() else { return CardOutcome::NoHook };
-        Self::outcome(approvals.gate.request(Self::ask(card, approvals.call_id)).await)
+        Self::settle(|call_id| Self::ask(card, call_id)).await
     }
 }
 

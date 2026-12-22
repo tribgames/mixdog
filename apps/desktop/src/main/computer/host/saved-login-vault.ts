@@ -3,10 +3,10 @@
  * Browser Use's own API over the same sealed file: an account resolves the
  * way the browser's `fill savedAccount` resolves it (profile-import.ts
  * useCredentialByAccount: the exact username or its masked label, for the
- * page's origin only, a miss naming the stored masked labels).
+ * page's site only, a miss naming the stored masked labels).
  */
 import { app, session } from 'electron';
-import { maskedCredentialLabel, secureOrigin } from '../../browser/credential-vault';
+import { exactOrigin, maskedCredentialLabel } from '../../browser/credential-vault';
 import { BrowserProfileImportService } from '../../browser/profile-import';
 import type { SavedLoginField, SavedLoginValue, SavedLoginVault } from './saved-login';
 
@@ -25,7 +25,7 @@ export function createSavedLoginVault(): SavedLoginVault {
         username: credential.username,
         password: field === 'password' ? credential.password : '',
       }));
-      const origin = secureOrigin(url);
+      const origin = exactOrigin(url);
       const label = maskedCredentialLabel(login.username);
       return { value: field === 'password' ? login.password : login.username, label, origin };
     },

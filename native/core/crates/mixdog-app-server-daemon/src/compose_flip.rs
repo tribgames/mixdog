@@ -3269,7 +3269,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // session's backend go through it.
     let takeover_holds: Arc<dyn mixdog_core_session::session::secret_input::TakeoverHolds> = Arc::new(crate::late_session::LateHolds(late.clone()));
     let human_only = Arc::new(mixdog_core_session::session::secret_input::HumanOnlyLock::new(takeover_holds.clone()));
-    // The core's takeover owner (the engine's `TakeoverPort`, `takeover/ready`): the takeover card and the sign-in window ask it whether the person may act.
+    // The core's takeover owner (the engine's `TakeoverPort`, `takeover/ready`): the takeover card asks it whether the person may act.
     let takeover = Arc::new(crate::takeover_port::CoreTakeover::new(takeover_holds.clone()).with_computer_drain(human_only.clone()));
     // The human-only holds of the core's own cards (review-SINGLETONS-CORE: the Browser Use approval only); the browser engine's
     // approval port takes one for a card's life.
@@ -5276,7 +5276,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     builder.register(page_documents)?;
     builder.register(secret.service.clone())?; // `approval/provideSecret`: the same `SecretSlots` as `SecretFill`
     builder.register(Arc::new(mixdog_core_session::session::secret_input::HumanOnlyService::new(human_only)))?; // `host/humanOnly/*`: the desktop's holds on the one human-only lock
-    builder.register(Arc::new(crate::takeover_port::TakeoverReadyService::new(takeover.clone()).with_secret_slots(secret.slots.clone())))?; // `takeover/ready`: the takeover card and the sign-in window ask whether the person may act
+    builder.register(Arc::new(crate::takeover_port::TakeoverReadyService::new(takeover.clone()).with_secret_slots(secret.slots.clone())))?; // `takeover/ready`: the takeover card asks whether the person may act
     builder.register(Arc::new(crate::statusline_port::StatuslineService::new(
         b.data_dir.clone(),
         crate::statusline_port::StatuslineService::claude_config_dir(&|name| (b.env)(name).map(std::ffi::OsString::from), std::env::home_dir()),

@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { DesktopBrowserPageIdentity } from '../shared/contract';
+import { subscribeRemoteReturn } from './remote-connection-state';
 
 const ENTRY_LIMIT = 300;
 
@@ -14,6 +15,7 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 let unsubscribeChanges: (() => void) | null = null;
+let unsubscribeReturn: (() => void) | null = null;
 
 function originOf(url: string): string | null {
   try {
@@ -35,7 +37,9 @@ function request(url: string, entry: Entry): void {
       entry.identity = identity ?? null;
       for (const listener of entry.listeners) listener();
     },
-    () => undefined
+    () => {
+      if (generation === entry.generation) entry.requested = false;
+    }
   );
 }
 
@@ -49,6 +53,15 @@ function watchChanges(): void {
       if (entry.listeners.size) request(url, entry);
       else entry.requested = false;
     }
+  });
+}
+
+/** On a paired device a read is lost with the link, and before the first connection there is nothing to ask: both are asked once
+ *  the PC can be reached. */
+function watchReturn(): void {
+  unsubscribeReturn ??= subscribeRemoteReturn(() => {
+    watchChanges();
+    for (const [url, entry] of entries) if (!entry.requested && entry.listeners.size) request(url, entry);
   });
 }
 
@@ -70,6 +83,7 @@ function subscribe(url: string, listener: () => void, preview: boolean): () => v
   const entry = entryFor(url);
   entry.listeners.add(listener);
   watchChanges();
+  watchReturn();
   if (preview && !entry.preview) {
     entry.preview = true;
     entry.requested = false;
@@ -80,7 +94,8 @@ function subscribe(url: string, listener: () => void, preview: boolean): () => v
 
 /** What the in-app browser recorded for `url`; null until (and unless) known.
  *  `preview` (page cards only): a page without a screenshot gets its own
- *  link-preview image, which arrives later as a change. */
+ *  link-preview image, which arrives later as a change; only this PC's own
+ *  window may ask for one. */
 export function useBrowserPageIdentity(
   url: string | undefined,
   options: { preview?: boolean } = {}
@@ -102,5 +117,7 @@ export function useBrowserSiteFavicon(url: string | undefined): string | undefin
 export function resetBrowserPageIdentityCache(): void {
   unsubscribeChanges?.();
   unsubscribeChanges = null;
+  unsubscribeReturn?.();
+  unsubscribeReturn = null;
   entries.clear();
 }

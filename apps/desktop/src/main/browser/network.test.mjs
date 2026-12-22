@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { BrowserNetworkLedger } from './network.ts';
+import { BrowserNetworkLedger, InflightRequestTypes } from './network.ts';
 import { formatNetworkHeaders } from './network-report.ts';
 import { BrowserConsoleLedger } from './console.ts';
 import {
@@ -55,6 +55,25 @@ test('browser network ledger records request, response, timing, and filters', ()
     ['r1']
   );
   assert.equal(ledger.list({ resourceTypes: ['image'] }).total, 0);
+});
+
+test("the method of the page's own documents is kept after they loaded, by address", () => {
+  const types = new InflightRequestTypes();
+  const load = (requestId, url, method, { type = 'Document', sessionId } = {}) => {
+    types.follow('Network.requestWillBeSent', { requestId, type, request: { url, method } }, sessionId);
+    types.follow('Network.loadingFinished', { requestId }, sessionId);
+  };
+  load('1', 'https://a.test/login', 'GET');
+  load('2', 'https://a.test/api', 'POST', { type: 'XHR' });
+  load('3', 'https://frame.test/', 'POST', { sessionId: 'frame-1' });
+  assert.equal(types.size, 0);
+  assert.equal(types.documentMethod('https://a.test/login#top'), 'GET');
+  assert.equal(types.documentMethod('https://a.test/api'), '', 'not a document');
+  assert.equal(types.documentMethod('https://frame.test/'), '', "not the page's own");
+  load('4', 'https://a.test/login', 'POST');
+  assert.equal(types.documentMethod('https://a.test/login'), 'POST', 'the latest one counts');
+  for (let index = 0; index < 60; index += 1) load(`n${index}`, `https://a.test/${index}`, 'GET');
+  assert.equal(types.documentMethod('https://a.test/login'), '', 'the oldest go');
 });
 
 test('a request reports the headers actually sent, not only the provisional ones', () => {

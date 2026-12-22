@@ -7,9 +7,9 @@ import { type FillEngine, fillGuard, pageOfDocument } from './credential-autofil
  *
  * - `saved_login_admit {turn_id}`: the core accepted a fill of this session's agent turn. Answers whether
  *   Auto login is on; an off setting admits nothing.
- * - `saved_login_value {turn_id, origin, account, field}`: the exact-origin vault lookup of the account's
- *   username or password (the way `fill savedAccount` resolves it: for that origin only, a miss naming only
- *   masked labels). Refused unless the fill was admitted and Auto login is still on.
+ * - `saved_login_value {turn_id, origin, account, field}`: the vault lookup of the account's username or
+ *   password for that origin's site (the way `fill savedAccount` resolves it, a miss naming only masked labels);
+ *   the answer names the exact origin asked for. Refused unless the fill was admitted and Auto login is still on.
  * - `saved_login_check {turn_id, window_id, account, field}` / `saved_login_type {turn_id, window_id, account, field,
  *   text, expected}`: one worker step of the fill (Windows UIA: prove the browser window and its field, then write
  *   the value once), run through the computer host's own dispatch so its authorization, policy and last Auto login
@@ -42,7 +42,7 @@ export interface SavedLoginHostDeps {
   /** The engine lane's view of the pages; absent without the lane (a write then has no `expect` to hold to). */
   engine?: FillEngine;
   /** credential-vault.ts's pure text rules, loaded when first needed (that module needs Electron). */
-  text: () => Promise<{ secureOrigin(value: string): string; maskedCredentialLabel(username: string): string }>;
+  text: () => Promise<{ exactOrigin(value: string): string; maskedCredentialLabel(username: string): string }>;
 }
 
 /** The computer host: runs one `fill_saved_login` worker step and answers the worker's response. */
@@ -157,8 +157,8 @@ export function createSavedLoginHost(deps: SavedLoginHostDeps) {
         throw new Error('saved_login_unavailable: Auto login is off in Settings (인증 관리); no input was sent');
       }
       const { field, account } = fieldAndAccount(input);
-      const { secureOrigin, maskedCredentialLabel } = await deps.text();
-      const origin = secureOrigin(String(input.origin || ''));
+      const { exactOrigin, maskedCredentialLabel } = await deps.text();
+      const origin = exactOrigin(String(input.origin || ''));
       if (!origin)
         throw new Error('saved_login_unavailable: the page origin is not a secure origin; no input was sent');
       // biome-ignore lint/correctness/useHookAtTopLevel: useCredentialByAccount is a vault method in the main process, not a React hook

@@ -34,7 +34,8 @@ const PERMISSION_PANES: Record<DesktopComputerPermissionPane, string> = {
 export function pcAccessRowOf(readiness: PcAccessReadiness): DesktopPcAccessReadiness {
   if (!readiness.supported) return { state: 'unavailable' };
   if (readiness.otherUser) return { state: 'other-user' };
-  if (!readiness.installed || readiness.outdated) return { state: 'not-installed' };
+  if (readiness.outdated) return { state: 'outdated' };
+  if (!readiness.installed) return { state: 'not-installed' };
   if (readiness.owed.unknown > 0) return { state: 'revocations-unknown' };
   return { state: readiness.needsEnroll ? 'needs-enroll' : 'ready' };
 }

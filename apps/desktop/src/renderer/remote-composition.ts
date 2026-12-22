@@ -1,15 +1,18 @@
 import { useMemo, useRef, type CompositionEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import type { PageTypingField } from './use-browser-page-input';
 
 type CompositionHandlers = {
-  onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void;
-  onInput(event: FormEvent<HTMLTextAreaElement>): void;
-  onCompositionStart(event: CompositionEvent<HTMLTextAreaElement>): void;
-  onCompositionUpdate(event: CompositionEvent<HTMLTextAreaElement>): void;
-  onCompositionEnd(event: CompositionEvent<HTMLTextAreaElement>): void;
+  onKeyDown(event: KeyboardEvent<PageTypingField>): void;
+  onInput(event: FormEvent<PageTypingField>): void;
+  onCompositionStart(event: CompositionEvent<PageTypingField>): void;
+  onCompositionUpdate(event: CompositionEvent<PageTypingField>): void;
+  onCompositionEnd(event: CompositionEvent<PageTypingField>): void;
+  clear(line: PageTypingField): void;
+  moveLine(to: PageTypingField, text: string): void;
 };
 
 /** `finish()` commits a running composition to the page and ends the IME's. */
-export function createCompositionFinisher(field: () => HTMLTextAreaElement | null) {
+export function createCompositionFinisher(field: () => PageTypingField | null) {
   let composing = false;
   let text = '';
   /** What was committed for the IME; its own commit of it is an echo. */
@@ -18,11 +21,11 @@ export function createCompositionFinisher(field: () => HTMLTextAreaElement | nul
     wrap<T extends CompositionHandlers>(input: T): T {
       return {
         ...input,
-        onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => {
+        onKeyDown: (event: KeyboardEvent<PageTypingField>) => {
           if (event.nativeEvent.keyCode !== 229) echo = null;
           input.onKeyDown(event);
         },
-        onInput: (event: FormEvent<HTMLTextAreaElement>) => {
+        onInput: (event: FormEvent<PageTypingField>) => {
           if (echo !== null && !composing) {
             const value = event.currentTarget.value;
             const committed = echo;
@@ -34,25 +37,34 @@ export function createCompositionFinisher(field: () => HTMLTextAreaElement | nul
           }
           input.onInput(event);
         },
-        onCompositionStart: (event: CompositionEvent<HTMLTextAreaElement>) => {
+        onCompositionStart: (event: CompositionEvent<PageTypingField>) => {
           composing = true;
           text = '';
           echo = null;
           input.onCompositionStart(event);
         },
-        onCompositionUpdate: (event: CompositionEvent<HTMLTextAreaElement>) => {
+        onCompositionUpdate: (event: CompositionEvent<PageTypingField>) => {
           // The IME still updating a composition already committed.
           if (!composing) return;
           text = event.data;
           input.onCompositionUpdate(event);
         },
-        onCompositionEnd: (event: CompositionEvent<HTMLTextAreaElement>) => {
+        onCompositionEnd: (event: CompositionEvent<PageTypingField>) => {
           if (!composing) {
             event.currentTarget.value = '';
             return;
           }
           composing = false;
           input.onCompositionEnd(event);
+        },
+        clear: (line: PageTypingField) => {
+          composing = false;
+          input.clear(line);
+        },
+        moveLine: (to: PageTypingField, held: string) => {
+          composing = false;
+          echo = null;
+          input.moveLine(to, held);
         },
       };
     },
@@ -67,7 +79,7 @@ export function createCompositionFinisher(field: () => HTMLTextAreaElement | nul
       input.onCompositionEnd({
         data: text,
         currentTarget: element,
-      } as unknown as CompositionEvent<HTMLTextAreaElement>);
+      } as unknown as CompositionEvent<PageTypingField>);
       if (document.activeElement === element) {
         // Focus leaving the textarea ends the IME's composition (its commit is
         // the echo above); focusing it again keeps the keyboard where it was.
@@ -80,7 +92,7 @@ export function createCompositionFinisher(field: () => HTMLTextAreaElement | nul
 
 export function useCompositionFinisher<T extends CompositionHandlers>(
   input: T,
-  field: RefObject<HTMLTextAreaElement | null>
+  field: RefObject<PageTypingField | null>
 ): { handlers: T; finish(): void } {
   const finisher = useMemo(() => createCompositionFinisher(() => field.current), [field]);
   const inputRef = useRef(input);

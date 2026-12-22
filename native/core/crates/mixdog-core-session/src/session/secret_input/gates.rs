@@ -71,6 +71,15 @@ pub(crate) fn takeover_hold<'a>(asks: impl Iterator<Item = (ApprovalId, &'a Appr
     hold
 }
 
+/// What a browser sign-in secret answered "I'll do it" holds until its takeover card is open: the session's browser, with no card
+/// to name yet.
+pub(crate) fn handover_hold(secret_ask: &ApprovalAsk) -> TakeoverHold {
+    let secret = secret_ask.payload.get("secret");
+    let field = |key: &str| secret.and_then(|secret| secret.get(key)).cloned();
+    let page = serde_json::json!({ "purpose": "login", "url": field("url").or_else(|| field("origin")), "target": field("target") });
+    TakeoverHold { held: true, step: Some(takeover_step(Some(&page))), ..TakeoverHold::default() }
+}
+
 /// `takeoverStep` (`takeover-gate.ts`) of a screen takeover: a sign-in's site, else its target, else
 /// its instructions, on one line and cut to 160 characters.
 fn takeover_step(takeover: Option<&Value>) -> String {
@@ -216,6 +225,14 @@ mod tests {
         let card = ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "target": "the captcha" } }));
         let hold = takeover_hold(std::iter::once((ApprovalId(3), &card)));
         assert_eq!((hold.screen, hold.step.as_deref(), hold.id), (None, Some("step \"the captcha\""), Some(card_id("3"))));
+    }
+
+    #[test]
+    fn a_secret_being_taken_over_holds_the_browser_named_by_its_site() {
+        let secret = |page: Value| handover_hold(&ask(json!({ "kind": "secret", "secret": page })));
+        let named = secret(json!({ "surface": "browser", "origin": "https://a.com", "url": "https://login.a.com/in" }));
+        assert_eq!(named, TakeoverHold { held: true, step: Some("sign-in on login.a.com".to_owned()), ..TakeoverHold::default() });
+        assert_eq!(secret(json!({ "surface": "browser", "origin": "https://a.com" })).step.as_deref(), Some("sign-in on a.com"));
     }
 
     /// The hold is named by the id the takeover card shows (the card's `takeover/ready` asks with it), not by the server

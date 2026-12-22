@@ -6,9 +6,9 @@ import {
   type DesktopBrowserViewportConfig,
   type DesktopCookieAutoImportRequest,
 } from '../shared/contract';
+import type { DesktopBrowserTakeoverOpenResult } from '../shared/contract-browser';
 import { requiredSessionId } from './desktop-state';
 import type { BrowserHost } from './browser/host-types';
-import type { BrowserLoginPopup } from './browser/login-popup';
 import { normalizeSignedInSite } from './browser/signed-in-site-name';
 import type { IpcHandle as Handle } from './ipc';
 import { normalizeBrowserPageControl } from '../shared/browser-page-control';
@@ -54,18 +54,15 @@ export type BrowserIpcHost = Pick<
   ) => MaybePromise<ReturnType<BrowserHost['browserPageIdentity']>>;
 };
 
-export type BrowserLoginIpcHost = {
-  open: (
-    ...args: Parameters<BrowserLoginPopup['open']>
-  ) => MaybePromise<Awaited<ReturnType<BrowserLoginPopup['open']>>>;
-  status: (...args: Parameters<BrowserLoginPopup['status']>) => MaybePromise<ReturnType<BrowserLoginPopup['status']>>;
-};
+export interface BrowserTakeoverIpcHost {
+  open(sessionId: string, id: string): Promise<DesktopBrowserTakeoverOpenResult>;
+}
 
 interface BrowserIpcOptions {
   handle: Handle;
   browserHost?: BrowserIpcHost;
-  /** Login takeovers' sign-in windows (browser/login-popup.ts). */
-  browserLogin?: BrowserLoginIpcHost;
+  /** Shows the page an open takeover hands over (takeover-state.ts). */
+  browserTakeovers?: BrowserTakeoverIpcHost;
   /** Resolves an in-app browser approval dialog (defaults to lazily loading `browser/approval-dialog`). */
   decideApproval?: (sender: WebContents, id: unknown, decision: unknown, reason: unknown) => MaybePromise<void>;
 }
@@ -121,6 +118,11 @@ function normalizeVaultLoginInput(value: unknown): {
   };
 }
 
+function requiredTakeoverId(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 1_024) throw new TypeError('Takeover id is invalid.');
+  return value;
+}
+
 /** A pane rectangle in shell CSS pixels, or null to park the page. */
 function nativeRect(value: unknown): { x: number; y: number; width: number; height: number } | null {
   if (value === null) return null;
@@ -150,7 +152,8 @@ function requiredGuestId(value: unknown): number {
   return Number(value);
 }
 
-export function registerBrowserIpc({ handle, browserHost, browserLogin, decideApproval }: BrowserIpcOptions): void {
+export function registerBrowserIpc(options: BrowserIpcOptions): void {
+  const { handle, browserHost, browserTakeovers, decideApproval } = options;
   // Main-tab page ids are unique per tab instance. Once released, a late frame
   // or control request (still queued in the renderer, or already awaiting page
   // creation) must not recreate the page, so the id stays closed.
@@ -368,20 +371,11 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin, decideAp
   handle(DESKTOP_IPC.browserLinkedSignInDelete, (_event, id) =>
     host('Saved logins').browserLinkedSignInDelete(requiredVaultLoginId(id, 'Linked sign-in'))
   );
-  // A login takeover's sign-in window: only the takeover this PC saw for that
-  // session (its page comes from the session state, never from the caller).
-  const loginWindows = (sessionId: unknown, id: unknown) => {
-    if (!browserLogin) throw new Error('Browser sign-in is unavailable in this app surface.');
-    if (typeof id !== 'string' || !id || id.length > 1_024) throw new TypeError('Takeover id is invalid.');
-    return { login: browserLogin, sessionId: requiredSessionId(sessionId), id };
-  };
-  handle(DESKTOP_IPC.browserLoginOpen, (_event, sessionId, id) => {
-    const target = loginWindows(sessionId, id);
-    return target.login.open(target.sessionId, target.id);
-  });
-  handle(DESKTOP_IPC.browserLoginStatus, (_event, sessionId, id) => {
-    const target = loginWindows(sessionId, id);
-    return target.login.status(target.sessionId, target.id);
+  // Only a takeover this PC has open for that session: its page and address come
+  // from the core's request, never from the caller.
+  handle(DESKTOP_IPC.browserTakeoverOpen, (_event, sessionId, id) => {
+    if (!browserTakeovers) throw new Error('Browser sign-in is unavailable in this app surface.');
+    return browserTakeovers.open(requiredSessionId(sessionId), requiredTakeoverId(id));
   });
   handle(DESKTOP_IPC.browserPageIdentity, (_event, url, preview) => {
     if (typeof url !== 'string' || url.length > 4096) throw new TypeError('Browser page address is invalid.');

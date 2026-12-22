@@ -573,7 +573,7 @@ pub async fn fill_saved_login(command: &Value, logins: &dyn SavedLogins, worker:
         .value(&origin, &account, available.field)
         .await
         .map_err(|message| format!("saved_login_unavailable: {}; no input was sent", error_text(&message)))?;
-    // The worker's origin and the vault's (secureOrigin) must agree exactly.
+    // The worker's origin and the vault's (exactOrigin) must agree exactly.
     if saved.origin != origin {
         return Err("saved_login_refused: the page origin could not be matched exactly to the saved login; no input was sent".to_owned());
     }

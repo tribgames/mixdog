@@ -96,6 +96,11 @@ function createBrowserHostRemoteControl(options: {
   onStreamedPageChanged?: (sessionId: string) => void;
 }) {
   const { state, cdp, leave, urls } = options;
+  const userTakesPage = createUserTakesPage({
+    sessionIdForGuest: (guest) => options.sessions.sessionIdForGuest(guest),
+    claimPage: options.lifecycle.claimPage,
+    retain: options.retainGuest,
+  });
   return createBrowserRemoteControl(
     {
       geometryChanged: options.remoteMedia?.geometryChanged,
@@ -114,11 +119,10 @@ function createBrowserHostRemoteControl(options: {
         options.display.setRemoteViewing(sessionId, active);
         options.sendToRenderer(DESKTOP_IPC.browserRemoteViewerChanged, { sessionId, active });
       },
-      onUserControl: createUserTakesPage({
-        sessionIdForGuest: (guest) => options.sessions.sessionIdForGuest(guest),
-        claimPage: options.lifecycle.claimPage,
-        retain: options.retainGuest,
-      }),
+      onUserControl: (guest, acts) => {
+        userTakesPage(guest);
+        if (acts) state.personActed(guest);
+      },
       leave,
       assertResolvedUrlAllowed: urls.assertResolvedUrlAllowed,
       dispatchPageInput: createPageInputDispatcher({

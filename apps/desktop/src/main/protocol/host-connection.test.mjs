@@ -52,7 +52,7 @@ async function handshake(conn, instance = 's1') {
 }
 
 /** The desktop's host connection and browser command host over a scripted core. The runner answers `snapshot`, runs `wait`
- *  until its signal aborts, and runs `hang` until the test settles it, whatever its signal says (a command still settling). */
+ *  until its signal aborts, and runs `upload` until the test settles it, whatever its signal says (a command still settling). */
 async function browserHost() {
   const net = new MockNetwork();
   const served = (async () => {
@@ -80,9 +80,9 @@ async function browserHost() {
     {
       execute: (command, signal) => {
         signals.push(signal);
-        if (command.action === 'hang') return new Promise((resolve) => hanging.push(resolve));
-        if (command.action === 'big') return Promise.resolve({ text: 'x'.repeat(300_000) });
-        if (command.action === 'bigerror') return Promise.reject(new Error(`evaluate threw: ${'e'.repeat(300_000)}`));
+        if (command.action === 'upload') return new Promise((resolve) => hanging.push(resolve));
+        if (command.action === 'read') return Promise.resolve({ text: 'x'.repeat(300_000) });
+        if (command.action === 'evaluate') return Promise.reject(new Error(`evaluate threw: ${'e'.repeat(300_000)}`));
         if (command.action !== 'wait') return Promise.resolve({ text: 'ok' });
         return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
       },
@@ -123,7 +123,7 @@ test('a browser command the core gave up is aborted here and unanswered; an answ
 test("a restarted core's resolved frame ends its own command, not the old connection's one under the same id", async () => {
   const { net, connection, conn, signals, hanging } = await browserHost();
   try {
-    conn.serverSend(command('host-1', 'hang'));
+    conn.serverSend(command('host-1', 'upload'));
     await turns();
     assert.equal(signals.length, 1);
     conn.serverClose(1006);
@@ -152,7 +152,7 @@ test("a restarted core's resolved frame ends its own command, not the old connec
 test('an answer or request over the inbound frame limit is never sent: the answer becomes an error, the link stays up', async () => {
   const { connection, conn } = await browserHost();
   try {
-    conn.serverSend(command('host-1', 'big'));
+    conn.serverSend(command('host-1', 'read'));
     const answer = JSON.parse(await within(conn.nextSent(), 'the error answer'));
     assert.equal(answer.id, 'host-1');
     assert.equal(answer.result, undefined);
@@ -164,7 +164,7 @@ test('an answer or request over the inbound frame limit is never sent: the answe
     assert.ok(JSON.stringify(answer).length < 1000);
 
     // An error answer is an answer too: one whose message does not fit is replaced by a small one, not dropped.
-    conn.serverSend(command('host-3', 'bigerror'));
+    conn.serverSend(command('host-3', 'evaluate'));
     const failed = JSON.parse(await within(conn.nextSent(), 'the replacement error'));
     assert.equal(failed.id, 'host-3');
     assert.equal(failed.error.code, -32000);
@@ -209,7 +209,7 @@ test('a request nobody here serves is answered -32601; a served one is unaffecte
 test('a reply is dropped when the client was replaced while the handler ran', async () => {
   const { net, connection, conn, hanging } = await browserHost();
   try {
-    conn.serverSend(command('host-1', 'hang'));
+    conn.serverSend(command('host-1', 'upload'));
     await turns();
     conn.serverClose(1006);
     const next = await within(net.accept(), 'the client to reconnect');

@@ -111,7 +111,7 @@ function build(overrides = {}) {
       runner: {
         execute: async (command, signal) => {
           calls.executed.push(command);
-          if (command.action === 'boom') throw new Error('failed at https://u:secret@x.test/');
+          if (command.action === 'evaluate') throw new Error('failed at https://u:secret@x.test/');
           if (command.action === 'wait')
             await new Promise((_resolve, reject) =>
               signal.addEventListener('abort', () => reject(new Error('aborted')))
@@ -231,7 +231,7 @@ test('a browser command runs on the thread as session and answers the tool resul
 test('a failing command is an error with the message redacted', async () => {
   const { wire } = build();
   await assert.rejects(
-    wire.call('host/browser/command', { action: 'boom', threadId: 't' }),
+    wire.call('host/browser/command', { action: 'evaluate', threadId: 't' }),
     (error) => error.code === -32000 && !error.message.includes('secret')
   );
   assert.throws(
@@ -258,8 +258,13 @@ test('an abandoned command aborts and a closed claimed connection stops the brow
     },
   ]);
   await host.publishRemoteTabs([]);
-  assert.equal(wire.sent.requests[3][1].key, 'visualize', 'the visualize state follows the claim');
-  assert.deepEqual(wire.sent.requests[4], ['host/state/set', { key: 'browserTabs', value: { tabs: [] } }]);
+  assert.deepEqual(
+    wire.sent.requests[3][1],
+    { key: 'loginTakeover', value: {} },
+    'no hand-over of an earlier run stays'
+  );
+  assert.equal(wire.sent.requests[4][1].key, 'visualize', 'the visualize state follows the claim');
+  assert.deepEqual(wire.sent.requests[5], ['host/state/set', { key: 'browserTabs', value: { tabs: [] } }]);
   const abort = new AbortController();
   const pending = wire.call('host/browser/command', { action: 'wait', threadId: 't' }, abort.signal);
   abort.abort();
@@ -283,6 +288,34 @@ test('PC dialog marks publish as ids only, are restored on claim, and clear with
     marks.map(([, params]) => params.value),
     [[], ['s1'], ['s1'], []]
   );
+});
+
+test('open sign-in hand-overs are published for every client, restored on claim, and cleared with the last one', async () => {
+  const { wire, host } = build();
+  const takeovers = () =>
+    wire.sent.requests
+      .filter(([method, params]) => method === 'host/state/set' && params.key === 'loginTakeover')
+      .map(([, params]) => params.value);
+  await host.claim();
+  await flush();
+  const refused = { s1: { id: 'itm_1', opened: true, refusedProvider: 'Google' } };
+  host.reports.loginTakeovers({ s1: { id: 'itm_1', opened: false } });
+  await flush();
+  // Told in one breath: the core gets the last of them last, whatever was in between.
+  host.reports.loginTakeovers({ s1: { id: 'itm_1', opened: true } });
+  host.reports.loginTakeovers({ s1: { id: 'itm_1', opened: true, tabGone: true } });
+  host.reports.loginTakeovers(refused);
+  await flush();
+  assert.deepEqual(takeovers().slice(0, 2), [{}, { s1: { id: 'itm_1', opened: false } }]);
+  assert.deepEqual(takeovers().at(-1), refused);
+  const before = takeovers().length;
+  wire.close();
+  await host.claim();
+  await flush();
+  assert.deepEqual(takeovers().slice(before), [refused]);
+  host.reports.loginTakeovers({});
+  await flush();
+  assert.deepEqual(takeovers().at(-1), {});
 });
 
 test('view frames start the lease, send X17 JPEG frames only while viewed, and stop on off', async () => {

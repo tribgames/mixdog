@@ -448,7 +448,7 @@ async function verifyPartialCookieFailureReport(fixture: ImportFixture, partitio
     (update) => partialProgress.push(update)
   );
   assert.equal(partial.counts.cookies, 1);
-  assert.match(partial.errors.cookies || '', /2 failed/);
+  assert.match(partial.errors.cookies || '', /1 failed, 1 skipped/);
   assert.match(partial.errors.cookies || '', /1 decryption/);
   assert.equal(partialProgress.at(-1)?.state, 'failed');
   assert.equal(partialProgress.at(-1)?.count, 1);

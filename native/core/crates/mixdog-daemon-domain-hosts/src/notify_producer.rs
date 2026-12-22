@@ -1152,6 +1152,10 @@ impl Notifier {
         if key == previous {
             return;
         }
+        // The person's own answer to a card opened this one: they were told of the first.
+        if approval.get("takeover").and_then(|takeover| takeover.get("suppressNotify")) == Some(&Value::Bool(true)) {
+            return;
+        }
         self.tell_wait(session_id, approval, key);
     }
 

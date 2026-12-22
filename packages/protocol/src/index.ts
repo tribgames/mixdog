@@ -2709,7 +2709,12 @@ askpassHelper?: string, };
  * `BrowserCommandTiming`. Both timings are diagnostics: the core writes them to its agent trace (`browser_timing` rows)
  * and never shows them to the model.
  */
-export type HostCommandParams = { action: string, input?: JsonValue, threadId?: ThreadId, };
+export type HostCommandParams = { action: string, input?: JsonValue, threadId?: ThreadId,
+/**
+ * Set by the core of the desktop's own PC on an action it asks for itself (a secret's page, a saved login), and never on a
+ * command it forwards: the desktop runs such an action only with it.
+ */
+internal?: boolean, };
 
 /**
  * What became of an `appInput`.
@@ -3262,7 +3267,7 @@ endpoint?: string, token?: string, };
  * Publishes desktop-owned state into section `hostState`: `{key, value}`, the value's shape
  * picked by the key.
  */
-export type HostStateSetParams = { "key": "browserTabs", "value": JsonValue } | { "key": "browserImport", "value": JsonValue } | { "key": "browserDialogApprovalSessions", "value": Array<string> } | { "key": "visualize", "value": VisualizeHostValue } | { "key": "displayPreferences", "value": JsonValue } | { "key": "windowFocus", "value": WindowFocusValue };
+export type HostStateSetParams = { "key": "browserTabs", "value": JsonValue } | { "key": "browserImport", "value": JsonValue } | { "key": "browserDialogApprovalSessions", "value": Array<string> } | { "key": "loginTakeover", "value": JsonValue } | { "key": "visualize", "value": VisualizeHostValue } | { "key": "displayPreferences", "value": JsonValue } | { "key": "windowFocus", "value": WindowFocusValue };
 
 export type HostSystemProxyResolveParams = { url: string, };
 

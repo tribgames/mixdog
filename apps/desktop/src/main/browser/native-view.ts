@@ -23,6 +23,8 @@ const TAKEOVER_INPUT = new Set<string>([
 /** A press holds the page from the agent until its release, however long the person keeps still. */
 const PRESS_INPUT = new Set<string>(['mouseDown', 'touchStart']);
 const RELEASE_INPUT = new Set<string>(['mouseUp', 'touchEnd', 'touchCancel']);
+/** Input that scrolls, or that may yet turn out to. */
+const SCROLL_OR_TOUCH = new Set<string>(['mouseWheel', 'gestureScrollBegin', 'gestureTapDown', 'touchStart']);
 
 export interface BrowserNativeRect {
   x: number;
@@ -35,8 +37,9 @@ interface BrowserNativeViewHost {
   shell: BrowserWindow;
   currentGuest(sessionId: string): WebContents | null;
   /** A person pressed, dragged, scrolled or typed on a presented page. `pointer` true: a press, which holds the page
-   *  until the call with false (its release). */
-  humanInput(guest: WebContents, typing: boolean, pointer?: boolean): Promise<void> | void;
+   *  until the call with false (its release). `acts`: more than looking; scrolling the page is not, and a touch says
+   *  so as it ends. */
+  humanInput(guest: WebContents, typing: boolean, pointer?: boolean, acts?: boolean): Promise<void> | void;
 }
 
 export function createBrowserNativeViews(host: BrowserNativeViewHost) {
@@ -147,13 +150,18 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
         if (view) shell.contentView.removeChildView(view);
       });
       let pressing = false;
+      // A finger that has scrolled nothing so far: lifted like that, it pressed the page.
+      let touching = false;
       guest.on('input-event', (_event, input) => {
         if (agentInputInFlight(guest)) return;
         const pressed = input.modifiers?.some((modifier) => modifier.endsWith('buttondown'));
+        if (input.type === 'gestureScrollBegin') touching = false;
         // A move with no button down also ends a press whose release happened outside the page.
         if (pressing && (RELEASE_INPUT.has(input.type) || (input.type === 'mouseMove' && !pressed))) {
           pressing = false;
-          void Promise.resolve(host.humanInput(guest, false, false)).catch(() => undefined);
+          const acts = touching && input.type === 'touchEnd';
+          touching = false;
+          void Promise.resolve(host.humanInput(guest, false, false, acts)).catch(() => undefined);
           return;
         }
         if (TAKEOVER_INPUT.has(input.type) || (input.type === 'mouseMove' && pressed)) {
@@ -161,14 +169,16 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
           const chord = input.modifiers?.some((modifier) => modifier === 'control' || modifier === 'meta')
             ? 'control+'
             : '';
-          const press = PRESS_INPUT.has(input.type);
-          if (press) pressing = true;
+          // A second finger goes down in the press, or the scroll, of the first.
+          if (input.type === 'touchStart' && !pressing) touching = true;
+          if (PRESS_INPUT.has(input.type)) pressing = true;
           void Promise.resolve(
             host.humanInput(
               guest,
               TYPING_INPUT.has(input.type) && browserEditingKey(`${chord}${key ?? ''}`),
               // Input during a press leaves the page held: only the release lets it go.
-              pressing || undefined
+              pressing || undefined,
+              !SCROLL_OR_TOUCH.has(input.type)
             )
           ).catch(() => undefined);
         }

@@ -7,6 +7,7 @@ import {
   normalizeRemoteBrowserTabId,
 } from '../shared/remote-browser';
 import type { BrowserHost } from './browser/host-types';
+import { remotePageIdentity } from './browser/remote-page-pictures';
 import { requiredSessionId } from './desktop-state';
 
 const BROWSER_REMOTE_METHOD_NAMES = [
@@ -16,6 +17,7 @@ const BROWSER_REMOTE_METHOD_NAMES = [
   'tabsWatch',
   'tabOpen',
   'history',
+  'pageIdentity',
   'credentialSuggestions',
   'credentialFill',
   'importSources',
@@ -46,6 +48,7 @@ type BrowserRemoteHost = Pick<
   | 'remoteTabsWatch'
   | 'remoteTabOpen'
   | 'browserHistorySearch'
+  | 'browserPageIdentity'
   | 'browserCredentialSuggestions'
   | 'browserCredentialFill'
   | 'browserImportSources'
@@ -84,6 +87,11 @@ export async function runBrowserRemoteRequest(
       return host.remoteTabOpen(String(args[0] ?? ''));
     case 'history':
       return host.browserHistorySearch(String(args[0] ?? ''));
+    case 'pageIdentity': {
+      const url = String(args[0] ?? '');
+      // Never a preview: that makes this PC request the address with the user's cookies.
+      return remotePageIdentity(url, host.browserPageIdentity(url));
+    }
     case 'credentialSuggestions':
       return host.browserCredentialSuggestions(sessionId);
     case 'credentialFill':

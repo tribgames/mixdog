@@ -27,6 +27,9 @@ export interface BrowserCookieJar {
   remove(url: string, name: string, partitionKey?: BrowserCookiePartitionKey): Promise<void>;
   removeExact?(cookie: BrowserCookie): Promise<void>;
   flushStore(): Promise<void>;
+  /** Reports each new cookie value and each removal, made by a page or through
+   *  this jar, until the returned function is called. */
+  watch?(listener: (cookie: BrowserCookie, removed: boolean) => void): () => void;
 }
 
 /** One cookie-storage CDP command; past this the target is torn down and re-attached. */
@@ -138,12 +141,13 @@ interface ProtocolCookie {
   partitionKeyOpaque?: boolean;
 }
 
-class CookieContextError extends Error {}
+/** The cookie storage itself failed, whatever cookie was asked for. */
+export class CookieStorageError extends Error {}
+
+/** The protocol's answer to a cookie Chromium will not store; any other error is no verdict on the cookie. */
+const COOKIE_REFUSED = 'Sanitizing cookie failed';
 
 function fromProtocol(cookie: ProtocolCookie): BrowserCookie {
-  if (cookie.partitionKeyOpaque) {
-    throw new Error('An opaque cookie partition cannot be safely backed up or restored.');
-  }
   const partitionKey = cookiePartitionKey(cookie.partitionKey);
   return {
     name: cookie.name,
@@ -193,7 +197,7 @@ export function createBrowserCookieJar(
         });
         view = owner;
         const contents = owner.webContents;
-        if (contents.session !== partition) throw new CookieContextError('Cookie context ownership mismatch.');
+        if (contents.session !== partition) throw new CookieStorageError('Cookie context ownership mismatch.');
         contents.setWindowOpenHandler(() => ({ action: 'deny' }));
         contents.debugger.attach('1.3');
         await contents.loadURL('about:blank');
@@ -205,20 +209,24 @@ export function createBrowserCookieJar(
 
   function send<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     const result = chain.then(async () => {
-      if (disposed) throw new Error('Cookie storage is closed.');
+      if (disposed) throw new CookieStorageError('Cookie storage is closed.');
       let timer: NodeJS.Timeout | undefined;
       try {
         return await Promise.race([
           target().then((owner) => owner.webContents.debugger.sendCommand(method, params) as Promise<T>),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Cookie storage command timed out.')), COOKIE_COMMAND_TIMEOUT_MS);
+            timer = setTimeout(
+              () => reject(new CookieStorageError('Cookie storage command timed out.')),
+              COOKIE_COMMAND_TIMEOUT_MS
+            );
           }),
         ]);
       } catch (error) {
         closeTarget();
-        if (error instanceof CookieContextError) throw error;
+        if (error instanceof CookieStorageError) throw error;
         // Protocol errors can contain cookie values. Never forward their text.
-        throw new Error(`Cookie storage ${method} failed; no automatic retry was performed.`);
+        const message = `Cookie storage ${method} failed; no automatic retry was performed.`;
+        throw (error as Error)?.message === COOKIE_REFUSED ? new Error(message) : new CookieStorageError(message);
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -243,7 +251,9 @@ export function createBrowserCookieJar(
     // Session contexts, and otherwise silently reads the default partition.
     // The target-scoped Network method retains the exact owning Session.
     const response = await send<{ cookies: ProtocolCookie[] }>('Network.getAllCookies');
-    return response.cookies.map(fromProtocol).filter((cookie) => matches(cookie, filter));
+    // An opaque partition ends with its page and has no identity to restore a cookie by.
+    const cookies = response.cookies.filter((cookie) => !cookie.partitionKeyOpaque);
+    return cookies.map(fromProtocol).filter((cookie) => matches(cookie, filter));
   }
 
   async function removeExact(cookie: BrowserCookie): Promise<void> {
@@ -262,7 +272,7 @@ export function createBrowserCookieJar(
     supportsPartitions: true,
     get,
     async set(details) {
-      if (disposed) throw new Error('Cookie storage is closed.');
+      if (disposed) throw new CookieStorageError('Cookie storage is closed.');
       const partitionKey = cookiePartitionKey(details.partitionKey);
       if (!partitionKey) {
         await partition.cookies.set(details);
@@ -292,6 +302,16 @@ export function createBrowserCookieJar(
     },
     removeExact,
     flushStore: () => partition.cookies.flushStore(),
+    watch(listener) {
+      const changed = (_event: unknown, cookie: Cookie, cause: string, removed: boolean) => {
+        // A write over a cookie also reports the old one as removed ('overwrite').
+        if (removed ? cause === 'explicit' || cause === 'expired-overwrite' : cause === 'inserted') {
+          listener(cookie, removed);
+        }
+      };
+      partition.cookies.on('changed', changed);
+      return () => partition.cookies.removeListener('changed', changed);
+    },
     async dispose() {
       disposed = true;
       await chain;

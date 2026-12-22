@@ -99,6 +99,18 @@ impl HostCommands for RedactingHostCommands {
         Ok(reply)
     }
 
+    async fn browser_internal(
+        &self,
+        thread: &ThreadId,
+        action: &str,
+        input: JsonValue,
+        cancel: &mixdog_rt::CancellationToken,
+    ) -> Result<JsonValue, HostCommandError> {
+        let mut reply = self.inner.browser_internal(thread, action, input, cancel).await.map_err(|error| self.redact_error(thread, error))?;
+        self.redact_reply(thread, &mut reply);
+        Ok(reply)
+    }
+
     async fn visualize(
         &self,
         thread: &ThreadId,

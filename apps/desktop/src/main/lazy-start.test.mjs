@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createComputerStart, createLoginPopupStart, createVisualizeIpcProxy } from './lazy-start.ts';
+import { createComputerStart, createVisualizeIpcProxy } from './lazy-start.ts';
 
 test('kept versions restore discovery, while a command starts the host and a renderer reload hydrates it', async () => {
   const events = [];
@@ -114,37 +114,4 @@ test('turning Computer Use off and on after the start stops the bridge and start
   assert.equal(await start.forCommand(), null, 'no command is served while off');
   start.setEnabled(true);
   assert.deepEqual(events, ['bridge stop', 'host bridge false', 'bridge start', 'host bridge true']);
-});
-
-test('the sign-in popup starts the browser host before it opens', async () => {
-  const events = [];
-  const login = createLoginPopupStart({
-    startHost: async () => {
-      await Promise.resolve();
-      events.push('host started');
-    },
-    createPopup: async () => {
-      events.push('popup created');
-      return { open: () => events.push('popup open') };
-    },
-    onHostFailed: (error) => events.push(`host failed ${error.message}`),
-  });
-  (await login.ensure()).open();
-  assert.deepEqual(events, ['host started', 'popup created', 'popup open']);
-  // Later session updates reach the popup that exists: they do not start the host again.
-  (await login.ensure()).open();
-  assert.deepEqual(events, ['host started', 'popup created', 'popup open', 'popup open']);
-});
-
-test('the sign-in popup still opens when the browser host cannot start', async () => {
-  const events = [];
-  const login = createLoginPopupStart({
-    startHost: async () => {
-      throw new Error('The in-app browser is not open.');
-    },
-    createPopup: async () => ({ open: () => events.push('popup open') }),
-    onHostFailed: (error) => events.push(`host failed: ${error.message}`),
-  });
-  (await login.ensure()).open();
-  assert.deepEqual(events, ['host failed: The in-app browser is not open.', 'popup open']);
 });

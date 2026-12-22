@@ -7,9 +7,11 @@ import {
   comment,
   dom,
   loginDesktop,
+  loginPhone,
   loginTakeover,
   mount,
   secretRequest,
+  settle,
 } from './test-support/approval-card-env.mjs';
 
 /** A PC that takes the card's values into its one-shot slots. */
@@ -74,7 +76,7 @@ test('a failed desktop secret submission keeps the card open and sends no decisi
   try {
     const field = ui.doc.querySelector('.approval-secret');
     await ui.type(field, 'pw-123');
-    await ui.click(ui.button('Enter'));
+    await ui.click(ui.button('Log in'));
     assert.deepEqual(attempts, [[request.secret.requestId, 'pw-123']]);
     assert.deepEqual(c.decisions, [], 'the agent is not told a value was provided');
     assert.match(
@@ -100,23 +102,29 @@ test('a sign-in secret asks 아이디 + 비밀번호 with the save box from save
     const c = card(request);
     const ui = await mount(c.element);
     try {
-      assert.equal(ui.title(), 'fss.or.kr sign-in details');
+      assert.equal(ui.title(), 'Sign in to fss.or.kr');
+      assert.equal(
+        ui.doc.querySelector('.approval-site-line').textContent,
+        'www.dart.fss.or.kr',
+        'the page’s own host'
+      );
       assert.equal(ui.doc.querySelector('.approval-who'), null, 'its own conversation: no who line');
-      assert.equal(ui.doc.querySelector('.approval-preview-row'), null, 'the site is never repeated under the title');
-      assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'fss.or.kr');
-      // Two fields, each named once by its placeholder: no caption above it, no note under the plate.
+      assert.equal(ui.doc.querySelector('.approval-preview'), null, 'no plate repeats the site');
+      // Two fields, each named once by its placeholder: no caption above it, no note under them.
       assert.deepEqual(
         [...ui.doc.querySelectorAll('.approval-control input')].map((field) => field.placeholder),
         ['Username or email', 'Password']
       );
       assert.equal(ui.doc.querySelector('.approval-field-label, .approval-lock-line'), null);
-      assert.deepEqual(ui.rows(), ['Skip', 'Enter']);
+      // This core names no page to go on with: nothing offers to open one.
+      assert.deepEqual(ui.rows(), ['Cancel', 'Log in']);
+      assert.equal(ui.button('Log in').dataset.tone, 'primary');
       const box = ui.doc.querySelector('.approval-check input');
       assert.equal(box.checked, saves, 'the save default follows the setting (on when unset)');
       const [user, password] = ui.doc.querySelectorAll('.approval-secret');
       await ui.type(user, 'data-team');
       await ui.type(password, 'pw-123');
-      await ui.click(ui.button('Enter'));
+      await ui.click(ui.button('Log in'));
       const id = request.secret.requestId;
       assert.deepEqual(desktop.provided, [
         [`${id}-username`, 'data-team'],
@@ -149,7 +157,7 @@ async function submitLoginWith(readSettings, beforeSubmit = async () => {}) {
     const [user, password] = ui.doc.querySelectorAll('.approval-secret');
     await ui.type(user, 'data-team');
     await ui.type(password, 'pw-123');
-    await ui.click(ui.button('Enter'));
+    await ui.click(ui.button('Log in'));
     await beforeSubmit();
     return { provided: desktop.provided, diagnostics, id: request.secret.requestId };
   } finally {
@@ -226,8 +234,8 @@ test('a six-digit one-time code: one field, a paste fills it and enters it', asy
   const c = card(request);
   const ui = await mount(c.element);
   try {
-    assert.equal(ui.title(), 'example.com verification code, 6 digits');
-    assert.deepEqual(ui.rows(), ['Cancel', 'Do it yourself', 'Enter']);
+    assert.equal(ui.title(), 'Enter the example.com verification code');
+    assert.deepEqual(ui.rows(), ['Cancel', 'Enter']);
     const fields = [...ui.doc.querySelectorAll('.approval-control input')];
     assert.equal(fields.length, 1, 'one field');
     const input = ui.doc.querySelector('.approval-otp-input');
@@ -245,7 +253,7 @@ test('a six-digit one-time code: one field, a paste fills it and enters it', asy
   }
 });
 
-test('an eight-digit one-time code keeps one field; 직접 하기 answers a skip the agent can tell apart', async () => {
+test('a code whose page is not known keeps the plain secret card; 직접 하기 answers a skip the agent can tell apart', async () => {
   const previous = dom.window.mixdogDesktop;
   dom.window.mixdogDesktop = secretDesktop().api;
   const eight = card(secretRequest('o2', { form: 'otp', length: 8 }));
@@ -304,7 +312,7 @@ test('a typed secret or code is never React state, props or markup; submit reads
         await ui.type(password, PASSWORD);
         return [user, password];
       },
-      (ui) => ui.click(ui.button('Enter')),
+      (ui) => ui.click(ui.button('Log in')),
     ],
     [
       // Six of eight typed: still being typed when React is looked at.
@@ -344,9 +352,10 @@ test('a typed secret or code is never React state, props or markup; submit reads
   dom.window.mixdogDesktop = previous;
 });
 
-test('a secret or sign-in card in the chat that delegated it names the asking session once; in its own chat, no who line', async () => {
+test('a sign-in card in the chat that delegated it names the asking session once; in its own chat, no who line', async () => {
   const previous = dom.window.mixdogDesktop;
-  dom.window.mixdogDesktop = { ...loginDesktop().api, ...secretDesktop().api };
+  const desktop = loginDesktop();
+  dom.window.mixdogDesktop = { ...desktop.api, ...secretDesktop().api };
   const copy = {
     sessionId: 'sess_task',
     surfaceSessionId: 'sess_home_mailer',
@@ -377,6 +386,7 @@ test('a secret or sign-in card in the chat that delegated it names the asking se
     }
   } finally {
     dom.window.mixdogDesktop = previous;
+    desktop.close();
   }
 });
 
@@ -387,7 +397,7 @@ test('the top-left says how long a secret has left by its expiry; a takeover sho
   assert.equal(deadlineText(42_000), 'Within 42s');
   assert.equal(deadlineText(65 * 60_000 + 1), 'Within 1h 06m');
   const previous = dom.window.mixdogDesktop;
-  dom.window.mixdogDesktop = { ...loginDesktop().api, ...secretDesktop().api };
+  dom.window.mixdogDesktop = secretDesktop().api;
   let ui = await mount(card(secretRequest('t1', { form: 'password' }, { expiresAt: Date.now() + 120_000 })).element);
   try {
     assert.equal(ui.doc.querySelector('.approval-queue').textContent, 'Within 2m');
@@ -409,23 +419,39 @@ const savedLoginAccounts = [
 ];
 const savedLoginFillId = 'secret_login-0123456789';
 
-test('saved logins without the page they may go into are not offered', async () => {
+const savedLogins = (id, extra = {}) =>
+  loginTakeover(id, {
+    takeover: { ...loginTakeover(id).takeover, accounts: savedLoginAccounts, fillId: savedLoginFillId, ...extra },
+  });
+
+test('saved logins without the page they may go into, or without this PC to fill them, are not offered', async () => {
   const previous = dom.window.mixdogDesktop;
-  dom.window.mixdogDesktop = loginDesktop().api;
-  const unbound = card(
-    loginTakeover('a0', { takeover: { ...loginTakeover('a0').takeover, accounts: savedLoginAccounts } })
-  );
-  const ui0 = await mount(unbound.element);
+  const pc = loginDesktop();
+  const phone = loginPhone();
+  const fill = async () => ({ usernameFilled: true, passwordFilled: true });
   try {
-    assert.equal(ui0.doc.querySelectorAll('.approval-account').length, 0);
-    assert.ok(!ui0.rows().includes('Sign in with this account'));
+    for (const [api, approval] of [
+      [{ ...pc.api, browserCredentialFill: fill }, savedLogins('a0', { fillId: undefined })],
+      [pc.api, savedLogins('a0b')],
+      [{ ...phone.api, browserCredentialFill: fill }, savedLogins('a0c')],
+    ]) {
+      dom.window.mixdogDesktop = api;
+      const ui = await mount(card(approval).element);
+      try {
+        assert.equal(ui.doc.querySelectorAll('.approval-account').length, 0, approval.id);
+        assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in'], approval.id);
+      } finally {
+        await ui.done();
+      }
+    }
   } finally {
+    pc.close();
+    phone.close();
     dom.window.mixdogDesktop = previous;
-    await ui0.done();
   }
 });
 
-test('saved logins for the page: masked radio rows, 지금 안 함 / 직접 로그인 / 이 계정으로 로그인 fills and settles', async () => {
+test('saved logins for the page: masked radio rows, 취소 / 페이지 열기 / 로그인 fills with the asking session’s own id and settles', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = loginDesktop();
   const fills = [];
@@ -436,41 +462,40 @@ test('saved logins for the page: masked radio rows, 지금 안 함 / 직접 로�
     return fillResult;
   };
   dom.window.mixdogDesktop = desktop.api;
-  const accounts = savedLoginAccounts;
   const fillId = savedLoginFillId;
-  const c = card(loginTakeover('a1', { takeover: { ...loginTakeover('a1').takeover, accounts, fillId } }));
+  // A sub-agent asks; its parent's chat shows the card.
+  const c = card({ ...savedLogins('a1'), surfaceSessionId: 'sess-parent' }, { hostSessionId: 'sess-parent' });
   const ui = await mount(c.element);
   try {
     assert.deepEqual(
       [...ui.doc.querySelectorAll('.approval-account-label')].map((n) => n.textContent),
       ['d•••m', 'o•••s@example.com', 'Use another account']
     );
-    assert.equal(ui.doc.querySelector('.approval-lock-line'), null, 'no note under the plate');
-    assert.deepEqual(ui.rows(), ['Not now', 'Sign in yourself', 'Sign in with this account']);
-    assert.equal(ui.button('Sign in with this account').dataset.tone, 'primary');
-    assert.equal(ui.button('Sign in yourself').dataset.tone, undefined);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open page', 'Log in']);
+    assert.equal(ui.button('Log in').dataset.tone, 'primary');
+    assert.equal(ui.button('Open page').dataset.tone, undefined);
     // A refused fill (the page is elsewhere) says so and keeps the card.
     fillResult = { usernameFilled: false, passwordFilled: false, reason: 'no-password-field' };
-    await ui.click(ui.button('Sign in with this account'));
+    await ui.click(ui.button('Log in'));
     assert.deepEqual(c.decisions, []);
     const notice = () => ui.doc.querySelector('.error-notice, [role="alert"]')?.textContent || '';
     assert.match(notice(), /The saved login could not be filled on this page\./);
     // The bound page moved off the takeover's page or origin: worded as such.
     fillResult = { usernameFilled: false, passwordFilled: false, reason: 'page-changed' };
-    await ui.click(ui.button('Sign in with this account'));
+    await ui.click(ui.button('Log in'));
     assert.match(notice(), /The sign-in page changed, so the saved login was not filled\./);
     // Any other failure is the card's own message, never the raw IPC error.
     const raw =
       "Error invoking remote method 'mixdog:browser-credential-fill': Error: savedAccount is not a stored login for https://bank.example";
     fillResult = new Error(raw);
-    await ui.click(ui.button('Sign in with this account'));
+    await ui.click(ui.button('Log in'));
     assert.match(notice(), /The saved login could not be filled on this page\./);
     assert.ok(!ui.doc.documentElement.textContent.includes('Error invoking remote method'), 'no raw IPC text');
     assert.deepEqual(c.decisions, [], 'every refusal keeps the card');
     fillResult = { usernameFilled: true, passwordFilled: true };
     const second = ui.doc.querySelectorAll('.approval-account input')[1];
     await act(async () => second.click());
-    await ui.click(ui.button('Sign in with this account'));
+    await ui.click(ui.button('Log in'));
     assert.deepEqual(fills, [
       ['sess-login', 'c1', fillId],
       ['sess-login', 'c1', fillId],
@@ -479,28 +504,211 @@ test('saved logins for the page: masked radio rows, 지금 안 함 / 직접 로�
     ]);
     assert.deepEqual(c.decisions, [{ approved: true, response: 'done', reason: 'saved_login' }]);
   } finally {
+    desktop.close();
     dom.window.mixdogDesktop = previous;
     await ui.done();
   }
 });
 
-test('choosing "Use another account" among saved logins falls back to the sign-in window', async () => {
+test('a two-step sign-in that took only the username goes on in its page', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = loginDesktop();
+  desktop.api.browserCredentialFill = async () => ({ usernameFilled: true, passwordFilled: false });
   dom.window.mixdogDesktop = desktop.api;
-  const other = card(
-    loginTakeover('a2', {
-      takeover: { ...loginTakeover('a2').takeover, accounts: savedLoginAccounts, fillId: savedLoginFillId },
-    })
-  );
-  const ui2 = await mount(other.element);
+  const c = card(savedLogins('a3'));
+  const ui = await mount(c.element);
   try {
-    await act(async () => [...ui2.doc.querySelectorAll('.approval-account input')].at(-1).click());
-    assert.deepEqual(ui2.rows(), ['Not now', 'Sign in yourself']);
-    await ui2.click(ui2.button('Sign in yourself'));
+    await ui.click(ui.button('Log in'));
+    assert.deepEqual(desktop.calls, [['sess-login', 'a3']]);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
+    assert.deepEqual(c.decisions, []);
+  } finally {
+    desktop.close();
+    dom.window.mixdogDesktop = previous;
+    await ui.done();
+  }
+});
+
+test('"Use another account" among saved logins leaves 취소 / 로그인하기, which opens the page', async () => {
+  const previous = dom.window.mixdogDesktop;
+  const desktop = loginDesktop();
+  desktop.api.browserCredentialFill = async () => assert.fail('nothing is filled');
+  dom.window.mixdogDesktop = desktop.api;
+  const ui = await mount(card(savedLogins('a2')).element);
+  try {
+    await act(async () => [...ui.doc.querySelectorAll('.approval-account input')].at(-1).click());
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in']);
+    assert.equal(ui.button('Open sign-in').dataset.tone, 'primary');
+    await ui.click(ui.button('Open sign-in'));
     assert.deepEqual(desktop.calls, [['sess-login', 'a2']]);
   } finally {
+    desktop.close();
     dom.window.mixdogDesktop = previous;
-    await ui2.done();
+    await ui.done();
+  }
+});
+
+const signInSecret = (id, form, extra = {}, request = {}) =>
+  secretRequest(
+    id,
+    { form, origin: 'https://www.example.com', url: 'https://www.example.com/login', tab: 'p3', ...extra },
+    request
+  );
+
+test('each browser sign-in form: its title, fields and buttons; 페이지 열기 answers the hand-over and nothing else', async () => {
+  const previous = dom.window.mixdogDesktop;
+  const desktop = loginDesktop();
+  const secrets = secretDesktop();
+  dom.window.mixdogDesktop = { ...desktop.api, ...secrets.api };
+  try {
+    for (const [form, title, fields, submit] of [
+      ['login', 'Sign in to example.com', ['Username or email', 'Password'], 'Log in'],
+      ['password', 'Sign in to example.com', ['Password'], 'Log in'],
+      ['new-password', 'Set a new password for example.com', ['New password'], 'Enter'],
+      ['otp', 'Enter the example.com verification code', ['Verification code'], 'Enter'],
+    ]) {
+      const c = card(signInSecret(`f-${form}`, form));
+      const ui = await mount(c.element);
+      try {
+        assert.equal(ui.title(), title);
+        assert.deepEqual(
+          [...ui.doc.querySelectorAll('.approval-control input')].map((field) => field.placeholder),
+          fields
+        );
+        assert.deepEqual(ui.rows(), ['Cancel', 'Open page', submit]);
+        assert.deepEqual(
+          [0, 1, 2].map((index) => ui.row(index).dataset.tone),
+          [undefined, undefined, 'primary'],
+          'one filled button, the last'
+        );
+        await ui.click(ui.button('Open page'));
+        assert.deepEqual(c.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
+        assert.deepEqual(desktop.calls, [], 'the takeover that follows opens the page');
+        assert.ok(
+          [0, 1, 2].every((index) => ui.row(index).disabled),
+          'answered: the card takes nothing more'
+        );
+      } finally {
+        await ui.done();
+      }
+    }
+    assert.deepEqual(secrets.provided, []);
+  } finally {
+    desktop.close();
+    dom.window.mixdogDesktop = previous;
+  }
+});
+
+test('a computer secret and a generic one keep the plain card and never offer a page', async () => {
+  const previous = dom.window.mixdogDesktop;
+  const desktop = loginDesktop();
+  dom.window.mixdogDesktop = { ...desktop.api, ...secretDesktop().api };
+  try {
+    for (const [secret, rows] of [
+      [{ surface: 'computer', form: 'login' }, ['Skip', 'Enter']],
+      [{ surface: 'computer', form: 'otp', length: 6 }, ['Cancel', 'Do it yourself', 'Enter']],
+      [{ origin: 'https://www.example.com', url: 'https://www.example.com/keys', tab: 'p3' }, ['Skip', 'Enter']],
+    ]) {
+      const ui = await mount(card(secretRequest(`g-${rows.length}-${secret.surface}`, secret)).element);
+      try {
+        assert.deepEqual(ui.rows(), rows);
+        assert.ok(ui.doc.querySelector('.approval-plate-head'), 'its plate stays');
+        assert.equal(ui.doc.querySelector('.approval-site'), null);
+      } finally {
+        await ui.done();
+      }
+    }
+  } finally {
+    desktop.close();
+    dom.window.mixdogDesktop = previous;
+  }
+});
+
+test('a paired phone’s browser sign-in secret: no field, 취소 / 페이지 열기', async () => {
+  const previous = dom.window.mixdogDesktop;
+  const phone = loginPhone();
+  dom.window.mixdogDesktop = phone.api;
+  const c = card(signInSecret('ph1', 'login'));
+  const ui = await mount(c.element);
+  try {
+    assert.equal(ui.title(), 'Sign in to example.com');
+    assert.equal(ui.doc.querySelector('input'), null);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open page']);
+    assert.equal(ui.button('Open page').dataset.tone, 'primary');
+    await ui.click(ui.button('Open page'));
+    assert.deepEqual(c.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
+  } finally {
+    phone.close();
+    dom.window.mixdogDesktop = previous;
+    await ui.done();
+  }
+});
+
+test('Enter in a field submits and Esc cancels; a composing or repeating key does neither, and no button takes focus', async () => {
+  const previous = dom.window.mixdogDesktop;
+  const secrets = secretDesktop();
+  dom.window.mixdogDesktop = secrets.api;
+  const request = signInSecret('k1', 'login');
+  const c = card(request);
+  const ui = await mount(c.element);
+  try {
+    assert.equal(ui.doc.activeElement, ui.doc.querySelector('.approval-prompt'), 'the card itself, never its button');
+    assert.equal(ui.doc.querySelector('[data-initial]'), null);
+    await settle();
+    await ui.key('Enter', {}, ui.doc.activeElement);
+    assert.deepEqual(secrets.provided, [], 'Enter on the card presses nothing');
+    const [user, password] = ui.doc.querySelectorAll('.approval-secret');
+    await ui.type(user, 'data-team');
+    await ui.key('Enter', {}, user);
+    assert.equal(ui.doc.activeElement, password, 'the empty field is next');
+    await ui.type(password, 'pw-123');
+    for (const options of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { shiftKey: true }]) {
+      await ui.key('Escape', options, password);
+      if (!options.shiftKey) await ui.key('Enter', options, password);
+    }
+    assert.deepEqual([secrets.provided, c.decisions], [[], []]);
+    await settle();
+    await ui.key('Enter', {}, password);
+    const id = request.secret.requestId;
+    assert.deepEqual(secrets.provided.at(-1), [id, 'pw-123']);
+    assert.deepEqual(c.decisions, [{ approved: true, response: 'provide-secret' }]);
+  } finally {
+    await ui.done();
+  }
+  const cancelled = card(signInSecret('k2', 'otp'));
+  const again = await mount(cancelled.element);
+  try {
+    await settle();
+    await again.key('Escape', {}, again.doc.querySelector('.approval-otp-input'));
+    assert.deepEqual(cancelled.decisions, [{ approved: false, response: 'skip' }]);
+  } finally {
+    dom.window.mixdogDesktop = previous;
+    await again.done();
+  }
+});
+
+test('the site is named by its page only where the title says so; its host stands under it either way', async () => {
+  const previous = dom.window.mixdogDesktop;
+  dom.window.mixdogDesktop = secretDesktop().api;
+  try {
+    for (const [pageTitle, origin, name] of [
+      ['퀘이사존 | Log in', 'https://quasarzone.com', '퀘이사존'],
+      ['Sign in · GitHub', 'https://github.com', 'GitHub'],
+      ['Sign in to GitHub · GitHub', 'https://github.com', 'GitHub'],
+      ['Welcome back', 'https://bank.example.com', 'example.com'],
+      ['Log in', 'https://bank.example.com', 'example.com'],
+      ['Offers - Deals - Shop', 'https://bank.example.com', 'example.com'],
+      ['', 'https://bank.example.com', 'example.com'],
+    ]) {
+      const ui = await mount(card(signInSecret('n1', 'login', { pageTitle, origin, url: `${origin}/login` })).element);
+      try {
+        assert.equal(ui.title(), `Sign in to ${name}`, pageTitle);
+        assert.equal(ui.doc.querySelector('.approval-site-line').textContent, new URL(origin).host);
+      } finally {
+        await ui.done();
+      }
+    }
+  } finally {
+    dom.window.mixdogDesktop = previous;
   }
 });

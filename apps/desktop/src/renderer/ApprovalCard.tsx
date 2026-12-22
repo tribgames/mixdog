@@ -2,7 +2,6 @@ import { CreditCard, FileText, Globe, KeyRound, Mail, Monitor, Plug, Send, Squar
 import {
   type KeyboardEvent,
   type ReactNode,
-  type Ref,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -14,7 +13,8 @@ import {
   MIXY_AGENT_ID,
   agentHomeSessionId,
 } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
-import type { DesktopBrowserLoginStatus, ToolApprovalDecision } from '../shared/contract';
+import type { ToolApprovalDecision } from '../shared/contract';
+import { BROWSER_SECRET_SELF_DECISION } from '../shared/contract-browser';
 import { loginSiteLabel } from '../shared/login-site';
 import { SECRET_SAVE_SUFFIX, SECRET_USERNAME_SUFFIX } from '../shared/secret-slots';
 import { agentHomeTitle } from './agent-contacts-model';
@@ -24,11 +24,13 @@ import { clearBorrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-
 import { isMobileRemoteSurface } from './mobile-surface';
 import { openRemoteScreen, remoteScreenAvailable } from './remote-screen-request';
 import { holdBrowserTakeover } from './browser-takeover-input';
+import { useBrowserPageIdentity } from './browser-page-identity';
+import { useLoginTakeover } from './browser-takeover-state';
+import { isSshConnectionWindow } from './desktop-connection';
 import { MarkdownSessionContext } from './MarkdownLink';
 import type { Approval, TranscriptItem } from './desktop-types';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
-import { ProgressSpinner } from './ProgressSpinner';
 import { useDesktopStatus } from './settings/use-desktop-status';
 import {
   type ApprovalButton,
@@ -47,6 +49,7 @@ import { carriedLatest } from './list-carry';
 import { asRecord, textOf } from './text-format';
 import { HeightSeat } from './transcript-height-motion';
 import { ownedFocus } from './own-scroll-writes';
+import { isImeKey } from './question-card-keys';
 import {
   type CardRow,
   actionLabel,
@@ -167,12 +170,9 @@ function useOwnerChip(
   return handoffChip ?? { name: chain || title };
 }
 
-// ✕ ("decide later") and a takeover's readiness outlive a remount (a
-// virtualized row scrolled away and back) for as long as the request is pending.
-const laterIds = new Set<string>();
+// A takeover's readiness outlives a remount (a virtualized row scrolled away
+// and back) for as long as the request is pending.
 const controlReadyIds = new Set<string>();
-// How each login takeover's window last ended, across remounts of its card.
-const loginStatuses = new Map<string, DesktopBrowserLoginStatus>();
 // Each remembered approval id's own session id (never a host chat displaying another session's card).
 const approvalOwners = new Map<string, string>();
 
@@ -184,9 +184,7 @@ function noteApprovalOwner(id: string, ownerSessionId: string): void {
 /** The request was decided: what its card remembered for a remount goes. */
 export function releaseApprovalCardState(id: string): void {
   if (!id) return;
-  laterIds.delete(id);
   controlReadyIds.delete(id);
-  loginStatuses.delete(id);
   approvalOwners.delete(id);
 }
 
@@ -204,39 +202,6 @@ function useApprovalCardEnd(id: string, ended: boolean): void {
   useEffect(() => {
     if (ended) releaseApprovalCardState(id);
   }, [ended, id]);
-}
-
-export function ApprovalPendingChip({
-  label,
-  agentMode,
-  onOpen,
-}: {
-  label: string;
-  agentMode: boolean;
-  onOpen: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="question-chip"
-      data-agent-mode={agentMode || undefined}
-      aria-label={t('Open approval')}
-      onClick={onOpen}
-    >
-      <NeedGlyph />
-      <span>{t('Approval pending · {{action}}', { action: label })}</span>
-      <span className="question-chip-open">{t('Open')}</span>
-    </button>
-  );
-}
-
-function NeedGlyph() {
-  return (
-    <svg className="question-need" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="2.6" />
-      <circle cx="12" cy="12" r="3.3" fill="currentColor" />
-    </svg>
-  );
 }
 
 /** A takeover starts only once this PC reports the agent stopped (takeover-gate.ts);
@@ -275,224 +240,291 @@ type ApprovalCardProps = {
   queue?: string;
   /** The chat showing the card: no "세션 열기" to the chat it is already in. */
   hostSessionId?: string;
+  /** Whether this conversation asked for the page of the sign-in now shown ("Open page" on the secret card it follows);
+   *  true once. */
+  claimPageOpen?: () => boolean;
 };
 
-/** The pending human decision of the session, in QuestionCard's place. A
- *  login takeover is the sign-in card; everything else the approval card. */
+/** The pending human decision of the session, in QuestionCard's place. A sign-in
+ *  has one card, whatever it asks for; everything else is the approval card. */
 export function ApprovalCard(props: ApprovalCardProps) {
-  const login = approvalCardModel(props.approval).login;
-  return login ? <BrowserLoginCard {...props} site={login.site} /> : <ToolApprovalCard {...props} />;
+  const { signIn } = approvalCardModel(props.approval);
+  return signIn ? <SignInCard {...props} signIn={signIn} /> : <ToolApprovalCard {...props} />;
 }
 
-type LoginRow = { label: string; action: 'open' | 'fill' | 'reimport' | 'cancel'; disabled?: boolean };
-
-/** The sign-in takeover's buttons and heading for where its window stands. */
-function loginCardView({
-  local,
-  choosing,
-  settled,
-  status,
-  picked,
-  controlReady,
-  site,
-}: {
-  local: boolean;
-  choosing: boolean;
-  settled: ApprovalCardProps['settled'];
-  status: DesktopBrowserLoginStatus;
-  picked: string;
-  controlReady: boolean;
-  site: string;
-}): { rows: LoginRow[]; title: string } {
-  const state = status.state;
-  const cancel: LoginRow = { label: choosing ? t('Not now') : t('Cancel'), action: 'cancel' };
-  let rows: LoginRow[] = [];
-  if (!local) {
-    // A phone: the sign-in happens on the PC, but the takeover can end here.
-    rows = settled ? [] : [cancel];
-  } else if (choosing) {
-    // Until the agent has stopped, nothing that opens or fills the page can be chosen.
-    const yourself: LoginRow = { label: t('Sign in yourself'), action: 'open', disabled: !controlReady };
-    rows = picked
-      ? [{ label: t('Sign in with this account'), action: 'fill', disabled: !controlReady }, yourself, cancel]
-      : [yourself, cancel];
-  } else if (!settled && (state === 'idle' || state === 'closed')) {
-    const label = state === 'closed' ? t('Sign in again…') : t('Sign in…');
-    rows = [{ label, action: 'open', disabled: !controlReady }, cancel];
-  } else if (!settled && state === 'refused') {
-    rows = [{ label: t('Import again from Chrome'), action: 'reimport' }, cancel];
-  }
-  let title = t('{{site}} sign-in required', { site });
-  if (!local) {
-    title = t('Sign in on your PC');
-  } else if (state === 'done' || settled?.approved) {
-    title = t('Signed in');
-  } else if (state === 'closed') {
-    title = t('Not signed in');
-  } else if (state === 'refused') {
-    title = t('{{site}} does not allow sign-in in this window', { site: status.provider || site });
-  }
-  return { rows, title };
+/** The page a browser hand-over is about: the session whose browser holds it (a sub-agent's own), the conversation whose
+ *  panel shows it, and the way there. */
+function useHandoverPage(approval: Approval, hostSessionId: string, setError: (error: ScreenNotice) => void) {
+  const transcriptSessionId = useContext(MarkdownSessionContext);
+  const owner = String(approval.sessionId || transcriptSessionId || hostSessionId || '');
+  const viewer = hostSessionId || transcriptSessionId || String(approval.surfaceSessionId || '') || owner;
+  const ownerName = useSessionTitle(owner !== viewer ? owner : '', t('Another session'));
+  const api = desktopApi();
+  const remote =
+    !api?.browserPageControl &&
+    Boolean(api?.remoteBrowserControl || api?.remoteBrowserStream || isMobileRemoteSurface());
+  /** Shows page `tabId` ('': the session's browser as it is); false once the card says why it could not. */
+  const show = async (tabId: string): Promise<boolean> => {
+    setError('');
+    if (!tabId) {
+      if (remote && !api?.remoteBrowserStream) {
+        setError(takeoverPageOpenNotice('The desktop app is unavailable on this connection.', true));
+        return false;
+      }
+      if (owner && owner !== viewer) {
+        showBorrowedBrowserTab(viewer, { ownerSessionId: owner, ownerName, tabId: '' });
+      } else {
+        clearBorrowedBrowserTab(viewer);
+      }
+      revealBrowserPane(viewer);
+      return true;
+    }
+    const shown = await showBrowserPage({ viewer, owner, ownerName, tabId });
+    if (shown.status === 'gone') {
+      setError({
+        summary: t('This tab is no longer open'),
+        ...(remote ? { recovery: t('Complete this step on your PC, then press Done.') } : {}),
+        error: shown.message,
+      });
+    } else if (shown.status === 'failed') {
+      setError(takeoverPageOpenNotice(shown.message, remote));
+    }
+    return shown.status === 'shown';
+  };
+  return {
+    owner,
+    viewer,
+    remote,
+    /** The Chrome import opens in the transcript's pane, or the docked card's host's. */
+    importSession: transcriptSessionId || hostSessionId,
+    /** A server window has no page of the browser that is on this PC. */
+    available: Boolean(viewer && browserPageRequestsAvailable() && !isSshConnectionWindow()),
+    show,
+  };
 }
 
-function BrowserLoginCard({
+/** The icon of the page a request is about: the one it came with, else the one this PC's browser has, or gets while the
+ *  card waits (a request made as its page opens is ahead of the icon). */
+function useRequestIcon(request: Record<string, unknown> | null): string | undefined {
+  const carried = safeApprovalImageUrl(request?.favicon);
+  const seen = useBrowserPageIdentity(carried ? '' : String(request?.url || request?.origin || ''));
+  return carried ?? seen?.favicon;
+}
+
+/** Where a sign-in stands. `away`: this client can neither show the page nor take what is typed. */
+type SignInStep = 'away' | 'asked' | 'open' | 'refused' | 'accounts' | 'form' | 'code';
+
+/** Every sign-in's card: it asks, hands the page over, or takes what is typed. Its state is the request's and its
+ *  PC's browser's, so a reload, a second window and a phone show the same. */
+function SignInCard({
   approval,
   resolve,
   agentMode = false,
   settled = null,
-  site,
+  queue,
   hostSessionId = '',
-}: ApprovalCardProps & { site: string }) {
+  claimPageOpen,
+  signIn,
+}: ApprovalCardProps & { signIn: NonNullable<ApprovalModel['signIn']> }) {
   const id = String(approval.id ?? '');
-  const browserSessionId = useContext(MarkdownSessionContext);
-  const sessionId = String(approval.sessionId || browserSessionId || '');
-  const owner = useOwnerChip(approval, hostSessionId, approvalChainLabel(approval.chain));
   const model = approvalCardModel(approval);
-  // Saved logins are offered only with the page they may be filled into.
-  const accounts = model.fillId ? model.accounts : [];
-  // The picked saved login ('' = 다른 계정 입력: sign in by hand).
-  const [picked, setPicked] = useState(() => accounts[0]?.id ?? '');
+  const secret = model.kind === 'secret';
   const api = desktopApi();
-  const local = Boolean(sessionId && api?.browserLoginOpen);
-  const [decided, setDecided] = useState(false);
-  const ended = Boolean(settled) || decided;
-  const ownerSessionId = sessionId || hostSessionId;
-  const controlReady = useControlReady(id, sessionId, local && !ended);
-  const [status, setStatus] = useState<DesktopBrowserLoginStatus>(() => loginStatuses.get(id) ?? { state: 'idle' });
-  const [later, setLater] = useState(() => laterIds.has(id));
-  const [resolving, setResolving] = useState(false);
-  const [error, setError] = useState<ScreenNotice>('');
-  const mounted = useRef(true);
-  useApprovalCardEnd(id, ended);
-  const endedRef = useRef(ended);
-  endedRef.current = ended;
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const follow = (pending: Promise<DesktopBrowserLoginStatus> | undefined) => {
+  const decision = useApprovalDecision(id, resolve, settled);
+  const { decide, decided, resolving, error, setError } = decision;
+  const page = useHandoverPage(approval, hostSessionId, setError);
+  const waiting = !secret && !settled && !decided;
+  const controlReady = useControlReady(id, page.owner, waiting);
+  // The PC forgets the page as the answer lands, a moment before the card goes: the card keeps what it showed.
+  const host = useLoginTakeover(page.owner, id, waiting && !resolving);
+  const entry = useSecretEntry(model, decision);
+  const owner = useOwnerChip(approval, hostSessionId, approvalChainLabel(approval.chain));
+  const [shown, setShown] = useState(false);
+  const [busyWith, setBusyWith] = useState<'page' | 'account' | ''>('');
+  const [chosen, setChosen] = useState<string | null>(null);
+  useConversationReleaseHold(() => !settled && entry.typed());
+  const icon = useRequestIcon(asRecord(secret ? approval.secret : approval.takeover));
+  // Another device hears of the icon from the PC whose browser holds the page.
+  const favicon = icon ?? safeApprovalImageUrl(host?.favicon);
+  const { owner: ownerSession, viewer } = page;
+  useEffect(
+    () =>
+      waiting && ownerSession
+        ? holdBrowserTakeover(ownerSession, signIn.tab, { id, viewer, favicon: favicon ?? '' })
+        : undefined,
+    [waiting, ownerSession, signIn.tab, id, viewer, favicon]
+  );
+
+  const canOpen =
+    page.available &&
+    Boolean(page.remote ? api?.remoteBrowserControl || api?.remoteBrowserStream : api?.browserTakeoverOpen);
+  const canImport = Boolean(page.importSession && api?.browserProfileImportSources);
+  // Saved logins are offered only with the page they may be filled into, and on the PC that holds them.
+  const accounts = canOpen && !page.remote && api?.browserCredentialFill && model.fillId ? model.accounts : [];
+  // The picked saved login ('': sign in by hand).
+  const picked = chosen ?? accounts[0]?.id ?? '';
+  const handsOver = canOpen && signIn.handsOver;
+  // Merely in view, the page leaves the choice of a saved login open.
+  const taken = signIn.opened || shown || (host?.opened === true && host.inView === undefined);
+  let step: SignInStep = 'asked';
+  if (secret) {
+    if (typeof api?.provideSecretInput === 'function') step = model.secretForm === 'otp' ? 'code' : 'form';
+    else if (!handsOver) step = 'away';
+  } else if (host?.refusedProvider) step = 'refused';
+  else if (accounts.length > 0 && !taken) step = 'accounts';
+  else if (taken || host?.opened) step = 'open';
+  else if (!canOpen) step = 'away';
+
+  const openPage = async () => {
     setError('');
-    setStatus({ state: 'open' });
-    void Promise.resolve(pending).then(
-      (next) => {
-        if (!mounted.current) return;
-        if (next?.state && next.state !== 'unavailable' && !endedRef.current) {
-          loginStatuses.set(id, next);
-          noteApprovalOwner(id, ownerSessionId);
-        }
-        if (!next || next.state === 'unavailable') {
-          setStatus({ state: 'idle' });
-          setError(t('The sign-in window could not open.'));
+    setBusyWith('page');
+    try {
+      let tab = signIn.tab;
+      if (!page.remote) {
+        const reply = await api?.browserTakeoverOpen?.(page.owner, id);
+        if (!reply || reply.status === 'failed') {
+          setError(takeoverPageOpenNotice(reply?.message ?? '', false));
           return;
         }
-        setStatus(next);
-      },
-      (reason) => {
-        if (!mounted.current) return;
-        setStatus({ state: 'idle' });
-        setError({ summary: t('The sign-in window could not open.'), error: reason });
+        tab = reply.tabId || tab;
       }
-    );
+      // A phone that cannot show the page says to finish on the PC and press Done.
+      if ((await page.show(tab)) || page.remote) setShown(true);
+    } catch (reason) {
+      setError(takeoverPageOpenNotice(reason instanceof Error ? reason.message : String(reason), page.remote));
+    } finally {
+      setBusyWith('');
+    }
   };
-  // A remounted card picks its window up again where it is.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: asks once per takeover
+  const openPageRef = useRef(openPage);
+  openPageRef.current = openPage;
+  const followsSecret = signIn.opened && waiting && controlReady && canOpen;
   useEffect(() => {
-    if (!local || !api?.browserLoginStatus) return;
-    void api.browserLoginStatus(sessionId, id).then((current) => {
-      if (!mounted.current || !current || current.state === 'unavailable') return;
-      if (current.state === 'open') follow(api.browserLoginOpen?.(sessionId, id));
-      else setStatus(current);
-    });
-  }, [local, sessionId, id]);
-
-  const state = status.state;
-  const choosing = local && !settled && (state === 'idle' || state === 'closed') && accounts.length > 0;
-  const { rows, title } = loginCardView({ local, choosing, settled, status, picked, controlReady, site });
-  const done = local && (state === 'done' || Boolean(settled?.approved));
-  const closable = local && !done && state !== 'open';
-
-  const settle = (decision: ToolApprovalDecision) =>
-    resolve(decision).then(
-      (accepted) => {
-        if (typeof accepted === 'boolean') {
-          releaseApprovalCardState(id);
-          if (mounted.current) setDecided(true);
-          return;
-        }
-        if (!mounted.current) return;
-        setResolving(false);
-        setError(t('This decision could not be saved. Please try again.'));
-      },
-      (reason) => {
-        if (!mounted.current) return;
-        setResolving(false);
-        setError(
-          t('This decision could not be saved: {{detail}}', {
-            detail: reason instanceof Error ? reason.message : String(reason || ''),
-          })
-        );
-      }
-    );
-  const activate = (row: LoginRow) => {
-    if (row.disabled || resolving || settled) return;
-    noteApprovalDecision();
-    if (row.action === 'open') {
-      follow(api?.browserLoginOpen?.(sessionId, id));
-      return;
-    }
-    if (row.action === 'reimport') {
-      requestBrowserImport(browserSessionId);
-      return;
-    }
-    setResolving(true);
+    if (followsSecret && claimPageOpen?.()) void openPageRef.current();
+  }, [followsSecret, claimPageOpen]);
+  const fillAccount = async () => {
     setError('');
-    if (row.action === 'fill') {
-      const refused = (pageChanged: boolean) => {
-        if (!mounted.current) return;
-        setResolving(false);
-        setError(
-          pageChanged
-            ? t('The sign-in page changed, so the saved login was not filled.')
-            : t('The saved login could not be filled on this page.')
-        );
-      };
-      void Promise.resolve(api?.browserCredentialFill?.(sessionId, picked, model.fillId)).then(
-        (filled) => {
-          if (filled?.passwordFilled) return void settle({ approved: true, response: 'done', reason: 'saved_login' });
-          // A two-step sign-in's username step: the username is in, the
-          // takeover stays open for the user to advance and pick the login again.
-          if (filled?.usernameFilled) return void (mounted.current && setResolving(false));
-          refused(filled?.reason === 'page-changed');
-        },
-        () => refused(false)
-      );
-      return;
-    }
-    void settle({ approved: false });
+    setBusyWith('account');
+    const filled = await Promise.resolve(api?.browserCredentialFill?.(page.owner, picked, model.fillId)).catch(
+      () => undefined
+    );
+    setBusyWith('');
+    if (filled?.passwordFilled) return decide({ approved: true, response: 'done', reason: 'saved_login' });
+    // A two-step sign-in took the username alone: the user goes on in its page.
+    if (filled?.usernameFilled) return openPage();
+    setError(
+      filled?.reason === 'page-changed'
+        ? t('The sign-in page changed, so the saved login was not filled.')
+        : t('The saved login could not be filled on this page.')
+    );
   };
-  const decideLater = () => {
-    laterIds.add(id);
-    noteApprovalOwner(id, ownerSessionId);
-    setLater(true);
+
+  const newPassword = model.secretForm === 'new-password';
+  // Until the agent has stopped, nothing that opens, fills or hands back the page can be chosen.
+  const blocked = !controlReady || busyWith !== '';
+  const toPage = (label: string): ApprovalButton | null =>
+    canOpen ? { label, disabled: blocked, onClick: () => void openPage() } : null;
+  const done: ApprovalButton = {
+    label: t('Done'),
+    disabled: blocked,
+    onClick: () => void decide({ approved: true, response: 'done' }),
   };
-  if (later && closable) {
-    const reopen = () => {
-      laterIds.delete(id);
-      setLater(false);
-    };
-    return <ApprovalPendingChip label={title} agentMode={agentMode} onOpen={reopen} />;
+  const handOver: ApprovalButton | null = handsOver
+    ? { label: t('Open page'), onClick: () => void decide(BROWSER_SECRET_SELF_DECISION) }
+    : null;
+  const forward: Record<SignInStep, (ApprovalButton | null)[]> = {
+    away: [],
+    asked: [secret ? handOver : toPage(t('Open sign-in'))],
+    open: [toPage(t('Open again')), done],
+    refused: [
+      toPage(t('Open again')),
+      canImport ? { label: t('Import'), onClick: () => requestBrowserImport(page.importSession) } : null,
+    ],
+    accounts: picked
+      ? [
+          host?.inView ? done : toPage(t('Open page')),
+          { label: t('Log in'), disabled: blocked, onClick: () => void fillAccount() },
+        ]
+      : [host?.inView ? done : toPage(t('Open sign-in'))],
+    form: [handOver, { label: newPassword ? t('Enter') : t('Log in'), onClick: entry.submit }],
+    code: [handOver, { label: t('Enter'), onClick: entry.submit }],
+  };
+  const steps = forward[step].filter((button) => button !== null);
+  const buttons: ApprovalButton[] = [
+    {
+      label: t('Cancel'),
+      deny: true,
+      onClick: () => void decide(secret ? { approved: false, response: 'skip' } : { approved: false }),
+    },
+    ...steps.map((button, index) => (index === steps.length - 1 ? { ...button, tone: 'primary' as const } : button)),
+  ];
+
+  let title = signIn.title;
+  // Under a title that names the site by its host, the host is said already.
+  let line = signIn.host.replace(/^www\./, '') === signIn.site ? '' : signIn.host;
+  if (step === 'away') {
+    title = secret ? t('Enter it on your PC') : t('Sign in on your PC');
+    line = signIn.host;
+  } else if (step === 'refused') {
+    title = t('{{provider}} blocked sign-in', { provider: host?.refusedProvider ?? '' });
+    line = canImport ? t('Import your sign-in from Chrome') : signIn.host;
+  } else if (step === 'open' && host?.tabGone) {
+    line = t('This tab is no longer open');
   }
-  // Cancel on the left, the step forward (fill, sign in, import) as the primary.
-  const buttons: ApprovalButton[] = [...rows].reverse().map((row) => ({
-    label: row.label,
-    tone: row === rows[0] && row.action !== 'cancel' ? 'primary' : undefined,
-    disabled: row.disabled,
-    onClick: () => activate(row),
-  }));
-  const radioName = `approval-account-${id}`;
-  const preview = choosing ? (
+  return (
+    <ApprovalPrompt
+      title={title}
+      site={{ favicon, icon: <Globe />, line, announce: step === 'refused' ? `${title}. ${line}` : '' }}
+      requester=""
+      target={owner}
+      queue={queue}
+      buttons={buttons}
+      focus="card"
+      enterAllows
+      status={approvalSettledStatus('takeover', settled)}
+      error={error}
+      busy={resolving}
+      kind="sign-in"
+      agentMode={agentMode}
+      data={{ 'data-step': step, 'data-fields': ['accounts', 'form', 'code'].includes(step) ? '' : undefined }}
+    >
+      {(step === 'form' || step === 'code') && (
+        <SecretFields
+          form={model.secretForm}
+          length={model.secretLength}
+          passwordLabel={newPassword ? t('New password') : t('Password')}
+          disabled={resolving || Boolean(settled)}
+          entry={entry}
+        />
+      )}
+      {step === 'accounts' && (
+        <SavedAccounts
+          name={`approval-account-${id}`}
+          accounts={accounts}
+          picked={picked}
+          disabled={resolving || busyWith !== ''}
+          onPick={setChosen}
+        />
+      )}
+    </ApprovalPrompt>
+  );
+}
+
+/** The page's saved logins (masked), and another account by hand. */
+function SavedAccounts({
+  name,
+  accounts,
+  picked,
+  disabled,
+  onPick,
+}: {
+  name: string;
+  accounts: { id: string; label: string }[];
+  picked: string;
+  disabled: boolean;
+  onPick(id: string): void;
+}) {
+  return (
     <div className="approval-accounts" role="radiogroup" aria-label={t('Saved logins')}>
       {[...accounts, { id: '', label: t('Use another account') }].map((account) => (
         <label
@@ -502,50 +534,16 @@ function BrowserLoginCard({
         >
           <input
             type="radio"
-            name={radioName}
+            name={name}
             value={account.id}
             checked={picked === account.id}
-            disabled={resolving}
-            onChange={() => setPicked(account.id)}
+            disabled={disabled}
+            onChange={() => onPick(account.id)}
           />
           <span className="approval-account-label">{account.label}</span>
         </label>
       ))}
     </div>
-  ) : undefined;
-  const loginUrl = model.login?.url ?? '';
-  const takeover = asRecord(approval.takeover);
-  const loginTitle = String(takeover?.pageTitle || '').trim() || site;
-  const loginFavicon = safeApprovalImageUrl(takeover?.favicon);
-  const loginSnapshot = parseApprovalPageSnapshot(takeover?.snapshot);
-  return (
-    <ApprovalPrompt
-      title={title}
-      tone={done ? 'done' : 'need'}
-      requester=""
-      target={owner}
-      head={{
-        favicon: loginFavicon,
-        icon: <Globe />,
-        title: loginTitle,
-        address: addressOf(loginUrl),
-        pinAddress: Boolean(loginUrl),
-      }}
-      visual={loginSnapshot ? <ApprovalPageSnapshot snapshot={loginSnapshot} label={loginTitle} /> : undefined}
-      preview={preview}
-      buttons={buttons}
-      focus="primary"
-      enterAllows
-      onClose={closable ? decideLater : undefined}
-      status={done ? site : undefined}
-      error={error}
-      busy={resolving}
-      kind="login"
-      agentMode={agentMode}
-      data={{ 'data-login': local ? state : 'remote' }}
-    >
-      {!local && !settled && <ProgressSpinner size={14} aria-hidden="true" />}
-    </ApprovalPrompt>
   );
 }
 
@@ -564,13 +562,13 @@ function plateHead(
   approval: Approval,
   model: ApprovalModel,
   service: string,
-  rawTool: string
+  rawTool: string,
+  favicon: string | undefined
 ): ApprovalPlateHead | undefined {
   if (model.kind === 'secret') {
     const secret = asRecord(approval.secret);
     const origin = String(secret?.origin || '');
     const pageTitle = String(secret?.pageTitle || '').trim();
-    const favicon = safeApprovalImageUrl(secret?.favicon);
     return {
       favicon,
       icon: <KeyRound />,
@@ -583,7 +581,6 @@ function plateHead(
     const takeover = asRecord(approval.takeover);
     const url = String(takeover?.url || '');
     const pageTitle = String(takeover?.pageTitle || '').trim();
-    const favicon = safeApprovalImageUrl(takeover?.favicon);
     const target = model.takeoverTarget;
     if (model.surface === 'computer') {
       return { icon: <Monitor />, title: target?.app || t('This PC'), address: target?.label ?? '' };
@@ -932,36 +929,65 @@ function EditFileRows({ files }: { files: EditFile[] }) {
   );
 }
 
+/** What a secret card's fields hold, and its hand-over to this PC. A value is never React state: the inputs hold it until
+ *  submit reads them once, for the local IPC only, and clears them. */
+function useSecretEntry(
+  model: ApprovalModel,
+  { decide, resolvingRef, setError }: ReturnType<typeof useApprovalDecision>
+) {
+  const secretRef = useRef<HTMLInputElement | null>(null);
+  const usernameRef = useRef<HTMLInputElement | null>(null);
+  /** How many code characters are typed (a count, no characters). */
+  const [codeFilled, setCodeFilled] = useState(0);
+  const saveDefault = useSaveChatLogins(model.secretForm === 'login');
+  const [saveLogin, setSaveLogin] = useState<boolean | null>(null);
+  const save = saveLogin ?? saveDefault;
+  const submit = () => {
+    if (resolvingRef.current) return;
+    const field = secretRef.current;
+    const value = field?.value ?? '';
+    const otpShort = model.secretForm === 'otp' && value.length < model.secretLength;
+    if (!field || !value || otpShort) return void ownedFocus(field);
+    const name = model.secretForm === 'login' ? (usernameRef.current?.value ?? '').trim() : '';
+    field.value = '';
+    if (usernameRef.current) usernameRef.current.value = '';
+    setCodeFilled(0);
+    void provideSecret(model.secretId, value, name, name !== '' && save === true).then((held) => {
+      if (held) return void decide({ approved: true, response: 'provide-secret' });
+      setError(t('This PC could not take the value. Please try again.'));
+    });
+  };
+  return {
+    secretRef,
+    usernameRef,
+    /** `null` while the save default is unknown: no box is offered. */
+    save,
+    setSaveLogin,
+    setCodeFilled,
+    submit,
+    typed: () => codeFilled > 0 || Boolean(secretRef.current?.value || usernameRef.current?.value),
+  };
+}
+
 /** A sign-in's two fields (id, password), else the one field it asks for (a
  *  password, a secret, a one-time code); each named once, by its placeholder. */
 function SecretFields({
   form,
   length,
-  save,
+  passwordLabel,
   disabled,
-  secretRef,
-  usernameRef,
-  onFilled,
-  onSave,
-  onSubmit,
+  entry: { secretRef, usernameRef, save, setSaveLogin, setCodeFilled, submit },
 }: {
   form: string;
   length: number;
-  /** `null` while the save default is unknown: no box is offered. */
-  save: boolean | null;
+  passwordLabel: string;
   disabled: boolean;
-  secretRef: Ref<HTMLInputElement>;
-  usernameRef: Ref<HTMLInputElement>;
-  /** How many code characters are typed (a count, no characters). */
-  onFilled(count: number): void;
-  onSave(value: boolean): void;
-  /** Enter what the fields hold (read from them by the card). */
-  onSubmit(): void;
+  entry: ReturnType<typeof useSecretEntry>;
 }) {
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    if (event.key !== 'Enter' || event.repeat || isImeKey(event.nativeEvent)) return;
     event.preventDefault();
-    onSubmit();
+    submit();
   };
   if (form === 'otp') {
     // Typing or a paste: the field keeps only the code's characters, and a
@@ -969,8 +995,8 @@ function SecretFields({
     const accept = (field: HTMLInputElement) => {
       const code = field.value.replace(/[^0-9A-Za-z]/g, '').slice(0, length);
       if (code !== field.value) field.value = code;
-      onFilled(code.length);
-      if (code.length === length) onSubmit();
+      setCodeFilled(code.length);
+      if (code.length === length) submit();
     };
     return (
       <div className="approval-controls">
@@ -993,7 +1019,6 @@ function SecretFields({
       </div>
     );
   }
-  const passwordLabel = form === 'login' ? t('Password') : t('Secret value');
   return (
     <div className="approval-controls">
       {form === 'login' && (
@@ -1032,7 +1057,7 @@ function SecretFields({
             type="checkbox"
             checked={save}
             disabled={disabled}
-            onChange={(event) => onSave(event.target.checked)}
+            onChange={(event) => setSaveLogin(event.target.checked)}
           />
           <span>{t("Save as this site's login")}</span>
         </label>
@@ -1230,8 +1255,6 @@ function ToolApprovalCard({
 }: ApprovalCardProps) {
   const id = String(approval.id ?? '');
   const model = approvalCardModel(approval);
-  // The transcript's session: its pane takes the Chrome import ('' off-transcript).
-  const browserSessionId = useContext(MarkdownSessionContext);
   // A session this chat handed work to asks as it does in its own pane (a
   // bot's chat names its bot, a task session is the Lead's), not as this chat.
   const handoff = approvalHandoffTarget(approval, hostSessionId);
@@ -1242,16 +1265,12 @@ function ToolApprovalCard({
   let officeLabel = t('Discard recovery');
   if (action === 'commit') officeLabel = t('Commit changes');
   else if (action === 'rollback') officeLabel = t('Roll back');
-  const takeoverSessionId = String(approval.sessionId || browserSessionId || hostSessionId || '');
-  const { decide, decided, resolving, resolvingRef, error, setError } = useApprovalDecision(id, resolve, settled);
+  const decision = useApprovalDecision(id, resolve, settled);
+  const { decide, decided, resolving, error, setError } = decision;
+  const page = useHandoverPage(approval, hostSessionId, setError);
+  const siteIcon = useRequestIcon(asRecord(model.kind === 'secret' ? approval.secret : approval.takeover));
+  const takeoverSessionId = page.owner;
   const controlReady = useControlReady(id, takeoverSessionId, model.kind === 'takeover' && !settled && !decided);
-  // The page's owner and the conversation whose panel shows it (they differ
-  // when this chat shows a sub-session's takeover).
-  const pageViewer = hostSessionId || browserSessionId || String(approval.surfaceSessionId || '') || takeoverSessionId;
-  const pageOwnerTitle = useSessionTitle(
-    takeoverSessionId !== pageViewer ? takeoverSessionId : '',
-    t('Another session')
-  );
   const browserTakeover = model.kind === 'takeover' && model.surface === 'browser' && !settled;
   // While it waits, a phone tap on the streamed page raises the soft keyboard.
   const takeoverTab = model.takeoverTarget?.tab ?? '';
@@ -1259,21 +1278,13 @@ function ToolApprovalCard({
     () => (browserTakeover && takeoverSessionId ? holdBrowserTakeover(takeoverSessionId, takeoverTab) : undefined),
     [browserTakeover, takeoverSessionId, takeoverTab]
   );
-  const openPage = Boolean(pageViewer && browserPageRequestsAvailable());
   const openScreen = remoteScreenAvailable(desktopApi(), isMobileRemoteSurface());
   const [text, setText] = useState(model.payload);
-  // A secret is never React state: the inputs hold it until submit reads them.
-  const secretRef = useRef<HTMLInputElement | null>(null);
-  const usernameRef = useRef<HTMLInputElement | null>(null);
-  const [codeFilled, setCodeFilled] = useState(0);
-  const saveDefault = useSaveChatLogins(model.secretForm === 'login');
-  const [saveLogin, setSaveLogin] = useState<boolean | null>(null);
+  const entry = useSecretEntry(model, decision);
   const edited = model.editable.length > 0 && text !== model.payload;
   // Changed text or a partly filled sign-in form not sent yet keeps the
   // conversation; a field's value is only tested for emptiness, never kept.
-  useConversationReleaseHold(
-    () => !settled && (edited || codeFilled > 0 || Boolean(secretRef.current?.value || usernameRef.current?.value))
-  );
+  useConversationReleaseHold(() => !settled && (edited || entry.typed()));
   // The desktop API supplies this method locally and over SSH; the paired API omits it.
   const secretEntry = typeof window !== 'undefined' && typeof window.mixdogDesktop?.provideSecretInput === 'function';
   const owner = useOwnerChip(approval, hostSessionId, approvalChainLabel(approval.chain));
@@ -1281,85 +1292,28 @@ function ToolApprovalCard({
   const rows = approvalCardRows(model, {
     agentName,
     officeLabel,
-    reimport: Boolean(browserSessionId && window.mixdogDesktop?.browserProfileImportSources),
+    reimport: Boolean(page.importSession && window.mixdogDesktop?.browserProfileImportSources),
     controlReady,
     secretEntry,
-    openPage,
+    openPage: page.available,
     openScreen,
   });
   const disabled = resolving || Boolean(settled);
 
-  const openTakeoverPage = async () => {
+  const openTakeoverPage = () => {
+    if (model.surface !== 'computer') return void page.show(takeoverTab);
     setError('');
-    if (model.surface === 'computer') return openRemoteScreen();
-    const api = desktopApi();
-    const remote =
-      !api?.browserPageControl &&
-      Boolean(api?.remoteBrowserControl || api?.remoteBrowserStream || isMobileRemoteSurface());
-    const tabId = model.takeoverTarget?.tab ?? '';
-    if (!tabId) {
-      if (remote && !api?.remoteBrowserStream) {
-        setError(takeoverPageOpenNotice('The desktop app is unavailable on this connection.', true));
-        return;
-      }
-      if (takeoverSessionId && takeoverSessionId !== pageViewer) {
-        showBorrowedBrowserTab(pageViewer, {
-          ownerSessionId: takeoverSessionId,
-          ownerName: pageOwnerTitle,
-          tabId: '',
-        });
-      } else {
-        clearBorrowedBrowserTab(pageViewer);
-      }
-      revealBrowserPane(pageViewer);
-      return;
-    }
-    const shown = await showBrowserPage({
-      viewer: pageViewer,
-      owner: takeoverSessionId,
-      ownerName: pageOwnerTitle,
-      tabId,
-    });
-    if (shown.status === 'gone') {
-      setError({
-        summary: t('This tab is no longer open'),
-        ...(remote ? { recovery: t('Complete this step on your PC, then press Done.') } : {}),
-        error: shown.message,
-      });
-    } else if (shown.status === 'failed') {
-      setError(takeoverPageOpenNotice(shown.message, remote));
-    }
+    openRemoteScreen();
   };
 
   const activate = (row: CardRow) => {
     if (row.disabled) return;
     if (row.decision === 'reimport') {
-      requestBrowserImport(browserSessionId);
+      requestBrowserImport(page.importSession);
       return;
     }
-    if (row.decision === 'open') {
-      void openTakeoverPage();
-      return;
-    }
-    if (row.decision === 'secret') {
-      if (resolvingRef.current) return;
-      // Read once, here, for the local IPC only; the fields are cleared at once.
-      const field = secretRef.current;
-      const value = field?.value ?? '';
-      const otpShort = model.secretForm === 'otp' && value.length < model.secretLength;
-      if (!field || !value || otpShort) return void ownedFocus(field);
-      const login = model.secretForm === 'login';
-      const name = login ? (usernameRef.current?.value ?? '').trim() : '';
-      const save = login && name !== '' && (saveLogin ?? saveDefault) === true;
-      field.value = '';
-      if (usernameRef.current) usernameRef.current.value = '';
-      setCodeFilled(0);
-      void provideSecret(model.secretId, value, login ? name : '', save).then((held) => {
-        if (held) return void decide({ approved: true, response: 'provide-secret' });
-        setError(t('This PC could not take the value. Please try again.'));
-      });
-      return;
-    }
+    if (row.decision === 'open') return openTakeoverPage();
+    if (row.decision === 'secret') return entry.submit();
     const decision = row.decision;
     void decide(
       row.edits && edited
@@ -1419,13 +1373,9 @@ function ToolApprovalCard({
     <SecretFields
       form={model.secretForm}
       length={model.secretLength}
-      save={saveLogin ?? saveDefault}
+      passwordLabel={model.secretForm === 'login' ? t('Password') : t('Secret value')}
       disabled={disabled}
-      secretRef={secretRef}
-      usernameRef={usernameRef}
-      onFilled={setCodeFilled}
-      onSave={setSaveLogin}
-      onSubmit={() => activate(rows[0])}
+      entry={entry}
     />
   );
   const previewNode =
@@ -1469,7 +1419,7 @@ function ToolApprovalCard({
       sessionLink={sessionLink}
       queue={queue}
       corner={meta}
-      head={plateHead(approval, model, service, rawTool)}
+      head={plateHead(approval, model, service, rawTool, siteIcon)}
       visual={visual}
       preview={previewNode}
       buttons={buttons}
@@ -1490,6 +1440,7 @@ function ToolApprovalCard({
 export function approvalRecordLabel(approval: Approval): string {
   const model = approvalCardModel(approval);
   if (model.kind === 'outbound') return actionLabel(model.action);
+  if (model.signIn) return model.signIn.site;
   return (model.kind === 'approval' && toolActionNoun(String(approval.name || ''))) || model.title;
 }
 

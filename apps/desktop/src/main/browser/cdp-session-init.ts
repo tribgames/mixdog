@@ -469,17 +469,22 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     return syncWebAuthn(guest, live, signal);
   }
 
+  /** Raise the passkey fence of `guest` with no driving domain or linger. */
+  function suppressWebAuthn(guest: WebContents): void {
+    if (guest.isDestroyed()) return;
+    const held = recordFor(guest);
+    held.webAuthnSuppressed = true;
+    const live = liveDebuggerFor(guest);
+    if (live && held.webAuthnState !== 'ready' && held.webAuthnState !== 'unavailable') {
+      void syncWebAuthn(guest, live).catch(() => undefined);
+    }
+  }
+
   /** A popup opened by an agent-owned page inherits agent WebAuthn suppression
    *  before its debugger attaches, without forcing an about:blank load or
    *  attaching a linger timer. */
   function inheritDrive(opener: WebContents, child: WebContents): void {
-    if (!driving.get(opener)?.webAuthnSuppressed || child.isDestroyed()) return;
-    const held = recordFor(child);
-    held.webAuthnSuppressed = true;
-    const live = liveDebuggerFor(child);
-    if (live && held.webAuthnState !== 'ready' && held.webAuthnState !== 'unavailable') {
-      void syncWebAuthn(child, live).catch(() => undefined);
-    }
+    if (driving.get(opener)?.webAuthnSuppressed) suppressWebAuthn(child);
   }
 
   function isWebAuthnSuppressed(guest: WebContents): boolean {
@@ -651,6 +656,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     muteConsole,
     drive,
     stopDriving,
+    suppressWebAuthn,
     inheritDrive,
     waitForWebAuthn,
     isWebAuthnSuppressed,

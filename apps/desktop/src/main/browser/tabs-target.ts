@@ -16,7 +16,7 @@ interface ResolvedTabTarget {
   tabName?: string;
 }
 
-const PAGE_ID = /^p\d+$/i;
+export const PAGE_ID = /^p\d+$/i;
 const VISIBLE_POSITION = /^v(\d+)$/i;
 
 export function createTabTargeting(host: TabTargetingHost) {

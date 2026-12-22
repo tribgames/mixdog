@@ -23,7 +23,7 @@ export async function verifyCookieImport(): Promise<void> {
     value: 'untouched',
   });
   let backup: Electron.Cookie[] = [];
-  const imported = await importBrowserCookies(
+  const { imported, skipped } = await importBrowserCookies(
     partition,
     [
       { domain: 'accounts.example.test', name: 'LSID', value: 'correct-host', secure: true },
@@ -37,6 +37,7 @@ export async function verifyCookieImport(): Promise<void> {
     }
   );
   assert.equal(imported, 3);
+  assert.deepEqual(skipped, { encoding: 0, partition: 0, malformed: 0, refused: 0 });
   assert.equal(
     backup.some((cookie) => cookie.value === 'bad-duplicate'),
     true
@@ -85,24 +86,25 @@ export async function verifyCookieImport(): Promise<void> {
   assert.equal(overlapping.length, 2);
   assert.equal(overlapping.find((cookie) => cookie.hostOnly)?.secure, true);
   assert.equal(overlapping.find((cookie) => !cookie.hostOnly)?.secure, false);
-  await assert.rejects(
-    importBrowserCookies(
-      partition,
-      [
-        { domain: 'accounts.example.test', name: '__Host-invalid', value: 'never-log-this', secure: false },
-        { domain: 'accounts.example.test', name: 'after-failure', value: 'valid' },
-      ],
-      async () => {}
-    ),
-    (error: unknown) => {
-      assert.ok(error instanceof CookieImportError);
-      assert.equal(error.imported, 1);
-      assert.equal(error.failed, 1);
-      assert.equal(error.message.includes('never-log-this'), false);
-      return true;
-    }
+  // A cookie Chromium refuses costs only itself.
+  const refusing = await importBrowserCookies(
+    partition,
+    [
+      { domain: 'accounts.example.test', name: '__Host-invalid', value: 'never-stored', secure: false },
+      { domain: 'accounts.example.test', name: 'after-refusal', value: 'valid' },
+      { domain: 'accounts.example.test', name: '', value: 'nameless' },
+      { domain: 'my_app.example.test', name: 'underscore', value: 'valid' },
+      { domain: '[::1]', name: 'ipv6', value: 'valid' },
+    ],
+    async () => {}
   );
-  assert.equal((await partition.cookies.get({ name: 'after-failure' }))[0].value, 'valid');
+  assert.deepEqual(refusing, { imported: 4, skipped: { encoding: 0, partition: 0, malformed: 0, refused: 1 } });
+  assert.equal((await partition.cookies.get({ name: '__Host-invalid' })).length, 0);
+  assert.equal((await partition.cookies.get({ name: 'after-refusal' }))[0].value, 'valid');
+  assert.equal(
+    (await partition.cookies.get({ url: origin })).some((cookie) => cookie.value === 'nameless'),
+    true
+  );
   await assert.rejects(
     importBrowserCookies(
       partition,
@@ -115,8 +117,8 @@ export async function verifyCookieImport(): Promise<void> {
   );
   assert.equal((await partition.cookies.get({ name: 'blocked-by-backup' })).length, 0);
 
-  // A partial native report cannot become a success after Electron accepts
-  // its remaining entries; independent healthy cookies still import.
+  // Cookies lost to a failed decryption cannot become a success after Electron accepts
+  // the remaining entries; independent healthy cookies still import.
   await assert.rejects(
     importBrowserCookies(
       partition,
@@ -132,9 +134,10 @@ export async function verifyCookieImport(): Promise<void> {
     (error: unknown) => {
       assert.ok(error instanceof CookieImportError);
       assert.equal(error.imported, 1);
-      assert.equal(error.failed, 7);
+      assert.equal(error.failed, 3);
+      assert.equal(error.skipped, 4);
       assert.match(error.message, /2 decryption/);
-      assert.match(error.message, /3 invalid partition/);
+      assert.match(error.message, /1 domain integrity/);
       assert.match(error.message, /Sign-in has not been verified/);
       return true;
     }
@@ -142,36 +145,30 @@ export async function verifyCookieImport(): Promise<void> {
   assert.equal((await partition.cookies.get({ name: 'healthy-after-native-failure' }))[0].value, 'valid');
 
   const expiryPartition = session.fromPartition(`cookie-expiry-${Date.now()}`);
-  await assert.rejects(
-    importBrowserCookies(
-      expiryPartition,
-      [
-        ...[-1, 0, 1].map((expires) => ({
-          domain: 'expiry.example.test',
-          name: `expired-${expires}`,
-          value: 'stale',
-          session: false,
-          expires,
-        })),
-        { domain: 'expiry.example.test', name: 'invalid', value: 'stale', session: false },
-        { domain: 'expiry.example.test', name: 'empty', value: '', session: true },
-        {
-          domain: 'expiry.example.test',
-          name: 'fresh',
-          value: 'valid',
-          session: false,
-          expires: Date.now() / 1000 + 3600,
-        },
-      ],
-      async () => {}
-    ),
-    (error: unknown) => {
-      assert.ok(error instanceof CookieImportError);
-      assert.equal(error.imported, 2);
-      assert.equal(error.failed, 1);
-      return true;
-    }
+  const expiring = await importBrowserCookies(
+    expiryPartition,
+    [
+      ...[-1, 0, 1].map((expires) => ({
+        domain: 'expiry.example.test',
+        name: `expired-${expires}`,
+        value: 'stale',
+        session: false,
+        expires,
+      })),
+      { domain: 'expiry.example.test', name: 'invalid', value: 'stale', session: false },
+      { domain: 'expiry.example.test', name: 'empty', value: '', session: true },
+      {
+        domain: 'expiry.example.test',
+        name: 'fresh',
+        value: 'valid',
+        session: false,
+        expires: Date.now() / 1000 + 3600,
+      },
+    ],
+    async () => {}
   );
+  assert.equal(expiring.imported, 2);
+  assert.equal(expiring.skipped.malformed, 1);
   const kept = await expiryPartition.cookies.get({});
   assert.deepEqual(kept.map((cookie) => cookie.name).sort(), ['empty', 'fresh']);
   assert.equal(kept.find((cookie) => cookie.name === 'empty')?.value, '');

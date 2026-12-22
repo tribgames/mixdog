@@ -65,6 +65,9 @@ export function createBrowserProfileHostMethods(options: {
   /** A login takeover's saved-login fill into the page it was bound to
    *  (host-agent.ts fillBoundLogin). */
   fillBoundLogin: (sessionId: string, fillId: string, credentialId: string) => Promise<BrowserCredentialFillResult>;
+  /** An import of the sign-ins starts; the returned function runs once they
+   *  are in (user-takes-page.ts: refused sign-ins go back to their address). */
+  importStarting?: () => () => void;
   sendToRenderer: (channel: string, ...args: unknown[]) => void;
   publishRemoteImportProgress?: (progress: DesktopBrowserImportProgress) => Promise<void>;
   onDiagnostic?: (event: string, data: Record<string, unknown>) => void;
@@ -94,6 +97,7 @@ export function createBrowserProfileHostMethods(options: {
       return await profileImporter.sources();
     },
     async browserImport(request: BrowserImportRequest): Promise<BrowserImportResult> {
+      const imported = request.items.includes('cookies') ? options.importStarting?.() : undefined;
       let result: BrowserImportResult;
       try {
         result = await profileImporter.importProfile(request, (progress) => {
@@ -112,6 +116,7 @@ export function createBrowserProfileHostMethods(options: {
         if (error) options.onDiagnostic?.('browser-import-item-failed', { item, count: result.counts[item], error });
       }
       if (request.items.includes('cookies') && !result.errors.cookies) {
+        imported?.();
         // The first one binds the automatic target; the key it saved opens the Chrome-exit watch.
         await options.cookieAutoImport?.manualImportDone(request.profileId).catch(() => undefined);
       }

@@ -25,16 +25,19 @@ When the host did not sign in by itself (several stored logins, or automatic
 sign-in did not run), call `fill` with `savedAccount:"<email or masked label>"`
 (and `submit:true` to sign in). Do not press Enter or click submit after a
 `savedAccount` fill that already used `submit:true`. A `savedAccount` miss lists
-the site's stored logins as masked labels; the user chooses which to use.
+the site's stored logins as masked labels; the user chooses which to use. When
+it says the user turned saved logins off, take one login `takeover` (below).
 
 Without a stored login, fill the username yourself and take one handoff for the
 password: a `secret` card on the password field, or, when the user must also do
 a CAPTCHA, 2FA or identity step, a single `takeover` (`need:"sign_in"`,
-`purpose:"login"`, `url`) that covers the whole sign-in. After the secret card,
-`click` submit (or `submit:true`) yourself with `expect.url` or `expect.text`.
-After the takeover, observe fresh state first and submit only if the sign-in is
-still pending; the user may already have submitted, and the takeover's
-instructions never bundle your own clicks. A CAPTCHA, 2FA
+`purpose:"login"`, `url`) that covers the whole sign-in. For `url` pass the
+site's own page, the tab you are on, never a copied popup or provider address:
+it loses its opener and cannot finish "Continue with <provider>". After the
+secret card, `click` submit (or `submit:true`) yourself with `expect.url` or
+`expect.text`. After the takeover, observe fresh state first and submit only if
+the sign-in is still pending; the user may already have submitted, and the
+takeover's instructions never bundle your own clicks. A CAPTCHA, 2FA
 prompt (authenticator or SMS code, passkey), or identity check is the user's;
 never solve or bypass it. A "check your e-mail" step is the next flow, not a
 handoff.

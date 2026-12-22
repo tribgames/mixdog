@@ -13,6 +13,9 @@ import type { DesktopBrowserPageAction } from '../shared/contract';
 import { remoteBrowserImagePoint } from '../shared/remote-browser';
 import { createSendBar, type SendBarKey } from './remote-send-bar';
 
+/** What typing for the page goes through: the textarea, or a password input while it is a secret. */
+export type PageTypingField = HTMLTextAreaElement | HTMLInputElement;
+
 /** What the input hook needs from a page client: the local isolated page
  * client and the relay-stream adapter both satisfy it. */
 export interface BrowserPageInputClient {
@@ -29,7 +32,7 @@ const COMMAND_KEY_SHORTCUTS: Partial<Record<string, string>> = { l: 'address', '
 export function useBrowserPageInput(
   client: BrowserPageInputClient,
   image: RefObject<HTMLElement | null>,
-  keyboard: RefObject<HTMLTextAreaElement | null>,
+  keyboard: RefObject<PageTypingField | null>,
   /** `sendAtOnce` (the phone's typing bar): what is typed stays in the bar and
    *  goes to the page in one piece on send (remote-send-bar.ts). Off, typing
    *  and IME composition reach the page live. */
@@ -137,7 +140,7 @@ export function useBrowserPageInput(
     client.fire({ type: 'key', key: [...modifiers, press.key === ' ' ? 'Space' : press.key].join('+') });
   };
   pressKeyRef.current = pressKey;
-  const text = (element: HTMLTextAreaElement) => {
+  const text = (element: PageTypingField) => {
     const value = element.value;
     element.value = '';
     if (value) client.fire({ type: 'text', text: value });
@@ -163,11 +166,11 @@ export function useBrowserPageInput(
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => pointer(event, 'mouseMoved'),
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => pointer(event, 'mouseReleased'),
     onPointerCancel: releasePointer,
-    onBlur: (event: FocusEvent<HTMLTextAreaElement>) => {
+    onBlur: (event: FocusEvent<PageTypingField>) => {
       releasePointer();
       if (sendAtOnce.current) bar.blur(event.currentTarget);
     },
-    onFocus: (event: FocusEvent<HTMLTextAreaElement>) => {
+    onFocus: (event: FocusEvent<PageTypingField>) => {
       if (sendAtOnce.current) bar.focus(event.currentTarget);
     },
     onKeyUp: () => {
@@ -197,7 +200,7 @@ export function useBrowserPageInput(
           ((event.shiftKey && !event.deltaX ? 0 : event.deltaY) * unit * frame.viewportHeight) / (frame.height * scale),
       });
     },
-    onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    onKeyDown: (event: KeyboardEvent<PageTypingField>) => {
       event.stopPropagation();
       const press = {
         key: event.key,
@@ -227,7 +230,23 @@ export function useBrowserPageInput(
       if (sendAtOnce.current && field) bar.send(field, document.activeElement === field);
       else client.fire({ type: 'key', key: 'Enter' });
     },
-    onInput: (event: FormEvent<HTMLTextAreaElement>) => {
+    /** Forgets what `line` holds: none of it goes to the page. */
+    clear: (line: PageTypingField) => {
+      composing.current = false;
+      compositionOwner.current = null;
+      if (sendAtOnce.current) bar.clear(line, document.activeElement === line);
+      else line.value = '';
+    },
+    /** `to` is the line for typing from now on. The bar's text (`text`) goes
+     *  along; live, a composition is dropped with the line it runs in, for the
+     *  page committed its own when its focus moved. */
+    moveLine: (to: PageTypingField, text: string) => {
+      composing.current = false;
+      compositionOwner.current = null;
+      if (sendAtOnce.current) bar.move(to, text);
+      else to.value = '';
+    },
+    onInput: (event: FormEvent<PageTypingField>) => {
       const isComposing = (event.nativeEvent as InputEvent).isComposing;
       if (sendAtOnce.current) bar.input(event.currentTarget, isComposing);
       else if (!composing.current && !isComposing) text(event.currentTarget);
@@ -240,7 +259,7 @@ export function useBrowserPageInput(
       composing.current = true;
       compositionOwner.current = { client, token: client.inputToken() };
     },
-    onCompositionUpdate: (event: CompositionEvent<HTMLTextAreaElement>) => {
+    onCompositionUpdate: (event: CompositionEvent<PageTypingField>) => {
       if (sendAtOnce.current) return;
       const owner = compositionOwner.current;
       if (owner)
@@ -254,7 +273,7 @@ export function useBrowserPageInput(
           owner.token
         );
     },
-    onCompositionEnd: (event: CompositionEvent<HTMLTextAreaElement>) => {
+    onCompositionEnd: (event: CompositionEvent<PageTypingField>) => {
       if (sendAtOnce.current) {
         bar.compositionEnd(event.currentTarget);
         return;
@@ -265,7 +284,7 @@ export function useBrowserPageInput(
       event.currentTarget.value = '';
       if (owner) owner.client.fire({ type: 'composition-end', text: event.data }, owner.token);
     },
-    onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    onPaste: (event: ClipboardEvent<PageTypingField>) => {
       // Into the bar: it goes with the rest of the text on send.
       if (sendAtOnce.current) {
         bar.paste();

@@ -14,8 +14,8 @@ interface BackgroundReclaimHost {
   sessions: Pick<BrowserSessionRegistry, 'allBackgroundEntries' | 'currentGuest' | 'turnFinishedAt' | 'turnLive'>;
   isBackgroundBusy(sessionId: string, name: string): boolean;
   /** What only the live document has: a person's edits, a pending dialog or
-   *  file chooser, a secret typed for a sign-in, the agent's edits while the
-   *  session's turn is live (see host-state). */
+   *  file chooser, a secret typed for a sign-in, an open hand-over to the user,
+   *  the agent's edits while the session's turn is live (see host-state). */
   holdsUnfinishedWork(sessionId: string, guest: WebContents): boolean;
   close(sessionId: string, name: string, entry: BackgroundPage): void;
   now?: () => number;

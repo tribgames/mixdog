@@ -14,6 +14,7 @@ use mixdog_core_api::DomainService;
 use mixdog_core_api::HostCapability;
 use mixdog_core_api::HostChannel;
 use mixdog_core_api::Reply;
+use mixdog_core_api::browser_action;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
@@ -25,8 +26,9 @@ use crate::browser_validate::validate_ui_action;
 use crate::host_forward::forward;
 
 /// The host actions Node's phone table forwarded to (`browserRemote`'s `control`, the host's `input`, and the
-/// seven parity actions); their arguments are checked by `browser_validate` (Node's own functions, `host/browser-command.ts`).
-const PHONE_ACTIONS: [&str; 8] = ["input", "tabOpen", "release", "history", "credentialSuggestions", "credentialFill", "importSources", "importStart"];
+/// seven parity actions) and the read of what the browser saw of a page (`pageIdentity`); their arguments are checked by
+/// `browser_validate` (Node's own functions, `host/browser-command.ts`).
+const PHONE_ACTIONS: [&str; 9] = browser_action::CLIENT;
 
 /// Node's refusal as the phone read it: an `Error` with no code.
 fn refused(message: String) -> CoreError {
@@ -116,6 +118,8 @@ impl DomainService for BrowserService {
             {
                 return Err(refused(WEBRTC_OWNS_INPUT.to_owned()));
             }
+        } else if browser_action::is_paired_only(action) {
+            return Err(refused(browser_action::unknown(action)));
         }
         // Every origin's arguments are checked here with the desktop's own texts; the host keeps its check.
         validate_ui_action(action, &mut input.clone().unwrap_or(Value::Null))?;
@@ -230,7 +234,7 @@ mod tests {
     async fn no_host_and_a_host_error_are_distinct_failures() {
         let channel = Arc::new(MockHostChannel::default());
         let service = BrowserService::new(channel.clone());
-        assert!(matches!(service.call(request(json!({ "action": "x" }))).await, Err(CoreError::CapabilityUnavailable { .. })));
+        assert!(matches!(service.call(request(json!({ "action": "click" }))).await, Err(CoreError::CapabilityUnavailable { .. })));
 
         channel.claim(HostCapability::Browser);
         channel.fail(Method("host/browser/command"), -32000, "Error: bad selector", None);
@@ -242,6 +246,39 @@ mod tests {
         assert!(matches!(service.call(request(json!({}))).await, Err(CoreError::InvalidParams { .. })));
     }
 
+    /// Every action of the full table, from every origin a client connects with: the core's own actions and a name in no table are
+    /// refused before any host is asked, and the command forwarded never says it is the core's own.
+    #[tokio::test]
+    async fn no_origin_reaches_an_internal_or_unlisted_action() {
+        use mixdog_core_api::call::WindowRole;
+        use mixdog_core_api::call::WindowScope;
+        let channel = Arc::new(MockHostChannel::default());
+        channel.claim(HostCapability::Browser);
+        channel.reply(Method("host/browser/command"), json!({}));
+        let service = BrowserService::new(channel.clone());
+        let main = Some(WindowScope { id: "w1".into(), role: WindowRole::Main });
+        let server = Some(WindowScope { id: "w1".into(), role: WindowRole::Server { connection_id: "c1".into() } });
+        let unlisted = ["saved_login_check", "saved_login_type", "secret_input", "teleport", "Secret_Bind", " page_url ", ""];
+        for (origin, window) in [(Origin::Local, None), (Origin::Local, main), (Origin::Local, server.clone()), (Origin::Ssh, server), (Origin::Relay, None)] {
+            let call = |action: &str, input: Value| {
+                let ctx = CallContext::connection(ConnectionId(1), origin, tokio_util::sync::CancellationToken::new()).with_window(window.clone());
+                let params = json!({ "action": action, "input": input, "internal": true, "threadId": "t1" });
+                service.call(CoreRequest { method: Method("browser/command"), params, op: None, ctx })
+            };
+            for action in browser_action::INTERNAL.iter().chain(&unlisted) {
+                for input in [json!({ "turn_id": 1, "internal": true }), json!([1]), Value::Null] {
+                    assert!(matches!(call(action, input).await, Err(CoreError::DomainError { .. })), "{origin:?} {action:?}");
+                }
+            }
+            for action in browser_action::TOOL {
+                assert_eq!(call(action, json!({})).await.is_ok(), origin != Origin::Relay, "{origin:?} {action}");
+            }
+        }
+        let sent = channel.sent();
+        assert_eq!(sent.len(), 4 * browser_action::TOOL.len());
+        assert!(sent.iter().all(|(_, _, params)| params.get("internal").is_none() && params.get("threadId").is_none()));
+    }
+
     fn relay_request(action: &str, input: Value) -> CoreRequest {
         CoreRequest {
             method: Method("browser/command"),
@@ -251,7 +288,7 @@ mod tests {
         }
     }
 
-    /// A paired phone reaches only the eight actions of its table; any other action is an unknown method and reaches no host.
+    /// A paired phone reaches only the nine actions of its table; any other action is an unknown method and reaches no host.
     #[tokio::test]
     async fn a_phone_reaches_only_its_table_of_actions() {
         let channel = Arc::new(MockHostChannel::default());
@@ -265,10 +302,34 @@ mod tests {
         let Err(CoreError::DomainError { message, .. }) = service.call(relay_request("", json!({}))).await else { panic!("refused") };
         assert_eq!(message.as_deref(), Some("unknown method: (none)"));
         assert!(channel.sent().is_empty());
-        for (action, input) in [("importSources", json!({})), ("history", json!({ "query": "q" })), ("release", json!({ "id": "main-browser-1" }))] {
+        for (action, input) in [
+            ("importSources", json!({})),
+            ("history", json!({ "query": "q" })),
+            ("release", json!({ "id": "main-browser-1" })),
+            ("pageIdentity", json!({ "url": "https://example.com/" })),
+        ] {
             service.call(relay_request(action, input)).await.unwrap_or_else(|error| panic!("{action}: {error:?}"));
         }
-        assert_eq!(channel.sent().len(), 3);
+        assert_eq!(channel.sent().len(), 4);
+    }
+
+    /// What the browser saw of a page is answered to a paired device alone: no local, bridge or SSH client reaches the host with it.
+    #[tokio::test]
+    async fn page_pictures_are_read_by_a_paired_device_alone() {
+        let channel = Arc::new(MockHostChannel::default());
+        channel.claim(HostCapability::Browser);
+        channel.reply(Method("host/browser/command"), json!({}));
+        let service = BrowserService::new(channel.clone());
+        let params = json!({ "action": "pageIdentity", "input": { "url": "https://example.com/" } });
+        let from = |origin: Origin| CallContext::connection(ConnectionId(1), origin, tokio_util::sync::CancellationToken::new());
+        for ctx in [from(Origin::Local), from(Origin::Ssh), CallContext::internal("test")] {
+            let call = CoreRequest { method: Method("browser/command"), params: params.clone(), op: None, ctx };
+            let Err(CoreError::DomainError { message, .. }) = service.call(call).await else { panic!("refused") };
+            assert_eq!(message.as_deref(), Some("unknown browser action \"pageIdentity\""));
+        }
+        assert!(channel.sent().is_empty());
+        service.call(CoreRequest { method: Method("browser/command"), params, op: None, ctx: from(Origin::Relay) }).await.unwrap();
+        assert_eq!(channel.sent().len(), 1);
     }
 
     /// A phone's gesture names its session, which is checked before anything is forwarded and forwarded trimmed.

@@ -15,6 +15,8 @@ const REQUEST = 'secret_0123456789abcdef';
 const BIND = 'secret_login-0123456789';
 const CREDENTIAL = 'c'.repeat(24);
 const LOGIN = 'https://bank.example/login';
+/** What a request-time answer says of the page it bound. */
+const BOUND_PAGE = { tab: 'p1', url: LOGIN, origin: 'https://bank.example' };
 const LOGIN_FORM = '<form><input id="user" name="userid" type="text"><input id="pw" type="password"></form>';
 
 function browserPage(url, html) {
@@ -34,6 +36,7 @@ function browserPage(url, html) {
   };
   load(url, html);
   const sent = [];
+  const hooks = {};
   const objects = new Map();
   const nodeIds = new Map();
   const contexts = new Map();
@@ -43,7 +46,14 @@ function browserPage(url, html) {
     objects.set(objectId, value);
     return { type: 'object', objectId };
   };
-  const call = async (_guest, method, params = {}, _signal, options) => {
+  const call = async (...args) => {
+    const answer = await answerCall(...args);
+    const hook = hooks[args[1]];
+    delete hooks[args[1]];
+    hook?.();
+    return answer;
+  };
+  const answerCall = async (_guest, method, params = {}, _signal, options) => {
     options?.beforeDispatch?.();
     sent.push({ method, params });
     switch (method) {
@@ -98,8 +108,14 @@ function browserPage(url, html) {
     protectNodes: (target, nodes) => protectSecretNodes(target, nodes),
   });
   const guest = { getURL: () => page.url, isDestroyed: () => false };
+  const loadId = () => `p1:${page.loads}`;
   return {
     guest,
+    loadId,
+    /** The address changes inside the document. */
+    moveInside: (url) => (page.url = url),
+    /** Runs `then` right after the next CDP call `method` answered. */
+    after: (method, then) => (hooks[method] = then),
     service,
     cdp: { call },
     load,
@@ -112,11 +128,13 @@ function browserPage(url, html) {
       guest: () => guest,
       pageId: () => 'p1',
       document: service.pageDocument,
+      loadId,
       inspect: service.inspectSecretField,
       accounts: async () => [{ id: CREDENTIAL, label: 'd•••m' }],
     }),
     fills: (assertFree = () => {}) => ({
       pageById: (_session, pageId) => (pageId === 'p1' ? guest : null),
+      loadId,
       fill: service.fillSecretField,
       assertFree,
     }),
@@ -186,7 +204,7 @@ test('a secret bound on /login is refused after a navigation, same origin or sam
   for (const next of ['https://bank.example/other', LOGIN]) {
     const page = browserPage(LOGIN, LOGIN_FORM);
     const inputs = createSecretInputs();
-    assert.deepEqual(await bindAndProvide(page, inputs), { origin: 'https://bank.example', form: 'login' });
+    assert.deepEqual(await bindAndProvide(page, inputs), { ...BOUND_PAGE, form: 'login' });
     inputs.provide(`${REQUEST}-username`, 'data-team');
     page.load(next, LOGIN_FORM);
     assert.deepEqual(
@@ -204,10 +222,55 @@ test('a secret bound on /login is refused after a navigation, same origin or sam
   const inputs = createSecretInputs();
   await bindAndProvide(page, inputs);
   inputs.provide(`${REQUEST}-username`, 'data-team');
-  assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), { text: 'entered' });
+  assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), {
+    text: 'entered',
+    usernameFilled: true,
+  });
   assert.equal(page.value('#pw'), SENTINEL);
   assert.equal(page.value('#user'), 'data-team');
   assert.equal(logged(logs, SENTINEL), false);
+});
+
+test('an entered secret says whether the page holds the account name too, and nothing when none was given', async () => {
+  const wipe = (page, on) =>
+    page
+      .document()
+      .querySelector(on)
+      .addEventListener('input', () => {
+        page.document().querySelector('#user').value = '';
+      });
+  for (const [username, wipedOn, answer] of [
+    ['data-team', '', { text: 'entered', usernameFilled: true }],
+    ['', '', { text: 'entered' }],
+    // The page takes the name back as it is written, or while the password is.
+    ['data-team', '#user', { text: 'entered', usernameFilled: false }],
+    ['data-team', '#pw', { text: 'entered', usernameFilled: false }],
+  ]) {
+    const page = browserPage(LOGIN, LOGIN_FORM);
+    const inputs = createSecretInputs();
+    if (wipedOn) wipe(page, wipedOn);
+    await bindAndProvide(page, inputs);
+    if (username) inputs.provide(`${REQUEST}-username`, username);
+    assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), answer, wipedOn);
+    assert.equal(page.value('#pw'), SENTINEL);
+    assert.equal(page.value('#user'), answer.usernameFilled ? username : '');
+  }
+});
+
+test('a page stays bound for as long as the core lets the user take: 15 minutes, and a little past it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = browserPage(LOGIN, LOGIN_FORM);
+  const inputs = createSecretInputs();
+  const bind = (action, request_id, extra) =>
+    handoffPageFacts(page.facts(), 's1', action, { request_id, ...extra }, undefined, inputs);
+  await bind('secret_bind', REQUEST, {});
+  await bind('login_accounts', BIND, { url: LOGIN });
+  t.mock.timers.tick(15 * 60_000);
+  for (const id of [REQUEST, BIND]) assert.equal(inputs.binding(id)?.pageId, 'p1');
+  inputs.provide(REQUEST, SENTINEL);
+  assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), { text: 'entered' });
+  t.mock.timers.tick(2 * 60_000);
+  assert.equal(inputs.binding(BIND), null, 'and not for ever');
 });
 
 test('a saved login bound on /login is refused after a same-origin navigation: nothing reaches the new document', async () => {
@@ -220,7 +283,12 @@ test('a saved login bound on /login is refused after a same-origin navigation: n
       { accounts: [{ id: CREDENTIAL, label: 'd•••m' }] }
     );
     page.load(next, LOGIN_FORM);
-    const fill = { pageById: () => page.guest, useCredential: vault, fill: page.service.fillSecretField };
+    const fill = {
+      pageById: () => page.guest,
+      loadId: page.loadId,
+      useCredential: vault,
+      fill: page.service.fillSecretField,
+    };
     assert.deepEqual(
       await fillBoundLogin(fill, 's1', BIND, CREDENTIAL, undefined, inputs),
       { usernameFilled: false, passwordFilled: false, reason: 'page-changed' },
@@ -232,7 +300,12 @@ test('a saved login bound on /login is refused after a same-origin navigation: n
   const page = browserPage(LOGIN, LOGIN_FORM);
   const inputs = createSecretInputs();
   await handoffPageFacts(page.facts(), 's1', 'login_accounts', { url: LOGIN, request_id: BIND }, undefined, inputs);
-  const fill = { pageById: () => page.guest, useCredential: vault, fill: page.service.fillSecretField };
+  const fill = {
+    pageById: () => page.guest,
+    loadId: page.loadId,
+    useCredential: vault,
+    fill: page.service.fillSecretField,
+  };
   assert.equal((await fillBoundLogin(fill, 's1', BIND, CREDENTIAL, undefined, inputs)).passwordFilled, true);
   assert.equal(page.value('#pw'), SENTINEL, 'still on its document: filled there');
   assert.equal(page.value('#user'), 'data-team');
@@ -264,6 +337,7 @@ async function bindLogin(html, focus = '') {
   );
   const fill = {
     pageById: () => page.guest,
+    loadId: page.loadId,
     useCredential: savedVault,
     fill: page.service.fillSecretField,
     inspect: page.service.inspectSecretField,
@@ -326,7 +400,7 @@ test('without a label the secret goes to the focused field, else the first of th
     const inputs = createSecretInputs();
     if (focus) page.document().querySelector(focus).focus();
     assert.deepEqual(await bindAndProvide(page, inputs, '482190'), {
-      origin: 'https://bank.example',
+      ...BOUND_PAGE,
       form: 'otp',
       length: 6,
     });
@@ -371,7 +445,7 @@ test('a label that names no field or several: the focused field, else the first 
     if (focus) page.document().querySelector(focus).focus();
     assert.deepEqual(
       await bindAndProvide(page, inputs, CODE, { field }),
-      { origin: 'https://bank.example', form: 'otp', length: 6 },
+      { ...BOUND_PAGE, form: 'otp', length: 6 },
       `${field} ${focus}`
     );
     assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), { text: 'entered' });
@@ -431,6 +505,73 @@ test('a two-step sign-in: the username page offers and fills the username, the p
   assert.equal(page.reached(SENTINEL), false);
 });
 
+test('an address changed inside the bound document leaves the request fillable, before and during the fill', async () => {
+  for (const to of [`${LOGIN}#password`, `${BOUND_PAGE.origin}/login/step-2?lang=ko`]) {
+    for (const during of ['card', 'fill']) {
+      const page = browserPage(LOGIN, LOGIN_FORM);
+      const inputs = createSecretInputs();
+      await bindAndProvide(page, inputs);
+      if (during === 'card') page.moveInside(to);
+      else page.after('DOM.resolveNode', () => page.moveInside(to));
+      const filled = await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs);
+      assert.deepEqual(filled, { text: 'entered' }, `${during} ${to}`);
+      assert.equal(page.value('#pw'), SENTINEL);
+    }
+    for (const during of ['card', 'vault', 'fill']) {
+      const { page, fill, click } = await bindLogin(LOGIN_FORM);
+      if (during === 'card') page.moveInside(to);
+      else if (during === 'fill') page.after('DOM.resolveNode', () => page.moveInside(to));
+      else {
+        fill.useCredential = (url, id, use) => {
+          page.moveInside(to);
+          return savedVault(url, id, use);
+        };
+      }
+      assert.deepEqual(await click(), { usernameFilled: true, passwordFilled: true }, `${during} ${to}`);
+      assert.equal(page.value('#pw'), SENTINEL);
+    }
+  }
+});
+
+test('a real reload retires the request at every step: nothing is read, typed, bound or offered', async () => {
+  const pageChanged = { usernameFilled: false, passwordFilled: false, reason: 'page-changed' };
+  const reload = (page) => () => page.load(LOGIN, LOGIN_FORM);
+  const { page: moved, fill: held, click } = await bindLogin(LOGIN_FORM);
+  reload(moved)();
+  held.useCredential = () => assert.fail('the vault is not read');
+  assert.deepEqual(await click(), pageChanged);
+
+  for (const during of ['vault', 'fill']) {
+    const { page, fill, click } = await bindLogin(LOGIN_FORM);
+    if (during === 'fill') page.after('DOM.resolveNode', reload(page));
+    else {
+      fill.useCredential = (url, id, use) => {
+        reload(page)();
+        return savedVault(url, id, use);
+      };
+    }
+    assert.deepEqual(await click(), pageChanged, during);
+    assert.equal(page.reached(SENTINEL), false, during);
+  }
+  let page = browserPage(LOGIN, LOGIN_FORM);
+  const inputs = createSecretInputs();
+  await bindAndProvide(page, inputs);
+  page.after('DOM.resolveNode', reload(page));
+  assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), { text: 'page_changed' });
+  assert.equal(page.reached(SENTINEL), false);
+
+  // Reloaded while its field was looked up.
+  page = browserPage(LOGIN, LOGIN_FORM);
+  page.after('Runtime.getProperties', reload(page));
+  assert.deepEqual(await bindAndProvide(page, inputs), { origin: BOUND_PAGE.origin, form: '' });
+  assert.equal(inputs.binding(REQUEST), null);
+  page.after('Runtime.getProperties', reload(page));
+  const asked = { url: LOGIN, request_id: BIND };
+  const offered = await handoffPageFacts(page.facts(), 's1', 'login_accounts', asked, undefined, inputs);
+  assert.deepEqual(offered, { accounts: [] });
+  assert.equal(inputs.binding(BIND), null);
+});
+
 test('a secret goes only to the field bound at request time: moved focus or a removed field never redirects it', async (t) => {
   const logs = quietConsole(t);
   const CODE = '482190';
@@ -439,7 +580,7 @@ test('a secret goes only to the field bound at request time: moved focus or a re
   let page = browserPage(LOGIN, html);
   let inputs = createSecretInputs();
   assert.deepEqual(await bindAndProvide(page, inputs, CODE, { field: 'code' }), {
-    origin: 'https://bank.example',
+    ...BOUND_PAGE,
     form: 'otp',
     length: 6,
   });
@@ -473,7 +614,12 @@ test('a secret is bound to an https page only, loopback included: an http page i
   // The origin is the parsed one (scheme, host, port), compared exactly.
   const page = browserPage('https://Bank.Example:8443/login', '<input id="pw" type="password">');
   const inputs = createSecretInputs();
-  assert.deepEqual(await bindAndProvide(page, inputs), { origin: 'https://bank.example:8443', form: 'password' });
+  assert.deepEqual(await bindAndProvide(page, inputs), {
+    tab: 'p1',
+    url: 'https://Bank.Example:8443/login',
+    origin: 'https://bank.example:8443',
+    form: 'password',
+  });
   page.load('https://bank.example:9443/login', '<input id="pw" type="password">');
   assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), { text: 'page_changed' });
   assert.equal(page.value('#pw'), '');
@@ -494,7 +640,7 @@ test('a code split over one box per digit is protected in captures by the boxes 
   // Before the host filled anything, a capture goes through.
   await (await privacy(page.guest))();
   assert.deepEqual(await bindAndProvide(page, inputs, '482190'), {
-    origin: 'https://bank.example',
+    ...BOUND_PAGE,
     form: 'otp',
     length: 6,
   });
@@ -586,6 +732,7 @@ test('handoffPageFacts resolves named background tabs as well as page IDs and vi
     guest: (id, tab) => handoffGuest(sessions, targeting.findTabGuest, id, tab),
     pageId: (g) => (g === visible ? 'p1' : 'p2'),
     document: async () => 'L1',
+    loadId: () => 'p1:1',
     inspect: async () => ({}),
     accounts: async () => [],
   };
@@ -599,4 +746,14 @@ test('handoffPageFacts resolves named background tabs as well as page IDs and vi
     url: 'https://visible.example/',
   });
   assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'missing' }), {});
+  // The user just gave the page back: it is read once it shows what the agent goes on from.
+  let url = 'https://ads.example/login';
+  ads.getURL = () => url;
+  const settled = async (sessionId) => {
+    assert.equal(sessionId, 's1');
+    url = 'https://ads.example/home';
+  };
+  assert.deepEqual(await handoffPageFacts({ ...host, settled }, 's1', 'page_url', { tab: 'ads' }), {
+    url: 'https://ads.example/home',
+  });
 });

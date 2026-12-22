@@ -253,6 +253,11 @@ impl SessionActor {
             Effect::ItemAck(tx) | Effect::MarkAck(tx) => {
                 let _ = tx.send(Ok(()));
             }
+            // A stop that came while the request was being saved closes it: its card is never shown.
+            Effect::PublishApproval(request)
+                if mixdog_core_base::approvals::parse_id(&request.id)
+                    .and_then(|aid| self.book.open_request(aid))
+                    .is_some_and(|(turn, ask)| !self.asks_for(turn, ask)) => {}
             Effect::PublishApproval(request) => {
                 self.deps.server_requests.publish(request);
                 // `approveToolRequest` sets the spinner's `tool-approval` before `requestToolApproval` (turn.mjs:295-296): the
@@ -266,6 +271,7 @@ impl SessionActor {
                 self.publish_frame(flushed);
             }
             Effect::Resolved(aid, resolution) => {
+                self.hold_handover(aid, &resolution);
                 self.book.resolved(aid, &resolution);
                 self.deps.server_requests.resolved(&aid.request_id(), resolved_frame(&self.id, aid, &resolution));
             }

@@ -2,7 +2,7 @@
 //! is refused and what is running is stopped, until the card is answered or expires and the session's open requests no longer
 //! hold it. [`CoreTakeover`] is the engine's [`TakeoverPort`] over the takeover state the sessions publish
 //! ([`TakeoverHolds`]); [`TakeoverReadyService`] is `takeover/ready`, by which a client asks whether the person may act on a
-//! takeover it shows (the desktop's `takeoverReady`: the card and the sign-in window wait on it).
+//! takeover it shows (the desktop's `takeoverReady`: the card waits on it).
 //!
 //! - `begin(session)` is `beginOperation`: refused with Node's text while the session's own takeover is pending (another
 //!   session's never refuses), else one running command, counted until its guard drops. The guard's `cancelled()` fires when a
@@ -173,7 +173,7 @@ impl CoreTakeover {
         let mut seen = false;
         loop {
             let hold = self.shared.hold(session_id);
-            let held = hold.held && hold.id.as_deref().is_none_or(|id| id == takeover_id);
+            let held = hold.held && hold.id.as_deref() == Some(takeover_id);
             seen |= held;
             if held && self.shared.running(session_id) == 0 {
                 match (&self.shared.computer, hold.names_screen) {
@@ -445,6 +445,21 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert!(!owner.ready("s1", "t1").await, "an earlier takeover of the session is not the held one");
         assert!(started.elapsed() >= UNSEEN_READY);
+    }
+    /// A secret being taken over holds the browser before its takeover card is open: no card is ready on that hold.
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
+    async fn a_hold_without_a_card_yet_makes_no_takeover_ready() {
+        let (holds, owner) = owner();
+        holds.0.lock().unwrap().insert("s1".into(), TakeoverHold { held: true, ..TakeoverHold::default() });
+        let waiting = tokio::spawn({
+            let owner = owner.clone();
+            async move { owner.ready("s1", "t1").await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!waiting.is_finished(), "the card is not open yet");
+        holds.take("s1", None);
+        assert!(waiting.await.unwrap());
     }
     #[tokio::test(start_paused = true)]
     #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]

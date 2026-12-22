@@ -9,7 +9,7 @@ const failures = {
   invalidPartition: 0,
 };
 
-test('automatic import does not remove a manually restored domain cookie when a host-only cookie arrives', async () => {
+test('automatic import neither removes nor shadows a restored domain cookie when a host-only cookie arrives', async () => {
   const restored = { name: 'sid', value: 'fixture-manual', domain: '.example.test', path: '/' };
   const writes = [];
   const cookies = {
@@ -18,17 +18,15 @@ test('automatic import does not remove a manually restored domain cookie when a 
     set: async (details) => writes.push(['set', details.domain, details.value]),
     flushStore: async () => {},
   };
-  assert.equal(
-    await importBrowserCookies(
-      { cookies },
-      [{ ...restored, domain: 'example.test', value: 'fixture-automatic' }],
-      async () => {},
-      failures,
-      () => true
-    ),
-    1
+  const outcome = await importBrowserCookies(
+    { cookies },
+    [{ ...restored, domain: 'example.test', value: 'fixture-automatic' }],
+    async () => {},
+    failures,
+    () => true
   );
-  assert.deepEqual(writes, [['set', undefined, 'fixture-automatic']]);
+  assert.equal(outcome.imported, 0);
+  assert.deepEqual(writes, []);
 });
 
 test('changing the automatic source during backup leaves the jar untouched', async () => {

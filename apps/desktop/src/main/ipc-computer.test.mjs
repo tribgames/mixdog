@@ -19,7 +19,8 @@ test('the core readiness maps onto the row states', () => {
   assert.deepEqual(pcAccessRowOf({ ...ready, supported: false }), { state: 'unavailable' });
   assert.deepEqual(pcAccessRowOf({ ...ready, otherUser: true }), { state: 'other-user' });
   assert.deepEqual(pcAccessRowOf({ ...ready, installed: false }), { state: 'not-installed' });
-  assert.deepEqual(pcAccessRowOf({ ...ready, outdated: true }), { state: 'not-installed' });
+  // The core reads an outdated install as `installed: false, outdated: true`.
+  assert.deepEqual(pcAccessRowOf({ ...ready, installed: false, outdated: true }), { state: 'outdated' });
   assert.deepEqual(pcAccessRowOf({ ...ready, owed: { keys: ['k'], unknown: 0 } }), { state: 'ready' });
   assert.deepEqual(pcAccessRowOf({ ...ready, owed: { keys: [], unknown: 2 } }), { state: 'revocations-unknown' });
   assert.deepEqual(pcAccessRowOf({ ...ready, needsEnroll: true }), { state: 'needs-enroll' });

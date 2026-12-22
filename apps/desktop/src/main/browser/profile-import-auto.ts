@@ -3,6 +3,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { writeJsonAtomicAsync } from '../../../../../src/runtime/shared/atomic-file.mjs';
 import type { DesktopCookieAutoImportStatus } from '../../shared/contract';
+import type { CookieImportOutcome } from './profile-import-cookies';
 
 /** Let the app finish starting before the first run (a one-shot deadline). */
 export const START_DELAY_MS = 20_000;
@@ -10,6 +11,8 @@ export const START_DELAY_MS = 20_000;
 interface CookieAutoImportProfileStatus {
   lastImportAt?: number;
   lastCount?: number;
+  /** Cookies that import could not store here, by reason; absent when there were none. */
+  lastSkipped?: Partial<CookieImportOutcome['skipped']>;
   lastError?: string;
   /** Set when a run found no usable saved key; cleared by a successful manual import. */
   needsManualImport?: boolean;
@@ -146,6 +149,16 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+function skipCounts(value: unknown): Partial<CookieImportOutcome['skipped']> | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const row = value as Record<string, unknown>;
+  const counts = (['encoding', 'partition', 'malformed', 'refused'] as const).flatMap((reason) => {
+    const count = finiteNumber(row[reason]);
+    return count ? [[reason, count] as const] : [];
+  });
+  return counts.length ? Object.fromEntries(counts) : undefined;
+}
+
 function profileStatuses(raw: unknown): Record<string, CookieAutoImportProfileStatus> {
   const profiles: Record<string, CookieAutoImportProfileStatus> = Object.create(null);
   if (!raw || typeof raw !== 'object') return profiles;
@@ -154,9 +167,11 @@ function profileStatuses(raw: unknown): Record<string, CookieAutoImportProfileSt
     const row = value as Record<string, unknown>;
     const lastImportAt = finiteNumber(row.lastImportAt);
     const lastCount = finiteNumber(row.lastCount);
+    const lastSkipped = skipCounts(row.lastSkipped);
     profiles[id] = {
       ...(lastImportAt === undefined ? {} : { lastImportAt }),
       ...(lastCount === undefined ? {} : { lastCount }),
+      ...(lastSkipped ? { lastSkipped } : {}),
       ...(typeof row.lastError === 'string' ? { lastError: row.lastError } : {}),
       ...(row.needsManualImport === true ? { needsManualImport: true } : {}),
     };
@@ -216,7 +231,7 @@ export class CookieAutoImportStateStore {
    *  database identity measured before the cookies were read. */
   recordImport(
     profileId: string,
-    patch: { lastImportAt: number; lastCount: number },
+    { imported, skipped }: CookieImportOutcome,
     storeIdentity: string | undefined
   ): Promise<void> {
     return this.enqueue(async () => {
@@ -224,7 +239,9 @@ export class CookieAutoImportStateStore {
       const stores = { ...current.importedStores };
       if (storeIdentity === undefined) delete stores[profileId];
       else stores[profileId] = storeIdentity;
-      await this.merge({ profileStatus: { ...current.profileStatus, [profileId]: patch }, importedStores: stores });
+      const lastSkipped = skipCounts(skipped);
+      const status = { lastImportAt: Date.now(), lastCount: imported, ...(lastSkipped ? { lastSkipped } : {}) };
+      await this.merge({ profileStatus: { ...current.profileStatus, [profileId]: status }, importedStores: stores });
     });
   }
 

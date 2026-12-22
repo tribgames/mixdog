@@ -1,5 +1,6 @@
 import type { HostCommandParams } from '../../../../../packages/protocol/src/index.ts';
 import type { DesktopRemoteBrowserControl } from '../../shared/contract';
+import { BROWSER_ACTIONS } from '../../shared/core-src/runtime/browser-bridge/browser-action-contract.mjs';
 import {
   normalizeBrowserCredentialId,
   normalizeBrowserHistoryQuery,
@@ -9,6 +10,7 @@ import {
 } from '../../shared/remote-browser';
 import { requiredSessionId } from '../desktop-state';
 import { type BrowserRemoteMethod, normalizeRemoteTabUrl } from '../remote-browser-methods';
+import { INTERNAL_BROWSER_ACTIONS, unknownBrowserAction } from '../browser/command-actions';
 import type { BrowserCommand } from '../browser/host-types';
 import { redactBrowserText } from '../browser/redaction';
 import { browserFailureTiming } from '../browser/timing';
@@ -54,6 +56,7 @@ export interface BrowserInputControl {
  *  (ipc-browser.ts, remote-browser-methods.ts); the core forwards without validating. */
 const REMOTE_ACTIONS: Record<string, (session: unknown, fields: Record<string, unknown>) => unknown[]> = {
   history: (_session, fields) => [normalizeBrowserHistoryQuery(fields.query)],
+  pageIdentity: (_session, fields) => [normalizeRemoteTabUrl(fields.url)],
   tabOpen: (_session, fields) => [normalizeRemoteTabUrl(fields.url)],
   release: (_session, fields) => [normalizeRemoteBrowserTabId(fields.id)],
   credentialSuggestions: (session) => [requiredSessionId(session)],
@@ -122,7 +125,11 @@ export function createBrowserCommandHost(
     if (command.action === BROWSER_INPUT_ACTION) return serveInputCommand(input, command);
     const remoteArgs = Object.hasOwn(REMOTE_ACTIONS, command.action) ? REMOTE_ACTIONS[command.action] : undefined;
     if (remoteArgs) return serveRemoteCommand(input, remoteArgs, command);
-    if (engineMode()) throw new HostRpcError(HOST_COMMAND_FAILED, BROWSER_ENGINE_COMMAND_REFUSED);
+    if (BROWSER_ACTIONS.includes(command.action)) {
+      if (engineMode()) throw new HostRpcError(HOST_COMMAND_FAILED, BROWSER_ENGINE_COMMAND_REFUSED);
+    } else if ((params as HostCommandParams).internal !== true || !INTERNAL_BROWSER_ACTIONS.includes(command.action)) {
+      throw new HostRpcError(HOST_COMMAND_FAILED, unknownBrowserAction(command.action).message);
+    }
     if (running.size >= MAX_CONCURRENT_BROWSER_COMMANDS) {
       throw new HostRpcError(HOST_COMMAND_FAILED, 'too many concurrent browser commands');
     }

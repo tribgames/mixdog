@@ -24,6 +24,7 @@ use mixdog_app_server_client::api::{
 use mixdog_app_server_client::discovery::Endpoint as WsEndpoint;
 use mixdog_app_server_client::engine::Attacher;
 use mixdog_app_server_client::ws::{EndpointResolver, WsConnector};
+use mixdog_core_api::browser_action;
 use mixdog_core_api::host::{HostCapability, HostChannel, HostError};
 use mixdog_core_api::ids::Method;
 use mixdog_protocol::{ConnectionKind, HostId};
@@ -55,6 +56,7 @@ mod pool;
 pub const TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(90_000);
 /// The environment variable that sets how long a server keeps an idle daemon for a client that went away.
 const GRACE_ENV: &str = "MIXDOG_REMOTE_CLIENT_GRACE_MS";
+const BROWSER_COMMAND: &str = "host/browser/command";
 const PORTS_UPDATED: &str = "system/ports/updated";
 const PORTS_SUBSCRIBE: &str = "system/ports/subscribe";
 const PORTS_UNSUBSCRIBE: &str = "system/ports/unsubscribe";
@@ -373,6 +375,22 @@ fn host_capability(requires: &str) -> Option<HostCapability> {
 /// The code of the error a `host/*` request answers with when this PC's desktop could not run it.
 const HOST_UNAVAILABLE: i64 = -32000;
 
+/// What this PC's desktop is asked for a server's request: a browser command may name only an action any client may name, and is
+/// never one of this PC's core's own (their answers carry the passwords stored on this PC) nor a paired device's alone. `Err` is the
+/// refusal.
+fn relayed_params(method: &str, mut params: Value) -> Result<Value, String> {
+    if method == BROWSER_COMMAND {
+        let action = params.get("action").and_then(Value::as_str).unwrap_or_default();
+        if !browser_action::is_public(action) || browser_action::is_paired_only(action) {
+            return Err(browser_action::unknown(action));
+        }
+        if let Some(fields) = params.as_object_mut() {
+            fields.shift_remove("internal");
+        }
+    }
+    Ok(params)
+}
+
 /// What the link does when its client's status changes or a ports list arrives.
 struct Follower {
     id: String,
@@ -431,7 +449,11 @@ impl Follower {
         let (host, client, token) = (self.host.clone(), self.client.clone(), locked(&self.relays).clone());
         drop(mixdog_rt::spawn("link-host-relay", TaskClass::Control, async move {
             let params = serde_json::to_value(&request).ok().and_then(|mut frame| frame.get_mut("params").map(Value::take)).unwrap_or(Value::Null);
-            let answer = match host.request_scoped(capability, Method(request.method()), params, &token).await {
+            let ran = match relayed_params(request.method(), params) {
+                Ok(params) => host.request_scoped(capability, Method(request.method()), params, &token).await,
+                Err(message) => Err(HostError::Rpc { code: HOST_UNAVAILABLE, message, data: None }),
+            };
+            let answer = match ran {
                 Ok(result) => ServerRequestAnswer::Result(result),
                 Err(HostError::Rpc { code, message, data }) => ServerRequestAnswer::Error { code, message, data },
                 Err(HostError::Core(error)) => {

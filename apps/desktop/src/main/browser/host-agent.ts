@@ -12,16 +12,11 @@ import { createBrowserAgentBridge } from './agent-bridge';
 import type { CoreRequest } from './bridge-forward';
 import { type BrowserCommand, COMMAND_TIMEOUT_MS, READ_ONLY_ACTIONS } from './host-types';
 import { ownBotOfSession } from './approval-requester';
-import { browserDocumentId } from './host-state';
+import { beginEdit, browserDocumentId, browserLoadId } from './host-state';
 import { createBrowserCommandQueue } from './command-queue';
 import { createBrowserCommandRunner } from './command-runner';
 import type { createBrowserCommandToolkit } from './command-toolkit';
-import {
-  BrowserPageChangedError,
-  type BrowserCredentialFillResult,
-  type FillEngine,
-  fillGuard,
-} from './credential-autofill';
+import { BrowserPageChangedError, type BrowserCredentialFillResult, type FillEngine } from './credential-autofill';
 import type { createBrowserGuestLifecycle } from './guest-lifecycle';
 import type { BrowserHostFoundation } from './host-types';
 import { LINKED_FIELD_READ, type LinkedFieldFacts } from './linked-sign-in';
@@ -31,26 +26,48 @@ import { browserSessionId } from './session-registry';
 import type { createBrowserTabs } from './tabs';
 import { createBrowserTargetResolver } from './target-resolve';
 import type { createBrowserTaskLifecycle } from './task-lifecycle';
-import { HostRpcError } from '../host/connection';
 import type { SignInDeps } from '../host/browser-engine/signin';
 import { takeoverGate } from '../takeover-gate';
 import { type SecretFillOutcome, secretInputs, type SecretInputs } from '../secret-input';
 
 type Toolkit = ReturnType<typeof createBrowserCommandToolkit>;
 
+/** A saved login filled for the agent's command is the agent's edit of the page. */
+async function asAgentEdit(
+  record: Parameters<typeof beginEdit>[0],
+  fill: () => Promise<BrowserCredentialFillResult>
+): Promise<BrowserCredentialFillResult> {
+  const edited = beginEdit(record, 'agentEdits');
+  const result = await fill();
+  if (result.usernameFilled || result.passwordFilled) edited();
+  return result;
+}
+
+const SAVED_LOGINS_OFF =
+  'The user turned off sign-in with saved logins; nothing was filled. ' +
+  'Hand the sign-in over once: handoff_user takeover with purpose:"login".';
+
+/** `fill savedAccount`, for every engine: refused before the vault is read while the user's
+ *  `browserAutoSignIn` setting is off, so not even a masked label is named. */
 function storedCredentialFill(
   profileImporter: BrowserProfileImportService,
+  allowed: () => boolean,
   fillCredentialInGuest: Toolkit['credentialFill']['fillCredentialInGuest'],
   recordUsed: (id: string) => Promise<void> = vaultSignInHooks.markUsed
 ): BrowserActionServices['credentials']['fillStored'] {
-  return (guest, account, signal) => {
+  const assertAllowed = () => {
+    if (!allowed()) throw new Error(SAVED_LOGINS_OFF);
+  };
+  return async (guest, account, signal) => {
     signal?.throwIfAborted();
+    assertAllowed();
     const url = guest.getURL();
     return profileImporter.useCredentialByAccount(
       url,
       account,
       async (credential, id) => {
         signal?.throwIfAborted();
+        assertAllowed();
         if (guest.isDestroyed() || guest.getURL() !== url) {
           throw new Error('The page changed before stored credential input; input was not sent.');
         }
@@ -77,18 +94,16 @@ export interface SecretFillValue {
   value: string;
   username: string;
   save: boolean;
-  /** The call's `input.expect` (a `Precondition`): the page state the core decided the fill against. */
-  expect?: unknown;
 }
 
 interface SecretFillHost {
   /** This desktop's host id: the core compares it with the claim it bound the request to. */
   hostId: string;
   pageById(sessionId: string, pageId: string): WebContents | null | undefined;
+  /** The load of the document a page shows now (host-state.ts browserLoadId). */
+  loadId(guest: WebContents): string;
   fill: Toolkit['credentialFill']['fillSecretField'];
   assertFree?: (sessionId: string) => void;
-  /** The engine lane, when the core drives the browser through it: an engine call without `expect` is refused. */
-  engine?: FillEngine;
   saveLogin?: (login: { origin: string; username: string; password: string }) => Promise<void>;
 }
 
@@ -106,7 +121,8 @@ function boundTarget(
   | {
       guest: WebContents;
       binding: NonNullable<ReturnType<SecretInputs['binding']>>;
-      onOrigin: (page: WebContents) => boolean;
+      /** Whether the page still is what the request was bound to. */
+      stillBound: () => boolean;
     }
   | { text: 'blocked' | 'page_changed' | 'no_field' } {
   const refuse = (text: 'blocked' | 'page_changed' | 'no_field') => {
@@ -121,10 +137,12 @@ function boundTarget(
     return refuse('blocked');
   }
   const guest = host.pageById(sessionId, binding.pageId);
-  const onOrigin = (page: WebContents) => !page.isDestroyed() && httpsOrigin(page.getURL()) === binding.origin;
-  if (!guest || !onOrigin(guest) || !binding.document) return refuse('page_changed');
+  if (!guest || !binding.document) return refuse('page_changed');
+  const stillBound = () =>
+    !guest.isDestroyed() && httpsOrigin(guest.getURL()) === binding.origin && host.loadId(guest) === binding.loadId;
+  if (!stillBound()) return refuse('page_changed');
   if (!binding.targets?.length) return refuse('no_field');
-  return { guest, binding, onOrigin };
+  return { guest, binding, stillBound };
 }
 
 /** Phase one of a secret fill (`secret_precheck`): no value on the wire. Answers `ready` with this
@@ -136,7 +154,8 @@ export function precheckSecretFill(
   registry: SecretInputs = secretInputs
 ): { text: 'ready'; hostId: string } | { text: 'blocked' | 'page_changed' | 'no_field' } {
   const target = boundTarget(host, sessionId, requestId, registry);
-  return 'text' in target ? target : { text: 'ready', hostId: host.hostId };
+  if ('text' in target) return target;
+  return { text: 'ready', hostId: host.hostId };
 }
 
 /** Phase two (`secret_fill`): the value the core took from its slot, written into exactly the
@@ -144,12 +163,12 @@ export function precheckSecretFill(
  *  registered for redaction). The target is checked again as the value arrives, since the page
  *  can move between the phases; the binding is dropped, so a value is written at most once and is
  *  never logged. A sign-in the user chose to save is stored for the origin after it was entered.
+ *  An `entered` fill that came with an account name says whether the page holds the name too.
  *
- *  With the call's `expect` the binding is held to the state the core decided against, and nothing is
- *  awaited between a check and the dispatch it guards: the guard (takeover free, https origin, then
- *  checkPrecondition: main-frame document, child sessions) runs inside the fill before every CDP send,
- *  the write included. In engine mode a call without `expect`, or one that cannot be held to a live page,
- *  is refused with -32010 reason `document` and nothing is typed (a HostRpcError, not an outcome). */
+ *  Nothing is awaited between a check and the dispatch it guards: the guard (takeover free, the bound
+ *  origin and load) runs inside the fill before every CDP send, the write included. A page that is no
+ *  longer the bound one answers `page_changed` and nothing is typed; one that only changed its address
+ *  inside the bound document is filled. */
 export async function runSecretFill(
   host: SecretFillHost,
   sessionId: string,
@@ -157,21 +176,17 @@ export async function runSecretFill(
   secret: SecretFillValue,
   signal?: AbortSignal,
   registry: SecretInputs = secretInputs
-): Promise<{ text: SecretFillOutcome }> {
+): Promise<{ text: SecretFillOutcome; usernameFilled?: boolean }> {
   const target = boundTarget(host, sessionId, requestId, registry);
   if ('text' in target) return target;
   registry.discard(requestId);
-  const { guest, binding, onOrigin } = target;
+  const { guest, binding, stillBound } = target;
   if (!secret.value) return { text: 'blocked' };
   const { value, username, save } = secret;
-  const bound = fillGuard(host.engine, binding.pageId, secret.expect);
-  const guard =
-    bound &&
-    (() => {
-      assertSessionFree(host, sessionId);
-      if (!onOrigin(guest)) throw new BrowserPageChangedError();
-      bound();
-    });
+  const guard = () => {
+    assertSessionFree(host, sessionId);
+    if (!stillBound()) throw new BrowserPageChangedError();
+  };
   try {
     const result = await host.fill(
       guest,
@@ -185,26 +200,27 @@ export async function runSecretFill(
         console.warn('[secret-input] saving the chat login failed:', (error as Error)?.message || error)
       );
     }
-    return { text: 'entered' };
+    return { text: 'entered', ...(username ? { usernameFilled: result.usernameFilled === true } : {}) };
   } catch (error) {
-    if (error instanceof HostRpcError) throw error;
-    return { text: error instanceof BrowserPageChangedError || !onOrigin(guest) ? 'page_changed' : 'blocked' };
+    const moved = error instanceof BrowserPageChangedError || !stillBound();
+    return { text: moved ? 'page_changed' : 'blocked' };
   }
 }
 
-/** How long a login takeover's saved-login binding lasts: past the
- *  takeover's own 15-minute expiry (takeover-gate.ts). */
+/** How long a sign-in ask's page binding lasts: past the 15 minutes the core
+ *  gives the user to answer it. */
 const LOGIN_FILL_BINDING_MS = 16 * 60_000;
 
 /** The login card's saved-login fill (ApprovalCard 이 계정으로 로그인): the
  *  stored login `credentialId` goes into the page the takeover was bound to
  *  at request time (handoffPageFacts login_accounts), never the selected tab,
  *  and only while that page still shows the main-frame document it showed
- *  then (a navigation, even within the origin, retires the binding). The
- *  page's address is checked before the vault is read, again once it was
- *  read, and before every dispatch of the isolated fill, which is held to
- *  that address and to the bound document (credential-autofill.ts
- *  openIsolatedWorld): a navigation meanwhile sends nothing to the new page.
+ *  then (a navigation, even within the origin, retires the binding; an
+ *  address changed inside the document does not). The page's origin and load
+ *  are checked before the vault is read, again once it was read, and before
+ *  every dispatch of the isolated fill, which is held to the bound document
+ *  (credential-autofill.ts openIsolatedWorld): a navigation meanwhile sends
+ *  nothing to the new page.
  *  The password and username go only into the elements bound at request time
  *  (fillSecretField, as an ask_user secret does): a focus change or a
  *  replaced form leaves them stale, and nothing is typed.
@@ -218,6 +234,7 @@ const LOGIN_FILL_BINDING_MS = 16 * 60_000;
 export async function fillBoundLogin(
   host: {
     pageById(sessionId: string, pageId: string): WebContents | null | undefined;
+    loadId(guest: WebContents): string;
     useCredential: BrowserProfileImportService['useCredential'];
     fill: Toolkit['credentialFill']['fillSecretField'];
     inspect?: Toolkit['credentialFill']['inspectSecretField'];
@@ -246,18 +263,22 @@ export async function fillBoundLogin(
     reason: 'password-field-unavailable',
   };
   if (!binding.targets?.length) return unfillable;
-  const stillAt = () => !guest.isDestroyed() && guest.getURL() === url;
+  // The username step's binding: this click binds the page it is on now.
+  const rebind = binding.targets[0].type !== 'password' ? host.inspect : undefined;
+  const loadId = rebind ? host.loadId(guest) : binding.loadId;
+  const stillAt = () =>
+    !guest.isDestroyed() && httpsOrigin(guest.getURL()) === binding.origin && host.loadId(guest) === loadId;
+  if (!stillAt()) return pageChanged;
   let result: BrowserCredentialFillResult;
   try {
     let { targets, document } = binding;
-    if (targets[0].type !== 'password' && host.inspect) {
-      // The username step's binding: this click binds the page it is on now.
-      const info = await host.inspect(guest, { form: 'login' }, signal);
+    if (rebind) {
+      const info = await rebind(guest, { form: 'login' }, signal);
       if (!stillAt()) throw new BrowserPageChangedError();
       if (!info.document || !info.targets?.length) return unfillable;
       targets = info.targets;
       document = info.document;
-      registry.bind(fillId, { ...binding, document, targets }, LOGIN_FILL_BINDING_MS);
+      registry.bind(fillId, { ...binding, document, loadId, targets }, LOGIN_FILL_BINDING_MS);
     }
     const passwordStep = targets[0].type === 'password';
     // biome-ignore lint/correctness/useHookAtTopLevel: useCredential is a vault method in the main process, not a React hook
@@ -269,11 +290,21 @@ export async function fillBoundLogin(
         if (!stillAt()) throw new BrowserPageChangedError();
         // Only the elements bound for this step are written; a bound element
         // gone or changed (stale) fills nothing.
+        const guard = () => {
+          if (!stillAt()) throw new BrowserPageChangedError();
+        };
         const filled = await host.fill(
           guest,
           passwordStep
-            ? { form: 'login', value: credential.password, username: credential.username, targets, document, url }
-            : { form: 'username', value: credential.username, targets, document, url },
+            ? {
+                form: 'login',
+                value: credential.password,
+                username: credential.username,
+                targets,
+                document,
+                guard,
+              }
+            : { form: 'username', value: credential.username, targets, document, guard },
           signal
         );
         const reason = filled.filled ? {} : { reason: 'password-field-unavailable' as const };
@@ -338,7 +369,9 @@ export function browserAutoSignInDeps(
     withCredential: (url, id, use, signal) => base.profileImporter.useCredential(url, id, use, signal),
     document: (guest, signal) => tools.credentialFill.pageDocument(guest, signal),
     fill: (guest, credential, signal, step, document) =>
-      tools.credentialFill.fillCredentialInGuest(guest, credential, signal, '', step === 'username', document),
+      asAgentEdit(base.state.for(guest), () =>
+        tools.credentialFill.fillCredentialInGuest(guest, credential, signal, '', step === 'username', document)
+      ),
     submit: (guest, signal, beforeDispatch) => tools.input.pressKey(guest, 'enter', signal, beforeDispatch),
     // The asking session is the page's owner: the bot and its policy are read
     // from it (approval-dialog.ts ownBotOfSession), so it is never left blank.
@@ -397,7 +430,8 @@ export function handoffGuest(
 
 /** Answer one handoff fact; no value moves either way. `secret_bind` records
  *  the binding of `request_id` for an https page only: its page, main-frame
- *  document, origin, field form and the exact elements a fill writes;
+ *  document, origin, field form and the exact elements a fill writes, and
+ *  names that page, which the same ask may go on to hand over;
  *  `login_accounts` lists an https sign-in page's masked saved logins only
  *  when the session's page is on that origin, binding that page and its
  *  main-frame document under `request_id` for the card's fill
@@ -408,6 +442,8 @@ export async function handoffPageFacts(
     pageId(guest: WebContents): string;
     /** The page's main-frame document now (credential-autofill.ts pageDocument). */
     document(guest: WebContents, signal?: AbortSignal): Promise<string>;
+    /** The load that document came from (host-state.ts browserLoadId). */
+    loadId(guest: WebContents): string;
     inspect: Toolkit['credentialFill']['inspectSecretField'];
     accounts(url: string): Promise<Array<{ id: string; label: string }>>;
     /** Optional ask-time card metadata + snapshot reader for the bound page. */
@@ -416,6 +452,8 @@ export async function handoffPageFacts(
       options: { expectedUrl?: string; targetRect?: ApprovalBox; viewport?: ApprovalViewport },
       signal?: AbortSignal
     ) => Promise<BoundPageCardContext>;
+    /** Settles once the page the user just gave back is the one the agent goes on from. */
+    settled?: (sessionId: string) => Promise<void>;
   },
   sessionId: string,
   action: string,
@@ -440,6 +478,7 @@ export async function handoffPageFacts(
     const origin = httpsOrigin(text('url'));
     const onOrigin = (page: WebContents) => !page.isDestroyed() && httpsOrigin(page.getURL()) === origin;
     if (!origin || !guest || !onOrigin(guest)) return { accounts: [] };
+    const loadId = host.loadId(guest);
     // The password (and username) elements the fill will write, bound now.
     const info = await host.inspect(guest, { form: 'login' }, signal);
     const { document, targets } = info;
@@ -447,12 +486,14 @@ export async function handoffPageFacts(
     const accounts = await host.accounts(text('url'));
     // The page moved while its logins were read: nothing is bound or offered.
     if (!onOrigin(guest) || (await host.document(guest, signal)) !== document) return { accounts: [] };
-    const binding = { sessionId, pageId: host.pageId(guest), document, origin, form: 'login' as const, targets };
+    const pageId = host.pageId(guest);
+    const binding = { sessionId, pageId, document, loadId, origin, form: 'login' as const, targets };
     const card = host.pageCard
       ? await host
           .pageCard(guest, { expectedUrl: text('url'), targetRect: info.rect, viewport: info.viewport }, signal)
           .catch((): BoundPageCardContext => ({}))
       : {};
+    if (!onOrigin(guest) || host.loadId(guest) !== loadId) return { accounts: [] };
     return {
       accounts: accounts.length && registry.bind(text('request_id'), binding, LOGIN_FILL_BINDING_MS) ? accounts : [],
       ...(card.pageTitle ? { pageTitle: card.pageTitle } : {}),
@@ -460,32 +501,44 @@ export async function handoffPageFacts(
       ...(card.snapshot ? { snapshot: card.snapshot } : {}),
     };
   }
+  if (action === 'page_url') {
+    await host.settled?.(sessionId);
+    return guest && !guest.isDestroyed() ? { url: guest.getURL() } : {};
+  }
   if (!guest || guest.isDestroyed()) return {};
   const url = guest.getURL();
-  if (action === 'page_url') return { url };
   // Not an https page: no origin, and the runtime refuses the request
   // (ask-user-tool.mjs: blocked) before the user is asked for anything.
   const origin = httpsOrigin(url);
   if (!origin) return {};
+  const loadId = host.loadId(guest);
   const info = await host.inspect(guest, { hint: text('field').slice(0, 80) }, signal);
-  // No such field, or the page left the origin while it was read: nothing is bound.
-  if (!info.form || !info.targets?.length || !info.document || httpsOrigin(guest.getURL()) !== origin) {
+  // No such field, or the page left the origin or its document while it was read: nothing is bound.
+  const moved = httpsOrigin(guest.getURL()) !== origin || host.loadId(guest) !== loadId;
+  if (!info.form || !info.targets?.length || !info.document || moved) {
     return { origin, form: '' };
   }
-  registry.bind(text('request_id'), {
-    sessionId,
-    pageId: host.pageId(guest),
-    document: info.document,
-    origin,
-    form: info.form,
-    targets: info.targets,
-  });
+  registry.bind(
+    text('request_id'),
+    {
+      sessionId,
+      pageId: host.pageId(guest),
+      document: info.document,
+      loadId,
+      origin,
+      form: info.form,
+      targets: info.targets,
+    },
+    LOGIN_FILL_BINDING_MS
+  );
   const card = host.pageCard
     ? await host
         .pageCard(guest, { expectedUrl: url, targetRect: info.rect, viewport: info.viewport }, signal)
         .catch((): BoundPageCardContext => ({}))
     : {};
   return {
+    tab: host.pageId(guest),
+    url,
     origin,
     form: info.form,
     ...(info.length ? { length: info.length } : {}),
@@ -515,7 +568,11 @@ export function finishBrowserTurn(
 
 function createBrowserActionServices(
   parts: Omit<BrowserActionServices, 'targets' | 'credentials' | 'runCommand'>,
-  tools: { profileImporter: BrowserProfileImportService; credentialFill: Toolkit['credentialFill'] },
+  tools: {
+    profileImporter: BrowserProfileImportService;
+    credentialFill: Toolkit['credentialFill'];
+    savedLoginsAllowed: () => boolean;
+  },
   runCommand: BrowserActionServices['runCommand']
 ): BrowserActionServices {
   const targets = createBrowserTargetResolver({
@@ -528,8 +585,8 @@ function createBrowserActionServices(
     ...parts,
     targets,
     credentials: {
-      fillStored: storedCredentialFill(tools.profileImporter, (guest, credential, signal) =>
-        tools.credentialFill.fillCredentialInGuest(guest, credential, signal)
+      fillStored: storedCredentialFill(tools.profileImporter, tools.savedLoginsAllowed, (guest, credential, signal) =>
+        asAgentEdit(parts.state.for(guest), () => tools.credentialFill.fillCredentialInGuest(guest, credential, signal))
       ),
     },
     runCommand,
@@ -575,11 +632,13 @@ export function createBrowserHostAgent(options: {
   autoSignInEnabled?: () => boolean;
   /** The computer host, for the worker steps of a saved-login fill the core runs. */
   savedLoginWorker?: SavedLoginWorkerPort;
-  /** The engine lane's view of the pages (the wiring builds it from the engine context): the core's secret
-   *  and saved-login writes are held to their `expect` through it. Absent without the lane. */
+  /** The engine lane's view of the pages (the wiring builds it from the engine context): the core's
+   *  saved-login writes are held to their `expect` through it. Absent without the lane. */
   engine?: FillEngine;
   /** When given, the loopback bridge forwards every command through the core instead of running local approval dialogs. */
   forwardBridgeCommand?: CoreRequest;
+  /** Settles once the page of the session's last hand-over to the user shows what the agent goes on from. */
+  pageSettled?: (sessionId: string) => Promise<void>;
 }) {
   const { base, tools, lifecycle, taskLifecycle } = options;
   const autoSignInEnabled = options.autoSignInEnabled || (() => true);
@@ -609,7 +668,11 @@ export function createBrowserHostAgent(options: {
       urls: base.urls,
       downloadsForSession: base.partition.downloadLedger.downloadsForSession,
     },
-    { profileImporter: base.profileImporter, credentialFill: tools.credentialFill },
+    {
+      profileImporter: base.profileImporter,
+      credentialFill: tools.credentialFill,
+      savedLoginsAllowed: autoSignInEnabled,
+    },
     (command, signal) => runCommand(command, signal)
   );
   // What the sign-in flows remember per turn goes with the turn or the session.
@@ -679,6 +742,13 @@ export function createBrowserHostAgent(options: {
     ];
     return guests.find((guest) => !guest.isDestroyed() && state.pageId(guest).toLowerCase() === wanted) ?? null;
   };
+  const loadId = (guest: WebContents): string => browserLoadId(state, guest);
+  const secretFillHost: SecretFillHost = {
+    hostId: options.hostId,
+    pageById,
+    loadId,
+    fill: tools.credentialFill.fillSecretField,
+  };
   const queue = createBrowserCommandQueue({
     chains: commandChains,
     pendingReads,
@@ -709,20 +779,9 @@ export function createBrowserHostAgent(options: {
       finishBrowserTurn({ taskLifecycle, sessions, lifecycle }, sessionId, turnId, finish),
     beginTurn: (sessionId, turnId) => sessions.beginTurn(sessionId, turnId),
     secretFill: {
-      precheck: (sessionId, requestId) =>
-        precheckSecretFill(
-          { hostId: options.hostId, pageById, fill: tools.credentialFill.fillSecretField },
-          sessionId,
-          requestId
-        ),
+      precheck: (sessionId, requestId) => precheckSecretFill(secretFillHost, sessionId, requestId),
       fill: (sessionId, requestId, secret, signal) =>
-        runSecretFill(
-          { hostId: options.hostId, pageById, fill: tools.credentialFill.fillSecretField, engine: options.engine },
-          sessionId,
-          requestId,
-          secret,
-          signal
-        ),
+        runSecretFill(secretFillHost, sessionId, requestId, secret, signal),
     },
     savedLogin: createSavedLoginHost({
       autoSignIn: autoSignInEnabled,
@@ -737,6 +796,7 @@ export function createBrowserHostAgent(options: {
           guest: (id, tab) => handoffGuest(sessions, options.tabs.findTabGuest, id, tab),
           pageId: (guest) => state.pageId(guest),
           document: tools.credentialFill.pageDocument,
+          loadId,
           inspect: tools.credentialFill.inspectSecretField,
           accounts: (url) => base.profileImporter.credentialSuggestions(url),
           pageCard: (guest, cardOptions, cardSignal) => {
@@ -755,6 +815,7 @@ export function createBrowserHostAgent(options: {
               signal: cardSignal,
             });
           },
+          settled: options.pageSettled,
         },
         sessionId,
         action,
@@ -770,6 +831,7 @@ export function createBrowserHostAgent(options: {
     fillBoundLogin(
       {
         pageById,
+        loadId,
         useCredential: (url, id, use, signal) => base.profileImporter.useCredential(url, id, use, signal),
         fill: tools.credentialFill.fillSecretField,
         inspect: tools.credentialFill.inspectSecretField,

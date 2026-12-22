@@ -106,6 +106,28 @@ for (const [label, apply] of Object.entries(exclusions)) {
   });
 }
 
+test('an agent page handed to the user is neither reclaimed nor evicted until the hand-over ends', () => {
+  const state = new BrowserGuestStateStore();
+  const h = harness();
+  fillKept(h);
+  const { guest } = h.add('other', 'p', { lastUsedAt: 50 });
+  const judge = (now) => {
+    if (state.holdsUnfinishedWork(guest, h.sessions.turnLive('other'))) h.unfinished.add(guest);
+    else h.unfinished.delete(guest);
+    h.reclaimer.sweep(now);
+  };
+  state.for(guest).handedOver = true;
+  h.finish('other', 10_000);
+  const later = 10_000 + 15 * 60_000;
+  judge(later);
+  assert.deepEqual(h.closed, []);
+  assert.throws(() => h.reclaimer.admit('req', 1, later), /at most 24 background tabs/);
+  assert.deepEqual(h.closed, []);
+  state.for(guest).handedOver = false;
+  judge(later);
+  assert.deepEqual(h.closed, ['other/p']);
+});
+
 test('a new turn that only reasons keeps the previous turn pages out of reclaim and eviction', () => {
   const h = harness();
   fillKept(h);

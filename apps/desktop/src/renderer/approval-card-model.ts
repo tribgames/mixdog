@@ -34,6 +34,36 @@ export function approvalReasonText(text: string): string {
   return known[text]?.() ?? text;
 }
 
+const SWITCHES_ASKED = 'The agent wants to turn on: ';
+
+/** The core's own card for turning saved-login switches on (setup/mod.rs `SAVED_LOGIN_SWITCHES`): its sentence, and every
+ *  argument that sentence does not name. Null for any other request: an external agent writes its own reason and arguments. */
+function savedLoginSwitchCard(approval: Approval, kind: string): { text: string; detail: string } | null {
+  const args = asRecord(approval.args);
+  if (kind !== 'approval' || approval.name !== 'setup' || approval.agent) return null;
+  if (args?.action !== 'set_desktop_settings') return null;
+  const reason = textOf(approval.reason).trim();
+  const desktop = asRecord(args.desktop);
+  if (!desktop || !reason.startsWith(SWITCHES_ASKED)) return null;
+  const switches = new Map([
+    ['Auto login', { key: 'browserAutoSignIn', label: t('Auto login') }],
+    ['Save logins entered in chat', { key: 'saveChatLogins', label: t('Save logins entered in chat') }],
+  ]);
+  const named = new Map<string, string>();
+  for (const name of reason.slice(SWITCHES_ASKED.length).split(', ')) {
+    const entry = switches.get(name);
+    if (!entry || desktop[entry.key] !== true) return null;
+    named.set(entry.key, entry.label);
+  }
+  const { action, desktop: _desktop, ...others } = args;
+  const settings = Object.entries(desktop).filter(([key]) => !named.has(key));
+  const rest = { ...(settings.length ? { desktop: Object.fromEntries(settings) } : {}), ...others };
+  return {
+    text: t('The agent wants to turn on: {{settings}}', { settings: [...named.values()].join(', ') }),
+    detail: Object.keys(rest).length ? textOf({ action, ...rest }).trim() : '',
+  };
+}
+
 // The one argument that says what the call does, shown on its own the way a
 // command approval shows the command; anything else falls back to the JSON.
 const PRIMARY_ARG_KEYS = ['command', 'cmd', 'script', 'patch', 'file_path', 'path', 'url', 'query', 'pattern'];
@@ -257,6 +287,62 @@ export type CardRow = {
   disabled?: boolean;
 };
 
+/** What a browser secret's bound field is: every one is a step of a sign-in (handoff.rs `SIGN_IN_FORMS`). */
+const SIGN_IN_FORMS = ['login', 'password', 'new-password', 'otp'];
+
+const plainWord = (text: string) =>
+  text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+
+/** The site's own name as its page's title carries it: the part that reads as the host does, or what stands beside
+ *  "Log in" in a two-part title. The host otherwise: any other title may name the page, not the site. */
+function signInSiteName(url: string, pageTitle: string): string {
+  const site = loginSiteLabel(url);
+  const parts = pageTitle
+    .split(/\s+[-–—|·•:»]+\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const host = plainWord(site.split('.')[0]);
+  const own = parts.find((part) => plainWord(part) === host);
+  if (own) return own;
+  const signIn = ['Log in', 'Login', 'Sign in', t('Log in'), t('Sign in')].map(plainWord);
+  const others = parts.filter((part) => !signIn.includes(plainWord(part)));
+  return parts.length === 2 && others.length === 1 ? others[0] : site;
+}
+
+/** The sign-in a request asks for, or null: a browser takeover made for one, or a browser secret whose page is known. */
+function signInRequest(kind: string, request: Record<string, unknown> | null) {
+  const text = (key: string) => (typeof request?.[key] === 'string' ? String(request[key]).trim() : '');
+  const secret = kind === 'secret';
+  if (secret ? text('surface') === 'computer' || !SIGN_IN_FORMS.includes(text('form')) : text('purpose') !== 'login') {
+    return null;
+  }
+  const url = text('url') || text('origin');
+  let host: string;
+  try {
+    host = new URL(url).host;
+  } catch {
+    return null;
+  }
+  const site = signInSiteName(url, text('pageTitle'));
+  let title = t('Sign in to {{site}}', { site });
+  if (secret && text('form') === 'otp') title = t('Enter the {{site}} verification code', { site });
+  if (secret && text('form') === 'new-password') title = t('Set a new password for {{site}}', { site });
+  return {
+    /** The page's own host, whatever its title calls the site. */
+    host,
+    site,
+    title,
+    tab: text('tab'),
+    /** The user already chose to open the page (the secret card this takeover follows). */
+    opened: request?.opened === true,
+    /** The core can go on from this secret card as a takeover of its page (one that cannot names neither). */
+    handsOver: secret && Boolean(text('url') || text('tab')),
+  };
+}
+
 /** Everything a request kind shows, derived from the request alone. */
 export function approvalCardModel(approval: Approval) {
   const kind = String(approval.kind || 'approval');
@@ -276,8 +362,12 @@ export function approvalCardModel(approval: Approval) {
   const untitledAgentCall =
     agentLabel && approval.untitled === true ? t('{{agent}} asks to run a tool', { agent: agentLabel }) : '';
   let title = t('Tool approval required');
+  const switchCard = savedLoginSwitchCard(approval, kind);
   let text =
-    approvalText(approval.reason, 'message') || untitledAgentCall || t('Review this tool request before continuing.');
+    switchCard?.text ||
+    approvalText(approval.reason, 'message') ||
+    untitledAgentCall ||
+    t('Review this tool request before continuing.');
   if (outbound) {
     title = actionLabel(action);
     text = actionText(action) || text;
@@ -288,16 +378,9 @@ export function approvalCardModel(approval: Approval) {
     text = String(takeover?.instructions || '') || t('The agent needs you to do this step yourself.');
   } else if (kind === 'secret') {
     const form = String(secret?.form || '');
-    const origin = String(secret?.origin || '');
-    const site = origin ? loginSiteLabel(origin) : '';
     const digits = Number(secret?.length) || 6;
-    if (form === 'login' && site) {
-      title = t('{{site}} sign-in details', { site });
-      text = '';
-    } else if (form === 'otp') {
-      title = site
-        ? t('{{site}} verification code, {{n}} digits', { site, n: digits })
-        : t('Verification code, {{n}} digits', { n: digits });
+    if (form === 'otp') {
+      title = t('Verification code, {{n}} digits', { n: digits });
       text = t('Enter the code you received.');
     } else {
       title = t('Enter a secret');
@@ -311,18 +394,14 @@ export function approvalCardModel(approval: Approval) {
     const noun = toolActionNoun(String(approval.name || ''));
     if (noun) title = t('Approval: {{action}}', { action: noun });
   }
+  const signIn = signInRequest(kind, kind === 'secret' ? secret : takeover);
   return {
     kind,
     action,
     office,
     /** A takeover's surface: 'browser' or 'computer'. */
     surface: String(takeover?.surface || ''),
-    /** A login takeover (requests.mjs purpose 'login'): the sign-in page and
-     *  its site; its card opens the sign-in window instead of the panel. */
-    login:
-      kind === 'takeover' && takeover?.purpose === 'login' && typeof takeover.url === 'string'
-        ? { url: takeover.url, site: loginSiteLabel(takeover.url) }
-        : null,
+    signIn,
     /** The window a takeover is about (requests.mjs): a browser page ID, or a
      *  computer window id and app; for a future "창 보기" that focuses it. */
     takeoverTarget:
@@ -334,7 +413,7 @@ export function approvalCardModel(approval: Approval) {
             app: String(takeover?.app || ''),
           }
         : null,
-    title,
+    title: signIn?.title ?? title,
     text,
     tool: outbound || kind !== 'approval' ? '' : String(approval.name || ''),
     /** The tool the call is for, whatever the card (an outbound card shows its action instead of the tool). */
@@ -348,7 +427,7 @@ export function approvalCardModel(approval: Approval) {
       ? (details.command ?? '').trim()
       : office || kind !== 'approval'
         ? ''
-        : approvalDetail(approval.args, text),
+        : (switchCard?.detail ?? approvalDetail(approval.args, text)),
     // A secret's site is its title; its target is never repeated under it.
     target: String(outbound?.target || ''),
     account: String(outbound?.account || ''),

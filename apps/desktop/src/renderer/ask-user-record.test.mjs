@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
-import { holdsWaitingAskUser, splitAskUser } from './ask-user-record.tsx';
+import { AskUserRecord, holdsWaitingAskUser, splitAskUser } from './ask-user-record.tsx';
 import { askUserAnswers, askUserChatReply } from './transcript-tool-result.ts';
 
 const ask = (id, result) => ({
@@ -73,6 +75,43 @@ test("a handoff (handoff_user, or an older transcript's ask_user handoff) waits 
       [call.id]
     );
   }
+});
+
+/** What a hand-over's call answers, and how its record reads. */
+const HANDOFF_ENDS = [
+  ['User pressed Done', 'Done'],
+  ['User pressed Done; page now at https://example.com/home', 'Done'],
+  ['User chose a saved login; it was filled in', 'Done'],
+  ['User chose a saved login; it was filled in; page now at https://example.com/home', 'Done'],
+  ['entered', 'Done'],
+  ['User pressed Done; the account name and the password were filled in; the form was not submitted', 'Done'],
+  ['User pressed Done; only the password was filled in, no account name; the form was not submitted', 'Done'],
+  ['user_skipped', 'Cancelled'],
+  ['expired', 'Expired'],
+  ['no_field', 'Failed'],
+  ['page_changed', 'Failed'],
+  ['blocked', 'Failed'],
+  // Older transcripts.
+  ['done', 'Done'],
+  ['denied', 'Cancelled'],
+];
+
+test("a settled hand-over says how it ended, in the core's own answers, and never that a sign-in worked or did not", () => {
+  const login = { kind: 'takeover', surface: 'browser', purpose: 'login', url: 'https://accounts.example.com/login' };
+  const secret = { kind: 'secret', surface: 'browser', target: 'bank', field: 'Password' };
+  const record = (handoff, result, extra = {}) => {
+    const item = { kind: 'tool', id: 'h', name: 'handoff_user', args: { handoff }, result, completedAt: 1, ...extra };
+    const html = renderToStaticMarkup(createElement(AskUserRecord, { item }));
+    assert.doesNotMatch(html, />[^<]*(?:signed in|question)/i, result);
+    return [/<strong>([^<]*)/.exec(html)[1], html.includes('data-tone="done"')];
+  };
+  // "Open page" on a secret card ends with a takeover's answer too.
+  for (const handoff of [login, secret]) {
+    for (const [answer, title] of HANDOFF_ENDS) {
+      assert.deepEqual(record(handoff, answer), [title, title === 'Done'], `${handoff.kind}: ${answer}`);
+    }
+  }
+  assert.deepEqual(record(login, 'expired', { stopped: true }), ['Interrupted', false], 'stopped while it waited');
 });
 
 test('a chat reply leads the result and the picks still parse', () => {

@@ -10,6 +10,7 @@ import {
   HeldRequestCard,
   installHeightMotion,
   loginDesktop,
+  loginPhone,
   loginTakeover,
   MOTION_MS,
   mount,
@@ -1083,7 +1084,7 @@ test('agent mode marks the question card and the approval card the same way', as
   }
 });
 
-test("a decided takeover's card forgets the agent stopped, and a login window ending after unmount writes nothing", async () => {
+test("a decided takeover's card forgets the agent stopped", async () => {
   const previous = dom.window.mixdogDesktop;
   let asks = 0;
   dom.window.mixdogDesktop = {
@@ -1108,79 +1109,54 @@ test("a decided takeover's card forgets the agent stopped, and a login window en
     const again = await mount(card(takeover).element);
     assert.equal(again.row(again.rows().indexOf('Done')).disabled, true, 'a decided request keeps no readiness');
     await again.done();
-
-    const desktop = loginDesktop();
-    dom.window.mixdogDesktop = desktop.api;
-    const login = await mount(card(loginTakeover('l-end')).element);
-    await login.click(login.button('Sign in…'));
-    await login.done();
-    await desktop.end({ state: 'closed' });
-    desktop.api.browserLoginStatus = async () => ({ state: 'unavailable' });
-    const back = await mount(card(loginTakeover('l-end')).element);
-    assert.deepEqual(back.rows(), ['Cancel', 'Sign in…'], 'nothing was written after the card unmounted');
-    await back.done();
   } finally {
     dom.window.mixdogDesktop = previous;
   }
 });
 
-test('unmounted ApprovalCard state (laterIds, controlReadyIds, loginStatuses) and heldSettled do not outlive their session', async () => {
+test('a takeover card’s readiness outlives its remount, never its request or its session; heldSettled ends with its session', async () => {
   const previous = dom.window.mixdogDesktop;
-  let readyCalls = 0;
-  const desktop = loginDesktop();
-  desktop.api.takeoverReady = () => {
-    readyCalls += 1;
-    return readyCalls === 1 ? Promise.resolve(true) : new Promise(() => {});
+  let answer = async () => true;
+  dom.window.mixdogDesktop = { takeoverReady: () => answer() };
+  const takeover = (id, sessionId) => ({
+    id,
+    name: 'ask_user',
+    kind: 'takeover',
+    sessionId,
+    takeover: { surface: 'browser', instructions: 'Sign in' },
+  });
+  /** Whether a fresh mount still knows the agent stopped, this PC answering nothing any more. */
+  const remembered = async (approval, hostSessionId) => {
+    answer = () => new Promise(() => {});
+    const ui = await mount(card(approval, { hostSessionId }).element);
+    const known = !ui.button('Done').disabled;
+    await ui.done();
+    return known;
   };
-  dom.window.mixdogDesktop = desktop.api;
-  const approval = { ...loginTakeover('l-session-gone'), sessionId: 'sess-approval-gone' };
+  const mountReady = async (approval, hostSessionId) => {
+    answer = async () => true;
+    const ui = await mount(card(approval, { hostSessionId }).element);
+    await settle();
+    assert.equal(ui.button('Done').disabled, false);
+    await ui.done();
+  };
   try {
-    // 1. Populate controlReadyIds, loginStatuses, and laterIds while mounted, then unmount BEFORE deciding.
-    const first = await mount(card(approval, { hostSessionId: 'sess-approval-gone' }).element);
-    await settle();
-    await first.click(first.button('Sign in…'));
-    await desktop.end({ state: 'closed' });
-    await settle();
-    await first.click(first.doc.querySelector('.approval-close'));
-    assert.ok(first.doc.querySelector('.question-chip'), 'decide later collapsed the card to a chip');
-    await first.done();
-
-    // Release the session while the card is unmounted (simulating session deletion or end).
+    // 1. The session is gone while its card is unmounted.
+    const gone = takeover('l-session-gone', 'sess-approval-gone');
+    await mountReady(gone, 'sess-approval-gone');
+    assert.equal(await remembered(gone, 'sess-approval-gone'), true, 'a remount asks nothing again');
     releaseApprovalSessionState('sess-approval-gone');
-    desktop.api.browserLoginStatus = async () => ({ state: 'unavailable' });
+    assert.equal(await remembered(gone, 'sess-approval-gone'), false, 'released with the session');
 
-    const second = await mount(card(approval, { hostSessionId: 'sess-approval-gone' }).element);
-    assert.equal(second.doc.querySelector('.question-chip'), null, 'laterIds was released with the session');
-    assert.deepEqual(second.rows(), ['Cancel', 'Sign in…'], 'loginStatuses was released with the session');
-    assert.equal(second.row(1).disabled, true, 'controlReadyIds was released with the session');
-    await second.done();
-
-    // 2. Releasing an unrelated hostSessionId or another resolved approval id never wipes a still-pending sub-session approval.
-    readyCalls = 0;
-    const subApproval = { ...loginTakeover('l-sub-pending'), sessionId: 'sess-child' };
-    const queuedApproval = { ...loginTakeover('l-queued-pending'), sessionId: 'sess-child' };
-    const third = await mount(card(subApproval, { hostSessionId: 'sess-parent-host' }).element);
-    await settle();
-    await third.click(third.doc.querySelector('.approval-close'));
-    await third.done();
-    const queued = await mount(card(queuedApproval, { hostSessionId: 'sess-parent-host' }).element);
-    await settle();
-    await queued.click(queued.doc.querySelector('.approval-close'));
-    await queued.done();
-
+    // 2. Releasing an unrelated host session or another resolved approval id never wipes a still-pending sub-session approval.
+    const sub = takeover('l-sub-pending', 'sess-child');
+    const queued = takeover('l-queued-pending', 'sess-child');
+    await mountReady(sub, 'sess-parent-host');
+    await mountReady(queued, 'sess-parent-host');
     releaseApprovalSessionState('sess-parent-host');
     releaseApprovalCardState('l-sub-pending');
-
-    const subRemount = await mount(card(subApproval, { hostSessionId: 'sess-parent-host' }).element);
-    assert.equal(subRemount.doc.querySelector('.question-chip'), null, 'released approval id cleared its own laterIds');
-    await subRemount.done();
-
-    const queuedRemount = await mount(card(queuedApproval, { hostSessionId: 'sess-parent-host' }).element);
-    assert.ok(
-      queuedRemount.doc.querySelector('.question-chip'),
-      'releasing host session or another approval id preserves still-pending approval state'
-    );
-    await queuedRemount.done();
+    assert.equal(await remembered(sub, 'sess-parent-host'), false, 'the released id forgot its own');
+    assert.equal(await remembered(queued, 'sess-parent-host'), true, 'the other keeps its own');
     releaseApprovalSessionState('sess-child');
 
     // 3. heldSettled releases on pane unmount (retainHeldSettlements cleanup) and on session release.
@@ -1221,7 +1197,7 @@ test('unmounted ApprovalCard state (laterIds, controlReadyIds, loginStatuses) an
   }
 });
 
-test('sign-in (secret & login takeover) and browser hand-off cards render page title, favicon, and target-boxed snapshot on both desktop and phone paths', async () => {
+test('secret and browser hand-off cards render page title, favicon, and target-boxed snapshot, and a sign-in its site and favicon alone, on both desktop and phone paths', async () => {
   const { desktopSessionState } = await import('../../../../packages/protocol-client/src/session-state.ts');
   const previous = dom.window.mixdogDesktop;
   const favicon = 'data:image/png;base64,iVBORw0KGgo=';
@@ -1249,11 +1225,10 @@ test('sign-in (secret & login takeover) and browser hand-off cards render page t
   };
 
   try {
-    // 1. Secret sign-in card on desktop (secretEntry available) and phone (!secretEntry).
+    // 1. A generic secret of a page on desktop (secretEntry available) and phone (!secretEntry).
     const secretCard = projectCard(
       secretRequest('s-media', {
         origin: 'https://auth.example.com',
-        form: 'login',
         pageTitle: 'Sign in — Example',
         favicon,
         snapshot,
@@ -1278,34 +1253,26 @@ test('sign-in (secret & login takeover) and browser hand-off cards render page t
       }
     }
 
-    // 2. Login takeover card on desktop (local) and phone (data-login="remote").
-    const loginCard = projectCard({
-      ...loginTakeover('l-media'),
-      takeover: {
-        ...loginTakeover('l-media').takeover,
-        pageTitle: 'Account Sign In',
-        favicon,
-        snapshot,
-      },
-    });
+    // 2. A sign-in, whatever it asks for: the site and its icon, no picture of the page.
+    const media = { pageTitle: 'Sign in — Example', favicon, snapshot };
+    const signIns = [
+      { ...loginTakeover('l-media'), takeover: { ...loginTakeover('l-media').takeover, ...media } },
+      secretRequest('sl-media', { origin: 'https://auth.example.com', form: 'login', ...media }),
+    ].map(projectCard);
     for (const isPhone of [false, true]) {
-      dom.window.mixdogDesktop = isPhone
-        ? {}
-        : {
-            browserLoginOpen: async () => ({ state: 'open' }),
-            browserLoginStatus: async () => ({ state: 'idle' }),
-            takeoverReady: async () => true,
-          };
-      const ui = await mount(card(loginCard).element);
-      try {
-        if (isPhone) assert.equal(ui.doc.querySelector('.approval-prompt')?.dataset.login, 'remote');
-        assert.equal(ui.doc.querySelector('.approval-plate-title')?.textContent, 'Account Sign In');
-        assert.equal(ui.doc.querySelector('.approval-plate-address')?.textContent, 'accounts.example.com/login');
-        assert.equal(ui.doc.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
-        assert.equal(ui.doc.querySelector('.approval-page-snapshot img')?.getAttribute('src'), snapshot.dataUrl);
-        assert.ok(ui.doc.querySelector('.approval-target-box'), `login targetBox rendered (phone=${isPhone})`);
-      } finally {
-        await ui.done();
+      for (const signIn of signIns) {
+        const host = isPhone ? loginPhone() : loginDesktop();
+        dom.window.mixdogDesktop = isPhone ? host.api : { ...host.api, provideSecretInput: async () => true };
+        const ui = await mount(card(signIn).element);
+        try {
+          assert.equal(ui.doc.querySelector('.approval-site-icon img')?.getAttribute('src'), favicon);
+          assert.match(ui.doc.querySelector('.approval-site-line').textContent, /^(accounts|auth)\.example\.com$/);
+          if (!isPhone || signIn.kind === 'takeover') assert.equal(ui.title(), 'Sign in to Example');
+          assert.equal(ui.doc.querySelector('.approval-preview, .approval-page-snapshot'), null);
+        } finally {
+          host.close();
+          await ui.done();
+        }
       }
     }
 

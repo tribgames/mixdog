@@ -70,6 +70,17 @@ test('remote browser text, key and composition controls need a valid document id
   }
 });
 
+test('a typed control names the field of its secret by the number the host gave it, or by none', () => {
+  const typed = { type: 'text', documentId: 'p2:17', text: 'hello' };
+  for (const secretField of ['', '12']) {
+    assert.deepEqual(normalizeRemoteBrowserControl({ ...typed, secretField }), { ...typed, secretField });
+  }
+  assert.equal('secretField' in normalizeRemoteBrowserControl({ ...typed, secretField: undefined }), false);
+  for (const secretField of ['main.7.1', '1'.repeat(17), 12, null]) {
+    assert.throws(() => normalizeRemoteBrowserControl({ ...typed, secretField }), /secret field is invalid/);
+  }
+});
+
 test('remote browser text and key controls are length-bounded', () => {
   const documentId = 'p2:17';
   assert.throws(

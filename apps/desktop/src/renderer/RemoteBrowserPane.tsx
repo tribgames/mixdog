@@ -8,6 +8,7 @@ import {
   type Dispatch,
   type RefObject,
   type SetStateAction,
+  useSyncExternalStore,
 } from 'react';
 
 import type { DesktopRemoteBrowserControl } from '../shared/contract';
@@ -23,14 +24,14 @@ import { BrowserPagePrompts } from './BrowserPagePrompts';
 import { BrowserTabStrip } from './BrowserTabStrip';
 import { requestPaneDockClose, type DockAction } from './pane-dock-chrome';
 import { useMobileRemoteSurface } from './mobile-surface';
-import { browserInputNotice } from '../shared/browser-input-policy';
+import { BROWSER_TYPING_LOST, browserInputNotice } from '../shared/browser-input-policy';
 import { normalizeAddressInput } from './browser-address';
-import { onBrowserPageAddressTaken } from './browser-page-request';
+import { onBrowserImportRequested, onBrowserPageAddressTaken } from './browser-page-request';
 import { isLoopbackWebUrl } from './remote-external-link';
 import { createRemoteBrowserInputQueue } from './remote-browser-input';
 import { createRemoteBrowserInputClient, type RemoteInputFrame } from './remote-browser-input-client';
 import { createPhoneTouchController, createRemoteTouchController } from './remote-browser-touch';
-import { useBrowserPageInput } from './use-browser-page-input';
+import { type PageTypingField, useBrowserPageInput } from './use-browser-page-input';
 import {
   REMOTE_CONNECTION_READY_EVENT,
   STREAM_RENEW_MS,
@@ -38,7 +39,8 @@ import {
   type StreamFrameMeta,
 } from './use-remote-browser-stream';
 import { useRemoteBrowserTabs } from './use-remote-browser-tabs';
-import { browserTakeoverCovers } from './browser-takeover-input';
+import { browserTakeoverCovers, browserTakeoverRequest, onBrowserTakeoverChange } from './browser-takeover-input';
+import { useLoginTakeover } from './browser-takeover-state';
 import { sheetHoldsBrowserSurface } from './surface-slots';
 import { SHEET_BACK_EVENT } from './touch-gestures';
 import { stepZoom } from './zoom-range';
@@ -51,6 +53,7 @@ import {
   RemoteKeyboardBar,
   RemoteNavButtons,
   RemotePhoneHeader,
+  RemoteTakeoverRow,
   RemoteToolbarActions,
   type RemoteTouch,
   type TouchDot,
@@ -167,6 +170,7 @@ function useRemotePageInput({
   frameRef,
   imageRef,
   keyboardRef,
+  secretFieldRef,
   contentRef,
   addressRef,
   zoomRef,
@@ -187,13 +191,23 @@ function useRemotePageInput({
   setActionFailure: Dispatch<SetStateAction<string>>;
   frameRef: RefObject<RemoteInputFrame | null>;
   imageRef: RefObject<HTMLElement | null>;
-  keyboardRef: RefObject<HTMLTextAreaElement | null>;
+  keyboardRef: RefObject<PageTypingField | null>;
+  /** The page field a secret is typed for now (use-typing-line.ts). */
+  secretFieldRef: RefObject<string | null | undefined>;
   contentRef: RefObject<HTMLDivElement | null>;
   addressRef: RefObject<HTMLInputElement | null>;
   /** The view's zoom, read when a shortcut asks for it. */
   zoomRef: RefObject<RemoteZoom | null>;
   setTouchDot: Dispatch<SetStateAction<TouchDot | null>>;
 }) {
+  /** Text that reached no page says so, unless what stopped it was told already. */
+  const typingLost = useCallback(
+    (input: { type: string; text?: string }) => {
+      if ((input.type === 'text' || input.type === 'composition-end') && input.text)
+        setActionFailure((told) => told || BROWSER_TYPING_LOST);
+    },
+    [setActionFailure]
+  );
   const inputQueue = useMemo(
     () =>
       createRemoteBrowserInputQueue({
@@ -206,8 +220,9 @@ function useRemotePageInput({
         pipelined: () => remoteWebrtcHost(api),
         failure: (message) => setActionFailure(browserInputNotice(message)),
         settled: () => {},
+        lost: typingLost,
       }),
-    [api, ownerSessionId, setActionFailure]
+    [api, ownerSessionId, setActionFailure, typingLost]
   );
   const shortcutRef = useRef((_name: string) => {});
   shortcutRef.current = (name) => {
@@ -227,9 +242,11 @@ function useRemotePageInput({
           return routeRef.current ? routeRef.current(input) : inputQueue.enqueue(input);
         },
         failure: (message) => setActionFailure(browserInputNotice(message)),
+        secretField: () => secretFieldRef.current,
+        lost: typingLost,
         shortcut: (name) => shortcutRef.current(name),
       }),
-    [inputQueue, frameRef, setActionFailure, routeRef]
+    [inputQueue, frameRef, setActionFailure, routeRef, secretFieldRef, typingLost]
   );
   // The phone's typing bar sends at once (what is typed stays in the bar until
   // send), so no half-typed syllable ever needs finishing before a touch; the
@@ -292,6 +309,7 @@ function useRemotePageInput({
   }, [inputQueue, client, touch]);
   return {
     inputQueue,
+    settle: client.settle,
     input,
     touch,
     touchLost: phone ? touchLost : undefined,
@@ -534,9 +552,10 @@ function useRerenderOnRemoteConnectionReady(): void {
 
 export default function RemoteBrowserPane({
   sessionId,
+  viewerSessionId = sessionId,
   active,
   onDockClose,
-}: BrowserPaneProps & { onDockClose?: () => void }) {
+}: BrowserPaneProps & { viewerSessionId?: string; onDockClose?: () => void }) {
   const api = window.mixdogDesktop;
   const closeDock = onDockClose ?? (() => requestPaneDockClose('browser'));
   // The page this client streams: its own tab until another is selected.
@@ -546,7 +565,8 @@ export default function RemoteBrowserPane({
   const addressRef = useRef<HTMLInputElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
-  const keyboardRef = useRef<HTMLTextAreaElement | null>(null);
+  const keyboardRef = useRef<PageTypingField | null>(null);
+  const secretFieldRef = useRef<string | null | undefined>(undefined);
   /** Geometry of the newest displayed frame; the input adapter reads it. */
   const frameRef = useRef<RemoteInputFrame | null>(null);
   const imageSize = useRef<{ width: number; height: number } | null>(null);
@@ -645,7 +665,7 @@ export default function RemoteBrowserPane({
     toggle: () => {},
     press: () => {},
   });
-  const { inputQueue, input, touch, touchLost, resetDocumentInput, finishComposition } = useRemotePageInput({
+  const { inputQueue, settle, input, touch, touchLost, resetDocumentInput, finishComposition } = useRemotePageInput({
     phone,
     tapRef,
     gestureRef,
@@ -657,6 +677,7 @@ export default function RemoteBrowserPane({
     frameRef: inputFrameRef,
     imageRef: surfaceRef,
     keyboardRef,
+    secretFieldRef,
     contentRef,
     addressRef,
     zoomRef,
@@ -812,6 +833,14 @@ export default function RemoteBrowserPane({
     if (!active) return undefined;
     return onBrowserPageAddressTaken(sessionId, (request) => takeAddress.current(request));
   }, [active, sessionId]);
+  // "Import" on a refused sign-in's card names the conversation that shows it, whichever session's page is here.
+  useEffect(
+    () =>
+      onBrowserImportRequested(viewerSessionId, () => {
+        if (window.mixdogDesktop?.browserProfileImportSources) setImportOpen(true);
+      }),
+    [viewerSessionId]
+  );
 
   const { historySuggestions, setHistorySuggestions } = useHistorySuggestions(api, address, addressHasFocus);
   // A loopback page is the PC's own and already shown here; this device's
@@ -820,16 +849,33 @@ export default function RemoteBrowserPane({
   // The phone docks the typing bar under the page, always shown, in the
   // chat composer's look with a send button; the soft keyboard lowers with the
   // system back / keyboard dismiss. Elsewhere the toolbar button toggles it.
+  const documentId = frame?.documentId ?? '';
   const keyboardBar = (
     <RemoteKeyboardBar
       keyboardRef={keyboardRef}
+      secretFieldRef={secretFieldRef}
+      documentId={documentId}
+      field={frame?.focusedField}
+      active={active}
       open={phone || keyboardOpen}
       phone={phone}
       onClose={() => setKeyboardOpen(false)}
       onSend={input.submit}
+      onLost={() => setActionFailure(BROWSER_TYPING_LOST)}
       input={input}
     />
   );
+  // After the line has taken over the field (its layout effect).
+  const fieldPending = frame?.focusedField?.pending === true;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page having told its field is a trigger; the client reads the field itself.
+  useEffect(() => settle(active ? documentId : ''), [settle, active, documentId, fieldPending]);
+  const signIn = useSyncExternalStore(onBrowserTakeoverChange, () =>
+    browserTakeoverRequest(ownerSessionId, frame?.documentId ?? '', frame?.tabs)
+  );
+  // A PC that says nothing of its sign-in pages keeps the view it always had, and there is nothing to be done with on a
+  // page whose provider refused the sign-in: its card offers what else there is.
+  const takeover = useLoginTakeover(ownerSessionId, signIn?.id ?? '', signIn !== null);
+  const signInOpen = takeover !== null && !takeover.refusedProvider;
   const moreActions = useRemoteMoreActions({
     api,
     ownerSessionId,
@@ -940,6 +986,7 @@ export default function RemoteBrowserPane({
           />
         )}
       </div>
+      {signIn && signInOpen && <RemoteTakeoverRow key={signIn.id} request={signIn} />}
       {phone && keyboardBar}
     </div>
   );

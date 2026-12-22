@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import actions from '../../../../../native/core/crates/mixdog-core-api/src/browser_actions.json' with { type: 'json' };
 import { createBrowserAgentBridge } from './agent-bridge.ts';
 import { createBrowserBridgeForward, forwardBrowserCommand } from './bridge-forward.ts';
 
@@ -59,9 +60,9 @@ test('a command is run by the core and its value, timing and failure reach the r
   await withBridge(
     {
       'browser/bridge/run': ({ command }) =>
-        command.action === 'fail'
+        command.action === 'click'
           ? { ok: false, error: 'boom', timing: { commandMs: 9 } }
-          : command.action === 'busy'
+          : command.action === 'scroll'
             ? { ok: false, error: 'too many concurrent browser commands', status: 429 }
             : { ok: true, value },
     },
@@ -72,11 +73,11 @@ test('a command is run by the core and its value, timing and failure reach the r
       assert.deepEqual(core.calls[0].params.command, { action: 'read', session_id: 's1', turn_id: 2 });
       assert.match(core.calls[0].params.signalId, /^browser-bridge-/);
 
-      const failed = await post(dataDirectory, { action: 'fail' });
+      const failed = await post(dataDirectory, { action: 'click' });
       assert.equal(failed.status, 200);
       assert.deepEqual(await failed.json(), { ok: false, error: 'boom', timing: { commandMs: 9 } });
 
-      const busy = await post(dataDirectory, { action: 'busy' });
+      const busy = await post(dataDirectory, { action: 'scroll' });
       assert.equal(busy.status, 429);
       assert.match((await busy.json()).error, /too many concurrent/);
       assert.deepEqual(events, ['begin', 'ready']);
@@ -135,40 +136,50 @@ test('an unreachable core answers the runtime with its reason', async () => {
   );
 });
 
+/** The desktop's own bridge over parts that record which of the core's actions ran. */
+function agentBridge(options, reached = []) {
+  const { promise: ready, resolve } = Promise.withResolvers();
+  const ran =
+    (name) =>
+    (...args) => {
+      reached.push(name === 'page' ? args[1] : name);
+      return { text: name };
+    };
+  const bridge = createBrowserAgentBridge({
+    chains: new Map(),
+    pendingReads: new Map(),
+    execute: async (command) => ran(command.action)(),
+    finishTurn: () => 0,
+    beginTurn: () => {},
+    secretFill: { precheck: ran('secret_precheck'), fill: ran('secret_fill') },
+    savedLogin: {
+      admit: ran('saved_login_admit'),
+      release: ran('saved_login_release'),
+      value: ran('saved_login_value'),
+    },
+    handoffPage: ran('page'),
+    visibleGuests: () => [],
+    lifecycle: { attachDebuggerEagerly() {}, destroyAllBackgroundPages() {} },
+    onDiagnostic: (event) => {
+      if (event === 'browser-bridge-ready') resolve();
+    },
+    ...options,
+  });
+  return { bridge, ready };
+}
+
 test('createBrowserAgentBridge with forward routes loopback commands to the core and never invokes local execution', async () => {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'mixdog-agent-bridge-forward-'));
   const core = fakeCore({
     'browser/bridge/run': ({ command }) => ({ ok: true, value: { text: `core:${command.action}` } }),
   });
   let localExecuteCalls = 0;
-  const { promise: ready, resolve } = Promise.withResolvers();
-  const bridge = createBrowserAgentBridge({
+  const { bridge, ready } = agentBridge({
     forward: core.request,
     dataDirectory,
-    chains: new Map(),
-    pendingReads: new Map(),
     execute: async () => {
       localExecuteCalls += 1;
       throw new Error('local Electron approval path must not run when forwarded to core');
-    },
-    finishTurn: () => 0,
-    beginTurn: () => {},
-    secretFill: {
-      precheck: () => ({ text: 'ok' }),
-      fill: async () => ({ text: 'ok' }),
-    },
-    savedLogin: {
-      admit: () => ({}),
-      release: () => ({}),
-      check: () => ({}),
-      type: async () => ({}),
-      value: () => ({}),
-    },
-    handoffPage: async () => ({}),
-    visibleGuests: () => [],
-    lifecycle: { attachDebuggerEagerly() {}, destroyAllBackgroundPages() {} },
-    onDiagnostic: (event) => {
-      if (event === 'browser-bridge-ready') resolve();
     },
   });
   try {
@@ -188,5 +199,46 @@ test('createBrowserAgentBridge with forward routes loopback commands to the core
   } finally {
     await bridge.stop();
     rmSync(dataDirectory, { recursive: true, force: true });
+  }
+});
+
+test('the loopback bridge takes a tool action and its turn marks only, forwarded to the core or run here', async () => {
+  const turns = ['begin_turn', 'finish_turn'];
+  const refused = [
+    ...actions.internal.filter((action) => !turns.includes(action)),
+    ...actions.client,
+    'saved_login_check',
+    'saved_login_type',
+    'secret_input',
+    'teleport',
+  ];
+  for (const forwarded of [true, false]) {
+    const dataDirectory = mkdtempSync(join(tmpdir(), 'mixdog-bridge-actions-'));
+    const core = fakeCore({
+      'browser/bridge/run': () => ({ ok: true, value: { text: 'ran' } }),
+      'browser/bridge/turn': () => ({ ok: true, value: { text: 'ran' } }),
+    });
+    const reached = [];
+    const { bridge, ready } = agentBridge({ dataDirectory, ...(forwarded ? { forward: core.request } : {}) }, reached);
+    const ask = async (action, extra = {}) =>
+      (await post(dataDirectory, { action, session_id: 's1', turn_id: 1, ...extra })).json();
+    try {
+      bridge.start();
+      await ready;
+      for (const action of refused) {
+        for (const named of [action, ` ${action} `, action.toUpperCase()]) {
+          const reply = await ask(named, { request_id: 'secret_0123456789abcdef', internal: true });
+          assert.match(reply.error, /^unknown browser action/, `${named} forwarded=${forwarded}`);
+        }
+      }
+      assert.deepEqual([core.calls, reached], [[], []], 'none of them ran anything');
+      for (const action of turns) assert.equal((await ask(action)).ok, true, action);
+      for (const action of actions.tool) {
+        assert.doesNotMatch((await ask(action)).error ?? '', /unknown browser action/, action);
+      }
+    } finally {
+      await bridge.stop();
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
   }
 });

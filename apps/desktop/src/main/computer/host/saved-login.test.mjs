@@ -214,7 +214,7 @@ test('a vault miss lists masked labels; an origin disagreement or refused activa
     /^Error: saved_login_unavailable: savedAccount "nobody" is not a stored login for https:\/\/login\.example\.com; stored: j•••e@example\.com, s•••d@example\.com; no input was sent$/
   );
   assert.deepEqual(actions(native), ['saved_login_check']);
-  // The worker's origin and the vault's secureOrigin must agree exactly.
+  // The worker's origin and the vault's exactOrigin must agree exactly.
   const mismatch = worker();
   await assert.rejects(
     run(savedLogins({ origin: 'https://login.example.com:8443' }), mismatch),
@@ -684,6 +684,25 @@ test('the vault answers Browser Use account rules for the exact page origin only
   );
   await assert.rejects(vault.value('https://login.example.com:8443/', LABEL, 'password'), /No stored login/);
   await assert.rejects(vault.value('http://login.example.com/signin', LABEL, 'password'), /secure HTTPS pages/);
+});
+
+test('a fill on either form of a www. site takes the login saved under the other or its own', async () => {
+  const username = 'jane.doe@example.com';
+  const vault = createSavedLoginVault();
+  for (const [saved, pages] of [
+    ['https://www.saved-www.example', ['https://www.saved-www.example', 'https://saved-www.example']],
+    ['https://saved-bare.example', ['https://www.saved-bare.example', 'https://saved-bare.example']],
+  ]) {
+    await upsertVaultLogin({ origin: saved, username, password: PASSWORD, source: 'manual' });
+    for (const origin of pages) {
+      const target = { ...TARGET, origin };
+      const native = worker({ check: { ok: true, result: { saved_login_target: target } } });
+      const logins = { ...savedLogins(), vault };
+      await admittedFill(command(), logins, native.call, { registry: createSecretInputs() });
+      assert.equal(native.requests[1].text, PASSWORD, `${saved} on ${origin}`);
+      assert.equal(native.requests[1].expected.origin, origin);
+    }
+  }
 });
 
 function routerHost(savedLoginService, native) {

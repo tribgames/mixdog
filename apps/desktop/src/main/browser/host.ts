@@ -16,6 +16,7 @@ import type {
   DesktopRemoteBrowserStreamFrame,
   DesktopRemoteBrowserStreamOptions,
 } from '../../shared/contract';
+import type { DesktopBrowserTakeoverOpenResult, DesktopLoginTakeover } from '../../shared/contract-browser';
 import {
   isRemoteWebrtcPageInput,
   remoteWebrtcSourceKey,
@@ -55,10 +56,12 @@ import {
 import { createBrowserHostPages } from './host-pages';
 import { createBrowserHostPresentation } from './host-presentation';
 import { createBrowserLocalPageControl } from './local-page-control';
-import { reloadPageAfterSignIn } from './login-takeover';
+import { closePage } from './leave-confirmation';
+import { loginNavigationUrl, reloadPageAfterSignIn } from './login-takeover';
 import type { BrowserNativeRect } from './native-view';
 import { createNewTabWaiters, type NewTabWatch } from './new-tab-waiters';
-import { createHandedOverPage } from './user-takes-page';
+import { createHandedOverPage, type TakeoverPage } from './user-takes-page';
+import { normalizePageUrl } from './url-policy';
 import { takeoverRevealDetail } from './page-reveal';
 import { reclaimIdleUserSessions } from './page-power';
 import { createBrowserProfileHostMethods, createCookieAutoImporter } from './profile-host-methods';
@@ -152,19 +155,15 @@ export interface BrowserHost {
   partitionReady(): Promise<void>;
   /** Every live page with what keeps it loaded, for the memory diagnostics: no URL or title. */
   pageRetention(now?: number): BrowserPageRetention[];
-  /** Takeover `id` starts: the page it hands over (`tab` of the request, else
-   *  the agent's page) is fixed now, whatever tabs move later. */
-  captureTakeoverPage(sessionId: string, id: string, tab: string): void;
-  /** The session's pending takeover is now `current` ('' for none): the
-   *  page recorded for any other one is forgotten. */
-  endTakeoverPage(sessionId: string, current: string): void;
-  /** Takeover `id` hands that page to the user: the panel opens on it now,
-   *  the one time Browser Use opens it without a click. */
-  openForTakeover(sessionId: string, id: string): void;
-  /** After a sign-in in the login window: the page takeover `id` handed over
-   *  reloads when it still exists and nothing would be lost
-   *  (login-takeover.ts); true when it did. */
-  reloadAfterSignIn(sessionId: string, id: string): Promise<boolean>;
+  /** A browser takeover starts: the page it hands over (its `tab`, else the
+   *  agent's page) is fixed now, whatever tabs move later. */
+  captureTakeoverPage(sessionId: string, takeover: TakeoverPage): void;
+  /** Shows that page in the conversation's browser panel, opened again when its
+   *  tab went away; never rejects. */
+  openTakeoverPage(sessionId: string, takeover: TakeoverPage): Promise<DesktopBrowserTakeoverOpenResult>;
+  /** Takeover `id` ended; `done`: the user finished it, so the agent's page
+   *  reloads when it may not show the sign-in yet. */
+  endTakeoverPage(sessionId: string, id: string, done: boolean): void;
   setGuestActive(sessionId: string, webContentsId: number, active: boolean, pixels?: boolean): void;
   /** Pane `pane` of shell `sender` started (`true`) or stopped reading the
    *  session's pages: opening asks for its page (the blank start page if it
@@ -342,6 +341,96 @@ function attachRemoteWebrtc(params: {
   return { webrtc, screens, disposeSender: () => sender.dispose() };
 }
 
+/** How long the agent waits, after the user finished a sign-in, for its page to load again. */
+const AFTER_SIGN_IN_LOAD_MS = 8_000;
+
+/** The pages takeovers hand over, never merely the panel's selected tab, over
+ *  this host's own pages, passkey fence and panel. */
+export function createHostHandedOverPages(parts: {
+  base: Pick<
+    ReturnType<typeof createBrowserHostFoundation>,
+    'state' | 'sessions' | 'cdp' | 'display' | 'settle' | 'urlPolicy'
+  > & {
+    pageIdentity: Pick<ReturnType<typeof createBrowserHostFoundation>['pageIdentity'], 'store' | 'watch' | 'handOver'>;
+  };
+  tabs: ReturnType<typeof createBrowserHostPresentation>['tabs'];
+  lifecycle: ReturnType<typeof createBrowserHostPages>['lifecycle'];
+  retainGuest: (guest: WebContents) => void;
+  changed: (sessionId: string, takeover: DesktopLoginTakeover) => void;
+}) {
+  const { tabs, lifecycle } = parts;
+  const { state, sessions, cdp, display, settle, urlPolicy, pageIdentity } = parts.base;
+  const handedOver = createHandedOverPage({
+    // The lookup selects nothing; the resolver says what is wrong with a reference that names no page.
+    resolveTab: (sessionId, tab) =>
+      tabs.findTabGuest(sessionId, tab) ?? tabs.resolveTargetGuest(sessionId, false, tab)?.guest ?? null,
+    agentPage: (sessionId) => sessions.agentPage(sessionId),
+    liveGuest: (sessionId) => sessions.liveGuest(sessionId),
+    sessionOf: (guest) => sessions.sessionIdForGuest(guest),
+    selectGuest: (sessionId, guest) => sessions.selectGuest(sessionId, guest),
+    setAgentPage: (sessionId, guest, turn) => sessions.setAgentPage(sessionId, guest, turn),
+    resumeAgentFollow: (sessionId) => sessions.resumeAgentFollow(sessionId),
+    pageId: (guest) => state.pageId(guest),
+    popupsOf: (sessionId, guest) =>
+      [...sessions.backgroundPages(sessionId).values()]
+        .filter((page) => page.opener === guest && !page.guest.isDestroyed())
+        .map((page) => page.guest),
+    commits: (guest) => state.peek(guest)?.documentCommits ?? 0,
+    crashed: (guest) => state.peek(guest)?.crashed === true,
+    hold: (guest) => {
+      const release = display.power.hold(guest);
+      const picturesAgain = pageIdentity.handOver(guest);
+      state.for(guest).handedOver = true;
+      return () => {
+        state.for(guest).handedOver = false;
+        const owner = sessions.sessionIdForGuest(guest);
+        const page = owner ? sessions.backgroundPageForGuest(owner, guest) : undefined;
+        // Counted as idle from now, not from before the user had it.
+        if (page) page.lastUsedAt = Date.now();
+        picturesAgain();
+        release();
+      };
+    },
+    onScreen: (guest) => display.isOnScreen(guest),
+    fence: {
+      up: (guest) => cdp.isWebAuthnSuppressed(guest),
+      lift: (guest) => cdp.stopDriving(guest),
+      raise: (guest) => cdp.suppressWebAuthn(guest),
+    },
+    retain: parts.retainGuest,
+    favicon: (url) => pageIdentity.store.lookup(url)?.favicon,
+    address: (url, login) => (login ? loginNavigationUrl(url, urlPolicy) : normalizePageUrl(url, urlPolicy)),
+    reopen: (sessionId, pageId) => lifecycle.reopenPage(sessionId, pageId),
+    load: (guest, url) => {
+      if (state.takeCrashed(guest)) state.invalidateInteraction(guest);
+      if (url) void guest.loadURL(url).catch(() => undefined);
+      else guest.reload();
+    },
+    close: (guest) => void closePage(guest),
+    // The request names the handed-over page (never a guessed tab), so a child
+    // session's takeover opens it in the delegating conversation.
+    reveal: (sessionId, guest) =>
+      lifecycle.requestBrowserSurface(
+        sessionId,
+        'handoff',
+        takeoverRevealDetail(guest, (page) => state.pageId(page))
+      ),
+    reload: async (guest) => {
+      if (await reloadPageAfterSignIn(guest, state.peek(guest))) {
+        await settle.waitForLoadSettle(guest, AFTER_SIGN_IN_LOAD_MS);
+      }
+    },
+    changed: parts.changed,
+  });
+  state.onChange((guest, event) => {
+    if (event.kind === 'changed') handedOver.pageChanged(guest, event.reason);
+    else if (event.kind === 'personActed') handedOver.personActed(guest);
+  });
+  display.onShownChanged(handedOver.screenChanged);
+  pageIdentity.watch((origin) => handedOver.siteChanged(origin));
+  return handedOver;
+}
+
 export function createBrowserHost(
   window: BrowserWindow,
   options: {
@@ -365,6 +454,8 @@ export function createBrowserHost(
     publishRemoteTabs?: (tabs: DesktopRemoteBrowserTab[]) => Promise<void>;
     /** Profile-import progress, for the paired client that may have started it. */
     publishRemoteImportProgress?: (progress: DesktopBrowserImportProgress) => Promise<void>;
+    /** What the sign-in card shows of a session's open takeover changed. */
+    onTakeoverChanged?: (sessionId: string, takeover: DesktopLoginTakeover) => void;
     /** Sign in with a saved login by itself (the `browserAutoSignIn` setting). */
     autoSignIn?: () => boolean;
     /** The computer host, for the worker steps of a saved-login fill the core runs. */
@@ -483,6 +574,7 @@ export function createBrowserHost(
     savedLoginWorker: options.savedLoginWorker,
     engine: base.engineLane.fill,
     forwardBridgeCommand: options.forwardBridgeCommand,
+    pageSettled: (sessionId) => handedOver.settled(sessionId),
   });
 
   const userReclaimTimer = setInterval(() => {
@@ -499,15 +591,12 @@ export function createBrowserHost(
   }, BACKGROUND_RECLAIM_INTERVAL_MS);
   userReclaimTimer.unref?.();
 
-  // The page a takeover hands over, never merely the panel's selected tab.
-  const handedOver = createHandedOverPage({
-    resolveTab: (sessionId, tab) => shown.tabs.resolveTargetGuest(sessionId, false, tab)?.guest ?? null,
-    agentPage: (sessionId) => sessions.agentPage(sessionId),
-    liveGuest: (sessionId) => sessions.liveGuest(sessionId),
-    owns: (sessionId, guest) => sessions.sessionIdForGuest(guest) === sessionId,
-    selectGuest: (sessionId, guest) => sessions.selectGuest(sessionId, guest),
-    setAgentPage: (sessionId, guest, turn) => sessions.setAgentPage(sessionId, guest, turn),
-    resumeAgentFollow: (sessionId) => sessions.resumeAgentFollow(sessionId),
+  const handedOver = createHostHandedOverPages({
+    base,
+    tabs: shown.tabs,
+    lifecycle,
+    retainGuest,
+    changed: (sessionId, takeover) => options.onTakeoverChanged?.(sessionId, takeover),
   });
 
   // Chrome's cookies are read from the Windows profile, so only Windows has it.
@@ -581,27 +670,9 @@ export function createBrowserHost(
     remoteWebrtcViewerLeft: (clientId, sourceKey) => webrtc?.viewerLeft(clientId, sourceKey),
     stopRemoteScreens: () => screens?.stopForQuit() ?? Promise.resolve(),
     browserPanelShown: (sessionId, shown, sender, pane) => lifecycle.panelShown(sessionId, shown, sender, pane),
-    captureTakeoverPage: (sessionId, id, tab) => {
-      const guest = handedOver.capture(sessionId, id, tab);
-      if (guest) void cdp.stopDriving(guest).catch(() => undefined);
-    },
-    endTakeoverPage: (sessionId, current) => handedOver.end(sessionId, current),
-    openForTakeover: (sessionId, id) => {
-      // The request names the handed-over page (never a guessed tab), so a
-      // child session's takeover opens it in the delegating conversation.
-      const guest = handedOver.show(sessionId, id);
-      if (guest) void cdp.stopDriving(guest).catch(() => undefined);
-      lifecycle.requestBrowserSurface(
-        sessionId,
-        'handoff',
-        takeoverRevealDetail(guest, (page) => state.pageId(page))
-      );
-    },
-    reloadAfterSignIn: (sessionId, id) => {
-      // Only the handed-over page; gone, nothing reloads in its place.
-      const guest = handedOver.page(sessionId, id);
-      return reloadPageAfterSignIn(guest, guest ? state.peek(guest) : undefined);
-    },
+    captureTakeoverPage: (sessionId, takeover) => void handedOver.capture(sessionId, takeover),
+    openTakeoverPage: (sessionId, takeover) => handedOver.open(sessionId, takeover),
+    endTakeoverPage: (sessionId, id, done) => handedOver.end(sessionId, id, done),
     ...createBrowserProfileHostMethods({
       profileImporter: base.profileImporter,
       cookieAutoImport,
@@ -612,6 +683,7 @@ export function createBrowserHost(
       fillCredentialInGuest: (guest, credential, signal, boundUrl) =>
         tools.credentialFill.fillCredentialInGuest(guest, credential, signal, boundUrl),
       fillBoundLogin: agent.loginFill,
+      importStarting: () => handedOver.importStarting(),
       sendToRenderer,
       publishRemoteImportProgress: options.publishRemoteImportProgress,
       onDiagnostic: options.onDiagnostic,
@@ -685,7 +757,6 @@ export function createBrowserHost(
   const { releaseSession, dispose } = browserHost;
   browserHost.releaseSession = (sessionId, releaseOptions) => {
     newTabs.cancelSession(sessionId);
-    handedOver.forget(sessionId);
     releaseSession(sessionId, releaseOptions);
   };
   browserHost.dispose = async () => {

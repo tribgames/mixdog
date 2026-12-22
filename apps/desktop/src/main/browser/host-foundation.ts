@@ -29,6 +29,7 @@ import type { FillEngine } from './credential-autofill';
 import { CredentialVault } from './credential-vault';
 import { BrowserProfileImportService, defaultNativeBrowserImporterPath } from './profile-import';
 import { redactBrowserText } from './redaction';
+import { noteRemoteSiteChange } from './remote-page-pictures';
 import { BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
 import { createBrowserSignIns } from './signed-in-sites';
 import { createBrowserSettle } from './settle';
@@ -443,22 +444,39 @@ export function createBrowserHostFoundation(
   const devtools = createBrowserHostDevtools(state, urlPolicy, storage.partition.permissions.refused);
   const displayTextures = createBrowserHostTextures(window, state);
   const trackedDisplay = createBrowserDisplayTracking(sessions);
-  // A page shown or hidden changes its facts (`visible`): the engine lane re-reads them.
+  // A page shown or hidden changes its facts (`visible`): the engine lane re-reads them. One shown or driven paints.
   const display: typeof trackedDisplay = {
     ...trackedDisplay,
+    power: {
+      ...trackedDisplay.power,
+      drive(guest) {
+        pageIdentity.painting(guest);
+        return trackedDisplay.power.drive(guest);
+      },
+    },
     setPanelActive(guest, active, pixels = active) {
       trackedDisplay.setPanelActive(guest, active, pixels);
       devtools.engineLane.visibilityChanged(guest);
+      if (active) pageIdentity.painting(guest);
     },
     setNativeShown(sessionId, guest) {
       trackedDisplay.setNativeShown(sessionId, guest);
       for (const page of sessions.visibleGuests(sessionId)) devtools.engineLane.visibilityChanged(page);
+      if (guest) pageIdentity.painting(guest);
+    },
+    setRemoteViewing(sessionId, viewing) {
+      trackedDisplay.setRemoteViewing(sessionId, viewing);
+      const guest = viewing && sessions.currentGuest(sessionId);
+      if (guest) pageIdentity.painting(guest);
     },
   };
   const pageIdentity = createBrowserHostPageIdentity({
     partitionSession: () => storage.partition.session,
     directory: join(app.getPath('userData'), 'browser-state'),
-    announce: (origin) => sendToRenderer(DESKTOP_IPC.browserPageIdentityChanged, origin),
+    announce: (origin) => {
+      sendToRenderer(DESKTOP_IPC.browserPageIdentityChanged, origin);
+      noteRemoteSiteChange(origin, (url) => pageIdentity.store.lookup(url));
+    },
   });
   const leave = createBrowserLeaveConfirmation();
   return {

@@ -73,10 +73,15 @@ function imageMime(bytes: string): string | null {
 const failureReason = (error: unknown): unknown =>
   (error as { detail?: { data?: { reason?: unknown } } } | null)?.detail?.data?.reason;
 
+/** The PC answered the call with an error; any other failure (a lost link, no answer in time) says nothing of the PC. */
+const refusedByPc = (error: unknown): boolean =>
+  (error as { detail?: { kind?: unknown } } | null)?.detail?.kind === 'rpc';
+
 /** The thumbnail of `ref` as a data URL, or null. First the PC's own (`desktop/attachment/thumbnail`, as the desktop window reads it):
  *  a 320 px JPEG of any decodable JPEG, PNG, GIF or WebP (an animated one's first frame; JPEG and PNG only on a PC before 1.5.6)
  *  whatever its size, in one small answer. When the PC refuses that call (a PC without it)
- *  or has none for the image (one it cannot decode over 512 KiB), the stored image itself (`readStoredImage`). */
+ *  or has none for the image (one it cannot decode over 512 KiB), the stored image itself (`readStoredImage`). A call the link
+ *  lost fails instead: the original is never sent in its place. */
 async function readAttachmentThumbnail(host: PhoneProtocolHost, ref: unknown): Promise<string | null> {
   if (typeof ref !== 'string' || !ATTACHMENT_REF.test(ref)) return null;
   const scaled = await host
@@ -84,7 +89,10 @@ async function readAttachmentThumbnail(host: PhoneProtocolHost, ref: unknown): P
     .call('desktop/attachment/thumbnail' as never, { attachmentRef: ref } as never)
     .then(
       (answer) => (answer as { dataUrl?: unknown } | null)?.dataUrl,
-      () => null
+      (error: unknown) => {
+        if (refusedByPc(error)) return null;
+        throw error;
+      }
     );
   return typeof scaled === 'string' && scaled ? scaled : readStoredImage(host, ref);
 }

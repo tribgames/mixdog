@@ -40,8 +40,11 @@ export interface DesktopComputerReadiness {
 }
 
 /** "PC access" (the secure-desktop helper) as the readiness row reads it:
- *  - `not-installed`: no helper (or an outdated one): Approve installs it
- *    enrolling every delivered phone key, under one UAC prompt;
+ *  - `not-installed`: no helper: Approve installs it enrolling every delivered
+ *    phone key, under one UAC prompt (a row only while first installs are
+ *    offered, `PC_ACCESS_FIRST_INSTALL`);
+ *  - `outdated`: installed, but not the bundled build: Approve reinstalls it
+ *    the same way;
  *  - `needs-enroll`: installed, and a paired phone's delegated enroll was
  *    refused in a way only elevation fixes: Approve new phone enrolls it;
  *  - `revocations-unknown`: installed, but the record of revocations owed
@@ -51,7 +54,7 @@ export interface DesktopComputerReadiness {
  *  - `other-user`: another Windows account owns it (informational);
  *  - `unavailable`: not offered on this PC (no row). */
 export interface DesktopPcAccessReadiness {
-  state: 'not-installed' | 'needs-enroll' | 'revocations-unknown' | 'ready' | 'other-user' | 'unavailable';
+  state: 'not-installed' | 'outdated' | 'needs-enroll' | 'revocations-unknown' | 'ready' | 'other-user' | 'unavailable';
 }
 
 /** How an Approve on the PC access row ended. `detail` is an English

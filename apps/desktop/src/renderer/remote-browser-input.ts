@@ -30,6 +30,8 @@ export function createRemoteBrowserInputQueue(options: {
   send(input: DesktopRemoteBrowserControl, order: RemoteWebrtcRelayInputOrder | null): Promise<void>;
   failure(message: string): void;
   settled(): void;
+  /** `input` was not applied, whether or not `failure` told why. */
+  lost?(input: DesktopRemoteBrowserControl): void;
   /** Read per send: a reconnect may reach another host. */
   pipelined?(): boolean;
   streamId?: string;
@@ -47,10 +49,14 @@ export function createRemoteBrowserInputQueue(options: {
   let seq = 0;
   let active = true;
 
-  const fail = (failedRun: number, error: unknown): void => {
+  const fail = (failedRun: number, error: unknown, input?: DesktopRemoteBrowserControl): void => {
+    if (!active) return;
     // Only the first failure of a run speaks; the rest of that run was
     // refused (or lost) because of it.
-    if (!active || failedRun !== run) return;
+    if (failedRun === run) speak(error);
+    if (input) options.lost?.(input);
+  };
+  const speak = (error: unknown): void => {
     generation += 1;
     run += 1;
     const message = error instanceof Error ? error.message : String(error);
@@ -85,12 +91,13 @@ export function createRemoteBrowserInputQueue(options: {
       pending += 1;
       if (options.pipelined?.() === true) {
         const work = barrier.then(() => {
-          if (!active || admitted !== generation) return;
+          if (!active) return;
+          if (admitted !== generation) return options.lost?.(input);
           const sentRun = run;
           seq += 1;
           return options
             .send(input, { v: 1, stream, run: sentRun, seq })
-            .catch((error: unknown) => fail(sentRun, error));
+            .catch((error: unknown) => fail(sentRun, error, input));
         });
         // Counted from admission: a fence after it waits for its answer even
         // when it has not left yet.
@@ -101,9 +108,10 @@ export function createRemoteBrowserInputQueue(options: {
         });
       }
       const work = tail.then(async () => {
-        if (!active || admitted !== generation) return;
+        if (!active) return;
+        if (admitted !== generation) return options.lost?.(input);
         const sentRun = run;
-        await options.send(input, null).catch((error: unknown) => fail(sentRun, error));
+        await options.send(input, null).catch((error: unknown) => fail(sentRun, error, input));
       });
       tail = work.finally(settle);
       return tail;

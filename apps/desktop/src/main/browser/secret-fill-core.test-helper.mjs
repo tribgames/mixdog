@@ -8,7 +8,7 @@ export async function fillSecretInput(host, sessionId, requestId, signal, regist
     registry.discard(requestId);
     return { text: 'expired' };
   }
-  const desk = { hostId: 'test-host', ...host };
+  const desk = { hostId: 'test-host', loadId: () => undefined, ...host };
   const checked = precheckSecretFill(desk, sessionId, requestId, registry);
   if (checked.text !== 'ready') {
     registry.discard(requestId);

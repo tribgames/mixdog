@@ -119,6 +119,12 @@ export async function readBrowserPageThumbnail(
   return null;
 }
 
+/** {@link readBrowserPageThumbnail} by the address the storage gave out. */
+export async function readBrowserPageThumbnailUrl(address: string): Promise<{ bytes: Buffer; mime: string } | null> {
+  const fileName = fileNameFromThumbUrl(address);
+  return fileName ? readBrowserPageThumbnail(fileName, new URL(address).searchParams.get('t') ?? '') : null;
+}
+
 /** Stores browser page thumbnails encrypted with safeStorage on disk and returns compact
  *  `mixdog-media://page-thumb/...` URLs instead of keeping base64 payloads in memory. */
 export function createDiskPageThumbnailStorage(

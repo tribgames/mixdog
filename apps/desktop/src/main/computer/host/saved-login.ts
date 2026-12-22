@@ -263,7 +263,7 @@ export async function fillSavedLogin(
   } catch (error) {
     throw new Error(`saved_login_unavailable: ${errorText(error)}; no input was sent`);
   }
-  // The worker's origin and the vault's (secureOrigin) must agree exactly.
+  // The worker's origin and the vault's (exactOrigin) must agree exactly.
   if (saved.origin !== target.origin) {
     throw new Error(
       'saved_login_refused: the page origin could not be matched exactly to the saved login; no input was sent'

@@ -3,6 +3,7 @@
 import type { IpcRenderer, WebUtils } from 'electron';
 
 import { DESKTOP_IPC, type DesktopCapabilityReadRequest, type DesktopCapabilityRequest } from '../shared/contract';
+import type { DesktopBrowserTakeoverState } from '../shared/contract-browser';
 import type { DesktopHostApi } from '../shared/desktop-api-split';
 import { DESKTOP_PET_IPC, desktopPetAppLayout } from '../shared/desktop-pet';
 import { type DesktopNotice, readDesktopNotice } from '../shared/desktop-notice';
@@ -77,6 +78,14 @@ export function createHostApi({
       return;
     }
     for (const listener of [...noticeListeners]) listener(notice);
+  });
+  // Each session's open sign-in as last told, so a card that mounts later, or
+  // again, starts from where its page stands.
+  const takeoverStates = new Map<string, DesktopBrowserTakeoverState>();
+  const takeoverListeners = new Set<(state: DesktopBrowserTakeoverState) => void>();
+  ipcRenderer.on(DESKTOP_IPC.browserTakeoverState, (_event, state: DesktopBrowserTakeoverState) => {
+    takeoverStates.set(state.sessionId, state);
+    for (const listener of [...takeoverListeners]) listener(state);
   });
 
   return {
@@ -239,8 +248,14 @@ export function createHostApi({
     browserVaultDelete: (id) => invokeIpc(DESKTOP_IPC.browserVaultDelete, id),
     browserLinkedSignIns: () => invokeIpc(DESKTOP_IPC.browserLinkedSignIns),
     browserLinkedSignInDelete: (id) => invokeIpc(DESKTOP_IPC.browserLinkedSignInDelete, id),
-    browserLoginOpen: (sessionId, id) => invokeIpc(DESKTOP_IPC.browserLoginOpen, sessionId, id),
-    browserLoginStatus: (sessionId, id) => invokeIpc(DESKTOP_IPC.browserLoginStatus, sessionId, id),
+    browserTakeoverOpen: (sessionId, id) => invokeIpc(DESKTOP_IPC.browserTakeoverOpen, sessionId, id),
+    onBrowserTakeoverState: (listener) => {
+      takeoverListeners.add(listener);
+      for (const state of [...takeoverStates.values()]) listener(state);
+      return () => {
+        takeoverListeners.delete(listener);
+      };
+    },
     browserPageIdentity: (url, options) => invokeIpc(DESKTOP_IPC.browserPageIdentity, url, options?.preview === true),
     onBrowserPageIdentityChanged: (listener) => subscribeIpc(DESKTOP_IPC.browserPageIdentityChanged, listener),
     // Byte lane for gallery media: a plain URL the DOM fetches itself (cached

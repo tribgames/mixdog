@@ -6688,6 +6688,23 @@
           "type": "object"
         },
         {
+          "description": "The open sign-in hand-overs by session id: `{id, opened, refusedProvider?, tabGone?}`; `{}` once none is open.",
+          "properties": {
+            "key": {
+              "enum": [
+                "loginTakeover"
+              ],
+              "type": "string"
+            },
+            "value": true
+          },
+          "required": [
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "key": {
               "enum": [

@@ -153,9 +153,9 @@ const PANE_PAGE_CONCURRENCY = 3;
 const LOCAL_FILE_READS: ReadonlySet<string> = new Set(['readLocalFile']);
 const LOCAL_FILE_CONCURRENCY = 2;
 
-// A file read whole into the editor and a conversation's pictures: seconds on a slow link, in slots of their own. A call that may
-// change files still waits for the ones asked before it.
-const FILE_READS: ReadonlySet<string> = new Set(['readProjectFile', 'readAttachmentThumbnail']);
+// A file read whole into the editor, a conversation's pictures and the icons of its sites: seconds on a slow link, in slots of
+// their own. A call that may change files still waits for the ones asked before it.
+const FILE_READS: ReadonlySet<string> = new Set(['readProjectFile', 'readAttachmentThumbnail', 'browserPageIdentity']);
 const FILE_READ_CONCURRENCY = 4;
 
 // What the user does in a conversation changes no file, so it waits for no file read.

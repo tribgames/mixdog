@@ -14,6 +14,7 @@ class FakeSession {
     this.languages = [];
     this.requestListeners = [];
     this.headerListeners = [];
+    this.preloads = [];
     this.webRequest = {
       onBeforeRequest: (...args) => this.requestListeners.push(args),
       onBeforeSendHeaders: (...args) => this.headerListeners.push(args),
@@ -22,6 +23,9 @@ class FakeSession {
   setUserAgent(userAgent, acceptLanguages) {
     this.userAgents.push(userAgent);
     this.languages.push(acceptLanguages);
+  }
+  registerPreloadScript(script) {
+    this.preloads.push(script);
   }
   setPermissionCheckHandler() {}
   setPermissionRequestHandler() {}
@@ -34,6 +38,7 @@ const sessions = new Map();
 const listeners = new Set();
 const fakeApp = {
   userAgentFallback: ELECTRON_DEFAULT,
+  getAppPath: () => 'app',
   getSystemLocale: () => 'ko-KR',
   getPreferredSystemLanguages: () => ['ko-KR', 'en-US'],
   on: (event, listener) => event === 'session-created' && listeners.add(listener),
@@ -85,7 +90,6 @@ test('the partition and the process fallback present Chrome while app-owned sess
   assert.deepEqual(partition.session.languages, ['ko-KR,ko,en-US,en']);
   assert.deepEqual(fakeSessions.defaultSession.userAgents, [ELECTRON_DEFAULT], 'the app shell detects Electron');
   assert.deepEqual(windowSession.userAgents, [ELECTRON_DEFAULT]);
-  assert.deepEqual(partition.session.headerListeners, [], 'no request header is rewritten');
 
   // A session created later (a snapshot, an export) keeps the app's string; a
   // second host still reads the app's string, not the fallback it replaced.
@@ -121,9 +125,65 @@ test('the partition and the process fallback present Chrome while app-owned sess
     defaultSessionId: 'default',
   });
   assert.equal(again.session.userAgents.at(-1), CHROME);
+  assert.equal(again.session.headerListeners.length, 1, 'one header rule per session, not one per host');
+  assert.deepEqual(
+    again.session.preloads.map(({ type }) => type),
+    ['frame', 'service-worker']
+  );
   assert.equal(fakeSessions.defaultSession.userAgents.at(-1), ELECTRON_DEFAULT);
   assert.equal(listeners.size, 1);
   again.dispose();
+});
+
+test("only a request to Google's sign-in names the engine; its other headers and every other host's stay", (t) => {
+  for (const [name, value] of [
+    ['chrome', '146.0.7680.216'],
+    ['electron', '41.10.6'],
+  ]) {
+    const own = Object.getOwnPropertyDescriptor(process.versions, name);
+    Object.defineProperty(process.versions, name, { value, configurable: true, enumerable: true });
+    t.after(() => {
+      if (own) Object.defineProperty(process.versions, name, own);
+      else delete process.versions[name];
+    });
+  }
+  sessions.clear();
+  const partition = createBrowserPartition({
+    windowSession: new FakeSession('window'),
+    assertResolvedResourceUrlAllowed: async () => {},
+    downloadsDirectory: () => '',
+    sessionIdForGuest: () => undefined,
+    defaultSessionId: 'default',
+  });
+  t.after(() => partition.dispose());
+  const [[filter, rewrite]] = partition.session.headerListeners;
+  assert.deepEqual(filter, { urls: ['https://accounts.google.com/*'] });
+  const sent = (url, userAgent = CHROME) => {
+    let headers;
+    rewrite({ url, requestHeaders: { 'User-Agent': userAgent, 'sec-ch-ua': '"Chromium";v="146"' } }, (answer) => {
+      headers = answer.requestHeaders;
+    });
+    assert.equal(headers['sec-ch-ua'], '"Chromium";v="146"', url);
+    return headers['User-Agent'];
+  };
+  const engine = ELECTRON_DEFAULT.replace('mixdog-desktop/0.9.171 ', '');
+  assert.equal(sent('https://accounts.google.com/signin'), engine);
+  assert.equal(
+    sent('https://accounts.google.com/signin', 'Custom/2.0'),
+    'Custom/2.0',
+    'an emulated agent string stays'
+  );
+  for (const url of [
+    'http://accounts.google.com/',
+    'https://accounts.google.com:8443/',
+    'https://accounts.google.com.evil.test/',
+    'https://accounts.google.com@evil.test/',
+    'https://evil.test/https://accounts.google.com/',
+    'https://my.accounts.google.com/',
+    'https://www.google.com/',
+  ]) {
+    assert.equal(sent(url), CHROME, url);
+  }
 });
 
 test("the partition's own string needs no per-page override and never names Google Chrome", () => {

@@ -9,6 +9,8 @@ import { subscribeBrowserApprovals } from './browser-approval-protocol';
 import { rpc } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 import type { DesktopBrowserApprovalEvent } from './remote-shim-state';
+import { forgetReopenedTabs, noteStreamedTabs, selectSessionTab } from './remote-sign-in-tab';
+import { asRecord } from './text-format';
 
 type Client = ProtocolClient<SessionFold>;
 
@@ -65,11 +67,13 @@ export const adapter: PhoneProtocolAdapter = {
   calls: {
     // Node: `browserRemote('control', [sessionId, normalizeRemoteBrowserControl(input)])`; the order a relay call carried only fenced
     // the PC's own queue, which the connection's call queue (remote-protocol-queue.ts) keeps here.
-    browserRemoteControl: ([sessionId, input], host) =>
-      command(host, 'input', {
-        ...(input && typeof input === 'object' ? (input as Record<string, unknown>) : {}),
-        session_id: sessionId,
-      }),
+    browserRemoteControl: ([sessionId, input], host) => {
+      const send = (control: Record<string, unknown>) => command(host, 'input', { ...control, session_id: sessionId });
+      const control = asRecord(input) ?? {};
+      return control.type === 'select-tab' && typeof control.tabId === 'string'
+        ? selectSessionTab(host.ctx, host.client, String(sessionId), control as { tabId: string }, send)
+        : send(control);
+    },
     browserRemoteTabOpen: ([url], host) => command(host, 'tabOpen', { url }),
     browserRemoteTabClose: ([id], host) => command(host, 'release', { id }),
     // `browserReleasePage` answered nothing; the host releases only a main-workspace tab's page (the core refuses any other).
@@ -157,8 +161,10 @@ export const adapter: PhoneProtocolAdapter = {
       const offEvents = client.on((event) => {
         if (event.type !== 'notification') return;
         const { method, params } = event.notification as { method: string; params?: unknown };
-        if (method === 'browser/frame') ctx.fanOut(ctx.remoteBrowserFrameListeners, params as never);
-        else if (method === 'browser/webrtcSignal') {
+        if (method === 'browser/frame') {
+          noteStreamedTabs(ctx, params);
+          ctx.fanOut(ctx.remoteBrowserFrameListeners, params as never);
+        } else if (method === 'browser/webrtcSignal') {
           const signal = (params as { signal?: unknown } | undefined)?.signal;
           if (signal !== undefined) ctx.fanOut(ctx.remoteBrowserWebrtcListeners, signal as never);
         } else if (method === 'ui/openRequested' && client.store.appLive()) {
@@ -179,6 +185,7 @@ export const adapter: PhoneProtocolAdapter = {
       unwire?.();
       clearApprovals();
       approvalMarks.reset();
+      forgetReopenedTabs(ctx);
     });
     if (!off)
       void ctx.phone.start().then(

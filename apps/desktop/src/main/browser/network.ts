@@ -111,6 +111,8 @@ function responseData(value: unknown): Record<string, unknown> {
 
 /** Requests whose type is remembered at once; past it the oldest is dropped. */
 const MAX_INFLIGHT_REQUEST_TYPES = 2_000;
+/** Document addresses whose request method is remembered per page. */
+const MAX_DOCUMENT_METHODS = 50;
 
 /**
  * The Network-domain resource type of each request in flight, by target
@@ -118,10 +120,13 @@ const MAX_INFLIGHT_REQUEST_TYPES = 2_000;
  * ledger is the core's (the page's Network events are forwarded, not recorded
  * here), while a paused request is still answered by this host: its intercept
  * rule is matched on the type the request's Network identity names, which
- * this keeps for exactly as long as the request is on its way.
+ * this keeps for exactly as long as the request is on its way. The method of
+ * the page's own recent documents is kept too: only it says whether a reload
+ * would send a form again.
  */
 export class InflightRequestTypes {
   readonly #types = new Map<string, string>();
+  readonly #documentMethods = new Map<string, string>();
 
   /** Follows one Network event of the page. */
   follow(method: string, params: Record<string, unknown>, sessionId?: string): void {
@@ -135,11 +140,27 @@ export class InflightRequestTypes {
       if (this.#types.size > MAX_INFLIGHT_REQUEST_TYPES) {
         this.#types.delete(this.#types.keys().next().value as string);
       }
+      if (params.type === 'Document' && sessionId === undefined) this.#followDocument(responseData(params.request));
     } else if (method === 'Network.responseReceived') {
       if (params.type && this.#types.has(key)) this.#types.set(key, String(params.type).toLowerCase());
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       this.#types.delete(key);
     }
+  }
+
+  #followDocument(request: Record<string, unknown>): void {
+    const url = retainedNetworkText(withoutFragment(String(request.url || '')), LEDGER_URL_CHARS);
+    if (!url) return;
+    this.#documentMethods.delete(url);
+    this.#documentMethods.set(url, String(request.method || 'GET'));
+    if (this.#documentMethods.size > MAX_DOCUMENT_METHODS) {
+      this.#documentMethods.delete(this.#documentMethods.keys().next().value as string);
+    }
+  }
+
+  /** How the page's own document at `url` was last requested; '' when that was not seen. */
+  documentMethod(url: string): string {
+    return this.#documentMethods.get(withoutFragment(url)) ?? '';
   }
 
   get(cdpRequestId: string, sessionId?: string): string | undefined {

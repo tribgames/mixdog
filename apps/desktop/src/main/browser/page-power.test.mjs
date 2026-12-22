@@ -67,6 +67,22 @@ test('an agent command unthrottles a hidden page for its duration only', () => {
   assert.deepEqual(page.log.slice(5), ['throttle:true', 'stop']);
 });
 
+test('a page handed to the user keeps running unthrottled with no panel showing it, and paints nothing', () => {
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  const release = power.hold(page);
+  assert.deepEqual(page.log, ['throttle:true', 'stop', 'throttle:false']);
+  assert.equal(power.isActive(page), true);
+  assert.equal(power.isDriven(page), false, 'no agent command drives it');
+  // An agent command, or the panel, coming and going does not end it.
+  power.drive(page)();
+  assert.equal(power.isActive(page), true);
+  release();
+  assert.equal(power.isActive(page), false);
+  assert.equal(page.log.includes('throttle:true', 3), true);
+});
+
 function harness(options = {}) {
   const sessions = new BrowserSessionRegistry();
   const displayed = new Set();
@@ -213,6 +229,33 @@ test("the agent's edits keep its session loaded while the turn waits, and stop o
   h.sessions.finishTurn('filled', 1, finishedAt);
   h.run(finishedAt + IDLE_RELEASE_MS);
   assert.equal(h.unloaded.includes('filled'), true);
+});
+
+test('a hand-over that outlasts the idle limits keeps its page loaded, its turn waiting or over', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const state = new BrowserGuestStateStore();
+  const h = harness({ holdsPage: (g, sessionId) => state.holdsUnfinishedWork(g, h.sessions.turnLive(sessionId)) });
+  // No panel displays any of them.
+  const release = h.power.hold(h.page('waiting', 1));
+  h.power.hold(h.page('ended', 2));
+  h.page('idle', 3);
+  for (const sessionId of ['waiting', 'ended', 'idle']) h.sessions.beginTurn(sessionId, 1);
+  h.sessions.finishTurn('ended', 1, Date.now());
+  const minutes = 15;
+  for (let minute = 0; minute < minutes; minute += 1) {
+    t.mock.timers.tick(60_000);
+    h.run(Date.now());
+  }
+  assert.ok(minutes * 60_000 > BACKGROUND_PAGE_IDLE_MS && minutes * 60_000 > IDLE_RELEASE_MS);
+  assert.deepEqual([...new Set(h.unloaded)], ['idle']);
+  // Idle time counts from the end of the hand-over.
+  release();
+  t.mock.timers.tick(BACKGROUND_PAGE_IDLE_MS - 1_000);
+  h.run(Date.now());
+  assert.equal(h.unloaded.includes('waiting'), false);
+  t.mock.timers.tick(2_000);
+  h.run(Date.now());
+  assert.equal(h.unloaded.includes('waiting'), true);
 });
 
 test('a hung renderer never holds a pass up: sessions are judged and unloaded within the call', () => {

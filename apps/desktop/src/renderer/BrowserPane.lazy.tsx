@@ -323,7 +323,7 @@ function DesktopBrowserPane({
     setPageFailure,
   } = page;
   const [importOpen, setImportOpen] = useState(false);
-  useEffect(() => onBrowserImportRequested(sessionId, () => setImportOpen(true)), [sessionId]);
+  useEffect(() => onBrowserImportRequested(paneSessionId, () => setImportOpen(true)), [paneSessionId]);
   useBrowserAgentFollow(sessionId, webviewRef);
   const [viewportPresetId, setViewportPresetId] = useState<BrowserViewportPresetId>(
     () => readBrowserViewportPreset(window.localStorage, sessionId).id
@@ -630,6 +630,7 @@ function RemoteViewerBrowserPane(props: BrowserPaneProps) {
       key={streamed}
       {...props}
       sessionId={streamed}
+      viewerSessionId={props.sessionId}
       onDockClose={shown ? () => closeBorrowedPaneDock(props.sessionId) : undefined}
     />
   );

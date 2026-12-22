@@ -869,6 +869,419 @@ test('phone: pasting goes into the bar like typing, and nothing is sent until se
   );
 });
 
+const bare = (field) => field.value.replaceAll('\u200b', '');
+const typingLine = () => {
+  const [plain, secret] = ['textarea', 'input'].map((name) =>
+    document.querySelector(`.browser-remote-keyboard ${name}`)
+  );
+  return secret && !secret.hidden ? secret : plain;
+};
+let fieldSeq = 100;
+/** The PC tells which field of the page has the focus. */
+const focusField = async (state, focusedField, overrides = {}) => {
+  fieldSeq += 1;
+  await act(async () => state.listener(streamFrame({ seq: fieldSeq, image: undefined, focusedField, ...overrides })));
+  await flush();
+};
+const typeInLine = async (text) => {
+  const line = typingLine();
+  line.value += text;
+  await act(async () => line.dispatchEvent(new window.Event('input', { bubbles: true })));
+  await flush();
+};
+
+test('phone: for a page field that takes a secret the line is a password input, with no suggestions, that keeps the focus', async () => {
+  await withPane(
+    async ({ state }) => {
+      const bar = await typingBar(state);
+      await typeInLine('early');
+      const left = [];
+      bar.textarea.addEventListener('blur', () => left.push(bar.textarea.hidden));
+      await focusField(state, { id: '1', secret: true });
+      const line = typingLine();
+      assert.equal(line.type, 'password');
+      assert.equal(document.activeElement, line);
+      assert.deepEqual(left, [false], 'a line hidden before the focus moved would drop it, and the keyboard');
+      assert.equal(bar.textarea.hidden, true);
+      assert.equal(line.value, 'early', 'what was typed before the PC told is masked too');
+      assert.deepEqual(
+        ['autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck'].map((name) => line.getAttribute(name)),
+        ['off', 'off', 'none', 'false']
+      );
+
+      line.value = '';
+      await typeInLine('');
+      state.controls.length = 0;
+      await typeInLine('p w1');
+      assert.equal(line.value, 'p w1', 'one dot for each character typed');
+      assert.deepEqual(bar.sent(), []);
+      await act(async () => bar.send.click());
+      await flush();
+      assert.deepEqual(bar.sent(), [
+        { type: 'text', text: 'p w1', documentId: 'd1', secretField: '1' },
+        { type: 'key', key: 'Enter', documentId: 'd1', secretField: '1' },
+      ]);
+      assert.equal(bare(line), '');
+      assert.equal(document.activeElement, line);
+      line.value = '';
+      await typeInLine('');
+      assert.deepEqual(bar.sent().at(-1), { type: 'key', key: 'Backspace', documentId: 'd1' });
+    },
+    { phone: true }
+  );
+});
+
+test('phone: the line follows a page that shows its password and hides it again', async () => {
+  await withPane(
+    async ({ state }) => {
+      const bar = await typingBar(state);
+      await focusField(state, { id: '1', secret: true });
+      await typeInLine('hunter2');
+      await focusField(state, { id: '1', secret: false });
+      assert.equal(typingLine(), bar.textarea);
+      assert.equal(bar.textarea.value, 'hunter2');
+      assert.equal(document.activeElement, bar.textarea);
+      assert.equal(document.querySelector('.browser-remote-keyboard input'), null);
+      await focusField(state, { id: '1', secret: true });
+      assert.equal(typingLine().type, 'password');
+      assert.equal(typingLine().value, 'hunter2');
+      assert.equal(bar.textarea.value, '');
+      assert.deepEqual(bar.sent(), []);
+    },
+    { phone: true }
+  );
+});
+
+test('phone: an unsent secret is forgotten with its field, its page, the view and the app in the background', async () => {
+  const visibility = (value) => {
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  };
+  const secret = { id: '1', secret: true };
+  for (const [name, leave] of [
+    ['another secret field', ({ state }) => focusField(state, { id: '2', secret: true })],
+    ['a plain field', ({ state }) => focusField(state, { id: '3', secret: false })],
+    ['no field', ({ state }) => focusField(state, { id: '', secret: false })],
+    ['another document', ({ state }) => focusField(state, undefined, { documentId: 'd2' })],
+    ['the view closed', ({ pane }) => pane.rerender({ sessionId: 's', active: false })],
+    ['the background', () => act(async () => visibility('hidden'))],
+    ['the page leaving', () => act(async () => window.dispatchEvent(new window.Event('pagehide')))],
+  ]) {
+    await withPane(
+      async (view) => {
+        const bar = await typingBar(view.state);
+        await focusField(view.state, secret);
+        await typeInLine('hunter2');
+        assert.equal(typingLine().value, 'hunter2');
+        try {
+          await leave(view);
+          await flush();
+          const lines = [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')];
+          assert.deepEqual(lines.map(bare).join(''), '', name);
+          assert.deepEqual(bar.sent(), [], `${name}: nothing goes to the page`);
+          if (name !== 'the view closed') assert.equal(notice(), 'Input was not sent.', name);
+        } finally {
+          visibility('visible');
+        }
+      },
+      { phone: true }
+    );
+  }
+});
+
+test('phone: a plain draft outlives a focus change, and a PC that does not tell the field has the line as before', async () => {
+  await withPane(
+    async ({ state }) => {
+      const bar = await typingBar(state);
+      await typeInLine('draft');
+      await focusField(state, undefined);
+      assert.equal(document.querySelector('.browser-remote-keyboard input'), null);
+      await focusField(state, { id: '1', secret: false });
+      await focusField(state, { id: '2', secret: false });
+      assert.equal(typingLine(), bar.textarea);
+      assert.equal(bare(bar.textarea), 'draft');
+    },
+    { phone: true }
+  );
+});
+
+test('a paired PC types a secret through a password input that holds nothing of it', async () => {
+  await withPane(async ({ state }) => {
+    const bar = await typingBar(state);
+    await focusField(state, { id: '1', secret: true });
+    const line = typingLine();
+    assert.equal(line.type, 'password');
+    assert.equal(document.activeElement, line);
+    await typeInLine('x');
+    assert.equal(line.value, '');
+    assert.deepEqual(bar.sent(), [{ type: 'text', text: 'x', documentId: 'd1', secretField: '1' }]);
+    await focusField(state, { id: '2', secret: false });
+    assert.equal(document.activeElement, bar.textarea);
+    await typeInLine('y');
+    assert.deepEqual(bar.sent().at(-1), { type: 'text', text: 'y', documentId: 'd1' });
+  });
+});
+
+test('a secret the PC refused, for its field lost the focus, is kept nowhere and the view says so', async () => {
+  for (const phone of [true, false]) {
+    await withPane(
+      async ({ state }) => {
+        const bar = await typingBar(state);
+        await focusField(state, { id: '1', secret: true });
+        window.mixdogDesktop.remoteBrowserControl = async (_sessionId, input) => {
+          if (input.secretField !== undefined) throw new Error('The focus left the field; input was not sent.');
+        };
+        await typeInLine('hunter2');
+        if (phone) await act(async () => bar.send.click());
+        await flush();
+        assert.equal(document.querySelector('.browser-remote-status')?.textContent, 'Input was not sent.');
+        const lines = [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')];
+        assert.deepEqual(lines.map(bare), ['', '']);
+      },
+      { phone }
+    );
+  }
+});
+
+const UNKNOWN = { id: '', secret: true };
+/** The document's first read of its focus has not answered. */
+const PENDING = { ...UNKNOWN, pending: true };
+const notice = () => document.querySelector('.browser-remote-status')?.textContent ?? '';
+
+test('phone: while the PC cannot tell the field the line is masked, and what was typed then is never shown', async () => {
+  const plain = { id: '3', secret: false };
+  for (const [name, next, overrides, kept] of [
+    ['a plain field', plain, {}, 'draft'],
+    ['no field', { id: '', secret: false }, {}, 'draft'],
+    ['a secret field', { id: '1', secret: true }, {}, 'draft hunter2'],
+    ['another document, not told yet', PENDING, { documentId: 'd2' }, 'draft'],
+    ['a secret field of another document', { id: '4', secret: true }, { documentId: 'd2' }, 'draft'],
+  ]) {
+    await withPane(
+      async ({ state }) => {
+        const bar = await typingBar(state);
+        await focusField(state, plain);
+        await typeInLine('draft');
+        await focusField(state, UNKNOWN);
+        assert.equal(typingLine().type, 'password');
+        assert.equal(document.activeElement, typingLine());
+        assert.equal(bare(typingLine()), 'draft');
+        await typeInLine(' hunter2');
+        await focusField(state, next, overrides);
+        assert.equal(bare(typingLine()), kept, name);
+        assert.equal(typingLine().type === 'password', next.secret, name);
+        assert.equal(document.activeElement, typingLine(), name);
+        assert.deepEqual(bar.sent(), [], name);
+        assert.equal(notice(), kept === 'draft hunter2' ? '' : 'Input was not sent.', name);
+      },
+      { phone: true }
+    );
+  }
+});
+
+test('phone: what is sent while the PC cannot tell the field says so, and is no draft afterwards', async () => {
+  await withPane(
+    async ({ state }) => {
+      const bar = await typingBar(state);
+      await typeInLine('draft');
+      await focusField(state, UNKNOWN);
+      await act(async () => bar.send.click());
+      await flush();
+      assert.deepEqual(bar.sent(), [
+        { type: 'text', text: 'draft', documentId: 'd1', secretField: '' },
+        { type: 'key', key: 'Enter', documentId: 'd1', secretField: '' },
+      ]);
+      await focusField(state, { id: '3', secret: false });
+      assert.equal(bare(typingLine()), '');
+    },
+    { phone: true }
+  );
+});
+
+test('phone: what is typed before a new page told its field is kept, whatever the field turns out to be', async () => {
+  const plain = { id: '3', secret: false };
+  for (const [name, answer, typedMasked] of [
+    ['a plain field', plain, false],
+    ['no field', { id: '', secret: false }, false],
+    ['a secret field', { id: '4', secret: true }, true],
+    ['one that cannot be read', UNKNOWN, true],
+  ]) {
+    await withPane(
+      async ({ state }) => {
+        const bar = await typingBar(state);
+        await focusField(state, plain);
+        await typeInLine('dra');
+        await focusField(state, PENDING, { documentId: 'd2' });
+        const line = typingLine();
+        assert.equal(line.type, 'password', 'no keyboard learns it');
+        assert.equal(document.activeElement, line);
+        await typeInLine('ft x');
+        await focusField(state, answer, { documentId: 'd2' });
+        assert.equal(bare(typingLine()), 'draft x', name);
+        assert.equal(typingLine().type === 'password', typedMasked, name);
+        assert.equal(document.activeElement, typingLine(), name);
+        await typeInLine('y');
+        assert.equal(bare(typingLine()), 'draft xy', `${name}: still editable`);
+        assert.deepEqual(bar.sent(), [], name);
+        assert.equal(notice(), '', name);
+      },
+      { phone: true }
+    );
+  }
+});
+
+test('phone: what was typed for a page that never told its field does not pass to the next one', async () => {
+  for (const [name, answer] of [
+    ['plain', { id: '3', secret: false }],
+    ['secret', { id: '4', secret: true }],
+    ['not told either', PENDING],
+  ]) {
+    for (const draft of ['', 'draft']) {
+      await withPane(
+        async ({ state }) => {
+          const bar = await typingBar(state);
+          if (draft) await typeInLine(draft);
+          await focusField(state, PENDING);
+          await typeInLine('hunter2');
+          assert.equal(notice(), '');
+          await focusField(state, answer, { documentId: 'd2' });
+          const lines = [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')];
+          assert.equal(lines.map(bare).join(''), draft, name);
+          assert.equal(typingLine().type === 'password', answer.secret, name);
+          assert.equal(notice(), 'Input was not sent.', name);
+          assert.deepEqual(bar.sent(), [], name);
+        },
+        { phone: true }
+      );
+    }
+  }
+});
+
+test('phone: Send before a new page told its field waits for it; with the page gone the view says so', async () => {
+  await withPane(
+    async ({ state }) => {
+      const bar = await typingBar(state);
+      const send = async (text) => {
+        await typeInLine(text);
+        await act(async () => bar.send.click());
+        await flush();
+      };
+      await focusField(state, PENDING, { documentId: 'd2' });
+      await send('hunter2');
+      assert.deepEqual(bar.sent(), []);
+      await focusField(state, { id: '4', secret: true }, { documentId: 'd2' });
+      const tag = { documentId: 'd2', secretField: '4' };
+      assert.deepEqual(bar.sent(), [
+        { type: 'text', text: 'hunter2', ...tag },
+        { type: 'key', key: 'Enter', ...tag },
+      ]);
+      state.controls.length = 0;
+
+      await focusField(state, PENDING, { documentId: 'd3' });
+      await send('hello');
+      await focusField(state, { id: '5', secret: false }, { documentId: 'd4' });
+      assert.deepEqual(bar.sent(), []);
+      assert.equal(notice(), 'Input was not sent.');
+    },
+    { phone: true }
+  );
+});
+
+test('a paired PC types into a new page in order once it told its field, clicks included', async () => {
+  await withPane(async ({ state }) => {
+    const bar = await typingBar(state);
+    await focusField(state, PENDING, { documentId: 'd2' });
+    const content = document.querySelector('.browser-remote-content');
+    await typeInLine('a');
+    await act(async () =>
+      typingLine().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    );
+    await typeInLine('b');
+    for (const type of ['pointermove', 'pointerdown', 'pointerup']) {
+      await act(async () => content.dispatchEvent(pointerEvent(type, { clientX: 20, clientY: 20, button: 0 })));
+    }
+    await flush();
+    assert.deepEqual(bar.sent(), []);
+    await focusField(state, { id: '3', secret: false }, { documentId: 'd2' });
+    assert.deepEqual(
+      bar.sent().map((input) => [input.text ?? input.key ?? input.phase, input.documentId, input.secretField]),
+      ['a', 'Tab', 'b', 'mousePressed', 'mouseReleased'].map((what) => [what, 'd2', undefined])
+    );
+    await typeInLine('c');
+    assert.equal(bar.sent().at(-1).text, 'c', 'then as it is typed');
+  });
+});
+
+test('text a page left behind did not take is told; a click it did not take is not', async () => {
+  await withPane(async ({ state }) => {
+    await typingBar(state);
+    window.mixdogDesktop.remoteBrowserControl = async () => {
+      throw new Error('Remote Browser Use page changed; input was not sent.');
+    };
+    const content = document.querySelector('.browser-remote-content');
+    await act(async () => content.dispatchEvent(pointerEvent('pointerdown', { clientX: 20, clientY: 20, button: 0 })));
+    await flush();
+    assert.equal(notice(), '');
+    await typeInLine('a');
+    await flush();
+    assert.equal(notice(), 'Input was not sent.');
+  });
+});
+
+/** A composition of `textarea`, whose late end the IME tells once the focus has left. */
+const compose = (bar, handler, data) =>
+  act(async () => bar.props[handler]({ data, currentTarget: bar.textarea, nativeEvent: {} }));
+
+test('phone: a composition the line changes under is in the text once, and emptying the new line is no Backspace', async () => {
+  await withPane(
+    async ({ state }) => {
+      const bar = await typingBar(state);
+      await typeInLine('hi ');
+      await compose(bar, 'onCompositionStart', '');
+      bar.textarea.value += '하';
+      await focusField(state, { id: '1', secret: true });
+      const line = typingLine();
+      assert.equal(line.value, 'hi 하');
+      bar.textarea.value = '하';
+      await compose(bar, 'onCompositionEnd', '하');
+      await bar.input();
+      assert.equal(bar.textarea.value, '');
+      line.value = '';
+      await typeInLine('');
+      assert.deepEqual(bar.sent(), [], 'the text was deleted, not something on the page');
+      await typeInLine('x');
+      await act(async () => bar.send.click());
+      await flush();
+      assert.deepEqual(
+        bar.sent().map((input) => input.text ?? input.key),
+        ['x', 'Enter']
+      );
+    },
+    { phone: true }
+  );
+});
+
+test('a paired PC drops a composition the line changes under: the page committed its own', async () => {
+  await withPane(async ({ state }) => {
+    const bar = await typingBar(state);
+    await compose(bar, 'onCompositionStart', '');
+    await compose(bar, 'onCompositionUpdate', '하');
+    await flush();
+    assert.deepEqual(
+      bar.sent().map((input) => input.type),
+      ['composition']
+    );
+    await focusField(state, { id: '1', secret: true });
+    bar.textarea.value = '하';
+    await compose(bar, 'onCompositionEnd', '하');
+    await bar.input();
+    await flush();
+    assert.equal(bar.sent().length, 1, 'nothing of it goes into the field that has the focus now');
+    await typeInLine('x');
+    assert.deepEqual(bar.sent().at(-1), { type: 'text', text: 'x', documentId: 'd1', secretField: '1' });
+  });
+});
+
 test('phone: a keyboard the VirtualKeyboard API reports over the page insets the view without a resize', async () => {
   const screen = surface();
   const state = fakeApi();

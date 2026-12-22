@@ -7,6 +7,7 @@ impl SessionActor {
         self.show_stopping(&turn);
         self.signal_attempts_stop_or_end(&turn);
         if let Some(text) = self.run.as_ref().filter(|run| run.turn == turn).map(|run| format!("Error: {}", run.cancel.reason())) {
+            self.handover = None;
             for call in self.book.open_asks().filter_map(|ask| ask.call_id.as_ref()) {
                 Arc::make_mut(&mut self.abort_ended).insert(call.as_str().to_owned(), text.clone());
             }
@@ -74,6 +75,29 @@ impl SessionActor {
         self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::Resolved(aid, resolution)]);
     }
 
+    /// A secret answered by taking its page over holds the browser before the waiting call hears of it, until the call's takeover
+    /// card is open ([`Self::approval_id`]) or the call is over. A stopped call asks for no takeover, so it holds nothing.
+    pub(super) fn hold_handover(&mut self, aid: ApprovalId, resolution: &ApprovalResolution) {
+        let Some((turn, ask)) = self.book.open_request(aid) else { return };
+        if mixdog_tools::state::handoff::becomes_takeover(&ask.payload, resolution) && self.asks_for(turn, ask) && self.book.awaited(aid) {
+            self.handover = Some((turn.clone(), ask.clone()));
+            self.publish_takeover();
+        }
+    }
+
+    /// What the session's takeover holds, for the gates to read.
+    pub(super) fn publish_takeover(&self) {
+        let mut takeover = super::super::secret_input::takeover_hold(self.book.open_requests());
+        if !takeover.held
+            && let Some((_, ask)) = self.handover.as_ref().filter(|(turn, ask)| self.asks_for(turn, ask))
+        {
+            takeover = super::super::secret_input::handover_hold(ask);
+        }
+        if **self.cell.takeover.load() != takeover {
+            self.cell.takeover.store(Arc::new(takeover));
+        }
+    }
+
     /// The running turn's clock stops while it waits on the person (an approval, a question it asked), and its spinner shows the
     /// waits it leaves out. A request of an earlier run, or of a call that left the run and goes on past it, blocks no run. True
     /// when it changed the spinner.
@@ -114,7 +138,7 @@ impl SessionActor {
         });
     }
 
-    /// An allocator failure fails the ask like a cancelled one: no request was shown.
+    /// An allocator failure fails the ask like a cancelled one: no request was shown. So does a stop that came meanwhile.
     pub(super) fn approval_id(
         &mut self,
         turn: TurnId,
@@ -123,8 +147,9 @@ impl SessionActor {
         result: Result<ApprovalId, CoreError>,
         surface: Option<super::super::delegation::ApprovalSurface>,
     ) {
+        self.handover.take_if(|(_, held)| held.call_id == ask.call_id);
         let aid = match result {
-            Ok(aid) if self.asks_for(&turn, &ask) => aid,
+            Ok(aid) if self.asks_for(&turn, &ask) && !reply.is_closed() => aid,
             _ => {
                 let _ = reply.send(ApprovalResolution::Cancelled { at: self.deps.clock.now_ms() });
                 return;

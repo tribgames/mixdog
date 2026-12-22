@@ -114,7 +114,8 @@ import type {
   DesktopLinkedSignIn,
   DesktopVaultLogin,
   DesktopVaultLoginInput,
-  DesktopBrowserLoginStatus,
+  DesktopBrowserTakeoverOpenResult,
+  DesktopBrowserTakeoverState,
   DesktopBrowserGuestViewportChange,
   DesktopBrowserHistoryEntry,
   DesktopBrowserImportProgress,
@@ -1356,11 +1357,10 @@ export interface DesktopApi {
   browserLinkedSignIns?(): Promise<DesktopLinkedSignIn[]>;
   /** Forget one linked sign-in by id. */
   browserLinkedSignInDelete?(id: string): Promise<boolean>;
-  /** A login takeover's sign-in window, bound to takeover `id` of `sessionId`
-   *  as this PC saw it: opens (or focuses) it once the agent is stopped and
-   *  resolves with how it ended. Desktop only; a phone shows the pending state. */
-  browserLoginOpen?(sessionId: string, id: string): Promise<DesktopBrowserLoginStatus>;
-  browserLoginStatus?(sessionId: string, id: string): Promise<DesktopBrowserLoginStatus>;
+  /** Shows the agent's own page of sign-in takeover `id` in this conversation's browser panel, reopening or reloading its
+   *  address when the tab is gone. */
+  browserTakeoverOpen?(sessionId: string, id: string): Promise<DesktopBrowserTakeoverOpenResult>;
+  onBrowserTakeoverState?(listener: (state: DesktopBrowserTakeoverState) => void): () => void;
   /** What the in-app browser saw of `url` (or of its site), or null.
    *  `preview`: a page card asks, so a missing thumbnail is fetched from the
    *  page's own preview and announced through onBrowserPageIdentityChanged. */

@@ -131,6 +131,7 @@ mod tests {
     fn the_registry_is_the_contract() {
         let names: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
         assert_eq!(names, CONTRACT);
+        assert_eq!(names, mixdog_core_api::browser_action::TOOL);
     }
 
     #[test]

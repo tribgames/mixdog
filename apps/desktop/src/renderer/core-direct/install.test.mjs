@@ -81,9 +81,12 @@ test('server_gates', async () => {
     () => api.openFilePath(),
     /^Error: ssh-unsupported: Opening server files with this PC's apps is not available in a server window\. Use "Download to this PC and open" instead\.$/
   );
+  // A sign-in card offers these wherever they exist.
+  for (const key of ['browserTakeoverOpen', 'browserProfileImportSources']) assert.equal(key in api, false, key);
   assert.equal(await api.chooseProject(), 'host:chooseProject');
   const local = (await install({ connection: { id: 'local', kind: 'local', name: 'pc' } })).mixdogDesktop;
   assert.equal(await local.openFilePath(), 'host:openFilePath');
+  assert.equal(await local.browserTakeoverOpen(), 'host:browserTakeoverOpen');
 });
 
 test('connection_methods_are_the_core_requests_not_the_host_bridge', async () => {

@@ -25,6 +25,9 @@ export interface SecretBinding {
    *  navigation since, even within the origin or to the same address, leaves
    *  nothing to fill. */
   document: string;
+  /** The load that document came from (host-state.ts browserLoadId), which
+   *  can be compared without asking the page. */
+  loadId: string;
   /** The exact elements the value goes to, in order (the field, then its
    *  username, confirmation or one box per character): each one's CDP
    *  backend node id and input type at request time. A login takeover's

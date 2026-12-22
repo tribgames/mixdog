@@ -232,6 +232,48 @@ test('over Settings, a failed kind is named with its reason and the kinds that w
   }
 });
 
+test('a paired client is sent to the PC only while a prompt can appear there', async () => {
+  for (const [name, mayPrompt, done, expected] of [
+    ['a PC that does not tell', undefined, [], true],
+    ['both may ask', { passwords: true, cookies: true }, [], true],
+    ['the one that may ask is done', { passwords: true, cookies: false }, ['passwords'], false],
+    ['the one that may ask failed', { passwords: true, cookies: false }, ['passwords', 'failed'], false],
+    ['the one that may ask is still due', { passwords: false, cookies: true }, ['passwords'], true],
+    ['nothing asks', { passwords: false, cookies: false }, [], false],
+  ]) {
+    let progress;
+    let jobId;
+    let finish;
+    const view = renderDialog({
+      remoteBrowserStream: async () => {},
+      browserProfileImportSources: async () => [{ ...chromeSource({ passwords: true, history: true }), mayPrompt }],
+      onBrowserProfileImportProgress: (listener) => {
+        progress = listener;
+        return () => {};
+      },
+      browserProfileImportStart: (input) => {
+        jobId = input.jobId;
+        return new Promise((resolve) => (finish = resolve));
+      },
+    });
+    const said = () => view.host.querySelector('[role="status"]')?.textContent ?? '';
+    try {
+      await view.render();
+      await act(async () => view.host.querySelector('.browser-import-admin input').click());
+      assert.equal(said(), '', name);
+      await act(async () => view.host.querySelector('.browser-import-primary').click());
+      const [item, state = 'completed'] = done;
+      if (item) await act(async () => progress({ jobId, item, state, count: 1 }));
+      assert.equal(said(), expected ? 'Approve it in the confirmation prompt on the PC.' : '', name);
+      await act(async () => finish({ jobId, counts: { passwords: 1, cookies: 1, history: 1 }, errors: {} }));
+      assert.equal(said(), '', name);
+    } finally {
+      await act(async () => view.root.unmount());
+      view.host.remove();
+    }
+  }
+});
+
 test("a kind this build cannot import says why in the UI's language", async () => {
   const { default: i18n } = await import('./i18n.ts');
   const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
@@ -322,6 +364,59 @@ test('cookie-only import exposes approval and sends only the selected data', asy
     await act(async () => view.root.unmount());
     view.host.remove();
   }
+});
+
+test('cookies the built-in browser could not store are counted beside the ones imported', async () => {
+  const view = renderDialog({
+    browserProfileImportSources: async () => [chromeSource()],
+    onBrowserProfileImportProgress: () => () => {},
+    browserProfileImportStart: async (input) => ({
+      jobId: input.jobId,
+      counts: { passwords: 0, cookies: 30, history: 0 },
+      skipped: { cookies: 1_234 },
+      errors: {},
+    }),
+  });
+  try {
+    await view.render();
+    await act(async () => document.querySelector('.browser-import-admin input').click());
+    await act(async () => document.querySelector('.browser-import-primary').click());
+    assert.match(
+      view.host.querySelector('.browser-import-items').textContent,
+      /30 imported · 1,234 cookies could not be imported/
+    );
+    assert.equal(view.host.querySelectorAll('.browser-import-state.is-completed').length, 1);
+  } finally {
+    await act(async () => view.root.unmount());
+    view.host.remove();
+  }
+});
+
+test('the dialog preselects the bound profile, else the one Chrome used last, else the first', async () => {
+  const profiles = ['Default', 'Profile 1', 'Profile 2'].map((id) => ({ id, name: id }));
+  const preselected = async (lastUsedProfileId, status) => {
+    const view = renderDialog({
+      browserProfileImportSources: async () => [{ ...chromeSource(), profiles, lastUsedProfileId }],
+      browserCookieAutoImportStatus: status,
+      onBrowserProfileImportProgress: () => () => {},
+    });
+    try {
+      await view.render();
+      return view.host.querySelector('.browser-import-source select').value.split('\u0000')[1];
+    } finally {
+      await act(async () => view.root.unmount());
+      view.host.remove();
+    }
+  };
+  const bound = (profileId) => async () => ({ profileId });
+  assert.equal(await preselected('Profile 1', bound('Profile 2')), 'Profile 2');
+  assert.equal(await preselected('Profile 1', bound('')), 'Profile 1');
+  assert.equal(await preselected('Profile 1', bound('Deleted')), 'Profile 1');
+  const unavailable = async () => {
+    throw new Error('Automatic cookie import is unavailable on this system.');
+  };
+  assert.equal(await preselected('Profile 1', unavailable), 'Profile 1');
+  assert.equal(await preselected(undefined, undefined), 'Default');
 });
 
 test('partial cookie import shows the returned count and failure even without progress events', async () => {

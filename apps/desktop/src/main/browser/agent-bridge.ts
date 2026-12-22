@@ -3,6 +3,7 @@ import { validateBrowserToolArgs } from '../../shared/core-src/runtime/browser-b
 import { bridgeDiscoveryDirectory } from '../bridge/discovery-file';
 import { createBrowserBridgeForward, type CoreRequest } from './bridge-forward';
 import { BrowserBridgeServer } from './bridge-server';
+import { assertLoopbackAction } from './command-actions';
 import type { BrowserCommand } from './host-types';
 import { assertBrowserTaskCleanupContext, pendingSessionWork } from './host-policy';
 import { secretInputs } from '../secret-input';
@@ -58,10 +59,10 @@ interface BrowserCommandRunnerOptions {
       requestId: string,
       secret: SecretFillValue,
       signal: AbortSignal
-    ) => Promise<{ text: string }>;
+    ) => Promise<{ text: string; usernameFilled?: boolean }>;
   };
   /** Runtime-only: the saved-login value the core fills Computer Use with, for an admitted fill only. */
-  savedLogin: SavedLoginHost;
+  savedLogin: Pick<SavedLoginHost, 'admit' | 'release' | 'value'>;
   /** Runtime-only ask_user handoff facts (host-agent.ts HANDOFF_PAGE_ACTIONS). */
   handoffPage: (
     sessionId: string,
@@ -81,7 +82,8 @@ interface BrowserCommandRunnerOptions {
 
 /** The one command path of the `browser` tool: lifecycle messages, secret
  *  handoffs, schema validation and the secret-redacting guard. The loopback
- *  server and the host channel (`host/browser/command`) both run commands here. */
+ *  server and the host channel (`host/browser/command`) both run commands here,
+ *  each after its own check of the actions its caller may name (command-actions.ts). */
 export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions) {
   const { chains, pendingReads, lifecycle } = options;
   const guarded = (
@@ -154,8 +156,6 @@ export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions)
             value: String(fields.value ?? ''),
             username: String(fields.username ?? ''),
             save: fields.save === true,
-            // The page state the core decided the fill against (checked beside the write in engine mode).
-            expect: fields.expect,
           };
           return options.secretFill.fill(browserSessionId(session_id), requestId, secret, signal);
         }
@@ -165,9 +165,6 @@ export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions)
           return options.savedLogin.admit(browserSessionId(session_id), fields);
         if (command.action === 'saved_login_release')
           return options.savedLogin.release(browserSessionId(session_id), fields);
-        if (command.action === 'saved_login_check')
-          return options.savedLogin.check(browserSessionId(session_id), fields);
-        if (command.action === 'saved_login_type') return options.savedLogin.type(browserSessionId(session_id), fields);
         if (command.action === 'saved_login_value')
           return options.savedLogin.value(browserSessionId(session_id), fields);
         // Runtime-only: bind a secret request to its page, list a sign-in page's
@@ -239,7 +236,10 @@ export function createBrowserAgentBridge(
   }
   const server = new BrowserBridgeServer<BrowserCommand>({
     dataDirectory: options.dataDirectory ?? bridgeDiscoveryDirectory,
-    execute: runner.execute,
+    execute: async (command, signal) => {
+      assertLoopbackAction(command);
+      return runner.execute(command, signal);
+    },
     redactError: redactBrowserText,
     onReady: runner.ready,
     onInactive: runner.inactive,

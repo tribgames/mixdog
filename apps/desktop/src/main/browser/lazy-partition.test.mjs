@@ -26,7 +26,9 @@ function fakePartitionSession() {
     },
     webRequest: {
       onBeforeRequest() {},
+      onBeforeSendHeaders() {},
     },
+    registerPreloadScript() {},
     on() {},
     removeListener() {},
     setUserAgent() {},
@@ -41,6 +43,7 @@ function fakePartitionSession() {
 
 globalThis.__lazyPartitionElectron = {
   app: {
+    getAppPath: () => userData,
     getPath: (name) => (name === 'userData' ? userData : tmpdir()),
     userAgentFallback: 'Mixdog/1.0 Chrome/130.0.0.0 Electron/43.0.0',
     on() {},

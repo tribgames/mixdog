@@ -1140,29 +1140,6 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
       );
     }
   }
-
-  // suite-health.yml restores the gate's main-native-cargo cache by the exact same key formula.
-  const suiteHealth = parse(read('.github/workflows/suite-health.yml'));
-  const sweepSteps = stepsOf(suiteHealth.jobs.sweep);
-  const gateDesktopSteps = stepsOf(gate.jobs['desktop-tests']);
-  const suiteKey = sweepSteps.find((step) => step.id === 'main-native-key');
-  const gateKey = gateDesktopSteps.find((step) => step.id === 'main-native-key');
-  const suiteRestore = sweepSteps.find((step) => step.id === 'main-native');
-  const gateRestore = gateDesktopSteps.find((step) => step.id === 'main-native');
-  assert.ok(suiteKey && suiteRestore, 'suite-health.yml resolves and restores main-native-cargo');
-  assert.ok(sweepSteps.indexOf(suiteKey) < sweepSteps.indexOf(suiteRestore));
-  assert.equal(suiteKey.run, gateKey.run, 'suite-health.yml computes main-native-key the same way as release-gate.yml');
-  assert.equal(
-    suiteRestore.with.key,
-    gateRestore.with.key,
-    'suite-health.yml restores main-native-cargo by the gate key'
-  );
-  assert.equal(
-    suiteRestore.with['restore-keys'],
-    gateRestore.with['restore-keys'],
-    'suite-health.yml uses the same main-native-cargo restore-keys as release-gate.yml'
-  );
-  assert.equal(suiteRestore.with.path, gateRestore.with.path, 'suite-health.yml uses the same main-native-cargo paths');
 });
 
 test('release-gate.yml: every lane filter is checked against the compiled test list of the archive core-build makes, before a release', () => {

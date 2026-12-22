@@ -3,6 +3,10 @@ export const BROWSER_INPUT_WAIT_MS = 2_000;
 export const BROWSER_INPUT_EXPIRED = 'Browser input expired; input was not sent.';
 export const BROWSER_INPUT_BUSY = 'Browser input is busy; input was not sent.';
 export const BROWSER_DIALOG_BLOCKING = 'Browser dialog is blocking input.';
+/** A secret typed for a field that no longer has the focus. */
+export const BROWSER_INPUT_FOCUS_MOVED = 'The focus left the field; input was not sent.';
+/** Typed text that reached no page and is kept nowhere. */
+export const BROWSER_TYPING_LOST = 'What was typed was not sent.';
 
 const SILENT_INPUT_REJECTION =
   /\b(?:stale|changed)\b|(?:Browser|Remote Browser Use) input (?:is busy|expired)|Browser dialog is blocking input|Browser page is not ready/i;

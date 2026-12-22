@@ -3,9 +3,9 @@
 //!
 //! - The command is the tool's fields beside `action`, `session_id` (`browser` when absent), `turn_id`, and the runtime-set fields
 //!   `unattended_run`, `unattended_agent`, `session_life` and `mail_link`; an `internalStep` is refused.
-//! - Tool actions are validated as the tool validates them; the runtime-only actions (secret input, saved logins, handoff facts)
-//!   are not.
-//! - `begin_turn` and `finish_turn` mark a turn's start and end; the end waits for the session's running commands, then closes the
+//! - Every command is validated as the tool validates it, so only a tool action runs; the core's own actions (secret input, saved
+//!   logins, page facts) are unknown here.
+//! - `browser/bridge/turn` marks a turn's start and end; the end waits for the session's running commands, then closes the
 //!   turn's temporary pages.
 //! - At most 32 commands run at once, one past that is answered 429; a command ended by [`BRIDGE_ABORT`] or by the caller's cancel
 //!   is stopped.
@@ -73,21 +73,6 @@ pub const CAPACITY_REFUSAL: &str = "too many concurrent browser commands";
 const MAX_CONCURRENT: usize = 32;
 /// The session a command with no `session_id` runs in (`DEFAULT_BROWSER_SESSION_ID`).
 const DEFAULT_SESSION: &str = "browser";
-/// The runtime-only actions: not tool actions, so the tool's validation never sees them, and every one goes the way it went before
-/// (`HANDOFF_PAGE_ACTIONS` and the secret and saved-login actions of `agent-bridge.ts`).
-const RUNTIME_ONLY_ACTIONS: [&str; 11] = [
-    "secret_bind",
-    "login_accounts",
-    "page_url",
-    "page_card",
-    "secret_precheck",
-    "secret_fill",
-    "saved_login_admit",
-    "saved_login_release",
-    "saved_login_check",
-    "saved_login_type",
-    "saved_login_value",
-];
 /// The fields the runtime sets beside the tool's own (`client.mjs`): taken out of the command before it is validated.
 const RUNTIME_FIELDS: [&str; 7] = ["session_id", "turn_id", "internalStep", "unattended_run", "unattended_agent", "session_life", "mail_link"];
 
@@ -249,6 +234,17 @@ fn turn_number(value: Option<&Value>) -> Option<u64> {
     (number.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(&number)).then_some(number as u64)
 }
 
+/// A command of the core's browser command path that did not answer, as the bridge words it.
+fn failed(error: HostCommandError) -> Fail {
+    match error {
+        HostCommandError::Cancelled => Fail::plain(COMMAND_CANCELLED),
+        HostCommandError::NoHost => Fail::plain(BROWSER_UNAVAILABLE),
+        HostCommandError::Rpc { message, timing, .. } => {
+            Fail { message: if js_trim(&message).is_empty() { "browser bridge request failed".to_owned() } else { message }, timing }
+        }
+    }
+}
+
 impl BrowserBridgeRun {
     pub fn new(host: Arc<dyn HostCommands>, engine: Arc<BrowserEngine>, channel: Arc<dyn HostChannel>, secrets: Arc<dyn SecretGuard>) -> Self {
         Self { host, engine, channel, secrets, runs: Mutex::default(), idle: Notify::new(), next_run: AtomicU64::new(1) }
@@ -287,7 +283,7 @@ impl BrowserBridgeRun {
             }
             runs.push(Run { id, session, signal: params.signal_id.clone(), cancel: cancel.clone() });
         }
-        let outcome = self.execute(command, id, &cancel).await;
+        let outcome = self.execute(command, &cancel).await;
         locked(&self.runs).retain(|run| run.id != id);
         self.idle.notify_waiters();
         // A cancelled command answers nothing the caller could read; the words stay for the trace.
@@ -304,10 +300,10 @@ impl BrowserBridgeRun {
     }
 
     /// The command to its reply: the session's secrets and urls' secrets are redacted out of the text and the error.
-    async fn execute(&self, command: &Map<String, Value>, run: u64, cancel: &CancellationToken) -> Outcome {
+    async fn execute(&self, command: &Map<String, Value>, cancel: &CancellationToken) -> Outcome {
         let session = browser_session_id(command.get("session_id")).map_err(Fail::plain)?;
         let guarded = |text: &str| self.secrets.redact(&session, text);
-        match self.dispatch(command, &session, run, cancel).await {
+        match self.dispatch(command, &session, cancel).await {
             Ok(mut value) => {
                 if let Some(text) = value.get("text").and_then(Value::as_str) {
                     value["text"] = Value::String(guarded(text));
@@ -318,29 +314,13 @@ impl BrowserBridgeRun {
         }
     }
 
-    async fn dispatch(&self, command: &Map<String, Value>, session: &str, run: u64, cancel: &CancellationToken) -> Outcome {
+    async fn dispatch(&self, command: &Map<String, Value>, session: &str, cancel: &CancellationToken) -> Outcome {
         let mut input = command.clone();
         for key in RUNTIME_FIELDS {
             input.shift_remove(key);
         }
         if command.contains_key("internalStep") {
             return Err(Fail::plain("internalStep is not a bridge input"));
-        }
-        let action = command.get("action").and_then(Value::as_str).unwrap_or_default();
-        // Runtime-only lifecycle messages: deliberately absent from the tool's schema.
-        if action == "begin_turn" || action == "finish_turn" {
-            let extra = input.keys().any(|key| key != "action" && key != "aborted");
-            let raw_session = command.get("session_id").and_then(Value::as_str).filter(|text| !text.is_empty());
-            if raw_session.is_none() || extra {
-                return Err(Fail::plain(BAD_CLEANUP_CONTEXT));
-            }
-            let phase = if action == "begin_turn" { Phase::Begin } else { Phase::Finish };
-            let aborted = input.get("aborted") == Some(&Value::Bool(true));
-            return self.turn(phase, session, turn_number(command.get("turn_id")), aborted, run, cancel).await;
-        }
-        let thread = ThreadId::from(session);
-        if RUNTIME_ONLY_ACTIONS.contains(&action) {
-            return self.send(&thread, action, Value::Object(input), cancel).await;
         }
         let (action, mut fields) = validated_command(input).map_err(Fail::plain)?;
         if let Some(turn) = command.get("turn_id") {
@@ -360,23 +340,12 @@ impl BrowserBridgeRun {
         if let Some(link) = command.get("mail_link") {
             fields.insert("mail_link".to_owned(), link.clone());
         }
-        self.send(&thread, &action, Value::Object(fields), cancel).await
+        self.host.browser(&ThreadId::from(session), &action, Value::Object(fields), cancel).await.map_err(failed)
     }
 
-    /// One command to the core's browser command path (a card of it is raised by the one approval path through the session's gate).
-    async fn send(&self, thread: &ThreadId, action: &str, input: Value, cancel: &CancellationToken) -> Outcome {
-        self.host.browser(thread, action, input, cancel).await.map_err(|error| match error {
-            HostCommandError::Cancelled => Fail::plain(COMMAND_CANCELLED),
-            HostCommandError::NoHost => Fail::plain(BROWSER_UNAVAILABLE),
-            HostCommandError::Rpc { message, timing, .. } => {
-                Fail { message: if js_trim(&message).is_empty() { "browser bridge request failed".to_owned() } else { message }, timing }
-            }
-        })
-    }
-
-    /// The turn of `session` starts or ends (`begin_turn` and `finish_turn`). An end waits for the commands of the session that
+    /// The turn of `session` starts or ends. An end waits for the commands of the session that
     /// were running when it came, then closes the pages the turn opened for itself (`aborted`: a turn that ended badly).
-    async fn turn(&self, phase: Phase, session: &str, turn: Option<u64>, aborted: bool, except: u64, cancel: &CancellationToken) -> Outcome {
+    async fn turn(&self, phase: Phase, session: &str, turn: Option<u64>, aborted: bool, cancel: &CancellationToken) -> Outcome {
         let Some(turn) = turn else { return Err(Fail::plain(BAD_CLEANUP_CONTEXT)) };
         let thread = ThreadId::from(session);
         if phase == Phase::Begin {
@@ -384,10 +353,10 @@ impl BrowserBridgeRun {
             return if self.engine_serves() {
                 Ok(json!({ "text": "Browser turn started." }))
             } else {
-                self.send(&thread, "begin_turn", json!({ "turn_id": turn }), cancel).await
+                self.host.browser_internal(&thread, "begin_turn", json!({ "turn_id": turn }), cancel).await.map_err(failed)
             };
         }
-        self.wait_idle(session, except, cancel).await;
+        self.wait_idle(session, cancel).await;
         if self.engine_serves() {
             let closed = self.engine.finish_turn(&thread, aborted).await;
             return Ok(json!({ "text": format!("Browser task cleanup complete: {closed} temporary page(s) closed.") }));
@@ -396,12 +365,12 @@ impl BrowserBridgeRun {
         if aborted {
             input["aborted"] = Value::Bool(true);
         }
-        self.send(&thread, "finish_turn", input, cancel).await
+        self.host.browser_internal(&thread, "finish_turn", input, cancel).await.map_err(failed)
     }
 
-    /// Returns when every command of `session` that is running now (but `except`) has ended, or the caller's cancel fires.
-    async fn wait_idle(&self, session: &str, except: u64, cancel: &CancellationToken) {
-        let waiting: Vec<u64> = locked(&self.runs).iter().filter(|run| run.session == session && run.id != except).map(|run| run.id).collect();
+    /// Returns when every command of `session` that is running now has ended, or the caller's cancel fires.
+    async fn wait_idle(&self, session: &str, cancel: &CancellationToken) {
+        let waiting: Vec<u64> = locked(&self.runs).iter().filter(|run| run.session == session).map(|run| run.id).collect();
         loop {
             let notified = self.idle.notified();
             tokio::pin!(notified);
@@ -423,7 +392,7 @@ impl BrowserBridgeRun {
             Ok(session) => session,
             Err(message) => return Ok(json!({ "ok": false, "error": message })),
         };
-        let outcome = self.turn(params.phase, &session, turn_number(Some(&params.turn_id)), params.aborted, 0, &req.ctx.cancel).await;
+        let outcome = self.turn(params.phase, &session, turn_number(Some(&params.turn_id)), params.aborted, &req.ctx.cancel).await;
         Ok(match outcome {
             Ok(value) => json!({ "ok": true, "value": value }),
             Err(fail) => json!({ "ok": false, "error": fail.message }),
@@ -490,6 +459,7 @@ mod tests {
     use mixdog_browser_engine::types::TakeoverGuard;
     use mixdog_browser_policy::url_policy::UrlPolicy;
     use mixdog_core_api::HostError;
+    use mixdog_core_api::browser_action;
     use mixdog_core_api::call::CallContext;
     use mixdog_protocol::Origin;
 
@@ -780,18 +750,20 @@ mod tests {
         assert_eq!(rig.commands.seen()[0].1, "cookies");
     }
 
-    /// The runtime-only actions are not the tool's: nothing validates them, the runtime fields are taken off, and they go the way
-    /// they went before.
+    /// The full action table through the bridge: only a tool action runs, however the name is written.
     #[tokio::test]
-    async fn the_runtime_only_actions_go_unvalidated() {
+    async fn the_bridge_runs_no_internal_client_or_unlisted_action() {
         let rig = rig();
-        for action in RUNTIME_ONLY_ACTIONS {
-            let reply = run(&rig.service, json!({"action": action, "session_id": "s1", "turn_id": 2, "request_id": "r1", "session_life": "x"})).await;
-            assert_eq!(reply["ok"], true, "{action}: {reply}");
+        for action in browser_action::INTERNAL.iter().chain(&browser_action::CLIENT).chain(&["saved_login_type", "secret_input", "teleport"]) {
+            for named in [action.to_string(), format!(" {action} "), action.to_uppercase()] {
+                let command = json!({"action": named, "session_id": "s1", "turn_id": 2, "request_id": "r1", "internal": true});
+                let reply = run(&rig.service, command).await;
+                assert_eq!(reply["ok"], false, "{named}: {reply}");
+                assert!(reply["error"].as_str().is_some_and(|text| text.starts_with("unknown browser action")), "{named}: {reply}");
+            }
         }
-        let seen = rig.commands.seen();
-        assert_eq!(seen.len(), RUNTIME_ONLY_ACTIONS.len());
-        assert!(seen.iter().all(|(session, _, input)| session == "s1" && *input == json!({"action": input["action"], "request_id": "r1"})));
+        assert!(rig.commands.seen().is_empty(), "nothing reached the browser");
+        assert!(rig.channel.sent().is_empty());
     }
 
     #[tokio::test]
@@ -834,15 +806,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_turn_starts_and_ends_through_run_and_through_the_turn_method() {
+    async fn the_turn_starts_and_ends_through_the_turn_method() {
         let rig = rig();
-        for command in [
-            json!({"action": "begin_turn", "session_id": "s1", "turn_id": 4}),
-            json!({"action": "finish_turn", "session_id": "s1", "turn_id": 4, "aborted": true}),
-        ] {
-            let reply = run(&rig.service, command.clone()).await;
-            assert_eq!(reply["ok"], true, "{command}: {reply}");
-        }
         assert_eq!(
             turn(&rig.service, json!({"phase": "begin", "sessionId": "s1", "turnId": 4})).await,
             json!({"ok": true, "value": {"text": "Browser turn started."}})
@@ -858,15 +823,8 @@ mod tests {
     async fn a_turn_is_checked_as_the_bridge_checked_it() {
         let rig = rig();
         let bad = json!({"ok": false, "error": BAD_CLEANUP_CONTEXT});
-        for command in [
-            json!({"action": "begin_turn", "turn_id": 4}),
-            json!({"action": "begin_turn", "session_id": "s1"}),
-            json!({"action": "begin_turn", "session_id": "s1", "turn_id": "4"}),
-            json!({"action": "finish_turn", "session_id": "s1", "turn_id": 0}),
-            json!({"action": "finish_turn", "session_id": "s1", "turn_id": 1.5}),
-            json!({"action": "finish_turn", "session_id": "s1", "turn_id": 2, "stray": 1}),
-        ] {
-            assert_eq!(run(&rig.service, command.clone()).await, bad, "{command}");
+        for id in [Value::Null, json!("4"), json!(1.5)] {
+            assert_eq!(turn(&rig.service, json!({"phase": "begin", "sessionId": "s1", "turnId": id})).await, bad, "{id}");
         }
         assert_eq!(turn(&rig.service, json!({"phase": "finish", "sessionId": "s1", "turnId": 0})).await, bad);
     }

@@ -1184,15 +1184,24 @@ test('an answer from the wrong surface is refused and sends nothing', async () =
   assert.equal(calls.length, 0);
 });
 
-test('a derived-id request of a child thread is answered from its surface only, and sent to the owning thread', async () => {
-  const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
-  emit(askWithCard(3, 'sub-1', 'itm_c', 'pane-1'));
-  assert.equal(await lane.resolveToolApproval('sub-1', 'itm_c', { approved: true }), false);
-  assert.equal(calls.length, 0);
-  assert.equal(await lane.resolveToolApproval('pane-1', 'itm_c', { approved: true }), true);
-  assert.deepEqual(calls, [
-    { method: 'thread/approval/answer', params: { threadId: 'sub-1', approvalId: '3', result: { approved: true } } },
-  ]);
+test('a request of a child thread is answered from its surface or from the thread that asked, and settles that request alone', async () => {
+  for (const from of ['sub-1', 'pane-1']) {
+    for (const decision of [
+      { approved: true, response: 'done' },
+      { approved: false },
+      { approved: false, reason: 'expired' },
+    ]) {
+      const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+      emit(askWithCard(3, 'sub-1', 'itm_c', 'pane-1'));
+      emit(askWithCard(4, 'sub-2', 'itm_d', 'pane-1'));
+      assert.equal(await lane.resolveToolApproval('sub-2', 'itm_c', decision), false);
+      assert.equal(calls.length, 0);
+      assert.equal(await lane.resolveToolApproval(from, 'itm_c', decision), true);
+      assert.deepEqual(calls, [
+        { method: 'thread/approval/answer', params: { threadId: 'sub-1', approvalId: '3', result: decision } },
+      ]);
+    }
+  }
 });
 
 test('the raw request id still resolves a request that carries a card id, and is refused once it settled', async () => {
@@ -1226,10 +1235,9 @@ test('every decision kind is delivered unchanged when the answer names the deriv
   }
 });
 
-// A request this connection holds under another surface (a sub-agent's, shown on its parent chat) is not answered from the child's
-// own session id, and a request it does not hold is not sent at all: the answer would otherwise reach whatever the core asks under
-// that thread and id.
-test('an approval held under another surface, or not held at all, is refused without sending', async () => {
+// A request this connection holds is answered by the thread that asked or the chat that shows it. From any other session, or for a
+// request it does not hold, nothing is sent: the answer would otherwise reach whatever the core asks under that thread and id.
+test('an approval of another session, or not held at all, is refused without sending', async () => {
   const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
   emit({
     type: 'serverRequest',
@@ -1246,10 +1254,11 @@ test('an approval held under another surface, or not held at all, is refused wit
       },
     },
   });
-  assert.equal(await lane.resolveToolApproval('sub-1', 'req-8', { approved: true }), false);
+  assert.equal(await lane.resolveToolApproval('pane-2', 'req-8', { approved: true }), false);
+  assert.equal(await lane.resolveToolApproval('sub-2', 'req-8', { approved: true }), false);
   assert.equal(await lane.resolveToolApproval('pane-1', 'req-9', { approved: true }), false);
   assert.equal(calls.length, 0);
-  assert.equal(await lane.resolveToolApproval('pane-1', 'req-8', { approved: true }), true);
+  assert.equal(await lane.resolveToolApproval('sub-1', 'req-8', { approved: true }), true);
   assert.equal(calls[0].params.threadId, 'sub-1');
 });
 

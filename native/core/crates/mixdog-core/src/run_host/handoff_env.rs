@@ -119,6 +119,10 @@ impl HandoffEnv for SessionHandoffEnv {
         }
         self.fill.computer_input(thread, request_id, window_id, reference).await
     }
+
+    fn discard_secret(&self, request_id: &str) {
+        self.fill.discard(request_id);
+    }
 }
 
 #[cfg(test)]

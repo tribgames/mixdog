@@ -35,6 +35,8 @@ pub enum HostStateSetParams {
     BrowserImport(JsonValue),
     /// Session ids only, including an empty list when the last desktop browser dialog closes.
     BrowserDialogApprovalSessions(Vec<String>),
+    /// The open sign-in hand-overs by session id: `{id, opened, refusedProvider?, tabGone?}`; `{}` once none is open.
+    LoginTakeover(JsonValue),
     Visualize(VisualizeHostValue),
     DisplayPreferences(JsonValue),
     WindowFocus(crate::v2::connections::WindowFocusValue),
@@ -47,6 +49,7 @@ impl HostStateSetParams {
             Self::BrowserTabs(value) => ("browserTabs", value),
             Self::BrowserImport(value) => ("browserImport", value),
             Self::BrowserDialogApprovalSessions(value) => ("browserDialogApprovalSessions", serde_json::json!(value)),
+            Self::LoginTakeover(value) => ("loginTakeover", value),
             Self::Visualize(value) => ("visualize", serde_json::to_value(value).unwrap_or_default()),
             Self::DisplayPreferences(value) => ("displayPreferences", value),
             Self::WindowFocus(value) => ("windowFocus", serde_json::to_value(value).unwrap_or_default()),
@@ -413,6 +416,10 @@ pub struct HostCommandParams {
     pub input: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// Set by the core of the desktop's own PC on an action it asks for itself (a secret's page, a saved login), and never on a
+    /// command it forwards: the desktop runs such an action only with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal: Option<bool>,
 }
 
 /// Params of `host/notification/status` (core → host): none.

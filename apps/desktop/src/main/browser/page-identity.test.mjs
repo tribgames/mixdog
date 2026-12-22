@@ -19,7 +19,6 @@ function fakeGuest(url) {
       return this.url;
     },
     isDestroyed: () => false,
-    isLoadingMainFrame: () => false,
   });
 }
 
@@ -33,6 +32,7 @@ const trackFavicons = (pageUrl) => {
       return 'data:icon';
     },
     thumbnail: async () => null,
+    typed: async () => false,
   });
   return { store, guest, fetched };
 };
@@ -65,55 +65,75 @@ test('nothing but a declared http(s) icon is ever read: no guessed /favicon.ico,
   assert.equal(store.lookup('https://a.test/page').favicon, undefined);
 });
 
+test('an icon that cannot be used leaves its place to the next declared one, within one time limit', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const icons = ['https://a.test/big.svg', 'https://a.test/gone.png', 'https://a.test/favicon.ico', 'https://a.test/4'];
+  for (const [took, asked, favicon] of [
+    [1000, [5000, 4000, 3000], 'data:icon'],
+    [2500, [5000, 2500], undefined],
+  ]) {
+    const store = createBrowserPageIdentityStore();
+    const guest = fakeGuest('https://a.test/page');
+    const calls = [];
+    trackBrowserPageIdentity(guest, store, {
+      favicon: async (url, _page, timeoutMs) => {
+        calls.push([url, timeoutMs]);
+        t.mock.timers.tick(took);
+        if (url === icons[0]) throw new Error('unreadable');
+        return url === icons[2] ? 'data:icon' : null;
+      },
+      thumbnail: async () => null,
+      typed: async () => false,
+    });
+    guest.emit('page-favicon-updated', {}, [icons[0], ...icons]);
+    await settle();
+    assert.deepEqual(
+      calls,
+      asked.map((left, index) => [icons[index], left])
+    );
+    assert.equal(store.lookup('https://a.test/page')?.favicon, favicon);
+  }
+});
+
+test('icons of a page left meanwhile are not read on', async () => {
+  const store = createBrowserPageIdentityStore();
+  const guest = fakeGuest('https://a.test/page');
+  const first = Promise.withResolvers();
+  const calls = [];
+  trackBrowserPageIdentity(guest, store, {
+    favicon: (url) => {
+      calls.push(url);
+      return first.promise;
+    },
+    thumbnail: async () => null,
+    typed: async () => false,
+  });
+  guest.emit('page-favicon-updated', {}, ['https://a.test/1.png', 'https://a.test/2.png']);
+  guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://a.test/next' });
+  first.resolve(null);
+  await settle();
+  assert.deepEqual(calls, ['https://a.test/1.png']);
+});
+
 const pngResponse = (body, init = {}) =>
   new Response(body, { status: 200, headers: { 'content-type': 'image/png', ...init.headers }, ...init });
 
-test('a declared icon loads like a page subresource; redirects stay http(s) and at most three hops', async () => {
+test('a declared icon loads like a page subresource, redirects included, and only from http(s)', async () => {
   const calls = [];
   const fetch = async (url, init) => {
     calls.push([url, init.referrer, init.credentials, init.redirect]);
-    if (url === 'https://github.githubassets.com/favicon.ico') {
-      return new Response(null, { status: 302, headers: { location: 'https://cdn.other.test/fav.png' } });
-    }
-    if (url === 'https://cdn.other.test/fav.png') return pngResponse(new Uint8Array([1, 2, 3]));
-    if (url === 'https://a.test/to-file.ico') {
-      return new Response(null, { status: 301, headers: { location: 'file:///C:/secret.png' } });
-    }
-    if (url === 'https://a.test/to-data.ico') {
-      return new Response(null, { status: 302, headers: { location: 'data:image/png;base64,AAAA' } });
-    }
-    const loop = /^https:\/\/a\.test\/loop(\d+)$/.exec(url);
-    if (loop) {
-      return new Response(null, { status: 302, headers: { location: `/loop${Number(loop[1]) + 1}` } });
-    }
-    throw new Error(`unexpected fetch ${url}`);
+    return pngResponse(new Uint8Array([1, 2, 3]));
   };
   const page = 'https://github.com/page';
   const ok = await fetchDeclaredFavicon(fetch, 'https://github.githubassets.com/favicon.ico', page);
-  assert.deepEqual([...ok.bytes], [1, 2, 3]);
-  assert.equal(ok.type, 'image/png');
-  assert.deepEqual(calls, [
-    ['https://github.githubassets.com/favicon.ico', page, 'include', 'manual'],
-    ['https://cdn.other.test/fav.png', page, 'include', 'manual'],
-  ]);
+  assert.deepEqual([...ok], [1, 2, 3]);
+  assert.deepEqual(calls, [['https://github.githubassets.com/favicon.ico', page, 'include', 'follow']]);
   calls.length = 0;
   for (const url of ['file:///C:/icon.png', 'chrome://favicon/x', 'ftp://a.test/f.ico']) {
     assert.equal(await fetchDeclaredFavicon(fetch, url, page), null);
   }
   assert.equal(await fetchDeclaredFavicon(fetch, 'https://a.test/f.ico', 'file:///C:/page.html'), null);
   assert.deepEqual(calls, []);
-  assert.equal(await fetchDeclaredFavicon(fetch, 'https://a.test/to-file.ico', page), null);
-  assert.equal(await fetchDeclaredFavicon(fetch, 'https://a.test/to-data.ico', page), null);
-  assert.deepEqual(
-    calls.map(([url]) => url),
-    ['https://a.test/to-file.ico', 'https://a.test/to-data.ico']
-  );
-  calls.length = 0;
-  assert.equal(await fetchDeclaredFavicon(fetch, 'https://a.test/loop0', page), null);
-  assert.deepEqual(
-    calls.map(([url]) => url),
-    ['https://a.test/loop0', 'https://a.test/loop1', 'https://a.test/loop2', 'https://a.test/loop3']
-  );
 });
 
 test('an oversized favicon body is aborted mid-stream, and a stalled one times out', async () => {
@@ -214,6 +234,7 @@ test('a guest files its title, icon and screenshot under the address asked for a
       return 'data:icon';
     },
     thumbnail: async () => 'data:shot',
+    typed: async () => false,
   });
   guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://a.test/start' });
   guest.emit('page-title-updated', {}, '  Final  ');
@@ -226,6 +247,142 @@ test('a guest files its title, icon and screenshot under the address asked for a
   assert.deepEqual(fetched, ['https://cdn.other.test/a.ico']);
   for (const url of ['https://a.test/final', 'https://a.test/start']) {
     assert.deepEqual(store.lookup(url), { url, title: 'Final', favicon: 'data:icon', thumbnail: 'data:shot' });
+  }
+});
+
+/** A guest at `https://a.test/`, whose pictures `shoot` takes, over a store that deletes what it is told to. */
+function pictured(t, shoot = async () => 'data:shot') {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const removed = [];
+  const store = createBrowserPageIdentityStore({
+    thumbnails: { put: (_key, data) => data, remove: (picture) => removed.push(picture) },
+  });
+  const guest = fakeGuest('https://a.test/');
+  const page = { store, guest, removed, shots: 0, typed: false };
+  page.pictures = trackBrowserPageIdentity(guest, store, {
+    favicon: async () => null,
+    thumbnail: () => {
+      page.shots += 1;
+      return shoot(page.shots);
+    },
+    typed: async () => page.typed,
+  });
+  page.navigate = (url) => {
+    guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url });
+    guest.url = url;
+    guest.emit('did-navigate');
+    guest.emit('dom-ready');
+  };
+  page.wait = async () => {
+    t.mock.timers.tick(1000);
+    await settle();
+  };
+  page.picture = (url = 'https://a.test/') => store.lookup(url)?.thumbnail;
+  return page;
+}
+
+test('a load that never stops is pictured from its document, and again if it stops after all', async (t) => {
+  const page = pictured(t, async (shot) => `data:shot-${shot}`);
+  page.navigate('https://a.test/');
+  await page.wait();
+  assert.equal(page.picture(), 'data:shot-1');
+  page.guest.emit('did-stop-loading');
+  await page.wait();
+  assert.equal(page.picture(), 'data:shot-2');
+});
+
+test('a picture the page could not give is taken as it paints next, and then no more', async (t) => {
+  const page = pictured(t, async (shot) => {
+    if (shot < 3) throw new Error('UnknownVizError');
+    return 'data:shot';
+  });
+  page.navigate('https://a.test/');
+  page.pictures.painting();
+  await page.wait();
+  assert.equal(page.shots, 1, 'one timer, whatever asks');
+  await page.wait();
+  assert.equal(page.shots, 1, 'nothing polls');
+  for (const shots of [2, 3, 3]) {
+    page.pictures.painting();
+    await page.wait();
+    assert.equal(page.shots, shots);
+  }
+  assert.equal(page.picture(), 'data:shot');
+});
+
+test('a page that may not be pictured is not asked again each time it paints', async (t) => {
+  const page = pictured(t, async () => false);
+  page.navigate('https://a.test/');
+  await page.wait();
+  for (let shown = 0; shown < 3; shown++) {
+    page.pictures.painting();
+    await page.wait();
+  }
+  assert.equal(page.shots, 1);
+  assert.equal(page.picture(), undefined);
+});
+
+test('a slow picture of the document gives way to the one taken after it', async (t) => {
+  for (const late of ['data:early', null]) {
+    await t.test(`late: ${late}`, async (t) => {
+      const early = Promise.withResolvers();
+      const page = pictured(t, (shot) => (shot === 1 ? early.promise : Promise.resolve('data:settled')));
+      page.navigate('https://a.test/');
+      await page.wait();
+      page.guest.emit('did-stop-loading');
+      await page.wait();
+      early.resolve(late);
+      await settle();
+      assert.equal(page.picture(), 'data:settled');
+      page.pictures.painting();
+      await page.wait();
+      assert.equal(page.shots, 2, 'nothing is owed');
+    });
+  }
+});
+
+test('no picture is made of a page the user has, nor later of what it showed them', async (t) => {
+  const page = pictured(t);
+  page.navigate('https://a.test/');
+  const release = page.pictures.handOver();
+  await page.wait();
+  page.navigate('https://a.test/password');
+  await page.wait();
+  release();
+  page.guest.emit('did-stop-loading');
+  page.pictures.painting();
+  await page.wait();
+  assert.equal(page.shots, 0);
+  page.navigate('https://a.test/home');
+  await page.wait();
+  assert.deepEqual([page.picture(), page.picture('https://a.test/password')], [undefined, undefined]);
+  assert.equal(page.picture('https://a.test/home'), 'data:shot');
+});
+
+test('a picture still being taken as the page is handed over is dropped', async (t) => {
+  const shot = Promise.withResolvers();
+  const page = pictured(t, () => shot.promise);
+  page.navigate('https://a.test/');
+  await page.wait();
+  page.pictures.handOver()();
+  shot.resolve('data:shot');
+  await settle();
+  assert.equal(page.shots, 1);
+  assert.equal(page.picture(), undefined);
+});
+
+test('a picture kept just before is deleted when something is typed in the page handed over', async (t) => {
+  for (const typed of [false, true]) {
+    await t.test(`typed: ${typed}`, async (t) => {
+      const page = pictured(t);
+      page.navigate('https://a.test/');
+      await page.wait();
+      page.typed = typed;
+      page.pictures.handOver();
+      await settle();
+      assert.equal(page.picture(), typed ? undefined : 'data:shot');
+      assert.deepEqual(page.removed, typed ? ['data:shot'] : []);
+    });
   }
 });
 

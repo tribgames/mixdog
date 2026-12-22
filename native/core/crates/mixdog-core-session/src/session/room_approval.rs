@@ -33,7 +33,9 @@ use mixdog_tools::policy::offer::Caller;
 use mixdog_tools::policy::offer::Card;
 use mixdog_tools::policy::offer::offered_scopes;
 use mixdog_tools::policy::offer::row_fields;
+use mixdog_tools::state::handoff::SIGN_IN_FORMS;
 use mixdog_tools::state::handoff::login_page_url;
+use mixdog_tools::state::handoff::safe_browser_page_url;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -47,7 +49,6 @@ type Obj = Map<String, Value>;
 const HUMAN_REQUEST_KINDS: [&str; 6] = ["approval", "outbound", "secret", "takeover", "permission", "connector"];
 const CONNECTOR_WIDEN_LEVELS: [&str; 2] = ["needs_approval", "auto"];
 const CONNECTOR_LEVELS: [&str; 3] = ["disabled", "needs_approval", "auto"];
-const SECRET_FORMS: [&str; 4] = ["login", "password", "new-password", "otp"];
 const DETAIL_FIELDS: [&str; 11] = ["to", "cc", "subject", "merchant", "amount", "currency", "recurrence", "count", "size", "messages", "more"];
 const TEXT_LIMIT: usize = 200;
 const PAYLOAD_LIMIT: usize = 40_000;
@@ -100,18 +101,6 @@ fn sanitize_snapshot(value: Option<&Value>) -> Option<Value> {
         }
     }
     Some(Value::Object(out))
-}
-
-fn safe_browser_page_url(value: Option<&Value>) -> Option<String> {
-    let raw = value?.as_str()?.trim();
-    if raw.is_empty() || raw.len() > 2048 {
-        return None;
-    }
-    let parsed = url::Url::parse(raw).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
-        return None;
-    }
-    Some(parsed.as_str().to_owned())
 }
 
 fn add_page_card_fields(src: &Value, dst: &mut Obj) {
@@ -294,7 +283,7 @@ fn add_secret_fields(input: &Obj, fields: &mut Obj) {
         Some(Value::String(url)) => login_page_url(url).map(|page| page.origin).unwrap_or_default(),
         _ => String::new(),
     };
-    let form = secret.get("form").and_then(Value::as_str).filter(|f| SECRET_FORMS.contains(f)).unwrap_or_default().to_owned();
+    let form = secret.get("form").and_then(Value::as_str).filter(|f| SIGN_IN_FORMS.contains(f)).unwrap_or_default().to_owned();
     let length = secret.get("length").and_then(Value::as_u64).filter(|n| *n > 0);
     let surface = if secret.get("surface").and_then(Value::as_str) == Some("computer") { "computer" } else { "browser" };
     let (target, field) = (text(secret.get("target"), TEXT_LIMIT), text(secret.get("field"), TEXT_LIMIT));
@@ -313,6 +302,13 @@ fn add_secret_fields(input: &Obj, fields: &mut Obj) {
         shown.insert("length".into(), json!(length));
     }
     if surface == "browser" {
+        let tab = token(secret.get("tab"), 64);
+        if !tab.is_empty() {
+            shown.insert("tab".into(), json!(tab));
+        }
+        if let Some(page) = secret.get("url").and_then(Value::as_str).and_then(login_page_url) {
+            shown.insert("url".into(), json!(page.url));
+        }
         add_page_card_fields(&secret, &mut shown);
     }
     fields.insert("secret".into(), Value::Object(shown));
@@ -366,6 +362,11 @@ fn add_takeover_fields(input: &Obj, fields: &mut Obj) {
         shown.insert("purpose".into(), json!("login"));
         shown.insert("url".into(), json!(page.url));
         shown.insert("origin".into(), json!(page.origin));
+        for flag in ["opened", "suppressNotify"] {
+            if takeover.get(flag) == Some(&Value::Bool(true)) {
+                shown.insert(flag.into(), json!(true));
+            }
+        }
     } else if surface == "browser"
         && let Some(url) = safe_browser_page_url(takeover.get("url"))
     {

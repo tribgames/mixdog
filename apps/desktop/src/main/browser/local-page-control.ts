@@ -46,8 +46,10 @@ export function createBrowserLocalPageControl(options: {
     const engine = options.engine?.isEngineMode() ? options.engine.leases : undefined;
     const pageId = state.pageId(guest);
     const command = { action: 'remote_control', session_id: owner, tab: pageId };
-    if (input.type !== 'resize' && !(input.type === 'pointer' && input.phase === 'mouseMoved' && input.buttons === 0))
-      options.retainGuest(guest);
+    const hover = input.type === 'pointer' && input.phase === 'mouseMoved' && input.buttons === 0;
+    if (input.type !== 'resize' && !hover) options.retainGuest(guest);
+    const looks = hover || input.type === 'wheel' || browserInputPresentation(input);
+    if (!looks && !isSessionTabControl(input)) state.personActed(guest);
     if (browserInputImmediate(input)) {
       if (input.type === 'answer-dialog' || input.type === 'choose-files') {
         const release = engine ? engine.hold(pageId, userInputReason(input)) : queue.holdLocal(command);

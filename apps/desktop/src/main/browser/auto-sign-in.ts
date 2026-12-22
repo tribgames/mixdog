@@ -188,14 +188,14 @@ const signedInOn = (now: SignInState, url: string): boolean =>
 export interface BrowserAutoSignInDeps {
   /** The `browserAutoSignIn` setting. */
   enabled: () => boolean;
-  /** Saved logins for exactly `url`'s HTTPS origin (masked labels only), the
+  /** Saved logins for `url`'s HTTPS site (masked labels only), the
    *  one to use first: the account whose username is the identifier already
    *  `prefilled` on the page, then the one last used for the site, then the
    *  most recently saved (credential-vault.ts preferredAccountsFor). A head
    *  marked `ambiguous` is not a choice: the identifier fits several logins
    *  that differ only by case, and the sign-in is handed to the user. */
   suggestions: (url: string, prefilled?: string) => Promise<VaultSignInAccount[]>;
-  /** Hands the stored login `id` for `url`'s origin to `use`, never anywhere else. */
+  /** Hands the stored login `id` for `url`'s site to `use`, never anywhere else. */
   withCredential: <T>(
     url: string,
     id: string,
@@ -464,7 +464,7 @@ type SignInWaits = ReturnType<typeof createSignInWaits>;
  *  when it is an HTTPS address; '' for any other, or for an unparseable one.
  *  A secret or saved login is handed to an https page only, with no loopback
  *  exception (the vault keeps logins the same way: credential-vault.ts
- *  secureOrigin). */
+ *  exactOrigin). */
 export function httpsOrigin(url: string): string {
   try {
     const parsed = new URL(url);

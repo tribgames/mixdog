@@ -548,7 +548,12 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
       const asked = pendingApprovals().find((candidate) => {
         const { id: requestId, params } = candidate as { id: string | number; params?: { card?: { id?: unknown } } };
         const named = String(requestId) === id || params?.card?.id === id;
-        return named && approvalSurface(candidate as Parameters<typeof approvalSurface>[0]) === sessionId;
+        // A sub-agent's or room member's request is answered from the chat that shows it or from the thread that asked.
+        return (
+          named &&
+          ((params as { threadId?: unknown } | undefined)?.threadId === sessionId ||
+            approvalSurface(candidate as Parameters<typeof approvalSurface>[0]) === sessionId)
+        );
       }) as { id: string | number; params: { threadId: string } } | undefined;
       if (!asked) return false;
       const { device: _device, ...answer } = decision;
