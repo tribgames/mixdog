@@ -4,7 +4,7 @@ import { createChatAdapter } from './remote-protocol-chat.ts';
 import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
-import { summariesOfThreadRows } from '../main/protocol/thread-rows.ts';
+import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
 import { normalizedProviderModels } from '../main/desktop-support.ts';
 import { createRemoteSessionInbox } from './remote-session-inbox.ts';
 
@@ -37,7 +37,7 @@ test("a fresh recovery publishes the phone client's current projection to the pa
       };
     },
     remoteSession: () => undefined,
-    roster: { summaries: (rows) => summariesOfThreadRows(rows) },
+    roster: { summaries: createThreadRowSummaries() },
   });
   const host = { ctx, client: () => client, declareLane() {} };
   const seen = [];

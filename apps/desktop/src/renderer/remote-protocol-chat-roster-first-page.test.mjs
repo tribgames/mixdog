@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatAdapter } from './remote-protocol-chat.ts';
-import { summariesOfThreadRows } from '../main/protocol/thread-rows.ts';
+import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
 import { isPartialCatalog, withPartialCatalogRows } from '../shared/session-catalog.ts';
 // ── the phone paints its list from the first page ────────────────────────────────────────────────────────────────────────────────────
 test('the phone is answered with the first page of the list at once; the rest is read behind it and published whole, each session once, in order', async () => {
@@ -36,7 +36,7 @@ test('the phone is answered with the first page of the list at once; the rest is
   const adapter = createChatAdapter({
     sharedFor: () => ({}),
     remoteSession: () => undefined,
-    roster: { summaries: (r) => summariesOfThreadRows(r) },
+    roster: { summaries: createThreadRowSummaries() },
   });
   const host = {
     ctx: { sessionsCatalog: { publish: (r) => published.push(r.map((s) => s.id)) } },
@@ -102,7 +102,7 @@ test('a walk that fails after the first page ends in an error for the next read,
   const adapter = createChatAdapter({
     sharedFor: () => ({}),
     remoteSession: () => undefined,
-    roster: { summaries: (r) => summariesOfThreadRows(r) },
+    roster: { summaries: createThreadRowSummaries() },
   });
   const host = {
     ctx: { sessionsCatalog: { publish: (r) => published.push(r.map((s) => s.id)) } },

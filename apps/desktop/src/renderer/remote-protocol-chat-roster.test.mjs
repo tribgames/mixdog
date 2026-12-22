@@ -6,7 +6,7 @@ import { rowsEqual } from './remote-roster-feed.ts';
 import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
-import { createThreadRowSummaries, summariesOfThreadRows } from '../main/protocol/thread-rows.ts';
+import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
 import { normalizedProviderModels } from '../main/desktop-support.ts';
 import { remoteToolOutput } from '../main/remote-transcript.ts';
 import { createProtocolRouter } from './remote-shim-protocol.ts';
@@ -214,7 +214,7 @@ async function writtenThrough(wire = (adapter) => adapter) {
       return { ...sharedOf(handed), remoteToolOutput };
     },
     remoteSession: () => undefined,
-    roster: { summaries: (rows) => summariesOfThreadRows(rows) },
+    roster: { summaries: createThreadRowSummaries() },
   });
   const host = { ctx: { sessionsCatalog: { publish() {} } }, client: () => client, declareLane() {} };
   const router = createProtocolRouter([wire(adapter, client)], {
@@ -277,7 +277,7 @@ test("getSnapshot is null until a start, then the start's blank snapshot with th
   const adapter = createChatAdapter({
     sharedFor: sharedOf,
     remoteSession: () => remote,
-    roster: { summaries: (rows) => summariesOfThreadRows(rows) },
+    roster: { summaries: createThreadRowSummaries() },
   });
   const host = { ctx: { sessionsCatalog: { publish() {} } }, client: () => client, declareLane() {} };
   assert.equal(await adapter.calls.getSnapshot([], host), null, 'no shell before a start');
@@ -309,7 +309,7 @@ test("a pool the core publishes as a stub is read through the router: listAgentP
   const adapter = createChatAdapter({
     sharedFor: sharedOf,
     remoteSession: () => undefined,
-    roster: { summaries: (list) => summariesOfThreadRows(list) },
+    roster: { summaries: createThreadRowSummaries() },
   });
   const host = { ctx: { sessionsCatalog: { publish() {} } }, client: () => client, declareLane() {} };
   const router = createProtocolRouter([adapter], {

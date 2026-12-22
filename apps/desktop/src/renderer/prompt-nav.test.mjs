@@ -539,6 +539,35 @@ test('a blank row is not measured as the gutter, and a skin change measures it a
   }
 });
 
+test('only the root attributes that move the gutter measure it again', async () => {
+  const root = document.documentElement;
+  const reply = drawnRow(1, 'AssistantPart');
+  let reads = 0;
+  const nav = await mount(turns(5), {
+    before: ({ view, space }) => {
+      view.getBoundingClientRect = () => rect(0);
+      reply.getBoundingClientRect = () => {
+        reads++;
+        return rect(0);
+      };
+      space.append(reply);
+    },
+  });
+  const readsOf = async (write) => {
+    reads = 0;
+    await act(async () => write());
+    return reads;
+  };
+  try {
+    assert.equal(await readsOf(() => root.setAttribute('data-mixdog-motion', 'paused')), 0);
+    assert.equal(await readsOf(() => root.setAttribute('data-mixdog-mobile-tabs', '')), 1);
+    assert.equal(await readsOf(() => root.style.setProperty('--mx-scrollbar-gutter', '0px')), 1);
+  } finally {
+    for (const name of ['data-mixdog-motion', 'data-mixdog-mobile-tabs', 'style']) root.removeAttribute(name);
+    await nav.unmount();
+  }
+});
+
 test('a layout switched to before any of its rows is drawn is measured on the first one drawn', async (t) => {
   const resized = [];
   const Observer = globalThis.ResizeObserver;

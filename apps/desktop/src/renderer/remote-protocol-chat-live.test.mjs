@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRosterFeed } from './remote-protocol-chat.ts';
-import { summariesOfThreadRows } from '../main/protocol/thread-rows.ts';
+import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
 import { verifiedFixture } from './remote-protocol-chat-fixtures.mjs';
 
 const live = verifiedFixture('live').recordings[0];
@@ -31,7 +31,7 @@ function feedOver(listing) {
   // The feed's catalog clock, moved by the test: `refresh()` runs the refresh its edges set.
   const due = [];
   const feed = createRosterFeed({
-    summaries: (rows) => summariesOfThreadRows(rows),
+    summaries: createThreadRowSummaries(),
     publish: (rows) => {
       published.push(plain(rows));
       for (const resolve of waiting.splice(0)) resolve();
@@ -80,7 +80,7 @@ live.steps.forEach((step, at) => {
     for (const edge of step.edges) r.edge(edge);
     r.refresh();
     const last = r.published.at(-1) ?? attached;
-    assert.deepEqual(last, plain(summariesOfThreadRows(plain(step.listed.data))));
+    assert.deepEqual(last, plain(createThreadRowSummaries()(plain(step.listed.data))));
   });
 });
 

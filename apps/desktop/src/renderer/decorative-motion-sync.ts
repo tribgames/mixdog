@@ -9,7 +9,6 @@ export const DECORATIVE_LOOPS: ReadonlySet<string> = new Set([
   'text-shimmer-window-copy',
   'spin',
   'composer-island-pulse',
-  'mx-bot-sent-pulse',
   'turn-status-dot-hop',
   'mx-chat-typing',
   'mx-list-typing',

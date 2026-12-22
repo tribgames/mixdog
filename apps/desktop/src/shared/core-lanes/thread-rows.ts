@@ -1,4 +1,4 @@
-import { desktopSessionSummaries, readWithIds, type RowLineage, rowLineage, sessionSummaryOf } from '../desktop-state';
+import { readWithIds, type RowLineage, rowLineage, sessionSummaryOf } from '../desktop-state';
 import type { DesktopSessionSummary } from '../contract';
 import { cleanIncomingTail } from '../incoming-tail';
 
@@ -50,23 +50,7 @@ const withCoreFields = (summary: DesktopSessionSummary, core: ThreadRow): Deskto
   } as DesktopSessionSummary;
 };
 
-export function summariesOfThreadRows(
-  rows: ReadonlyArray<ThreadRow>,
-  titles: Readonly<Record<string, string>> = {},
-  names: Readonly<Record<string, string>> = {},
-  taskWorkspace = ''
-): DesktopSessionSummary[] {
-  const byId = new Map<string, ThreadRow>();
-  for (const row of rows) byId.set(String(row.id ?? ''), row);
-  const summaries = desktopSessionSummaries(rows, titles, names, taskWorkspace, projectionInputOf);
-  for (let i = 0; i < summaries.length; i += 1) {
-    const summary = summaries[i];
-    summaries[i] = withCoreFields(summary, byId.get(summary.id) ?? {});
-  }
-  return summaries;
-}
-
-/** `summariesOfThreadRows` for a list read again after each change: a row object seen before keeps its summary object while
+/** The sidebar summaries of a list read again after each change: a row object seen before keeps its summary object while
  *  the session it is read with stays the same. The core's rows are replaced when they change, never written to; each id
  *  is in the list once. */
 export function createThreadRowSummaries(): (rows: ReadonlyArray<ThreadRow>) => DesktopSessionSummary[] {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { desktopSessionSummaries } from '../desktop-state.ts';
-import { createThreadRowSummaries, summariesOfThreadRows } from './thread-rows.ts';
+import { createThreadRowSummaries } from './thread-rows.ts';
 
 const row = (id, extra) => ({
   id,
@@ -18,7 +18,7 @@ const row = (id, extra) => ({
 });
 
 test('a stored classification of a core row is kept', () => {
-  const [task, project] = summariesOfThreadRows([
+  const [task, project] = createThreadRowSummaries()([
     row('t_task', { cwd: 'C:\\Repo', classification: 'task' }),
     row('t_project', { cwd: 'C:\\Repo', classification: 'project', projectPath: 'C:\\Repo' }),
   ]);
@@ -29,7 +29,7 @@ test('a stored classification of a core row is kept', () => {
 });
 
 test("an agent's worker session keeps the mark the sidebar hides it by, as a stored row gives it", () => {
-  const [lead, worker] = summariesOfThreadRows([
+  const [lead, worker] = createThreadRowSummaries()([
     row('t_lead', { cwd: 'C:\\Repo', classification: 'project', projectPath: 'C:\\Repo' }),
     row('t_worker', { cwd: 'C:\\Repo', classification: 'project', projectPath: 'C:\\Repo', agentSession: true }),
   ]);
@@ -58,19 +58,13 @@ test("an agent's worker session keeps the mark the sidebar hides it by, as a sto
 });
 
 test('a core row with no stored classification falls back to its folder', () => {
-  const folder = 'C:\\Users\\me\\AppData\\Roaming\\Mixdog\\workspace\\unclassified';
-  const [inTasks, inProject] = summariesOfThreadRows(
-    [row('t_a', { cwd: folder }), row('t_b', { cwd: 'C:\\Repo' })],
-    {},
-    {},
-    folder
-  );
+  const [inTasks, inProject] = createThreadRowSummaries()([row('t_a', { cwd: '' }), row('t_b', { cwd: 'C:\\Repo' })]);
   assert.equal(inTasks.classification, 'task');
   assert.equal(inProject.classification, 'project');
   assert.equal(inProject.projectPath, 'C:\\Repo');
   // The same rows as Node holds them (no `desktopSession`) classify identically.
   const held = (id, cwd) => ({ ...row(id, { cwd }), classification: undefined });
-  const node = desktopSessionSummaries([held('t_a', folder), held('t_b', 'C:\\Repo')], {}, {}, folder);
+  const node = desktopSessionSummaries([held('t_a', ''), held('t_b', 'C:\\Repo')]);
   assert.deepEqual(
     [inTasks, inProject].map((summary) => [summary.classification, summary.projectPath]),
     node.map((summary) => [summary.classification, summary.projectPath])
@@ -78,7 +72,7 @@ test('a core row with no stored classification falls back to its folder', () => 
 });
 
 test('a core row keeps its incoming tail, so an unread pill counts the messages past the cursor', () => {
-  const [kept, none] = summariesOfThreadRows([
+  const [kept, none] = createThreadRowSummaries()([
     row('t_home', { readMessageCount: 2, incomingTail: [3, 5, 7, 'x', -1] }),
     row('t_plain', {}),
   ]);
@@ -111,7 +105,7 @@ test('a kept summary follows the rows it is read with: always what a fresh read 
   ];
   const seen = lists.map((list) => {
     const kept = summaries(list);
-    assert.deepEqual(kept, summariesOfThreadRows(list));
+    assert.deepEqual(kept, createThreadRowSummaries()(list));
     return readWith(kept);
   });
   assert.equal(seen[0].t_grandchild, undefined);

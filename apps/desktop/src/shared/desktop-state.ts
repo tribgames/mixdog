@@ -300,13 +300,12 @@ export function desktopSessionSummaries(
   names: Readonly<Record<string, string>> = {},
   /** The host's exact task workspace path: what a legacy row (no stored
    *  classification) running there is classified a task by. */
-  taskWorkspace = '',
-  projectionInput?: (row: SessionRow) => SessionRow
+  taskWorkspace = ''
 ): DesktopSessionSummary[] {
   const readWith = readWithIds(rows.map(rowLineage));
   const summaries: DesktopSessionSummary[] = [];
   for (const row of rows) {
-    const summary = sessionSummaryOf(projectionInput ? projectionInput(row) : row, readWith, titles, names, taskWorkspace);
+    const summary = sessionSummaryOf(row, readWith, titles, names, taskWorkspace);
     if (summary) summaries.push(summary);
   }
   return summaries;

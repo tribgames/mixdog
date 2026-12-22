@@ -64,6 +64,9 @@ const RAIL_GUTTER = 36;
 const COLUMN_ROWS = ['AssistantPart', 'UserMessage']
   .map((tag) => `${ROW}[data-tag="${tag}"]:not([data-blank="true"])`)
   .join(', ');
+/** On the root: what moves the gutter without a resize. A skin (33-skin.css) and the phone layout (07-mobile-chrome.css)
+ *  set the rows' inset; the scrollbar reserve the column is centred with is inline (scrollbar-metrics.ts). */
+const GUTTER_ATTRIBUTES = ['data-mixdog-skin', 'data-mixdog-mobile-tabs', 'style'];
 
 /** Alt+Up / Alt+Down (Cmd+Option on macOS): the previous or next prompt. */
 export function promptStepOf(event: KeyboardEvent, isMac = IS_MAC): -1 | 0 | 1 {
@@ -478,9 +481,8 @@ function PromptRail(props: PromptNavProps) {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(view);
-    // A skin or theme changes the gutter without a resize.
     const look = new MutationObserver(measure);
-    look.observe(view.ownerDocument.documentElement, { attributes: true });
+    look.observe(view.ownerDocument.documentElement, { attributeFilter: GUTTER_ATTRIBUTES });
     return () => {
       drawn.disconnect();
       observer.disconnect();

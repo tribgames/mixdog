@@ -530,13 +530,14 @@ html[data-pet-over-transcript] .live-activity-tokens {
 /* Loops nobody can see hold still (a loop off screen or under an opaque pane
    still costs a composited frame per step), each signal an exact fact the
    app already has: a transcript row outside the virtualizer's visible range
-   (12-transcript.css also holds the mark there), a conversation parked under
+   (per row: one still on screen keeps all its loops), a conversation parked under
    a utility tab, a retained pane surface, a dock pane that is not the open
    dock's active view, the phone's conversation and title under an opaque
    full-screen layer (conversation-cover.ts). The spinners, dots and pulses also hold with a hidden
    document (the mark drops to its static pose above). The session rail's
    agent dots are pseudo-elements, which :is() cannot hold. */
 :is(
+    .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
     .utility-dock-pane[data-surface-active="false"],
