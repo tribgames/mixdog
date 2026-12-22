@@ -1,5 +1,5 @@
 //! Parity tests of `src/headless-exec.test.mjs` on a scripted core: exit codes, outputs, the usage
-//! document, the re-ask on completions, the ordered shutdown and the removal of the root. The
+//! document, the turns background completions start, the ordered shutdown and the removal of the root. The
 //! JSON lifecycle and the usage document are compared with what Node wrote (`tests/goldens`).
 #![allow(clippy::disallowed_methods, reason = "the tests inspect the files the exec writes and removes")]
 
@@ -39,6 +39,7 @@ use super::seams::CoreLauncher;
 use super::seams::CoreSession;
 
 mod acp_tests;
+mod background_tests;
 mod profile_tests;
 
 const T: i64 = 1_700_000_000_000;
@@ -87,7 +88,11 @@ fn item(method: &str, item: Value) -> RpcNotification {
 }
 
 fn assistant(text: &str) -> RpcNotification {
-    item("item/completed", json!({ "type": "agentMessage", "id": "m", "text": text }))
+    said(&format!("m {text}"), text)
+}
+
+fn said(id: &str, text: &str) -> RpcNotification {
+    item("item/completed", json!({ "type": "agentMessage", "id": id, "text": text }))
 }
 
 fn reasoning(text: &str) -> RpcNotification {
@@ -133,6 +138,10 @@ fn turn_done(status: &str, error: Option<&str>, stop: Option<&str>, termination:
         turn["terminationReason"] = json!(termination);
     }
     notif("turn/completed", json!({ "threadId": "t", "turn": turn }))
+}
+
+fn turn_started() -> RpcNotification {
+    notif("turn/started", json!({ "threadId": "t", "turn": { "id": "turn_2", "status": "inProgress" } }))
 }
 
 fn completed() -> RpcNotification {
@@ -430,35 +439,6 @@ async fn usage_is_on_disk_before_the_next_response_arrives() {
     assert_eq!(mid["totals"], json!({ "inputTokens": 9, "cacheTokens": 4, "cacheWriteTokens": 2, "outputTokens": 6, "toolCallCountApprox": 0 }));
 }
 
-#[tokio::test]
-async fn an_arrived_completion_gets_one_follow_up_ask_and_nothing_is_waited_for() {
-    for late in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let first = if late {
-            vec![assistant("task started"), completed(), completion("background task completed", "completed")]
-        } else {
-            vec![completion("background task completed", "completed"), assistant("task started"), completed()]
-        };
-        let launcher = FakeLauncher::new("sess_drain", vec![Turn::Events(first), Turn::Events(vec![assistant("final result"), completed()])]);
-        let mut opts = options(dir.path());
-        opts.message = "start the long task".into();
-        let (code, sink) = run_with(opts, &launcher, dir.path(), never()).await;
-
-        assert_eq!(code, 0, "late={late}");
-        assert_eq!(sink.stderr(), Vec::<String>::new());
-        assert_eq!(launcher.prompts(), ["start the long task", ""], "late={late}");
-        assert_eq!(sink.stdout(), ["final result\n"]);
-    }
-}
-
-#[tokio::test]
-async fn a_progress_notification_is_not_a_completion() {
-    let dir = tempfile::tempdir().unwrap();
-    let launcher = FakeLauncher::new("sess_progress", vec![Turn::Events(vec![completion("still running", "progress"), assistant("ok"), completed()])]);
-    let (code, _) = run_with(options(dir.path()), &launcher, dir.path(), never()).await;
-    assert_eq!((code, launcher.prompts()), (0, vec!["fix it".to_owned()]));
-}
-
 /// The session's runtime section with its turn loop: `Some` while background work the session launched holds it open.
 fn turn_loop(open: Option<Value>) -> RpcNotification {
     let mut value = json!({ "busy": false });
@@ -468,37 +448,104 @@ fn turn_loop(open: Option<Value>) -> RpcNotification {
     notif("thread/runtime/updated", json!({ "threadId": "t", "value": value }))
 }
 
-/// A turn that leaves background work running ends without ending the run: the run waits on the feed, a check-in and each
-/// completion that arrive meanwhile get one follow-up ask each, and the run ends once the turn loop closes.
-#[tokio::test]
-async fn the_run_waits_for_its_background_work_and_asks_once_per_completion_and_check_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let open = || turn_loop(Some(json!({ "startedAt": T, "turnId": "turn_1", "running": 1, "queued": 0, "shells": 1, "reports": 0 })));
-    let launcher = FakeLauncher::new(
-        "sess_waits",
-        vec![
-            Turn::Paced(vec![
-                Paced::Send(open()),
-                Paced::Send(assistant("started the build and a reviewer")),
-                Paced::Send(completed()),
-                Paced::Send(completion("Check-in, not a completion: background shell task task-b1 wrote no output for 5m", "check-in")),
-            ]),
-            Turn::Paced(vec![
-                Paced::Send(assistant("the build is progressing")),
-                Paced::Send(completed()),
-                Paced::Send(completion("background task completed", "completed")),
-            ]),
-            Turn::Events(vec![assistant("final result"), completed(), turn_loop(None)]),
-        ],
-    );
-    let mut opts = options(dir.path());
-    opts.message = "build and review".into();
-    let (code, sink) = run_with(opts, &launcher, dir.path(), never()).await;
+fn open_loop() -> RpcNotification {
+    turn_loop(Some(json!({ "startedAt": T, "turnId": "turn_1", "running": 1, "queued": 0, "shells": 1, "reports": 0 })))
+}
 
-    assert_eq!(code, 0, "{:?}", sink.stderr());
-    assert_eq!(sink.stderr(), Vec::<String>::new());
-    assert_eq!(launcher.prompts(), ["build and review", "", ""]);
-    assert_eq!(sink.stdout(), ["final result\n"]);
+/// A turn that leaves background work running ends without ending the run: the core starts a turn for what that work delivers,
+/// and the last one's text is the answer. The run asks only once, and the loop closing before that turn's own end, as the core
+/// reports it, does not end the run early.
+#[tokio::test]
+async fn the_run_follows_the_turns_its_background_work_starts_to_the_last_answer() {
+    for (paced, json) in [(false, false), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let events = vec![
+            open_loop(),
+            assistant("started the build and a reviewer"),
+            completed(),
+            turn_started(),
+            assistant("the build is progressing"),
+            completed(),
+            turn_started(),
+            turn_loop(None),
+            assistant("final result"),
+            turn_done("completed", None, Some("end_turn"), None),
+        ];
+        let turn = if paced { Turn::Paced(events.into_iter().map(Paced::Send).collect()) } else { Turn::Events(events) };
+        let launcher = FakeLauncher::new("sess_waits", vec![turn]);
+        let mut opts = options(dir.path());
+        opts.message = "build and review".into();
+        opts.json = json;
+        let (code, sink) = run_with(opts, &launcher, dir.path(), never()).await;
+
+        assert_eq!((code, sink.stderr()), (0, Vec::<String>::new()), "paced={paced} json={json}");
+        assert_eq!(launcher.prompts(), ["build and review"], "paced={paced} json={json}");
+        if json {
+            let events = json_lines(&sink);
+            let ends = ends(&events);
+            assert_eq!(types(&ends), ["turn.completed", "result"]);
+            assert_eq!((&ends[1]["result"], &ends[1]["stop_reason"]), (&json!("final result"), &json!("end_turn")));
+        } else {
+            assert_eq!(sink.stdout(), ["final result\n"], "paced={paced}");
+        }
+    }
+}
+
+/// The feed completes a text shown before a tool call twice under its id: as the call starts, and again as its reply's record
+/// commits. Each message is printed once, in its place, a follow-up turn's too, and the last one is the answer; another message
+/// of the same words is one of its own.
+#[tokio::test]
+async fn a_message_completed_again_with_its_record_is_printed_once_in_its_place() {
+    for json in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let done = |call: &str| tool_done(call, "shell", json!({}), "ok", Value::Null);
+        let events = vec![
+            open_loop(),
+            said("a", "Looking first.\n\n"),
+            tool_started("call_1", "shell", json!({})),
+            said("a", "Looking first."),
+            done("call_1"),
+            said("b", "Started."),
+            completed(),
+            turn_started(),
+            turn_loop(None),
+            said("c", "Started."),
+            tool_started("call_2", "shell", json!({})),
+            said("c", "Started."),
+            done("call_2"),
+            said("d", "All built."),
+            completed(),
+        ];
+        let launcher = FakeLauncher::new("sess_once", vec![Turn::Paced(events.into_iter().map(Paced::Send).collect())]);
+        let mut opts = options(dir.path());
+        opts.json = json;
+        let (code, sink) = run_with(opts, &launcher, dir.path(), never()).await;
+        assert_eq!((code, sink.stderr()), (0, Vec::<String>::new()));
+        if !json {
+            assert_eq!(sink.stdout(), ["All built.\n"]);
+            continue;
+        }
+        let events = json_lines(&sink);
+        let items: Vec<&str> = events
+            .iter()
+            .filter(|event| event["type"] == "item.started" || event["type"] == "item.completed")
+            .map(|event| event["item"]["text"].as_str().or(event["item"]["status"].as_str()).unwrap())
+            .collect();
+        assert_eq!(items, ["Looking first.", "in_progress", "completed", "Started.", "Started.", "in_progress", "completed", "All built."]);
+        assert_eq!(events.last().unwrap()["result"], "All built.");
+    }
+}
+
+/// A follow-up turn that fails or is interrupted fails the run: the earlier answer is not passed off as its result.
+#[tokio::test]
+async fn a_follow_up_turn_that_does_not_complete_fails_the_run() {
+    for (status, error, reason) in [("failed", Some("boom"), "mixdog: boom\n"), ("interrupted", None, "mixdog: the turn was interrupted\n")] {
+        let dir = tempfile::tempdir().unwrap();
+        let turn = [open_loop(), assistant("started"), completed(), turn_started(), turn_loop(None), turn_done(status, error, None, None)];
+        let launcher = FakeLauncher::new("sess_follow_up_failure", vec![Turn::Paced(turn.into_iter().map(Paced::Send).collect())]);
+        let (code, sink) = run_with(options(dir.path()), &launcher, dir.path(), never()).await;
+        assert_eq!((code, sink.stdout(), sink.stderr()), (1, Vec::<String>::new(), vec![reason.to_owned()]), "{status}");
+    }
 }
 
 /// Background work still running at the ceiling is not waited for any longer: the run says what still runs, exits with the
@@ -1206,7 +1253,6 @@ async fn one_implicit_session_answers_on_a_headless_thread() {
                 "toolMode": "full",
                 "approvalMode": "implicit",
                 "disallowDelegation": true,
-                "autoWakeCompletions": false,
                 "webSearch": false,
                 "memory": false,
             },
@@ -1377,6 +1423,33 @@ async fn a_tool_call_shown_first_as_its_card_starts_there_with_its_arguments() {
     let duration = at(&done["completed_at"]) - at(&started["started_at"]);
     assert!(duration > 0, "{done}");
     assert_eq!(done["duration_ms"], json!(duration));
+}
+
+/// The card a background task's completion shows is no call of the model's: it is no item of the run and adds none to its count.
+#[tokio::test]
+async fn a_background_completions_card_is_not_a_tool_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = |method: &str, run: Value| {
+        let input = json!({ "type": "result", "status": "completed", "task_id": "task-call_1", "surface": "shell" });
+        item(method, json!({ "type": "toolCall", "id": "card_1", "name": "shell", "input": input, "run": run }))
+    };
+    let turn = vec![
+        tool_done("call_1", "shell", json!({ "command": "build" }), "started", json!({})),
+        card("item/started", json!({})),
+        card("item/completed", json!({})),
+        card("item/completed", json!({ "result": "built" })),
+        assistant("built"),
+        completed(),
+    ];
+    let launcher = FakeLauncher::new("sess_completion_card", vec![Turn::Events(turn)]);
+    let mut opts = options(dir.path());
+    opts.json = true;
+    let (code, sink) = run_with(opts, &launcher, dir.path(), never()).await;
+    assert_eq!((code, sink.stderr()), (0, Vec::<String>::new()));
+    let lines = json_lines(&sink);
+    let tools: Vec<&Value> = lines.iter().filter(|line| line["item"]["type"] == "tool_call").map(|line| &line["item"]["id"]).collect();
+    assert!(!tools.is_empty() && tools.iter().all(|id| **id == "call_1"), "{lines:?}");
+    assert_eq!(lines.last().unwrap()["tool_calls"], 1);
 }
 
 #[tokio::test]

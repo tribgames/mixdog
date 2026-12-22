@@ -1,8 +1,9 @@
 //! The exec flow (`runHeadlessExec`): validate, build the pristine boundary, start the core on it,
-//! ask once, re-ask for each completion while the session's background work runs (up to [`BACKGROUND_CEILING`]), shut
-//! down in order, report.
+//! ask once, follow the turns the session's background work starts (up to [`BACKGROUND_CEILING`]), shut down in order,
+//! report.
 
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -14,7 +15,6 @@ use std::task::Waker;
 use std::time::Duration;
 
 use mixdog_rt::CancellationToken;
-use mixdog_tools::exec::CHECK_IN_STATUS;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -45,11 +45,9 @@ use super::usage::write_usage_document;
 
 /// What the run has from a signal on to settle its startup and finish its shutdown (`installProcessSignalCleanup` in exec).
 pub(super) const SIGNAL_CLEANUP_BUDGET: Duration = Duration::from_secs(20);
-/// How long the run waits for the background work its session launched once the asks are answered; what still runs then is
+/// How long the run waits for the background work its session launched once the ask is answered; what still runs then is
 /// cancelled with the session.
 pub(super) const BACKGROUND_CEILING: Duration = Duration::from_secs(60 * 60);
-/// A background completion carries one of these statuses (`meta.status`, lower-cased).
-const TERMINAL_STATUSES: [&str; 5] = ["completed", "failed", "cancelled", "canceled", "timed_out"];
 
 /// Everything outside the exec the flow depends on.
 pub struct Host<'a> {
@@ -109,7 +107,9 @@ struct RunState {
     stats: SessionStats,
     observed_models: Vec<String>,
     lifecycle: Option<Lifecycle>,
-    completion_pending: bool,
+    /// The ids of the messages taken so far.
+    messages: HashSet<String>,
+    turn_running: bool,
     /// The session's open turn loop while background work it launched still runs (`Obs::Background`).
     background: Option<Value>,
     /// The session's id and model, once the session exists.
@@ -152,6 +152,7 @@ fn record_usage(state: &mut RunState, delta: &UsageDelta) {
 /// otherwise leave no document for spend that already happened.
 fn apply(state: &mut RunState, last_text: &mut String, obs: Obs) -> Result<Step, String> {
     match obs {
+        Obs::TurnStarted => state.turn_running = true,
         Obs::Usage(delta) => {
             record_usage(state, &delta);
             if let Some(lifecycle) = &mut state.lifecycle {
@@ -170,7 +171,10 @@ fn apply(state: &mut RunState, last_text: &mut String, obs: Obs) -> Result<Step,
                 lifecycle.on_reasoning_delta(&text);
             }
         }
-        Obs::Assistant(text) => {
+        Obs::Assistant { id, text } => {
+            if !state.messages.insert(id) {
+                return Ok(Step::Continue);
+            }
             if let Some(lifecycle) = &mut state.lifecycle {
                 lifecycle.on_assistant_text(&text);
             }
@@ -205,22 +209,23 @@ fn apply(state: &mut RunState, last_text: &mut String, obs: Obs) -> Result<Step,
             if let Some(lifecycle) = &state.lifecycle {
                 lifecycle.on_notification(&content, &meta);
             }
-            let status = meta.get("status").filter(|status| !status.is_null()).map(mixdog_js::value_to_string).unwrap_or_default();
-            let status = clean(Some(&status)).to_lowercase();
-            if TERMINAL_STATUSES.contains(&status.as_str()) || status == CHECK_IN_STATUS {
-                state.completion_pending = true;
-            }
         }
         Obs::Background(open) => state.background = open,
-        Obs::TurnEnd { status, result } => return Ok(Step::End(status, result)),
+        Obs::TurnEnd { status, result } => {
+            state.turn_running = false;
+            return Ok(Step::End(status, result));
+        }
         Obs::Malformed(reason) => return Err(reason),
     }
     Ok(Step::Continue)
 }
 
-/// One ask: a turn, answered by the thread's feed.
+/// The ask's turn, then each turn the core starts for what its background work delivered (a completion, a check-in): the last
+/// one's answer. Between turns the run waits while the session's turn loop stays open, up to [`BACKGROUND_CEILING`]; a turn
+/// that fails or is interrupted ends the run.
 async fn ask(
     state: &mut RunState,
+    sink: &dyn Sink,
     session: &dyn CoreSession,
     feed: &mut mpsc::UnboundedReceiver<Obs>,
     thread_id: &str,
@@ -228,24 +233,50 @@ async fn ask(
 ) -> Result<(String, ResultInfo), String> {
     session.call("turn/start", json!({ "threadId": thread_id, "input": { "prompt": prompt } })).await?;
     let mut text = String::new();
-    let (status, result) = loop {
-        let obs = tokio::select! {
-            obs = feed.recv() => obs.ok_or_else(|| "the event feed closed before the turn ended".to_owned())?,
-            reason = session.lost() => return Err(reason),
+    let mut answer = None;
+    let mut ceiling = mixdog_rt::time::Instant::now();
+    loop {
+        // What already arrived counts before the run decides that nothing is left to wait for.
+        let obs = match feed.try_recv() {
+            Ok(obs) => obs,
+            Err(_) => {
+                // The core closes the loop just before it reports the end of the turn that closed it.
+                let between_turns = answer.is_some() && !state.turn_running;
+                if between_turns && state.background.is_none() {
+                    break;
+                }
+                tokio::select! {
+                    obs = feed.recv() => obs.ok_or_else(|| "the event feed closed before the run ended".to_owned())?,
+                    reason = session.lost() => return Err(reason),
+                    () = mixdog_rt::time::sleep_until(ceiling), if between_turns => {
+                        sink.err(&format!(
+                            "mixdog: {} still running after {} minutes; cancelling it and exiting\n",
+                            still_running(state.background.as_ref().unwrap_or(&Value::Null)),
+                            BACKGROUND_CEILING.as_secs() / 60
+                        ));
+                        break;
+                    }
+                }
+            }
         };
-        if let Step::End(status, result) = apply(state, &mut text, obs)? {
-            break (status, result);
+        let Step::End(status, result) = apply(state, &mut text, obs)? else { continue };
+        let failure = match status {
+            TurnStatus::Completed => None,
+            TurnStatus::Failed(message) => Some(message),
+            TurnStatus::Interrupted => Some("the turn was interrupted".into()),
+        };
+        if let Some(failure) = failure {
+            while let Ok(obs) = feed.try_recv() {
+                apply(state, &mut text, obs)?;
+            }
+            return Err(failure);
         }
-    };
-    // Completions that already arrived count; nothing is waited for.
-    while let Ok(obs) = feed.try_recv() {
-        apply(state, &mut text, obs)?;
+        if answer.is_none() {
+            ceiling = mixdog_rt::time::Instant::now() + BACKGROUND_CEILING;
+        }
+        answer = Some((std::mem::take(&mut text), result));
     }
-    match status {
-        TurnStatus::Completed => Ok((text, result)),
-        TurnStatus::Failed(message) => Err(message),
-        TurnStatus::Interrupted => Err("the turn was interrupted".into()),
-    }
+    Ok(answer.expect("the loop ends once a turn answered"))
 }
 
 /// What holds an open turn loop (`turnLoop`'s counts by kind), as the run names it when it stops waiting.
@@ -282,14 +313,13 @@ pub(super) fn thread_start_params(opts: &ExecOptions, route: &Route, delegation:
             "toolMode": opts.tool_mode.as_str(),
             "approvalMode": "implicit",
             "disallowDelegation": !delegation,
-            "autoWakeCompletions": false,
             "webSearch": opts.web_search,
             "memory": false,
         },
     })
 }
 
-/// Pristine boundary, core, thread, then the asks; `stop` ends them, the core's startup only once it settled.
+/// Pristine boundary, core, thread, then the ask; `stop` ends it, the core's startup only once it settled.
 async fn execute(
     state: &mut RunState,
     host: &Host<'_>,
@@ -342,32 +372,7 @@ async fn execute(
                 delegation,
             });
         }
-        // Every completion (or check-in) gets one follow-up ask. While the session's turn loop stays open, background work it
-        // launched still runs: the run waits for it up to the ceiling, then cancels what remains with the session.
-        let mut answer = ask(state, session.as_ref(), &mut feed, &thread_id, prompt).await?;
-        let ceiling = mixdog_rt::time::Instant::now() + BACKGROUND_CEILING;
-        loop {
-            if state.completion_pending {
-                state.completion_pending = false;
-                answer = ask(state, session.as_ref(), &mut feed, &thread_id, "").await?;
-                continue;
-            }
-            let Some(open) = state.background.as_ref() else { break };
-            let obs = tokio::select! {
-                obs = feed.recv() => obs.ok_or_else(|| "the event feed closed while background work ran".to_owned())?,
-                reason = session.lost() => return Err(reason),
-                () = mixdog_rt::time::sleep_until(ceiling) => {
-                    host.sink.err(&format!(
-                        "mixdog: {} still running after {} minutes; cancelling it and exiting\n",
-                        still_running(open),
-                        BACKGROUND_CEILING.as_secs() / 60
-                    ));
-                    break;
-                }
-            };
-            apply(state, &mut String::new(), obs)?;
-        }
-        Ok::<_, String>(answer)
+        ask(state, host.sink.as_ref(), session.as_ref(), &mut feed, &thread_id, prompt).await
     };
     tokio::select! {
         biased;
@@ -475,7 +480,8 @@ pub async fn run_exec(opts: ExecOptions, host: Host<'_>, mut signal: Signal) -> 
         stats: SessionStats::default(),
         observed_models: Vec::new(),
         lifecycle,
-        completion_pending: false,
+        messages: HashSet::new(),
+        turn_running: false,
         background: None,
         session_id: String::new(),
         session_model: String::new(),

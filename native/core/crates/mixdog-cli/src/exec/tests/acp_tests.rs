@@ -60,16 +60,20 @@ fn fake_preset() -> AgentPreset {
 /// The fake agent's model the run's Lead names: the CLI's preset offers no default model.
 const FAKE_MODEL: &str = "m1";
 
-/// The child's run: `mixdog exec --json --provider <the agent's> --model m1 tools`, its stdout kept in `exec.jsonl`.
-fn exec_in(dir: &Path) {
-    // An install as `mixdogd exec` resolves its own: the manifest beside the core, an interpreter file, this tree's package.
+/// An install in `dir` as `mixdogd exec` resolves its own: the manifest beside the core, an interpreter file, this tree's package.
+pub(super) fn install(dir: &Path) -> mixdog_app_server_daemon::compose::JsRuntime {
     let core = dir.join("core");
     std::fs::create_dir_all(&core).unwrap();
     std::fs::write(core.join("node"), "").unwrap();
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the package root");
     let manifest = json!({ "program": "./node", "packageRoot": package }).to_string();
     std::fs::write(core.join(mixdog_app_server_daemon::js_runtime::MANIFEST_FILE), manifest).unwrap();
-    let js = mixdog_app_server_daemon::js_runtime::resolve(&core.join("mixdogd"), None).expect("the install");
+    mixdog_app_server_daemon::js_runtime::resolve(&core.join("mixdogd"), None).expect("the install")
+}
+
+/// The child's run: `mixdog exec --json --provider <the agent's> --model m1 tools`, its stdout kept in `exec.jsonl`.
+fn exec_in(dir: &Path) {
+    let js = install(dir);
     // The host's settings: the ACP agents turned on in Providers.
     let host_data = host_settings(dir, turned_on());
     let (ws, tmp) = (dir.join("ws"), dir.join("tmp"));

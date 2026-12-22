@@ -28,12 +28,17 @@ pub enum TurnStatus {
 
 #[derive(Debug, Clone)]
 pub enum Obs {
+    TurnStarted,
     ModelRequestStarted,
     Usage(UsageDelta),
     /// A hosted web search's spend (`onNativeWebSearchUsage`): folded into the totals, but not a main-stream request.
     SearchUsage(UsageDelta),
     Reasoning(String),
-    Assistant(String),
+    /// A finished message. One settled ahead of a tool call is told again under its id as its reply's record commits.
+    Assistant {
+        id: String,
+        text: String,
+    },
     ToolObserved(ToolCall),
     ToolResult(ToolResult),
     BatchStarted,
@@ -123,14 +128,24 @@ fn item_of(params: &Value) -> Result<ThreadItem, String> {
     serde_json::from_value(params.get("item").cloned().unwrap_or(Value::Null)).map_err(|err| format!("item: {err}"))
 }
 
+/// The card a background task's completion shows, which no call of the model's made.
+fn completion_card(item: &ThreadItem) -> bool {
+    matches!(item, ThreadItem::ToolCall { input, run, .. } if run.call_id.is_none() && input.get("type").and_then(Value::as_str) == Some("result"))
+}
+
 fn tool_started(item: &ThreadItem) -> Option<Obs> {
     let ThreadItem::ToolCall { id, name, input, run, .. } = item else { return None };
+    if completion_card(item) {
+        return None;
+    }
     Some(Obs::ToolObserved(ToolCall { id: run.call_id.clone().unwrap_or_else(|| id.to_string()), name: name.clone(), arguments: input.clone() }))
 }
 
 fn item_completed(params: &Value) -> Result<Option<Obs>, String> {
     Ok(match item_of(params)? {
-        ThreadItem::AgentMessage { text, .. } => Some(Obs::Assistant(inline(&text)?)),
+        item if completion_card(&item) => None,
+        // As its record reads: a text settled ahead of a tool call still ends in the line breaks it streamed with.
+        ThreadItem::AgentMessage { id, text, .. } => Some(Obs::Assistant { id: id.to_string(), text: mixdog_js::js_trim(&inline(&text)?).to_owned() }),
         ThreadItem::Reasoning { summary, content, .. } => {
             let parts = if content.is_empty() { summary } else { content };
             Some(Obs::Reasoning(parts.concat()))
@@ -204,6 +219,7 @@ pub fn observe(notification: &RpcNotification) -> Vec<Obs> {
             Ok(obs) => obs.into_iter().collect(),
             Err(err) => fail(err),
         },
+        "turn/started" => vec![Obs::TurnStarted],
         "turn/completed" => match turn_end(&params) {
             Ok(obs) => vec![obs],
             Err(err) => fail(err),
