@@ -39,6 +39,21 @@ impl ProgramFolder {
         self.0.path()
     }
 
+    /// `program` laid out in the folder under the file name `name`: a hard link, else a copy.
+    ///
+    /// A symbolic link on macOS. The system reads all of a new executable before its first start, one executable at a time on the
+    /// whole machine, and starts made together share that check only when they run one file under one path: eight tests that each
+    /// started a hard link of the 760 MB `mixdogd` of a development build queued for eight checks, the last for 50 s.
+    pub fn place(&self, program: &Path, name: &str) -> PathBuf {
+        let placed = self.path().join(name);
+        #[cfg(target_os = "macos")]
+        let laid_out = program.canonicalize().and_then(|program| std::os::unix::fs::symlink(program, &placed));
+        #[cfg(not(target_os = "macos"))]
+        let laid_out = std::fs::hard_link(program, &placed).or_else(|_| std::fs::copy(program, &placed).map(drop));
+        laid_out.unwrap_or_else(|error| panic!("laying out {}: {error}", program.display()));
+        placed
+    }
+
     /// Ends every process that runs a file of the folder ([`programs_in`]), and returns once the system has confirmed each exit and
     /// the process table holds none; an error names what still runs after [`ROUNDS`] rounds.
     pub fn end_programs(&self) -> io::Result<()> {
@@ -183,7 +198,7 @@ fn started(info: &ProcessInfo) -> Option<(PathBuf, Option<PathBuf>)> {
 }
 
 /// The executable of a process and the script it names to it, were it a script runner; `None` when the system keeps them from this
-/// user. By the path it was executed by: the image macOS reports may be another hard link of the file, in another test's folder.
+/// user. By the path it was executed by: the image macOS reports is the file [`ProgramFolder::place`] linked, outside the folder.
 #[cfg(target_os = "macos")]
 fn started(info: &ProcessInfo) -> Option<(PathBuf, Option<PathBuf>)> {
     let (executable, arguments) = mixdog_launch::process::macos::program_args(info.identity.pid)?;
@@ -391,13 +406,25 @@ mod tests {
     fn an_executable_of_the_folder_is_ended_by_its_own_path() {
         let parent = tempfile::tempdir().unwrap();
         let folder = ProgramFolder::new(parent.path(), "programs-");
-        let (own, program) = (std::env::current_exe().unwrap(), folder.path().join("mixdogd"));
-        std::fs::hard_link(&own, &program).or_else(|_| std::fs::copy(&own, &program).map(drop)).unwrap();
+        let program = folder.place(&std::env::current_exe().unwrap(), "mixdogd");
         let mut command = Command::new(&program);
         command.args(["--exact", "program_folder::tests::reads_its_input"]).env("MIXDOG_PROGRAM_FOLDER_CHILD", "1");
         let mut program = Waiting::start(&mut command);
         drop(folder);
         assert!(program.was_ended());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_placed_in_two_folders_is_one_file_to_the_system() {
+        let parent = tempfile::tempdir().unwrap();
+        let own = std::env::current_exe().unwrap();
+        let folders = ["one-", "two-"].map(|prefix| ProgramFolder::new(parent.path(), prefix));
+        for folder in &folders {
+            assert_eq!(folder.place(&own, "mixdogd").canonicalize().unwrap(), own.canonicalize().unwrap());
+        }
+        drop(folders);
+        assert!(own.is_file(), "the folders take only their links with them");
     }
 
     #[cfg(windows)]

@@ -96,11 +96,8 @@ impl DaemonInstall {
             .filter(|bin| !bin.is_empty())
             .map_or_else(|| std::path::PathBuf::from(OsString::from(mixdog_testkit::bin_exe!("mixdog"))).with_file_name(name), std::path::PathBuf::from);
         let folder = ProgramFolder::new(&mixdog_testkit::target_tmpdir!(), "node-free-daemon-");
+        let exe = folder.place(&built, name);
         let dir = folder.path();
-        let exe = dir.join(name);
-        std::fs::hard_link(&built, &exe)
-            .or_else(|_| std::fs::copy(&built, &exe).map(drop))
-            .unwrap_or_else(|error| panic!("laying out {}: {error}", built.display()));
         let interpreter = dir.join(if cfg!(windows) { "js-stand-in.cmd" } else { "js-stand-in" });
         #[cfg(windows)]
         std::fs::write(&interpreter, format!("@echo off\r\n>>\"%~dp0{INTERPRETER_RECORD}\" echo run %*\r\nexit /b 97\r\n")).unwrap();
@@ -122,10 +119,8 @@ impl DaemonInstall {
 
     /// The terminal program laid out beside this `mixdogd`, as an install has them: its `exec` runs on this one.
     fn terminal(&self) -> std::path::PathBuf {
-        let built = mixdog_testkit::bin_exe!("mixdog");
-        let exe = self.folder.path().join(if cfg!(windows) { "mixdog.exe" } else { "mixdog" });
-        std::fs::hard_link(&built, &exe).or_else(|_| std::fs::copy(&built, &exe).map(drop)).unwrap_or_else(|error| panic!("laying out {built}: {error}"));
-        exe
+        let built = std::path::PathBuf::from(OsString::from(mixdog_testkit::bin_exe!("mixdog")));
+        self.folder.place(&built, if cfg!(windows) { "mixdog.exe" } else { "mixdog" })
     }
 }
 

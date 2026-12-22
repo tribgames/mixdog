@@ -27,13 +27,6 @@ fn exe(name: &str) -> String {
     if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
 }
 
-/// `from` laid out as `dir/name` (a hard link, else a copy).
-fn place(from: &Path, dir: &Path, name: &str) -> PathBuf {
-    let to = dir.join(name);
-    std::fs::hard_link(from, &to).or_else(|_| std::fs::copy(from, &to).map(drop)).unwrap_or_else(|error| panic!("laying out {}: {error}", from.display()));
-    to
-}
-
 fn scratch(prefix: &str) -> ProgramFolder {
     ProgramFolder::new(&mixdog_testkit::target_tmpdir!(), prefix)
 }
@@ -86,10 +79,10 @@ fn ready_worker(program: &Path) -> (std::process::Child, mpsc::Receiver<std::io:
 fn without_a_mixdogd_beside_it_an_exec_or_a_helper_is_refused_and_none_elsewhere_runs() {
     let sandbox = Sandbox::new();
     let install = scratch("handoff-install-");
-    let program = place(&terminal(), install.path(), &exe("Mixdog"));
+    let program = install.place(&terminal(), &exe("Mixdog"));
     // Were it run, this `mixdogd` would answer its version with nothing, a refusal other than the one asserted.
     let elsewhere = scratch("handoff-elsewhere-");
-    let other = place(&terminal(), elsewhere.path(), &exe("mixdogd"));
+    let other = elsewhere.place(&terminal(), &exe("mixdogd"));
     let path = std::env::join_paths(std::iter::once(elsewhere.path().to_path_buf()).chain(std::env::split_paths(&sandbox::path_without_node()))).unwrap();
     let env = [("PATH", path), ("MIXDOGD_BIN", other.into_os_string())];
     for args in [&["exec", "hi"][..], &["ext-worker"], &["--provider", "p", "Exec", "say", "hi"]] {
@@ -114,8 +107,8 @@ fn without_a_mixdogd_beside_it_an_exec_or_a_helper_is_refused_and_none_elsewhere
 fn a_mixdogd_of_another_build_beside_it_is_refused() {
     let sandbox = Sandbox::new();
     let install = scratch("handoff-install-");
-    let program = place(&terminal(), install.path(), &exe("mixdog"));
-    place(&terminal(), install.path(), &exe("mixdogd"));
+    let program = install.place(&terminal(), &exe("mixdog"));
+    install.place(&terminal(), &exe("mixdogd"));
     let output = run(&program, &["exec", "hi"], &sandbox, &[]);
     let (out, err) = (text(&output.stdout), text(&output.stderr));
     assert_eq!((output.status.code(), out.as_str()), (Some(1), ""), "{err}");
@@ -130,8 +123,8 @@ fn a_mixdogd_of_another_build_beside_it_is_refused() {
 #[ignore = "needs a built mixdogd (MIXDOGD_BIN, or the one beside the test's mixdog)"]
 fn a_helper_runs_on_the_mixdogd_beside_it_with_this_programs_streams_environment_and_exit_status() {
     let install = scratch("handoff-install-");
-    let program = place(&terminal(), install.path(), &exe("mixdog"));
-    place(&built_mixdogd(), install.path(), &exe("mixdogd"));
+    let program = install.place(&terminal(), &exe("mixdog"));
+    install.place(&built_mixdogd(), &exe("mixdogd"));
 
     let (mut worker, output) = ready_worker(&program);
     drop(worker.stdin.take());
@@ -195,8 +188,8 @@ fn a_helper_runs_on_the_mixdogd_beside_it_with_this_programs_streams_environment
 #[ignore = "needs a built mixdogd (MIXDOGD_BIN, or the one beside the test's mixdog)"]
 fn killing_the_program_ends_the_mixdogd_it_handed_its_run_to() {
     let install = scratch("handoff-install-");
-    let program = place(&terminal(), install.path(), &exe("mixdog"));
-    place(&built_mixdogd(), install.path(), &exe("mixdogd"));
+    let program = install.place(&terminal(), &exe("mixdog"));
+    install.place(&built_mixdogd(), &exe("mixdogd"));
     let (mut worker, output) = ready_worker(&program);
     let stdin = worker.stdin.take();
     worker.kill().expect("the program is killed");

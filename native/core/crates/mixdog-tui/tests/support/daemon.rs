@@ -80,8 +80,7 @@ fn point_config_at_stand_in(config_path: &Path, provider: &Provider) {
 
 fn lay_out_install(tmp: &Path) -> (ProgramFolder, PathBuf) {
     let install = ProgramFolder::new(tmp, "pty-install-");
-    let exe = install.path().join(if cfg!(windows) { "mixdogd.exe" } else { "mixdogd" });
-    std::fs::hard_link(built_daemon(), &exe).or_else(|_| std::fs::copy(built_daemon(), &exe).map(|_| ())).expect("mixdogd is laid out");
+    let exe = install.place(&built_daemon(), if cfg!(windows) { "mixdogd.exe" } else { "mixdogd" });
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the package root");
     std::fs::write(install.path().join("js-runtime.json"), json!({ "program": "node", "packageRoot": package }).to_string()).expect("js-runtime.json");
     (install, exe)
