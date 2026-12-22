@@ -18,6 +18,8 @@ import { CERT, KEY } from './site-certificate';
 
 const directory = process.env.SITE_IDENTITY_DIRECTORY as string;
 app.setPath('userData', join(directory, 'profile'));
+// The system's proxy discovery would ask this process's servers for wpad.dat.
+app.commandLine.appendSwitch('no-proxy-server');
 app.on('window-all-closed', () => undefined);
 BrowserWindow.prototype.show = () => undefined;
 app.on('web-contents-created', (_event, contents) =>

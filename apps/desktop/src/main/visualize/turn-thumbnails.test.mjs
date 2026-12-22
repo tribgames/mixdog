@@ -67,8 +67,10 @@ function setup(overrides = {}) {
     shownTabs,
     thumbnailOf: (tabId, version) =>
       service.command({ sessionId: SESSION, tabId, action: 'thumbnail', version }).then((result) => result?.thumbnail),
-    cleanup() {
+    async cleanup() {
       service.dispose();
+      // A picture already handed over is still written after the close.
+      await service.settled();
       rmSync(root, { recursive: true, force: true });
     },
   };
@@ -99,7 +101,7 @@ test('no picture while the turn runs; its end takes one per opened tab, then sho
     const remote = remoteVisualizeState(t.hostEvents.at(-1).state);
     assert.deepEqual([remote.tabs[0].thumbnail, remote.tabs[0].thumbnailVersion], [dataUrl('PIC1'), 3]);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -131,7 +133,7 @@ test('each version keeps its own picture; an earlier card asks for it by version
     await t.service.setTurnActive(SESSION, false);
     assert.deepEqual(t.log, ['publish:reveal']);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -176,7 +178,7 @@ test('a later turn that only changes the open tab takes the picture of its new v
       [1, 1]
     );
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -241,7 +243,7 @@ test('a turn starting while the previous turn flushes keeps its own span; versio
     assert.equal(versionProducedAt(tab.versions, mid(a)), 2);
     assert.equal(versionProducedAt(tab.versions, mid(b)), 3);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -281,7 +283,7 @@ test('a picture that arrives after the next turn started shows when it arrives; 
       );
     }
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -336,7 +338,7 @@ test('a version, a network switch and a restore during a turn change their own t
       ['v1', 'v2', 'v3']
     );
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -355,7 +357,7 @@ test('a picture refused leaves the card its placeholder, never an older picture'
     await t.service.setTurnActive(SESSION, false);
     assert.equal(t.shownTabs()[0].thumbnail, undefined);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -418,7 +420,7 @@ test('a picture not ready in time leaves the turn-end card its placeholder, then
   } finally {
     releaseOnscreen?.();
     mock.timers.reset();
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -491,7 +493,7 @@ test('a stale thumbnail from an earlier version does not block capturing the new
     await t.service.settled();
     assert.deepEqual([t.shownTabs()[0].thumbnail, t.shownTabs()[0].thumbnailVersion], [dataUrl('PIC-V5'), 5]);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -729,7 +731,7 @@ test('turn-end capture excludes compare mode and never saves a composite under a
     assert.deepEqual(offscreenCalls, [], 'compare mode tab is never captured at turn end');
     assert.equal(await t.thumbnailOf('v1', 1), v1Before, 'kept v1 picture is never overwritten with a composite');
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -780,7 +782,7 @@ test('ready report drives at most one retake per revision and an existing pictur
     await t.service.settled();
     assert.equal(onscreenCalls, 2, 'at most one ready-driven capture per revision');
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -834,7 +836,7 @@ test('two tabs past the turn-end deadline run off-screen captures one at a time 
     assert.equal(maxConcurrentOffscreen, 1, 'all off-screen captures run strictly one at a time');
   } finally {
     mock.timers.reset();
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -868,7 +870,7 @@ test('off-screen captures serialize across multiple tabs at turn end and across 
     assert.equal(t.shownTabs()[0].thumbnail, dataUrl('SERIAL-v1'));
     assert.equal(t.shownTabs()[1].thumbnail, dataUrl('SERIAL-v2'));
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -926,7 +928,7 @@ test('an aborted off-screen job releases the chain immediately so turn-end captu
     ac.abort();
     await assert.rejects(pendingDoc, /cancelled/);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -973,7 +975,7 @@ test('an on-screen password refusal is recorded per revision across resize, re-s
     assert.equal(t.shownTabs()[0].thumbnail, dataUrl('SAFE-NOW'));
     assert.equal(isThumbnailRefused(new Error('the page shows a password field')), false);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1007,7 +1009,7 @@ test('a version replaced before its picture was taken is drawn from its kept fil
     assert.equal(await t.thumbnailOf('v1', 9), undefined);
     assert.equal(await t.thumbnailOf('v9', 1), undefined);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1038,7 +1040,7 @@ test('a card whose tab no window draws gets the picture of a new version once it
     assert.deepEqual([t.shownTabs()[0].thumbnail, t.shownTabs()[0].thumbnailVersion], [dataUrl('OFF-2'), 2]);
     assert.equal(asked, 1);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1064,7 +1066,7 @@ test('what cannot be drawn is tried once per version, however often its card ask
     for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v1', 2), undefined);
     assert.equal(asked, 3, 'version 2, refused');
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1097,7 +1099,7 @@ test('a card that asks while its picture is being taken waits for that one; the 
     await t.service.command({ sessionId: SESSION, tabId: 'v2', action: 'close' });
     assert.equal(await closing, undefined);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1150,7 +1152,7 @@ test("a turn's end never waits for a running drawing, and its pictures come befo
     );
   } finally {
     mock.timers.reset();
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1187,7 +1189,7 @@ test('a document still being converted holds up no other picture, and gets its o
     assert.equal(await slow, dataUrl('v1'));
     assert.deepEqual(drawn, ['v1', 'v2', 'v1']);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1208,7 +1210,7 @@ test('a document whose conversion fails after the limit is not converted over an
     assert.equal(await t.thumbnailOf('v1', 1), undefined);
     assert.equal(asked, 1);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1251,7 +1253,7 @@ test('a page drawn without the network it may use is shown, but never kept as it
     assert.equal(await t.thumbnailOf('v1', 1), dataUrl('NET <h1>one</h1>'));
     assert.deepEqual(drawn, [], 'kept now');
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1293,7 +1295,7 @@ test('a card of a conversation released from memory before its picture was taken
     assert.match(reasons()[0], /card picture failed: v2 \(svg\)/);
     assert.equal(await t.thumbnailOf('v9', 1), undefined);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1355,7 +1357,7 @@ test('what could not be drawn is remembered while its conversation is released',
     await askAll();
     assert.deepEqual([drawn, t.state.restores], [['slow'], 1], 'only what can pass is tried again, once');
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1400,7 +1402,7 @@ test('one released conversation at a time is restored for a picture, and only wh
     ]);
     assert.deepEqual([t.state.mostAwake, t.awake()], [1, []]);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1427,7 +1429,7 @@ test('a released conversation does not wait in memory for a document still being
     assert.equal(asked, 1);
     assert.equal(warned.mock.callCount(), 1);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1453,7 +1455,7 @@ test('pictures drawn without their network stay in the state of a released conve
     assert.deepEqual(await t.ask(SESSION, 'v1', 1), bare('v1'));
     assert.deepEqual(drawn, ['v1', 'v2', 'v1']);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -1473,6 +1475,6 @@ test('a conversation shown again with its side panel closed draws the active tab
       [dataUrl('OFF-v1'), dataUrl('OFF-v2')]
     );
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });

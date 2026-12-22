@@ -19,6 +19,7 @@ import { icoFile, iconBitmap } from './ico';
 const directory = process.env.PAGE_PICTURE_DIRECTORY as string;
 process.env.MIXDOG_DATA_DIR = join(directory, 'data');
 app.setPath('userData', join(directory, 'profile'));
+app.commandLine.appendSwitch('no-proxy-server');
 process.env.MIXDOG_BROWSER_NATIVE_VIEW = process.env.PAGE_PICTURE_NATIVE;
 if (process.env.PAGE_PICTURE_SOFTWARE === '1') app.disableHardwareAcceleration();
 if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');

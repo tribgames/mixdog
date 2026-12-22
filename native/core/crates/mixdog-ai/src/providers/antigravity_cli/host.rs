@@ -5004,7 +5004,7 @@ mod tests {
         assert_eq!(Instant::now() - start, Duration::ZERO, "finished calls are not pending MCP siblings");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn parallel_tool_calls_coalesce_into_one_step_and_resume_out_of_order() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-parallel");
@@ -5636,7 +5636,7 @@ mod tests {
         assert!(conn.was_shut_down());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hold_watchdog_drain_failure_resets_session_for_fresh_replay() {
         let _ = mixdog_rt::testing::tokens();
         let (conn1, mut prompts1) = FakeAcpConnection::new("sess-stuck");
@@ -7081,7 +7081,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn idle_timer_and_explicit_shutdown_stop_live_process() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::new("sess-idle");
@@ -7251,7 +7251,7 @@ mod tests {
         assert!(!closed_err.message.contains("ya29.stderr-secret-789"), "stderr token leaked: {}", closed_err.message);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancelled_turn_invalidates_ledger_drains_buffered_calls_and_resets_if_unacknowledged() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -7398,7 +7398,7 @@ mod tests {
         assert!(host.ledger.is_none(), "unsolicited cancel must invalidate ledger");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn lost_session_exhausted_and_reasoning_only_exposure_set_should_retry_false() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -7947,7 +7947,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pre_cancelled_continuation_preserves_watchdog_and_invalid_fresh_request_settles_parked_turn() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -7995,8 +7995,10 @@ mod tests {
             guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Cancelled".into()))], sample_tools()), tx, pre_cancelled).await;
         }
         driver1.await.expect("driver1 watchdog still fired");
-        mixdog_rt::time::sleep(Duration::from_millis(160)).await;
-        assert!(conn1.was_shut_down(), "idle shutdown must still run after pre-cancelled continuation");
+        assert!(
+            wait_for_condition(&conn1.shutdown_notify(), Duration::from_millis(160), || conn1.was_shut_down()).await,
+            "idle shutdown must still run after pre-cancelled continuation"
+        );
 
         // An invalid fresh request after reclaiming a parked turn must settle the parked turn.
         let (conn2, mut prompts2) = FakeAcpConnection::new("sess-invalid-park");
@@ -8352,7 +8354,7 @@ mod tests {
         assert!(conn.model_updates().is_empty(), "must not call set_model with empty string when active_model is None: {:?}", conn.model_updates());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pre_cancelled_continuation_after_watchdog_timeout_reclaims_and_arms_idle() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::new("sess-post-watchdog-cancel");
@@ -8403,8 +8405,10 @@ mod tests {
             guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Cancelled".into()))], sample_tools()), tx, pre_cancelled).await;
             assert!(guard.is_turn_free(), "finished watchdog must be reclaimed before pre-cancelled return");
         }
-        mixdog_rt::time::sleep(Duration::from_millis(180)).await;
-        assert!(conn.was_shut_down(), "idle shutdown must rearm and fire after finished watchdog reclamation");
+        assert!(
+            wait_for_condition(&conn.shutdown_notify(), Duration::from_millis(180), || conn.was_shut_down()).await,
+            "idle shutdown must rearm and fire after finished watchdog reclamation"
+        );
     }
 
     async fn wait_for_condition(notify: &tokio::sync::Notify, timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
@@ -8718,7 +8722,7 @@ mod tests {
         assert_eq!(idle_since.elapsed(), CACHE_LIFETIME);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn real_turn_preempts_inflight_cache_keepalive_immediately_and_resets_budget() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::with_session_capabilities("sess-preempt", true, true);
@@ -8826,7 +8830,7 @@ mod tests {
         pool.shutdown_all().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cache_keepalive_disables_cleanly_when_fork_unsupported_without_harming_session() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -9102,7 +9106,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn real_turn_preempts_without_waiting_on_withheld_keepalive_cancel_or_close() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::with_session_capabilities("sess-no-wait", true, true);
@@ -9191,7 +9195,7 @@ mod tests {
         pool.shutdown_all().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn preemption_during_inflight_fork_closes_delayed_fork_without_blocking_real_turn() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::with_session_capabilities("sess-fork-preempt", true, true);
@@ -9270,7 +9274,7 @@ mod tests {
         pool.shutdown_all().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cache_keepalive_requires_close_capability_and_disables_on_close_method_not_found() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -9700,7 +9704,7 @@ mod tests {
         assert_eq!(conn.close_calls(), vec!["fork-2".to_owned()]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cache_keepalive_detached_close_method_not_found_disables_future_forks() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::with_session_capabilities("sess-det-32601", true, true);
@@ -10118,7 +10122,7 @@ mod tests {
         assert!(!echoed_tool_exchange(&text, &make_step_params(vec![], vec![]).request));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn thought_chunks_detect_midstream_and_final_quota_notices_even_with_usage() {
         let _ = mixdog_rt::testing::tokens();
 

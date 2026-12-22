@@ -19,6 +19,7 @@ import { CERT, KEY } from './site-certificate';
 
 const directory = process.env.HANDOFF_PAGE_DIRECTORY as string;
 app.setPath('userData', join(directory, 'profile'));
+app.commandLine.appendSwitch('no-proxy-server');
 app.on('window-all-closed', () => undefined);
 BrowserWindow.prototype.show = () => undefined;
 

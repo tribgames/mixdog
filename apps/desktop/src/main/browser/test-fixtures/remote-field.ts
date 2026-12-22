@@ -23,6 +23,7 @@ const fail = (error: unknown) => {
 process.on('uncaughtException', fail);
 app.setPath('userData', String(process.env.REMOTE_FIELD_DIRECTORY));
 app.commandLine.appendSwitch('site-per-process');
+app.commandLine.appendSwitch('no-proxy-server');
 
 const FIELD = 'position:absolute;left:0;width:90px;height:20px;box-sizing:border-box;margin:0';
 const field = (id: string, top: number, attributes: string) =>
