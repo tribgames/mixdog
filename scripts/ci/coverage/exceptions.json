@@ -8360,6 +8360,24 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
+        "memory::embed::host::tests::a_text_the_model_fails_at_twice_is_refused_as_the_last_and_as_the_only_row"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
         "memory::embed::host::tests::a_root_settled_while_the_model_works_is_no_failure_of_the_flush"
       ],
       "platform": "windows",
