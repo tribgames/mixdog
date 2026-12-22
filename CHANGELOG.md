@@ -44,7 +44,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed the macOS title bar’s host selector sitting behind the window buttons (#677).
 - Fixed unfolded foldable phones staying in phone layout and losing the saved sidebar (#670).
 - Fixed duplicate notifications when a task finished a request from another session (#675).
-- Fixed a message sent while Mixdog was working sometimes getting answered only inside hidden thinking.
+- Fixed progress messages written between tool calls on Claude Opus 5.5 and 5.6, as well as replies to messages sent while Mixdog was working, staying hidden instead of appearing in the conversation. They now appear during the turn, afterwards, when reopening the chat, and when copying a reply.
 - Fixed external (ACP) agents hanging on a message sent at the end of a turn and closing tool cards without saving them (#670).
 - Fixed `gh` commands that comment, review, merge, or delete on GitHub bypassing approval checks, even when wrapped in quotes or escapes (#670).
 - Fixed saving and searching memories timing out while the local memory model was busy.
@@ -77,6 +77,13 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed an agent possibly not knowing about changed files in the repository when a new chat started.
 - Fixed tapping a notification in the iPhone app not opening its chat, and its Allow and Deny buttons doing nothing.
 - Fixed automatic compaction turning itself off during long tasks that read and search without editing files.
+- Fixed Usage estimating the value of 1% of a plan and its converted total far too low after a single small step; both are now calculated from the whole period’s use.
+- Fixed `mixdog exec` ending with the earlier reply instead of waiting for a background command to finish; the follow-up reply is now returned as the final answer.
+- Fixed Windows paths in replies (such as `C:\Users\me\.config`) losing backslashes or failing to open when clicked, including folders with spaces.
+- Fixed shared-folder addresses (such as `\\server\share`) in replies being contacted automatically; for safety, they now open only when clicked.
+- Fixed links, code, status, and changed-line counts being hard to read with a light skin on a dark theme. “New” and version labels on previews are now readable too.
+- Fixed warning and error notices lacking a background over skin pictures. In a light theme, skin pictures now appear on Windows 10, older Windows 11, macOS, and Linux too.
+- Fixed voice input in the Android app cutting off the end of a recording. Recording now starts the moment your finger touches the button so the first word is cut off less, music pauses while recording, and what you said so far is still transcribed if a call comes in or you leave the app.
 
 ## v1.5.8 - 2026-12-20
 

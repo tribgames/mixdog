@@ -43,7 +43,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - O seletor de host na barra de título do macOS ficava atrás dos botões da janela (#677).
 - Celulares dobráveis abertos continuavam no layout de celular e perdiam a barra lateral salva (#670).
 - Notificações eram duplicadas quando uma tarefa concluía uma solicitação vinda de outra sessão (#675).
-- Uma mensagem enviada enquanto o Mixdog trabalhava às vezes era respondida apenas dentro do pensamento oculto.
+- Mensagens de progresso escritas entre chamadas de ferramentas no Claude Opus 5.5 e 5.6, bem como respostas a mensagens enviadas enquanto o Mixdog trabalhava, ficavam ocultas em vez de aparecer na conversa. Agora elas ficam visíveis durante o turno, depois, ao reabrir o chat e ao copiar uma resposta.
 - Agentes externos (ACP) travavam ao receber uma mensagem no fim de um turno e fechavam os cartões de ferramentas sem salvá-los (#670).
 - Comandos `gh` que comentam, revisam, fazem merge ou excluem no GitHub burlavam as verificações de aprovação, mesmo entre aspas ou com caracteres de escape (#670).
 - Salvar e buscar memórias atingia o tempo limite enquanto o modelo local de memória estava ocupado.
@@ -76,6 +76,13 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - Ao iniciar um novo chat, um agente podia não saber sobre arquivos alterados no repositório.
 - No aplicativo para iPhone, tocar em uma notificação não abria o chat correspondente, e seus botões Permitir e Negar não faziam nada.
 - A compactação automática se desativava durante tarefas longas que apenas leem e pesquisam sem editar arquivos.
+- Em Uso, o valor estimado de 1% de um plano e o total convertido a partir dele podiam ficar baixos demais após uma única etapa pequena; agora ambos são calculados com base no uso de todo o período.
+- `mixdog exec` encerrava com a resposta anterior em vez de aguardar a conclusão de um comando em segundo plano; a resposta seguinte agora é retornada como resposta final.
+- Caminhos do Windows em respostas (como `C:\Users\me\.config`) perdiam barras invertidas ou não abriam ao clicar, inclusive em pastas com espaços.
+- Por segurança, endereços de pastas compartilhadas (como `\\server\share`) que aparecem em respostas não são mais contatados automaticamente; eles só abrem quando você clica neles.
+- Com um visual claro sobre tema escuro, links, código, status e contagens de linhas alteradas ficavam difíceis de ler. Os rótulos “Novo” e de versão nas prévias agora também ficam legíveis.
+- Avisos e mensagens de erro não tinham fundo sobre a imagem do visual. No tema claro, a imagem do visual agora aparece também no Windows 10, em versões anteriores do Windows 11, no macOS e no Linux.
+- O ditado por voz no aplicativo para Android não corta mais o final da gravação. Agora a gravação começa no instante em que o dedo toca o botão, reduzindo os cortes na primeira palavra; a música pausa durante a gravação e, se chegar uma chamada ou você sair do aplicativo, o que já foi dito continua sendo transcrito.
 
 ## v1.5.8 - 2026-12-20
 

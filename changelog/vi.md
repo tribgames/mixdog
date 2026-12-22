@@ -43,7 +43,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi bộ chọn máy chủ trên thanh tiêu đề macOS bị nằm sau các nút cửa sổ (#677).
 - Sửa lỗi điện thoại gập đang mở vẫn giữ bố cục điện thoại và làm mất thanh bên đã lưu (#670).
 - Sửa lỗi thông báo bị lặp khi một tác vụ hoàn thành yêu cầu từ phiên khác (#675).
-- Sửa lỗi tin nhắn gửi trong lúc Mixdog đang làm việc đôi khi chỉ được trả lời bên trong phần suy luận ẩn.
+- Sửa lỗi tin nhắn tiến độ viết giữa các lệnh gọi công cụ trên Claude Opus 5.5 và 5.6, cũng như câu trả lời cho tin nhắn gửi trong lúc Mixdog đang làm việc, bị ẩn thay vì hiện trong cuộc trò chuyện. Nay các nội dung này hiện rõ trong lượt, sau khi xong, khi mở lại cuộc trò chuyện và được đưa vào khi sao chép câu trả lời.
 - Sửa lỗi agent bên ngoài (ACP) bị treo khi nhận tin nhắn gửi vào cuối lượt và đóng các thẻ công cụ mà không lưu lại (#670).
 - Sửa lỗi các lệnh `gh` dùng để bình luận, đánh giá, hợp nhất hoặc xóa trên GitHub bỏ qua bước kiểm tra phê duyệt, kể cả khi được bọc trong dấu ngoặc kép hoặc ký tự thoát (#670).
 - Sửa lỗi lưu và tìm kiếm ký ức bị hết thời gian chờ khi mô hình bộ nhớ cục bộ đang bận.
@@ -76,6 +76,13 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi agent có thể không biết các tệp đã thay đổi trong kho lưu trữ khi bắt đầu cuộc trò chuyện mới.
 - Sửa lỗi chạm vào thông báo trên ứng dụng iPhone không mở cuộc trò chuyện tương ứng, và hai nút “Cho phép” và “Từ chối” trên thông báo không hoạt động.
 - Sửa lỗi tự động nén bị tắt trong các tác vụ dài chỉ đọc và tìm kiếm mà không chỉnh sửa tệp.
+- Sửa lỗi bảng Mức dùng ước tính giá trị của 1% gói và tổng số tiền quy đổi từ đó quá thấp chỉ vì một bước dùng nhỏ; cả hai nay được tính dựa trên mức dùng của toàn bộ kỳ.
+- Sửa lỗi `mixdog exec` kết thúc bằng câu trả lời trước đó thay vì chờ lệnh chạy nền hoàn tất; câu trả lời tiếp theo nay được trả về làm câu trả lời cuối cùng.
+- Sửa lỗi đường dẫn Windows trong câu trả lời (như `C:\Users\me\.config`) bị mất dấu gạch chéo ngược hoặc không mở được khi nhấp vào, kể cả thư mục có dấu cách.
+- Sửa lỗi địa chỉ thư mục dùng chung (như `\\server\share`) trong câu trả lời bị tự động liên hệ; để an toàn hơn, địa chỉ này nay chỉ mở khi bạn nhấp vào.
+- Sửa lỗi liên kết, mã nguồn, trạng thái và số dòng thay đổi khó đọc khi dùng giao diện sáng trên nền tối. Nhãn “Mới” và phiên bản trên bản xem trước nay cũng dễ đọc hơn.
+- Sửa lỗi thông báo cảnh báo và lỗi không có nền khi nằm trên ảnh giao diện. Ở nền sáng, ảnh giao diện nay hiển thị trên cả Windows 10, Windows 11 bản cũ hơn, macOS và Linux.
+- Sửa lỗi nhập liệu bằng giọng nói trên ứng dụng Android bị cắt mất phần cuối bản ghi. Bản ghi nay bắt đầu ngay khi ngón tay chạm vào nút để giảm tình trạng mất từ đầu tiên; nhạc tạm dừng khi ghi âm, và nếu có cuộc gọi đến hoặc bạn rời khỏi ứng dụng, phần đã nói trước đó vẫn được chuyển thành văn bản.
 
 ## v1.5.8 - 2026-12-20
 

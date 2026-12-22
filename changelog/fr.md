@@ -44,7 +44,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Dans la barre de titre macOS, le sélecteur d’hôte passait derrière les boutons de fenêtre (#677).
 - Les téléphones pliables dépliés restaient en disposition téléphone et perdaient la barre latérale enregistrée (#670).
 - Des notifications en double apparaissaient lorsqu’une tâche terminait une demande provenant d’une autre session (#675).
-- Un message envoyé pendant que Mixdog travaillait recevait parfois sa réponse uniquement dans la réflexion masquée.
+- Les messages d’avancement rédigés entre les appels d’outils sur Claude Opus 5.5 et 5.6, ainsi que les réponses aux messages envoyés pendant que Mixdog travaillait, restaient masqués au lieu d’apparaître dans la discussion. Ils restent désormais visibles pendant le tour, après, à la réouverture de la discussion et lors de la copie d’une réponse.
 - Les agents externes (ACP) se bloquaient sur un message envoyé en fin de tour et fermaient les cartes d’outils sans les enregistrer (#670).
 - Les commandes `gh` permettant de commenter, réviser, fusionner ou supprimer sur GitHub contournaient les contrôles d’approbation, même entourées de guillemets ou de caractères d’échappement (#670).
 - L’enregistrement et la recherche dans la mémoire expiraient lorsque le modèle de mémoire local était occupé.
@@ -77,6 +77,13 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Un agent pouvait ignorer les fichiers modifiés dans le dépôt au démarrage d’une nouvelle discussion.
 - Dans l’application iPhone, appuyer sur une notification n’ouvrait pas sa discussion, et ses boutons « Autoriser » et « Refuser » ne faisaient rien.
 - Le compactage automatique se désactivait de lui-même lors de longues tâches de lecture et de recherche sans modification de fichiers.
+- Dans Utilisation, la valeur estimée de 1 % d’un forfait et le total converti qui en découle pouvaient être beaucoup trop bas après une petite étape isolée ; les deux reposent désormais sur l’utilisation de toute la période.
+- `mixdog exec` se terminait sur la réponse précédente au lieu d’attendre la fin d’une commande en arrière-plan ; la réponse suivante devient désormais la réponse finale.
+- Les chemins Windows dans les réponses (comme `C:\Users\me\.config`) perdaient des barres obliques inverses ou ne s’ouvraient pas au clic, y compris pour les dossiers contenant des espaces.
+- Par mesure de sécurité, les adresses de dossiers partagés (comme `\\server\share`) figurant dans les réponses ne sont plus contactées automatiquement ; elles ne s’ouvrent que lorsque vous cliquez dessus.
+- Avec un habillage clair sur un thème sombre, les liens, le code, l’état et les compteurs de lignes modifiées étaient difficiles à lire. Les étiquettes « Nouveau » et de version sur les aperçus sont désormais lisibles elles aussi.
+- Les avis d’avertissement et d’erreur manquaient d’un fond sur une image d’habillage. Avec un thème clair, l’image d’habillage apparaît désormais aussi sur Windows 10, les anciennes versions de Windows 11, macOS et Linux.
+- La dictée vocale dans l’application Android ne coupe plus la fin de l’enregistrement. L’enregistrement démarre désormais dès que le doigt touche le bouton afin que le premier mot soit moins souvent coupé, la musique se met en pause pendant l’enregistrement et, si un appel arrive ou que vous quittez l’application, ce qui a déjà été dit reste transcrit.
 
 ## v1.5.8 - 2026-12-20
 
