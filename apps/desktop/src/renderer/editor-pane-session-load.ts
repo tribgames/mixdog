@@ -106,6 +106,10 @@ export function replaceEditorModelText(model: EditorModel, text: string, editor?
       model.pushEOL((eol === '\r\n' ? 1 : 0) as import('monaco-editor').editor.EndOfLineSequence);
   }
   const { edits, moved } = lineEdits(model, text);
+  // A redo makes a step's edits before it switches the step's line endings, so the switch is a step of its own.
+  if (edits.length > 0) model.pushStackElement();
+  // Monaco trims an auto-indented blank line with the next undoable edit that leaves it alone; an empty edit drops that trim.
+  model.applyEdits([]);
   const movedSelection = (selection: import('monaco-editor').Selection) => {
     const start = moved(selection.getSelectionStart());
     const end = moved(selection.getPosition());
