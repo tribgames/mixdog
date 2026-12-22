@@ -1092,6 +1092,7 @@ impl Run {
         self.reactive_overflow_error = None;
         self.model_notice_injected_this_iteration = false;
         self.iterations += 1;
+        self.compaction_guard.record_round();
         let model = if response.model.is_empty() { self.model.clone() } else { response.model.clone() };
         if let Some(log) = &self.env.failures {
             let sent_at = self.send_started_ms;

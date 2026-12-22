@@ -2295,6 +2295,39 @@ async fn overestimated_tool_rounds_do_not_ratchet_ghost_appended_tokens() {
     ));
 }
 
+/// The calls of one response are one round of the compaction guard, also where the first is answered before the next one
+/// arrives: three large reads at once must not pass for three rounds of work. An agent that reports its context is
+/// counted by its reports, wherever in a response they arrive, and needs no output between its calls.
+#[tokio::test]
+async fn the_calls_of_one_response_are_one_round_of_the_compaction_guard() {
+    let gated = gated_session().await;
+    let refills_at_once_after = async |responses: u64, reports: bool| {
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = TurnContext { compaction_guard: mixdog_agent::limits::CompactionGuard::new(2), ..test_context(CancellationToken::new()) };
+        let mut reply = Reply::new(&gated.session, surface, &ctx, launched);
+        ctx.compaction_guard.record_compaction();
+        for response in 0..responses {
+            if !reports {
+                reply.thought("where next").await.expect("thought");
+            }
+            for (call, status) in ["a", "b", "c"].into_iter().flat_map(|call| [(call, "in_progress"), (call, "completed")]) {
+                let id = format!("{reports}-{responses}-{response}{call}");
+                reply.call_card(&json!({ "toolCallId": id, "title": "Read", "kind": "read", "status": status })).await.expect("call");
+                if reports && call == "a" && status == "in_progress" {
+                    let reading = ContextUse { used: 10_000 * (response + 1), size: 256_000 };
+                    reply.context_reported(&json!({ "sessionUpdate": "usage_update" }), Some((response + 1, reading)), true).await.expect("report");
+                }
+            }
+        }
+        ctx.compaction_guard.record_compaction()
+    };
+    assert!(refills_at_once_after(2, false).await, "six calls of two responses are two rounds");
+    assert!(!refills_at_once_after(3, false).await, "three responses are three rounds of work");
+    assert!(refills_at_once_after(2, true).await, "two reports are two rounds");
+    assert!(!refills_at_once_after(3, true).await, "calls with no output between them are told apart by the reports");
+}
+
 /// Defect caught: while an own call opened in the current step is open, model output/tool starts and multiple
 /// live `usage_update`s must neither seal/clear `appended` nor reset `batch_inline_chars`.
 #[tokio::test]

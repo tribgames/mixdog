@@ -183,7 +183,7 @@ impl Reply<'_> {
             self.commit_assistant(surface.as_ref(), item, &text, vec![(id.clone(), name, arguments)]).await?;
             self.mark(CallMark::ToolCall).await;
             if !self.calls_open() {
-                self.seal_appended();
+                self.batch_opened();
             }
             self.order.push(agent_id.clone());
             self.calls.insert(agent_id.clone(), Call { id, tool, closed: false, opened_as_media, edit_credited: false });

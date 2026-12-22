@@ -150,8 +150,8 @@ export function sessionNoticeText(notice: SessionNotice): string | null {
         return null;
       }
       return t(
-        'Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.',
-        { limit: params.limit || params.count || '3' }
+        'Automatic compaction ran {{limit}} times in quick succession without an edit or reply and is off for the rest of this turn.',
+        { limit: params.limit || params.count || '4' }
       );
     case 'goal-resume-failed': {
       const reason = localizedNoticeReason(params.reason);

@@ -882,9 +882,10 @@ async fn post_rollover_prompt_includes_tail_reminder() {
 
 #[tokio::test]
 async fn acp_compaction_guard_stops_consecutive_no_progress_rollovers_and_emits_one_notice() {
-    use mixdog_agent::limits::{CompactionGuard, DEFAULT_MAX_NO_PROGRESS_COMPACTIONS};
+    use mixdog_agent::limits::CompactionGuard;
 
-    let guard = CompactionGuard::default();
+    const LIMIT: u32 = 3;
+    let guard = CompactionGuard::new(LIMIT);
     let surface = Surface::default();
     let mid_compacts = Arc::new(AtomicUsize::new(0));
 
@@ -919,13 +920,13 @@ async fn acp_compaction_guard_stops_consecutive_no_progress_rollovers_and_emits_
         )
         .await;
         assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "{end:?}");
-        assert_eq!(mid_compacts.load(Ordering::SeqCst), DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize);
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), LIMIT as usize);
         assert!(guard.is_stopped(), "3 consecutive progress-less rollovers must trip the guard");
         let notices: Vec<_> = surface.coded_notices().into_iter().filter(|(_, p)| p.code == "compaction-limit-reached").collect();
         assert_eq!(notices.len(), 1, "expected exactly one compaction-limit-reached notice: {notices:?}");
         assert_eq!(notices[0].1.params.get("reason").map(String::as_str), Some("no_progress"));
-        assert_eq!(notices[0].1.params.get("count").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
-        assert_eq!(notices[0].1.params.get("limit").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
+        assert_eq!(notices[0].1.params.get("count").map(String::as_str), Some(LIMIT.to_string()).as_deref());
+        assert_eq!(notices[0].1.params.get("limit").map(String::as_str), Some(LIMIT.to_string()).as_deref());
     }
 
     // Once tripped, pre-turn compaction (even over window) is skipped and the session continues without a duplicate notice.
@@ -961,7 +962,7 @@ async fn acp_compaction_guard_stops_consecutive_no_progress_rollovers_and_emits_
         )
         .await;
         assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "{end:?}");
-        assert_eq!(mid_compacts.load(Ordering::SeqCst), DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize);
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), LIMIT as usize);
         let notices: Vec<_> = surface.coded_notices().into_iter().filter(|(_, p)| p.code == "compaction-limit-reached").collect();
         assert_eq!(notices.len(), 1);
     }
@@ -971,7 +972,7 @@ async fn acp_compaction_guard_stops_consecutive_no_progress_rollovers_and_emits_
 async fn acp_compaction_guard_resets_on_edit_and_answer_allowing_unlimited_rollovers() {
     use mixdog_agent::limits::CompactionGuard;
 
-    // Part 1: Delivered assistant answers reset the default guard (limit = 3), allowing 5 consecutive pre-turn compactions.
+    // Part 1: Delivered assistant answers reset the default guard, allowing 5 consecutive pre-turn compactions.
     {
         let guard = CompactionGuard::default();
         let surface = Surface::default();

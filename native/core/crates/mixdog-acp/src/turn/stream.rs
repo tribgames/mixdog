@@ -237,6 +237,7 @@ impl Reply<'_> {
         }
         if !self.calls_open() {
             self.seal_appended();
+            self.responded = true;
             self.batch_inline_chars = 0;
         }
         self.mark_output();
@@ -281,6 +282,7 @@ impl Reply<'_> {
         let has_content = !chunk.trim().is_empty();
         if !self.calls_open() && has_content {
             self.seal_appended();
+            self.responded = true;
             self.batch_inline_chars = 0;
         }
         self.mark_stream_activity(StreamKind::Reasoning, has_content);

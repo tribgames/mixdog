@@ -23,13 +23,17 @@ pub const STOP_CONTINUATION_LIMIT: u32 = 8;
 pub const HEARTBEAT_MAX_TOOL_CALLS: u64 = 8;
 /// Default heartbeat turn wrap-up window (ms).
 pub const HEARTBEAT_WRAP_UP_MS: i64 = 60_000;
-/// Maximum consecutive automatic compactions in one logical turn with no intervening
-/// progress (a succeeded file-changing tool call or assistant text delivered to the user).
-pub const DEFAULT_MAX_NO_PROGRESS_COMPACTIONS: u32 = 3;
+/// Maximum automatic compactions in a row within one logical turn, each due within
+/// [`RAPID_REFILL_ROUNDS`] of the one before it with no progress (a succeeded file-changing tool
+/// call or assistant text delivered to the user) between them: the first, and three refills.
+pub const DEFAULT_MAX_NO_PROGRESS_COMPACTIONS: u32 = 4;
+/// A compaction due again after this many tool rounds follows ordinary use of the context, not a
+/// context that fills up as soon as it is compacted.
+pub const RAPID_REFILL_ROUNDS: u32 = 3;
 
 pub const MAX_OUTPUT_RESUME_PROMPT: &str = "[mixdog-runtime] Output token limit hit. Resume directly — no apology, no recap. Pick up exactly where you left off, and break the remaining work into smaller pieces.";
 pub const REFUSAL_RECOVERY_PROMPT: &str = "[mixdog-runtime] The previous completion was refused by the provider safety classifier (stopReason=refusal). Do not repeat it. Complete your assigned output within policy by omitting or reframing disallowed content; if no compliant output is possible, briefly state the refusal.";
-pub const COMPACTION_LIMIT_MODEL_NOTICE: &str = "[mixdog-runtime] Automatic compaction is off for the rest of this turn because context compacted repeatedly without an edit or reply. Do not explore further — reply now with what you have: your findings, current state, and what remains.";
+pub const COMPACTION_LIMIT_MODEL_NOTICE: &str = "[mixdog-runtime] Automatic compaction is off for the rest of this turn because the context filled up again right after each of several compactions in a row. Do not explore further — reply now with what you have: your findings, current state, and what remains.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TurnLimits {
@@ -54,7 +58,7 @@ pub struct CompactionStopNotice {
 
 impl CompactionStopNotice {
     pub fn user_message(self) -> String {
-        format!("Automatic compaction repeated {} times without an edit or reply and is off for the rest of this turn.", self.limit)
+        format!("Automatic compaction ran {} times in quick succession without an edit or reply and is off for the rest of this turn.", self.limit)
     }
 
     pub fn notice_payload(self) -> NoticePayload {
@@ -142,14 +146,20 @@ pub fn is_committed_file_edit(name: &str, args: &serde_json::Value, ui_diff: Opt
 struct CompactionGuardState {
     limit: u32,
     consecutive_no_progress: u32,
+    rounds_since_compaction: u32,
     stopped: bool,
     notice_emitted: bool,
     model_notice_emitted: bool,
 }
 
 /// Shared logical-turn guard that stops automatic compaction for the rest of a turn once
-/// automatic compactions repeat `limit` times (default [`DEFAULT_MAX_NO_PROGRESS_COMPACTIONS`])
-/// with no intervening progress.
+/// automatic compactions repeat `limit` times (default [`DEFAULT_MAX_NO_PROGRESS_COMPACTIONS`]),
+/// each within [`RAPID_REFILL_ROUNDS`] of the last and with no intervening progress. Work that only
+/// reads compacts as often as it needs while each compaction lasts that many rounds.
+///
+/// A round is one model response on a native route. An outside agent does not tell its responses
+/// apart, so there it is a report of its context, or, from an agent that makes none, a tool call
+/// after new output.
 ///
 /// Progress resets the consecutive streak while the guard has not tripped and is defined as:
 /// - **Committed edit:** a succeeded file-changing tool call that actually writes (prefers a
@@ -183,6 +193,7 @@ impl CompactionGuard {
             state: Arc::new(Mutex::new(CompactionGuardState {
                 limit,
                 consecutive_no_progress: 0,
+                rounds_since_compaction: 0,
                 stopped: false,
                 notice_emitted: false,
                 model_notice_emitted: false,
@@ -202,15 +213,27 @@ impl CompactionGuard {
         self.lock().consecutive_no_progress
     }
 
-    /// Charges one automatic compaction pass or rollover. Latches stopped once the consecutive
-    /// no-progress run reaches `limit`.
+    /// Charges one automatic compaction pass or rollover. Latches stopped once the run of
+    /// no-progress compactions in quick succession reaches `limit`.
     pub fn record_compaction(&self) -> bool {
         let mut state = self.lock();
+        if state.stopped {
+            return true;
+        }
+        if state.rounds_since_compaction >= RAPID_REFILL_ROUNDS {
+            state.consecutive_no_progress = 0;
+        }
+        state.rounds_since_compaction = 0;
         state.consecutive_no_progress = state.consecutive_no_progress.saturating_add(1);
         if state.limit > 0 && state.consecutive_no_progress >= state.limit {
             state.stopped = true;
         }
         state.stopped
+    }
+
+    pub fn record_round(&self) {
+        let mut state = self.lock();
+        state.rounds_since_compaction = state.rounds_since_compaction.saturating_add(1);
     }
 
     /// Resets the consecutive no-progress compaction streak after a succeeded edit or delivered
@@ -344,6 +367,26 @@ mod tests {
             assert!(!guard.is_stopped());
         }
         assert_eq!(guard.take_stop_notice(), None);
+    }
+
+    #[test]
+    fn compaction_guard_restarts_streak_only_after_enough_rounds() {
+        let guard = CompactionGuard::default();
+        for _ in 0..10 {
+            assert!(!guard.record_compaction());
+            assert_eq!(guard.consecutive_no_progress(), 1);
+            for _ in 0..RAPID_REFILL_ROUNDS {
+                guard.record_round();
+            }
+        }
+        for expected in 1..DEFAULT_MAX_NO_PROGRESS_COMPACTIONS {
+            assert!(!guard.record_compaction());
+            assert_eq!(guard.consecutive_no_progress(), expected);
+            for _ in 1..RAPID_REFILL_ROUNDS {
+                guard.record_round();
+            }
+        }
+        assert!(guard.record_compaction(), "a context that refills within the limit every time must trip the guard");
     }
 
     #[test]

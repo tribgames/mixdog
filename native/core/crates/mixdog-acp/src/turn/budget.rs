@@ -45,6 +45,10 @@ impl Reply<'_> {
             if is_live && context.used > 0 {
                 let duplicate = !first_live && self.occupancy == Some(context.used);
                 if !duplicate {
+                    // The first report may follow the call that already counted its response.
+                    if !first_live || self.responded {
+                        self.context.compaction_guard.record_round();
+                    }
                     let dropped = matches!(self.occupancy, Some(prev) if context.used < prev);
                     match self.step_usage {
                         StepUsage::Awaiting { tools_handed, .. } => {
@@ -204,6 +208,16 @@ impl Reply<'_> {
                     self.step_usage = StepUsage::Awaiting { sealed: sealed.saturating_add(std::mem::take(&mut self.appended)), tools_handed: false };
                 }
             }
+        }
+    }
+
+    /// A call opens with no other open. An agent that reports its context does so once per response, and those reports are
+    /// the compaction guard's rounds; for one that does not, a round is a call after new output. A call that follows
+    /// neither may be a sibling of calls already answered.
+    pub(super) fn batch_opened(&mut self) {
+        self.seal_appended();
+        if std::mem::take(&mut self.responded) && !self.saw_live_usage {
+            self.context.compaction_guard.record_round();
         }
     }
 

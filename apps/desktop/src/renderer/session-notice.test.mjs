@@ -479,12 +479,12 @@ test('compaction-limit-reached renders localized copy only for no_progress and f
       id: 'n-compaction-no-progress',
       tone: 'warn',
       code: 'compaction-limit-reached',
-      params: { reason: 'no_progress', count: '3', limit: '3' },
-      text: 'Automatic compaction repeated 3 times without an edit or reply and is off for the rest of this turn.',
+      params: { reason: 'no_progress', count: '4', limit: '4' },
+      text: 'Automatic compaction ran 4 times in quick succession without an edit or reply and is off for the rest of this turn.',
     };
     const localized = localizeSessionNotice(noProgressNotice);
     assert.ok(localized, 'no_progress reason must localize');
-    assert.match(localized.text, /3회/);
+    assert.match(localized.text, /4회/);
     await act(async () =>
       root.render(React.createElement(TranscriptRow, { item: noProgressNotice, sessionId: 'sess-1' }))
     );

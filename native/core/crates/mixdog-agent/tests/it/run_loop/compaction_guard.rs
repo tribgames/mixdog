@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test]
 async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_turn_untouched() {
-    use mixdog_agent::limits::{COMPACTION_LIMIT_MODEL_NOTICE, DEFAULT_MAX_NO_PROGRESS_COMPACTIONS};
+    use mixdog_agent::limits::COMPACTION_LIMIT_MODEL_NOTICE;
     use mixdog_agent::message::Source;
     use mixdog_core_api::domain::provider::{Content, Role};
 
@@ -29,8 +29,10 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
         }
     }
 
+    const LIMIT: u32 = 3;
+
     // Part 1: 4 read-only rounds (with preamble narration before tool calls) + completion reminder + Stop hook.
-    // Compactions 1..=3 run and trip the default guard; the next request carries the one-shot runtime model
+    // Compactions 1..=3 run and trip a guard of 3; the next request carries the one-shot runtime model
     // instruction once (at a valid position, never as TurnLimit), round 4 stays over trigger with compaction
     // off, tools remain enabled, and both completion reminders and Stop hooks still fire.
     {
@@ -70,10 +72,11 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
             cfg,
             messages,
             RunCarry::default(),
-        );
+        )
+        .with_compaction_limit(LIMIT);
         let output = finish(run).await;
 
-        assert_eq!(compactor.requests.lock().unwrap().len(), DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize);
+        assert_eq!(compactor.requests.lock().unwrap().len(), LIMIT as usize);
         let notices: Vec<_> = h
             .observer
             .events()
@@ -85,8 +88,8 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
             .collect();
         assert_eq!(notices.len(), 1, "expected exactly one compaction-limit-reached notice: {notices:?}");
         assert_eq!(notices[0].params.get("reason").map(String::as_str), Some("no_progress"));
-        assert_eq!(notices[0].params.get("count").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
-        assert_eq!(notices[0].params.get("limit").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
+        assert_eq!(notices[0].params.get("count").map(String::as_str), Some(LIMIT.to_string()).as_deref());
+        assert_eq!(notices[0].params.get("limit").map(String::as_str), Some(LIMIT.to_string()).as_deref());
         let requests = h.provider.requests();
         assert!(requests.iter().all(|req| req.options.tool_choice.is_none()), "guard must never force tool_choice=none");
         assert!(requests.iter().all(|req| !req.tools.is_empty()), "guard must leave tools enabled");
@@ -134,7 +137,7 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
     // Part 2: Once tripped, reactive overflow compaction is also off — ContextOverflow surfaces directly.
     {
         let mut attempts = Vec::new();
-        for round in 0..DEFAULT_MAX_NO_PROGRESS_COMPACTIONS {
+        for round in 0..LIMIT {
             attempts.push(turn(vec![
                 call(&format!("o{round}c1"), "echo", json!({"r": round, "n": 1})),
                 call(&format!("o{round}c2"), "echo", json!({"r": round, "n": 2})),
@@ -153,9 +156,14 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
             Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(600), token_calibration: 1.0, ..CompactSettings::default() });
         let messages: Vec<AgentMessage> = (0..7).map(|i| AgentMessage::user(format!("m{i}"))).collect();
 
-        let failure = h.run(cfg, vec![Echo::tool()], messages).run().await.expect_err("tripped guard must not run reactive overflow recovery");
+        let failure = h
+            .run(cfg, vec![Echo::tool()], messages)
+            .with_compaction_limit(LIMIT)
+            .run()
+            .await
+            .expect_err("tripped guard must not run reactive overflow recovery");
         assert!(matches!(failure.error, AgentError::ContextOverflow(_)));
-        assert_eq!(compactor.requests.lock().unwrap().len(), DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize);
+        assert_eq!(compactor.requests.lock().unwrap().len(), LIMIT as usize);
         let notice_count = h
             .observer
             .events()
@@ -164,6 +172,32 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
             .count();
         assert_eq!(notice_count, 1);
     }
+}
+
+/// Defect caught: a turn that only read files stopped compacting after its third compaction, however
+/// long each one had lasted.
+#[tokio::test]
+async fn compaction_guard_lets_read_only_work_compact_as_often_as_it_needs() {
+    use mixdog_agent::limits::{CompactionGuard, DEFAULT_MAX_NO_PROGRESS_COMPACTIONS};
+
+    // A compaction leaves one or two messages of 100 tokens and a round adds two: 700 is reached again after three rounds.
+    let compactions = DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize + 2;
+    let mut attempts: Vec<_> =
+        (0..(compactions - 1) * 3).map(|round| turn(vec![call(&format!("c{round}"), "echo", json!({"n": round})), done(StopReason::ToolUse)])).collect();
+    attempts.push(turn(vec![text("findings"), done(StopReason::EndTurn)]));
+    let mut h = Harness::new(attempts);
+    let compactor = Arc::new(Compactor100::default());
+    h.compactor = Some(compactor.clone());
+    let mut cfg = config();
+    cfg.compact =
+        Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(700), token_calibration: 1.0, ..CompactSettings::default() });
+    let messages: Vec<AgentMessage> = (0..8).map(|i| AgentMessage::user(format!("m{i}"))).collect();
+    let guard = CompactionGuard::default();
+
+    let output = finish(h.run(cfg, vec![Echo::tool()], messages).with_compaction_guard(guard.clone())).await;
+    assert_eq!(output.response.content, "findings");
+    assert_eq!(compactor.requests.lock().unwrap().len(), compactions, "every compaction that lasted three rounds must be followed by the next");
+    assert!(!guard.is_stopped());
 }
 
 #[tokio::test]
@@ -182,7 +216,7 @@ async fn compaction_guard_allows_unbounded_compactions_when_turn_edits_or_answer
         }
     }
 
-    // Part 1: A turn that keeps making succeeded `edit` calls compacts past the default limit (5 > 3) with no guard action.
+    // Part 1: A turn that keeps making succeeded `edit` calls compacts past the default limit with no guard action.
     {
         let mut attempts = Vec::new();
         for round in 0..5 {
@@ -245,7 +279,7 @@ async fn compaction_guard_allows_unbounded_compactions_when_turn_edits_or_answer
         )));
     }
 
-    // Part 3: A turn that keeps delivering assistant answers across Stop-hook rounds compacts 5 times (> default 3) without tripping.
+    // Part 3: A turn that keeps delivering assistant answers across Stop-hook rounds compacts 5 times (more than the default) without tripping.
     {
         let mut attempts = Vec::new();
         for round in 1..=5 {
@@ -555,7 +589,7 @@ async fn cache_only_cold_passes_below_trigger_do_not_count_but_stopped_guard_dis
     let expired = || TailRefusal::Rebuild(ColdRequest { ticket: 1, cold: Cold::Expired });
     let four = || vec![system_message("rules"), AgentMessage::user("m0"), AgentMessage::user("m1"), AgentMessage::user("latest")];
 
-    // Part 1: 4 below-trigger cache-only passes (400 tokens vs trigger 1_000) run without counting or tripping default limit = 3.
+    // Part 1: 4 below-trigger cache-only passes (400 tokens vs trigger 1_000) run without counting or tripping the default limit.
     {
         let mut h = Harness::new(vec![
             Attempt::Reject(ProviderError::tail_refused(expired())),

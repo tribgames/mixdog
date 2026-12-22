@@ -262,6 +262,8 @@ struct Reply<'a> {
     /// Inline UTF-16 characters of non-excluded tool results already handed in the current tool batch (reset on a new
     /// live usage report or model output with no turn calls open).
     batch_inline_chars: usize,
+    /// The agent gave output since the last call that opened with no other open.
+    responded: bool,
     /// Mid-turn compaction state once the agent's context, as read or as its next request is estimated, reaches Mixdog's trigger.
     mid_turn_compact: Option<MidTurnCompact>,
     /// Whether this segment has already observed a live `usage_update` with `used > 0`.
@@ -329,6 +331,7 @@ impl<'a> Reply<'a> {
             step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: 0,
+            responded: true,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,

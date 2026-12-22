@@ -992,10 +992,9 @@ async fn compaction_guard_delivers_model_notice_once_across_native_failed_send_o
                 StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
             ]
         };
-        // Round 1's lone execution group stays retained verbatim (`reduces == false`), so 4 tool rounds
-        // trigger 3 automatic no-progress compactions (tripping DEFAULT_MAX_NO_PROGRESS_COMPACTIONS = 3)
-        // right before request index 4, which OutFrom refuses so the turn hops to AGENT_ROUTE.
-        let primary = OutFrom::new(vec![round("c1"), round("c2"), round("c3"), round("c4")], 4);
+        // Round 1's lone execution group stays retained verbatim (`reduces == false`), so 5 tool rounds
+        // trigger the 4 compactions in a row that trip the default guard right before request index 5, which OutFrom refuses so the turn hops to AGENT_ROUTE.
+        let primary = OutFrom::new(vec![round("c1"), round("c2"), round("c3"), round("c4"), round("c5")], 5);
         let providers = GatedProviders::new(vec![("primary", primary.clone() as Arc<dyn ProviderAdapter>)]);
         let config = json!({
             "default": "lead-route",
@@ -1115,7 +1114,7 @@ async fn compaction_guard_delivers_model_notice_once_across_native_failed_send_o
                 StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
             ]
         };
-        let primary = OutFrom::new(vec![round("c1"), round("c2"), round("c3"), round("c4")], 4);
+        let primary = OutFrom::new(vec![round("c1"), round("c2"), round("c3"), round("c4"), round("c5")], 5);
         let fallback_native = scripted_rounds(vec![vec![
             StreamEvent::TextDelta("should not run".into()),
             StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },

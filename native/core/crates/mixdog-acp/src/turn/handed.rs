@@ -215,7 +215,7 @@ impl Reply<'_> {
             compaction_guard: self.context.compaction_guard.clone(),
         };
         if !self.calls_open() {
-            self.seal_appended();
+            self.batch_opened();
         }
         self.running += 1;
         self.model_time.mark(CallMark::ToolCall, received);
