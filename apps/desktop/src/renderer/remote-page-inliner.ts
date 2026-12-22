@@ -1,7 +1,9 @@
 import type { VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import {
+  BROKEN_MEDIA,
   createResourceFailureReporter,
+  LATE_MEDIA_ATTRIBUTE,
   resolvePageReference,
   resourceFailureReason,
   translateRangeError,
@@ -15,12 +17,22 @@ import {
   type Call,
 } from './remote-file-range';
 import { mappedSpecifier, moduleSpecifiers, RELATIVE_SPECIFIER } from './remote-page-module-specifiers';
+import {
+  CSS_ADDRESS,
+  CSS_IMPORT,
+  CSS_URL,
+  cssAddress,
+  loadsLate,
+  MEDIA_SOURCES,
+  olderFontSources,
+  parseSrcset,
+  type TextRange,
+  withoutRanges,
+} from './remote-page-references';
 
 export { resolvePageReference } from './page-fetch-bridge';
 
 const EXTERNAL_REFERENCE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
-const CSS_IMPORT = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^"')\s;]+))\s*\)?\s*([^;]*);/gi;
-const CSS_URL = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^"')\s]+))\s*\)/gi;
 
 const srcdocLimitReason = (): string => t('The page and its files exceed the 64 MiB a remote view can hold.');
 const containmentReason = (): string => t('The page may only read its own project files.');
@@ -31,6 +43,15 @@ interface BuildPageSrcdocOptions {
   /** Called once per undeliverable sibling resource so the viewer can tell the
    *  user which resource failed and why instead of dropping it silently. */
   onFailure?: (failure: VisualizeResourceFailure) => void;
+  /** The page's text, already read, and the bytes of inline data left out of it that still count against the limit. */
+  main?: { text: string; omittedBytes: number };
+  /** The page parsed, before any file it names is asked for. */
+  onDocument?: (doc: Document) => void;
+  /** Makes a picture or sound of the page itself load once the page is shown (`spend` takes its bytes from the limit);
+   *  false: it is inlined like any other. */
+  late?: (element: Element, pagePath: string, spend: (bytes: number) => boolean) => Promise<boolean>;
+  /** The page's frame has the page fetch bridge: a picture or sound of the page itself that is not inlined is left to it. */
+  bridged?: boolean;
 }
 
 interface BuildPageSrcdocResult {
@@ -85,6 +106,7 @@ interface PageContext {
   budget: DocumentBudget;
   report: (reference: string, reason: string, isFinal?: boolean) => void;
   markInlined: () => void;
+  late?: BuildPageSrcdocOptions['late'];
 }
 
 const isExternalReference = (reference: string): boolean => {
@@ -217,31 +239,6 @@ async function replaceAsync(
   return out + text.slice(last);
 }
 
-/** The URL and descriptor of each `srcset` candidate (HTML's parsing rules:
- *  a URL runs to whitespace; a trailing comma ends the candidate). */
-function parseSrcset(value: string): { url: string; descriptor: string }[] {
-  const out: { url: string; descriptor: string }[] = [];
-  let at = 0;
-  while (at < value.length) {
-    while (at < value.length && /[\s,]/.test(value[at])) at += 1;
-    if (at >= value.length) break;
-    let end = at;
-    while (end < value.length && !/\s/.test(value[end])) end += 1;
-    let url = value.slice(at, end);
-    at = end;
-    let descriptor = '';
-    if (url.endsWith(',')) {
-      url = url.replace(/,+$/, '');
-    } else {
-      const comma = value.indexOf(',', at);
-      descriptor = value.slice(at, comma < 0 ? value.length : comma).trim();
-      at = comma < 0 ? value.length : comma + 1;
-    }
-    out.push({ url, descriptor });
-  }
-  return out;
-}
-
 const inertScriptText = (text: string): string => text.replace(/<\/(script)/gi, '<\\/$1');
 
 /** The file `outcome` loaded; null for a skipped or external reference, and for a failure, which is reported. */
@@ -354,15 +351,16 @@ async function expandCssImports(
   const segments: CssSegment[] = [];
   let last = 0;
   for (const match of text.matchAll(CSS_IMPORT)) {
+    const ref = cssAddress(match, 1, 4);
+    if (ref === null) continue;
     const at = match.index ?? 0;
     if (at > last) segments.push({ text: text.slice(last, at), from });
     last = at + match[0].length;
-    const ref = match[1] ?? match[2] ?? match[3] ?? '';
     if (isExternalReference(ref)) {
       segments.push({ text: match[0], from });
       continue;
     }
-    const media = match[4].trim();
+    const media = match[6].trim();
     const prefix = media ? `@media ${media}{` : '';
     const suffix = media ? '}' : '';
     const wrapperBytes = escapedBytes(prefix, escapeDepth) + escapedBytes(suffix, escapeDepth);
@@ -390,15 +388,23 @@ async function expandCssImports(
   return segments;
 }
 
-/** Replaces CSS `url()` references with data URLs within the document budget. */
-function inlineCssUrls(
-  text: string,
+/** Replaces CSS `url()` references with data URLs within the document budget. A font whose WOFF2 file is there carries none
+ *  of its older formats. */
+async function inlineCssUrls(
+  source: string,
   from: string,
   escapeDepth: number,
   { load, budget, report, markInlined }: PageContext
 ): Promise<string> {
+  const unused: TextRange[] = [];
+  for (const older of olderFontSources(source)) {
+    const font = await load(from, older.address, maxRawForDataUrl(budget.remaining));
+    if (font?.kind === 'loaded') unused.push(older);
+  }
+  const text = withoutRanges(source, unused);
   return replaceAsync(text, text.matchAll(CSS_URL), async (match) => {
-    const ref = match[1] ?? match[2] ?? match[3] ?? '';
+    const ref = cssAddress(match, 1);
+    if (ref === null) return match[0];
     const oldBytes = escapedBytes(match[0], escapeDepth);
     const outcome = await load(from, ref, maxRawForDataUrl(budget.remaining + oldBytes));
     const file = loadedAsset(outcome, report);
@@ -500,18 +506,19 @@ function createModuleGraph(
         return match[0];
       }
       const path = resolvePageReference(from, specifier);
+      const refused = `${match[1]}${match[2]}${BROKEN_MEDIA}${match[2]}`;
       if (!path) {
         report(specifier, containmentReason(), true);
-        return match[0];
+        return refused;
       }
-      if (chain.includes(path)) return match[0];
+      if (chain.includes(path)) return refused;
       const oldSpecBytes = escapedBytes(specifier, frameDepth);
       const resolved = await buildModuleUrl(path, chain, budget.remaining + oldSpecBytes);
-      if (resolved.kind !== 'ok') return match[0];
+      if (resolved.kind !== 'ok') return refused;
       const delta = escapedBytes(resolved.url, frameDepth) - oldSpecBytes;
       if (!budget.trySpend(delta)) {
         report(path, srcdocLimitReason(), true);
-        return match[0];
+        return refused;
       }
       markInlined();
       return `${match[1]}${match[2]}${resolved.url}${match[2]}`;
@@ -591,6 +598,24 @@ function readImportMap(doc: Document) {
   return { script, map, imports };
 }
 
+/** An import map with every file of the page it still names a broken one. */
+function refuseMappedFiles(map: Record<string, unknown>): Record<string, unknown> {
+  const refuse = (table: unknown): unknown =>
+    table && typeof table === 'object' && !Array.isArray(table)
+      ? Object.fromEntries(
+          Object.entries(table).map(([name, address]) => [
+            name,
+            typeof address === 'string' && !isExternalReference(address) ? BROKEN_MEDIA : address,
+          ])
+        )
+      : table;
+  const next = { ...map };
+  if (map.imports) next.imports = refuse(map.imports);
+  if (map.scopes && typeof map.scopes === 'object' && !Array.isArray(map.scopes))
+    next.scopes = Object.fromEntries(Object.entries(map.scopes).map(([scope, table]) => [scope, refuse(table)]));
+  return next;
+}
+
 async function inlineScripts(node: FrameNode, context: PageContext): Promise<void> {
   const { load, budget, report, markInlined } = context;
   const importMap = readImportMap(node.doc);
@@ -642,7 +667,7 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
     }
   }
 
-  if (importMap.script && modules.bare.size) {
+  if (importMap.script) {
     const currentImports: Record<string, unknown> = { ...importMap.imports };
     let currentText = importMap.script.textContent || '';
     let changed = false;
@@ -663,7 +688,9 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
       currentText = nextText;
       changed = true;
     }
-    if (changed) importMap.script.textContent = currentText;
+    const refused = refuseMappedFiles({ ...importMap.map, ...(changed ? { imports: currentImports } : {}) });
+    if (changed || JSON.stringify(refused) !== JSON.stringify(importMap.map))
+      importMap.script.textContent = inertScriptText(JSON.stringify(refused));
   }
 }
 
@@ -755,10 +782,12 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
     if (updated !== value) element.setAttribute('style', updated);
   }
 
-  for (const element of Array.from(
-    node.doc.querySelectorAll('img[src], source[src], audio[src], video[src], track[src], input[type="image"][src]')
-  )) {
-    await inlineAttrMedia(element, 'src', node.pagePath, node.frameDepth, context);
+  for (const element of Array.from(node.doc.querySelectorAll(MEDIA_SOURCES))) {
+    const late =
+      node.frameDepth === 0 &&
+      loadsLate(element) &&
+      (await context.late?.(element, node.pagePath, (bytes) => budget.trySpend(bytes)));
+    if (!late) await inlineAttrMedia(element, 'src', node.pagePath, node.frameDepth, context);
   }
 
   for (const image of Array.from(node.doc.querySelectorAll('svg image'))) {
@@ -811,9 +840,73 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
   }
 }
 
-function commitFrames(node: FrameNode): void {
+const REFUSED_CSS_URL = `url("${BROKEN_MEDIA}")`;
+/** A hash no empty file has: a refused script or stylesheet reports an error, as one that cannot be reached does. */
+const REFUSED_INTEGRITY = `sha256-${'A'.repeat(43)}=`;
+
+const refuseCssFiles = (css: string): string =>
+  css.replace(CSS_ADDRESS, (piece: string, ...groups: (string | undefined)[]) => {
+    const [, , , rule = ''] = groups;
+    const address = cssAddress(groups, 0, 4);
+    return !address || isExternalReference(address) ? piece : `${rule}${REFUSED_CSS_URL}`;
+  });
+
+const refuseSrcsetFiles = (srcset: string): string => {
+  const candidates = parseSrcset(srcset);
+  if (candidates.every(({ url }) => isExternalReference(url))) return srcset;
+  return candidates
+    .map(({ url, descriptor }) => `${isExternalReference(url) ? url : BROKEN_MEDIA} ${descriptor}`.trim())
+    .join(', ');
+};
+
+/** Makes every file of the page still named in `doc`, because it is not there or did not fit, a broken one: its own address
+ *  would be asked of the server the app came from. Links a person taps stay. */
+function refuseFiles(doc: Document, bridged: boolean): void {
+  const change = (element: Element, name: string, refuse: (value: string) => string): void => {
+    const value = element.getAttribute(name);
+    const next = value === null ? value : refuse(value);
+    if (next !== null && next !== value) element.setAttribute(name, next);
+  };
+  const refuseAddress = (value: string): string => (isExternalReference(value) ? value : BROKEN_MEDIA);
+  for (const style of Array.from(doc.querySelectorAll('style'))) {
+    const css = style.textContent || '';
+    const next = refuseCssFiles(css);
+    if (next !== css) style.textContent = next;
+  }
+  for (const element of Array.from(doc.querySelectorAll('[style]'))) change(element, 'style', refuseCssFiles);
+  for (const element of Array.from(doc.querySelectorAll('[srcset], [imagesrcset]'))) {
+    change(element, 'srcset', refuseSrcsetFiles);
+    change(element, 'imagesrcset', refuseSrcsetFiles);
+  }
+  for (const element of Array.from(doc.querySelectorAll('[src], [poster], [background], object[data], link[href]'))) {
+    const src = element.getAttribute('src') || '';
+    if (bridged && element.matches('img, audio, video, source') && !isExternalReference(src)) {
+      element.removeAttribute('src');
+      element.setAttribute(LATE_MEDIA_ATTRIBUTE, src);
+    }
+    const loadsCode = element.localName === 'script' ? 'src' : 'href';
+    if (element.matches('script, link') && !isExternalReference(element.getAttribute(loadsCode) || ''))
+      element.setAttribute('integrity', REFUSED_INTEGRITY);
+    for (const name of ['src', 'poster', 'background', 'data', 'href']) change(element, name, refuseAddress);
+  }
+  for (const element of Array.from(doc.querySelectorAll('svg *'))) {
+    for (const name of element.localName === 'a' ? [] : ['href', 'xlink:href']) change(element, name, refuseAddress);
+    for (const name of element.getAttributeNames())
+      if (/url\(/i.test(element.getAttribute(name) || '')) change(element, name, refuseCssFiles);
+  }
+  for (const frame of Array.from(doc.querySelectorAll('iframe[srcdoc]'))) {
+    const inner = new DOMParser().parseFromString(frame.getAttribute('srcdoc') || '', 'text/html');
+    const before = serializeDocument(inner);
+    refuseFiles(inner, false);
+    const after = serializeDocument(inner);
+    if (after !== before) frame.setAttribute('srcdoc', after);
+  }
+}
+
+function commitFrames(node: FrameNode, bridged: boolean): void {
+  refuseFiles(node.doc, bridged);
   for (const { frame, node: child } of node.children) {
-    commitFrames(child);
+    commitFrames(child, false);
     frame.setAttribute('srcdoc', serializeDocument(child.doc));
     frame.removeAttribute('src');
   }
@@ -828,12 +921,21 @@ export async function buildPageSrcdocDetailed(
   accessToken: string | null,
   options: BuildPageSrcdocOptions = {}
 ): Promise<BuildPageSrcdocResult> {
-  const main = await readRemoteFile(call, [projectPath, relPath, accessToken], REMOTE_PREVIEW_MAX_BYTES).catch(
-    translateRangeError
-  );
-  const rootDoc = new DOMParser().parseFromString(new TextDecoder().decode(concat(main.parts)), 'text/html');
+  const text =
+    options.main?.text ??
+    new TextDecoder().decode(
+      concat(
+        (
+          await readRemoteFile(call, [projectPath, relPath, accessToken], REMOTE_PREVIEW_MAX_BYTES).catch(
+            translateRangeError
+          )
+        ).parts
+      )
+    );
+  const rootDoc = new DOMParser().parseFromString(text, 'text/html');
+  options.onDocument?.(rootDoc);
   const initialBytes = escapedBytes(serializeDocument(rootDoc)) + existingAttrAngleExtra(rootDoc, 0);
-  const budget = createDocumentBudget(initialBytes, REMOTE_PREVIEW_MAX_BYTES);
+  const budget = createDocumentBudget(initialBytes + (options.main?.omittedBytes ?? 0), REMOTE_PREVIEW_MAX_BYTES);
   const { load, loadFile, report, isAllFailuresFinal } = createAssetLoader(
     call,
     projectPath,
@@ -849,6 +951,7 @@ export async function buildPageSrcdocDetailed(
     markInlined: () => {
       inlinedSibling = true;
     },
+    late: options.late,
   };
   const rootNode: FrameNode = {
     doc: rootDoc,
@@ -860,7 +963,7 @@ export async function buildPageSrcdocDetailed(
 
   await inlineStructureAndBehaviour(rootNode, [relPath], context);
   await inlineMediaTree(rootNode, context);
-  commitFrames(rootNode);
+  commitFrames(rootNode, options.bridged === true);
   return {
     html: serializeDocument(rootNode.doc),
     inlinedSibling,

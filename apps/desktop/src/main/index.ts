@@ -1264,6 +1264,7 @@ const hostRole = createLocalHostRole({
       command: (command) => ready.command(command),
       exportForDevice: (command) => ready.exportForDevice(command),
       snapshot: () => ready.hostSnapshot(),
+      paneText: (sessionId, tabId, pane) => ready.paneText(sessionId, tabId, pane),
     };
   },
   visualizeLoaded: () => {
@@ -1274,6 +1275,7 @@ const hostRole = createLocalHostRole({
           command: (command) => ready.command(command),
           exportForDevice: (command) => ready.exportForDevice(command),
           snapshot: () => ready.hostSnapshot(),
+          paneText: (sessionId, tabId, pane) => ready.paneText(sessionId, tabId, pane),
         }
       : null;
   },

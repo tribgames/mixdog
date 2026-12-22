@@ -77,7 +77,11 @@ const calls: Record<string, NodeCall> = {
     const { action, ...input } = record(command);
     return (await read(host, typeof action === 'string' ? action : '', input)) ?? null;
   },
-  visualizePaneFile: ([sessionId, tabId, index], host) => read(host, 'paneFile', { sessionId, tabId, pane: index }),
+  // `options`: the page too, unless it is the `known` one. An older host answers the file alone.
+  visualizePaneFile: ([sessionId, tabId, index, options], host) =>
+    read(host, 'paneFile', { sessionId, tabId, pane: index, ...record(options) }),
+  visualizePaneAssets: ([sessionId, tabId, index, assets, room], host) =>
+    read(host, 'paneAssets', { sessionId, tabId, pane: index, assets, room }),
   visualizePaneRange: ([sessionId, tabId, rel, offset, length, index], host) =>
     read(host, 'paneRange', {
       sessionId,

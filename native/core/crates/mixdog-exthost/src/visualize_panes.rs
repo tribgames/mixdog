@@ -52,6 +52,14 @@ pub struct PaneShown {
     pub shown: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// One file a phone's page names (`paneAssets`): its bytes too when it has at most `most` of them and is not the `known` version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetAsk {
+    pub rel: String,
+    pub most: u64,
+    pub known: Option<String>,
+}
+
 /// Reads of a pane's files for a paired phone, on the file system (the workspace owns the containment checks).
 #[async_trait]
 pub trait PaneFiles: Send + Sync {
@@ -59,6 +67,10 @@ pub trait PaneFiles: Send + Sync {
     /// `shown` names the pane and holds while it is open and shows the same file: a media lease of it is that pane's own and good
     /// for no longer.
     async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, shown: PaneShown) -> Result<Value, CoreError>;
+    /// An HTML pane's file with its page, which is left out when the phone holds the page of its identity (`known`).
+    async fn page(&self, req: &CoreRequest, scope: PaneScope, index: usize, known: Option<String>) -> Result<Value, CoreError>;
+    /// Many of a page's files in one answer, with at most `room` bytes of them.
+    async fn assets(&self, req: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64) -> Result<Value, CoreError>;
 }
 
 /// A PDF or Office pane's pages for a paired phone: the document service's `document/previewPages` on the pane's own file.
@@ -284,8 +296,9 @@ impl VisualizePanes {
             .ok_or_else(|| "This visualize tab is closed.".to_owned())
     }
 
-    /// `visualizePaneInline`: the inline content of pane `index` (`kind`, `source`, `title` when it has one).
-    pub fn inline(&self, session: &str, tab_id: &str, index: usize) -> Result<Value, String> {
+    /// `visualizePaneInline`: the inline content of pane `index` (`kind`, `source`, `title` when it has one), and whether the
+    /// desktop kept its source back (`deferred`: it is asked for it).
+    pub fn inline(&self, session: &str, tab_id: &str, index: usize) -> Result<(Value, bool), String> {
         let tab = self.tab(session, tab_id)?;
         let inline = tab
             .get("panes")
@@ -298,7 +311,7 @@ impl VisualizePanes {
         if let Some(title) = text(inline, "title").filter(|title| !title.is_empty()) {
             answer["title"] = json!(title);
         }
-        Ok(answer)
+        Ok((answer, inline.get("deferred") == Some(&Value::Bool(true))))
     }
 
     /// What a read of `tab_id` is made under: the tab's panes, and as the root the asked pane's (`index`) or the tab's working

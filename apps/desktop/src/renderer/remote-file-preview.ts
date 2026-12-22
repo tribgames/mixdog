@@ -25,6 +25,9 @@ import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from '
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import type { RemotePageCache } from './remote-page-cache';
+import { documentReferences } from './remote-page-references';
+import { createPaneFiles } from './remote-pane-files';
+import { createPanePage } from './remote-pane-page';
 import {
   getMediaSessionEpoch,
   hasMediaSessionListeners,
@@ -265,8 +268,6 @@ async function readPane(
   pages?: RemotePageCache,
   download?: PreviewDownloadOptions
 ): Promise<VisualizePaneSource> {
-  // The host authorizes every load here (containment re-checked), cached or not.
-  const meta = await call<VisualizeRemotePaneFile>('visualizePaneFile', [sessionId, tabId, index]);
   // The page builder and the whole-file reader speak the preview range call;
   // route it to the pane's own range method.
   const paneCall: Call = <T>(method: string, params: unknown[] = [], signal?: AbortSignal) => {
@@ -275,20 +276,40 @@ async function readPane(
     // snapshot or the live files).
     return call<T>('visualizePaneRange', [sessionId, tabId, params[1], params[3], params[4], index], signal);
   };
+  const panePage = createPanePage(
+    paneCall,
+    (asks, room) => call('visualizePaneAssets', [sessionId, tabId, index, asks, room]),
+    pages,
+    [sessionId, tabId, index].join('\0')
+  );
+  // The host authorizes every load here (containment re-checked), cached or not.
+  const answer = call<VisualizeRemotePaneFile>('visualizePaneFile', [
+    sessionId,
+    tabId,
+    index,
+    { page: true, ...(panePage.known ? { known: panePage.known } : {}) },
+  ]);
+  panePage.ahead();
+  const meta = await answer;
+  if (meta.kind === 'html' && meta.assets) return panePage.load(meta);
   if (meta.kind === 'html') {
     // A revision bump with the same content (a reopen, a reload racing an
     // open, a reconnect) reuses the page this connection already built; only
     // the host's content identity keys it.
     const { contentId } = meta;
+    const files = createPaneFiles(paneCall, ['', null], null);
+    const onDocument = (doc: Document): void => files.want(documentReferences(doc, meta.rel, false));
     const built =
       pages && contentId
         ? await pages.page([sessionId, tabId, index, meta.rel, contentId].join('\0'), () =>
-            buildKeptPage(paneCall, meta.rel, contentId)
+            buildKeptPage(files.read, onDocument, meta.rel, contentId)
           )
         : await (async () => {
             const resourceFailures: VisualizeResourceFailure[] = [];
-            const srcdoc = await buildPageSrcdoc(paneCall, '', meta.rel, null, {
+            const srcdoc = await buildPageSrcdoc(files.read, '', meta.rel, null, {
               onFailure: (failure) => resourceFailures.push(failure),
+              onDocument,
+              bridged: true,
             });
             return { srcdoc, resourceFailures };
           })();
@@ -334,6 +355,7 @@ async function readPane(
  *  `contentId`. */
 async function buildKeptPage(
   paneCall: Call,
+  onDocument: (doc: Document) => void,
   rel: string,
   contentId: string
 ): Promise<{ srcdoc: string; resourceFailures: VisualizeResourceFailure[]; keep: boolean }> {
@@ -352,6 +374,8 @@ async function buildKeptPage(
   };
   const built = await buildPageSrcdocDetailed(recording, '', rel, null, {
     onFailure: (failure) => resourceFailures.push(failure),
+    onDocument,
+    bridged: true,
   });
   const ordered: Uint8Array[] = [];
   let read = 0;
@@ -857,8 +881,10 @@ export function createRemotePreviewApi(
       settleResume(previewFile(projectPath, relPath, accessToken, download), download),
     localPageSource: async (projectPath, relPath, accessToken) => {
       const resourceFailures: VisualizeResourceFailure[] = [];
-      const html = await buildPageSrcdoc(call, projectPath, relPath, accessToken ?? null, {
+      const files = createPaneFiles(call, [projectPath, accessToken ?? null], null);
+      const html = await buildPageSrcdoc(files.read, projectPath, relPath, accessToken ?? null, {
         onFailure: (failure) => resourceFailures.push(failure),
+        onDocument: (doc) => files.want(documentReferences(doc, relPath, false)),
       });
       return resourceFailures.length ? { html, resourceFailures } : { html };
     },

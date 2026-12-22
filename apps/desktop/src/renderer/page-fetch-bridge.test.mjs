@@ -217,7 +217,7 @@ test('in the page, media queued behind max in-flight fetches waits for a slot an
 
     assert.ok(responses.every((res) => res.status === 200));
     assert.equal(okImg.getAttribute('src'), 'blob:page/1', 'queued media loads once a slot opens');
-    assert.equal(missingImg.getAttribute('src'), 'missing.png');
+    assert.equal(missingImg.getAttribute('src'), 'data:,', 'its own address would be asked of the app’s server');
     assert.deepEqual(failures, [{ reference: 'site/missing.png', reason: 'ENOENT' }]);
     assert.equal(
       replies.some((reply) => reply.status === 429),
@@ -415,7 +415,7 @@ test('in the page, images and sounds a script loads read project files through t
   assert.equal(sprite.getAttribute('src'), 'blob:page/1');
   assert.equal(again.getAttribute('src'), 'blob:page/1');
   assert.deepEqual(blobs, ['image/png']);
-  assert.equal(sound.getAttribute('src'), 'sfx/hit.wav', 'a refused file keeps its own address and fails as before');
+  assert.equal(sound.getAttribute('src'), 'data:,', 'a refused file is broken, its address asked of no server');
   // Outside addresses are set as they are.
   const outside = new inner.Image();
   outside.src = 'https://cdn.test/a.png';

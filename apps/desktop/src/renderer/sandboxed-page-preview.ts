@@ -9,6 +9,7 @@ import { withHeadScript, withSandboxStorageShim } from '../shared/sandbox-storag
 import type { VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import { registerMobileBack } from './mobile-back';
+import { PAGE_MEDIA_SHOWN } from './page-fetch-bridge';
 
 const PREVIEW_FRAME_PATH = '/preview-frame';
 const PREVIEW_READY = 'mixdog-preview-ready';
@@ -85,11 +86,29 @@ function openPageLink(href: unknown): void {
   window.open(url.href, '_blank', 'noopener,noreferrer');
 }
 
+/** Reads the relay's /preview-frame page into the browser's cache while a page for it is still on its way, so the frame opens
+ *  without a round trip of its own. Returns the cleanup. */
+export function warmPreviewFrame(): () => void {
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.hidden = true;
+  frame.src = PREVIEW_FRAME_PATH;
+  document.body.append(frame);
+  return () => frame.remove();
+}
+
 /** Loads `srcdoc` into a `sandbox="allow-scripts"` frame: through the relay's
  *  /preview-frame page when it answers, else as a plain srcdoc. Returns the
  *  cleanup. Shared by the full-window viewer and the visualize panel.
- *  `onShown` runs once the page has painted (never after the cleanup). */
-export function loadSandboxedPage(frame: HTMLIFrameElement, page: string, onShown?: () => void): () => void {
+ *  `onShown` runs once the page has painted (never after the cleanup). `whole`: the page's pictures load once it is shown;
+ *  `onShown` then waits for them too, and the scriptless fallback shows what `whole` gives, with all of them inside. */
+export function loadSandboxedPage(
+  frame: HTMLIFrameElement,
+  page: string,
+  onShown?: () => void,
+  whole?: () => Promise<string>
+): () => void {
   const srcdoc = sandboxedPageDocument(page);
   const onMessage = (event: MessageEvent): void => {
     if (event.source !== frame.contentWindow) return;
@@ -99,8 +118,8 @@ export function loadSandboxedPage(frame: HTMLIFrameElement, page: string, onShow
       openPageLink(data.href);
       return;
     }
-    if (data.type === PREVIEW_PAINTED) {
-      if (sent) reveal(true);
+    if (data.type === PREVIEW_PAINTED || data.type === PAGE_MEDIA_SHOWN) {
+      if (sent) reveal(!whole || data.type === PAGE_MEDIA_SHOWN);
       return;
     }
     if (sent || data.type !== PREVIEW_READY) return;
@@ -109,13 +128,27 @@ export function loadSandboxedPage(frame: HTMLIFrameElement, page: string, onShow
     frame.contentWindow?.postMessage({ type: PREVIEW_DOCUMENT, html: srcdoc }, '*');
   };
   let sent = false;
+  let stopped = false;
+  const showScriptless = (html: string): void => {
+    if (stopped) return;
+    frame.removeAttribute('src');
+    frame.srcdoc = html;
+    loadsToReveal = loads + 1;
+    scriptless = true;
+  };
   const fallbackTimer = setTimeout(() => {
     if (sent) return;
     sent = true;
-    frame.removeAttribute('src');
-    frame.srcdoc = srcdoc;
-    loadsToReveal = loads + 1;
-    scriptless = true;
+    if (!whole) {
+      showScriptless(srcdoc);
+      return;
+    }
+    // The frame has nothing to show until then.
+    clearTimeout(revealTimer);
+    void whole().then(
+      (html) => showScriptless(sandboxedPageDocument(html)),
+      () => showScriptless(srcdoc)
+    );
   }, PREVIEW_READY_TIMEOUT_MS);
   window.addEventListener('message', onMessage);
   // The frame stays hidden (the panel's own background shows) until the page
@@ -156,6 +189,7 @@ export function loadSandboxedPage(frame: HTMLIFrameElement, page: string, onShow
   if (shown) frame.contentWindow?.location.replace(new URL(PREVIEW_FRAME_PATH, window.location.href).href);
   else frame.src = PREVIEW_FRAME_PATH;
   return () => {
+    stopped = true;
     clearTimeout(fallbackTimer);
     reveal(false);
     window.removeEventListener('message', onMessage);

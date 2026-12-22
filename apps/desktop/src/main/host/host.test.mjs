@@ -158,6 +158,7 @@ function build(overrides = {}) {
         calls.exported.push(command);
         return { path: '/tmp/mixdog-visualize-export-a/pane.png' };
       },
+      paneText: async (_sessionId, tabId) => ({ text: tabId === 'long' ? `${'x'.repeat(39_999)}😀end` : 'graph TD' }),
       snapshot: () => [{ sessionId: 's1', tabs: [], active: null }],
     }),
     files: () => ({
@@ -619,6 +620,19 @@ test("a device export draws through the service's exportForDevice and answers it
   });
   assert.equal(plain.text, 'ran');
   assert.equal(calls.exported.length, 1);
+});
+
+test('an inline pane’s source, left out of the tabs the core keeps, is handed to it piece by piece', async () => {
+  const { wire } = build();
+  const read = (tabId, offset) =>
+    wire.call('host/visualize/command', { action: 'paneInline', input: { sessionId: 's1', tabId, pane: 0, offset } });
+  assert.deepEqual(await read('v1', 0), { source: 'graph TD', more: false });
+  const first = await read('long', 0);
+  assert.equal(first.more, true);
+  const rest = await read('long', first.source.length);
+  assert.equal(rest.more, false);
+  assert.equal(first.source + rest.source, `${'x'.repeat(39_999)}😀end`);
+  assert.equal(JSON.parse(JSON.stringify(rest.source)).startsWith('😀'), true, 'no pair is split');
 });
 
 test('a panel tab command, sent with its session in input, runs as the window’s own command', async () => {

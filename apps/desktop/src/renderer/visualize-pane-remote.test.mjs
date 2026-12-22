@@ -998,6 +998,69 @@ test('a remote PDF pane shows page images; without them it falls back to the blo
   }
 });
 
+test("a remote PDF pane shows each page as it comes, in order, without waiting for the batch's last", async () => {
+  const waiting = new Map();
+  const answer = (number) => ({
+    format: 'pdf',
+    mtimeMs: 1,
+    size: 9,
+    pageCount: 5,
+    pages: [{ page: number, width: 10, height: 14, mime: 'image/png', base64: `UE5H${number}` }],
+  });
+  remote.pages = (_session, _tab, _index, { pages }) =>
+    pages[0] === 1 ? Promise.resolve(answer(1)) : new Promise((resolve) => waiting.set(pages.join(), resolve));
+  putTab({ id: 'r5', label: 'r.pdf', revision: 0, panes: [{ kind: 'pdf', label: 'r.pdf', target: 'r.pdf', url: '' }] });
+  const root = await mount();
+  const shown = () => [...document.querySelectorAll('.visualize-document-pages img')].map((image) => image.alt);
+  const arrive = async (number) => {
+    waiting.get(String(number))(answer(number));
+    await settle();
+  };
+  try {
+    await settle();
+    assert.deepEqual([...waiting.keys()], ['2', '3', '4', '5'], 'the next pages are asked for side by side');
+    await arrive(2);
+    assert.deepEqual(shown(), ['r.pdf 1', 'r.pdf 2']);
+    await arrive(4);
+    assert.deepEqual(shown(), ['r.pdf 1', 'r.pdf 2'], 'a page waits for the one before it');
+    await arrive(3);
+    assert.deepEqual(shown(), ['r.pdf 1', 'r.pdf 2', 'r.pdf 3', 'r.pdf 4']);
+    await arrive(5);
+    assert.equal(document.querySelector('.visualize-document-more'), null);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('a page of a remote PDF that cannot be read says so, whatever the others of its batch answer', async () => {
+  const waiting = new Map();
+  remote.pages = (_session, _tab, _index, { pages: [number] }) => {
+    const answer = {
+      format: 'pdf',
+      mtimeMs: 1,
+      size: 9,
+      pageCount: 5,
+      pages: [{ page: number, width: 10, height: 14, mime: 'image/png', base64: `UE5H${number}` }],
+    };
+    if (number === 1) return Promise.resolve(answer);
+    return new Promise((resolve, reject) => waiting.set(number, { resolve: () => resolve(answer), reject }));
+  };
+  putTab({ id: 'r6', label: 'r.pdf', revision: 0, panes: [{ kind: 'pdf', label: 'r.pdf', target: 'r.pdf', url: '' }] });
+  const root = await mount();
+  try {
+    await settle();
+    await act(async () => {
+      waiting.get(2).reject(new Error('Page 2 is damaged.'));
+      for (const number of [3, 4, 5]) waiting.get(number).resolve();
+    });
+    await settle();
+    assert.equal(document.querySelectorAll('.visualize-document-pages img').length, 1);
+    assert.equal(document.querySelector('.visualize-document-more')?.textContent, 'Page 2 is damaged.');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 test('a remote PDF pane still loads its pages after a StrictMode effect replay', async () => {
   remote.pages = async () => ({
     format: 'pdf',

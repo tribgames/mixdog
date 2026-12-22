@@ -494,6 +494,50 @@ export interface VisualizeRemotePaneFile {
   /** Image/audio/video panes: a lease the encrypted media lane streams
    *  (absent from older hosts and other kinds). */
   mediaAssetId?: string;
+  /** HTML panes asked with `page`, from a host that serves `visualizePaneAssets` too: the version of the file
+   *  `contentId` was made of (as its ranges name it). */
+  version?: string;
+  assets?: boolean;
+  /** The page's text (`data`, UTF-8) with every large `data:` body in it replaced by `token`, its index in `parts` and a
+   *  `z`. Absent when the device holds the page already (`known`), or its text is too long for one answer. */
+  page?: { token: string; parts: VisualizePagePart[] };
+  data?: string | Uint8Array;
+}
+
+/** A large base64 `data:` body of a page: where it lies in the page's file, its sha-256, and a picture's drawn size. */
+export interface VisualizePagePart {
+  offset: number;
+  length: number;
+  id: string;
+  width?: number;
+  height?: number;
+}
+
+/** One file a page names, as `visualizePaneAssets` is asked for it: its bytes too when it has at most `most` of them and
+ *  is not the version the device holds (`known`). */
+export interface VisualizePaneAssetAsk {
+  rel: string;
+  most: number;
+  known?: string;
+}
+
+/** `visualizePaneAssets`' answer: `assets[i]` is the file asked at `i`, or why it is not served; the bytes of the files
+ *  that came with it lie in `data` from their `at`. */
+export interface VisualizePaneAssets {
+  assets: Array<
+    | { error: string }
+    | {
+        error?: undefined;
+        mime: string;
+        size: number;
+        mtimeMs: number;
+        version: string;
+        width?: number;
+        height?: number;
+        at?: number;
+      }
+  >;
+  data?: string | Uint8Array;
 }
 
 /** One sibling resource of a remote HTML page that could not be delivered. */
@@ -517,6 +561,11 @@ export interface VisualizePaneSource {
   /** Serves the page's own `fetch`/XHR of a project file (`reference` as the
    *  page wrote it, resolved against `page`); rejects anything else. */
   fetch?(reference: string): Promise<{ bytes: Uint8Array; mime: string }>;
+  /** A page whose pictures and sounds load through `fetch` once it is shown: the same page with all of them inside, for a
+   *  frame that runs no script. */
+  whole?(): Promise<string>;
+  /** The file such a picture or sound is, by the reference the page asks for it with. */
+  lateName?(reference: string): string | undefined;
 }
 
 /** Remote PNG/PDF export (`visualizeExport`): the rendered file as a download

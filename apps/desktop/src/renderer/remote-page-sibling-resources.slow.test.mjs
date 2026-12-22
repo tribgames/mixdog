@@ -242,7 +242,7 @@ test('built srcdoc stays within 64 MiB when a large asset is repeated or expands
     `expected built srcdoc <= 64 MiB, got ${Buffer.byteLength(repeatHtml, 'utf8')}`
   );
   assert.equal((repeatHtml.match(/<img src="data:image\/png;base64,/g) ?? []).length, 3);
-  assert.equal((repeatHtml.match(/<img src="repeat\.png">/g) ?? []).length, 2);
+  assert.equal((repeatHtml.match(/<img src="data:,">/g) ?? []).length, 2);
   assert.equal(
     repeatHost.rangeCalls.filter((call) => call.rel === 'site/repeat.png' && call.offset === 0).length,
     1,
@@ -269,7 +269,7 @@ test('built srcdoc stays within 64 MiB when a large asset is repeated or expands
   assert.ok(Buffer.byteLength(expandHtml, 'utf8') <= REMOTE_PREVIEW_MAX_BYTES);
   assert.equal(
     new DOMParser().parseFromString(expandHtml, 'text/html').querySelector('img').getAttribute('src'),
-    'expand.png'
+    'data:,'
   );
   assert.equal(
     expandHost.rangeCalls.filter((call) => call.rel === 'site/expand.png').length,
@@ -350,7 +350,7 @@ test('nested frame srcdoc respects the 64 MiB bound under Chromium 138+ angle-br
   const leafDoc = new DOMParser().parseFromString(midDoc.querySelector('iframe').getAttribute('srcdoc'), 'text/html');
   const [fitsScript, bigScript] = leafDoc.querySelectorAll('script');
   assert.equal(fitsScript.hasAttribute('src'), false, '5 MiB script at depth 2 (~40 MiB escaped) fits');
-  assert.equal(bigScript.getAttribute('src'), 'too-big.js', '9 MiB script at depth 2 (~72 MiB escaped) is refused');
+  assert.equal(bigScript.getAttribute('src'), 'data:,', '9 MiB script at depth 2 (~72 MiB escaped) is refused');
   assert.deepEqual(
     d2Failures.map((item) => item.reference),
     ['site/too-big.js']
@@ -406,7 +406,7 @@ test('CSS and scripts take the byte budget before media, including CSS url() ima
   const innerDoc = new DOMParser().parseFromString(doc.querySelector('iframe').getAttribute('srcdoc'), 'text/html');
   assert.match(innerDoc.querySelector('style').textContent, /\.panel\{display:grid\}/);
   assert.match(innerDoc.querySelector('script').textContent, /window\.__panelReady = true;/);
-  assert.equal(doc.getElementById('hero').getAttribute('src'), 'movie.mp4');
+  assert.equal(doc.getElementById('hero').getAttribute('src'), 'data:,');
   assert.deepEqual(
     failures.map((item) => item.reference),
     ['site/huge-bg.png', 'site/movie.mp4']

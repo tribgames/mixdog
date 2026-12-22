@@ -25,6 +25,7 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::AssetAsk;
 use crate::PanePages;
 use crate::PaneScope;
 use crate::TabPane;
@@ -36,6 +37,8 @@ const ACTIONS: &str = "visualize command action must be activate, close, version
 const INLINE_KINDS: [&str; 5] = ["mermaid", "svg", "chart", "html", "markdown"];
 const MAX_INLINE_SOURCE: usize = 512 * 1024;
 const MAX_SESSION_ID: usize = 256;
+/// The most files one `paneAssets` names (`mixdog_workspace::visualize_pane::ASSETS_MAX`).
+const ASSETS_MAX: usize = 256;
 const THUMBNAIL_PREFIX: &str = "data:image/png;base64,";
 const THUMBNAIL_MAX_BYTES: usize = 60 * 1024;
 
@@ -241,7 +244,7 @@ impl VisualizeService {
         Self { channel, panes: None }
     }
 
-    /// A paired phone's reads of the tabs and their panes (`state`, `paneInline`, `paneFile`, `paneRange`, `panePages`).
+    /// A paired phone's reads of the tabs and their panes (`state`, `paneInline`, `paneFile`, `paneAssets`, `paneRange`, `panePages`).
     pub fn with_panes(mut self, panes: Arc<VisualizePanes>) -> Self {
         self.panes = Some(panes);
         self
@@ -273,15 +276,23 @@ impl VisualizeService {
             value.and_then(integer).and_then(|n| usize::try_from(n).ok()).filter(|n| *n < MAX_PANES).ok_or_else(|| invalid("pane index is invalid."))
         };
         let value = match action {
-            "paneInline" => panes.inline(&session, &tab, index(fields.get("pane"))?).map_err(refused)?,
+            "paneInline" => {
+                let index = index(fields.get("pane"))?;
+                let (mut inline, deferred) = panes.inline(&session, &tab, index).map_err(refused)?;
+                if deferred {
+                    inline["source"] = json!(self.inline_source(req, &session, &tab, index).await?);
+                }
+                inline
+            }
             "paneFile" => {
                 let files = panes.files().ok_or_else(unavailable)?;
                 let index = index(fields.get("pane"))?;
                 let scope = panes.scope(&session, &tab, None).map_err(refused)?;
                 let shown = panes.shown(&session, &tab, index, &scope.panes.get(index).map(|pane| pane.path.clone()).unwrap_or_default());
-                // An Office pane is read as its converted PDF (`remote-visualize.ts:156-165`), still named as the pane it is.
-                match scope.panes.get(index).filter(|pane| pane.kind == "document" && !pane.inline).cloned() {
-                    Some(pane) => {
+                let with_page = fields.get("page") == Some(&Value::Bool(true));
+                match scope.panes.get(index).filter(|pane| !pane.inline).cloned() {
+                    // An Office pane is read as its converted PDF (`remote-visualize.ts:156-165`), still named as the pane it is.
+                    Some(pane) if pane.kind == "document" => {
                         let rel = pane
                             .path
                             .strip_prefix(&pane.root)
@@ -294,8 +305,17 @@ impl VisualizeService {
                         answer["rel"] = json!(rel);
                         answer
                     }
-                    None => files.file(req, scope, index, shown).await?,
+                    Some(pane) if pane.kind == "html" && with_page => {
+                        files.page(req, scope, index, fields.get("known").and_then(Value::as_str).map(str::to_owned)).await?
+                    }
+                    _ => files.file(req, scope, index, shown).await?,
                 }
+            }
+            "paneAssets" => {
+                let files = panes.files().ok_or_else(unavailable)?;
+                let scope = panes.scope(&session, &tab, Some(index(fields.get("pane"))?)).map_err(refused)?;
+                let room = fields.get("room").and_then(Value::as_u64).ok_or_else(|| invalid("room is invalid."))?;
+                files.assets(req, scope, asset_asks(fields.get("assets")).map_err(invalid)?, room).await?
             }
             "paneRange" => {
                 let files = panes.files().ok_or_else(unavailable)?;
@@ -328,6 +348,36 @@ impl VisualizeService {
         };
         Ok(Reply::Value(value))
     }
+
+    /// An inline pane's source, which the desktop publishes without its text: read from it a piece at a time, each within a host
+    /// frame.
+    async fn inline_source(&self, req: &CoreRequest, session: &str, tab: &str, index: usize) -> Result<String, CoreError> {
+        let mut source = String::new();
+        loop {
+            let input = json!({ "sessionId": session, "tabId": tab, "pane": index, "offset": len16(&source) });
+            let sent = json!({ "action": "paneInline", "input": input });
+            let piece = forward(&*self.channel, HostCapability::Visualize, "visualize", "host/visualize/command", sent, &req.ctx.cancel).await?;
+            let text = piece.get("source").and_then(Value::as_str).unwrap_or_default();
+            source.push_str(text);
+            if text.is_empty() || piece.get("more") != Some(&Value::Bool(true)) {
+                return Ok(source);
+            }
+        }
+    }
+}
+
+/// `paneAssets`' files: each a path under the pane's root, up to how many bytes it is wanted whole and the version the phone holds.
+fn asset_asks(value: Option<&Value>) -> Checked<Vec<AssetAsk>> {
+    let asks = value.and_then(Value::as_array).filter(|asks| asks.len() <= ASSETS_MAX).ok_or_else(|| "assets is invalid.".to_owned())?;
+    asks.iter()
+        .map(|ask| {
+            Ok(AssetAsk {
+                rel: required_string(ask.get("rel"), "relPath", 4_096)?.replace('\\', "/"),
+                most: ask.get("most").and_then(Value::as_u64).unwrap_or(0),
+                known: ask.get("known").and_then(Value::as_str).map(str::to_owned),
+            })
+        })
+        .collect()
 }
 
 /// The scope a converted document is read under: its PDF as the one pane of its own folder, and the name to read it by.
@@ -346,7 +396,7 @@ async fn converted_scope(
 }
 
 /// The actions only a paired phone sends: reads of the panel that are not tab commands.
-const PANE_ACTIONS: [&str; 6] = ["state", "lane", "paneInline", "paneFile", "paneRange", "panePages"];
+const PANE_ACTIONS: [&str; 7] = ["state", "lane", "paneInline", "paneFile", "paneAssets", "paneRange", "panePages"];
 
 /// Node's plain `Error` as a phone reads it: a message and no code.
 fn refused(message: String) -> CoreError {
@@ -651,6 +701,56 @@ mod tests {
             self.shown.lock().unwrap().push(shown);
             Ok(json!({ "kind": "pdf", "mime": "application/pdf", "rel": "converted.pdf" }))
         }
+        async fn page(&self, _: &CoreRequest, scope: PaneScope, index: usize, known: Option<String>) -> Result<Value, CoreError> {
+            self.seen.lock().unwrap().push((scope, format!("page {index} {known:?}")));
+            Ok(json!({ "kind": "html" }))
+        }
+        async fn assets(&self, _: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64) -> Result<Value, CoreError> {
+            self.seen.lock().unwrap().push((scope, format!("{asks:?} in {room}")));
+            Ok(json!({ "assets": [] }))
+        }
+    }
+
+    /// A phone that takes the page with its pane gets the page read; one that does not name it (an older phone) gets the file's
+    /// metadata as before. Many files of the page are read under the asked pane's own root, and a malformed list is refused.
+    #[tokio::test]
+    async fn a_phone_may_take_the_page_with_its_pane_and_many_of_its_files_at_once() {
+        let (service, _) = rig(json!({}));
+        let panes = Arc::new(VisualizePanes::default());
+        panes.fold(&json!([{ "sessionId": "s1", "active": "t1", "tabs": [{ "id": "t1", "label": "A", "remoteLabel": "A", "revision": 1, "cwd": "/work/proj",
+            "panes": [{ "kind": "html", "label": "a", "target": "/kept/a.html", "path": "/kept/a.html", "root": "/kept", "remoteTarget": "a.html" }] }] }]));
+        let recorder = Arc::new(Recorder::default());
+        panes.bind_files(recorder.clone());
+        let service = service.with_panes(panes);
+        let call = |action: &str, more: Value| {
+            let mut input = json!({ "sessionId": "s1", "tabId": "t1", "pane": 0 });
+            input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            service.call(phone(action, input))
+        };
+        call("paneFile", json!({})).await.unwrap();
+        call("paneFile", json!({ "page": true, "known": "live:abc" })).await.unwrap();
+        call("paneAssets", json!({ "assets": [{ "rel": "css\\a.css", "most": 50, "known": "v1" }, { "rel": "b.png" }], "room": 9 })).await.unwrap();
+        assert!(call("paneAssets", json!({ "assets": [{ "most": 1 }], "room": 9 })).await.is_err());
+        assert!(call("paneAssets", json!({ "assets": "a.css", "room": 9 })).await.is_err());
+        let seen = recorder.seen.lock().unwrap();
+        assert_eq!(seen.iter().map(|(_, asked)| asked.as_str()).take(2).collect::<Vec<_>>(), ["0", "page 0 Some(\"live:abc\")"]);
+        let asks = [AssetAsk { rel: "css/a.css".into(), most: 50, known: Some("v1".into()) }, AssetAsk { rel: "b.png".into(), most: 0, known: None }];
+        assert_eq!((seen[2].0.root.clone(), seen[2].1.clone()), (std::path::PathBuf::from("/kept"), format!("{:?} in 9", asks)));
+        assert_eq!(seen.len(), 3, "a refused list reads nothing");
+    }
+
+    /// The desktop publishes an inline pane without its source: a phone's read of it asks the desktop, piece after piece.
+    #[tokio::test]
+    async fn a_phone_reads_an_inline_source_the_desktop_kept_back() {
+        let (service, channel) = rig(json!({ "source": "graph TD" }));
+        let panes = Arc::new(VisualizePanes::default());
+        panes.fold(&json!([{ "sessionId": "s1", "active": "t1", "tabs": [{ "id": "t1", "label": "A", "remoteLabel": "A", "revision": 1, "cwd": "/work",
+            "panes": [{ "kind": "inline", "label": "m", "target": "", "path": "", "remoteTarget": "",
+                "inline": { "kind": "mermaid", "source": "", "title": "T", "deferred": true } }] }] }]));
+        let service = service.with_panes(panes);
+        let read = value(&service, Origin::Relay, json!({ "action": "paneInline", "input": { "sessionId": "s1", "tabId": "t1", "pane": 0 } })).await.unwrap();
+        assert_eq!(read, json!({ "kind": "mermaid", "source": "graph TD", "title": "T" }));
+        assert_eq!(channel.sent()[0].2, json!({ "action": "paneInline", "input": { "sessionId": "s1", "tabId": "t1", "pane": 0, "offset": 0 } }));
     }
 
     /// What a pane's file read hands on to outlive it (a media lease) holds while that pane shows that file: no longer once the
@@ -702,6 +802,12 @@ mod tests {
                 .collect();
             let shown = mixdog_workspace::media_lease::PaneHold { pane: shown.pane, shown: shown.shown };
             self.0.visualize_pane_file(req, ws::PaneScope { root: scope.root, panes }, index, shown).await
+        }
+        async fn page(&self, _: &CoreRequest, _: PaneScope, _: usize, _: Option<String>) -> Result<Value, CoreError> {
+            unreachable!("no page read")
+        }
+        async fn assets(&self, _: &CoreRequest, _: PaneScope, _: Vec<AssetAsk>, _: u64) -> Result<Value, CoreError> {
+            unreachable!("no asset read")
         }
     }
 

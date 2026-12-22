@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { LinkWindow } from '../../../../packages/protocol-client/src/index.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { TurnChangesContext } from './TurnChangesCard.tsx';
 import { adapter as files } from './remote-protocol-files.ts';
@@ -142,6 +143,8 @@ test("pane reads and commands are the core's visualize/command with the fields i
   const c = adapter.calls;
   await c.visualizePaneInline(['s1', 't1', 0], host);
   await c.visualizePaneFile(['s1', 't1', 1], host);
+  await c.visualizePaneFile(['s1', 't1', 1, { page: true, known: 'live:a' }], host);
+  await c.visualizePaneAssets(['s1', 't1', 1, [{ rel: 'a.css', most: 9 }], 64], host);
   await c.visualizePaneRange(['s1', 't1', 'a.css', 0, 100], host);
   await c.visualizePaneRange(['s1', 't1', 'a.css', 5, 100, 1], host);
   await c.visualizePanePages(['s1', 't1', 2, { pages: [1], maxWidth: 800, extra: 1 }], host);
@@ -157,6 +160,17 @@ test("pane reads and commands are the core's visualize/command with the fields i
   assert.deepEqual(requests, [
     ['visualize/command', { action: 'paneInline', input: { sessionId: 's1', tabId: 't1', pane: 0 } }],
     ['visualize/command', { action: 'paneFile', input: { sessionId: 's1', tabId: 't1', pane: 1 } }],
+    [
+      'visualize/command',
+      { action: 'paneFile', input: { sessionId: 's1', tabId: 't1', pane: 1, page: true, known: 'live:a' } },
+    ],
+    [
+      'visualize/command',
+      {
+        action: 'paneAssets',
+        input: { sessionId: 's1', tabId: 't1', pane: 1, assets: [{ rel: 'a.css', most: 9 }], room: 64 },
+      },
+    ],
     [
       'visualize/command',
       { action: 'paneRange', input: { sessionId: 's1', tabId: 't1', rel: 'a.css', offset: 0, length: 100 } },
@@ -301,6 +315,7 @@ const EXPORT_VERSION = 'v'.repeat(43);
 function exportHost(answers) {
   const sent = [];
   const client = {
+    bulkReads: new LinkWindow(4 * 1024 * 1024),
     call: async (method, params) => {
       sent.push([method, params]);
       assert.ok(Object.hasOwn(answers, method), `unexpected request ${method}`);

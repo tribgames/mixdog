@@ -1,6 +1,11 @@
 import { withHeadScript } from '../shared/sandbox-storage-shim';
 import type { VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
+import {
+  currentRemoteConnectionState,
+  isRemoteConnectionInterruptedError,
+  REMOTE_CONNECTION_READY_EVENT,
+} from './remote-connection-state';
 import { RemoteFileChangedError, RemoteFileTooLargeError } from './remote-file-range';
 
 export const PAGE_FETCH_REQUEST = 'mixdog-page-fetch';
@@ -45,6 +50,26 @@ function normalizeResourceReference(reference: string): string {
   return resolvePageReference('', reference) || reference.trim();
 }
 
+/** How a page asks for a picture or sound that loads once it is shown: by a number alone, in a scheme nothing loads from. Its
+ *  path and version stay out of the page, whose script may put what it reads there into any address. */
+const LATE_SCHEME = 'mixdog-late:';
+export const lateReference = (id: number): string => `${LATE_SCHEME}${id}`;
+export const isLateReference = (reference: string): boolean => reference.startsWith(LATE_SCHEME);
+
+/** Such a picture is drawn meanwhile as an empty one of its size, which holds its number. */
+const LATE_PICTURE = 'data:image/svg+xml;mixdog-late=';
+/** The reference of a sound or video that loads once its page is shown. */
+export const LATE_MEDIA_ATTRIBUTE = 'data-mixdog-late';
+/** What a file of the page that cannot be read is shown as: its own address would be asked of the server the app came from. */
+export const BROKEN_MEDIA = 'data:,';
+/** The page has painted with every such picture in it (or refused). */
+export const PAGE_MEDIA_SHOWN = 'mixdog-page-media-shown';
+
+export const latePicture = (reference: string, width: number, height: number): string =>
+  `${LATE_PICTURE}${reference.slice(LATE_SCHEME.length)},${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`
+  )}`;
+
 /** The in-page half (plain ES5, no `</script`). `page` is the page's path
  *  relative to its root: relative URLs resolve against it. */
 export function pageFetchBridgeScript(page: string): string {
@@ -61,8 +86,18 @@ export function pageFetchBridgeScript(page: string): string {
   var active = 0;
   var waiting = [];
   var seq = 0;
+  var LATE_SCHEME = ${JSON.stringify(LATE_SCHEME)};
+  var LATE_PICTURE = ${JSON.stringify(LATE_PICTURE)};
+  var BROKEN = ${JSON.stringify(BROKEN_MEDIA)};
+  function lateReference(raw) {
+    if (!raw || raw.slice(0, LATE_PICTURE.length) !== LATE_PICTURE) return null;
+    return LATE_SCHEME + raw.slice(LATE_PICTURE.length, raw.indexOf(','));
+  }
   function reference(raw) {
     var text = String(raw);
+    var late = lateReference(text);
+    if (late !== null) return late;
+    if (text.slice(0, LATE_SCHEME.length) === LATE_SCHEME) return text;
     var url;
     try { url = new URL(text, BASE); } catch (error) { return null; }
     if (url.origin === ORIGIN) return url.pathname;
@@ -309,11 +344,11 @@ export function pageFetchBridgeScript(page: string): string {
     objectUrls[ref] = entry;
     entry.result = mediaRequest(ref).then(function (reply) {
       entry.settled = true;
-      if (objectUrls[ref] !== entry) return { url: null, refused: false };
+      if (objectUrls[ref] !== entry) return { url: null };
       if (reply.ok) entry.url = URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' }));
       touchObjectUrl(ref);
       trimObjectUrls();
-      return reply.ok ? { url: entry.url, refused: false } : { url: null, refused: true };
+      return { url: entry.url };
     });
     return entry;
   }
@@ -325,6 +360,54 @@ export function pageFetchBridgeScript(page: string): string {
     objectUrls = Object.create(null);
     settledUrls = [];
   });
+  // Until its bytes are here a late picture is, for the page, one that is still loading: its blank fires no load, it is not
+  // complete, and the window's load waits for all of them, as it did when they were inside the page.
+  var latePending = 0;
+  var loadHeld = false;
+  var parsed = false;
+  var shownPosted = false;
+  function lateSettled() {
+    if (latePending || !parsed) return;
+    if (loadHeld) {
+      loadHeld = false;
+      window.dispatchEvent(new Event('load'));
+    }
+    if (shownPosted) return;
+    shownPosted = true;
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        parentWindow.postMessage({ type: ${JSON.stringify(PAGE_MEDIA_SHOWN)} }, '*');
+      });
+    });
+  }
+  function isLate(element) { return lateReference(element.getAttribute('src')) !== null; }
+  window.addEventListener('load', function (event) {
+    if (!latePending || (event.target !== document && event.target !== window)) return;
+    loadHeld = true;
+    event.stopImmediatePropagation();
+  }, true);
+  // An element's load never reaches the window.
+  document.addEventListener('load', function (event) {
+    if (event.target.localName === 'img' && isLate(event.target)) event.stopImmediatePropagation();
+  }, true);
+  var ImagePrototype = window.HTMLImageElement && window.HTMLImageElement.prototype;
+  var complete = ImagePrototype && Object.getOwnPropertyDescriptor(ImagePrototype, 'complete');
+  if (complete && complete.get) {
+    Object.defineProperty(ImagePrototype, 'complete', {
+      configurable: true,
+      enumerable: complete.enumerable,
+      get: function () { return !isLate(this) && complete.get.call(this); }
+    });
+  }
+  var decode = ImagePrototype && ImagePrototype.decode;
+  if (decode) {
+    ImagePrototype.decode = function () {
+      var element = this;
+      if (!isLate(element)) return decode.call(element);
+      // One turn later: the same answer gives the element its address.
+      return objectUrl(lateReference(element.getAttribute('src'))).result.then(function () {}).then(function () { return decode.call(element); });
+    };
+  }
   [window.HTMLImageElement, window.HTMLMediaElement, window.HTMLSourceElement].forEach(function (Element) {
     var property = Element && Object.getOwnPropertyDescriptor(Element.prototype, 'src');
     if (!property || !property.set) return;
@@ -336,15 +419,35 @@ export function pageFetchBridgeScript(page: string): string {
         var ref = reference(value);
         if (ref === null) return property.set.call(this, value);
         var element = this;
+        var late = lateReference(String(value));
         element.__mixdogSrc = value;
-        element.__mixdogRefused = undefined;
+        if (late !== null) {
+          latePending += 1;
+          // The blank of a picture still loading, given to another element: it shows the blank too meanwhile.
+          if (element.getAttribute('src') !== value) property.set.call(element, value);
+        }
         var entry = objectUrl(ref);
         entry.claims += 1;
         entry.result.then(function (result) {
           entry.claims -= 1;
-          if (element.__mixdogSrc !== value) return;
-          if (result.refused) element.__mixdogRefused = value;
-          property.set.call(element, result.url || value);
+          var current = element.__mixdogSrc === value;
+          if (late !== null) {
+            var settled = false;
+            var settle = function () {
+              if (settled) return;
+              settled = true;
+              latePending -= 1;
+              lateSettled();
+            };
+            // A lazy picture loads when it is scrolled to, and holds no page's load.
+            if (current && element.loading !== 'lazy') {
+              element.addEventListener('load', settle);
+              element.addEventListener('error', settle);
+            } else settle();
+          }
+          if (!current) return;
+          element.__mixdogSrc = undefined;
+          property.set.call(element, result.url || BROKEN);
           // A source already in a player is not read again on its own.
           var player = element.parentNode;
           if (result.url && window.HTMLSourceElement && element instanceof window.HTMLSourceElement && player && player.load) player.load();
@@ -354,11 +457,16 @@ export function pageFetchBridgeScript(page: string): string {
   });
   // Markup a script writes (innerHTML, setAttribute) sets the address without
   // the setter above: such an element is given its address again through it.
-  // A refused file keeps its own address, which is not asked for again.
-  var MEDIA = 'img[src],audio[src],video[src],source[src]';
+  var MEDIA = 'img[src],audio[src],video[src],source[src],[${LATE_MEDIA_ATTRIBUTE}]';
   function adopt(element) {
+    var late = element.getAttribute('${LATE_MEDIA_ATTRIBUTE}');
+    if (late) {
+      element.removeAttribute('${LATE_MEDIA_ATTRIBUTE}');
+      element.src = late;
+      return;
+    }
     var raw = element.getAttribute('src');
-    if (!raw || element.__mixdogRefused === raw || reference(raw) === null) return;
+    if (!raw || element.__mixdogSrc === raw || reference(raw) === null) return;
     element.src = raw;
   }
   if (window.MutationObserver) {
@@ -376,6 +484,12 @@ export function pageFetchBridgeScript(page: string): string {
       });
     }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
   }
+  document.addEventListener('DOMContentLoaded', function () {
+    // A page written whole is parsed before the observer hears of any of it.
+    Array.prototype.forEach.call(document.querySelectorAll(MEDIA), adopt);
+    parsed = true;
+    lateSettled();
+  });
   // new Audio(src) sets its source natively; route it through the setter above.
   var NativeAudio = window.Audio;
   if (NativeAudio) {
@@ -435,8 +549,8 @@ export function createResourceFailureReporter(
 
 /** Answers `frame`'s bridge requests with `fetcher` (which resolves and
  *  contains the reference). Only messages from the frame's own window count.
- *  Calls `onFailure` whenever a request fails. Requests past the in-flight cap wait for a slot.
- *  Returns the cleanup. */
+ *  Calls `onFailure` whenever a request fails. Requests past the in-flight cap wait for a slot. A late picture or sound
+ *  cut off with the connection is read again once that is back. Returns the cleanup. */
 export function servePageFetches(
   frame: HTMLIFrameElement,
   fetcher: PageFetcher,
@@ -446,6 +560,10 @@ export function servePageFetches(
   let inflight = 0;
   let stopped = false;
   const waiting: Array<() => void> = [];
+  const cutOff: Array<() => void> = [];
+  const connected = (): void => {
+    for (const ask of cutOff.splice(0)) ask();
+  };
   const onMessage = (event: MessageEvent): void => {
     const target = frame.contentWindow;
     if (!target || event.source !== target) return;
@@ -469,30 +587,42 @@ export function servePageFetches(
         reply(message, transfer);
         if (!stopped) waiting.shift()?.();
       };
-      fetcher(reference).then(
-        ({ bytes, mime }) => {
-          const body =
-            bytes.byteOffset === 0 &&
-            bytes.byteLength === bytes.buffer.byteLength &&
-            bytes.buffer instanceof ArrayBuffer
-              ? bytes.buffer
-              : (bytes.slice().buffer as ArrayBuffer);
-          finish({ ok: true, status: 200, mime, body }, [body]);
-        },
-        (error) => {
-          if (!stopped) report(normalizeResourceReference(reference), resourceFailureReason(error));
-          finish({ ok: false, status: 404 });
-        }
-      );
+      const ask = (): void => {
+        fetcher(reference).then(
+          ({ bytes, mime }) => {
+            const body =
+              bytes.byteOffset === 0 &&
+              bytes.byteLength === bytes.buffer.byteLength &&
+              bytes.buffer instanceof ArrayBuffer
+                ? bytes.buffer
+                : (bytes.slice().buffer as ArrayBuffer);
+            finish({ ok: true, status: 200, mime, body }, [body]);
+          },
+          (error) => {
+            if (!stopped && isLateReference(reference) && isRemoteConnectionInterruptedError(error)) {
+              cutOff.push(ask);
+              // A newer connection may have synced before the interruption surfaced.
+              if (currentRemoteConnectionState() === 'connected') connected();
+              return;
+            }
+            if (!stopped) report(normalizeResourceReference(reference), resourceFailureReason(error));
+            finish({ ok: false, status: 404 });
+          }
+        );
+      };
+      ask();
     };
     // A document that replaced the frame's earlier one may ask while that one's reads still hold the slots.
     if (inflight < PAGE_FETCH_MAX_INFLIGHT) start();
     else waiting.push(start);
   };
   window.addEventListener('message', onMessage);
+  window.addEventListener(REMOTE_CONNECTION_READY_EVENT, connected);
   return () => {
     stopped = true;
     waiting.length = 0;
+    cutOff.length = 0;
     window.removeEventListener('message', onMessage);
+    window.removeEventListener(REMOTE_CONNECTION_READY_EVENT, connected);
   };
 }

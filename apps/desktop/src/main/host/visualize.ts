@@ -21,6 +21,8 @@ export interface VisualizeControl {
   command(command: ReturnType<typeof requiredVisualizeTabCommand>): Promise<unknown>;
   /** The service's `exportForDevice`: a pane's PNG / PDF drawn into a fresh temp folder; `{path, pages?}`. */
   exportForDevice(command: ReturnType<typeof requiredVisualizeTabCommand>): Promise<unknown>;
+  /** The service's `paneText`: a displayed pane's source text. */
+  paneText(sessionId: string, tabId: string, pane: number): Promise<{ text: string }>;
   /** The service's `hostSnapshot`: every session's host state (a list), sent again on a claim. */
   snapshot(): VisualizeHostState[];
 }
@@ -28,6 +30,26 @@ export interface VisualizeControl {
 /** The core marks an export for a device with `input.forDevice`; no other action carries it. */
 function forDevice(input: unknown): boolean {
   return !!input && typeof input === 'object' && (input as { forDevice?: unknown }).forDevice === true;
+}
+
+/** The characters of one piece of an inline source: escaped, still under the core's inbound frame (`PART_CHARS`,
+ *  mixdog-exthost visualize_panes.rs). */
+const INLINE_PIECE_CHARS = 40_000;
+
+/** `paneInline`: an inline pane's source from `offset`, a piece at a time, for a paired device the core reads it for (the
+ *  state the core keeps leaves it out, `visualizeWireState`). */
+async function inlinePiece(control: VisualizeControl, input: unknown): Promise<{ source: string; more: boolean }> {
+  const { sessionId, tabId, pane, offset } = input as {
+    sessionId: string;
+    tabId: string;
+    pane: number;
+    offset: number;
+  };
+  const { text } = await control.paneText(sessionId, tabId, pane);
+  let end = Math.min(text.length, offset + INLINE_PIECE_CHARS);
+  // Half a surrogate pair is no JSON text.
+  if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
+  return { source: text.slice(offset, end), more: end < text.length };
 }
 
 /** What the core keeps of a session's tabs (`VisualizePanes`) is each tab's cwd and each pane's kind, path and root, and
@@ -103,6 +125,8 @@ export function createVisualizeHost(
         if (valid.action !== 'export' || valid.format === 'project') throw new TypeError('export format is invalid.');
         return (await (await control()).exportForDevice(valid)) ?? null;
       }
+      if ((command as { action?: unknown }).action === 'paneInline')
+        return await inlinePiece(await control(), command.input);
       // The bridge's body names its session and cwd itself; a panel tab command
       // (`visualize/command` of a window or a paired device) carries them in `input`.
       if ((command as { sessionId?: unknown }).sessionId === undefined) {

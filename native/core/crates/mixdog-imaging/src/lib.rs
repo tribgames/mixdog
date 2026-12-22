@@ -45,6 +45,7 @@ pub use decode::Format;
 pub use decode::Raster;
 pub use decode::decode;
 pub use decode::decoded_dimensions;
+pub use decode::drawn_size;
 pub use error::ErrorClass;
 pub use error::ImagingError;
 pub use policy::DEFAULT_IMAGE_MAX_TOKENS;
@@ -349,6 +350,16 @@ mod tests {
         assert_eq!(image_blocks_from_buffer(b"not an image", "image/png", None, None), None);
         // No slash in the type: the extension is png, and a bare type still resizes.
         assert!(image_blocks_from_buffer(&png(300, 220, false), "", None, Some(0)).is_some());
+    }
+
+    #[test]
+    fn the_drawn_size_is_read_from_the_first_bytes_alone() {
+        let whole = png(1200, 700, false);
+        assert_eq!(drawn_size(&whole[..64]), Some((1200, 700)));
+        assert_eq!(drawn_size(&whole[..20]), None, "the header is cut off");
+        assert_eq!(drawn_size(b"GIF89a\x10\x01\x20\x00"), Some((272, 32)));
+        assert_eq!(drawn_size(b"<svg width=\"3\" height=\"4\"/>"), None);
+        assert_eq!(drawn_size(b"nope"), None);
     }
 
     #[test]

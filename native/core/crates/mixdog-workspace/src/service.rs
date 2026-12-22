@@ -2828,6 +2828,32 @@ impl WorkspaceService {
             .map_err(|error| self.map_error(req, error))
     }
 
+    /// A paired phone's read of an HTML pane with its page (`visualize_pane::page`).
+    pub async fn visualize_pane_page(
+        &self,
+        req: &CoreRequest,
+        scope: crate::visualize_pane::PaneScope,
+        index: usize,
+        known: Option<String>,
+    ) -> Result<Value, CoreError> {
+        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || crate::visualize_pane::page(&scope, index, known.as_deref()))
+            .await
+            .map_err(|error| self.map_error(req, error))
+    }
+
+    /// A paired phone's read of many of a page's files at once (`visualize_pane::assets`).
+    pub async fn visualize_pane_assets(
+        &self,
+        req: &CoreRequest,
+        scope: crate::visualize_pane::PaneScope,
+        asks: Vec<crate::visualize_pane::AssetAsk>,
+        room: u64,
+    ) -> Result<Value, CoreError> {
+        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || Ok(crate::visualize_pane::assets(&scope, &asks, room)))
+            .await
+            .map_err(|error| self.map_error(req, error))
+    }
+
     /// A private copy of an admitted file's bytes, made through its authorized handle (`visualize_pane::private_copy`).
     pub async fn relay_private_copy(&self, req: &CoreRequest, root: String, rel: String) -> Result<crate::visualize_pane::PrivateCopy, CoreError> {
         run_fallible(self.lanes.interactive, &req.ctx.cancel, move || crate::visualize_pane::private_copy(Path::new(&root), &rel))

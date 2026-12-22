@@ -11,6 +11,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
@@ -28,10 +30,22 @@ use crate::pathguard::project_entry_path;
 use crate::pathguard::resolve;
 use crate::preview::file_preview_type;
 use crate::preview::read_window;
+use crate::preview::window;
 
 /// Largest HTML page file hashed into a `contentId` for client caching; larger pages still open without a content identity
 /// (skipping the client page cache).
 pub const PAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest HTML page a phone holds (`REMOTE_PREVIEW_MAX_BYTES`): the most [`page`] reads.
+const PAGE_READ_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// The most page text one [`page`] answer carries, its large inline data left out; a longer page is read by range.
+const PAGE_TEXT_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// A `data:` body from this length on is left out of the page's text and read on its own.
+const PART_MIN_BYTES: usize = 16 * 1024;
+/// How much of a picture's start is read for its size.
+const HEAD_BYTES: u64 = 64 * 1024;
+/// The most files one [`assets`] call names, and the most bytes its answer carries.
+pub const ASSETS_MAX: usize = 256;
+const ASSETS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const NOT_IN_TAB: &str = "This file is not part of the visualize tab.";
 const UNSUPPORTED: &str = "This file type does not support an in-app preview.";
 
@@ -205,24 +219,139 @@ pub fn range(scope: &PaneScope, rel: &str, offset: u64, length: u64) -> WsResult
 
 use mixdog_js::hex_encode as hex;
 
-/// `visualizePaneFile`: what pane `index` loads. The file is the pane's own, relative to its root; an HTML pane also carries the
-/// content identity its page cache is keyed on (`live` or `v<version>`, and the sha-256 of the bytes) when it is within
-/// [`PAGE_MAX_BYTES`]. The media-lane lease of an image, audio or video pane is the service's (`visualize_pane_file`).
-pub fn file(scope: &PaneScope, index: usize) -> WsResult<Value> {
+struct OpenPane<'a> {
+    pane: &'a TabPane,
+    rel: String,
+    served: Served,
+    file: std::fs::File,
+}
+
+fn open_pane(scope: &PaneScope, index: usize) -> WsResult<OpenPane<'_>> {
     let pane = scope.panes.get(index).ok_or_else(|| WsError::plain("This visualize pane is closed."))?;
     let root = canonical(&pane.root)?;
     let rel = relative(&root, &pane.path)?;
     let pane_scope = PaneScope { root: pane.root.clone(), panes: scope.panes.clone() };
     let served = served(&pane_scope, &rel)?;
-    let mut opened = open_authorized_ro(&served.absolute, &served.root)?;
-    let meta = opened.file.metadata().at("fstat", &served.absolute)?;
+    let file = open_authorized_ro(&served.absolute, &served.root)?.file;
+    Ok(OpenPane { pane, rel, served, file })
+}
+
+fn content_id(pane: &TabPane, hash: &str) -> String {
+    pane.version.map_or_else(|| format!("live:{hash}"), |version| format!("v{version}:{hash}"))
+}
+
+/// `visualizePaneFile`: what pane `index` loads. The file is the pane's own, relative to its root; an HTML pane also carries the
+/// content identity its page cache is keyed on (`live` or `v<version>`, and the sha-256 of the bytes) when it is within
+/// [`PAGE_MAX_BYTES`]. The media-lane lease of an image, audio or video pane is the service's (`visualize_pane_file`).
+pub fn file(scope: &PaneScope, index: usize) -> WsResult<Value> {
+    let OpenPane { pane, rel, served, mut file } = open_pane(scope, index)?;
+    let meta = file.metadata().at("fstat", &served.absolute)?;
     let mut answer = json!({ "kind": pane.kind, "mime": served.mime, "size": meta.len(), "mtimeMs": mtime_ms(&meta), "rel": rel });
     if pane.kind == "html" && meta.len() <= PAGE_MAX_BYTES {
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        std::io::Read::read_to_end(&mut std::io::Read::take(&mut opened.file, PAGE_MAX_BYTES + 1), &mut bytes).at("read", &served.absolute)?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(&mut file, PAGE_MAX_BYTES + 1), &mut bytes).at("read", &served.absolute)?;
         if bytes.len() as u64 <= PAGE_MAX_BYTES {
-            let which = pane.version.map_or_else(|| "live".to_owned(), |version| format!("v{version}"));
-            answer["contentId"] = json!(format!("{which}:{}", hex(&Sha256::digest(&bytes))));
+            answer["contentId"] = json!(content_id(pane, &hex(&Sha256::digest(&bytes))));
+        }
+    }
+    Ok(answer)
+}
+
+/// [`file`] of an HTML pane for a phone that takes the page with it: `version` names the bytes answered, as a range's does, and
+/// `page` with `data` carries the page's text (base64) unless the phone holds the page of this identity (`known`). In that text
+/// every `data:` body of [`PART_MIN_BYTES`] or more is one token, `page.token` with the part's index and a closing `z`;
+/// `page.parts` says where each lies in the file, names its content and gives a picture's size, so the text is shown before its
+/// pictures cross and an unchanged picture crosses once.
+pub fn page(scope: &PaneScope, index: usize, known: Option<&str>) -> WsResult<Value> {
+    let OpenPane { pane, rel, served, mut file } = open_pane(scope, index)?;
+    let read = window(&mut file, &served.absolute, 0, PAGE_READ_MAX_BYTES)?;
+    let mut answer = json!({
+        "kind": pane.kind, "mime": served.mime, "size": read.size, "mtimeMs": read.mtime_ms, "rel": rel, "version": read.version, "assets": true,
+    });
+    if (read.bytes.len() as u64) < read.size {
+        return Ok(answer);
+    }
+    let hash = hex(&Sha256::digest(&read.bytes));
+    let id = content_id(pane, &hash);
+    if known != Some(id.as_str()) {
+        // Named after the page's own hash, a token cannot already stand in the page.
+        let token = format!("mxp{}n", &hash[..24]);
+        let (text, parts) = page_text(&read.bytes, &token);
+        if text.len() <= PAGE_TEXT_MAX_BYTES {
+            answer["page"] = json!({ "token": token, "parts": parts });
+            answer["data"] = json!(BASE64.encode(&text));
+        }
+    }
+    answer["contentId"] = json!(id);
+    Ok(answer)
+}
+
+/// `bytes` with every long base64 `data:` body replaced by its token, and the parts taken out.
+fn page_text(bytes: &[u8], token: &str) -> (Vec<u8>, Vec<Value>) {
+    static MARK: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
+    let mark = MARK.get_or_init(|| regex::bytes::Regex::new(";base64,").expect("a literal"));
+    let (mut text, mut parts, mut kept) = (Vec::new(), Vec::new(), 0);
+    for found in mark.find_iter(bytes) {
+        let start = found.end();
+        if start < kept {
+            continue;
+        }
+        let body = &bytes[start..];
+        let coded = body.iter().position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))).unwrap_or(body.len());
+        let length = coded + body[coded..].iter().take(2).take_while(|byte| **byte == b'=').count();
+        if length < PART_MIN_BYTES {
+            continue;
+        }
+        let body = &body[..length];
+        let mut part = json!({ "offset": start, "length": length, "id": hex(&Sha256::digest(body)) });
+        let head = &body[..length.min(HEAD_BYTES as usize) / 4 * 4];
+        if let Some((width, height)) = BASE64.decode(head).ok().and_then(|head| mixdog_imaging::drawn_size(&head)) {
+            part["width"] = json!(width);
+            part["height"] = json!(height);
+        }
+        text.extend_from_slice(&bytes[kept..start]);
+        text.extend_from_slice(format!("{token}{}z", parts.len()).as_bytes());
+        parts.push(part);
+        kept = start + length;
+    }
+    text.extend_from_slice(&bytes[kept..]);
+    (text, parts)
+}
+
+/// One file a page names, as [`assets`] is asked for it: its bytes too when it has at most `most` of them and is not the `known` version.
+#[derive(Clone, Debug)]
+pub struct AssetAsk {
+    pub rel: String,
+    pub most: u64,
+    pub known: Option<String>,
+}
+
+/// `visualizePaneAssets`: many files of a page in one answer, each held to the same checks as [`range`]. `assets[i]` describes the
+/// file asked at `i` (type, size, time, version, a picture's size) or says in `error` why it is not served; the bytes wanted follow
+/// each other in `data` (base64), a file's from its `at`, as far as `room` holds whole files.
+pub fn assets(scope: &PaneScope, asks: &[AssetAsk], room: u64) -> Value {
+    let room = room.min(ASSETS_MAX_BYTES);
+    let mut data = Vec::new();
+    let assets: Vec<Value> =
+        asks.iter().take(ASSETS_MAX).map(|ask| asset(scope, ask, room, &mut data).unwrap_or_else(|error| json!({ "error": error.message }))).collect();
+    json!({ "assets": assets, "data": BASE64.encode(&data) })
+}
+
+fn asset(scope: &PaneScope, ask: &AssetAsk, room: u64, data: &mut Vec<u8>) -> WsResult<Value> {
+    let served = served(scope, &ask.rel)?;
+    let mut file = open_authorized_ro(&served.absolute, &served.root)?.file;
+    let picture = served.mime.starts_with("image/");
+    let head = window(&mut file, &served.absolute, 0, if picture { HEAD_BYTES } else { 0 })?;
+    let mut answer = json!({ "mime": served.mime, "size": head.size, "mtimeMs": head.mtime_ms, "version": head.version });
+    if let Some((width, height)) = mixdog_imaging::drawn_size(&head.bytes).filter(|_| picture) {
+        answer["width"] = json!(width);
+        answer["height"] = json!(height);
+    }
+    if (1..=ask.most).contains(&head.size) && ask.known.as_deref() != Some(head.version.as_str()) && data.len() as u64 + head.size <= room {
+        let whole = window(&mut file, &served.absolute, 0, head.size)?;
+        if whole.version == head.version && whole.bytes.len() as u64 == whole.size {
+            answer["at"] = json!(data.len());
+            data.extend_from_slice(&whole.bytes);
         }
     }
     Ok(answer)
@@ -283,6 +412,73 @@ mod tests {
         inline.inline = true;
         let inline = PaneScope { root: root.clone(), panes: vec![inline] };
         assert_eq!(range(&inline, "site/index.html", 0, 10).unwrap_err().message, NOT_IN_TAB);
+    }
+
+    fn png_of(width: u32, height: u32, filler: usize) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.resize(bytes.len() + filler, 7);
+        bytes
+    }
+
+    fn data_of(answer: &Value) -> Vec<u8> {
+        BASE64.decode(answer["data"].as_str().unwrap()).unwrap()
+    }
+
+    /// The page comes with its pane: its text with each large inline body named by a token and a part that says where it lies, what
+    /// it is and how large its picture is; a phone that holds the page of this identity is sent none of it.
+    #[test]
+    fn a_page_comes_with_its_pane_without_its_large_inline_data_and_not_at_all_when_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        let picture = BASE64.encode(png_of(640, 360, 20_000));
+        let small = BASE64.encode(b"small");
+        let html = format!("<p>안녕</p><img src=\"data:image/png;base64,{picture}\"><img src=\"data:image/png;base64,{small}\"><p>end</p>");
+        std::fs::write(root.join("index.html"), &html).unwrap();
+        let scope = PaneScope { root: root.clone(), panes: vec![pane("html", &root.join("index.html"), &root)] };
+        let answer = page(&scope, 0, None).unwrap();
+        assert_eq!(answer["contentId"], file(&scope, 0).unwrap()["contentId"]);
+        assert_eq!(answer["version"], range(&scope, "index.html", 0, 1).unwrap()["version"]);
+        let (token, part) = (answer["page"]["token"].as_str().unwrap(), &answer["page"]["parts"][0]);
+        let text = String::from_utf8(data_of(&answer)).unwrap();
+        assert_eq!(text, html.replace(&picture, &format!("{token}0z")));
+        assert_eq!((part["width"].clone(), part["height"].clone(), part["length"].clone()), (json!(640), json!(360), json!(picture.len())));
+        assert_eq!(answer["page"]["parts"].as_array().unwrap().len(), 1, "a small body stays in the text");
+        let body = range(&scope, "index.html", part["offset"].as_u64().unwrap(), part["length"].as_u64().unwrap()).unwrap();
+        assert_eq!(data_of(&body), picture.as_bytes());
+
+        let known = page(&scope, 0, answer["contentId"].as_str()).unwrap();
+        assert_eq!(known["contentId"], answer["contentId"]);
+        assert!(known.get("data").is_none() && known.get("page").is_none(), "{known}");
+    }
+
+    /// Many files of a page in one answer: the bytes asked for, whole files only and within the room given; a picture's size without
+    /// its bytes; a known version not sent again; a file the tab does not serve refused on its own, as a range read refuses it.
+    #[test]
+    fn a_pages_files_are_answered_together_each_under_the_checks_of_a_range_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        std::fs::write(root.join("index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(root.join("a.css"), "a{}").unwrap();
+        std::fs::write(root.join("b.css"), "b{color:red}").unwrap();
+        std::fs::write(root.join("shot.png"), png_of(1200, 700, 100_000)).unwrap();
+        std::fs::write(root.join("notes.log"), "secret").unwrap();
+        let scope = PaneScope { root: root.clone(), panes: vec![pane("html", &root.join("index.html"), &root)] };
+        let ask = |rel: &str, most: u64, known: Option<&str>| AssetAsk { rel: rel.into(), most, known: known.map(str::to_owned) };
+        let answer = assets(&scope, &[ask("a.css", 100, None), ask("shot.png", 100, None), ask("b.css", 100, None), ask("notes.log", 100, None)], 1_000);
+        let found = &answer["assets"];
+        assert_eq!(data_of(&answer), b"a{}b{color:red}");
+        assert_eq!((found[0]["at"].clone(), found[2]["at"].clone()), (json!(0), json!(3)));
+        assert_eq!((found[1]["width"].clone(), found[1]["height"].clone()), (json!(1200), json!(700)));
+        assert!(found[1].get("at").is_none(), "a picture past the bytes asked for is described, not sent");
+        assert_eq!(found[3], json!({ "error": range(&scope, "notes.log", 0, 10).unwrap_err().message }));
+        assert!(assets(&scope, &[ask("../outside.css", 100, None)], 1_000)["assets"][0]["error"].is_string());
+
+        let known = found[0]["version"].as_str();
+        let again = assets(&scope, &[ask("a.css", 100, known), ask("b.css", 100, None)], 5);
+        assert_eq!(data_of(&again), b"", "one is known, the other over the room given");
+        assert_eq!(again["assets"][0]["version"], found[0]["version"]);
     }
 
     /// What another process renders is the bytes that were authorized: a private copy made through the opened handle holds them

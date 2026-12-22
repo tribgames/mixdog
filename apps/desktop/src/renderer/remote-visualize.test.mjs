@@ -52,7 +52,7 @@ test('a media pane is read in bounded ranges into a blob URL', async () => {
     async ({ ctx, api, calls }) => {
       ctx.peerVisualize = true;
       const source = await api.visualizePaneSource('s1', 'v2', 0);
-      assert.deepEqual(calls[0], { method: 'visualizePaneFile', params: ['s1', 'v2', 0] });
+      assert.deepEqual(calls[0], { method: 'visualizePaneFile', params: ['s1', 'v2', 0, { page: true }] });
       const range = calls[1].params;
       assert.equal(calls[1].method, 'visualizePaneRange');
       assert.deepEqual(range.slice(0, 4), ['s1', 'v2', 'out/chart.png', 0]);

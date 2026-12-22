@@ -483,6 +483,32 @@ pub fn decoded_dimensions(bytes: &[u8]) -> Result<(u32, u32), ImagingError> {
     decode(bytes, DECODE_PIXEL_LIMIT).map(|decoded| (decoded.width, decoded.height))
 }
 
+/// The size a browser draws the picture at, from the headers in `head`, the start of its file, with nothing decoded: a JPEG's is
+/// turned by its EXIF orientation. `None` for a format that states it elsewhere (SVG, AVIF, TIFF) and for headers `head` cuts off.
+pub fn drawn_size(head: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = match Format::sniff(head)? {
+        Format::Png => {
+            let side = |at: usize| head.get(at..at + 4).map(|side| u32::from_be_bytes([side[0], side[1], side[2], side[3]]));
+            (side(16)?, side(20)?)
+        }
+        Format::Gif => {
+            let side = |at: usize| head.get(at..at + 2).map(|side| u32::from(u16::from_le_bytes([side[0], side[1]])));
+            (side(6)?, side(8)?)
+        }
+        Format::Webp => webp_canvas(head)?,
+        Format::Jpeg => {
+            let mut header = JpegDecoder::new(ZCursor::new(head));
+            header.decode_headers().ok()?;
+            let info = header.info()?;
+            let (width, height) = (u32::from(info.width), u32::from(info.height));
+            let turned = header.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).is_some_and(|orientation| orientation.to_exif() > 4);
+            if turned { (height, width) } else { (width, height) }
+        }
+        Format::Tiff | Format::Svg | Format::Avif => return None,
+    };
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// A TIFF whose strips are JPEG-compressed YCbCr is read here: the `image` crate refuses that colour type. The
 /// strips come out as YCbCr samples, which libjpeg (what libvips asks for RGB) turns into RGB with its fixed-point
 /// tables, reproduced below. Every other TIFF goes through the `image` decoder. Either way the profile and the orientation

@@ -117,6 +117,43 @@ test('onShown waits for the page’s paint report; only a scriptless srcdoc fall
   assert.equal(earlyShown, 0);
 });
 
+test('a page whose pictures load late is shown at its first paint, reported with them in it, and whole where no script runs', async () => {
+  const frame = fakeFrame();
+  let shown = 0;
+  const whole = async () => '<p>whole</p>';
+  const unload = loadSandboxedPage(frame, '<p>a</p>', () => (shown += 1), whole);
+  const fromFrame = (type) =>
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: frame.contentWindow }));
+  fromFrame('mixdog-preview-ready');
+  fromFrame('mixdog-preview-painted');
+  assert.deepEqual([frame.style.visibility, shown], ['', 0]);
+  fromFrame('mixdog-page-media-shown');
+  assert.equal(shown, 1);
+  unload();
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const fallback = fakeFrame();
+  let fallbackShown = 0;
+  let arrive;
+  const unloadFallback = loadSandboxedPage(
+    fallback,
+    '<p>b</p>',
+    () => (fallbackShown += 1),
+    () => new Promise((resolve) => (arrive = resolve))
+  );
+  fallback.fireLoad(); // /preview-frame, which never says it is ready
+  mock.timers.tick(20_000);
+  mock.timers.reset();
+  assert.equal(fallback.srcdoc, undefined);
+  arrive('<p>whole</p>');
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.match(fallback.srcdoc, /whole/);
+  assert.equal(fallback.style.visibility, 'hidden');
+  fallback.fireLoad(); // the srcdoc document
+  assert.deepEqual([fallback.style.visibility, fallbackShown], ['', 1]);
+  unloadFallback();
+});
+
 test("a page's #anchor links replace the frame's entry; its own pushState is untouched", () => {
   const html = sandboxedPageDocument('<html><head></head><body><a id="go" href="#part">part</a></body></html>');
   // Inside a frame: the page script does nothing in a top window.

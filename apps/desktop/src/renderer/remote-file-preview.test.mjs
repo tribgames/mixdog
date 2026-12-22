@@ -170,7 +170,7 @@ test('page references resolve inside the project only', () => {
   assert.equal(resolvePageReference('index.html', 'data:image/png;base64,AA'), '');
 });
 
-test('a page is inlined with its relative assets and unresolved ones are kept', async () => {
+test('a page is inlined with its relative assets; a missing one is broken, an outside one kept', async () => {
   const host = fakeHost({
     'site/index.html': file(
       '<link rel="stylesheet" href="a.css"><script src="app.js"></script><img src="p.png"><img src="gone.png"><script src="https://cdn.test/x.js"></script>',
@@ -184,7 +184,7 @@ test('a page is inlined with its relative assets and unresolved ones are kept', 
   assert.match(html, /<style>body\{color:red\}<\/style>/);
   assert.match(html, /<script>var s="<\\\/script>";<\/script>/);
   assert.match(html, /src="data:image\/png;base64,UE5H"/);
-  assert.match(html, /src="gone\.png"/);
+  assert.match(html, /<img src="data:,">/);
   assert.match(html, /src="https:\/\/cdn\.test\/x\.js"/);
 });
 
@@ -264,7 +264,7 @@ test('srcset candidates, posters and nested frame pages are inlined; outside one
   const doc = new DOMParser().parseFromString(html, 'text/html');
   assert.equal(
     doc.querySelector('img').getAttribute('srcset'),
-    `data:image/png;base64,${b64('A')} 1x, https://cdn.test/b.png 2x, missing.png 3x`
+    `data:image/png;base64,${b64('A')} 1x, https://cdn.test/b.png 2x, data:, 3x`
   );
   assert.equal(doc.querySelector('source').getAttribute('srcset'), `data:image/webp;base64,${b64('W')}`);
   assert.equal(doc.querySelector('video').getAttribute('poster'), `data:image/jpeg;base64,${b64('J')}`);
@@ -346,11 +346,11 @@ test('bare names the import map sends to project files become map entries for on
   assert.match(controls, /^import \{ REVISION \} from "three"; import \{ u \} from "data:text\/javascript;base64,/);
   // A relative import of the same file is the very same module (one URL).
   assert.equal(main.textContent, `import * as T from "${three}";`);
-  // Outside addresses, the prefix entry and the rest of the map are kept.
-  assert.equal(rewritten.imports['three/addons/'], './lib/jsm/');
+  // Outside addresses are kept; what still names a project file would be asked of the app's server.
+  assert.equal(rewritten.imports['three/addons/'], 'data:,');
   assert.equal(rewritten.imports.cdn, 'https://cdn.test/cdn.js');
   assert.equal(rewritten.imports.unmapped, undefined);
-  assert.deepEqual(rewritten.scopes, map.scopes);
+  assert.deepEqual(rewritten.scopes, { './lib/': { other: 'data:,' } });
   // Each file is read once.
   assert.equal(host.calls.filter((call) => call[2] === 'app/lib/three.module.js').length, 1);
 });
