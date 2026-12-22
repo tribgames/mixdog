@@ -2,6 +2,8 @@ export interface InnerReadingAnchor {
   node: HTMLElement;
   viewportOffset: number;
   ratio?: number;
+  /** The first character of the held line: at another width the lines of its block break elsewhere. */
+  text?: { node: Text; offset: number };
 }
 
 export interface LiveAnchor {
@@ -14,6 +16,14 @@ export interface LiveAnchor {
   edge: 'top' | 'bottom';
   /** Visible block inside a crossing row, used on width changes so re-wrapped prose above the reader does not shift the visible line. */
   inner?: InnerReadingAnchor;
+}
+
+/** The view went `by` px down its content: the lines it is held by went as far up in it. */
+export function scrollAnchors(anchors: readonly LiveAnchor[], by: number): void {
+  for (const anchor of anchors) {
+    anchor.viewportOffset -= by;
+    if (anchor.inner) anchor.inner.viewportOffset -= by;
+  }
 }
 
 /** True when the browser clamped `nativeTop` against a `nativeMaxTop` that
@@ -52,32 +62,119 @@ export function measureAnchorDrift(
 }
 
 const INNER_ANCHOR_BLOCKS =
-  'h1, h2, h3, h4, h5, h6, p, pre, li, blockquote, table, hr, .tool-activity-item, .reasoning-block';
+  'h1, h2, h3, h4, h5, h6, p, pre, .markdown-code-lines, li, blockquote, table, tr, hr, .tool-activity-item, .reasoning-block';
 
-export function captureInnerReadingAnchor(rowEl: HTMLElement, viewRect: DOMRect): InnerReadingAnchor | undefined {
-  const topLimit = viewRect.top + viewRect.height * 0.5;
-  let crossingNode: HTMLElement | null = null;
-  let crossingRect: DOMRect | null = null;
-  for (const el of rowEl.querySelectorAll<HTMLElement>(INNER_ANCHOR_BLOCKS)) {
-    const rect = el.getBoundingClientRect();
+/** The first character from `offset` on (`step` -1: back from it) that has a box: white space a line break swallows may
+ *  have none, and has one at the width that breaks the line elsewhere. */
+function drawnCharacter(
+  range: Range,
+  node: Text,
+  offset: number,
+  step: 1 | -1 = 1
+): { offset: number; top: number } | undefined {
+  for (let at = offset; at >= 0 && at < node.length; at += step) {
+    range.setStart(node, at);
+    range.setEnd(node, at + 1);
+    const [box] = range.getClientRects();
+    if (box) return { offset: at, top: box.top };
+  }
+  return undefined;
+}
+
+/** Where the held character stands now, or the one beside it while it has no box. */
+function heldCharacterTop(range: Range, { node, offset }: NonNullable<InnerReadingAnchor['text']>): number | undefined {
+  if (!node.isConnected || offset >= node.length) return undefined;
+  return (drawnCharacter(range, node, offset) ?? drawnCharacter(range, node, offset, -1))?.top;
+}
+
+/** The first line of text in `block` that begins in the view. `held` is kept while its character stands on that line:
+ *  taken anew at every width of a drag, the start of the line would walk back through the text. */
+function firstLineInView(
+  block: HTMLElement,
+  viewRect: DOMRect,
+  held: InnerReadingAnchor['text']
+): InnerReadingAnchor | undefined {
+  const at = (text: { node: Text; offset: number }, top: number) => ({
+    node: block,
+    viewportOffset: top - viewRect.top,
+    text,
+  });
+  const range = block.ownerDocument.createRange();
+  const walker = block.ownerDocument.createTreeWalker(block, 4 /* NodeFilter.SHOW_TEXT */);
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    range.selectNodeContents(node);
+    const line = [...range.getClientRects()].find((rect) => rect.height > 0 && rect.top >= viewRect.top - 0.5);
+    if (!line) continue;
+    if (line.top >= viewRect.bottom) return undefined;
+    const heldTop = held && block.contains(held.node) ? heldCharacterTop(range, held) : undefined;
+    if (held && heldTop !== undefined && Math.abs(heldTop - line.top) < 0.5) return at(held, heldTop);
+    let first = 0;
+    let last = node.length - 1;
+    while (first < last) {
+      const middle = (first + last) >> 1;
+      const drawn = drawnCharacter(range, node, middle);
+      if (drawn && drawn.top < line.top - 0.5) first = drawn.offset + 1;
+      else last = middle;
+    }
+    return at({ node, offset: drawnCharacter(range, node, first)?.offset ?? first }, line.top);
+  }
+  return undefined;
+}
+
+/** The block or line of a crossing row at the top of the view. `held`, what the row was held by, is returned as it is
+ *  while it stands within half a pixel of its place: that much is not corrected, and would add up over a drag. */
+export function captureInnerReadingAnchor(
+  rowEl: HTMLElement,
+  viewRect: DOMRect,
+  held?: InnerReadingAnchor
+): InnerReadingAnchor | undefined {
+  const next = innerReadingAnchor(rowEl, viewRect, held?.text);
+  return next &&
+    held?.node === next.node &&
+    held.text === next.text &&
+    held.ratio === next.ratio &&
+    Math.abs(held.viewportOffset - next.viewportOffset) < 0.5
+    ? held
+    : next;
+}
+
+function innerReadingAnchor(
+  rowEl: HTMLElement,
+  viewRect: DOMRect,
+  held: InnerReadingAnchor['text']
+): InnerReadingAnchor | undefined {
+  let crossing: { node: HTMLElement; rect: DOMRect } | undefined;
+  let starting: { node: HTMLElement; rect: DOMRect } | undefined;
+  for (const node of rowEl.querySelectorAll<HTMLElement>(INNER_ANCHOR_BLOCKS)) {
+    const rect = node.getBoundingClientRect();
     if (rect.height <= 0 || rect.width <= 0) continue;
     if (rect.bottom <= viewRect.top + 1) continue;
     if (rect.top >= viewRect.bottom) break;
     if (rect.top >= viewRect.top - 2) {
-      if (rect.top < topLimit || !crossingNode) {
-        return { node: el, viewportOffset: rect.top - viewRect.top };
-      }
+      starting = { node, rect };
       break;
     }
-    crossingNode = el;
-    crossingRect = rect;
+    crossing = { node, rect };
   }
-  if (crossingNode && crossingRect && crossingRect.height > 0) {
-    return {
-      node: crossingNode,
-      viewportOffset: 0,
-      ratio: Math.max(0, Math.min(1, (viewRect.top - crossingRect.top) / crossingRect.height)),
-    };
+  if (crossing) {
+    const line = firstLineInView(crossing.node, viewRect, held);
+    if (line) return line;
   }
-  return undefined;
+  if (starting && (!crossing || starting.rect.top < viewRect.top + viewRect.height * 0.5)) {
+    return { node: starting.node, viewportOffset: starting.rect.top - viewRect.top };
+  }
+  if (!crossing) return undefined;
+  return {
+    node: crossing.node,
+    viewportOffset: 0,
+    ratio: Math.max(0, Math.min(1, (viewRect.top - crossing.rect.top) / crossing.rect.height)),
+  };
+}
+
+/** Where the held point stands now; undefined once it is not laid out. */
+export function innerReadingPoint({ node, ratio, text }: InnerReadingAnchor): number | undefined {
+  if (text) return heldCharacterTop(node.ownerDocument.createRange(), text);
+  const rect = node.getBoundingClientRect();
+  if (rect.height <= 0 || rect.width <= 0) return undefined;
+  return ratio === undefined ? rect.top : rect.top + ratio * rect.height;
 }

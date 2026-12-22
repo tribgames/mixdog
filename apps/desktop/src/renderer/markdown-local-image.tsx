@@ -52,7 +52,7 @@ export function MarkdownLocalImage({
   // The host's OS cannot open anything for a paired device (the lightbox offers Download / Share).
   const openDefault = target && !isRemoteHostRenderer() ? () => void openProjectFileInDefaultApp(target) : undefined;
   useLightboxRegistration(button, ready ? { id, src: url, name, target, openDefault } : null);
-  if (!ready && (preview.unavailable || broken)) return <>{children}</>;
+  if (!ready && (preview.unavailable || broken || hold.missing)) return <>{children}</>;
   if (!ready) {
     return <span className="markdown-local-image" data-state="loading" aria-hidden="true" style={hold.style} />;
   }

@@ -156,9 +156,10 @@ test('an image that comes to show no picture holds nothing: a deleted file mount
   assert.equal(heldBox(f), 'width: 360px; height: 203px;', 'held until the lookup answers');
   await settleLookups();
   assert.equal(f.doc.querySelector('a')?.getAttribute('href'), 'output/a.png');
+  // Room for a picture would open there and go again with the lookup's answer, moving the transcript both ways.
   mountAgain(f);
-  assert.equal(f.doc.querySelector('.markdown-local-image')?.getAttribute('data-state'), 'loading');
-  assert.equal(heldBox(f), null, 'the box of a picture no longer shown is not held');
+  assert.equal(f.doc.querySelector('.markdown-local-image'), null, 'no room opens while the file is looked up again');
+  assert.ok(f.doc.querySelector('.markdown-path-mention'), 'its link stands there');
   await settleLookups();
 });
 
