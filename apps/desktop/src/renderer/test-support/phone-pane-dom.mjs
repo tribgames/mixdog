@@ -109,6 +109,18 @@ function stubPaneLayout(window) {
       return this.classList.contains('transcript') ? spaceHeight(this) : 0;
     },
   });
+  // As every browser: an offset past the end stops at the end, also one the content since shrank under.
+  const offsets = new WeakMap();
+  Object.defineProperty(proto, 'scrollTop', {
+    configurable: true,
+    get() {
+      return Math.max(0, Math.min(offsets.get(this) ?? 0, this.scrollHeight - this.clientHeight));
+    },
+    set(top) {
+      offsets.set(this, Number(top) || 0);
+      offsets.set(this, this.scrollTop);
+    },
+  });
   proto.getBoundingClientRect = function getBoundingClientRect() {
     const height = rectHeight(this);
     if (this.classList.contains('transcript-virtual-space')) {
