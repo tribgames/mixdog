@@ -721,7 +721,7 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
         const known = await read();
         if (known) return known;
         const slot: HeldSlot = { converted };
-        const answer = await ctx.thumbnails.holdSlot(slot, async () => {
+        const answer = await ctx.thumbnails.holdSlot(async () => {
           // Another card's turn may have drawn it, or the session woken for good.
           const meanwhile = await read();
           if (meanwhile || !asleep()) return meanwhile;

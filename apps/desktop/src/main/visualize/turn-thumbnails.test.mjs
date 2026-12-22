@@ -1070,6 +1070,33 @@ test('what cannot be drawn is tried once per version, however often its card ask
   }
 });
 
+test('a page first pictured without its network and then not drawable is not drawn over and over', async () => {
+  let asked = 0;
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen() {
+      asked += 1;
+      return asked === 1 ? { png: png('BARE'), provisional: true, offline: true } : null;
+    },
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    assert.equal(await t.thumbnailOf('v1', 1), dataUrl('BARE'));
+    await t.service.setTurnActive(SESSION, true);
+    writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>two</h1>');
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.setTurnActive(SESSION, false);
+    await t.service.settled();
+    assert.equal(await t.thumbnailOf('v1', 2), undefined);
+    const tried = asked;
+    for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v1', 2), undefined);
+    assert.equal(asked, tried);
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('a card that asks while its picture is being taken waits for that one; the tab closing ends the wait', async () => {
   let asked = 0;
   let arrive;

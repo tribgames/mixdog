@@ -54,18 +54,21 @@ export interface HeldSlot {
   converted?: boolean;
 }
 
+interface ThumbnailJob {
+  revision: number;
+  controller: AbortController;
+  /** It has ended, and what it left to an off-screen render has started. */
+  done?: Promise<void>;
+}
+
 export function createThumbnails(
   ctx: Pick<
     VisualizeServiceContext,
     'deps' | 'sessions' | 'pendingReloads' | 'publish' | 'holds' | 'versions' | 'panes' | 'tabs'
   >
 ) {
-  /** The in-flight chat-card picture of each tab: at most one per tab. `done`: it has ended, and what it left to an
-   *  off-screen render has started. */
-  const thumbnailJobs = new WeakMap<
-    TabState,
-    { revision: number; controller: AbortController; done?: Promise<void> }
-  >();
+  /** The in-flight chat-card picture of each tab: at most one per tab. */
+  const thumbnailJobs = new WeakMap<TabState, ThumbnailJob>();
   /** Each kept version a card asked for and its render, kept once it has its picture: a version never changes. Resolves
    *  to a picture that may be shown but not kept with the version, else to ''. */
   const keptDraws = new WeakMap<TabState, Map<number, Promise<string>>>();
@@ -149,6 +152,14 @@ export function createThumbnails(
     thumbnailJobs.delete(tab);
   };
 
+  /** A job for the tab's current revision, in place of the one it had. */
+  const startJob = (tab: TabState): ThumbnailJob => {
+    cancel(tab);
+    const job: ThumbnailJob = { revision: tab.revision, controller: new AbortController() };
+    thumbnailJobs.set(tab, job);
+    return job;
+  };
+
   const canCaptureNow = (sessionId: string, tab: TabState): boolean => {
     const hold = ctx.holds.get(sessionId);
     return !tab.url && !tab.verify && !tab.compare && !(hold && (hold.flushing || !showsTab(hold, tab)));
@@ -182,13 +193,8 @@ export function createThumbnails(
     const take = ctx.deps.thumbnailOffscreen;
     if (!take || !canCaptureNow(sessionId, tab)) return undefined;
     if (refusedRevisions.get(tab) === tab.revision) return undefined;
-    cancel(tab);
-    const revision = tab.revision;
-    const job: { revision: number; controller: AbortController; done?: Promise<void> } = {
-      revision,
-      controller: new AbortController(),
-    };
-    thumbnailJobs.set(tab, job);
+    const job = startJob(tab);
+    const { revision } = job;
     const { signal } = job.controller;
     const current = () =>
       !signal.aborted &&
@@ -234,13 +240,8 @@ export function createThumbnails(
     if (!take || !canCaptureNow(sessionId, tab)) return;
     if (refusedRevisions.get(tab) === tab.revision) return;
     if (thumbnailJobs.get(tab)?.revision === tab.revision) return;
-    cancel(tab);
-    const revision = tab.revision;
-    const job: { revision: number; controller: AbortController; done?: Promise<void> } = {
-      revision,
-      controller: new AbortController(),
-    };
-    thumbnailJobs.set(tab, job);
+    const job = startJob(tab);
+    const { revision } = job;
     const { signal } = job.controller;
     const current = () =>
       !signal.aborted &&
@@ -301,6 +302,7 @@ export function createThumbnails(
       // Never the picture of an earlier version on this one's card.
       tab.thumbnail = undefined;
       tab.thumbnailVersion = undefined;
+      tab.thumbnailOffline = undefined;
     };
     let started = false;
     const takeAll = async (): Promise<void> => {
@@ -460,9 +462,9 @@ export function createThumbnails(
   };
 
   return {
-    /** `work` in its turn among the renders; what it draws itself is given `slot` and does not queue again. */
-    async holdSlot<T>(slot: HeldSlot, work: (slot: HeldSlot) => Promise<T>): Promise<T | null> {
-      return renders.run(new AbortController().signal, () => work(slot));
+    /** `work` in its turn among the renders; what it draws itself is given a `HeldSlot` and does not queue again. */
+    holdSlot<T>(work: () => Promise<T>): Promise<T | null> {
+      return renders.run(new AbortController().signal, work);
     },
     /** A card on screen has no picture of the tab's version `n`: resolves once it is taken, or cannot be. A picture that
      *  may be shown but not kept is the answer itself; else ''. */
