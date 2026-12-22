@@ -211,7 +211,7 @@ pub fn read_bounded_file<P: ReadProof>(
     proof: &P,
     path: &Path,
     opts: &BoundedReadOptions,
-    mut budget: Option<&mut SnapshotBudget>,
+    budget: Option<&mut SnapshotBudget>,
 ) -> Result<BoundedRead, BoundedReadError> {
     let stat = match mixdog_fsio::metadata(proof, path) {
         Ok(stat) => stat,
