@@ -1,5 +1,13 @@
 //! What a quota point is worth in dollars, from the meter rises the records cover.
 
+use std::collections::HashSet;
+
+/// Distinct records a value must rest on before it is shown in dollars.
+pub const MIN_VALUE_SAMPLES: usize = 10;
+/// Points a window's value must rest on. The meter reads whole percents, so a rise over this many is off by about one
+/// point in twenty: 5 %.
+const MIN_VALUE_POINTS: f64 = 20.0;
+
 /// What a meter rise is weighed by when the records behind it are split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -47,9 +55,32 @@ pub fn is_value_evidence(row: &Interval) -> bool {
         && row.points > 0.0
 }
 
-/// Dollars per point: the cost of the covered priced rises over the points they moved; `samples`
-/// is how many records stand behind them.
-pub fn quota_value(evidence: &[&Interval], samples: usize) -> Option<Estimate> {
-    let (cost, points) = evidence.iter().fold((0.0, 0.0), |(cost, points), row| (cost + row.cost_usd, points + row.points));
-    (points > 0.0).then(|| Estimate { cost_per_percent: cost / points, samples })
+/// Dollars per point: the cost of the window's `own` covered priced rises over the points they moved. While those hold
+/// fewer than [`MIN_VALUE_POINTS`] or [`MIN_VALUE_SAMPLES`], the `earlier` rises (newest first) stand in for the missing
+/// share only, so their weight falls to nothing as the window's own evidence becomes enough. `records` names the records
+/// behind a rise; `samples` is how many distinct ones the value rests on.
+pub fn quota_value(own: &[&Interval], earlier: &[&Interval], records: impl Fn(&Interval) -> Vec<usize>) -> Option<Estimate> {
+    let mut seen: HashSet<usize> = own.iter().flat_map(|rise| records(rise)).collect();
+    let (own_cost, own_points) = own.iter().fold((0.0, 0.0), |(cost, points), rise| (cost + rise.cost_usd, points + rise.points));
+    let held = own_points.min(MIN_VALUE_POINTS * (seen.len() as f64 / MIN_VALUE_SAMPLES as f64).min(1.0));
+    let missing = MIN_VALUE_POINTS - held;
+    let (mut earlier_cost, mut earlier_points) = (0.0, 0.0);
+    for rise in earlier {
+        let short_of_records = seen.len() < MIN_VALUE_SAMPLES;
+        if !short_of_records && earlier_points >= missing {
+            break;
+        }
+        // The rises read only for their records still weigh no more than what is missing.
+        let part = if short_of_records { 1.0 } else { ((missing - earlier_points) / rise.points).min(1.0) };
+        earlier_cost += part * rise.cost_usd;
+        earlier_points += part * rise.points;
+        seen.extend(records(rise));
+        if part < 1.0 {
+            break;
+        }
+    }
+    let filled = earlier_points.min(missing);
+    let share = |cost: f64, points: f64, weight: f64| if points > 0.0 { cost * weight / points } else { 0.0 };
+    let cost = share(own_cost, own_points, held) + share(earlier_cost, earlier_points, filled);
+    (held + filled > 0.0).then(|| Estimate { cost_per_percent: cost / (held + filled), samples: seen.len() })
 }

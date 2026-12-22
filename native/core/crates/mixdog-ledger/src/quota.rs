@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::collections::HashSet;
 
 use rusqlite::params;
 use serde_json::Map;
@@ -31,6 +30,7 @@ use crate::period::PeriodRequest;
 use crate::period::resolve_usage_stats_period;
 use crate::quota_estimate::Estimate;
 use crate::quota_estimate::Interval;
+use crate::quota_estimate::MIN_VALUE_SAMPLES;
 use crate::quota_estimate::Weight;
 use crate::quota_estimate::is_value_evidence;
 use crate::quota_estimate::quota_value;
@@ -43,9 +43,6 @@ use mixdog_js::math::round;
 
 const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0 * MINUTE;
-// Distinct records a window's value, with the windows before it, must rest on before it is shown
-// in dollars.
-const MIN_VALUE_SAMPLES: usize = 10;
 // Codex reports its reset as a countdown, so one window's reset drifts by the request latency
 // between readings. A later reset, or a meter that fell, opens a new window.
 const RESET_TOLERANCE_MS: f64 = 2.0 * MINUTE;
@@ -59,8 +56,8 @@ const MAX_POINTS: usize = 4000;
 // The window history is read a page at a time.
 const HISTORY_PAGE_SIZE: usize = 10;
 const SERIES_LIMIT: usize = 6;
-// Each window's value continues from the windows just before it, back until they hold this
-// many quota points (at most this many windows).
+// How far back a window's value may look for the evidence it lacks: the windows just before it, until they
+// hold this many quota points (at most this many windows).
 const PRIOR_POINTS: f64 = 100.0;
 const PRIOR_WINDOWS: usize = 24;
 const MOVE: u8 = 0;
@@ -1031,7 +1028,7 @@ fn read_quota_events(
     Ok(events)
 }
 
-/// The windows just before `instance`, oldest first: the calibration its value continues from.
+/// The windows just before `instance`, oldest first: where its value looks for the evidence it lacks.
 /// `listed` is every non-idle window (indices), oldest first.
 fn earlier_windows(all: &[Instance], listed: &[usize], instance: usize) -> Vec<usize> {
     let mut earlier: Vec<usize> = Vec::new();
@@ -1238,23 +1235,15 @@ struct Piece {
     share: f64,
 }
 
-/// How many records stand behind these rises.
-fn covering_records(intervals: &[&Interval], events: &[Event]) -> usize {
-    let mut seen: HashSet<usize> = HashSet::new();
-    for interval in intervals {
-        for (offset, event) in events[interval.start..interval.end].iter().enumerate() {
-            if event.fraction_in(interval.from_ms, interval.to_ms) > 0.0 {
-                seen.insert(interval.start + offset);
-            }
-        }
-    }
-    seen.len()
+/// The records behind a rise.
+fn covering_records(rise: &Interval, events: &[Event]) -> Vec<usize> {
+    (rise.start..rise.end).filter(|&index| events[index].fraction_in(rise.from_ms, rise.to_ms) > 0.0).collect()
 }
 
 /// Each shown window's rises split among the records that ran in them, and the points that are not Mixdog's. A record
 /// that spans rises appears once per rise, with the part of it in that rise, and once per stretch of its run no rise
-/// covers. The dollar value is the covered priced cost over the points it moved, continuing from the earlier windows;
-/// unattributed points have none.
+/// covers. The dollar value is the covered priced cost over the points it moved, the earlier windows standing in for
+/// what its own evidence lacks ([`quota_value`]); unattributed points have none.
 fn allocate_quota(all: &mut [Instance], instances: &[usize], events: &[Event], finer: &[Interval], listed: &[usize]) -> (Vec<Piece>, Vec<Outside>) {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut covered: Vec<Vec<(f64, f64)>> = vec![Vec::new(); events.len()];
@@ -1268,8 +1257,9 @@ fn allocate_quota(all: &mut [Instance], instances: &[usize], events: &[Event], f
             prior.extend(held.iter().cloned());
         }
         let intervals = window_intervals(&all[index], events, finer);
-        let evidence: Vec<&Interval> = prior.iter().chain(&intervals).filter(|i| is_value_evidence(i)).collect();
-        let estimate = quota_value(&evidence, covering_records(&evidence, events));
+        let own: Vec<&Interval> = intervals.iter().filter(|i| is_value_evidence(i)).collect();
+        let newest_first: Vec<&Interval> = prior.iter().rev().filter(|i| is_value_evidence(i)).collect();
+        let estimate = quota_value(&own, &newest_first, |rise| covering_records(rise, events));
         let value = estimate.clone().filter(|e| e.samples >= MIN_VALUE_SAMPLES);
         let instance = &mut all[index];
         instance.outside = 0.0;
@@ -1831,7 +1821,15 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     let (mut slots, slot_ms) = quota_slots(domain_from, domain_to, now);
     let (totals, models) = fold_events_into_slots(&events, &pieces, &mut slots, domain_from, domain_to, slot_ms);
     let (outside_total, unattributed_total) = spread_outside_usage(&outside, &mut slots, domain_from, domain_to, slot_ms);
-    let cost_per_percent = period_quota_rate(&shown_refs, domain_from, domain_to);
+    let focus = if view == "window" {
+        let anchor = period.get("anchor").and_then(Value::as_str).unwrap_or("");
+        listed.iter().map(|&i| &instances[i]).find(|i| i.key == anchor)
+    } else {
+        None
+    };
+    // A window that has not moved, as right after a reset, has no points to weigh but has the value its history row shows.
+    let focus_rate = || focus.and_then(|f| f.value.as_ref()).map(|v| round_to(v.cost_per_percent, 6));
+    let cost_per_percent = period_quota_rate(&shown_refs, domain_from, domain_to).or_else(focus_rate);
     let outside_cost_usd = if cost_per_percent.is_none() || slots.iter().any(|s| s.outside_unpriced > 0.0) {
         None
     } else {
@@ -1854,12 +1852,6 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     }
     let last_point = points.last().map_or(domain_from, |p| p.at);
     let peaks: Vec<&Instance> = listed.iter().map(|&i| &instances[i]).filter(|i| overlapping(i)).collect();
-    let focus = if view == "window" {
-        let anchor = period.get("anchor").and_then(Value::as_str).unwrap_or("");
-        listed.iter().map(|&i| &instances[i]).find(|i| i.key == anchor)
-    } else {
-        None
-    };
 
     let mut out = base;
     out.insert("range".into(), Value::Object(range));
@@ -2545,6 +2537,129 @@ mod tests {
             assert_eq!(all[1].value.is_some(), shown, "{count} records");
             assert_eq!(all[1].estimate.as_ref().map(|e| e.samples), Some(count));
         }
+    }
+
+    /// Windows in a row, each rising by `points` in `rises` equal steps with a record at `rate` dollars a point behind
+    /// every step, and the value the last one gets.
+    fn last_value(windows: &[(f64, usize, f64)]) -> Option<f64> {
+        let (mut all, mut events, mut minute): (Vec<Instance>, Vec<Event>, f64) = (Vec::new(), Vec::new(), 0.0);
+        for &(points, rises, rate) in windows {
+            let step = points / rises as f64;
+            let start_ms = START + minute * MIN_MS;
+            let mut rows = Vec::new();
+            for rise in 1..=rises {
+                minute += 1.0;
+                rows.push(row(minute, step * rise as f64));
+                events.push(record(START + minute * MIN_MS, MIN_MS / 2.0, step * rate));
+            }
+            all.push(Instance { start_ms, end_ms: START + minute * MIN_MS, peak: points, rows, ..Default::default() });
+        }
+        let listed: Vec<usize> = (0..all.len()).collect();
+        let last = all.len() - 1;
+        allocate_quota(&mut all, &[last], &events, &[], &listed);
+        all[last].value.as_ref().map(|v| v.cost_per_percent)
+    }
+
+    #[test]
+    fn a_window_with_enough_evidence_is_worth_what_its_own_records_cost() {
+        let value = last_value(&[(100.0, 50, 27.0), (99.0, 50, 33.0), (60.0, 12, 58.0)]).unwrap();
+
+        assert!((value - 58.0).abs() < 1e-6, "{value}");
+    }
+
+    #[test]
+    fn a_fresh_window_continues_from_the_newest_earlier_evidence() {
+        let value = last_value(&[(100.0, 50, 27.0), (99.0, 50, 33.0), (2.0, 2, 58.0)]).unwrap();
+
+        assert!((value - (2.0 * 58.0 + 18.0 * 33.0) / 20.0).abs() < 1e-6, "{value}");
+    }
+
+    #[test]
+    fn a_fresh_window_reads_back_until_it_has_enough_records() {
+        let value = last_value(&[(60.0, 20, 27.0), (30.0, 1, 33.0), (2.0, 2, 58.0)]);
+
+        assert!(value.is_some_and(|v| v > 27.0 && v < 35.5), "{value:?}");
+    }
+
+    #[test]
+    fn a_value_does_not_jump_as_its_window_gathers_enough_evidence() {
+        let with_current = |points: f64, rises: usize| last_value(&[(100.0, 50, 27.0), (99.0, 50, 33.0), (points, rises, 58.0)]).unwrap();
+        let by_points: Vec<f64> = (1..=60).map(|half| with_current(f64::from(half) / 2.0, 12)).collect();
+        let by_records: Vec<f64> = (1..=12).map(|rises| with_current(60.0, rises)).collect();
+
+        for (values, largest_step) in [(by_points, (58.0 - 33.0) * 0.5 / 20.0), (by_records, (58.0 - 33.0) / 10.0)] {
+            assert!(values.windows(2).all(|v| v[1] >= v[0] - 1e-6 && v[1] - v[0] <= largest_step + 1e-6), "{values:?}");
+            assert!((values.last().unwrap() - 58.0).abs() < 1e-6, "{values:?}");
+        }
+    }
+
+    /// Minutes after the first window of [`after_resets`] opened.
+    fn minute(minutes: f64) -> f64 {
+        1_795_500_000_000.0 + minutes * MIN_MS
+    }
+
+    /// A five-hour window that rose `rises` times by a point, ten minutes apart, each with a $0.50 record, then the
+    /// `later` readings as (minute, used %, reset minute).
+    fn after_resets(rises: i32, later: &[(f64, f64, f64)]) -> Connection {
+        let ends: Vec<f64> = (1..=rises).map(|i| f64::from(i) * 10.0).collect();
+        let mut conn = ledger(&ends.iter().map(|&end| (minute(end), MIN_MS)).collect::<Vec<_>>());
+        let polls: Vec<QuotaReading> = ends
+            .iter()
+            .map(|&end| (end, end / 10.0, 300.0))
+            .chain(later.iter().copied())
+            .map(|(at, used_pct, reset)| reading("5H", false, minute(at), used_pct, minute(reset)))
+            .collect();
+        record_quota_samples(&mut conn, &polls).unwrap();
+        conn
+    }
+
+    // A reset at 0 %, and one after a window that others used up: the first has the calibrated window before it, the
+    // second only that one, which holds no record.
+    const RESET: [(f64, f64, f64); 1] = [(305.0, 0.0, 600.0)];
+    const RESET_AFTER_OUTSIDE_USE: [(f64, f64, f64); 3] = [(305.0, 0.0, 600.0), (310.0, 100.0, 600.0), (605.0, 0.0, 905.0)];
+
+    #[test]
+    fn the_summary_of_a_window_just_reset_has_the_value_its_history_row_shows() {
+        for (rises, later, rate) in [(12, &RESET[..], Some(0.5)), (3, &RESET[..], None), (12, &RESET_AFTER_OUTSIDE_USE[..], None)] {
+            let conn = after_resets(rises, later);
+            let now = minute(later.last().unwrap().0 + 5.0) as i64;
+            let latest = QuotaHistoryQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), ..QuotaHistoryQuery::default() };
+            let list = QuotaWindowsQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), ..QuotaWindowsQuery::default() };
+
+            let history = read_quota_history(&conn, &latest, now).unwrap();
+            let page = read_quota_windows(&conn, &list, now).unwrap();
+
+            let (summary, row) = (&history["summary"], &page["windows"][0]);
+            assert_eq!((history["focus"]["usedPct"].as_f64(), row["current"].as_bool()), (Some(0.0), Some(true)), "{history}");
+            assert_eq!(summary["costPerPercent"].as_f64(), rate, "{summary}");
+            for field in ["costPerPercent", "outsideCostUsd", "estimatedTotalCostUsd"] {
+                assert_eq!(summary[field], row[field], "{field}: {summary} {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_without_movement_has_no_rate_whatever_its_windows_are_worth() {
+        let rate = |later: &[(f64, f64, f64)], from: f64, to: f64| {
+            let query = QuotaHistoryQuery {
+                provider: "prov".into(),
+                account: "acc".into(),
+                label: "5H".into(),
+                view: "custom".into(),
+                from_ms: Some(minute(from)),
+                to_ms: Some(minute(to)),
+                ..QuotaHistoryQuery::default()
+            };
+            read_quota_history(&after_resets(12, later), &query, minute(to) as i64).unwrap()["summary"]["costPerPercent"].as_f64()
+        };
+
+        assert_eq!(rate(&RESET, 0.0, 310.0), Some(0.5), "the period the meter moved in");
+        let still = [
+            ("the rises came before the period", rate(&RESET, 130.0, 310.0)),
+            ("the only window's value is inherited", rate(&RESET, 306.0, 310.0)),
+            ("the newest window has no value", rate(&RESET_AFTER_OUTSIDE_USE, 320.0, 610.0)),
+        ];
+        assert!(still.iter().all(|(_, rate)| rate.is_none()), "{still:?}");
     }
 
     #[test]
