@@ -1,16 +1,17 @@
 //! The ledger's single write connection: one dedicated `SqliteWriter` thread (RL §8) that
 //! owns it, fed by a bounded FIFO of commands. Queued records group-commit (every record
 //! queued while a write is in flight shares the next transaction; a failing batch is retried
-//! row by row, so one bad record only fails itself), and [`UsageWriter::settle_writes`] is a
-//! barrier in that FIFO: it resolves once everything queued before it, quota readings
-//! included, is committed or has failed (`UsageLedger.settleWrites`).
+//! row by row, so one bad record only fails itself). [`UsageWriter::settle_writes`] waits for the
+//! writes accepted before it, quota readings included, to be committed or to have failed, and for
+//! nothing else the thread does (`UsageLedger.settleWrites`).
 //!
-//! While the queue is idle the thread also builds the per-session day sums, but it never sums
-//! a session itself (a session can hold any number of records). It takes a snapshot of the
-//! ledger on a second connection, hands it to a maintenance-lane job that sums whole sessions
-//! with the same `SUM` statement Node uses, and applies the result in one short transaction
-//! (`sums::apply_snapshot`), adding the few records it committed meanwhile. Queued commands
-//! are served between those steps, so a large session delays no write.
+//! No step of the thread grows with the ledger (the one import of the earlier daemon's history
+//! apart): a write waits for the step running, so that step's length is what a reader pays. A repair
+//! is applied a bounded number of records at a time, with the queue served in between. The per-session
+//! day sums and the completed days' rollups are read by maintenance-lane jobs on a second connection,
+//! and the thread only stores what they read. A session can hold any number of records: its sums are
+//! taken from a snapshot with the same `SUM` statement Node uses and applied in one short transaction
+//! (`sums::apply_snapshot`), adding the few records committed meanwhile.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -39,9 +40,13 @@ use crate::history::HistoryOutcome;
 use crate::history::HistoryState;
 use crate::history::HistoryWrite;
 use crate::history::read_state;
-use crate::maintenance::maintain_usage;
+use crate::maintenance::RolledDay;
+use crate::maintenance::roll_days;
+use crate::maintenance::stale_days;
+use crate::maintenance::store_days;
 use crate::quota::QuotaReading;
 use crate::quota::record_quota_samples;
+use crate::reader::SLOW_READ;
 use crate::reader::open_reader;
 use crate::repair::Change;
 use crate::repair::RepairOptions;
@@ -83,15 +88,13 @@ enum Command {
     Stamp {
         reply: ReplyTx<Result<String>>,
     },
+    /// One step of a repair.
     Repair {
         report: RepairReport,
         changes: Vec<Change>,
         options: RepairOptions,
         now_ms: i64,
         reply: ReplyTx<Result<RepairReport>>,
-    },
-    Settle {
-        reply: ReplyTx<()>,
     },
     /// `liveSince` and `importedThrough`.
     HistoryState {
@@ -115,6 +118,47 @@ enum Command {
     },
     /// A maintenance job's batch of sums, posted back by the job.
     Built(Result<Snapshot>),
+    /// A maintenance job's rollups of completed days, posted back by the job.
+    Rolled(Result<Vec<RolledDay>>),
+}
+
+impl Command {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Record { .. } => "records",
+            Self::Quota { .. } => "quota",
+            Self::Stamp { .. } => "stamp",
+            Self::Repair { .. } => "repair",
+            Self::HistoryState { .. } => "history_state",
+            Self::History { .. } => "history",
+            Self::Note { .. } => "note",
+            Self::SumsBuilt { .. } => "sums_built",
+            Self::Built(_) => "session_sums",
+            Self::Rolled(_) => "rollup_days",
+        }
+    }
+}
+
+/// A step of the writer thread, logged by name at its end when it took [`SLOW_READ`] or longer: what is queued behind it
+/// waited that long.
+struct Step {
+    name: &'static str,
+    started: std::time::Instant,
+}
+
+impl Step {
+    fn start(name: &'static str) -> Self {
+        Self { name, started: std::time::Instant::now() }
+    }
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        if took >= SLOW_READ {
+            mixdog_rt::node_stderr!("[usage-ledger] slow write {} {}ms", self.name, took.as_millis());
+        }
+    }
 }
 
 struct Inner {
@@ -166,7 +210,8 @@ fn commit_records(conn: &mut Connection, marks: &mixdog_rt::WriteMarks, group: R
 }
 
 /// Told, from the writer thread, that what the statistics show changed: once the queue is idle
-/// after a commit (or a repair) that changed it, never at boot. Appends coalesce into one call.
+/// after a commit (or a repair) that changed it, never at boot, and before the days it touched are
+/// rolled up (a read folds a day that is not stored). Appends coalesce into one call.
 /// It must not block: the owner publishes the `usage` section (P7), the writer only signals.
 pub trait UsageChanged: Send + Sync {
     fn usage_changed(&self);
@@ -183,6 +228,13 @@ struct Context {
     changed: Option<Arc<dyn UsageChanged>>,
     build_budget: i64,
     marks: Arc<mixdog_rt::WriteMarks>,
+}
+
+impl Drop for Context {
+    /// The thread ended: nobody waits for a write it left open.
+    fn drop(&mut self) {
+        self.marks.abandon("the writer stopped");
+    }
 }
 
 /// The day-sum build, as the writer thread sees it.
@@ -286,6 +338,48 @@ fn apply(conn: &mut Connection, snapshot: &Snapshot, late: &[Late]) -> Result<Ap
     Ok(applied)
 }
 
+/// The completed days' rollups, as the writer thread sees them.
+struct Rollups {
+    /// A commit may have made days due since they were last looked for.
+    unchecked: bool,
+    /// A maintenance job is rolling days up.
+    flight: bool,
+}
+
+impl Rollups {
+    fn wants_dispatch(&self) -> bool {
+        self.unchecked && !self.flight
+    }
+
+    /// Sends the days due to a maintenance job. Where that fails they wait for the next commit: a read folds a day that is
+    /// not stored.
+    fn dispatch(&mut self, conn: &Connection, context: &Context) {
+        self.unchecked = false;
+        let Ok(days) = stale_days(conn, now_ms()) else {
+            return;
+        };
+        if days.is_empty() {
+            return;
+        }
+        let (inner, path) = (context.inner.clone(), context.path.clone());
+        let job = move |_: &InLane<MaintenanceIo>| {
+            let rolled = open_reader(&path).and_then(|conn| roll_days(&conn, &days));
+            if let Some(inner) = inner.upgrade() {
+                let _ = inner.commands.send(Command::Rolled(rolled));
+            }
+        };
+        self.flight = context.maintenance.submit(&CancellationToken::new(), job).is_ok();
+    }
+
+    fn rolled(&mut self, conn: &mut Connection, days: Result<Vec<RolledDay>>) {
+        self.flight = false;
+        // More days may be due than one job takes, and the ones written to meanwhile are due again.
+        if days.and_then(|days| store_days(conn, &days)).is_ok() {
+            self.unchecked = true;
+        }
+    }
+}
+
 type RecordGroup = Vec<(Vec<UsageRecord>, ReplyTx<Vec<Appended>>, u64)>;
 
 /// Records queued behind `first` share its transaction, up to the row cap; a command of another
@@ -323,7 +417,7 @@ fn read_or_write_note(conn: &Connection, key: &'static str, value: Option<String
 fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context) {
     let mut held: Option<Command> = None;
     let mut build = Build { complete: sums_complete(&conn).unwrap_or(true), flight: None, blocked: false, waiters: Vec::new() };
-    let mut days_stale = context.changed.is_some();
+    let mut rollups = Rollups { unchecked: context.changed.is_some(), flight: false };
     let mut owner_unaware = false;
     loop {
         let command = match held.take() {
@@ -331,31 +425,30 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
             None => match commands.try_recv() {
                 Ok(command) => command,
                 Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) if owner_unaware => {
+                    owner_unaware = false;
+                    if let Some(changed) = &context.changed {
+                        changed.usage_changed();
+                    }
+                    continue;
+                }
                 Err(TryRecvError::Empty) if build.wants_dispatch() => {
+                    let _step = Step::start("session_sums_snapshot");
                     build.dispatch(&context);
                     continue;
                 }
-                Err(TryRecvError::Empty) => match (&context.changed, days_stale) {
-                    (Some(changed), true) => {
-                        days_stale = match maintain_usage(&mut conn, now_ms()) {
-                            Ok(true) => {
-                                if std::mem::take(&mut owner_unaware) {
-                                    changed.usage_changed();
-                                }
-                                false
-                            }
-                            Ok(false) => true,
-                            Err(_) => false,
-                        };
-                        continue;
-                    }
-                    _ => match commands.recv() {
-                        Ok(command) => command,
-                        Err(_) => break,
-                    },
+                Err(TryRecvError::Empty) if rollups.wants_dispatch() => {
+                    let _step = Step::start("rollup_days_due");
+                    rollups.dispatch(&conn, &context);
+                    continue;
+                }
+                Err(TryRecvError::Empty) => match commands.recv() {
+                    Ok(command) => command,
+                    Err(_) => break,
                 },
             },
         };
+        let _step = Step::start(command.name());
         build.blocked = false;
         match command {
             Command::Record { rows, reply, mark } => {
@@ -363,7 +456,7 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
                 let inserted = commit_records(&mut conn, &context.marks, group);
                 build.note_committed(&conn, &inserted);
                 if context.changed.is_some() && !inserted.is_empty() {
-                    days_stale = true;
+                    rollups.unchecked = true;
                     owner_unaware = true;
                 }
             }
@@ -382,12 +475,11 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
                     flight.stale = true;
                 }
                 if context.changed.is_some() && applied.as_ref().is_ok_and(|r| !r.conflict) {
-                    days_stale = true;
+                    rollups.unchecked = true;
                     owner_unaware = true;
                 }
                 reply.send(applied);
             }
-            Command::Settle { reply } => reply.send(()),
             Command::HistoryState { reply } => reply.send(read_state(&conn)),
             Command::History { write, reply, mark } => {
                 let applied = write.apply(&mut conn);
@@ -400,7 +492,7 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
                     flight.stale = true;
                 }
                 if context.changed.is_some() && applied.as_ref().is_ok_and(|outcome| outcome.changed) {
-                    days_stale = true;
+                    rollups.unchecked = true;
                     owner_unaware = true;
                 }
                 reply.send(applied);
@@ -416,6 +508,7 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
                 }
             }
             Command::Built(result) => build.built(&mut conn, result),
+            Command::Rolled(days) => rollups.rolled(&mut conn, days),
         }
     }
 }
@@ -434,9 +527,9 @@ impl UsageWriter {
         Self::start(thread, maintenance, path, None, build_budget)
     }
 
-    /// [`open`](Self::open), and the writer also tells `changed` when the statistics moved:
-    /// once the queue is idle after a commit it recomputes stale rollup days in bounded steps
-    /// (`maintain_usage`) and then signals. It recomputes at boot too, but does not signal for it.
+    /// [`open`](Self::open), and the writer also tells `changed` when the statistics moved, and has
+    /// the completed days that are due rolled up and stored (`maintenance`), a bounded number at a
+    /// time. It has them rolled up at boot too, but does not signal then.
     pub fn open_publishing(thread: SqliteWriterThread, maintenance: MaintenanceIo, path: &Path, changed: Arc<dyn UsageChanged>) -> Result<Arc<Self>> {
         Self::start(thread, maintenance, path, Some(changed), BUILD_BUDGET)
     }
@@ -508,10 +601,15 @@ impl UsageWriter {
     }
 
     /// Resolves once every record and quota reading queued before this call is committed or
-    /// has failed (`settleWrites`). Statistics requested after a send include it.
+    /// has failed (`settleWrites`). Statistics requested after a send include it. With nothing
+    /// accepted and unwritten it resolves at once, whatever the thread is doing.
     pub fn settle_writes(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let queued = self.enqueue(|reply| Command::Settle { reply });
-        async move { queued?.await }
+        let marks = self.inner.marks.clone();
+        let mark = marks.accepted();
+        async move {
+            marks.settled(mark).await;
+            Ok(())
+        }
     }
 
     /// `liveSince` and `importedThrough`, read behind every write queued before.
@@ -552,16 +650,19 @@ impl UsageWriter {
         async move { queued?.await? }
     }
 
-    /// Applies a repair planned elsewhere if every planned row still has the route and cost it
-    /// was priced from; otherwise writes nothing and reports `conflict`.
-    pub fn apply_repair(
-        &self,
-        report: RepairReport,
-        changes: Vec<Change>,
-        options: RepairOptions,
-        now_ms: i64,
-    ) -> impl Future<Output = Result<RepairReport>> + Send + 'static + use<> {
-        let queued = self.enqueue(|reply| Command::Repair { report, changes, options, now_ms, reply });
-        async move { queued?.await? }
+    /// Applies a repair planned elsewhere, at most [`MAX_APPEND_ROWS`] records a step; what else is
+    /// queued is written between the steps. A step whose planned rows no longer have the route and cost
+    /// they were priced from writes nothing and ends the repair with `conflict`; the steps before it
+    /// stand, as each record is priced on its own. A plan without changes asks nothing of the writer.
+    pub async fn apply_repair(&self, mut report: RepairReport, changes: Vec<Change>, options: RepairOptions, now_ms: i64) -> Result<RepairReport> {
+        let mut changes = changes.into_iter();
+        loop {
+            let step: Vec<Change> = changes.by_ref().take(MAX_APPEND_ROWS).collect();
+            if step.is_empty() || report.conflict {
+                return Ok(report);
+            }
+            let options = options.clone();
+            report = self.enqueue(|reply| Command::Repair { report, changes: step, options, now_ms, reply })?.await??;
+        }
     }
 }

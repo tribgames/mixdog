@@ -1,5 +1,6 @@
 //! The `usage` domain service (`usage-stats-api.mjs`, `provider-usage.mjs`): statistics and the
-//! request log come from the ledger (settled, and its unpriced records refreshed, before a read); this service names the sessions behind requests
+//! request log come from the ledger (settled before a read; its unpriced records are refreshed behind the
+//! statistics); this service names the sessions behind requests
 //! and serves the provider quota dashboard.
 
 pub mod dashboard;

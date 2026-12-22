@@ -149,7 +149,7 @@ fn validate(row: &UsageRecord) -> Result<()> {
     if calendar { Ok(()) } else { Err(LedgerError::Invalid("a calendar day")) }
 }
 
-fn intern(tx: &Transaction, table: &'static str, column: &'static str, value: &str) -> Result<i64> {
+pub(crate) fn intern(tx: &Transaction, table: &'static str, column: &'static str, value: &str) -> Result<i64> {
     tx.prepare_cached(&format!("INSERT OR IGNORE INTO {table}({column}) VALUES (?1)"))?.execute([value])?;
     Ok(tx.prepare_cached(&format!("SELECT id FROM {table} WHERE {column} = ?1"))?.query_row([value], |r| r.get(0))?)
 }
@@ -212,14 +212,34 @@ fn insert_event(tx: &Transaction, row: &UsageRecord) -> Result<bool> {
     Ok(true)
 }
 
-/// The record's contribution to the imported-or-live `daily` and `day_sessions` totals.
-pub(crate) fn index_event(tx: &Transaction, row: &UsageRecord, rank: i64) -> Result<()> {
-    if row.cost_source == NO_USAGE_COST_SOURCE {
-        return Ok(());
-    }
-    let conversation = is_conversation_source(Some(&row.source_type));
+/// The row of `daily` the records of a day and route are added up in.
+#[derive(Clone, Copy)]
+pub(crate) struct DailyRow<'a> {
+    pub day: &'a str,
+    pub rank: i64,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub kind: &'a str,
+    pub cost_source: &'a str,
+    pub conversation: bool,
+}
+
+/// What records add to their row of `daily`; negative for records taken out of it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DailyAmount {
+    pub turns: i64,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub cost_usd: f64,
+    pub duration_ms: f64,
+    pub imported: bool,
+}
+
+pub(crate) fn add_to_daily(tx: &Transaction, row: &DailyRow<'_>, amount: &DailyAmount) -> Result<()> {
     tx.prepare_cached(
-        "INSERT INTO daily VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11,?12,?13,?14)
+        "INSERT INTO daily VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(day,rank,provider,model,kind,cost_source,conversation) DO UPDATE SET
          turns=turns+excluded.turns, input=input+excluded.input, output=output+excluded.output,
          cache_read=cache_read+excluded.cache_read, cache_write=cache_write+excluded.cache_write,
@@ -228,20 +248,44 @@ pub(crate) fn index_event(tx: &Transaction, row: &UsageRecord, rank: i64) -> Res
     )?
     .execute(params![
         row.day,
-        rank,
+        row.rank,
         row.provider,
         row.model,
         row.kind,
         row.cost_source,
-        conversation,
-        row.input,
-        row.output,
-        row.cache_read,
-        row.cache_write,
-        row.cost_usd.unwrap_or(0.0),
-        row.duration_ms,
-        row.origin != "live",
+        row.conversation,
+        amount.turns,
+        amount.input,
+        amount.output,
+        amount.cache_read,
+        amount.cache_write,
+        amount.cost_usd,
+        amount.duration_ms,
+        amount.imported,
     ])?;
+    Ok(())
+}
+
+/// The record's contribution to the imported-or-live `daily` and `day_sessions` totals.
+fn index_event(tx: &Transaction, row: &UsageRecord, rank: i64) -> Result<()> {
+    if row.cost_source == NO_USAGE_COST_SOURCE {
+        return Ok(());
+    }
+    let conversation = is_conversation_source(Some(&row.source_type));
+    add_to_daily(
+        tx,
+        &DailyRow { day: &row.day, rank, provider: &row.provider, model: &row.model, kind: &row.kind, cost_source: &row.cost_source, conversation },
+        &DailyAmount {
+            turns: 1,
+            input: row.input,
+            output: row.output,
+            cache_read: row.cache_read,
+            cache_write: row.cache_write,
+            cost_usd: row.cost_usd.unwrap_or(0.0),
+            duration_ms: row.duration_ms,
+            imported: row.origin != "live",
+        },
+    )?;
     if conversation && !row.session_id.is_empty() {
         tx.prepare_cached(
             "INSERT INTO day_sessions VALUES (?1,?2,?3,?4)

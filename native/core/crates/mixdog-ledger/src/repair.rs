@@ -1,5 +1,7 @@
-//! A repair may change only a record's route and cost; a difference in anything else, hashed before and after the
-//! writes ([`integrity`]), aborts the transaction.
+//! A repair may change only a record's route and cost; a difference in anything else of a record it wrote, read before and
+//! after the write, aborts the transaction. It costs what its records cost, not what the ledger holds: their share of the
+//! `daily` totals moves from the old route's row to the new one's, and no other record is read (`day_sessions` keeps no
+//! route, so a repair leaves it alone).
 //!
 //! A repair keeps no copy of what it replaces. The automatic repair (`only_unpriced`) touches only records that have no
 //! cost, under a route marked unpriced: the state it replaces is "not priced yet", which the record's own tokens, model
@@ -8,14 +10,15 @@
 //! names every `from → to / model` it moved, and nothing in the product calls it.)
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use serde::Serialize;
 use serde_json::Value;
-use sha2::Digest;
-use sha2::Sha256;
 
-use crate::append::UsageRecord;
-use crate::append::index_event;
+use crate::append::DailyAmount;
+use crate::append::DailyRow;
+use crate::append::add_to_daily;
+use crate::append::intern;
 use crate::db::Connection;
 use crate::db::OptionalExtension;
 use crate::db::Transaction;
@@ -23,43 +26,10 @@ use crate::db::TransactionBehavior;
 use crate::db::params;
 use crate::error::LedgerError;
 use crate::error::Result;
+use crate::measure::NO_USAGE_COST_SOURCE;
+use crate::measure::day_text_sql;
+use crate::measure::is_conversation_source;
 use crate::measure::is_unmeasuring_provider;
-use crate::measure::js_number;
-
-/// What the integrity hash covers: everything a repair must leave untouched.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Integrity {
-    pub records: u64,
-    pub sha256: String,
-}
-
-/// Hash of every record except its route and cost, in id order. The text hashed per record is
-/// the JSON object `{id(hex),ts,day,session,input,output,cache_read,cache_write,duration_ms}`.
-pub fn integrity(conn: &Connection) -> Result<Integrity> {
-    let mut hash = Sha256::new();
-    let mut records = 0u64;
-    let mut stmt = conn.prepare("SELECT id,ts,day,session,input,output,cache_read,cache_write,duration_ms FROM usage_events ORDER BY id")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let id: Vec<u8> = row.get(0)?;
-        let number = |i: usize| -> Result<String> { Ok(mixdog_js::json_stringify(&js_number(row.get::<_, f64>(i)?))) };
-        let text = format!(
-            "{{\"id\":\"{}\",\"ts\":{},\"day\":{},\"session\":{},\"input\":{},\"output\":{},\"cache_read\":{},\"cache_write\":{},\"duration_ms\":{}}}",
-            id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            row.get::<_, i64>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, i64>(3)?,
-            number(4)?,
-            number(5)?,
-            number(6)?,
-            number(7)?,
-            number(8)?,
-        );
-        hash.update(text.as_bytes());
-        records += 1;
-    }
-    Ok(Integrity { records, sha256: format!("{:x}", hash.finalize()) })
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct RepairOptions {
@@ -143,8 +113,9 @@ pub struct RepairReport {
     pub repriced: u64,
     pub still_unpriced: u64,
     pub changes: BTreeMap<String, u64>,
-    pub integrity: Option<Integrity>,
-    /// A planned row changed before the plan was applied; nothing was written.
+    /// The records written, each found with everything but its route and cost as it was; none when nothing was written.
+    pub integrity: Option<u64>,
+    /// A planned row changed before the step it belongs to was applied: neither that step nor a later one was written.
     pub conflict: bool,
 }
 
@@ -334,63 +305,100 @@ pub fn plan_repair(
     Ok((report, changes))
 }
 
-/// Replaces `daily`/`day_sessions` with what the records say.
-pub fn rebuild_indexes(tx: &Transaction) -> Result<()> {
-    tx.execute_batch("DELETE FROM daily; DELETE FROM day_sessions;")?;
-    let mut stmt = tx.prepare("SELECT * FROM events")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let rank: i64 = row.get("rank")?;
-        let record = UsageRecord {
-            id: row.get("id")?,
-            ts: row.get("ts")?,
-            day: row.get("day")?,
-            provider: row.get("provider")?,
-            model: row.get("model")?,
-            kind: row.get("kind")?,
-            session_id: row.get("session_id")?,
-            owner_session_id: None,
-            source_type: row.get::<_, Option<String>>("source_type")?.unwrap_or_default(),
-            input: row.get("input")?,
-            output: row.get("output")?,
-            cache_read: row.get("cache_read")?,
-            cache_write: row.get("cache_write")?,
-            cost_usd: row.get("cost_usd")?,
-            cost_source: row.get("cost_source")?,
-            rates: None,
-            origin: row.get("origin")?,
-            duration_ms: row.get("duration_ms")?,
-            account: String::new(),
-            requested_model: String::new(),
-            requested_provider: String::new(),
-            status: "completed".to_string(),
-            attempts: 1,
-            ttft_ms: None,
-            elapsed_ms: 0.0,
-        };
-        index_event(tx, &record, rank)?;
+/// What a repair must leave untouched of a record; `day` as `daily` names it.
+#[derive(PartialEq)]
+struct Kept {
+    ts: i64,
+    day: String,
+    session: i64,
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_write: f64,
+    duration_ms: f64,
+}
+
+fn kept(tx: &Transaction, id: &[u8]) -> Result<Kept> {
+    let sql =
+        format!("SELECT ts,{day},session,input,output,cache_read,cache_write,duration_ms FROM usage_events WHERE id=?1", day = day_text_sql("usage_events"));
+    Ok(tx.prepare_cached(&sql)?.query_row([id], |r| {
+        Ok(Kept {
+            ts: r.get(0)?,
+            day: r.get(1)?,
+            session: r.get(2)?,
+            input: r.get(3)?,
+            output: r.get(4)?,
+            cache_read: r.get(5)?,
+            cache_write: r.get(6)?,
+            duration_ms: r.get(7)?,
+        })
+    })?)
+}
+
+/// What records leave or join, by route signature and day.
+type Moved<'a> = BTreeMap<&'a str, BTreeMap<String, DailyAmount>>;
+
+fn note_moved<'a>(moved: &mut Moved<'a>, change: &'a Change, record: &Kept) {
+    for (signature, cost, sign) in [(&change.row.signature, change.row.cost_usd, -1_i32), (&change.encoded, change.cost, 1)] {
+        let amount = moved.entry(signature).or_default().entry(record.day.clone()).or_default();
+        let signed = f64::from(sign);
+        amount.turns += i64::from(sign);
+        amount.input += signed * record.input;
+        amount.output += signed * record.output;
+        amount.cache_read += signed * record.cache_read;
+        amount.cache_write += signed * record.cache_write;
+        amount.cost_usd += signed * cost.unwrap_or(0.0);
+        amount.duration_ms += signed * record.duration_ms;
     }
+}
+
+/// Moves the records' share of the `daily` totals. A row's `imported` stays when its imported records leave: it is read as
+/// a fact of the day, and they stay in their day.
+fn move_daily(tx: &Transaction, moved: &Moved<'_>) -> Result<()> {
+    for (signature, days) in moved {
+        let signature: Vec<Value> = serde_json::from_str(signature)?;
+        let [provider, model, kind, source_type, cost_source, origin] = [0, 1, 2, 3, 4, 6].map(|index| text_at(&signature, index));
+        if cost_source == NO_USAGE_COST_SOURCE {
+            continue;
+        }
+        let rank = signature.get(7).and_then(Value::as_i64).unwrap_or(0);
+        let conversation = is_conversation_source(Some(&source_type));
+        for (day, amount) in days {
+            let row = DailyRow { day, rank, provider: &provider, model: &model, kind: &kind, cost_source: &cost_source, conversation };
+            add_to_daily(tx, &row, &DailyAmount { imported: amount.turns > 0 && origin != "live", ..*amount })?;
+        }
+    }
+    tx.execute("DELETE FROM daily WHERE turns<=0", [])?;
     Ok(())
 }
 
-/// Inside the caller's write transaction: every change, the index rebuild, the immutability
-/// check, the repair note.
+/// Inside the caller's write transaction: every change, its share of the daily totals, the immutability check, the repair
+/// note.
 fn apply_planned(tx: &Transaction, mut report: RepairReport, changes: &[Change], options: &RepairOptions, now_ms: i64) -> Result<RepairReport> {
-    // Nothing is verified without a write: the whole-ledger hash is only taken around real ones.
     if changes.is_empty() {
         return Ok(report);
     }
-    let before = integrity(tx)?;
+    let mut routes: HashMap<&str, i64> = HashMap::new();
+    let mut moved = Moved::new();
     for change in changes {
-        tx.prepare_cached("INSERT OR IGNORE INTO usage_routes(signature) VALUES (?1)")?.execute([&change.encoded])?;
-        let route: i64 = tx.prepare_cached("SELECT id FROM usage_routes WHERE signature=?1")?.query_row([&change.encoded], |r| r.get(0))?;
+        let encoded = change.encoded.as_str();
+        let route = match routes.get(encoded) {
+            Some(route) => *route,
+            None => {
+                let route = intern(tx, "usage_routes", "signature", encoded)?;
+                routes.insert(encoded, route);
+                route
+            }
+        };
+        let before = kept(tx, &change.row.id)?;
         tx.prepare_cached("UPDATE usage_events SET route=?1,cost_usd=?2 WHERE id=?3")?.execute(params![route, change.cost, change.row.id])?;
+        if kept(tx, &change.row.id)? != before {
+            return Err(LedgerError::RepairIntegrity);
+        }
+        note_moved(&mut moved, change, &before);
     }
-    rebuild_indexes(tx)?;
-    let after = integrity(tx)?;
-    if before != after {
-        return Err(LedgerError::RepairIntegrity);
-    }
+    move_daily(tx, &moved)?;
+    let written = report.integrity.unwrap_or(0) + changes.len() as u64;
     let note = serde_json::json!({
         "at": now_ms,
         "throughTs": options.through_ts,
@@ -399,11 +407,11 @@ fn apply_planned(tx: &Transaction, mut report: RepairReport, changes: &[Change],
         "repriced": report.repriced,
         "stillUnpriced": report.still_unpriced,
         "changes": report.changes,
-        "integrity": after,
+        "integrity": written,
     });
     tx.prepare_cached("INSERT INTO metadata VALUES ('lastUsageRepair', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?
         .execute([note.to_string()])?;
-    report.integrity = Some(after);
+    report.integrity = Some(written);
     Ok(report)
 }
 
@@ -423,7 +431,7 @@ pub fn repair_usage_ledger(
     Ok(report)
 }
 
-/// Applies a plan priced outside the write transaction, if every planned row still has the
+/// Applies a step of a plan priced outside the write transaction, if every row of the step still has the
 /// route and cost it was priced from; otherwise writes nothing and reports `conflict`.
 pub fn apply_repair_if_unchanged(
     conn: &mut Connection,
@@ -438,7 +446,7 @@ pub fn apply_repair_if_unchanged(
         let now: Option<(i64, Option<f64>)> =
             tx.prepare_cached("SELECT route,cost_usd FROM usage_events WHERE id=?1")?.query_row([&change.row.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         if now != Some((change.row.route, change.row.cost_usd)) {
-            return Ok(RepairReport { conflict: true, integrity: None, ..report });
+            return Ok(RepairReport { conflict: true, ..report });
         }
     }
     let report = apply_planned(&tx, report, changes, options, now_ms)?;

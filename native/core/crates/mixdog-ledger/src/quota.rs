@@ -210,8 +210,8 @@ pub fn record_quota_samples(conn: &mut Connection, samples: &[QuotaReading]) -> 
 /// probes, never by a scan of the samples.
 pub const NEXT_SERIES_SQL: &str = "SELECT provider,account,label FROM quota_samples WHERE (provider,account,label) > (?1,?2,?3)
          ORDER BY provider,account,label LIMIT 1";
-/// When a window's meter last moved.
-pub const SERIES_CHANGED_SQL: &str = "SELECT MAX(ts) FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3";
+/// When a limit was read last, over its two latest rows: when each was first and last confirmed.
+pub const LAST_READINGS_SQL: &str = "SELECT ts,seen_until FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3 ORDER BY ts DESC LIMIT 2";
 /// Every reading of one window, oldest first.
 pub const WINDOW_ROWS_SQL: &str = "SELECT ts,seen_until,used_pct,reset_at,rolling FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3 ORDER BY ts";
 
@@ -222,35 +222,58 @@ struct Series {
     windows: Vec<String>,
 }
 
-/// Every recorded subscription account with its limit windows. The one whose meter moved last
-/// comes first — the subscription in use. Distinct windows are visited by index probes, never
-/// by a scan of the samples.
+/// When a limit was read last: its two latest rows, newest first, as (first, last) confirmed.
+fn last_readings(conn: &Connection, provider: &str, account: &str, label: &str) -> Result<Vec<(i64, i64)>> {
+    let rows = conn
+        .prepare_cached(LAST_READINGS_SQL)?
+        .query_map(params![provider, account, label], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Whether these readings of another limit of the account show that `label`, last read at `last`, is no longer reported.
+/// Two of them after `last` do: one answer without it may be a partial one. A meter that stays flat only holds its row
+/// longer, so a row held from `last` past the label's nominal length does too: the window read then has ended.
+fn read_on_without(readings: &[(i64, i64)], label: &str, last: i64) -> bool {
+    let mut after: Vec<i64> = readings.iter().flat_map(|&(first, until)| [until, first]).filter(|&at| at > last).collect();
+    after.dedup();
+    after.len() > 1 || quota_window_span_ms(label).is_some_and(|span| readings.iter().any(|&(first, until)| first <= last && until as f64 > last as f64 + span))
+}
+
+/// Every recorded subscription account with the limit windows its provider still reports. The one
+/// whose meter moved last comes first — the subscription in use. Distinct windows are visited by
+/// index probes, never by a scan of the samples.
 fn list_quota_series(conn: &Connection) -> Result<Vec<Series>> {
-    let mut found: Ordered<(Series, f64)> = Ordered::default();
+    type Limits = Vec<(String, Vec<(i64, i64)>)>;
+    let mut found: Ordered<(Series, Limits)> = Ordered::default();
     let mut next = conn.prepare_cached(NEXT_SERIES_SQL)?;
-    let mut changed = conn.prepare_cached(SERIES_CHANGED_SQL)?;
     // The empty key sorts before every stored one (a provider is never empty).
     let mut cursor: (String, String, String) = (String::new(), String::new(), String::new());
     loop {
         let row: Option<(String, String, String)> =
             next.query_row(params![cursor.0, cursor.1, cursor.2], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
         let Some(row) = row else { break };
-        let ts: i64 = changed.query_row(params![row.0, row.1, row.2], |r| r.get(0))?;
+        let readings = last_readings(conn, &row.0, &row.1, &row.2)?;
         let key = format!("{}\u{0}{}", row.0, row.1);
-        let entry = found.entry(&key, || (Series { provider: row.0.clone(), account: row.1.clone(), windows: Vec::new() }, 0.0));
-        entry.0.windows.push(row.2.clone());
-        entry.1 = max(entry.1, ts as f64);
+        let entry = found.entry(&key, || (Series { provider: row.0.clone(), account: row.1.clone(), windows: Vec::new() }, Vec::new()));
+        entry.1.push((row.2.clone(), readings));
         cursor = row;
     }
-    let mut series: Vec<(Series, f64)> = found.values().cloned().collect();
-    series.sort_by(|a, b| (b.1 - a.1).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(series
+    let mut series: Vec<(Series, i64)> = found
         .into_iter()
-        .map(|(mut s, _)| {
+        .map(|(_, (mut s, limits))| {
+            let moved = limits.iter().map(|(_, readings)| readings[0].0).max().unwrap_or(0);
+            s.windows = limits
+                .iter()
+                .filter(|(label, own)| !limits.iter().any(|(_, other)| read_on_without(other, label, own[0].1)))
+                .map(|(label, _)| label.clone())
+                .collect();
             s.windows.sort_by(|a, b| window_order(a, b));
-            s
+            (s, moved)
         })
-        .collect())
+        .collect();
+    series.sort_by_key(|(_, moved)| std::cmp::Reverse(*moved));
+    Ok(series.into_iter().map(|(s, _)| s).collect())
 }
 
 /// The account and window a question names (or the defaults).
@@ -347,8 +370,9 @@ struct Instance {
 }
 
 /// Readings grouped into limit windows. A run that never left zero is idle — no window was
-/// open — and only fills the measured time between the windows around it.
-fn quota_instances(rows: &[Row], label: &str, now: f64) -> Vec<Instance> {
+/// open — and only fills the measured time between the windows around it. `now` is none for a
+/// limit its provider no longer reports.
+fn quota_instances(rows: &[Row], label: &str, now: Option<f64>) -> Vec<Instance> {
     let mut instances = group_instances(rows);
     mark_open_window(&mut instances, now);
     place_windows(&mut instances, label, now);
@@ -421,10 +445,11 @@ fn group_instances(rows: &[Row]) -> Vec<Instance> {
 }
 
 /// After a reset, early or on time, the meter reads zero until the next request: that last run is the window open
-/// now, not a gap between windows.
-fn mark_open_window(instances: &mut [Instance], now: f64) {
+/// now, not a gap between windows. A limit no longer reported (no `now`) has none open.
+fn mark_open_window(instances: &mut [Instance], now: Option<f64>) {
     let any_active = instances.iter().any(|i| !i.idle);
-    if let Some(latest) = instances.last_mut()
+    if let Some(now) = now
+        && let Some(latest) = instances.last_mut()
         && latest.idle
         && any_active
         && latest.reset_at.is_none_or(|r| r > now)
@@ -434,7 +459,8 @@ fn mark_open_window(instances: &mut [Instance], now: f64) {
 }
 
 /// Each window's span: its clock started at its opening, and an idle run fills the time between the windows around it.
-fn place_windows(instances: &mut [Instance], label: &str, now: f64) {
+/// The last window of a limit no longer reported (no `now`) ended with its last reading.
+fn place_windows(instances: &mut [Instance], label: &str, now: Option<f64>) {
     let mut previous_end = f64::NEG_INFINITY;
     for index in 0..instances.len() {
         if instances[index].idle {
@@ -449,8 +475,9 @@ fn place_windows(instances: &mut [Instance], label: &str, now: f64) {
         let opened = quota_window_opened(label, instance.rows[0].reset_at);
         instance.paced = opened.is_some();
         instance.start_ms = max(min(opened.unwrap_or(first_ts), first_ts), previous_end);
-        instance.end_ms = max(min(instance.reset_at.unwrap_or(instance.last_at), next_ts.unwrap_or(f64::INFINITY)), instance.last_at);
-        instance.current = !has_next && instance.reset_at.is_none_or(|r| r > now);
+        let latest_end = next_ts.unwrap_or(if now.is_some() { f64::INFINITY } else { instance.last_at });
+        instance.end_ms = max(min(instance.reset_at.unwrap_or(instance.last_at), latest_end), instance.last_at);
+        instance.current = now.is_some_and(|now| !has_next && instance.reset_at.is_none_or(|r| r > now));
         previous_end = instance.end_ms;
     }
     let mut before = f64::NEG_INFINITY;
@@ -1303,10 +1330,14 @@ fn finer_labels(label: &str) -> Vec<String> {
 fn finer_windows(conn: &Connection, selection: &Selection, from_ms: f64, to_ms: f64, now: f64) -> Result<Vec<Instance>> {
     for label in finer_labels(&selection.label) {
         let rows = read_quota_rows(conn, selection, &label)?;
-        if rows.is_empty() {
+        let Some(last) = rows.last() else {
             continue;
-        }
-        return Ok(quota_instances(&rows, &label, now).into_iter().filter(|i| !i.idle && i.end_ms > from_ms && i.start_ms < to_ms).collect());
+        };
+        let reported = !read_on_without(&last_readings(conn, &selection.provider, &selection.account, &selection.label)?, &label, last.until as i64);
+        return Ok(quota_instances(&rows, &label, reported.then_some(now))
+            .into_iter()
+            .filter(|i| !i.idle && i.end_ms > from_ms && i.start_ms < to_ms)
+            .collect());
     }
     Ok(Vec::new())
 }
@@ -1772,7 +1803,7 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     };
     let rows = read_quota_rows(conn, &selection, &selection.label)?;
     let first_ts = rows[0].ts;
-    let mut instances = quota_instances(&rows, &selection.label, now);
+    let mut instances = quota_instances(&rows, &selection.label, Some(now));
     drop(rows);
     let listed: Vec<usize> = (0..instances.len()).filter(|&i| !instances[i].idle).collect();
     let mut range = Map::new();
@@ -1991,7 +2022,7 @@ pub(crate) fn read_quota_windows(conn: &Connection, query: &QuotaWindowsQuery, n
     let Some(selection) = selection else {
         return Ok(Value::Object(base));
     };
-    let mut instances = quota_instances(&read_quota_rows(conn, &selection, &selection.label)?, &selection.label, now);
+    let mut instances = quota_instances(&read_quota_rows(conn, &selection, &selection.label)?, &selection.label, Some(now));
     let chronological: Vec<usize> = (0..instances.len()).filter(|&i| !instances[i].idle).collect();
     let listed: Vec<usize> = chronological.iter().rev().copied().collect();
     let page_count = listed.len().div_ceil(HISTORY_PAGE_SIZE);
@@ -2387,10 +2418,116 @@ mod tests {
         let mut conn = ledger(&[]);
         let reset = START + 5.0 * HOUR_MS;
         record_quota_samples(&mut conn, &[reading("W", false, START, 10.0, reset), reading("5H", true, START, 10.0, reset)]).unwrap();
-        let rolling = |label: &str| quota_instances(&read_quota_rows(&conn, &selection(label), label).unwrap(), label, START)[0].rolling;
+        let rolling = |label: &str| quota_instances(&read_quota_rows(&conn, &selection(label), label).unwrap(), label, Some(START))[0].rolling;
 
         assert!(!rolling("W"), "Grok Build's weekly window resets");
         assert!(rolling("5H"), "Muse Code's sized window declares itself rolling");
+    }
+
+    /// The limits offered for the account, and the one a question naming `5H` is answered on.
+    fn offered_and_picked(conn: &Connection, now: f64) -> (Value, Value) {
+        let query = QuotaHistoryQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), ..QuotaHistoryQuery::default() };
+        let history = read_quota_history(conn, &query, now as i64).unwrap();
+        (history["subscriptions"][0]["windows"].clone(), history["selection"]["label"].clone())
+    }
+
+    #[test]
+    fn a_limit_its_account_is_read_twice_without_is_not_offered_until_it_is_reported_again() {
+        let both = (serde_json::json!(["5H", "7D"]), serde_json::json!("5H"));
+        let weekly_only = (serde_json::json!(["7D"]), serde_json::json!("7D"));
+        let at = |minutes: f64| START + minutes * MIN_MS;
+        let week = START + 7.0 * 24.0 * HOUR_MS;
+        let mut conn = ledger(&[]);
+        let mut record = |readings: &[QuotaReading], now: f64| {
+            record_quota_samples(&mut conn, readings).unwrap();
+            offered_and_picked(&conn, now)
+        };
+        let weekly = |minutes: f64, used_pct: f64| reading("7D", false, at(minutes), used_pct, week);
+        let mut idle = reading("5H", false, at(5.0), 0.0, 0.0);
+        idle.sample.reset_at = None;
+
+        assert_eq!(record(&[reading("5H", false, START, 3.0, at(4.0)), weekly(0.0, 10.0)], at(1.0)), both);
+        assert_eq!(record(&[idle.clone(), weekly(5.0, 10.0)], at(6.0)), both);
+        // One answer without it, however late it comes.
+        assert_eq!(record(&[weekly(600.0, 11.0)], at(601.0)), both);
+        assert_eq!(record(&[weekly(605.0, 11.0)], at(606.0)), weekly_only);
+        assert_eq!(record(&[weekly(610.0, 12.0)], at(611.0)), weekly_only, "the next move of the weekly meter does not bring it back");
+
+        idle.sample.ts = at(615.0) as i64;
+        assert_eq!(record(&[idle, weekly(615.0, 12.0)], at(616.0)), both);
+        let stored: i64 = conn.query_row("SELECT COUNT(*) FROM quota_samples WHERE label='5H'", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, 2, "its history stays");
+    }
+
+    #[test]
+    fn a_flat_meter_read_past_the_missing_limits_length_ends_it() {
+        let at = |minutes: f64| START + minutes * MIN_MS;
+        // The weekly meter stays at 0 % while its reset moves on, or at 100 %: one held row either way.
+        for used_pct in [0.0, 100.0] {
+            let weekly = |minutes: f64| {
+                let moved = if used_pct == 0.0 { minutes } else { 0.0 };
+                reading("7D", false, at(minutes), used_pct, at(moved) + 7.0 * 24.0 * HOUR_MS)
+            };
+            let mut conn = ledger(&[]);
+            record_quota_samples(&mut conn, &[reading("5H", false, START, 3.0, at(200.0)), weekly(0.0)]).unwrap();
+            let mut offered = Vec::new();
+            for step in 1..=61 {
+                let minutes = f64::from(step) * 5.0;
+                record_quota_samples(&mut conn, &[weekly(minutes)]).unwrap();
+                offered.push(offered_and_picked(&conn, at(minutes)).0);
+            }
+
+            let rows: i64 = conn.query_row("SELECT COUNT(*) FROM quota_samples WHERE label='7D'", [], |r| r.get(0)).unwrap();
+            assert_eq!(rows, 1);
+            assert!(offered[..60].iter().all(|windows| *windows == serde_json::json!(["5H", "7D"])), "{used_pct}: {offered:?}");
+            assert_eq!(offered[60], serde_json::json!(["7D"]), "{used_pct}: read past five hours after its last reading");
+        }
+    }
+
+    #[test]
+    fn a_flat_meter_does_not_end_a_limit_still_reported_or_one_of_unknown_length() {
+        let both = serde_json::json!(["5H", "7D"]);
+        let week = START + 7.0 * 24.0 * HOUR_MS;
+        let mut conn = ledger(&[]);
+        let mut offered_after = |labels: &[&str], hours: f64| {
+            let at = START + hours * HOUR_MS;
+            let readings: Vec<QuotaReading> = labels.iter().map(|label| reading(label, false, at, 0.0, week)).collect();
+            record_quota_samples(&mut conn, &readings).unwrap();
+            offered_and_picked(&conn, at).0
+        };
+
+        assert_eq!(offered_after(&["5H", "7D"], 0.0), both);
+        assert_eq!(offered_after(&["5H", "7D"], 48.0), both, "one late answer");
+        assert_eq!(offered_after(&["7D"], 48.1), both, "one partial answer");
+        assert_eq!(offered_after(&["5H", "7D"], 48.2), both);
+
+        let mut conn = ledger(&[]);
+        record_quota_samples(&mut conn, &[reading("API", false, START, 0.0, week), reading("7D", false, START, 0.0, week)]).unwrap();
+        record_quota_samples(&mut conn, &[reading("7D", false, START + 90.0 * 24.0 * HOUR_MS, 0.0, week)]).unwrap();
+        assert_eq!(offered_and_picked(&conn, START + 90.0 * 24.0 * HOUR_MS).0, serde_json::json!(["7D", "API"]));
+    }
+
+    #[test]
+    fn limits_no_longer_read_at_all_stay_offered() {
+        let mut conn = ledger(&[]);
+        let week = START + 7.0 * 24.0 * HOUR_MS;
+        record_quota_samples(&mut conn, &[reading("5H", false, START, 3.0, START + HOUR_MS), reading("7D", false, START, 10.0, week)]).unwrap();
+
+        assert_eq!(offered_and_picked(&conn, START + 90.0 * 24.0 * HOUR_MS).0, serde_json::json!(["5H", "7D"]));
+    }
+
+    #[test]
+    fn a_limit_no_longer_reported_has_no_open_window() {
+        let reset = START + 5.0 * HOUR_MS;
+        let used = Row { reset_at: Some(reset), until: START + 20.0 * MIN_MS, ..row(10.0, 3.0) };
+        let idle = Row { until: START + 30.0 * HOUR_MS, ..row(301.0, 0.0) };
+
+        let running = quota_instances(&[used], "5H", None);
+        assert_eq!((running[0].current, running[0].end_ms), (false, used.until), "its last window ended with its last reading");
+
+        let after_reset = quota_instances(&[used, idle], "5H", None);
+        assert!(after_reset[1].idle && after_reset.iter().all(|i| !i.current), "{after_reset:?}");
+        assert!(quota_instances(&[used, idle], "5H", Some(idle.until))[1].current);
     }
 
     #[test]

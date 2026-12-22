@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use mixdog_ledger::LedgerError;
+use mixdog_ledger::append::MAX_APPEND_ROWS;
 use mixdog_ledger::append::UsageRecord;
 use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
@@ -14,8 +15,12 @@ use mixdog_ledger::reader::UsageReader;
 use mixdog_ledger::refresh::Pricer;
 use mixdog_ledger::refresh::Refresh;
 use mixdog_ledger::refresh::UsageRefresher;
+use mixdog_ledger::repair::Change;
 use mixdog_ledger::repair::PriceRequest;
 use mixdog_ledger::repair::Priced;
+use mixdog_ledger::repair::RepairOptions;
+use mixdog_ledger::repair::RepairReport;
+use mixdog_ledger::repair::plan_repair;
 use mixdog_ledger::writer::UsageWriter;
 
 fn record(id: &str, ts: i64, source: &str, cost: Option<f64>) -> UsageRecord {
@@ -333,6 +338,68 @@ async fn quota_history_waits_for_queued_readings() {
     assert!(history.to_string().contains("12.5"), "{history}");
 }
 
+/// `count` unpriced records in the ledger and a repair that prices them all at 1.5.
+async fn planned_repair(rig: &Rig, count: i64) -> (RepairReport, Vec<Change>, RepairOptions) {
+    let queued: Vec<_> = (0..count).map(|i| rig.writer.record_queued(record(&format!("u{i}"), TS + i, "unpriced", None))).collect();
+    for write in queued {
+        write.await.unwrap();
+    }
+    let options = RepairOptions { through_ts: TS + count, only_unpriced: true, ..RepairOptions::default() };
+    let candidates = rig.ledger.reader.repair_candidates(options.clone()).await.unwrap();
+    let (report, changes) = plan_repair(candidates, &options, &mut |_| Ok(Priced { cost_usd: Some(1.5), rates: None })).unwrap();
+    assert_eq!(changes.len() as i64, count);
+    (report, changes, options)
+}
+
+const UNPRICED: &str = "SELECT COUNT(*) FROM usage_events WHERE cost_usd IS NULL";
+
+/// A read waits for the writes queued before it, and for nothing else the writer is held by.
+#[tokio::test]
+async fn a_quota_read_answers_while_a_repair_holds_the_writer() {
+    let rig = rig();
+    let reading = QuotaReading {
+        provider: "prov".into(),
+        account: "acc".into(),
+        label: "5h".into(),
+        rolling: false,
+        sample: QuotaSample { ts: TS, used_pct: 12.5, reset_at: Some(TS + 3_600_000) },
+    };
+    rig.writer.record_quota_queued(vec![reading]).await.unwrap();
+    let (report, changes, options) = planned_repair(&rig, 1).await;
+
+    let lock = hold_writes(&rig.path);
+    let mut repair = Box::pin(rig.writer.apply_repair(report, changes, options, TS));
+    assert!(futures_now(repair.as_mut()).is_none(), "the repair is the writer's next step, and cannot take the write lock");
+    let options: QuotaHistoryOptions = serde_json::from_str(r#"{"provider":"prov","account":"acc","window":"5h"}"#).unwrap();
+    let history = rig.ledger.get_quota_history(options, Default::default(), TS + 1_000).await.unwrap();
+    assert!(history.to_string().contains("12.5"), "{history}");
+
+    // Had the read waited, the repair would have given up on the lock by now.
+    lock.execute_batch("COMMIT").unwrap();
+    assert_eq!(repair.await.unwrap().repriced, 1);
+}
+
+/// A repair is written a bounded number of records at a time, and what is queued meanwhile goes between.
+#[tokio::test]
+async fn a_write_queued_during_a_repair_waits_for_one_step_of_it() {
+    let rig = rig();
+    let count = MAX_APPEND_ROWS as i64 + 1;
+    let (report, changes, options) = planned_repair(&rig, count).await;
+
+    let lock = hold_writes(&rig.path);
+    let mut repair = Box::pin(rig.writer.apply_repair(report, changes, options, TS));
+    assert!(futures_now(repair.as_mut()).is_none(), "the first step is queued, and the next one once this future goes on");
+    let turn = rig.writer.record_queued(record("turn", TS + count, "catalog", Some(0.1)));
+    lock.execute_batch("COMMIT").unwrap();
+    turn.await.unwrap();
+    assert_eq!(query::<i64>(&rig.path, UNPRICED), 1, "the step before the write is all of the repair that was waited for");
+
+    let report = repair.await.unwrap();
+    assert_eq!((report.repriced, report.integrity, report.conflict), (count as u64, Some(count as u64), false));
+    assert_eq!(query::<i64>(&rig.path, UNPRICED), 0);
+    assert_eq!(query::<i64>(&rig.path, "SELECT SUM(turns) FROM daily"), count + 1);
+}
+
 #[tokio::test]
 async fn a_full_queue_answers_busy_with_its_name() {
     let rig = rig();
@@ -342,7 +409,7 @@ async fn a_full_queue_answers_busy_with_its_name() {
     let mut waiting = Vec::new();
     let mut busy = None;
     for _ in 0..2_000 {
-        let barrier = rig.writer.settle_writes();
+        let barrier = rig.writer.commit_stamp();
         let queued = rig.writer.record_queued(record("b1", TS + 1, "catalog", Some(0.1)));
         // An overflowing command answers at once, without waiting for the writer.
         let answer = futures_now(queued);

@@ -1,4 +1,5 @@
-//! Rollup recompute as maintenance (SPEC R32).
+//! The completed days' rollups, kept as they are finished (SPEC R32). A day is rolled up on a reader's snapshot, never in
+//! the writer: the writer only finds which days are due ([`stale_days`]) and stores what was read ([`store_days`]).
 
 use std::collections::BTreeMap;
 
@@ -16,7 +17,7 @@ use crate::rollup::RollupQuery;
 use crate::rollup::rollup_usage;
 use crate::time::day_key;
 
-/// Days one maintenance step recomputes, at most (a row bound, not a measured time).
+/// Days one step rolls up, at most (a row bound, not a measured time).
 pub const RECOMPUTE_STEP_DAYS: usize = 8;
 
 /// Every day with any stored rollup input, with its revision fingerprint.
@@ -51,37 +52,57 @@ fn day_value(conn: &Connection, day: &str) -> Result<Value> {
     Ok(part.days.get(day).cloned().unwrap_or(Value::Null))
 }
 
-/// What one recompute step did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Recompute {
-    pub recomputed: usize,
-    /// Completed days whose cache is still stale; the caller schedules another step.
-    pub remaining: usize,
+/// The days due, at most [`RECOMPUTE_STEP_DAYS`]: days stored that have no input left, and completed days whose stored
+/// rollup no longer matches their fingerprint, the oldest first. It reads no record.
+pub fn stale_days(conn: &Connection, now_ms: i64) -> Result<Vec<String>> {
+    let today = day_key(now_ms);
+    let fingerprints = day_fingerprints(conn, FIRST_DAY, LAST_DAY)?;
+    let cached: BTreeMap<String, String> =
+        conn.prepare("SELECT day,fingerprint FROM rollup_days")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    let emptied = cached.keys().filter(|day| !fingerprints.contains_key(*day));
+    let moved = fingerprints.iter().filter(|(day, fingerprint)| **day < today && cached.get(*day) != Some(*fingerprint)).map(|(day, _)| day);
+    Ok(emptied.chain(moved).take(RECOMPUTE_STEP_DAYS).cloned().collect())
 }
 
-/// Recomputes up to [`RECOMPUTE_STEP_DAYS`] completed days whose cached rollup no longer matches
-/// their fingerprint, and drops cache rows of days that have no input left.
-pub fn recompute_rollup_days(conn: &mut Connection, now_ms: i64) -> Result<Recompute> {
-    let today = day_key(now_ms);
+/// A day's rollup with the fingerprint of the records it was read from; none when the day has no input.
+pub struct RolledDay {
+    day: String,
+    rollup: Option<(String, String)>,
+}
+
+/// Rolls up `days` on one snapshot of `conn`, so a rollup and its fingerprint are of the same records.
+pub fn roll_days(conn: &Connection, days: &[String]) -> Result<Vec<RolledDay>> {
+    let snapshot = conn.unchecked_transaction()?;
+    days.iter()
+        .map(|day| {
+            let rollup = match day_fingerprints(&snapshot, day, day)?.remove(day) {
+                Some(fingerprint) => Some((fingerprint, day_value(&snapshot, day)?.to_string())),
+                None => None,
+            };
+            Ok(RolledDay { day: day.clone(), rollup })
+        })
+        .collect()
+}
+
+/// Stores rollups read earlier. A day written to since has another fingerprint by now and is left as it is: it is due
+/// again, unless another process on this ledger has stored its newer rollup meanwhile.
+pub fn store_days(conn: &mut Connection, days: &[RolledDay]) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let fingerprints = day_fingerprints(&tx, FIRST_DAY, LAST_DAY)?;
-    let cached: BTreeMap<String, String> =
-        tx.prepare("SELECT day,fingerprint FROM rollup_days")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
-    for day in cached.keys().filter(|d| !fingerprints.contains_key(*d)) {
-        tx.execute("DELETE FROM rollup_days WHERE day=?1", [day])?;
+    for RolledDay { day, rollup } in days {
+        let current = day_fingerprints(&tx, day, day)?.remove(day);
+        if current.as_ref() != rollup.as_ref().map(|(fingerprint, _)| fingerprint) {
+            continue;
+        }
+        match rollup {
+            Some((fingerprint, value)) => tx.execute(
+                "INSERT INTO rollup_days VALUES (?1,?2,?3) ON CONFLICT(day) DO UPDATE SET fingerprint=excluded.fingerprint,value=excluded.value",
+                params![day, fingerprint, value],
+            )?,
+            None => tx.execute("DELETE FROM rollup_days WHERE day=?1", [day])?,
+        };
     }
-    let stale: Vec<&String> = fingerprints.iter().filter(|(day, fp)| **day < today && cached.get(*day) != Some(*fp)).map(|(day, _)| day).collect();
-    for day in stale.iter().take(RECOMPUTE_STEP_DAYS) {
-        let value = day_value(&tx, day)?;
-        tx.execute(
-            "INSERT INTO rollup_days VALUES (?1,?2,?3) ON CONFLICT(day) DO UPDATE SET fingerprint=excluded.fingerprint,value=excluded.value",
-            params![day, fingerprints[*day], value.to_string()],
-        )?;
-    }
-    let recomputed = stale.len().min(RECOMPUTE_STEP_DAYS);
-    let remaining = stale.len() - recomputed;
     tx.commit()?;
-    Ok(Recompute { recomputed, remaining })
+    Ok(())
 }
 
 /// The all-time rollup answered from the day cache: completed days come from `rollup_days`
@@ -126,10 +147,4 @@ pub(crate) fn cached_rollup(conn: &Connection, query: &RollupQuery, now_ms: i64)
     let mut out = Map::new();
     out.insert("days".into(), Value::Object(days));
     Ok((Value::Object(out), hourly_rollup.and_then(|rollup| rollup.hourly)))
-}
-
-/// The maintenance job the append commit triggers: one bounded recompute step. Returns whether
-/// no stale day remains, which is when the owner is told the figures changed.
-pub fn maintain_usage(conn: &mut Connection, now_ms: i64) -> Result<bool> {
-    Ok(recompute_rollup_days(conn, now_ms)?.remaining == 0)
 }

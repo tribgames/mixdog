@@ -192,7 +192,7 @@ impl RequestQuery {
 
 /// Every model that answered within the period. It visits every route and probes the events
 /// of each (a route whose requests are all abandoned or cancelled is skipped row by row), so
-/// its cost grows with the ledger: the reader runs it on the maintenance lane.
+/// its cost grows with the ledger's routes.
 pub(crate) fn read_request_models(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<Value> {
     let mut probe = conn.prepare(&models_probe_sql())?;
     let mut found: Vec<String> = Vec::new();

@@ -1,23 +1,19 @@
-//! The query API on its lanes: every query is served through [`UsageReader`], the lane
-//! each query shape runs on is the documented one, and the interactive statements never scan a
-//! table (RL §7.2: query-plan test).
+//! The query API on its lanes: every query is served through [`UsageReader`], and its statements
+//! never scan the records (RL §7.2: query-plan test).
 #![allow(clippy::disallowed_types, clippy::disallowed_methods, reason = "test fixture I/O; mixdog-store::sqlite has not landed")]
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use mixdog_ledger::db::Connection;
+use mixdog_ledger::quota::LAST_READINGS_SQL;
 use mixdog_ledger::quota::NEXT_SERIES_SQL;
 use mixdog_ledger::quota::QuotaHistoryOptions;
-use mixdog_ledger::quota::SERIES_CHANGED_SQL;
 use mixdog_ledger::quota::WINDOW_ROWS_SQL;
-use mixdog_ledger::reader::ReadLane;
 use mixdog_ledger::reader::UsageReader;
 use mixdog_ledger::requests::MODEL_ROUTES_SQL;
-use mixdog_ledger::requests::MODELS_ROUTES_SQL;
 use mixdog_ledger::requests::OWNER_SQL;
 use mixdog_ledger::requests::ROUTE_INFO_SQL;
-use mixdog_ledger::requests::RequestQuery;
 use mixdog_ledger::requests::SESSION_SQL;
 use mixdog_ledger::requests::Source;
 use mixdog_ledger::requests::models_probe_sql;
@@ -27,20 +23,6 @@ use mixdog_ledger::schema::prepare;
 use mixdog_ledger::stats::UsageStatsOptions;
 use mixdog_ledger::sums::build_sums_step;
 use rusqlite::types::Null;
-
-#[test]
-fn event_reading_queries_take_the_maintenance_lane() {
-    let timed = RollupQuery { from_ms: Some(1), to_ms: Some(2), ..RollupQuery::default() };
-    let hourly = RollupQuery { hourly_day: Some("2026-11-05".into()), ..RollupQuery::default() };
-    assert_eq!(UsageReader::rollup_lane(&timed), ReadLane::Maintenance);
-    assert_eq!(UsageReader::rollup_lane(&hourly), ReadLane::Maintenance);
-    assert_eq!(UsageReader::rollup_lane(&RollupQuery::default()), ReadLane::Interactive);
-    let stats = |json: &str| UsageReader::stats_lane(&serde_json::from_str(json).unwrap());
-    assert_eq!(stats(r#"{"view":"hour"}"#), ReadLane::Maintenance);
-    assert_eq!(stats(r#"{"view":"custom","startDay":"2026-11-01","endDay":"2026-11-02","startTime":"09:00"}"#), ReadLane::Maintenance);
-    assert_eq!(stats(r#"{"view":"day"}"#), ReadLane::Interactive);
-    assert_eq!(stats(r#"{"days":30}"#), ReadLane::Interactive);
-}
 
 /// Every plan row of `sql` (bound to NULLs) that is unbounded: SQLite writes a bounded read as
 /// `SEARCH`, so any `SCAN` visits a whole table or index, and a temporary b-tree sorts a range.
@@ -88,12 +70,13 @@ fn interactive_statements_do_not_scan_a_table() {
     let conn = Connection::open(&path).unwrap();
     let mut statements: Vec<(String, String)> = vec![
         ("quota next series".into(), NEXT_SERIES_SQL.into()),
-        ("quota series changed".into(), SERIES_CHANGED_SQL.into()),
+        ("quota last readings".into(), LAST_READINGS_SQL.into()),
         ("quota window rows".into(), WINDOW_ROWS_SQL.into()),
         ("request model routes".into(), MODEL_ROUTES_SQL.into()),
         ("request route info".into(), ROUTE_INFO_SQL.into()),
         ("request session".into(), SESSION_SQL.into()),
         ("request owner".into(), OWNER_SQL.into()),
+        ("request models probe".into(), models_probe_sql()),
     ];
     for source in [Source::Time, Source::Status, Source::Route] {
         for cursor in [false, true] {
@@ -114,19 +97,4 @@ fn interactive_statements_do_not_scan_a_table() {
         }
     }
     assert!(failed.is_empty(), "full table scans:\n{}", failed.join("\n"));
-}
-/// A later page is an interactive, index-bounded read. The first page also lists the models,
-/// which visits every route, so the whole first page is one maintenance job (one snapshot).
-#[test]
-fn first_page_is_one_maintenance_job() {
-    let first = RequestQuery::default();
-    let later = RequestQuery { cursor: Some("1:ab".into()), ..RequestQuery::default() };
-    assert_eq!(UsageReader::requests_lane(&first), ReadLane::Maintenance);
-    assert_eq!(UsageReader::requests_lane(&later), ReadLane::Interactive);
-
-    // The reason: the list enumerates every route, which no index bounds.
-    let dir = tempfile::tempdir().unwrap();
-    let conn = Connection::open(upgraded(dir.path())).unwrap();
-    assert!(!scans(&conn, MODELS_ROUTES_SQL).is_empty());
-    assert!(scans(&conn, &models_probe_sql()).is_empty());
 }

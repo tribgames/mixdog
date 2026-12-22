@@ -88,9 +88,11 @@ impl Pool {
     }
 }
 
-/// The lane a read runs on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadLane {
+/// The lane a read runs on. A read a screen waits for is `Interactive`, one that adds up a period's records too: the
+/// maintenance lane is shared with directory scans, backups and collections that hold its threads for minutes, and runs
+/// below normal priority. `Maintenance` is for the ledger's own upkeep, which no screen waits for.
+#[derive(Clone, Copy)]
+enum ReadLane {
     Interactive,
     Maintenance,
 }
@@ -107,8 +109,8 @@ pub struct UsageReader {
     probe: stats_reads::tests::Probe,
 }
 
-/// A read this long or longer is logged by name ([`UsageReader::run_named`]).
-const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(250);
+/// A read this long or longer is logged by name ([`UsageReader::run_named`]), as a step of the writer is.
+pub(crate) const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(250);
 impl UsageReader {
     pub fn new(path: &Path, interactive: InteractiveIo, maintenance: MaintenanceIo) -> Arc<Self> {
         Arc::new(Self {
@@ -167,26 +169,9 @@ impl UsageReader {
         .map_err(|_| LedgerError::Stopped)
     }
 
-    /// The lane a rollup runs on: a window cut below whole days, or an hourly day, folds the
-    /// period's events.
-    pub fn rollup_lane(query: &RollupQuery) -> ReadLane {
-        if query.from_ms.is_some() || query.hourly_day.is_some() { ReadLane::Maintenance } else { ReadLane::Interactive }
-    }
-
-    /// The lane `getUsageStats` runs on: the hour view and clock-narrowed ranges fold events.
-    pub fn stats_lane(options: &UsageStatsOptions) -> ReadLane {
-        let clock = |t: &Option<String>| t.as_deref().is_some_and(|t| !t.is_empty());
-        if options.view.as_deref() == Some("hour") || clock(&options.start_time) || clock(&options.end_time) {
-            ReadLane::Maintenance
-        } else {
-            ReadLane::Interactive
-        }
-    }
-
     /// `getUsageStats`.
     pub async fn usage_stats(self: &Arc<Self>, options: UsageStatsOptions, now: i64) -> Result<Value> {
-        let lane = Self::stats_lane(&options);
-        self.run_named("usage_stats", lane, move |conn| {
+        self.run_named("usage_stats", ReadLane::Interactive, move |conn| {
             let period = stats_period(&options, now)?;
             Ok(StatsData::read(conn, &rollup_query_for(period.as_ref()), now)?.snapshot(&options, period.as_ref(), now))
         })
@@ -197,7 +182,6 @@ impl UsageReader {
         let period = stats_period(&options, now)?;
         let query = rollup_query_for(period.as_ref());
         let key = ReadKey { stamp, query: query.clone(), today: crate::time::day_key(now) };
-        let lane = Self::stats_lane(&options);
         #[cfg(test)]
         self.probe.pause("claim").await;
         let data = match self.stats.claim(format!("{options:?}"), key) {
@@ -211,7 +195,7 @@ impl UsageReader {
                 #[cfg(test)]
                 let reader = self.clone();
                 let result = self
-                    .run_named("usage_stats", lane, move |conn| {
+                    .run_named("usage_stats", ReadLane::Interactive, move |conn| {
                         #[cfg(test)]
                         reader.probe.count_read();
                         StatsData::read(conn, &query, now)
@@ -222,11 +206,10 @@ impl UsageReader {
                 flight.finish(result)?
             }
         };
-        self.on_lane(lane, move || data.snapshot(&options, period.as_ref(), now)).await
+        self.on_lane(ReadLane::Interactive, move || data.snapshot(&options, period.as_ref(), now)).await
     }
 
-    /// `getUsageRequests`: one page of the request log (requests unlabelled by session); the
-    /// first page runs on the maintenance lane (see [`Self::requests_lane`]).
+    /// `getUsageRequests`: one page of the request log (requests unlabelled by session).
     pub async fn usage_requests(self: &Arc<Self>, options: UsageRequestsOptions, real_now: i64) -> Result<Value> {
         let plan = requests_plan(&options, real_now)?;
         let page = self.requests_page(plan.query.clone()).await?;
@@ -234,10 +217,9 @@ impl UsageReader {
     }
 
     /// One page of the request log for explicit bounds: `{requests, nextCursor, models}`
-    /// (`models` is `null` after the first page).
+    /// (`models` is `null` after the first page). The first page's rows and models come from one snapshot.
     pub async fn requests_page(self: &Arc<Self>, query: RequestQuery) -> Result<Value> {
-        let lane = Self::requests_lane(&query);
-        self.run_named("requests_page", lane, move |conn| {
+        self.run_named("requests_page", ReadLane::Interactive, move |conn| {
             let mut page = read_request_rows(conn, &query)?;
             page["models"] = if query.is_first_page() { read_request_models(conn, query.from_ms, query.to_ms)? } else { Value::Null };
             Ok(page)
@@ -245,17 +227,9 @@ impl UsageReader {
         .await
     }
 
-    /// The lane of a request page. A later page is an index-bounded interactive read. The first
-    /// page also lists the models, which visits every route, so it is one maintenance job: its
-    /// rows and its models list come from one snapshot.
-    pub fn requests_lane(query: &RequestQuery) -> ReadLane {
-        if query.is_first_page() { ReadLane::Maintenance } else { ReadLane::Interactive }
-    }
-
     /// A rollup document (`{days, hourly?}`).
     pub async fn rollup(self: &Arc<Self>, query: RollupQuery) -> Result<Value> {
-        let lane = Self::rollup_lane(&query);
-        self.run_named("rollup", lane, move |conn| Ok(rollup_usage(conn, &query)?.to_value())).await
+        self.run_named("rollup", ReadLane::Interactive, move |conn| Ok(rollup_usage(conn, &query)?.to_value())).await
     }
 
     /// The totals of the sessions named, and of the sessions recorded as run for `owner_ids`.
@@ -303,7 +277,7 @@ impl UsageReader {
 
     /// `getQuotaHistory` (before the account service adds its labels).
     pub async fn quota_history(self: &Arc<Self>, options: QuotaHistoryOptions, in_use: std::collections::BTreeMap<String, String>, now: i64) -> Result<Value> {
-        self.run_named("quota_history", ReadLane::Maintenance, move |conn| get_quota_history(conn, &options, &in_use, now)).await
+        self.run_named("quota_history", ReadLane::Interactive, move |conn| get_quota_history(conn, &options, &in_use, now)).await
     }
 }
 

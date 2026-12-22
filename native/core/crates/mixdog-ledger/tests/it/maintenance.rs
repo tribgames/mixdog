@@ -7,12 +7,12 @@ use mixdog_ledger::LedgerError;
 use mixdog_ledger::append::UsageRecord;
 use mixdog_ledger::append::append_batch;
 use mixdog_ledger::db::Connection;
-use mixdog_ledger::maintenance::maintain_usage;
-use mixdog_ledger::maintenance::recompute_rollup_days;
+use mixdog_ledger::maintenance::roll_days;
+use mixdog_ledger::maintenance::stale_days;
+use mixdog_ledger::maintenance::store_days;
 use mixdog_ledger::reader::UsageReader;
 use mixdog_ledger::repair::Priced;
 use mixdog_ledger::repair::RepairOptions;
-use mixdog_ledger::repair::integrity;
 use mixdog_ledger::repair::repair_usage_ledger;
 use mixdog_ledger::requests::RequestQuery;
 use mixdog_ledger::rollup::RollupQuery;
@@ -43,19 +43,34 @@ fn options() -> RepairOptions {
     RepairOptions { through_ts: 10_000_000_000_000, only_unpriced: true, ..RepairOptions::default() }
 }
 
+/// Every row of `sql`, as text.
+fn rows(conn: &Connection, sql: &str) -> Vec<String> {
+    let mut stmt = conn.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |row| (0..columns).map(|at| Ok(format!("{:?}", row.get_ref(at)?))).collect::<rusqlite::Result<Vec<_>>>())
+        .unwrap()
+        .map(|row| row.unwrap().join(" "))
+        .collect()
+}
+
+/// Everything of the records a repair must leave as it is.
+fn kept(conn: &Connection) -> Vec<String> {
+    rows(conn, "SELECT id,ts,day,session,input,output,cache_read,cache_write,duration_ms FROM usage_events ORDER BY id")
+}
+
 #[test]
 fn repair_reprices_and_keeps_every_other_field_of_the_records() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = ledger(dir.path());
     let rows = [record("a", 1_000, "2026-01-01", "p", None, "unpriced"), record("b", 2_000, "2026-01-01", "p", Some(0.5), "catalog")];
     append_batch(&mut conn, &rows).unwrap();
-    let before = integrity(&conn).unwrap();
+    let before = kept(&conn);
 
     let mut price = |_: &_| Ok(Priced { cost_usd: Some(0.25), rates: None });
     let report = repair_usage_ledger(&mut conn, &options(), 5_000, &mut price).unwrap();
     assert_eq!((report.repriced, report.still_unpriced, report.reattributed), (1, 0, 0));
-    assert_eq!(report.integrity.as_ref(), Some(&before));
-    assert_eq!(integrity(&conn).unwrap(), before);
+    assert_eq!(report.integrity, Some(1), "the one record written was found as it was");
+    assert_eq!(kept(&conn), before);
 
     let costs: Vec<Option<f64>> =
         conn.prepare("SELECT cost_usd FROM usage_events ORDER BY ts").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
@@ -69,6 +84,42 @@ fn repair_reprices_and_keeps_every_other_field_of_the_records() {
     // A second repair has nothing to do and writes nothing.
     let again = repair_usage_ledger(&mut conn, &options(), 6_000, &mut price).unwrap();
     assert!(again.integrity.is_none() && again.repriced == 0);
+}
+
+/// A repair moves its own records' share of the totals and touches no day it has no record of: rebuilding the totals of
+/// 1.8 million records to price 7,898 of one day held the writer for 46 seconds.
+#[test]
+fn a_repair_leaves_the_totals_as_if_its_records_had_come_priced_and_the_other_days_untouched() {
+    let of = |cost: Option<f64>, source: &str| {
+        let mut background = record("d", 2_002, "2026-01-02", "p", cost, source);
+        background.source_type = "schedule".into();
+        let mut imported = record("e", 2_003, "2026-01-02", "p", cost, source);
+        imported.origin = "gateway".into();
+        vec![
+            record("a", 1_000, "2026-01-01", "p", Some(0.5), "catalog"),
+            record("b", 2_000, "2026-01-02", "p", Some(0.5), "catalog"),
+            record("c", 2_001, "2026-01-02", "p", cost, source),
+            background,
+            imported,
+            // Another model of the day, which has no price: it stays where it is.
+            UsageRecord { model: "free".into(), ..record("f", 2_004, "2026-01-02", "p", None, "unpriced") },
+        ]
+    };
+    let (repaired_dir, priced_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut repaired, mut priced) = (ledger(repaired_dir.path()), ledger(priced_dir.path()));
+    append_batch(&mut repaired, &of(None, "unpriced")).unwrap();
+    append_batch(&mut priced, &of(Some(0.25), "catalog")).unwrap();
+    let first_day = "SELECT rev FROM day_revisions WHERE day='2026-01-01'";
+    let untouched = rows(&repaired, first_day);
+
+    let mut price = |request: &mixdog_ledger::repair::PriceRequest| Ok(Priced { cost_usd: (request.model == "m").then_some(0.25), rates: None });
+    let report = repair_usage_ledger(&mut repaired, &options(), 5_000, &mut price).unwrap();
+
+    assert_eq!((report.repriced, report.still_unpriced, report.integrity), (3, 1, Some(3)));
+    for totals in ["SELECT * FROM daily ORDER BY 1,2,3,4,5,6,7", "SELECT * FROM day_sessions ORDER BY 1,2,3"] {
+        assert_eq!(rows(&repaired, totals), rows(&priced, totals), "{totals}");
+    }
+    assert_eq!(rows(&repaired, first_day), untouched, "a day without a repaired record is not written");
 }
 
 #[tokio::test]
@@ -111,7 +162,7 @@ fn repair_moves_a_provider_and_updates_the_route() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = ledger(dir.path());
     append_batch(&mut conn, &[record("a", 1_000, "2026-01-01", "old", Some(0.5), "catalog")]).unwrap();
-    let before = integrity(&conn).unwrap();
+    let before = kept(&conn);
     let opts = RepairOptions {
         through_ts: 10_000_000_000_000,
         provider_overrides: BTreeMap::from([("old".to_string(), "new-oauth".to_string())]),
@@ -123,13 +174,21 @@ fn repair_moves_a_provider_and_updates_the_route() {
     };
     let report = repair_usage_ledger(&mut conn, &opts, 5_000, &mut price).unwrap();
     assert_eq!(report.reattributed, 1);
-    assert_eq!(integrity(&conn).unwrap(), before);
+    assert_eq!(kept(&conn), before);
     let (provider, source): (String, String) = conn.query_row("SELECT provider,cost_source FROM events", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((provider.as_str(), source.as_str()), ("new-oauth", "subscription"));
 }
 
+/// One step of the day cache, as the writer and its maintenance job take it; how many days it stored.
+fn step(conn: &mut Connection, now: i64) -> usize {
+    let days = stale_days(conn, now).unwrap();
+    let rolled = roll_days(conn, &days).unwrap();
+    store_days(conn, &rolled).unwrap();
+    days.len()
+}
+
 #[tokio::test]
-async fn stale_days_recompute_in_bounded_steps_and_the_cache_answers_the_rollup() {
+async fn stale_days_are_stored_in_bounded_steps_and_the_cache_answers_the_rollup() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = ledger(dir.path());
     let rows: Vec<_> =
@@ -138,14 +197,8 @@ async fn stale_days_recompute_in_bounded_steps_and_the_cache_answers_the_rollup(
     // Well after every stored day (they are named 2026-01-xx), so all of them are completed.
     let now = 1_800_000_000_000_i64;
 
-    // `maintain_usage` answers true once no stale day remains: the point the writer signals.
-    let mut steps = 0;
-    while !maintain_usage(&mut conn, now).unwrap() {
-        steps += 1;
-        assert!(steps < 10);
-    }
-    assert!(steps >= 1, "20 stale days take more than one bounded step");
-    assert_eq!(recompute_rollup_days(&mut conn, now).unwrap().recomputed, 0);
+    let steps: Vec<usize> = std::iter::from_fn(|| Some(step(&mut conn, now)).filter(|days| *days > 0)).collect();
+    assert_eq!(steps, [8, 8, 4]);
 
     // The day cache answers what the ledger computes directly.
     let tokens = mixdog_rt::testing::tokens();
@@ -160,7 +213,37 @@ async fn stale_days_recompute_in_bounded_steps_and_the_cache_answers_the_rollup(
         assert_eq!(&cached_days[&day], &stored, "day {day}");
     }
 
-    // A new record moves its day's fingerprint: the next step recomputes exactly that day.
+    // A new record moves its day's fingerprint: the next step stores exactly that day.
     append_batch(&mut conn, &[record("late", NOON_JAN_1 + 500, "2026-01-01", "p", Some(0.2), "catalog")]).unwrap();
-    assert_eq!(recompute_rollup_days(&mut conn, now).unwrap().recomputed, 1);
+    assert_eq!(stale_days(&conn, now).unwrap(), ["2026-01-01"]);
+
+    // One that lands between the reading of a day and its storing leaves the day due.
+    let read_before = roll_days(&conn, &stale_days(&conn, now).unwrap()).unwrap();
+    append_batch(&mut conn, &[record("later", NOON_JAN_1 + 600, "2026-01-01", "p", Some(0.2), "catalog")]).unwrap();
+    store_days(&mut conn, &read_before).unwrap();
+    assert_eq!(step(&mut conn, now), 1);
+    assert_eq!(step(&mut conn, now), 0);
+}
+
+/// Two processes keep one ledger: the rollup one of them read before the other wrote the day neither replaces nor deletes
+/// the newer one the other stored.
+#[test]
+fn a_rollup_older_than_the_day_leaves_another_processs_newer_one_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ours, mut theirs) = (ledger(dir.path()), ledger(dir.path()));
+    let now = 1_800_000_000_000_i64;
+    append_batch(&mut ours, &[record("a", NOON_JAN_1, "2026-01-01", "p", Some(0.1), "catalog")]).unwrap();
+    // The second day holds nothing yet: storing it means deleting its row.
+    let days = ["2026-01-01".to_owned(), "2026-01-02".to_owned()];
+    let older = roll_days(&ours, &days).unwrap();
+
+    let newer =
+        [record("b", NOON_JAN_1 + 1, "2026-01-01", "p", Some(0.2), "catalog"), record("c", NOON_JAN_1 + 86_400_000, "2026-01-02", "p", Some(0.2), "catalog")];
+    append_batch(&mut theirs, &newer).unwrap();
+    assert_eq!(step(&mut theirs, now), 2);
+    let stored = rows(&theirs, "SELECT * FROM rollup_days ORDER BY day");
+
+    store_days(&mut ours, &older).unwrap();
+    assert_eq!(rows(&ours, "SELECT * FROM rollup_days ORDER BY day"), stored);
+    assert!(stale_days(&ours, now).unwrap().is_empty(), "reads go on finding both days stored");
 }

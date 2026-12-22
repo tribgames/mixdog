@@ -127,6 +127,20 @@ impl WriteMarks {
             notified.await;
         }
     }
+
+    /// Resolves once every write numbered up to `mark` is written or failed: a failure is its own caller's to hear, and does
+    /// not keep a read of what is stored waiting.
+    pub async fn settled(&self, mark: u64) {
+        loop {
+            let notified = self.moved.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.committed() >= mark {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +174,19 @@ mod tests {
         assert_eq!(marks.check(barrier), None, "a later failure neither answers nor fails it");
         marks.failed(first, "denied");
         assert_eq!(marks.check(barrier), Some(Err("the store: write 1, accepted before the barrier, failed: denied".to_owned())));
+    }
+
+    #[test]
+    fn settled_waits_for_the_writes_before_it_and_takes_a_failure_as_an_end() {
+        let marks = WriteMarks::new("the store");
+        let (first, second) = (marks.accept(), marks.accept());
+        let mut settled = std::pin::pin!(marks.settled(second));
+        let _later = marks.accept();
+        let mut poll = || settled.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready();
+        marks.failed(first, "denied");
+        assert!(!poll(), "the second is still open");
+        marks.written(second);
+        assert!(poll(), "the later write is not waited for");
     }
 
     #[test]

@@ -389,7 +389,7 @@ fn five_hour_windows() -> Vec<Instance> {
         .into_iter()
         .flat_map(|(window, reset_at)| readings(window, reset_at))
         .collect();
-    quota_instances(&rows, "5H", NOW)
+    quota_instances(&rows, "5H", Some(NOW))
 }
 
 /// The window as its readings stood at `at`.
@@ -587,7 +587,7 @@ fn a_rolling_meter_has_no_jitter_band_and_each_rise_after_a_fall_counts() {
         .into_iter()
         .map(|(minutes, used_pct)| Row { reset_at: Some(reset), rolling: true, ..row(minutes, used_pct) })
         .collect();
-    let window = quota_instances(&rows, "5H", START + HOUR_MS).remove(0);
+    let window = quota_instances(&rows, "5H", Some(START + HOUR_MS)).remove(0);
     assert_eq!(window.jitter, 0.0, "a fall is use leaving the window");
 
     let booked = book(window, &[record(START + 10.0 * MIN_MS, 10.0 * MIN_MS, 1.0)], &[]);
@@ -599,7 +599,7 @@ fn a_rolling_meter_has_no_jitter_band_and_each_rise_after_a_fall_counts() {
 fn a_weekly_rise_takes_its_five_hour_companions_split() {
     let events = records();
     let finer: Vec<Interval> = five_hour_windows().iter().flat_map(|w| window_intervals(w, &events, &[])).collect();
-    let week = quota_instances(&readings(&WEEK, WEEK_RESET), "7D", NOW).remove(0);
+    let week = quota_instances(&readings(&WEEK, WEEK_RESET), "7D", Some(NOW)).remove(0);
     assert!((week.jitter - (41.99 - 39.26)).abs() < 1e-9, "{}", week.jitter);
 
     let booked = book(week, &events, &finer);
@@ -639,7 +639,7 @@ fn a_jittery_stretch_books_its_points_where_its_readings_rose_and_none_on_its_fl
     let events = records();
     let finer: Vec<Interval> = five_hour_windows().iter().flat_map(|w| window_intervals(w, &events, &[])).collect();
     // The weekly meter rose to 3.10 % by 08:53:17 before Mixdog's first record, then wavered at or below it to 09:28:15.
-    let week = quota_instances(&readings(&WEEK, WEEK_RESET), "7D", NOW).remove(0);
+    let week = quota_instances(&readings(&WEEK, WEEK_RESET), "7D", Some(NOW)).remove(0);
 
     let booked = book(week, &events, &finer);
 
