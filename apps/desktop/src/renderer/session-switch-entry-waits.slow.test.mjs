@@ -88,7 +88,7 @@ for (const [how, late] of [
   ['read late', true],
 ]) {
   test(`a session whose replies are never parsed, its lane ${how}, is shown with them unparsed, still, without an entry wait`, async (t) => {
-    const p = await rig(t, { width: 1456, height: 792 });
+    const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
     await p.act(() => {
       for (const id of ['A', 'B']) window.rig.core.seed(id, 12, { tools: 1, rich: true, long: true });
       window.rig.ws.open(window.rig.ws.session('A'));
@@ -160,7 +160,7 @@ for (const [how, late] of [
 }
 
 test('a session opened cold at a record whose replies are never parsed is shown at the record', async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1, long: true });
     window.rig.core.seed('B', 12);
@@ -185,7 +185,7 @@ test('a session opened cold at a record whose replies are never parsed is shown 
 /** Session A (300 turns) shown, then B: A stays mounted and followed. Its tail in hand, A is then opened at a record
  *  outside it, whose read is held: A waits on that read. */
 async function placeReadHeld(t) {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
     window.rig.core.seed('B', 12);
@@ -262,7 +262,7 @@ test('a hidden carousel pane is followed but its visit starts only when shown', 
 });
 
 test('a session whose newest records show no row waits on the page above them: held, it writes that once; landed, it is shown with the rows above them', async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 12, { tools: 1 });
     window.rig.core.seed('B', 6, { tools: 1 });
@@ -340,7 +340,7 @@ test('a visit whose read around its place goes unanswered: past the bound it is 
 });
 
 test('a session whose newest records show no row and whose page above goes unanswered: shown, with a Retry that reads the page', async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 12, { tools: 1 });
     window.rig.core.seed('B', 6, { tools: 1 });
@@ -376,7 +376,7 @@ test('a session whose newest records show no row and whose page above goes unans
 });
 
 test('a session whose tail does not fill the pane is covered until the page above lands, and is then shown filling the view in one commit, its last row on the pane foot', async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 12);
     window.rig.core.seed('B', 20, { tools: 1 });
@@ -411,7 +411,7 @@ test('a session whose tail does not fill the pane is covered until the page abov
 });
 
 test('a session opened at a record that shows no row is shown at the first row after it', async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 100, { tools: 1 });
     // A built-in skill's load: a stored record the transcript draws no row for.
@@ -442,7 +442,7 @@ test('a session opened at a record that shows no row is shown at the first row a
 });
 
 test('a session opened at a record that shows no row and is the last it holds is shown at its end, waiting on nothing', async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 30, { tools: 1 });
     // A built-in skill's load the session's idle tail ends with: no row is drawn for it, and none after it.
@@ -481,7 +481,7 @@ for (const [how, act, key] of [
   ['at a record outside its tail', ({ openAt }) => openAt('A', 'A-u40'), 'A:A-u40'],
 ]) {
   test(`a cold session opened ${how} is shown in the frame that mounts its rows`, async (t) => {
-    const p = await rig(t, { width: 1456, height: 792 });
+    const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
     await p.act(() => {
       window.rig.core.seed('A', 300, { tools: 1, rich: true });
       window.rig.core.seed('B', 12);
@@ -512,7 +512,7 @@ for (const [how, act, key] of [
 
 // A wait past the delay shows the spinner: session-switch-reveal.slow.test.mjs.
 test("a switch that lands before the spinner's delay never shows it", async (t) => {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     for (const id of ['A', 'B', 'C']) window.rig.core.seed(id, 12, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));

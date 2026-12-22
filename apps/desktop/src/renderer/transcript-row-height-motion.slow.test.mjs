@@ -10,7 +10,7 @@ import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { easedAt } from './test-support/height-motion.mjs';
-import { VIRTUAL_CLOCK } from './test-support/virtual-clock.mjs';
+import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const VIEWPORT = { width: 1000, height: 700 };
 
@@ -88,7 +88,12 @@ const HARNESS = `
     </TurnChangesContext.Provider></SteerContext.Provider>;
   }
 
-  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  // Resolves once the frame's own callbacks have all run and it is laid out: what the reader sees of it.
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = resolve;
+    port2.postMessage(0);
+  }));
   const view = () => document.querySelector('.transcript');
   const rowOf = (key) => document.querySelector('.transcript-virtual-row[data-timeline-key="' + key + '"]');
   /** The rows the list counts as in view (none marked offscreen) against the rows painted there, edges aside. */
@@ -355,6 +360,7 @@ async function openPage(t, { reduced = false } = {}) {
     const browser = await launchPuppeteerBrowser(puppeteer, {
       ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
       headless: true,
+      args: VIRTUAL_CLOCK_ARGS,
     });
     return { assets, browser };
   })();

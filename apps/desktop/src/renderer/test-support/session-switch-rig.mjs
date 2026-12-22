@@ -5,7 +5,9 @@ import { build } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
+import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
+import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
 
 const entry = fileURLToPath(new URL('./session-switch-harness.jsx', import.meta.url));
 const assets = {
@@ -18,6 +20,8 @@ const assets = {
   '.webm': 'empty',
 };
 
+/** The phone app's own sheet (bootstrap-styles.ts), which no other surface's rules read. */
+const PHONE_SHEET = new URL('../mobile-web-runtime.css', import.meta.url);
 const LEFT_OUT = 'is left out of the session-switch rig';
 
 let built;
@@ -76,22 +80,30 @@ function bundle() {
 }
 
 const PAGE =
-  '<!doctype html><html><head><style>html,body{height:100%;margin:0}</style></head><body>' +
+  '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{height:100%;margin:0}</style></head><body>' +
   '<div class="app-shell"><div class="desktop-body"><main class="workspace">' +
   '<div id="root" style="display:contents"></div></main></div></div></body></html>';
 
-/** The caller closes it. */
-export function launchSwitchBrowser() {
+/** The caller closes it. `virtualTime`: for pages opened so. `dpr`: the screen's own pixel ratio, for pages opened with
+ *  `phoneApp`: they lay out and scroll in its device pixels, where an emulated ratio scrolls in whole CSS pixels. */
+export function launchSwitchBrowser({ virtualTime = false, dpr = 0 } = {}) {
   return puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
+    args: [...(virtualTime ? VIRTUAL_CLOCK_ARGS : []), ...(dpr ? [`--force-device-scale-factor=${dpr}`] : [])],
   });
 }
 
 /** A fresh renderer showing one pane with a New Task draft. `run(fn, ...args)` evaluates in the page, where `rig` is
  *  the harness (`core`, `ws`, `view`, `frames`, `settle`, `wheel`). The Markdown body and the page's parser are loaded
- *  before it returns, as the app has them before it shows a transcript. */
-export async function openSwitchPage(browser, { width = 1180, height = 820, phone = false } = {}) {
+ *  before it returns, as the app has them before it shows a transcript. `virtualTime`, for a case that waits out a
+ *  deadline of the product: the page's time is virtual and passes only while a `run` is under way. Not for a case that
+ *  reads composited frames, a running motion's state, or input typed while frames go by. `phoneApp`, with `phone`: the
+ *  page as the phone app draws it (its runtime sheet and viewport variables), at the browser's own pixel ratio. */
+export async function openSwitchPage(
+  browser,
+  { width = 1180, height = 820, phone = false, phoneApp = false, virtualTime = false } = {}
+) {
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
@@ -114,17 +126,29 @@ export async function openSwitchPage(browser, { width = 1180, height = 820, phon
   });
   const onPage = (promise) => Promise.race([promise, reached]);
   if (phone) await page.setUserAgent('Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36');
-  await page.setViewport({ width, height, hasTouch: phone });
+  await page.setViewport({ width, height, hasTouch: phone, ...(phoneApp ? { deviceScaleFactor: 0, isMobile: true } : {}) });
   // A real origin: stores that persist (font settings, panel state) refuse an opaque one.
   await page.setRequestInterception(true);
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto('http://mixdog.test/');
   if (phone) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
-  await onPage(installAssets(page));
+  if (virtualTime) await page.evaluate(VIRTUAL_CLOCK);
+  await onPage(installAssets(page, phoneApp ? readFileSync(PHONE_SHEET, 'utf8') : ''));
+  if (phoneApp) await page.evaluate(() => window.rig.phoneViewport());
   await onPage(page.waitForSelector('.pane-cell', { timeout: 10_000 })).catch((error) => {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);
   });
-  const run = (fn, ...args) => onPage(page.evaluate(fn, ...args));
+  if (virtualTime) await page.evaluate(() => window.virtualClock.hold());
+  const run = (fn, ...args) =>
+    onPage(
+      virtualTime
+        ? page.evaluate(
+            (source, ...values) => window.virtualClock.during(() => new Function(`return (${source})`)()(...values)),
+            fn.toString(),
+            ...args
+          )
+        : page.evaluate(fn, ...args)
+    );
   await run(async () => {
     await window.rig.loadParser();
     await window.rig.settle();
@@ -150,10 +174,14 @@ export async function openSwitchPage(browser, { width = 1180, height = 820, phon
   /** `act(rig)` in the page, then the views once the panes are at rest. */
   const act = async (fn, ...args) => {
     await run(fn, ...args);
-    return run(async () => {
+    return run(async (paints) => {
       await window.rig.settle();
-      return window.rig.view();
-    });
+      const rested = window.rig.view();
+      // The panes trace a visit as painted two frames after it is shown (use-session-entry-trace.ts): the frames pass
+      // here, as none do between two runs in virtual time.
+      for (let frame = 0; frame < paints; frame += 1) await new Promise(requestAnimationFrame);
+      return rested;
+    }, virtualTime ? 2 : 0);
   };
   /** The frames Chrome composites while `during()` runs (a screencast: what is painted, every layer and veil included,
    *  not a reading of the DOM), each `{ at, png }` with `at` its time on the page's wall clock (`rig.wallNow`). The first

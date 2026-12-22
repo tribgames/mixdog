@@ -97,8 +97,8 @@ test('desktop-shard-weights.json covers desktop slow and fast lanes as complete 
       .filter(Boolean);
 
   for (const [lane, excludePath, count] of [
-    ['slow', 'src/main/web-push-electron-runtime.slow.test.mjs', 5],
-    ['fast', 'src/main/protocol/event-loop-lag.test.mjs', 3],
+    ['slow', 'src/main/web-push-electron-runtime.slow.test.mjs', 7],
+    ['fast', 'src/main/protocol/event-loop-lag.test.mjs', 4],
   ]) {
     const all = listDesktop(['--lane', lane, '--exclude-path', excludePath]).sort();
     const shards = Array.from({ length: count }, (_, index) =>
@@ -125,9 +125,9 @@ test('desktop-shard-weights.json covers desktop slow and fast lanes as complete 
           `only slow shard 1 runs ${pinned}`
         );
       }
-      const loads = shards.map((bucket) => bucket.reduce((sum, file) => sum + weightForFile(file, cfg), 0));
-      const ratio = Math.max(...loads) / Math.min(...loads);
-      assert.ok(ratio < 1.15, `slow shard predicted loads should be within 15% (got ${JSON.stringify(loads)})`);
     }
+    const loads = shards.map((bucket) => bucket.reduce((sum, file) => sum + weightForFile(file, cfg), 0));
+    const ratio = Math.max(...loads) / Math.min(...loads);
+    assert.ok(ratio < 1.15, `${lane} shard predicted loads should be within 15% (got ${JSON.stringify(loads)})`);
   }
 });

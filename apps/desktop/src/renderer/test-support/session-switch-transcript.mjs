@@ -10,16 +10,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchSwitchBrowser, openSwitchPage, paneFrames, seededKeys } from './session-switch-rig.mjs';
 
-// One Chrome serves every case of the test file that imports this module.
-let browser;
-test.before(async () => {
-  browser = await launchSwitchBrowser();
+// One Chrome serves every case of the test file that imports this module, and one more its cases in virtual time.
+const browsers = new Map();
+test.after(async () => {
+  for (const browser of browsers.values()) await (await browser).close();
 });
-test.after(() => browser?.close());
 
 /** A fresh renderer per case; its page errors fail the case. */
-export async function rig(t, options) {
-  const page = await openSwitchPage(browser, options);
+export async function rig(t, options = {}) {
+  const virtualTime = options.virtualTime ?? false;
+  if (!browsers.has(virtualTime)) browsers.set(virtualTime, launchSwitchBrowser({ virtualTime }));
+  const page = await openSwitchPage(await browsers.get(virtualTime), options);
   t.after(async () => {
     const { errors } = page;
     await page.close();

@@ -6,6 +6,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
+import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
 
@@ -328,6 +329,7 @@ function sharedBrowser() {
     const browser = await puppeteer.launch({
       ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
       headless: true,
+      args: VIRTUAL_CLOCK_ARGS,
     });
     return {
       browser,
@@ -363,6 +365,7 @@ async function islandPage(t, surface, script = 'js') {
       #dock { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 0 12px 12px; }
     </style></head><body><section class="conversation" id="pane"><div class="fill"></div><div class="composer-region" id="dock"></div></section></body></html>`
   );
+  await page.evaluate(VIRTUAL_CLOCK);
   await page.addScriptTag({ content: js });
   return page;
 }

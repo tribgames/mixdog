@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
-import { VIRTUAL_CLOCK } from './test-support/virtual-clock.mjs';
+import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { BURSTY_MARKDOWN, createBurstyStream } from './test-support/bursty-stream.mjs';
 
 const STREAM_SEED = 7;
@@ -358,6 +358,7 @@ test('a bursty streamed reply never shrinks and rests when settled', async (t) =
   const browser = await launchPuppeteerBrowser(puppeteer, {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
+    args: VIRTUAL_CLOCK_ARGS,
   });
   t.after(() => browser.close());
 

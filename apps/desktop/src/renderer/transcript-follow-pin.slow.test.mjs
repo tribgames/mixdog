@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { pageAssets } from './test-support/page-assets.mjs';
+import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -311,6 +312,7 @@ async function openPage(t) {
     const browser = await launchPuppeteerBrowser(puppeteer, {
       ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
       headless: true,
+      args: VIRTUAL_CLOCK_ARGS,
     });
     return { installAssets, browser };
   })();
@@ -323,6 +325,7 @@ async function openPage(t) {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 1100, height: 700 });
   await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');
+  await page.evaluate(VIRTUAL_CLOCK);
   await installAssets(
     page,
     '#root { position: fixed; left: 0; top: 0; width: 1100px; height: 700px; display: flex; container-type: size; }'

@@ -507,7 +507,7 @@ const unavailable = (p) => p.run(() => Boolean(document.querySelector('.pane-cel
 // those reads never answered, the session is shown in the frames an entry takes, cold and warm, with no cover and no
 // Retry however long they stay out.
 test('a session whose dock reads never answer, its Files band to come: shown in the usual frames, cold and warm, with no cover and no Retry past a read’s bound', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 30, { tools: 1 });
     window.rig.core.seed('B', 300, { tools: 1 });
