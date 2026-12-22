@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_agent::agent_tool::board::JobBoard;
+use mixdog_agent::agent_tool::board::{JobBoard, JobKind};
 use mixdog_agent::agent_tool::flow::seams::OwnerNotify;
 use mixdog_agent::agent_tool::scope::Scope;
 use mixdog_core_agents::agents::AgentPool;
 use mixdog_core_api::ids::ThreadId;
-use mixdog_core_api::work_provenance::WorkKind;
+use mixdog_core_api::work_provenance::{Holding, WorkKind};
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::agent_registry::AgentRegistry as Workers;
 use mixdog_core_session::session::agent_registry::flow::SessionCompletions;
@@ -70,6 +70,16 @@ impl SessionStore for DirectoryReportSessions {
     }
 }
 
+/// Whether a task session's report waits for work it left in the background: a shell job, or a tool call. The report lease
+/// outlives the run until the completion leaves the queue; the lease a job's survivors carry (`has_survivors`) is no wait for
+/// the job's result, which was reported when the command exited.
+fn holds_report(held: &Holding) -> bool {
+    match held.work.kind {
+        WorkKind::ShellJob => held.reporting || !held.work.has_survivors,
+        WorkKind::AgentTask => held.work.task_id.starts_with(JobKind::ToolCall.id_prefix()),
+    }
+}
+
 /// [`AgentRegistry`] over this daemon's agent state.
 pub struct DaemonReportAgents {
     pub directory: Arc<SessionDirectory>,
@@ -103,16 +113,9 @@ impl AgentRegistry for DaemonReportAgents {
             .collect()
     }
 
-    /// A job's report lease outlives its run until its completion leaves the queue; the lease its survivors carry
-    /// (`has_survivors`) is no wait for the job's result, which was reported when the command exited.
     fn shell_holds(&self, session_id: &str) -> HashSet<String> {
         let Some(provenance) = self.directory.provenance() else { return HashSet::new() };
-        provenance
-            .holding(session_id)
-            .into_iter()
-            .filter(|held| held.work.kind == WorkKind::ShellJob && (held.reporting || !held.work.has_survivors))
-            .map(|held| held.work.task_id)
-            .collect()
+        provenance.holding(session_id).into_iter().filter(holds_report).map(|held| held.work.task_id).collect()
     }
 
     async fn stored_workers(&self, _running: &HashSet<String>) -> Vec<Value> {
@@ -125,5 +128,57 @@ impl AgentRegistry for DaemonReportAgents {
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_core_api::work_provenance::{LaunchProvenance, WorkState};
+
+    use super::*;
+
+    struct Still;
+
+    impl mixdog_agent::env::Clock for Still {
+        fn now_ms(&self) -> i64 {
+            1
+        }
+    }
+
+    fn held(kind: WorkKind, task_id: &str, has_survivors: bool) -> Holding {
+        let work = LaunchProvenance {
+            task_id: task_id.to_owned(),
+            kind,
+            origin_thread: "worker".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            tool_call_id: None,
+            parent_task_id: None,
+            operation: None,
+            label: None,
+            worker_session_id: None,
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: false,
+            promoted: false,
+            has_survivors,
+            host_pid: 0,
+            runtime_id: "test-rt".to_owned(),
+            state: WorkState::Running,
+            admitted_at_ms: 1,
+            settled_at_ms: None,
+            completion_qid: None,
+        };
+        Holding { work, running: true, reporting: false }
+    }
+
+    /// A worker's report waits for a generation it left running as for a shell job; its agent jobs are counted by the agents' own table.
+    #[test]
+    fn a_report_waits_for_background_shells_and_tool_calls() {
+        let calls = JobBoard::of_tool_calls(Arc::new(Still), None);
+        let agents = JobBoard::new(Arc::new(Still), None, None);
+        assert!(holds_report(&held(WorkKind::AgentTask, &calls.new_task_id(), false)));
+        assert!(!holds_report(&held(WorkKind::AgentTask, &agents.new_task_id(), false)));
+        assert!(holds_report(&held(WorkKind::ShellJob, "task-c1", false)));
+        assert!(!holds_report(&held(WorkKind::ShellJob, "task-c1", true)), "only its survivors are left");
     }
 }

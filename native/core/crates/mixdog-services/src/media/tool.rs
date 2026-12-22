@@ -5,17 +5,18 @@
 //! (Node's injectable `deps`), [`StudioGraph`] over `MediaJobs` and `MediaStore` in production.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
 use mixdog_core_api::CoreError;
-use mixdog_core_api::domain::tool::ToolPart;
+use mixdog_core_api::domain::tool::{BackgroundAsk, CallBackground, CallOptions, ToolOutput, ToolPart};
 use mixdog_core_base::support::{FsFailure, FsStep, io_failure};
 use mixdog_js::{js_trim, json_number, number_to_string, to_number, value_to_string};
 use mixdog_rt::DurabilityIo;
@@ -23,6 +24,7 @@ use mixdog_rt::time::Instant;
 use mixdog_tools::orch::service::{ServiceCall, ToolService};
 use mixdog_tools::orch::util::PortError;
 use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{self, DREAMINA_LANE, Dreamina};
@@ -1563,22 +1565,132 @@ pub struct MediaToolService {
     attended: CanAsk,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     poll: Duration,
+    /// Whether this process is shutting down: a call that ends with it leaves its job's record, which the next process collects
+    /// the paid result by.
+    closing: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The generate calls whose job runs, or ended and is still in the job table, by job id.
+    follows: Mutex<HashMap<String, Follow>>,
+    /// The files the generate calls still running will write.
+    writing: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+/// The calling turn's side of one call.
+struct Calling<'a> {
+    cwd: &'a Path,
+    session_id: &'a str,
+    cancel: &'a CancellationToken,
+    background: Option<&'a CallBackground>,
+    answer_by: Option<std::time::Instant>,
+}
+
+/// A call's reply body and, when it told how a background call ended, that task's completion (`toolMeta`).
+struct Answer {
+    body: Value,
+    completes: Option<Value>,
+}
+
+impl From<Value> for Answer {
+    fn from(body: Value) -> Self {
+        Self { body, completes: None }
+    }
+}
+
+/// The completion of background task `task` as the result that tells it carries it: the task is then not announced again.
+fn completion_of(task: &str, status: &str) -> Value {
+    json!({ "code": "task-completion", "executionId": task, "status": status })
+}
+
+/// A generate call as a `status` or `cancel` of its job finds it.
+struct Follow {
+    session: String,
+    background: CallBackground,
+    target: Option<PathBuf>,
+    /// The call's reply body and whether it failed, once it ended.
+    reply: watch::Receiver<Option<(Value, bool)>>,
+}
+
+/// The reply body of a call's outcome, and whether the call failed.
+fn body_of(action: &str, outcome: &Done<Value>) -> (Value, bool) {
+    match outcome {
+        Ok(value) => (value.clone(), false),
+        Err(failure) => {
+            let mut body = Map::new();
+            body.insert("ok".into(), json!(false));
+            body.insert("action".into(), json!(action));
+            body.insert("error".into(), json!(failure.message));
+            if let Some(code) = failure.code.as_ref().filter(|c| !c.is_empty()) {
+                body.insert("code".into(), json!(code));
+            }
+            body.extend(failure.extra.clone());
+            (Value::Object(body), true)
+        }
+    }
 }
 
 /// The tool wrapper may drop the waiting future as soon as cancellation fires: the job is then canceled before the drop
-/// returns, as no task would outlive a shutdown to finish it.
+/// returns, as nothing waits for it afterwards.
 struct WaitingJob<'a> {
     graph: &'a dyn MediaGraph,
     id: &'a str,
     cancel: &'a CancellationToken,
+    closing: &'a (dyn Fn() -> bool + Send + Sync),
 }
 
 impl Drop for WaitingJob<'_> {
     fn drop(&mut self) {
-        if self.cancel.is_cancelled() {
+        if self.cancel.is_cancelled() && !(self.closing)() {
             self.graph.cancel_now(self.id);
         }
     }
+}
+
+/// A `status` or `cancel` about to tell how a background call ends, whose task then does not announce it; taken back when
+/// dropped before it told.
+struct Telling<'a>(&'a CallBackground);
+
+impl<'a> Telling<'a> {
+    fn of(call: &'a CallBackground) -> Self {
+        call.set_told(true);
+        Self(call)
+    }
+
+    fn told(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        self.0.set_told(false);
+    }
+}
+
+/// The files a generate call will write, held in the service's table while the call runs.
+struct Writes {
+    writing: Arc<Mutex<Vec<PathBuf>>>,
+    targets: Vec<PathBuf>,
+}
+
+impl Drop for Writes {
+    fn drop(&mut self) {
+        let mut writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        for target in &self.targets {
+            if let Some(at) = writing.iter().position(|held| held == target) {
+                writing.swap_remove(at);
+            }
+        }
+    }
+}
+
+/// Whether two targets may be one file: a target without an extension takes its result's.
+fn may_be_one_file(a: &Path, b: &Path) -> bool {
+    let name = |path: &Path| {
+        let path = mixdog_workspace::pathguard::lexical(path).to_string_lossy().into_owned();
+        if cfg!(any(windows, target_os = "macos")) { path.to_lowercase() } else { path }
+    };
+    let (a, b) = (name(a), name(b));
+    let (a_ext, b_ext) = (extname(&a).len(), extname(&b).len());
+    a == b || ((a_ext == 0) != (b_ext == 0) && a[..a.len() - a_ext] == b[..b.len() - b_ext])
 }
 
 impl MediaToolService {
@@ -1593,7 +1705,16 @@ impl MediaToolService {
             attended: Arc::new(|_| Box::pin(async { true })),
             now,
             poll: Duration::from_millis(750),
+            closing: Arc::new(|| false),
+            follows: Mutex::default(),
+            writing: Arc::default(),
         }
+    }
+
+    /// Sets how the service checks whether the process is shutting down.
+    pub fn with_closing(mut self, closing: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.closing = Arc::new(closing);
+        self
     }
 
     /// Sets how the service checks whether a user is behind the calling session's work.
@@ -1627,27 +1748,24 @@ impl MediaToolService {
     /// `executeMediaTool(args, { cwd, signal, sessionId, sourceType })`: the reply envelope
     /// (`{ content: [{ type: 'text', text }], isError? }`) as a value.
     pub async fn execute(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Value {
+        let (body, failed, _) = self.answered(args, &Calling { cwd, session_id, cancel, background: None, answer_by: None }).await;
+        reply(&body, failed)
+    }
+
+    /// The reply body, whether the call failed, and the background task whose end it told.
+    async fn answered(&self, args: &Value, call: &Calling<'_>) -> (Value, bool, Option<Value>) {
         let empty = json!({});
         let args = if args.is_object() { args } else { &empty };
         let action = clean(args.get("action")).to_lowercase();
-        let outcome = self.run(&action, args, cwd, session_id, cancel).await;
-        match outcome {
-            Ok(value) => reply(&value, false),
-            Err(failure) => {
-                let mut body = Map::new();
-                body.insert("ok".into(), json!(false));
-                body.insert("action".into(), json!(action));
-                body.insert("error".into(), json!(failure.message));
-                if let Some(code) = failure.code.filter(|c| !c.is_empty()) {
-                    body.insert("code".into(), json!(code));
-                }
-                body.extend(failure.extra);
-                reply(&Value::Object(body), true)
-            }
-        }
+        let (outcome, completes) = match self.run(&action, args, call).await {
+            Ok(answer) => (Ok(answer.body), answer.completes),
+            Err(failure) => (Err(failure), None),
+        };
+        let (body, failed) = body_of(&action, &outcome);
+        (body, failed, completes)
     }
 
-    async fn run(&self, action: &str, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
+    async fn run(&self, action: &str, args: &Value, call: &Calling<'_>) -> Done<Answer> {
         if !MEDIA_ACTIONS.contains(&action) {
             return Err(ToolFailure::new(format!("Unsupported media action \"{action}\"; use {}", MEDIA_ACTIONS.join(", "))));
         }
@@ -1666,15 +1784,15 @@ impl MediaToolService {
                 let mut out = Map::new();
                 out.insert("ok".into(), json!(true));
                 out.extend(listed.as_object().cloned().unwrap_or_default());
-                Ok(Value::Object(out))
+                Ok(Value::Object(out).into())
             }
-            "generate" => self.generate(args, cwd, session_id, cancel).await,
-            "price" => self.price(args, cwd, session_id).await,
-            "status" => self.status(args, cwd).await,
-            "cancel" => self.cancel(args).await,
-            "jobs" => Ok(self.jobs(args)),
-            "dreamina" => self.dreamina().await,
-            _ => self.gallery(action, args).await,
+            "generate" => self.generate(args, call).await.map(Answer::from),
+            "price" => self.price(args, call.cwd, call.session_id).await.map(Answer::from),
+            "status" => self.status(args, call).await,
+            "cancel" => self.cancel(args, call.session_id).await,
+            "jobs" => Ok(self.jobs(args).into()),
+            "dreamina" => self.dreamina().await.map(Answer::from),
+            _ => self.gallery(action, args).await.map(Answer::from),
         }
     }
 
@@ -1682,13 +1800,17 @@ impl MediaToolService {
         (self.now)()
     }
 
-    /// Follows the job until it ends or the call's bound `give_up_at` (`bound` after the call began) passes.
-    async fn wait_for_job(&self, started: Value, give_up_at: Instant, bound: Duration, cancel: &CancellationToken) -> Done<WaitOutcome> {
+    /// Follows the job until it ends or the call's wait, `bound` long, is over at `give_up_at` (`None`: a call that goes on in
+    /// the background).
+    async fn wait_for_job(&self, started: Value, give_up_at: Option<Instant>, bound: Duration, cancel: &CancellationToken) -> Done<WaitOutcome> {
         let mut job = started;
         let job_id = text(&job, "id");
-        let waiting = WaitingJob { graph: self.graph.as_ref(), id: &job_id, cancel };
+        let waiting = WaitingJob { graph: self.graph.as_ref(), id: &job_id, cancel, closing: self.closing.as_ref() };
         while job.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "running" | "queued")) {
             if cancel.is_cancelled() {
+                if (self.closing)() {
+                    return Err(ToolFailure::new("Mixdog is closing; the job's result is collected into the gallery"));
+                }
                 let reply = self.graph.cancel(&job_id).await;
                 std::mem::forget(waiting);
                 return Err(ToolFailure::new(match reply["error"].as_str() {
@@ -1696,15 +1818,34 @@ impl MediaToolService {
                     None => "generation canceled".to_owned(),
                 }));
             }
-            if Instant::now() >= give_up_at {
+            if give_up_at.is_some_and(|at| Instant::now() >= at) {
                 drop(waiting);
                 return Ok(WaitOutcome::TimedOut { job, timeout_s: bound.as_secs() });
             }
-            mixdog_rt::time::sleep_until(give_up_at.min(Instant::now() + self.poll)).await;
-            job = self.graph.get(&job_id).unwrap_or(job);
+            let next = Instant::now() + self.poll;
+            mixdog_rt::time::sleep_until(give_up_at.map_or(next, |at| at.min(next))).await;
+            job = match self.graph.get(&job_id) {
+                Some(job) => job,
+                None if give_up_at.is_none() => self.left_the_table(job).await,
+                None => job,
+            };
         }
         drop(waiting);
         Ok(WaitOutcome::Finished(job))
+    }
+
+    /// A job last seen running that is no longer in the table: it ended and stayed there its time while the PC slept. What it
+    /// saved says how.
+    async fn left_the_table(&self, mut job: Value) -> Value {
+        let made: Vec<Value> = self.graph.job_assets(&text(&job, "id")).await.iter().map(|asset| json!(text(asset, "id"))).collect();
+        if made.is_empty() {
+            job["status"] = json!("failed");
+            job["error"] = json!("the job ended without a saved result");
+        } else {
+            job["status"] = json!("done");
+            job["assetIds"] = Value::Array(made);
+        }
+        job
     }
 
     /// Everything of a generate call up to its job's start: the job as the start names it, or the reply that ends the call.
@@ -1723,10 +1864,14 @@ impl MediaToolService {
             RequestOutcome::Ready(request) => request,
             RequestOutcome::NeedsDefault { choices, edit } => return self.needs_default_reply(kind, choices, edit.as_deref(), can_ask).map(Begun::Reply),
         };
-        if let Some(target) = target.as_ref().filter(|target| !overwrite && !extname(&target.to_string_lossy()).is_empty()) {
-            // Several results are written as name-1, name-2, …: each must be free before a paid run starts.
-            let count = request.options.get("count").map_or(1, |count| to_number(count) as usize);
-            let targets: Vec<PathBuf> = if count > 1 { (1..=count).map(|index| numbered(target, index)).collect() } else { vec![target.clone()] };
+        // Several results are written as name-1, name-2, …: each must be free before a paid run starts.
+        let count = request.options.get("count").map_or(1, |count| to_number(count) as usize);
+        let targets: Vec<PathBuf> = match &target {
+            Some(target) if count > 1 => (1..=count).map(|index| numbered(target, index)).collect(),
+            target => target.iter().cloned().collect(),
+        };
+        let writes = self.reserve(targets.clone(), overwrite)?;
+        if target.as_ref().is_some_and(|target| !overwrite && !extname(&target.to_string_lossy()).is_empty()) {
             let taken = on_lane(self.io, move || targets.into_iter().find(|path| path_exists(path))).await.map_err(|e| ToolFailure::new(e.to_string()))?;
             if let Some(path) = taken {
                 return Err(ToolFailure::new(format!("target \"{}\" already exists; choose a different path or pass overwrite:true", path.display()))
@@ -1755,17 +1900,32 @@ impl MediaToolService {
         if clips > 0 {
             base.insert("clipCount".into(), json!(clips));
         }
-        Ok(Begun::Started(Box::new(Started { job, prompt, requested_path, target, overwrite, lane_id, model_id, base })))
+        Ok(Begun::Started(Box::new(Started { job, prompt, requested_path, target, overwrite, lane_id, model_id, base, _writes: writes })))
     }
 
-    async fn generate(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
+    /// Holds `targets` for a call until it ends; refused when a running call will write one of them, unless this one may
+    /// overwrite it.
+    fn reserve(&self, targets: Vec<PathBuf>, overwrite: bool) -> Done<Writes> {
+        let mut writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if !overwrite && let Some(path) = targets.iter().find(|target| writing.iter().any(|held| may_be_one_file(held, target))) {
+            return Err(ToolFailure::new(format!(
+                "a generation still running will write target \"{}\"; choose a different path or pass overwrite:true",
+                path.display()
+            ))
+            .with_code("MEDIA_TARGET_EXISTS"));
+        }
+        writing.extend(targets.iter().cloned());
+        Ok(Writes { writing: self.writing.clone(), targets })
+    }
+
+    async fn generate(&self, args: &Value, call: &Calling<'_>) -> Done<Value> {
         let kind = kind_of(args, "generate")?;
         // One bound from the call's start on the runtime's clock, its job's start within it: a song or a long reading is
         // composed in one call of up to ten minutes, as long as a video can take. Copying a finished result to its path
         // follows the bound, not within it: a copy cut short would leave a partial file at the path.
         let bound = Duration::from_secs(if kind == "image" { 180 } else { 900 });
         let give_up_at = Instant::now() + bound;
-        let begun = match mixdog_rt::time::timeout_at(give_up_at, self.begin(&kind, args, cwd, session_id)).await {
+        let begun = match mixdog_rt::time::timeout_at(give_up_at, self.begin(&kind, args, call.cwd, call.session_id)).await {
             Ok(begun) => begun?,
             Err(_) => {
                 return Err(
@@ -1773,39 +1933,81 @@ impl MediaToolService {
                 );
             }
         };
-        let Started { job: started, prompt, requested_path, target, overwrite, lane_id, model_id, base } = match begun {
+        let started = match begun {
             Begun::Reply(reply) => return Ok(reply),
             Begun::Started(started) => *started,
         };
-        if args.get("wait") == Some(&Value::Bool(false)) {
-            let mut out = Map::new();
-            out.insert("ok".into(), json!(true));
-            out.extend(job_view(&started, self.now()));
-            out.extend(base);
-            out.insert("nextAction".into(), json!(next_action("Poll", &text(&started, "id"), &requested_path)));
-            return Ok(Value::Object(out));
-        }
-        let job_id = text(&started, "id");
-        let job = match self.wait_for_job(started, give_up_at, bound, cancel).await? {
-            WaitOutcome::TimedOut { job, timeout_s } => {
-                let mut out = Map::new();
-                out.insert("ok".into(), json!(true));
-                out.extend(job_view(&job, self.now()));
-                out.extend(base);
-                let poll = next_action("poll", &job_id, &requested_path);
-                let behind = job
-                    .get("waitingBehind")
-                    .and_then(Value::as_array)
-                    .map_or(String::new(), |held| format!(" behind {} job(s) holding the lane's slots (waitingBehind)", held.len()));
-                out.insert("nextAction".into(), json!(format!("Still {}{behind} after {timeout_s}s; {poll}", text(&job, "status"))));
+        let at_once = args.get("wait") == Some(&Value::Bool(false));
+        let Some(background) = call.background else {
+            if at_once {
+                let mut out = started.under_way(&started.job, self.now());
+                out.insert("nextAction".into(), json!(next_action("Poll", &text(&started.job, "id"), &started.requested_path)));
                 return Ok(Value::Object(out));
             }
-            WaitOutcome::Finished(job) => job,
+            return self.result_of(started, Some(give_up_at), bound, call).await;
         };
+        background.describe(Value::Object(started.under_way(&started.job, self.now())).to_string());
+        let ended = self.follow(&started, call.session_id, background);
+        let wait_until = if at_once {
+            background.go_on(BackgroundAsk::AtOnce);
+            None
+        } else {
+            Some(call.answer_by.map_or(give_up_at, |by| give_up_at.min(Instant::from_std(by))))
+        };
+        let outcome = self.result_of(started, wait_until, bound, call).await;
+        ended.send_replace(Some(body_of("generate", &outcome)));
+        outcome
+    }
+
+    /// Remembers the call that generates its job until the job has left the table; what it returns takes the call's reply.
+    fn follow(&self, started: &Started, session_id: &str, background: &CallBackground) -> watch::Sender<Option<(Value, bool)>> {
+        let (ended, reply) = watch::channel(None);
+        let follow = Follow { session: session_id.to_owned(), background: background.clone(), target: started.target.clone(), reply };
+        let mut follows = self.follows.lock().unwrap_or_else(PoisonError::into_inner);
+        follows.retain(|id, _| self.graph.get(id).is_some());
+        follows.insert(text(&started.job, "id"), follow);
+        ended
+    }
+
+    /// The background task that generates job `id` for the session, with what its call was given and its reply to come.
+    fn background_call(&self, id: &str, session_id: &str) -> Option<BackgroundCall> {
+        let follows = self.follows.lock().unwrap_or_else(PoisonError::into_inner);
+        let follow = follows.get(id).filter(|follow| follow.session == session_id)?;
+        let task = follow.background.task_id()?.to_owned();
+        Some(BackgroundCall { background: follow.background.clone(), task, target: follow.target.clone(), reply: follow.reply.clone() })
+    }
+
+    /// The started job's result, written to the call's path. A call that may go on in the background does so once its wait is
+    /// over; any other answers then with its job.
+    async fn result_of(&self, started: Started, mut wait_until: Option<Instant>, bound: Duration, call: &Calling<'_>) -> Done<Value> {
+        let mut running = started.job.clone();
+        let job = loop {
+            let (waiting, timeout_s) = match self.wait_for_job(running, wait_until, bound, call.cancel).await? {
+                WaitOutcome::Finished(job) => break job,
+                WaitOutcome::TimedOut { job, timeout_s } => (job, timeout_s),
+            };
+            let mut out = started.under_way(&waiting, self.now());
+            if let Some(background) = call.background {
+                background.describe(Value::Object(out).to_string());
+                background.go_on(BackgroundAsk::WaitOver);
+                (running, wait_until) = (waiting, None);
+                continue;
+            }
+            let poll = next_action("poll", &text(&started.job, "id"), &started.requested_path);
+            let behind = waiting
+                .get("waitingBehind")
+                .and_then(Value::as_array)
+                .map_or(String::new(), |held| format!(" behind {} job(s) holding the lane's slots (waitingBehind)", held.len()));
+            out.insert("nextAction".into(), json!(format!("Still {}{behind} after {timeout_s}s; {poll}", text(&waiting, "status"))));
+            return Ok(Value::Object(out));
+        };
+        let Started { job: first, prompt, target, overwrite, lane_id, model_id, base, .. } = started;
+        let job_id = text(&first, "id");
+        let kind = job.get("kind").or_else(|| first.get("kind")).cloned().unwrap_or_default();
         let assets = saved_assets(&job);
         if job.get("status").and_then(Value::as_str) != Some("done") || assets.is_empty() {
             let why = if truthy(job.get("error")) { text(&job, "error") } else { text(&job, "status") };
-            let mut failure = ToolFailure::new(format!("generation failed on {lane_id}/{model_id}: {why}")).with("job", json!(job_id));
+            let mut failure = ToolFailure::new(format!("generation failed on {lane_id}/{model_id}: {why}")).with("kind", kind).with("job", json!(job_id));
             if let Some(code) = job.get("errorCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
                 failure.code = Some(code.to_owned());
             }
@@ -1827,6 +2029,7 @@ impl MediaToolService {
         let mut out = Map::new();
         out.insert("ok".into(), json!(true));
         out.insert("status".into(), json!("done"));
+        out.insert("kind".into(), kind);
         written(&mut out, &copied);
         out.extend(base);
         if let Some(revised) = job.get("revisedPrompt").and_then(Value::as_str).map(js_trim).filter(|r| !r.is_empty() && *r != prompt.as_str()) {
@@ -2156,7 +2359,7 @@ impl MediaToolService {
         }))
     }
 
-    async fn status(&self, args: &Value, cwd: &Path) -> Done<Value> {
+    async fn status(&self, args: &Value, call: &Calling<'_>) -> Done<Answer> {
         let id = clean(args.get("job"));
         let asset_arg = clean(args.get("assetId"));
         if id.is_empty() && asset_arg.is_empty() {
@@ -2197,15 +2400,34 @@ impl MediaToolService {
             return Err(ToolFailure::new(format!("asset \"{asset_arg}\" is not known")));
         };
         let path = clean(args.get("path"));
-        let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
-        if is_done && !assets.is_empty() && !path.is_empty() {
-            let copied = copy_assets(self.graph.as_ref(), &assets, &full_path(&path, cwd), overwrite, self.io).await?;
+        let target = (!path.is_empty()).then(|| full_path(&path, call.cwd));
+        let ended = !matches!(view.get("status").and_then(Value::as_str), Some("running" | "queued"));
+        let mut copies = is_done && !assets.is_empty() && target.is_some();
+        let mut completes = None;
+        // The job's own call went on in the background and announces its end: a status that finds the job ended answers with
+        // that call's reply, its file written, and is the announcement.
+        if ended && let Some(BackgroundCall { background, task, target: given, mut reply }) = self.background_call(&id, call.session_id) {
+            let telling = Telling::of(&background);
+            let reply = reply.wait_for(Option::is_some).await.ok().and_then(|reply| reply.clone());
+            if let Some((body, failed)) = reply {
+                telling.told();
+                copies = copies && (failed || given != target);
+                if !(copies && failed) {
+                    view.extend(body.as_object().cloned().unwrap_or_default());
+                    view.shift_remove("action");
+                }
+                completes = Some(completion_of(&task, if failed { "failed" } else { "completed" }));
+            }
+        }
+        if let Some(target) = target.filter(|_| copies) {
+            let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
+            let copied = copy_assets(self.graph.as_ref(), &assets, &target, overwrite, self.io).await?;
             written(&mut view, &copied);
         }
-        Ok(Value::Object(view))
+        Ok(Answer { body: Value::Object(view), completes })
     }
 
-    async fn cancel(&self, args: &Value) -> Done<Value> {
+    async fn cancel(&self, args: &Value, session_id: &str) -> Done<Answer> {
         let id = clean(args.get("job"));
         if id.is_empty() {
             return Err(ToolFailure::new("cancel requires job"));
@@ -2215,10 +2437,20 @@ impl MediaToolService {
         let Some(before) = self.graph.get(&id) else {
             return Err(ToolFailure::new(format!("job \"{id}\" is not known")));
         };
+        // A call that waits for the job in the background ends with a cancel that stops it: this answer is its completion.
+        let runs = matches!(before.get("status").and_then(Value::as_str), Some("running" | "queued"));
+        let waits = self.background_call(&id, session_id).filter(|_| runs);
+        let telling = waits.as_ref().map(|waits| Telling::of(&waits.background));
         let cancel_reply = self.graph.cancel(&id).await;
         let job = self.graph.get(&id).unwrap_or_else(|| before.clone());
+        let submitted = dreamina_already_submitted(&before, &cancel_reply, &job);
+        let canceled = cancel_reply["canceled"] == json!(true);
+        let completes = waits.as_ref().zip(telling).filter(|_| canceled || submitted).map(|(waits, telling)| {
+            telling.told();
+            completion_of(&waits.task, "cancelled")
+        });
         let mut out = Map::new();
-        if dreamina_already_submitted(&before, &cancel_reply, &job) {
+        if submitted {
             out.insert("ok".into(), json!(false));
             out.extend(job_view(&job, self.now()));
             out.insert("canceled".into(), json!(false));
@@ -2230,9 +2462,8 @@ impl MediaToolService {
                     "Dreamina already submitted this run; it was not canceled, keeps running on Dreamina, and is still charged. Canceling stopped only Mixdog's waiting in this session: the next start of Mixdog collects the result, and until then it stays on your Dreamina canvas."
                 ),
             );
-            return Ok(Value::Object(out));
+            return Ok(Answer { body: Value::Object(out), completes });
         }
-        let canceled = cancel_reply["canceled"] == json!(true);
         let failed = cancel_reply["error"].as_str();
         out.insert("ok".into(), json!(failed.is_none()));
         out.extend(job_view(&job, self.now()));
@@ -2240,7 +2471,7 @@ impl MediaToolService {
         if let Some(error) = failed {
             out.insert("cancelError".into(), json!(format!("The job was not canceled; its status above stands: {error}")));
         }
-        Ok(Value::Object(out))
+        Ok(Answer { body: Value::Object(out), completes })
     }
 
     /// The prompt, else the title Studio gives an edit or a rework: its source's prompt, else the edit's name. A video
@@ -2552,6 +2783,26 @@ struct Started {
     lane_id: String,
     model_id: String,
     base: Map<String, Value>,
+    _writes: Writes,
+}
+
+impl Started {
+    /// What the call answers while its job, now `job`, runs.
+    fn under_way(&self, job: &Value, now: i64) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert("ok".into(), json!(true));
+        out.extend(job_view(job, now));
+        out.extend(self.base.clone());
+        out
+    }
+}
+
+/// A generate call that went on in the background.
+struct BackgroundCall {
+    background: CallBackground,
+    task: String,
+    target: Option<PathBuf>,
+    reply: watch::Receiver<Option<(Value, bool)>>,
 }
 
 /// `mediaToolResult(value, isError)`.
@@ -2576,8 +2827,19 @@ fn envelope_to_parts(envelope: &Value) -> Result<Vec<ToolPart>, PortError> {
 #[async_trait]
 impl ToolService for MediaToolService {
     async fn call(&self, call: ServiceCall<'_>) -> Result<Vec<ToolPart>, PortError> {
-        let envelope = self.execute(call.args, call.cwd.as_path(), call.thread.as_str(), call.cancel).await;
-        envelope_to_parts(&envelope)
+        Ok(self.answer(call, &CallOptions::default()).await?.parts)
+    }
+
+    async fn answer(&self, call: ServiceCall<'_>, options: &CallOptions) -> Result<ToolOutput, PortError> {
+        let calling = Calling {
+            cwd: call.cwd.as_path(),
+            session_id: call.thread.as_str(),
+            cancel: call.cancel,
+            background: options.background.as_ref(),
+            answer_by: options.answer_by,
+        };
+        let (body, failed, completes) = self.answered(call.args, &calling).await;
+        Ok(ToolOutput { parts: envelope_to_parts(&reply(&body, failed))?, meta: completes, ..ToolOutput::default() })
     }
 }
 
@@ -2697,7 +2959,8 @@ mod tests {
             .with_timing(Arc::new(move || base.elapsed().as_millis() as i64), Duration::from_secs(1));
         let bound = Duration::from_secs(180);
         let waited =
-            mixdog_rt::time::timeout(Duration::from_secs(3600), service.wait_for_job(second, Instant::now() + bound, bound, &CancellationToken::new())).await;
+            mixdog_rt::time::timeout(Duration::from_secs(3600), service.wait_for_job(second, Some(Instant::now() + bound), bound, &CancellationToken::new()))
+                .await;
         let Ok(Ok(WaitOutcome::TimedOut { job, timeout_s })) = waited else { panic!("the call must return while its job waits for a slot") };
         assert_eq!(timeout_s, 180);
         assert_eq!((job["status"].as_str(), job["waitingFor"].as_str(), job["queuedAhead"].as_u64()), (Some("queued"), Some("laneSlot"), Some(0)));
@@ -2734,7 +2997,7 @@ mod tests {
         let graph = StudioGraph { jobs: jobs.clone(), store, accounts: None, dreamina: None };
         let stop = CancellationToken::new();
         stop.cancel();
-        drop(WaitingJob { graph: &graph, id: &id, cancel: &stop });
+        drop(WaitingJob { graph: &graph, id: &id, cancel: &stop, closing: &|| false });
         assert!(!record.exists(), "a restart after the drop finds no record to send the job from");
     }
 

@@ -109,6 +109,7 @@ test('a call moved to the background is titled by its tool, as its own card is',
     ['web_fetch', { url: 'https://example.com' }, 'Fetch', 'Fetch response'],
     ['explore', { query: 'where' }, 'Explore', 'Explore response'],
     ['web_search', { query: 'what' }, 'Web Search', 'Web Search results'],
+    ['media', { action: 'generate', kind: 'video' }, 'Media', 'Media response'],
   ]) {
     assert.equal(C(tool, args, row(tool, 'running', 'moved to the background')).labelText, `Started ${name}`);
     assert.equal(C(tool, args, row(tool, 'completed', 'the page')).labelText, response);

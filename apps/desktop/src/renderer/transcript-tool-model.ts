@@ -23,6 +23,7 @@ import {
   desktopToolActivityUnitLabel,
   desktopToolDisplayIdentity,
   carriedOutputFacts,
+  reportedGeneration,
   toolCallOutcome,
   toolItemDone,
   uiDiffDigest,
@@ -970,11 +971,12 @@ function presentationSubjectKind(
 }
 
 export function desktopToolActivityItemPresentation(
-  wireItem: TranscriptItem,
+  row: TranscriptItem,
   nowMs = Date.now(),
   /** `visualizeTabTitle`: the title of the tab a visualize call acts on. */
   options: { visualizeTabTitle?: string } = {}
 ): DesktopToolActivityItemPresentation {
+  const wireItem = reportedGeneration(row);
   // A bridged call presents as the tool it runs; the transcript keeps the wire call.
   const identity = desktopToolDisplayIdentity(wireItem.name, wireItem.args);
   const item: TranscriptItem = identity.via ? { ...wireItem, name: identity.name, args: identity.args } : wireItem;

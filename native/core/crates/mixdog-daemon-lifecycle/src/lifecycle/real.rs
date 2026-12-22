@@ -69,6 +69,11 @@ impl CancelRegistry {
         Tracked { registry: Arc::clone(self), activity_id, key }
     }
 
+    /// A confirmed stop cancels the running work: the core ends with it.
+    pub fn is_aborting(&self) -> bool {
+        locked(&self.state).aborting
+    }
+
     fn cancel(&self, running: &[Running]) {
         let mut state = locked(&self.state);
         state.aborting = true;

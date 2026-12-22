@@ -70,7 +70,7 @@ pub fn is_dry_run_args(args: &serde_json::Value) -> bool {
     args.get("dry_run").and_then(serde_json::Value::as_bool) == Some(true) || args.get("dryRun").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
-fn unwrap_tool_call<'a>(name: &'a str, args: &'a serde_json::Value) -> (&'a str, &'a serde_json::Value) {
+pub(crate) fn unwrap_tool_call<'a>(name: &'a str, args: &'a serde_json::Value) -> (&'a str, &'a serde_json::Value) {
     let bare = name.strip_prefix("mcp__plugin_mixdog_mixdog__").unwrap_or(name);
     if bare == "call_tool"
         && let Some(inner) = args.get("name").and_then(serde_json::Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty())

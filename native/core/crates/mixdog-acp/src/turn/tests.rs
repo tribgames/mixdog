@@ -2832,6 +2832,197 @@ async fn send_now_prioritize_cancels_active_prompt_waits_for_settle_and_records_
     directory.shutdown().await;
 }
 
+/// A generation that runs until the test ends, and tells when it started and whether its call was stopped.
+struct Generation {
+    spec: mixdog_core_api::domain::tool::ToolSpec,
+    started: CancellationToken,
+    stopped: Arc<std::sync::Mutex<Option<CancellationToken>>>,
+}
+
+#[async_trait::async_trait]
+impl mixdog_core_api::domain::tool::Tool for Generation {
+    fn spec(&self) -> &mixdog_core_api::domain::tool::ToolSpec {
+        &self.spec
+    }
+
+    async fn call(&self, ctx: &mixdog_core_api::domain::tool::ToolContext, _: Value) -> mixdog_core_api::domain::tool::ToolOutcome {
+        *self.stopped.lock().unwrap() = Some(ctx.cancel.clone());
+        self.started.cancel();
+        std::future::pending().await
+    }
+}
+
+/// A session's side of the hand-over that offers a [`Generation`] and keeps its background calls in the board.
+struct OffersMedia(mixdog_agent::agent_tool::board::JobBoard);
+
+#[async_trait::async_trait]
+impl crate::mcp::SessionTools for OffersMedia {
+    async fn definitions(&self, _: &mixdog_protocol::ThreadId) -> Result<Vec<mixdog_core_api::domain::provider::ToolDefinition>, String> {
+        let input_schema = json!({ "type": "object" });
+        Ok(vec![mixdog_core_api::domain::provider::ToolDefinition {
+            name: "media".into(),
+            description: "Media.".into(),
+            input_schema,
+            defer_loading: false,
+            freeform: None,
+        }])
+    }
+
+    fn tasks(&self) -> &mixdog_agent::agent_tool::board::JobBoard {
+        &self.0
+    }
+}
+
+/// How a turn ends under a generation of the agent's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GenerationCut {
+    /// "Send now" of a queued message the agent session takes.
+    SendNow,
+    /// "Send now" as a message that takes the turn over.
+    TakenOver,
+    /// "Send now" while the call still waits for the person's approval.
+    SendNowUnapproved,
+    /// The user's stop with a message in the queue.
+    Stopped,
+}
+
+struct NeverApproved;
+#[async_trait::async_trait]
+impl mixdog_agent::env::ToolGate for NeverApproved {
+    async fn check_call(&self, _call_id: &str, _call: &mixdog_agent::env::GateCall) -> mixdog_agent::env::GateDecision {
+        std::future::pending().await
+    }
+}
+
+/// A message sent now ends the turn and leaves its generation to go on as the session's one background task, which the answer
+/// names: it may be paid for already. The user's stop ends the generation with the turn, and nothing is left of one not started.
+#[tokio::test]
+async fn send_now_leaves_a_running_generation_to_go_on_as_one_task_and_a_stop_ends_it() {
+    for cut in [GenerationCut::SendNow, GenerationCut::TakenOver, GenerationCut::SendNowUnapproved, GenerationCut::Stopped] {
+        generation_cut(cut).await;
+    }
+}
+
+async fn generation_cut(cut: GenerationCut) {
+    struct ZeroClock;
+    impl mixdog_agent::env::Clock for ZeroClock {
+        fn now_ms(&self) -> i64 {
+            0
+        }
+    }
+    let thread = mixdog_protocol::ThreadId::from("t-send-now-media");
+    let board = mixdog_agent::agent_tool::board::JobBoard::of_tool_calls(Arc::new(ZeroClock), None);
+    let (started, stopped) = (CancellationToken::new(), Arc::default());
+    let generation = Generation {
+        spec: mixdog_core_api::domain::tool::ToolSpec {
+            name: "media".into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: "Media.".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Default::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        },
+        started: started.clone(),
+        stopped: Arc::clone(&stopped),
+    };
+    let tokens = mixdog_rt::testing::tokens();
+    let signal = mixdog_agent::cancel::Cancel::new();
+    let calls = Arc::new(mixdog_agent::handed::HandedCalls::new(mixdog_agent::handed::HandedParts {
+        tools: mixdog_agent::tools::ToolSet::new(vec![Arc::new(generation)]),
+        tool_env: mixdog_agent::tools::ToolEnv {
+            thread_id: thread.clone(),
+            turn_id: TurnId::from("turn-send-now-media"),
+            cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).expect("abs temp dir"),
+            surface: mixdog_core_api::domain::tool::SurfaceKind::Lead,
+            io: mixdog_core_api::domain::tool::ToolIo {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+            },
+            approvals: Arc::new(mixdog_core_api::domain::mock::MockApprovalGate::default()),
+            files: Arc::new(mixdog_core_api::domain::mock::MockFileService::default()),
+            processes: Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default()),
+            progress: Arc::new(mixdog_core_api::domain::mock::MockProgress::default()),
+            deadline_of: None,
+            notify: None,
+            review: None,
+            background: Some(mixdog_agent::tools::ToolBackground { wake: None, calls: board.clone() }),
+        },
+        gate: if cut == GenerationCut::SendNowUnapproved { Arc::new(NeverApproved) } else { Arc::new(mixdog_agent::env::AllowAll) },
+        hooks: None,
+        guards: Arc::new(mixdog_agent::env::NoGuards),
+        reuse: None,
+        clock: Arc::new(ZeroClock),
+        observer: Arc::new(mixdog_agent::env::NullObserver),
+        mcp: None,
+        live_cwd: None,
+        artifacts: None,
+        images: None,
+        failures: None,
+        repeat: Default::default(),
+        cancel: signal.token(),
+        signal: Some(signal.clone()),
+        slot: None,
+        asks: None,
+        limits: None,
+        hidden_agent: false,
+        vision: None,
+        reactions: None,
+    }));
+    let (mut session, _written, _events, _incoming) = interactive_session().await;
+    let handover = crate::mcp::Handover { thread: thread.clone(), tools: Arc::new(OffersMedia(board.clone())), bridge: None };
+    Arc::get_mut(&mut session).expect("the test's own session").handed = Some(handover);
+    let mut ctx = test_context(signal.token());
+    ctx.calls = Some(calls);
+    let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+    let (launched, launched_rows) = tokio::sync::mpsc::unbounded_channel();
+    let mut reply = Reply::new(&session, surface.clone(), &ctx, launched);
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let arguments = json!({ "action": "generate", "kind": "image", "prompt": "a red fox" });
+    reply.handed(ToolAsk { name: "media".into(), arguments, received: tokio::time::Instant::now(), answer }).await.expect("the call is launched");
+    let approved = cut != GenerationCut::SendNowUnapproved;
+    if approved {
+        started.cancelled().await;
+    }
+
+    let (_agent, stream) = tokio::sync::mpsc::unbounded_channel();
+    let mut turn = TurnLoop {
+        prompt: Some(1),
+        replying: false,
+        backlog: false,
+        queued: VecDeque::new(),
+        stream,
+        launched_rows,
+        progress_rx: None,
+        stop: reply.stop.clone(),
+        taken_over: reply.taken_over.clone(),
+        pending_prompt_ack: None,
+        send_now_cancelling: None,
+        steering_fallback: false,
+        steering_check_needed: false,
+        in_flight_steering: None,
+    };
+    let abort = |reason| signal.abort_with(&mixdog_agent::cancel::Abort { message: "the turn ended".to_owned(), reason });
+    match cut {
+        GenerationCut::SendNow | GenerationCut::SendNowUnapproved => turn.send_now(&session, mixdog_core_api::ids::QueuedId::from("queued-1")),
+        GenerationCut::TakenOver => abort(mixdog_agent::interrupt::AbortReason::TakenOver),
+        GenerationCut::Stopped => abort(mixdog_agent::interrupt::AbortReason::Interrupt),
+    }
+    reply.launches_ended(surface.as_ref(), &reply.stop.clone(), &mut turn.launched_rows).await;
+
+    let answer = answered.await.expect("the call's answer").to_string();
+    let goes_on = matches!(cut, GenerationCut::SendNow | GenerationCut::TakenOver);
+    assert_eq!(answer.contains("status: running"), goes_on, "{cut:?}: {answer}");
+    let listed = mixdog_tools::exec::AgentTasks::list(&board, &thread);
+    let tasks: Vec<_> = listed.iter().map(|task| (task.operation.as_str(), task.status.as_str())).collect();
+    assert_eq!(tasks, if goes_on { vec![("media", "running")] } else { Vec::new() }, "{cut:?}");
+    assert_eq!(stopped.lock().unwrap().as_ref().is_some_and(|stop: &CancellationToken| !stop.is_cancelled()), goes_on, "{cut:?}: the generation");
+}
+
 /// Unknown-outcome rule on `session/prompt`: when a continuation prompt carrying a queued entry is written
 /// to stdin and then the agent/connection drops (`Ended::Gone`) before any `session/update` or response,
 /// `on_flushed` does NOT run, the entry is NOT dequeued, and it stays held (`heldByStop: true`,
@@ -3769,6 +3960,7 @@ async fn budget_tool_name_resolves_call_tool_and_strips_mcp_prefix_for_runtime_b
         failures: None,
         repeat: Default::default(),
         cancel: CancellationToken::new(),
+        signal: None,
         slot: None,
         asks: None,
         limits: None,
@@ -3925,6 +4117,7 @@ async fn sanitize_plan_clamps_limits_and_empty_plan_clears_handed_todo() {
         failures: None,
         repeat: Default::default(),
         cancel: CancellationToken::new(),
+        signal: None,
         slot: None,
         asks: None,
         limits: None,

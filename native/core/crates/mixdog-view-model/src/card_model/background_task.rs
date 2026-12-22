@@ -33,7 +33,7 @@ const SHELL_TASK_SURFACES: [&str; 5] = ["shell", "bash", "bash_session", "shell_
 /// `isBackgroundTaskTool`.
 pub fn is_background_task_tool(normalized_name: &str) -> bool {
     let name = js_to_lowercase(normalized_name);
-    matches!(name.as_str(), "web_search" | "web_fetch" | "explore") || SHELL_TASK_SURFACES.contains(&name.as_str())
+    matches!(name.as_str(), "web_search" | "web_fetch" | "explore" | "media") || SHELL_TASK_SURFACES.contains(&name.as_str())
 }
 
 /// The background task a result envelope or the call's own args describe. Fields the call supplies stay as it supplied
@@ -203,12 +203,13 @@ pub fn background_task_args_elapsed(args: &Value, fallback: &str) -> String {
     elapsed_between(field(args, "startedAt"), field(args, "finishedAt"), fallback)
 }
 
-/// The display name of a tool whose call new user input moves to the background, as its own card names it.
+/// The display name of a tool whose call can go on in the background, as its own card names it.
 fn background_call_display_name(name: &str) -> Option<&'static str> {
     match name {
         "web_search" => Some("Web Search"),
         "web_fetch" => Some("Fetch"),
         "explore" => Some("Explore"),
+        "media" => Some("Media"),
         _ => None,
     }
 }
@@ -351,9 +352,12 @@ mod tests {
     #[test]
     fn a_call_moved_to_the_background_is_titled_by_its_tool() {
         let running = |tool: &str| format!("background task\ntask_id: T1\nsurface: tool\ntool: {tool}\nstatus: running\n\nMoved to the background.");
-        for (tool, name, response) in
-            [("web_fetch", "Fetch", "Fetch response"), ("explore", "Explore", "Explore response"), ("web_search", "Web Search", "Web Search results")]
-        {
+        for (tool, name, response) in [
+            ("web_fetch", "Fetch", "Fetch response"),
+            ("explore", "Explore", "Explore response"),
+            ("web_search", "Web Search", "Web Search results"),
+            ("media", "Media", "Media response"),
+        ] {
             let meta = parse_background_task_result(&running(tool)).expect("envelope");
             assert_eq!(background_task_action_title(tool, &meta), format!("Started {name}"));
             assert_eq!(background_task_result_title(tool, &meta), response);

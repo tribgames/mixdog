@@ -231,6 +231,9 @@ struct Reply<'a> {
     launched: tokio::sync::mpsc::UnboundedSender<LaunchedResult>,
     /// Ends the calls of Mixdog tools still running where they are: the turn's cancel, or its end on a failure.
     stop: CancellationToken,
+    /// A message the user sends now takes the turn over: a generation still running goes on as a background task before `stop`
+    /// ends the turn's other calls.
+    taken_over: CancellationToken,
     /// Lets the calls of Mixdog tools still running go on as background tasks: the turn ends without them.
     release: CancellationToken,
     /// The cards of the pictures the turn showed.
@@ -312,6 +315,7 @@ impl<'a> Reply<'a> {
             launches: Vec::new(),
             launched,
             stop: CancellationToken::new(),
+            taken_over: CancellationToken::new(),
             release: CancellationToken::new(),
             shown: HashSet::new(),
             reports: HashSet::new(),

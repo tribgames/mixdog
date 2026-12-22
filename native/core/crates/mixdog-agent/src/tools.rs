@@ -23,6 +23,8 @@ use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::ScopedCacheSource;
 use mixdog_core_api::domain::provider::ToolCall;
+use mixdog_core_api::domain::tool::BackgroundAsk;
+use mixdog_core_api::domain::tool::CallBackground;
 use mixdog_core_api::domain::tool::CallOptions;
 use mixdog_core_api::domain::tool::EditOccurrence;
 use mixdog_core_api::domain::tool::ImageData;
@@ -62,6 +64,7 @@ use crate::env::ToolBatchCall;
 use crate::env::ToolGate;
 use crate::env::TurnGuards;
 use crate::env::or_cancelled;
+use crate::interrupt::AbortReason;
 use crate::limits;
 use crate::message::AgentMessage;
 use crate::message::Source;
@@ -111,22 +114,28 @@ pub struct ToolEnv {
     pub notify: Option<ToolNotify>,
     /// The turn review the edit tools publish their per-call card diff to (`registerEditToolUiDiff`).
     pub review: Option<Arc<dyn mixdog_core_api::turn_review::TurnReviewApi>>,
-    /// Where a call that new user input moves out of the foreground goes on ([`detaches_on_input`]); `None` keeps every
-    /// call in the foreground.
+    /// Where a call that leaves the foreground goes on ([`detaches_on_input`]); `None` keeps every call in the foreground.
     pub background: Option<ToolBackground>,
 }
 
-/// What a call moved to the background on new user input needs: the wake that tells of the input and the table of
-/// background tool calls that runs it on, delivers its result to the session and cancels it.
+/// What a call moved to the background needs: the wake that tells of new user input (`None`: none moves a call) and the
+/// table of background tool calls that runs it on, delivers its result to the session and cancels it.
 #[derive(Clone)]
 pub struct ToolBackground {
-    pub wake: Arc<mixdog_tools::exec::WakeHub>,
+    pub wake: Option<Arc<mixdog_tools::exec::WakeHub>>,
     pub calls: crate::agent_tool::board::JobBoard,
 }
 
-/// The calls new user input moves to the background: long reads whose result can arrive later as a task notification.
-fn detaches_on_input(name: &str) -> bool {
-    matches!(name, "explore" | "web_search" | "web_fetch")
+/// The calls new user input moves to the background: long reads and generations, whose result can arrive later as a task
+/// notification.
+fn detaches_on_input(name: &str, args: &JsonValue) -> bool {
+    matches!(name, "explore" | "web_search" | "web_fetch") || generates_media(name, args)
+}
+
+/// A media generation. It may cost credits, so it also goes on past its own wait and past a turn a new message takes over.
+pub fn generates_media(name: &str, args: &JsonValue) -> bool {
+    let (name, args) = crate::limits::unwrap_tool_call(name, args);
+    name == "media" && args.get("action").and_then(JsonValue::as_str).is_some_and(|action| mixdog_js::js_trim(action).eq_ignore_ascii_case("generate"))
 }
 
 /// Node `path.resolve(cwd, value)`: the path against `cwd`, with `.` and `..` removed and no file system consulted.
@@ -783,6 +792,7 @@ mod tests {
             response: None,
             computer_coordinate_space: Default::default(),
             ignore_user_input_wake: false,
+            background: None,
             artifacts: None,
             live_cwd: None,
             clock: Arc::new(NoClock),
@@ -1069,6 +1079,8 @@ pub(crate) struct CallEnv {
     pub(crate) computer_coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
     /// Passive tool waits ignore queued `UserInput` wakes ([`CallOptions::ignore_user_input_wake`]).
     pub(crate) ignore_user_input_wake: bool,
+    /// The one call's way to the background, when its caller holds it too ([`crate::handed`]).
+    pub(crate) background: Option<CallBackground>,
     /// Where the run offloads a large result; a call moved to the background offloads its result here too.
     pub(crate) artifacts: Option<Arc<dyn crate::offload::ArtifactStore>>,
 }
@@ -1430,6 +1442,7 @@ fn tool_context(
             user_invoked: false,
             response: env.response,
             ignore_user_input_wake: env.ignore_user_input_wake,
+            background: None,
         },
         review: env.tool_env.review.clone(),
     }
@@ -1512,11 +1525,15 @@ async fn execute_gated(
     let execution = execution.unwrap_or_else(|| crate::execution::Execution::start(&env.tool_env.progress, &call.id));
     let mut ctx = tool_context(env, &call.id, spec, cwd, timeout, &target, edit_occurrence);
     ctx.progress = execution.reports();
-    let background = env.tool_env.background.clone().filter(|_| !env.ignore_user_input_wake && detaches_on_input(&spec.name));
+    let generates = generates_media(&spec.name, &target.args);
+    let heeds_input = !env.ignore_user_input_wake && env.tool_env.background.as_ref().is_some_and(|background| background.wake.is_some());
+    let background = env.tool_env.background.clone().filter(|_| generates || (heeds_input && detaches_on_input(&spec.name, &target.args)));
     // A call that may go on in the background holds a token of its own: the turn's stop reaches it only while it is in the
     // foreground, and once it is handed on only its task's cancel, its session's close or the turn's undo ends it.
+    let going_on = env.background.clone().unwrap_or_default();
     if background.is_some() {
-        ctx.cancel = CancellationToken::new();
+        ctx.cancel = going_on.stop().clone();
+        ctx.options.background = Some(going_on.clone());
     }
     let parent_task_id = ctx.options.parent_task_id.clone();
     let unchanged = name == target.name && call.arguments == target.args && target.schema_name.is_none() && target.connector_account.is_none();
@@ -1562,37 +1579,49 @@ async fn execute_gated(
     let mut abort = AbortOnDrop::new(handle.abort_handle());
     // What the call's tool left running ends with the call when it ends in the foreground, dropped or settled; handed on, it
     // ends with its task.
-    let mut held = background.as_ref().map(|_| tool_cancel.clone().drop_guard());
+    let mut held = background.as_ref().map(|_| EndsWithCall { call: Some(tool_cancel.clone()), only_with: generates.then(|| env.cancel.clone()) });
     let (waited, past_deadline) = match &background {
         None => wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel).await,
+        // The call's caller handed it on before its tool started: only its task's stop ends it.
+        Some(_) if !going_on.at_tool() => wait_for_tool(&mut handle, read_only_io, &tool_cancel, deadline, &tool_cancel).await,
         Some(background) => {
-            let input = background.wake.watch_user_input(&env.tool_env.thread_id);
-            let foreground = tokio::select! {
+            let input = background.wake.as_ref().filter(|_| heeds_input).map(|wake| wake.watch_user_input(&env.tool_env.thread_id));
+            let new_input = async {
+                match &input {
+                    Some(input) => {
+                        input.released().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
+            // Why the call goes on in the background: its own ask, or new user input (`None`). Else how it ended, if it did.
+            let going = tokio::select! {
                 biased;
-                waited = wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel) => Some(Some(waited)),
-                () = env.cancel.cancelled() => Some(None),
-                _ = input.released() => None,
+                waited = wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel) => Err(Some(waited)),
+                () = env.cancel.cancelled() => if generates && env.signal.close_reason() == AbortReason::TakenOver { Ok(None) } else { Err(None) },
+                ask = going_on.asked() => Ok(Some(ask)),
+                () = new_input => Ok(None),
             };
             drop(input);
-            let label = background_label(&target_args_for_hook);
-            let admitted = match foreground {
-                Some(waited) => Err(waited),
-                None => {
+            let label = background_label(&execution_name, &target_args_for_hook);
+            let admitted = match going {
+                Err(waited) => Err(waited),
+                Ok(ask) => {
                     let launch = Launch { call_id: &call.id, tool: &execution_name, label: label.as_deref(), parent_task_id: parent_task_id.as_deref() };
-                    admitted(env, background, launch).await.map_err(|()| None)
+                    admitted(env, background, launch).await.map(|admission| (admission, ask)).map_err(|()| None)
                 }
             };
             match admitted {
-                Ok(admission) => {
+                Ok((admission, ask)) => {
                     abort.disarm();
-                    if let Some(held) = held.take() {
-                        drop(held.disarm());
+                    if let Some(held) = &mut held {
+                        held.call = None;
                     }
                     end_execution(&execution);
                     // The placeholder answer is no result of the call: nothing of it is kept for reuse.
                     drop(reuse_write);
                     drop(mutation_guard);
-                    let running = Running { handle, cancel: tool_cancel, label };
+                    let running = Running { handle, cancel: tool_cancel, label, going_on, ask };
                     return detached(
                         env,
                         &call.id,
@@ -1661,21 +1690,59 @@ async fn execute_gated(
     }
 }
 
+/// Ends what the call's tool left running when the call ends or is dropped.
+struct EndsWithCall {
+    /// `None` once the call is handed on.
+    call: Option<CancellationToken>,
+    /// A generation may cost credits: a call dropped by anything but its turn's stop (this token), such as its agent's end or
+    /// the process's, leaves its job to finish into the gallery.
+    only_with: Option<CancellationToken>,
+}
+
+impl Drop for EndsWithCall {
+    fn drop(&mut self) {
+        if self.only_with.as_ref().is_none_or(CancellationToken::is_cancelled)
+            && let Some(call) = &self.call
+        {
+            call.cancel();
+        }
+    }
+}
+
 /// A call's tool task as it is handed on to the background.
 struct Running {
     handle: tokio::task::JoinHandle<ToolOutcome>,
     /// The call's own token, which the task's cancel fires.
     cancel: CancellationToken,
     label: Option<String>,
+    going_on: CallBackground,
+    /// The tool's own ask for the hand-off; `None` when new user input made it.
+    ask: Option<BackgroundAsk>,
 }
 
-/// What a background call names its work by: the address it fetches or the question it asks.
-fn background_label(args: &JsonValue) -> Option<String> {
+/// What a background call names its work by: what it generates, the address it fetches or the question it asks.
+fn background_label(tool: &str, args: &JsonValue) -> Option<String> {
+    if tool == "media" {
+        return generation_label(tool, args);
+    }
     let label = match args.get("url").or_else(|| args.get("query"))? {
         JsonValue::String(text) => text.clone(),
         JsonValue::Array(items) => items.iter().filter_map(JsonValue::as_str).collect::<Vec<_>>().join(", "),
         _ => return None,
     };
+    (!label.is_empty()).then_some(label)
+}
+
+/// A generation's kind and the start of its prompt, else the name of the edit it makes: `image: a red fox in the snow`.
+pub fn generation_label(name: &str, args: &JsonValue) -> Option<String> {
+    const PROMPT_CHARS: usize = 80;
+    let (_, args) = crate::limits::unwrap_tool_call(name, args);
+    let text = |value: Option<&JsonValue>| value.and_then(JsonValue::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    let prompt = text(args.get("prompt"));
+    let about = if prompt.is_empty() { text(args.pointer("/edit/id")) } else { prompt };
+    let shown = mixdog_js::slice_utf16(&about, PROMPT_CHARS);
+    let about = if shown.len() < about.len() { format!("{shown}…") } else { shown };
+    let label = [text(args.get("kind")), about].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ");
     (!label.is_empty()).then_some(label)
 }
 
@@ -1743,10 +1810,11 @@ fn detached(
     admission: Admission,
     (dispatch_started_at, execution_started_at): (i64, i64),
 ) -> Executed {
-    let Running { handle, cancel, label } = running;
+    let Running { handle, cancel, label, going_on, ask } = running;
     let Admission { task_id, lease } = admission;
+    going_on.handed_on(&task_id);
     let stop = handle.abort_handle();
-    let leftovers = cancel.clone().drop_guard();
+    let leftovers = cancel.clone();
     let job = NewJob {
         task_id: Some(task_id),
         operation: tool.to_owned(),
@@ -1760,23 +1828,40 @@ fn detached(
         ..NewJob::default()
     };
     let (name, artifacts) = (tool.to_owned(), env.artifacts.clone());
+    let (call, board) = (going_on.clone(), background.calls.clone());
     let task_id = background
         .calls
-        .start(job, move |_| async move {
-            let _leftovers = leftovers;
-            let outcome = handle.await.map_err(|_| "The call was stopped before it ended.".to_owned())?;
-            background_result(outcome, &name, artifacts.as_deref()).await
+        .start(job, move |task_id| async move {
+            let outcome = handle.await;
+            // Never as this task is dropped unended: only the process's end does that, and a generation the media store holds
+            // for its provider starts again with the next process unless it was cancelled.
+            leftovers.cancel();
+            let result = match outcome {
+                Ok(outcome) => background_result(outcome, &name, artifacts.as_deref()).await,
+                Err(_) => Err("The call was stopped before it ended.".to_owned()),
+            };
+            if call.is_told() {
+                board.told(&task_id);
+            }
+            result
         })
         .expect("the id the table made for the task is new");
     if let Some(lease) = lease {
         background.calls.lease_run(&task_id, lease);
     }
     let now = env.clock.now_ms();
-    let text = format!(
+    let mut text = format!(
         "background task\ntask_id: {task_id}\nsurface: tool\ntool: {tool}\nstatus: running\n\n{}",
-        mixdog_tools::exec::user_input_background_message(u64::try_from(now - execution_started_at).unwrap_or(0))
+        mixdog_tools::exec::call_background_message(ask, u64::try_from(now - execution_started_at).unwrap_or(0))
     );
+    let under_way = going_on.under_way();
+    if !under_way.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(&under_way);
+    }
     let mut message = AgentMessage::tool_text(call_id, text, ToolKind::Normal);
+    // The task-report chain reads this meta as it reads a shell job's: a reported turn's answer waits for this task's result.
+    message.tool_meta = Some(serde_json::json!({ "code": "shell-report", "executionId": task_id }));
     message.tool_timing =
         Some(ToolTiming { dispatch_started_at, execution_started_at, execution_completed_at: now, postprocess_started_at: now, result_completed_at: now });
     Executed { message, failed: false, ..Executed::error(call_id, String::new()) }
@@ -1793,6 +1878,18 @@ async fn background_result(outcome: ToolOutcome, tool: &str, artifacts: Option<&
     }
     let text = crate::message::content_text(&content);
     if failed { Err(text) } else { Ok(Some(TaskResult::Content(text))) }
+}
+
+/// A result that told how a background call ended (a media job's `status`, its `cancel`) is that task's completion: the table
+/// does not announce it again and its notice wakes no wait.
+fn settle_told_task(env: &CallEnv, meta: Option<&JsonValue>) {
+    let Some(background) = &env.tool_env.background else { return };
+    let Some(meta) = meta.filter(|meta| meta.get("code").and_then(JsonValue::as_str) == Some("task-completion")) else { return };
+    let Some(task_id) = meta.get("executionId").and_then(JsonValue::as_str) else { return };
+    background.calls.told(task_id);
+    if let Some(wake) = &background.wake {
+        wake.clear_notification(&env.tool_env.thread_id, task_id);
+    }
 }
 
 /// A tool's returned output as the call's answer.
@@ -1829,6 +1926,7 @@ async fn completed(
     message.ui_diff = output.meta.as_ref().and_then(|m| m.get("uiDiff")).and_then(|d| d.as_str()).map(str::to_owned);
     // A meta that names a `code` is the result's `toolMeta`; the other metas (`uiDiff`, telemetry) are not.
     message.tool_meta = output.meta.as_ref().filter(|m| m.get("code").and_then(|c| c.as_str()).is_some_and(|c| !c.is_empty())).cloned();
+    settle_told_task(env, message.tool_meta.as_ref());
     Executed {
         message,
         failed,

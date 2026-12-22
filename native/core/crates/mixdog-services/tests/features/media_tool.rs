@@ -7,8 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_api::domain::tool::{BackgroundAsk, CallBackground, CallOptions, SurfaceKind, ToolPart};
+use mixdog_protocol::ThreadId;
 use mixdog_services::media::MediaFailure;
 use mixdog_services::media::tool::{GalleryCall, MediaGraph, MediaToolService};
+use mixdog_tools::orch::service::{ServiceCall, ToolService};
+use mixdog_tools::orch::util::PortError;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -455,6 +460,190 @@ async fn a_generate_call_whose_start_never_answers_ends_within_its_bound() {
     assert_eq!(body["code"], "MEDIA_TIMEOUT", "{body}");
     assert!(began.elapsed() <= Duration::from_secs(180), "{:?}", began.elapsed());
     assert!(r.started().is_empty(), "nothing was started");
+}
+
+// ---- generate: on in the background ----
+
+/// A call as the turn's tool makes it in `session` with its way to the background: the reply, the task whose end it told, and
+/// whether it failed.
+async fn answer(tool: &MediaToolService, r: &Rig, session: &str, args: Value, background: &CallBackground) -> (Value, Option<Value>, bool) {
+    let cwd = AbsPath::new(r.dir.path().to_path_buf()).unwrap();
+    let (thread, cancel) = (ThreadId::from(session), CancellationToken::new());
+    let call = ServiceCall { thread: &thread, surface: SurfaceKind::Lead, cwd: &cwd, args: &args, cancel: &cancel };
+    let options = CallOptions { background: Some(background.clone()), ..CallOptions::default() };
+    match tool.answer(call, &options).await {
+        Ok(output) => {
+            let [ToolPart::Text(text)] = output.parts.as_slice() else { panic!("one text") };
+            (serde_json::from_str(text).unwrap(), output.meta, false)
+        }
+        Err(PortError::Failed { message, .. }) => (serde_json::from_str(&message).unwrap(), None, true),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A graph whose job `j1` runs until a test says how it ended, and whose saved picture is a PNG.
+fn running_job() -> Rig {
+    let r = rig();
+    *r.graph.original.lock().unwrap() = Some(r.source_file("a.png", b"PNGDATA"));
+    r.job("j1", vec![json!({"id": "j1", "status": "running", "kind": "image"})]);
+    r
+}
+
+fn end(r: &Rig, status: &str) {
+    r.job("j1", vec![json!({"id": "j1", "status": status, "kind": "image", "assetId": (status == "done").then_some("a1"), "error": "upstream said no"})]);
+}
+
+fn draw(extra: Value) -> Value {
+    let mut args = json!({"action": "generate", "kind": "image", "prompt": "p", "path": "out/pic"});
+    args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    args
+}
+
+/// Hours later the call still answers with what it would have in the foreground, its file written.
+#[tokio::test(start_paused = true)]
+async fn a_generation_past_its_wait_asks_for_the_background_and_runs_on() {
+    for (extra, asks, after) in [(json!({}), BackgroundAsk::WaitOver, 180), (json!({"wait": false}), BackgroundAsk::AtOnce, 0)] {
+        let r = running_job();
+        let (tool, background) = (timed(&r), CallBackground::default());
+        let began = mixdog_rt::time::Instant::now();
+        let later = async {
+            assert_eq!(background.asked().await, asks);
+            assert_eq!(began.elapsed().as_secs(), after);
+            let under_way: Value = serde_json::from_str(&background.under_way()).unwrap();
+            assert_eq!(
+                (under_way["job"].as_str(), under_way["status"].as_str(), under_way["lane"].as_str()),
+                (Some("j1"), Some("running"), Some("openai-oauth"))
+            );
+            assert!(under_way.get("nextAction").is_none(), "{under_way}");
+            background.handed_on("task_call_1");
+            mixdog_rt::time::sleep(Duration::from_secs(3 * 3600)).await;
+            end(&r, "done");
+        };
+        let ((body, _, failed), ()) = tokio::join!(answer(&tool, &r, "s", draw(extra), &background), later);
+        assert!(!failed, "{body}");
+        let output = r.dir.path().join("out").join("pic.png");
+        assert_eq!(std::fs::read(&output).unwrap(), b"PNGDATA");
+        assert_eq!(body["output"], output.to_string_lossy().as_ref());
+        assert_eq!(
+            (body["status"].as_str(), body["kind"].as_str(), body["model"].as_str(), body["assetId"].as_str()),
+            (Some("done"), Some("image"), Some("gpt-image-2"), Some("a1"))
+        );
+        assert!(r.graph.canceled.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_generation_that_fails_in_the_background_says_why() {
+    let r = running_job();
+    let (tool, background) = (timed(&r), CallBackground::default());
+    let later = async {
+        background.asked().await;
+        background.handed_on("task_call_1");
+        end(&r, "failed");
+    };
+    let ((body, _, failed), ()) = tokio::join!(answer(&tool, &r, "s", draw(json!({"wait": false})), &background), later);
+    assert!(failed);
+    assert_eq!(
+        (body["error"].as_str(), body["job"].as_str(), body["kind"].as_str()),
+        (Some("generation failed on openai-oauth/gpt-image-2: upstream said no"), Some("j1"), Some("image"))
+    );
+}
+
+/// A `status` that finds a background generation ended answers as the call does, its file written once, and carries the task's
+/// completion: the session then drops the notification. While it runs, or from another session, it tells no end.
+#[tokio::test(start_paused = true)]
+async fn a_status_that_finds_a_background_generation_ended_is_its_announcement() {
+    let r = running_job();
+    let (tool, background, own) = (timed(&r), CallBackground::default(), CallBackground::default());
+    let status = |session: &'static str, extra: Value| {
+        let mut args = json!({"action": "status", "job": "j1"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        answer(&tool, &r, session, args, &own)
+    };
+    let asked = async {
+        background.asked().await;
+        background.handed_on("task_call_1");
+        let (running, told, _) = status("s", json!({})).await;
+        assert_eq!((running["status"].as_str(), told), (Some("running"), None));
+        end(&r, "done");
+        let completed = Some(json!({"code": "task-completion", "executionId": "task_call_1", "status": "completed"}));
+        let output = r.dir.path().join("out").join("pic.png");
+        let (ended, told, _) = status("s", json!({})).await;
+        assert_eq!((ended["output"].as_str(), &told), (Some(output.to_string_lossy().as_ref()), &completed));
+        assert!(background.is_told(), "the task's own end is not announced beside the answer");
+        let (again, told, failed) = status("s", json!({"path": "out/pic"})).await;
+        assert!(!failed, "the call wrote that file: {again}");
+        assert_eq!(told, completed);
+        let (other, told, _) = status("other", json!({})).await;
+        assert_eq!((other["status"].as_str(), told), (Some("done"), None));
+    };
+    let ((body, _, failed), ()) = tokio::join!(answer(&tool, &r, "s", draw(json!({"wait": false})), &background), asked);
+    assert!(!failed, "{body}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_of_a_background_generations_job_is_its_announcement() {
+    let r = running_job();
+    let (tool, background, own) = (timed(&r), CallBackground::default(), CallBackground::default());
+    let cancel = async {
+        background.asked().await;
+        background.handed_on("task_call_1");
+        *r.graph.cancel_answer.lock().unwrap() = Some(json!({"id": "j1", "canceled": false, "error": "the record is locked"}));
+        let (body, told, _) = answer(&tool, &r, "s", json!({"action": "cancel", "job": "j1"}), &own).await;
+        assert_eq!((&body["canceled"], told, background.is_told()), (&json!(false), None, false), "the task still announces its end");
+        let (body, told, _) = answer(&tool, &r, "s", json!({"action": "cancel", "job": "j1"}), &own).await;
+        assert!(background.is_told(), "the task's own end is not announced beside the answer");
+        assert_eq!(body["canceled"], true);
+        assert_eq!(told, Some(json!({"code": "task-completion", "executionId": "task_call_1", "status": "cancelled"})));
+        end(&r, "canceled");
+    };
+    let ((body, _, failed), ()) = tokio::join!(answer(&tool, &r, "s", draw(json!({"wait": false})), &background), cancel);
+    assert!(failed, "{body}");
+}
+
+/// The path a running generation will write is taken from the start: a second generation to it is refused before anything is
+/// paid for, whatever way the path is written, unless it may overwrite the file. The first one's end frees the path.
+#[tokio::test(start_paused = true)]
+async fn a_generation_to_a_path_a_running_one_will_write_is_refused_before_it_starts() {
+    let r = running_job();
+    let (tool, background) = (timed(&r), CallBackground::default());
+    let start = async |args: Value| {
+        let envelope = tool.execute(&args, r.dir.path(), "other", &CancellationToken::new()).await;
+        let body: Value = serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap();
+        (body["code"].as_str().map(str::to_owned), r.started().len())
+    };
+    let meanwhile = async {
+        background.asked().await;
+        for path in ["out/pic", "out/../out/pic.png"] {
+            assert_eq!(start(draw(json!({"path": path, "wait": false}))).await, (Some("MEDIA_TARGET_EXISTS".to_owned()), 1), "{path}");
+        }
+        assert_eq!(start(draw(json!({"path": "out/other", "wait": false}))).await, (None, 2));
+        assert_eq!(start(draw(json!({"overwrite": true, "wait": false}))).await, (None, 3));
+        end(&r, "done");
+    };
+    let ((body, _, failed), ()) = tokio::join!(answer(&tool, &r, "s", draw(json!({"wait": false})), &background), meanwhile);
+    assert!(!failed, "{body}");
+    assert_eq!(start(draw(json!({"wait": false}))).await, (None, 4));
+}
+
+/// A call that ends because the process does, stopped or dropped, cancels no job: by its record the next process collects the
+/// result that may be paid for.
+#[tokio::test]
+async fn a_call_that_ends_with_the_process_leaves_its_job() {
+    let r = running_job();
+    let tool = timed(&r).with_closing(|| true);
+    let stop = CancellationToken::new();
+    let request = json!({"action": "generate", "kind": "image", "prompt": "p"});
+    let mut dropped = Box::pin(tool.execute(&request, r.dir.path(), "s", &stop));
+    tokio::select! {
+        _ = r.graph.job_started.notified() => {}
+        _ = &mut dropped => panic!("generation should still be waiting for the job"),
+    }
+    stop.cancel();
+    drop(dropped);
+    let stopped = tool.execute(&request, r.dir.path(), "s", &stop).await;
+    assert_eq!(stopped["isError"], json!(true), "{stopped}");
+    assert!(r.graph.canceled.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

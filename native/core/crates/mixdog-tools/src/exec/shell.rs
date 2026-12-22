@@ -20,6 +20,7 @@ use mixdog_core_api::domain::process::ProcessExit;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
 use mixdog_core_api::domain::process::SpawnRequest;
+use mixdog_core_api::domain::tool::BackgroundAsk;
 use mixdog_core_api::domain::tool::ProgressSink;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
@@ -144,9 +145,14 @@ fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
     format!("{verb}; still running. {BACKGROUND_GUIDANCE}")
 }
 
-/// What a call moved to the background by new user input after `elapsed_ms` says of it.
-pub fn user_input_background_message(elapsed_ms: u64) -> String {
-    background_message(PromotionReason::Input, elapsed_ms)
+/// What a call moved to the background after `elapsed_ms` says of it: on its own `ask`, or by new user input (`None`).
+pub fn call_background_message(ask: Option<BackgroundAsk>, elapsed_ms: u64) -> String {
+    let reason = match ask {
+        None => PromotionReason::Input,
+        Some(BackgroundAsk::AtOnce) => PromotionReason::Background,
+        Some(BackgroundAsk::WaitOver) => PromotionReason::Threshold,
+    };
+    background_message(reason, elapsed_ms)
 }
 
 #[derive(Deserialize)]

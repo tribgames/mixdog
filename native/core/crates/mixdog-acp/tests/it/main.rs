@@ -1620,6 +1620,48 @@ impl Tool for Slow {
     }
 }
 
+/// The session's `media` tool, whose generation runs until the test lets it end: it asks to go on in the background once the
+/// test says its own wait is over, and tells the test that its call was stopped.
+struct Generation {
+    spec: ToolSpec,
+    ran: Ran,
+    release: Arc<tokio::sync::Semaphore>,
+    wait_over: CancellationToken,
+    stopped: CancellationToken,
+}
+
+#[async_trait]
+impl Tool for Generation {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    async fn call(&self, ctx: &ToolContext, arguments: Value) -> ToolOutcome {
+        struct Stopped(CancellationToken, CancellationToken);
+        impl Drop for Stopped {
+            fn drop(&mut self) {
+                if self.0.is_cancelled() {
+                    self.1.cancel();
+                }
+            }
+        }
+        let _stopped = Stopped(ctx.cancel.clone(), self.stopped.clone());
+        self.ran.lock().unwrap().push((ctx.thread_id.clone(), self.spec.name.to_string(), arguments.clone()));
+        let asks = async {
+            self.wait_over.cancelled().await;
+            if let Some(background) = &ctx.options.background {
+                background.go_on(mixdog_core_api::domain::tool::BackgroundAsk::WaitOver);
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            permit = self.release.acquire() => permit.expect("the test's release").forget(),
+            () = asks => {}
+        }
+        Ok(ToolOutput { parts: vec![ToolPart::Text(format!("media ended with {arguments}"))], ..ToolOutput::default() })
+    }
+}
+
 /// Where the shell runtime of the test's session publishes its job strips: nowhere.
 struct NoStrips;
 
@@ -1796,8 +1838,10 @@ struct Tools {
     board: JobBoard,
     /// Where the board delivers the calls that ended.
     delivered: Arc<Delivered>,
-    /// Lets a call of [`SLOW`] end.
+    /// Lets a call of [`SLOW`] or a [`Generation`] end.
     release: Arc<tokio::sync::Semaphore>,
+    /// Ends the [`Generation`]s' own wait, and tells that one was stopped.
+    generation: (CancellationToken, CancellationToken),
     /// The session's requests define [`DEFERRED_TOOL`] too, as once a fold of its prompt took the tool in.
     lists_deferred: Arc<AtomicBool>,
     /// The next reading of the session's tools never ends, and `listing_held` tells it began.
@@ -1819,6 +1863,9 @@ impl Tools {
             DIRECT_TOOLS.iter().chain(&[DEFERRED_TOOL]).map(|name| Arc::new(Echo { spec: spec(name), ran: ran.clone() }) as Arc<dyn Tool>).collect();
         set.push(Arc::new(Slow { spec: spec(SLOW), ran: ran.clone(), release: release.clone() }));
         set.push(Arc::new(Slow { spec: spec("ask_user"), ran: ran.clone(), release: release.clone() }));
+        let generation = (CancellationToken::new(), CancellationToken::new());
+        let (wait_over, stopped) = generation.clone();
+        set.push(Arc::new(Generation { spec: spec("media"), ran: ran.clone(), release: release.clone(), wait_over, stopped }));
         set.push(Arc::new(task_tool(logs.path(), &board)));
         set.push(Arc::new(LoadTool::new(pool.clone())));
         set.push(Arc::new(CallTool::new(pool.clone(), pool)));
@@ -1830,6 +1877,7 @@ impl Tools {
             board,
             delivered,
             release,
+            generation,
             lists_deferred: Arc::default(),
             holds_listing: Arc::default(),
             listing_held: CancellationToken::new(),
@@ -1875,7 +1923,7 @@ impl Tools {
                 deadline_of: None,
                 notify: None,
                 review: None,
-                background: None,
+                background: Some(mixdog_agent::tools::ToolBackground { wake: None, calls: self.board.clone() }),
             },
             gate,
             hooks: Some(Arc::new(Witness(self.seen.clone()))),
@@ -1890,6 +1938,7 @@ impl Tools {
             failures: None,
             repeat: Default::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: None,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { rowsOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { transcriptArtifacts } from './transcript-artifacts.ts';
 import { ToolActivityGroup } from './transcript-tool-ui.tsx';
 import { MarkdownOpenFileContext, MarkdownProjectContext } from './MarkdownLink.tsx';
@@ -40,6 +41,48 @@ test('completed media and Office outputs become deduplicated artifacts, includin
     ]
   );
   assert.deepEqual(transcriptArtifacts(JSON.parse(JSON.stringify(items))), transcriptArtifacts(items));
+});
+
+const report = (result, extra = {}) => ({
+  kind: 'tool',
+  name: 'task',
+  args: { type: 'result', status: 'completed', task_id: 'task_call_1', surface: 'tool', tool: 'media' },
+  result: JSON.stringify(result),
+  ...extra,
+});
+
+test('a generation that ended in the background shows its result on the report card, as its call would have', () => {
+  const failure = { ok: false, action: 'generate', error: 'generation failed on xai/grok: no' };
+  assert.deepEqual(
+    transcriptArtifacts([
+      report({ ok: true, status: 'done', kind: 'image', output: 'C:/work/a.png', assetId: 'a' }),
+      report({ ok: true, status: 'done', kind: 'video', assetId: 'b', options: { aspectRatio: '16:9' } }),
+      report({ ok: true, status: 'done', kind: 'audio', assetId: 'c' }),
+      report(failure, { isError: true }),
+      { ...report({ ok: true, status: 'done', assetId: 'd' }), args: { type: 'result', tool: 'web_fetch' } },
+    ]).map(({ kind, name, aspect }) => ({ kind, name, aspect })),
+    [
+      { kind: 'image', name: 'a.png', aspect: undefined },
+      { kind: 'video', name: 'b', aspect: 16 / 9 },
+      { kind: 'audio', name: 'c', aspect: undefined },
+    ]
+  );
+});
+
+test('a generation that ended while its session was unloaded shows its picture too', () => {
+  const result = JSON.stringify({ ok: true, status: 'done', kind: 'image', output: 'C:/work/a.png', assetId: 'a' });
+  const text = `<task-notification>\n<task-id>task_call_1</task-id>\n<status>completed</status>\n<summary>Tool call "media" completed</summary>\n<result>\n${result}\n</result>\n</task-notification>`;
+  const stored = {
+    type: 'userMessage',
+    id: 'u1',
+    content: [{ type: 'text', text }],
+    details: { source: 'task-notification' },
+    meta: { ext: { execution: { id: 'task_call_1', surface: 'tool', status: 'completed' } } },
+  };
+  assert.deepEqual(
+    transcriptArtifacts(rowsOf(stored)).map(({ kind, name }) => ({ kind, name })),
+    [{ kind: 'image', name: 'a.png' }]
+  );
 });
 
 test('SVG files written by edit and apply_patch become image artifacts; failed, deleted and other files do not', () => {

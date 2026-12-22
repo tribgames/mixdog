@@ -3526,6 +3526,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     let thread = mixdog_core_api::ids::ThreadId::from(session);
                     async move { callers.user_attends(&thread).await }
                 }
+            })
+            // A confirmed stop cancels the running work before the stop's own steps request the close.
+            .with_closing({
+                let (closing, lifecycle) = (close_requested.clone(), late_lifecycle.clone());
+                move || closing.is_cancelled() || lifecycle.cancels().is_aborting()
             }),
         ),
         tidy: Arc::new(mixdog_services::tidy::front::TidyToolService(mixdog_services::tidy::tool::TidyTool::new(
@@ -6380,11 +6385,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         )),
     ));
     let _ = live_view_slot.set(Arc::downgrade(&live_view));
+    live_view.follow_presence(built_remote.registry.clone());
     browser_input.bind(Arc::new(crate::live_view::LiveInputGate(Arc::downgrade(&live_view))));
     visualize_panes
         .bind_push(Arc::new(crate::domain_seams::remote::VisualizeNotifications { notifier: b.notifier.clone(), registry: built_remote.registry.clone() }));
     builder.register(live_view.clone())?;
-    live_view.follow_presence(built_remote.registry.clone());
     // The phone's whole-PC screen control (compose_screen): its access, displays, input, pill and quit step; the live view asks it for the picker's displays and grants it each paired connection.
     let screens = crate::compose_screen::compose_screen(crate::compose_screen::ScreenInputs {
         host: b.host.clone(),

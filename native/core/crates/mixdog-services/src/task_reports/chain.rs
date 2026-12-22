@@ -10,7 +10,7 @@ use mixdog_tools::exec::checked_in_job;
 use serde_json::{Map, Value};
 
 const STARTING_AGENT_CALLS: [&str; 2] = ["spawn", "send"];
-/// The `toolMeta` code of a shell result whose job went to the background.
+/// The `toolMeta` code of a result whose work went to the background: a shell job, or the call of another tool.
 const SHELL_REPORT: &str = "shell-report";
 
 fn interrupted(text: &str) -> bool {
@@ -244,7 +244,7 @@ pub struct Chain {
     pub last: String,
     /// Every turn of the chain that recorded its end, oldest first; when it is `ambiguous`, those that may be its too.
     pub answers: Vec<Answer>,
-    /// The agent tasks and the background shell jobs the chain's turns started.
+    /// The agent tasks, background shell jobs and background tool calls the chain's turns started.
     pub task_ids: HashSet<String>,
     pub busy_is_others: bool,
 }
@@ -536,7 +536,7 @@ pub struct Pending {
     pub agent_task_owners: HashSet<String>,
     pub working: HashSet<String>,
     pub agent_tasks: Vec<AgentTask>,
-    /// The shell jobs whose work still holds the session's turn loop: running, or their completion on its way or queued.
+    /// The shell jobs and background tool calls whose work still holds the session's turn loop: running, or their completion on its way or queued.
     pub shell_held: HashSet<String>,
 }
 

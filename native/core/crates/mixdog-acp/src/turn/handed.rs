@@ -208,6 +208,7 @@ impl Reply<'_> {
             attachments: self.context.attachments.clone(),
             cwd: self.cwd.clone(),
             stop: self.stop.clone(),
+            taken_over: self.taken_over.clone(),
             release: self.release.clone(),
             ended: self.launched.clone(),
             fit: self.context.fit.clone(),
@@ -300,6 +301,9 @@ impl Reply<'_> {
         end: &CancellationToken,
         rows: &mut tokio::sync::mpsc::UnboundedReceiver<LaunchedResult>,
     ) {
+        if self.context.calls.as_ref().is_some_and(|calls| calls.taken_over()) {
+            self.taken_over.cancel();
+        }
         end.cancel();
         self.join_launches().await;
         while let Ok(finished) = rows.try_recv() {

@@ -27,6 +27,7 @@ export {
   isTranscriptSkillToolName,
   reportedToolName,
 } from '../shared/tool-execution-contract.mjs';
+export { parseTaskNotification } from '../shared/task-notification-envelope.mjs';
 export { toolCallDisplayIdentity } from './tool-primitives.mjs';
 export { toolResultTerminalStatus } from './tool-status.mjs';
 export { summarizeToolResult } from './tool-result-summary.mjs';

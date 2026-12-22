@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_api::domain::tool::CallOptions;
 use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
@@ -66,6 +67,11 @@ pub trait ToolService: Send + Sync {
 
     /// The reply parts; a refusal or failure is a typed [`PortError`] with the existing text.
     async fn call(&self, call: ServiceCall<'_>) -> Result<Vec<ToolPart>, PortError>;
+
+    /// [`Self::call`] as the turn's tool answers, for a service that reads the call's options or answers more than parts.
+    async fn answer(&self, call: ServiceCall<'_>, _options: &CallOptions) -> Result<ToolOutput, PortError> {
+        Ok(ToolOutput { parts: self.call(call).await?, ..ToolOutput::default() })
+    }
 }
 
 pub struct ServiceTool {
@@ -149,8 +155,8 @@ impl Tool for ServiceTool {
             reject_unknown_fields(&args, &self.spec.input_schema, &self.spec.name)?;
         }
         let call = ServiceCall { thread: &ctx.thread_id, surface: ctx.surface, cwd: &ctx.cwd, args: &args, cancel: &ctx.cancel };
-        let work = with_call_approvals(CallApprovals { gate: ctx.approvals.clone(), call_id: ctx.call_id.clone() }, self.service.call(call));
-        let parts = if self.service.settles_cancellation(&args) {
+        let work = with_call_approvals(CallApprovals { gate: ctx.approvals.clone(), call_id: ctx.call_id.clone() }, self.service.answer(call, &ctx.options));
+        let output = if self.service.settles_cancellation(&args) {
             work.await?
         } else {
             tokio::select! {
@@ -159,6 +165,6 @@ impl Tool for ServiceTool {
                 r = work => r?,
             }
         };
-        Ok(ToolOutput { parts, ..ToolOutput::default() })
+        Ok(output)
     }
 }

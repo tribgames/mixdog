@@ -172,7 +172,9 @@ fn cancel_running_cancels_only_the_named_work_and_a_finished_one_is_forgotten() 
     let _tb = f.cancel.track(2, b.clone());
     let tc = f.cancel.track(3, c.clone());
     drop(tc);
+    assert!(!f.cancel.is_aborting());
     f.core.cancel_running(&[work(1), work(3)]);
+    assert!(f.cancel.is_aborting(), "work that learns of its cancel must learn that the core ends");
     assert!(a.is_cancelled());
     assert!(!b.is_cancelled());
     assert!(!c.is_cancelled(), "a unit of work that finished is no longer tracked");

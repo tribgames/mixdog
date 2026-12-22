@@ -1,7 +1,7 @@
 {
   "name": "media",
   "title": "Mixdog Media Studio",
-  "description": "Make, edit, manage image/video/audio on signed-in Media Studio lanes; results join the gallery. Load image/video skill first. generate waits unless wait:false; still running at the wait limit returns job and nextAction (job continues).",
+  "description": "Make, edit, manage image/video/audio on signed-in Media Studio lanes; results join the gallery. Load image/video skill first. generate waits unless wait:false; a long one goes on in the background (running is no failure) and its result arrives on its own: never poll.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -180,7 +180,7 @@
       },
       "wait": {
         "type": "boolean",
-        "description": "generate: false returns job immediately."
+        "description": "generate: false runs it in the background."
       },
       "job": {
         "type": "string",

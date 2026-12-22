@@ -73,6 +73,11 @@ pub trait MediaFrameSource: Send {
     /// source has, with `seq` still increasing. A frame is taken from the
     /// source only in the poll that returns it.
     async fn next_frame(&mut self) -> Result<Option<VideoFrame>, MediaError>;
+    /// The source looks at its picture all the time and hands over only one that differs from the last: while none comes, the last one
+    /// still stands, and what is left to do for it (sharpening, repeating) is the encoder's.
+    fn only_changes(&self) -> bool {
+        false
+    }
 }
 
 /// The only codec the core encodes.

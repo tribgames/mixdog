@@ -71,7 +71,7 @@ pub use jobs::most_significant_duration;
 pub use jobs::signal_name;
 pub use shell::ForeignShellTool;
 pub use shell::ShellTool;
-pub use shell::user_input_background_message;
+pub use shell::call_background_message;
 pub use shell_control::ShellControl;
 pub use shell_control::StoppableJob;
 pub use task::AgentTaskCancellation;

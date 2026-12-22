@@ -709,7 +709,7 @@ impl SessionActor {
             // way. The abort's text is the takeover's own: a tool call it cuts short reads that, not a Stop's cancellation.
             let abort = mixdog_agent::cancel::Abort {
                 message: mixdog_agent::cancel::session_closed(self.id.as_str(), TAKEOVER_ABORT),
-                reason: mixdog_agent::interrupt::AbortReason::from_name("interrupt"),
+                reason: mixdog_agent::interrupt::AbortReason::TakenOver,
             };
             if !self.cell.abort_first(turn, &abort).unwrap_or(false) {
                 return false;

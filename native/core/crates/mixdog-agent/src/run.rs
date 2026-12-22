@@ -626,6 +626,8 @@ pub struct Run {
     pub(crate) computer_coordinate_space: Option<mixdog_core_api::domain::computer::CoordinateSpace>,
     /// Handed calls from non-steerable outside agents ignore queued `UserInput` wakes on passive tool waits.
     pub(crate) ignore_user_input_wake: bool,
+    /// The way to the background of the one handed call the run makes, which its caller holds too.
+    pub(crate) background: Option<mixdog_core_api::domain::tool::CallBackground>,
     /// Concrete model id last reported by [`StreamEvent::ServedModel`] on the active attempt/turn (e.g. a Devin router assignment).
     pub(crate) served_model: Option<String>,
     /// The session's provider state as the run last saw it: the host's value at
@@ -796,6 +798,7 @@ impl Run {
             response_number: crate::batch::next_response(),
             computer_coordinate_space: None,
             ignore_user_input_wake: false,
+            background: None,
             served_model: None,
             skipped_fallbacks: Vec::new(),
         }

@@ -241,6 +241,7 @@ async fn a_file_backed_tool_image_reaches_an_image_capable_agent_and_omits_for_a
             failures: None,
             repeat: Default::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: None,
@@ -367,6 +368,46 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     let got = completed_text(&end);
     assert!(got.starts_with(&format!("result:background task\ntask_id: {task}\nsurface: tool\ntool: {SLOW}\nstatus: completed\n")), "{got}");
     assert!(got.ends_with(r#"slow ended with {"step":1}"#), "{got}");
+}
+
+/// A generation that outlasts the agent's deadline for it goes on as one task whoever asks for that first, the agent's deadline
+/// or, later, the tool's own wait: its end is delivered once, with its result, and a cancel of the task stops the generation.
+#[tokio::test]
+async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_its_cancel_stops_it() {
+    for cancels in [false, true] {
+        let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+        let call = r#"tool media {"action":"generate","kind":"image","prompt":"a red fox"}"#;
+        let end = tools.prompt_past_the_deadline(&world, &Surface::default(), call).await;
+        let told = completed_text(&end);
+        let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).unwrap_or_else(|| panic!("no task: {told}")).to_owned();
+        let (wait_over, stopped) = &tools.generation;
+        wait_over.cancel();
+        let again = tools.prompt(&world, &Surface::default(), call).await;
+        assert_eq!(completed_text(&again), format!("result:{}", mixdog_acp::mcp::kept_again("media", &task)));
+        if cancels {
+            tools.prompt(&world, &Surface::default(), &format!(r#"tool task {{"action":"cancel","task_id":"{task}"}}"#)).await;
+            within("the generation's stop", stopped.cancelled()).await;
+        } else {
+            tools.release.add_permits(1);
+        }
+        within("the task's end", tools.board.wait_terminal(&task)).await;
+        let listed = AgentTasks::list(&tools.board, &thread());
+        let [row] = listed.as_slice() else { panic!("one task: {listed:?}") };
+        assert_eq!((row.operation.as_str(), row.status.as_str()), ("media", if cancels { "cancelled" } else { "completed" }));
+        if !cancels {
+            within("the delivery", async {
+                while tools.delivered.0.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            let delivered = tools.delivered.0.lock().unwrap().clone();
+            let [(_, _, of, _, notification)] = delivered.as_slice() else { panic!("one notice: {delivered:?}") };
+            assert_eq!(of, &task);
+            assert!(notification.contains("media ended with "), "{notification}");
+            assert!(!stopped.is_cancelled(), "the generation was stopped");
+        }
+    }
 }
 
 /// When `ask_user` hits `mcp_call_deadline` and hands off to a background task, its provisional tool row carries

@@ -72,6 +72,9 @@ export function isTranscriptHiddenToolItem(item: { name?: unknown; result?: unkn
 export function isTranscriptSkillToolName(name: unknown): boolean;
 export function isQuestionToolName(name: unknown): boolean;
 export function reportedToolName(name: unknown, args: unknown): string;
+export function parseTaskNotification(
+  text: unknown
+): { taskId: string; tag: string; status: string; summary: string; result: string; error: string } | null;
 export function toolCallDisplayIdentity(
   name: unknown,
   args: unknown

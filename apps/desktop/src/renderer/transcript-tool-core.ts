@@ -438,6 +438,20 @@ export function desktopToolActivityCategory(rawName: unknown, rawArgs: unknown):
   return String(classifyToolCategory(modeledName, surface.args) || 'Other');
 }
 
+/** The report card of a generation that ended in the background as the call it reports, by the kind, file and options its
+ *  result names; any other row as it is. */
+export function reportedGeneration(item: TranscriptItem): TranscriptItem {
+  if (reportedToolName(item.name, item.args) !== 'media') return item;
+  let result: Record<string, unknown> | null = null;
+  try {
+    result = asRecord(JSON.parse(String(item.result ?? '').replace(/^Error:\s*/, '')));
+  } catch {
+    // A call that ended before its job started has a sentence for its result.
+  }
+  const args = { action: 'generate', kind: result?.kind, path: result?.output, options: result?.options };
+  return { ...item, name: 'media', args };
+}
+
 /** `generate_image` / `generate_video` name a generation like `generate` with a
  *  kind; the shared unit table would count them as a media status check. */
 function mediaGenerateArgs(surface: { normalizedName: string; args: unknown }): unknown {
@@ -923,7 +937,8 @@ function summaryEntryPhrase(entry: SummaryEntry): string {
  *  outcome: failures and stops show on the calls' own rows. */
 export function toolActivitySummaryParts(items: readonly TranscriptItem[]) {
   const groups = new Map<string, SummaryEntry>();
-  for (const item of flattenedToolActivityItems(items)) {
+  for (const row of flattenedToolActivityItems(items)) {
+    const item = reportedGeneration(row);
     const unit = desktopToolActivityUnit(item.name, item.args, Boolean(toolOutputBasics(item).described));
     const unitKey = summaryUnitKey(unit.unitKey);
     let entry = groups.get(unitKey);

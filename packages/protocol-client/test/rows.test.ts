@@ -723,6 +723,40 @@ test("a stored batch's shell check-in keeps the check-in status its delivery car
   );
 });
 
+/** The row an unloaded session keeps of a background tool call's end: the notification as it was queued. */
+const callEnded = (status: string, text: string): Obj => ({
+  type: 'userMessage',
+  id: 'u1',
+  content: [{ type: 'text', text }],
+  details: { source: 'task-notification', consumedExecutionIds: ['task_call_1'] },
+  meta: { at: 5, ext: { execution: { id: 'task_call_1', surface: 'tool', status } } },
+});
+
+test('a tool call that ended while its session was unloaded shows the card one that ended while loaded shows', () => {
+  const picture = JSON.stringify({ ok: true, status: 'done', kind: 'image', output: 'C:/work/a.png', assetId: 'a' });
+  const text = envelope('task_call_1', 'completed', 'Tool call "media" completed', picture);
+  const args = { type: 'result', status: 'completed', task_id: 'task_call_1', surface: 'tool' };
+  const [row] = rowsOf(callEnded('completed', text));
+  assert.deepEqual(
+    [row?.name, row?.args, row?.result, row?.rawResult, row?.isError],
+    ['task', { ...args, tool: 'media' }, picture, text, false]
+  );
+
+  const failure = `Error: {"ok":false,"error":"no"}`;
+  const failedText = envelope('task_call_1', 'failed', 'Tool call "media" failed').replace(
+    '\n</task-notification>',
+    `\n<error>${failure}</error>\n</task-notification>`
+  );
+  const [failed] = rowsOf(callEnded('failed', failedText));
+  assert.deepEqual(
+    [failed?.name, failed?.args, failed?.result, failed?.isError],
+    ['task', { ...args, status: 'failed', error: failure, tool: 'media' }, failure, true]
+  );
+
+  const [search] = rowsOf(callEnded('completed', envelope('task_call_1', 'completed', 'Tool call "web_search" completed', 'hits')));
+  assert.deepEqual([search?.name, search?.result], ['web_search', 'hits']);
+});
+
 test('a batch row whose entries cannot all be located stays one card; a single completion is never split', () => {
   assert.equal(rowsOf(batchItem({ consumedExecutionIds: ['t-ok', null, 't-sh'] })).length, 1);
   assert.equal(rowsOf(batchItem({ consumedExecutionIds: ['t-ok', 'restart:t-bad', 't-sh'] })).length, 1);

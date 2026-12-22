@@ -1014,8 +1014,11 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
     // The turn's tools publish each edit's card diff to the turn's review, and the agent edits with tools of its own:
     // the baseline is taken over the turn's workspace before either runs.
     tool_env.review = Some(review.api());
-    // An outside agent's calls go on in the background by the agent session's own hand-off, never on new user input.
-    tool_env.background = None;
+    // An outside agent's calls go on in the background by the agent session's own hand-off or by their own ask, never on new
+    // user input.
+    if let Some(background) = &mut tool_env.background {
+        background.wake = None;
+    }
     review.start(&worktree);
     let prompts_turn = agents.prompts(&input_body);
     let (input_body, retried) = if !already_carried && taken_over.is_none() && prompts_turn {
@@ -1139,6 +1142,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             failures: failures.clone(),
             repeat,
             cancel: cancel.clone(),
+            signal: Some(signal.clone()),
             slot,
             asks: Some(asks),
             limits,

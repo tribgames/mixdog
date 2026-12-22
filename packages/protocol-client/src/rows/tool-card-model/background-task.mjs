@@ -6,7 +6,7 @@ import { parseTaskNotification } from '../../shared/task-notification-envelope.m
 
 // Surfaces whose background task renders as a Shell job.
 const SHELL_TASK_SURFACES = new Set(['shell', 'bash', 'bash_session', 'shell_command', 'task']);
-const BACKGROUND_TASK_TOOL_NAMES = new Set(['web_search', 'web_fetch', 'explore', ...SHELL_TASK_SURFACES]);
+const BACKGROUND_TASK_TOOL_NAMES = new Set(['web_search', 'web_fetch', 'explore', 'media', ...SHELL_TASK_SURFACES]);
 
 export function isBackgroundTaskTool(normalizedName) {
   return BACKGROUND_TASK_TOOL_NAMES.has(String(normalizedName || '').toLowerCase());
@@ -108,11 +108,12 @@ export function backgroundTaskElapsed(meta = {}, fallback = '', format = formatE
   return fallback || '';
 }
 
-// The tools whose call new user input moves to the background, as their own cards name them.
+// The tools whose call can go on in the background, as their own cards name them.
 const BACKGROUND_CALL_DISPLAY_NAMES = new Map([
   ['web_search', 'Web Search'],
   ['web_fetch', 'Fetch'],
   ['explore', 'Explore'],
+  ['media', 'Media'],
 ]);
 
 function backgroundTaskDisplayName(normalizedName, meta = {}) {

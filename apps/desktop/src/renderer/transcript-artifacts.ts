@@ -4,6 +4,7 @@ import {
   desktopToolActivityCategory,
   desktopToolActivitySurface,
   flattenedToolActivityItems,
+  reportedGeneration,
   toolItemDone,
 } from './transcript-tool-core';
 import { toolActivityFirstText } from './transcript-tool-format';
@@ -70,7 +71,8 @@ function resultRecords(value: unknown, depth = 0): Record<string, unknown>[] {
 
 export function transcriptArtifacts(items: readonly TranscriptItem[]): TranscriptArtifact[] {
   const artifacts = new Map<string, TranscriptArtifact>();
-  for (const item of flattenedToolActivityItems(items)) {
+  for (const row of flattenedToolActivityItems(items)) {
+    const item = reportedGeneration(row);
     if (
       !toolItemDone(item) ||
       item.isError ||

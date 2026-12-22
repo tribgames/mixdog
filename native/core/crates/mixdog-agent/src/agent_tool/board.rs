@@ -75,6 +75,14 @@ impl JobKind {
             Self::ToolCall => "tool",
         }
     }
+
+    /// What the ids of the rows start with.
+    pub fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Agent => "task_agent_",
+            Self::ToolCall => "task_call_",
+        }
+    }
 }
 
 /// The identity fields a job shows (the task's sanitized `meta`).
@@ -822,11 +830,7 @@ impl JobBoard {
             Some(id) => Ok(id),
             None => loop {
                 state.seq += 1;
-                let kind = match self.inner.kind {
-                    JobKind::Agent => "agent",
-                    JobKind::ToolCall => "call",
-                };
-                let id = format!("task_{kind}_{}_{}", base36(self.now().max(0) as u64), base36(state.seq));
+                let id = format!("{}{}_{}", self.inner.kind.id_prefix(), base36(self.now().max(0) as u64), base36(state.seq));
                 if !exists(state, &id) {
                     break Ok(id);
                 }
@@ -1369,9 +1373,19 @@ impl JobBoard {
 
     /// A terminal read is the consumer's ACK: the completion is not announced again.
     pub fn acknowledge(&self, task_id: &str) {
+        self.settle_notice(task_id, false);
+    }
+
+    /// The session was told how the task ends by another result, perhaps before the row says it ended: the end is not
+    /// announced after it.
+    pub fn told(&self, task_id: &str) {
+        self.settle_notice(task_id, true);
+    }
+
+    fn settle_notice(&self, task_id: &str, running_too: bool) {
         let changed = {
             let mut state = self.lock();
-            state.tasks.iter_mut().find(|t| t.task_id == task_id && is_terminal(&t.status)).and_then(|task| {
+            state.tasks.iter_mut().find(|t| t.task_id == task_id && (running_too || is_terminal(&t.status))).and_then(|task| {
                 let was_delivered = is_record_delivered(task);
                 task.acknowledged = true;
                 task.notified = true;

@@ -1299,21 +1299,37 @@ function heldNotice(held: Obj): Obj {
   };
 }
 
+/** The tool call a completion reports, as the card of a session that was loaded when the call ended names it: the call's own
+ * result, not the envelope around it. */
+function reportedCall(envelope: string): { tool: string; args: Obj; result: string } | null {
+  const told = node.parseTaskNotification(envelope);
+  const tool = /^Tool call "([^"]+)" /.exec(told?.summary ?? '')?.[1];
+  if (!told || !tool) return null;
+  const { tag, error } = told;
+  return {
+    tool,
+    args: { ...(tag ? { tag, label: tag } : {}), ...(error ? { error } : {}), tool },
+    result: told.result || error || told.summary,
+  };
+}
+
 function taskNotificationCard(id: Json, exec: Obj, result: string, messageId: unknown, m: Obj): Obj {
   const surface = (text(exec.surface) || 'task').toLowerCase();
   const status = text(exec.status).toLowerCase();
+  const call = surface === 'tool' ? reportedCall(result) : null;
   return {
     kind: 'tool',
     id,
     ...present('messageId', messageId),
-    name: ['agent', 'shell', 'web_search'].includes(surface) ? surface : 'task',
+    name: [surface, call?.tool].find((name) => name && ['agent', 'shell', 'web_search'].includes(name)) ?? 'task',
     args: {
       type: 'result',
       ...(status ? { status } : {}),
       ...(exec.id === undefined ? {} : { task_id: exec.id }),
       surface,
+      ...call?.args,
     },
-    result,
+    result: call?.result ?? result,
     rawResult: result,
     isError: /^(failed|error|timeout|cancelled|canceled|killed)$/i.test(status) || /^error:/i.test(result),
     expanded: false,

@@ -401,6 +401,110 @@ impl std::fmt::Debug for ToolNotify {
     }
 }
 
+/// Why a call asks to go on in the background.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BackgroundAsk {
+    /// Its arguments said not to wait.
+    AtOnce,
+    /// Its own wait is over and the work still runs.
+    WaitOver,
+}
+
+/// A running call's way to the background, for a tool whose work may outlast the wait for it: the tool names the work it has
+/// under way, asks for the hand-off and runs on, and its result then arrives as a task notification.
+#[derive(Clone, Default)]
+pub struct CallBackground(Arc<BackgroundCell>);
+
+#[derive(Default)]
+struct BackgroundCell {
+    under_way: std::sync::Mutex<String>,
+    ask: tokio::sync::watch::Sender<Option<BackgroundAsk>>,
+    task: std::sync::OnceLock<String>,
+    /// Whether whoever waits for the call hands it on (`true`) or the loop that runs its tool does: decided once, so never both.
+    by_caller: std::sync::OnceLock<bool>,
+    told: std::sync::atomic::AtomicBool,
+    stop: CancellationToken,
+}
+
+impl CallBackground {
+    /// What the call answers with of its work, should it go on in the background now.
+    pub fn describe(&self, under_way: String) {
+        *self.0.under_way.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = under_way;
+    }
+
+    pub fn under_way(&self) -> String {
+        self.0.under_way.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn go_on(&self, ask: BackgroundAsk) {
+        self.0.ask.send_replace(Some(ask));
+    }
+
+    /// Resolves once the tool asked for the hand-off.
+    pub async fn asked(&self) -> BackgroundAsk {
+        let mut ask = self.0.ask.subscribe();
+        let asked = ask.wait_for(Option::is_some).await.ok().and_then(|asked| *asked);
+        match asked {
+            Some(asked) => asked,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The hand-off asked for last, if any.
+    pub fn ask(&self) -> Option<BackgroundAsk> {
+        *self.0.ask.borrow()
+    }
+
+    /// The loop starts the call's tool and hands the call on from here; `false` when its caller already has.
+    pub fn at_tool(&self) -> bool {
+        !*self.0.by_caller.get_or_init(|| false)
+    }
+
+    /// The caller hands the call on itself, its tool not started yet; `false` when the loop does, once asked ([`Self::go_on`]).
+    pub fn take(&self) -> bool {
+        *self.0.by_caller.get_or_init(|| true)
+    }
+
+    /// The call's own stop. The turn's reaches it only while the turn holds the call; then its task's does.
+    pub fn stop(&self) -> &CancellationToken {
+        &self.0.stop
+    }
+
+    /// Another result of the session tells how the call ends (`told`), so its task's end is not announced beside it; or, taken
+    /// back, does not after all.
+    pub fn set_told(&self, told: bool) {
+        self.0.told.store(told, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_told(&self) -> bool {
+        self.0.told.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The call goes on as background task `task_id`.
+    pub fn handed_on(&self, task_id: &str) {
+        let _ = self.0.task.set(task_id.to_owned());
+    }
+
+    /// The background task the call goes on as; `None` while it is in the foreground.
+    pub fn task_id(&self) -> Option<&str> {
+        self.0.task.get().map(String::as_str)
+    }
+}
+
+impl PartialEq for CallBackground {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CallBackground {}
+
+impl std::fmt::Debug for CallBackground {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CallBackground")
+    }
+}
+
 /// The immutable connector account selected before approval.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ConnectorAccountBinding {
@@ -459,6 +563,8 @@ pub struct CallOptions {
     /// Passive tool waits (`shell` foreground hold, `task wait`) ignore queued `UserInput` wakes because the active
     /// caller cannot receive mid-turn user steering (for example, an ACP agent without `_meta.steering.supported`).
     pub ignore_user_input_wake: bool,
+    /// The call's way to the background; `None` where a call can only answer in the foreground.
+    pub background: Option<CallBackground>,
 }
 
 /// Post-edit syntax check payload handed from a deferred `edit` call to its enclosing batch.

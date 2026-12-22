@@ -99,6 +99,8 @@ pub(super) struct Observer {
     /// The result kept for each call until its row commits, as the run host keeps it: a settled call's early result unless
     /// it was told as that of a run the batch does not take, and what the batch says to keep in its place.
     pub(super) kept: Mutex<Vec<AgentMessage>>,
+    /// The answers told after the stop, of calls that go on.
+    pub(super) handed_on: Mutex<Vec<AgentMessage>>,
 }
 
 impl Observer {
@@ -113,6 +115,7 @@ impl Observer {
             replaced: Mutex::default(),
             replacements: tokio::sync::watch::Sender::new(0),
             kept: Mutex::default(),
+            handed_on: Mutex::default(),
         })
     }
     /// Resolves when the observer is given its first `requesting` stage.
@@ -144,6 +147,9 @@ impl RunObserver for Observer {
             self.kept.lock().unwrap().push(message.clone());
         }
         self.record(event);
+    }
+    fn handed_on(&self, answer: AgentMessage) {
+        self.handed_on.lock().unwrap().push(answer);
     }
     fn early_result_superseded(&self, _generation: u64, message: AgentMessage) {
         self.superseded.lock().unwrap().extend(message.tool_call_id().map(str::to_owned));

@@ -692,6 +692,7 @@ impl Run {
                 .computer_coordinate_space
                 .unwrap_or_else(|| self.provider.computer_coordinate_space(self.served_model.as_deref().unwrap_or(&self.model))),
             ignore_user_input_wake: self.ignore_user_input_wake,
+            background: self.background.clone(),
             artifacts: self.env.artifacts.clone(),
         })
     }
@@ -1166,6 +1167,28 @@ impl Run {
         }
     }
 
+    /// A message that takes the turn over leaves its generations running in the background. Their answers are heard before the
+    /// turn closes, or the next request would read the calls as cancelled and generate again.
+    async fn hear_handed_on(&self, calls: &[ToolCall], states: &[CallState], running: &mut FuturesUnordered<CallFuture>) {
+        if self.config.signal.as_ref().is_none_or(|signal| signal.close_reason() != crate::interrupt::AbortReason::TakenOver) {
+            return;
+        }
+        let handed_on = |at: usize| matches!(states[at], CallState::Running(_)) && crate::tools::generates_media(&calls[at].name, &calls[at].arguments);
+        let mut waiting: HashSet<usize> = (0..calls.len()).filter(|&at| handed_on(at)).collect();
+        while !waiting.is_empty()
+            && let Some((at, result)) = running.next().await
+        {
+            if waiting.remove(&at) {
+                let mut answer = early_result(&calls[at].id, &result);
+                answer.tool_meta = result.message.tool_meta;
+                // An outside agent's calls are answered by the turn that launched them.
+                if !self.outside {
+                    self.env.observer.handed_on(answer);
+                }
+            }
+        }
+    }
+
     /// No result of a cancelled response reaches the model: what its calls showed is taken back, and again once the calls
     /// still running have ended, since one of them may finish with a result.
     fn cut_cancelled(&self, calls: &[ToolCall], mut running: FuturesUnordered<CallFuture>, response: u64) {
@@ -1424,6 +1447,7 @@ impl Run {
         let response = self.response_number;
         self.release_eager();
         if aborted {
+            self.hear_handed_on(calls, &states, &mut running).await;
             self.cut_cancelled(calls, running, response);
             return Err(AgentError::Aborted);
         }

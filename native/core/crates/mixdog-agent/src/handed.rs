@@ -34,10 +34,12 @@ use mixdog_core_api::domain::retry::RetryDecider;
 use mixdog_core_api::domain::retry::RetryPolicy;
 use mixdog_core_api::domain::retry::RetryState;
 use mixdog_core_api::domain::retry::Verdict;
+use mixdog_core_api::domain::tool::CallBackground;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::ProviderId;
 use tokio_util::sync::CancellationToken;
 
+use crate::cancel::Cancel;
 use crate::env::Clock;
 use crate::env::CommitError;
 use crate::env::JitterSource;
@@ -89,6 +91,8 @@ pub struct HandedParts {
     pub repeat: RepeatGuards,
     /// The turn's token.
     pub cancel: CancellationToken,
+    /// Why the turn stopped, where its caller knows: a message that takes the turn over leaves a generation running.
+    pub signal: Option<Cancel>,
     /// The agent lane's admission lease of an agent-owned turn, which a call's wait on the user gives up as the loop's does.
     pub slot: Option<Arc<dyn Yielder>>,
     /// The approvals the turn's gate asks on where the gate holds its own (`PolicyGate` waits inside its judgement),
@@ -390,6 +394,7 @@ impl HandedCalls {
         config.limits = limits;
         config.hidden_agent = hidden_agent;
         config.vision = parts.vision;
+        config.signal = parts.signal.map(|signal| signal.untracked());
         let provider: Arc<dyn ProviderAdapter> = Arc::new(NoModel { id: ProviderId::from("outside"), policy: RetryPolicy::codex_default() });
         let (cancel, tool_env) = (parts.cancel, parts.tool_env);
         let tools = Arc::new(Mutex::new(parts.tools));
@@ -458,19 +463,21 @@ impl HandedCalls {
     /// [`Self::call`] for an agent that must have the answer by `answer_by`: a tool that holds its answer for work to end
     /// ends the hold by then ([`mixdog_core_api::domain::tool::CallOptions::answer_by`]).
     pub async fn call_by(&self, call: ToolCall, answer_by: Option<std::time::Instant>) -> Handed {
-        self.call_by_in_space(call, answer_by, self.computer_coordinate_space, false).await
+        self.call_by_in_space(call, answer_by, self.computer_coordinate_space, false, None).await
     }
 
     /// [`Self::call_by`] with an explicit pointer coordinate convention and passive-wait user-input wake policy resolved
-    /// for the active agent session/model.
+    /// for the active agent session/model. `background` is the call's way to the background when the caller may hand it on
+    /// itself or ask the loop to.
     pub async fn call_by_in_space(
         &self,
         call: ToolCall,
         answer_by: Option<std::time::Instant>,
         space: mixdog_core_api::domain::computer::CoordinateSpace,
         ignore_user_input_wake: bool,
+        background: Option<CallBackground>,
     ) -> Handed {
-        self.calls_by(std::slice::from_ref(&call), answer_by, space, ignore_user_input_wake).await.pop().expect("an outcome for every call")
+        self.calls_by(std::slice::from_ref(&call), answer_by, space, ignore_user_input_wake, background).await.pop().expect("an outcome for every call")
     }
 
     /// Runs `calls`, made together, in their order, each as [`Self::call`] runs one: each stretch of consecutive calls
@@ -478,7 +485,7 @@ impl HandedCalls {
     /// its own once every call before it has ended. A refused or failed call does not stop the calls after it. The
     /// outcomes are in the calls' order; what a batch adds beside its results is given with its last call's.
     pub async fn calls(&self, calls: &[ToolCall]) -> Vec<Handed> {
-        self.calls_by(calls, None, self.computer_coordinate_space, false).await
+        self.calls_by(calls, None, self.computer_coordinate_space, false, None).await
     }
 
     async fn calls_by(
@@ -487,11 +494,13 @@ impl HandedCalls {
         answer_by: Option<std::time::Instant>,
         space: mixdog_core_api::domain::computer::CoordinateSpace,
         ignore_user_input_wake: bool,
+        background: Option<CallBackground>,
     ) -> Vec<Handed> {
         let mut lane = (*lock(&self.fresh))(Arc::clone(&self.repeat));
         *lock(&lane.answer_by) = answer_by;
         lane.run.computer_coordinate_space = Some(space);
         lane.run.ignore_user_input_wake = ignore_user_input_wake;
+        lane.run.background = background;
         let ids: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
         {
             let mut active = lock(&self.active);
@@ -569,6 +578,16 @@ impl HandedCalls {
             }
         }
         outcomes
+    }
+
+    /// The turn has stopped, and its calls with it.
+    pub fn stopped(&self) -> bool {
+        self.env.cancel.is_cancelled()
+    }
+
+    /// A message of the user's took the turn over.
+    pub fn taken_over(&self) -> bool {
+        self.stopped() && self.env.signal.close_reason() == crate::interrupt::AbortReason::TakenOver
     }
 
     /// The turn answered its call `call_id`, which runs now, before the call ended: the call goes on in the background past
@@ -846,6 +865,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel,
+            signal: None,
             slot: None,
             asks: None,
             limits: None,
@@ -1184,6 +1204,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: None,
@@ -1290,6 +1311,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: None,
@@ -1317,11 +1339,11 @@ mod tests {
         for ignore_user_input_wake in [false, true] {
             let wake = mixdog_tools::exec::WakeHub::new();
             let board = crate::agent_tool::board::JobBoard::of_tool_calls(Arc::new(Fixed), None);
-            let background = crate::tools::ToolBackground { wake: wake.clone(), calls: board.clone() };
+            let background = crate::tools::ToolBackground { wake: Some(wake.clone()), calls: board.clone() };
             let (calls, mut starts, release) = reporting_with(Arc::new(MockExecutions::default()), spec("web_fetch"), Some(background));
             let call = ToolCall { id: "c1".into(), name: "web_fetch".into(), arguments: json!({ "url": "https://example.com" }), native_type: None };
             let space = mixdog_core_api::domain::computer::CoordinateSpace::FramePixels;
-            let mut running = Box::pin(calls.call_by_in_space(call, None, space, ignore_user_input_wake));
+            let mut running = Box::pin(calls.call_by_in_space(call, None, space, ignore_user_input_wake, None));
             until_started(&mut running, &mut starts, 1).await;
             wake.user_input(&ThreadId::from("t"));
             if ignore_user_input_wake {
@@ -1445,6 +1467,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: None,
@@ -1545,6 +1568,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: Some(TurnLimits { max_tool_calls: Some(1), ..TurnLimits::default() }),
@@ -1606,6 +1630,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: Some(TurnLimits { max_tool_calls: Some(1), ..TurnLimits::default() }),
@@ -1677,6 +1702,7 @@ mod tests {
             failures: None,
             repeat: RepeatGuards::default(),
             cancel: CancellationToken::new(),
+            signal: None,
             slot: None,
             asks: None,
             limits: None,

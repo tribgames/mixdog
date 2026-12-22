@@ -571,6 +571,12 @@ impl RunObserver for PortObserver {
         self.early_notice(Some(generation), message, false);
     }
 
+    fn handed_on(&self, answer: AgentMessage) {
+        let mut observed = lock(&self.observed);
+        observed.results.retain(|early| early.tool_call_id() != answer.tool_call_id());
+        observed.results.push(answer);
+    }
+
     /// The draft holds the result of a call's last execution: what an earlier run of `call_id` left there is taken back
     /// (from the file too, when it reached it), and `result` takes its place.
     fn early_result_replaced(&self, _generation: u64, call_id: &str, result: Option<AgentMessage>) {

@@ -1,6 +1,7 @@
 //! Calls of Mixdog tools the agent makes through the session's server, run as tasks beside the turn.
 
 use super::*;
+use mixdog_core_api::domain::tool::{BackgroundAsk, CallBackground};
 
 /// A call of a Mixdog tool the agent made, as far as it got.
 pub(super) type Running = std::pin::Pin<Box<dyn std::future::Future<Output = Handed> + Send>>;
@@ -71,6 +72,8 @@ pub(super) struct Launch {
     pub(super) cwd: String,
     /// The turn's stop: it ends the call where it is.
     pub(super) stop: CancellationToken,
+    /// A message the user sends now takes the turn over: a generation goes on as a background task.
+    pub(super) taken_over: CancellationToken,
     /// The turn ends without the call: it goes on as a background task.
     pub(super) release: CancellationToken,
     /// Takes the call's finished result back to the turn loop.
@@ -106,24 +109,50 @@ impl Launch {
     /// Runs the call until `due` where there is one, its tool's own hold ending by then, and hands the turn its result
     /// row and answer: its result; for a call not over by then, or one the turn ends without, the answer that it goes
     /// on as a background task, no longer the turn's; for one the session's loss or the turn's stop ended where it was
-    /// (an approval it waits on included), that.
+    /// (an approval it waits on included), that. A generation whose tool runs is handed on by its own loop, so that it is
+    /// one task whoever asks first.
     pub(super) async fn run(self, due: Due) {
-        let Self { ask, id, handover, calls, session, coordinate_space, attachments, cwd, stop, release, ended, fit, compaction_guard } = self;
+        let Self { ask, id, handover, calls, session, coordinate_space, attachments, cwd, stop, taken_over, release, ended, fit, compaction_guard } = self;
         let call = ToolCall { id: id.clone(), name: ask.name.clone(), arguments: ask.arguments.clone(), native_type: None };
         let held = calls.clone();
         let ignore_user_input_wake = !session.steering_supported();
-        let mut running: Running = Box::pin(async move { held.call_by_in_space(call, due.hold, coordinate_space, ignore_user_input_wake).await });
+        let generation = mixdog_agent::tools::generates_media(&ask.name, &ask.arguments).then(CallBackground::default);
+        let going_on = generation.clone();
+        let mut running: Running = Box::pin(async move { held.call_by_in_space(call, due.hold, coordinate_space, ignore_user_input_wake, going_on).await });
         let over = tokio::select! {
             biased;
             outcome = &mut running => Ok(outcome),
             () = session.gone().cancelled() => Err(Some("The agent's session ended before this call did.")),
+            () = taken_over.cancelled(), if generation.is_some() => Err(None),
             () = stop.cancelled() => Err(Some("Cancelled")),
             () = until(due.answer) => Err(None),
             () = release.cancelled() => Err(None),
         };
+        let over = match &generation {
+            Some(going_on) if matches!(over, Err(None)) && !going_on.take() => {
+                going_on.go_on(BackgroundAsk::WaitOver);
+                Ok(running.as_mut().await)
+            }
+            // Its tool had not started when the user ended the turn: there is nothing to leave running.
+            Some(_) if matches!(over, Err(None)) && (calls.stopped() || taken_over.is_cancelled()) => Err(Some("Cancelled")),
+            _ => over,
+        };
+        let left_running = generation.as_ref().filter(|_| calls.stopped()).and_then(|going_on| going_on.task_id().map(str::to_owned));
+        // The same call made again while its task runs is answered with that task; one that asked not to wait may be meant twice.
+        if let Some(going_on) = &generation
+            && let Some(task) = going_on.task_id()
+            && going_on.ask() != Some(BackgroundAsk::AtOnce)
+        {
+            session.keep_call(ask.name.clone(), ask.arguments.clone(), task.to_owned());
+        }
         let image_output = image_output_for(&session, fit.as_ref());
         let artifacts = calls.artifacts();
         let (row, skill_bodies, committed, answer, aborted) = match over {
+            // The stop that cut the call's batch left its task running: without its answer the call would be made again.
+            Ok(_) if let Some(task) = left_running => {
+                let text = crate::mcp::kept(&ask.name, &task);
+                (rows::tool_result(new_item_id(), &id, text.clone(), false, None), Vec::new(), None, crate::mcp::result_text(text, false), false)
+            }
             Ok(outcome) => {
                 if !outcome.failed
                     && mixdog_agent::limits::is_committed_file_edit(
@@ -161,8 +190,9 @@ impl Launch {
                     (None, None)
                 };
                 let budget_name = budget_tool_name(&ask.name, &ask.arguments);
-                let task =
-                    keep(&handover, &cwd, &ask.name, budget_name, (calls, id.clone(), pending), (image_output, fit.clone()), attachments, artifacts, running);
+                let generation = generation.map(|going_on| (going_on, mixdog_agent::tools::generation_label(&ask.name, &ask.arguments)));
+                let call = (calls, id.clone(), pending);
+                let task = keep(&handover, &cwd, &ask.name, budget_name, call, generation, (image_output, fit.clone()), attachments, artifacts, running);
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
                 let text = if user_input { crate::mcp::kept_user_input(budget_name, &task) } else { crate::mcp::kept(&ask.name, &task) };
                 let row = if user_input {
@@ -184,7 +214,8 @@ pub(super) type PendingRow = (ItemId, tokio::sync::oneshot::Receiver<()>);
 /// Lets `running`, a call of the Mixdog tool `tool` that the turn's `calls` let go of under its id, go on as a
 /// background task of the session on its table of tool calls, which its `task` tool reads: the task ends with the call
 /// and keeps its result whole, images included, its end is delivered to the session, and a cancel of the task stops
-/// the call. However the call ends, what it still asks the person is closed. The task's id.
+/// the call. However the call ends, what it still asks the person is closed. A `generation`'s tool has not started yet: it is
+/// told its task and ends only with that task's cancel, and the task is labelled as the loop labels one. The task's id.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn keep(
     handed: &Handover,
@@ -192,6 +223,7 @@ pub(super) fn keep(
     tool: &str,
     budget_tool: &str,
     (calls, id, pending): (Arc<HandedCalls>, String, Option<PendingRow>),
+    generation: Option<(CallBackground, Option<String>)>,
     (image_output, fit): (crate::mcp::ImageOutput<'_>, Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>),
     attachments: Option<Arc<dyn crate::runs::Attachments>>,
     artifacts: Option<Arc<dyn mixdog_agent::offload::ArtifactStore>>,
@@ -203,17 +235,29 @@ pub(super) fn keep(
     let stop = call.abort_handle();
     let render: Arc<dyn Fn(&Value) -> String + Send + Sync> = Arc::new(|result: &Value| result["content"].as_str().unwrap_or_default().to_owned());
     let tool_name = budget_tool.to_owned();
+    let (going_on, label) = generation.unzip();
+    let generation_stop = going_on.as_ref().map(|going_on| going_on.stop().clone());
     let job = NewJob {
-        operation: tool.to_owned(),
+        operation: if going_on.is_some() { budget_tool } else { tool }.to_owned(),
+        label: label.flatten(),
         owner: JobOwner { caller_session_id: Some(handed.thread.as_str().to_owned()), ..JobOwner::default() },
-        cancel: Some(Arc::new(move || stop.abort())),
+        cancel: Some(Arc::new(move || {
+            if let Some(generation) = &generation_stop {
+                generation.cancel();
+            }
+            stop.abort();
+        })),
         block_task_cancel: pending.is_some(),
         cwd: Some(cwd.to_owned()),
         render: Some(render),
         ..NewJob::default()
     };
-    let started = handed.tools.tasks().start(job, move |_| async move {
+    let (told, board) = (going_on.clone(), handed.tools.tasks().clone());
+    let started = handed.tools.tasks().start(job, move |task| async move {
         let ended = call.await;
+        if told.is_some_and(|going_on| going_on.is_told()) {
+            board.told(&task);
+        }
         if let Some((result_iid, committed_rx)) = pending
             && committed_rx.await.is_ok()
         {
@@ -237,7 +281,11 @@ pub(super) fn keep(
             Err(_) => Err("The call was stopped before it ended.".to_owned()),
         }
     });
-    started.expect("the table gives a task that names no id a new one")
+    let task = started.expect("the table gives a task that names no id a new one");
+    if let Some(going_on) = going_on {
+        going_on.handed_on(&task);
+    }
+    task
 }
 
 /// When a call of a Mixdog tool that reached the session's server at `received` is answered at the latest, for an agent

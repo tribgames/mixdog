@@ -55,8 +55,8 @@ pub trait AgentRegistry: Send + Sync + 'static {
     fn agent_task_owners(&self) -> HashSet<String>;
     /// This process's agent tasks (`listBackgroundTasks({ surface: 'agent' })`).
     fn agent_tasks(&self) -> Vec<AgentTask>;
-    /// The background shell jobs whose work still holds session `session_id`'s turn loop: running, or with their completion
-    /// on its way or queued. A job left only to its survivors does not count.
+    /// The background shell jobs and tool calls whose work still holds session `session_id`'s turn loop: running, or with
+    /// their completion on its way or queued. A job left only to its survivors does not count.
     fn shell_holds(&self, session_id: &str) -> HashSet<String>;
     /// `listStoredAgentWorkersAsync({ runningSessionIds })`: the pool rows.
     async fn stored_workers(&self, running: &HashSet<String>) -> Vec<Value>;

@@ -219,6 +219,11 @@ impl Cancel {
         Self { token: token.clone(), reason: Arc::default(), close: Arc::default(), tools: InFlightTools::with_parents(parents), _relay: None }
     }
 
+    /// This signal and its reasons, for tool calls that the turn's end does not wait for.
+    pub fn untracked(&self) -> Self {
+        Self { tools: InFlightTools::default(), ..self.clone() }
+    }
+
     /// Tracker of spawned tool calls belonging to the turn that owns this signal.
     pub fn in_flight_tools(&self) -> &InFlightTools {
         &self.tools

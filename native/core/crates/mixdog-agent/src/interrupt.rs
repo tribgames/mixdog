@@ -27,8 +27,10 @@ pub enum AbortReason {
     /// A user cancel the host will not answer with the prompt back in the
     /// input box: the unanswered prompt stays in the stored transcript.
     UserCancelKeepPrompt,
-    /// A queued user submission interrupted the active request.
+    /// The user's stop while a submission waited in the queue: the turn was redirected.
     Interrupt,
+    /// A queued message was sent now and took the turn over: a generation the turn runs goes on in the background.
+    TakenOver,
     ProviderError,
     ProcessCrash,
     /// Engine shutdown, idle sweep, runner crash: not a user cancel.
@@ -96,7 +98,7 @@ fn provisional_user_turn(messages: &[AgentMessage], current_text: &str) -> Optio
 
 fn interruption_marker(reason: AbortReason, phase: Phase) -> Option<&'static str> {
     match reason {
-        AbortReason::Interrupt | AbortReason::ProviderError => None,
+        AbortReason::Interrupt | AbortReason::TakenOver | AbortReason::ProviderError => None,
         AbortReason::ProcessCrash => Some(PROCESS_RESTART_INTERRUPT_MESSAGE),
         _ if reason.user_cancel() => Some(if phase == Phase::Tools { INTERRUPT_MESSAGE_FOR_TOOL_USE } else { INTERRUPT_MESSAGE }),
         _ => Some(SESSION_INTERRUPT_MESSAGE),
@@ -279,10 +281,11 @@ fn append_observed_output(
         }
         answered.push(id.to_owned());
         // `recordToolResult` keeps of an early notice its role, content, call id and kind (an error flag stands for the kind it
-        // lacks), nothing more (`turn-interruption.mjs:291`).
+        // lacks), nothing more (`turn-interruption.mjs:291`); here also the background task a call handed on names.
         let kind = result.tool_kind.or(result.message.is_error.then_some(ToolKind::Error));
         let mut kept = AgentMessage::tool_result(id, result.message.content.clone(), kind.unwrap_or(ToolKind::Normal));
         kept.tool_kind = kind;
+        kept.tool_meta.clone_from(&result.tool_meta);
         messages.push(kept);
     }
     let all_calls: Vec<String> = messages.iter().flat_map(AgentMessage::assistant_call_ids).collect();
@@ -313,6 +316,21 @@ mod tests {
             phase: Phase::Streaming,
             reason: AbortReason::UserCancel,
         }
+    }
+
+    /// A call that went on in the background as a message took the turn over stays answered by its task, never as cancelled.
+    #[test]
+    fn a_handed_on_call_keeps_the_task_it_names() {
+        let generate = ToolCall { id: "c1".into(), name: "media".into(), arguments: JsonValue::Null, native_type: None };
+        let mut answer = AgentMessage::tool_text("c1", "background task\ntask_id: task_call_1", ToolKind::Normal);
+        answer.tool_meta = Some(serde_json::json!({ "code": "shell-report", "executionId": "task_call_1" }));
+        let mut turn = input(vec![AgentMessage::user("go"), AgentMessage::assistant("", vec![generate])]);
+        turn.phase = Phase::Tools;
+        turn.reason = AbortReason::Interrupt;
+        turn.observed_tool_results = vec![answer.clone()];
+        let done = finalize_interrupted_turn(turn);
+        let kept = done.transcript.last().unwrap();
+        assert_eq!((kept.text(), &kept.tool_meta), (answer.text(), &answer.tool_meta));
     }
 
     #[test]
