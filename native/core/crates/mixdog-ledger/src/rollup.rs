@@ -374,16 +374,40 @@ fn read_daily_amounts(conn: &Connection, query: &RollupQuery, from_ts: i64, to_t
         let rows = stmt.query_map(params![query.from_day, query.to_day], amount_from_daily)?;
         return Ok(rows.collect::<std::result::Result<_, _>>()?);
     }
-    let mut stmt = conn.prepare(&format!(
-        "SELECT e.day,e.provider,e.model,e.kind,e.cost_source,e.source_type,
-            COUNT(*),SUM(e.input),SUM(e.output),SUM(e.cache_read),SUM(e.cache_write),
-            SUM(e.cost_usd),SUM(e.duration_ms),MAX(e.origin!='live')
-         FROM events e JOIN ({BEST_SQL}) b USING(day,provider,model,rank)
-         WHERE e.ts>=? AND e.ts<? AND e.cost_source<>'{NO_USAGE_COST_SOURCE}'
-         GROUP BY e.day,e.rank,e.provider,e.model,e.kind,e.cost_source,e.source_type"
-    ))?;
-    let rows = stmt.query_map(params![query.from_day, query.to_day, from_ts, to_ts], amount_from_events)?;
+    let mut stmt = conn.prepare(&window_amounts_sql())?;
+    let rows = stmt.query_map(params![from_ts, to_ts, query.from_day, query.to_day], amount_from_events)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// The sums of the events of a time window: added up per day and route, which are two integers, before a route's text is read.
+/// Routes are few and events many, and events sorted by the text they share outgrow the page cache and are written to a file.
+fn window_amounts_sql() -> String {
+    format!(
+        "WITH grouped AS (
+            SELECT day,route,COUNT(*) AS turns,SUM(input) AS input,SUM(output) AS output,
+                SUM(cache_read) AS cache_read,SUM(cache_write) AS cache_write,
+                SUM(cost_usd) AS cost_usd,SUM(duration_ms) AS duration_ms
+            FROM usage_events WHERE ts>=? AND ts<? GROUP BY day,route
+        ), attributed AS (
+            SELECT {day} AS day,
+                json_extract(r.signature,'$[0]') AS provider,
+                json_extract(r.signature,'$[1]') AS model,
+                json_extract(r.signature,'$[2]') AS kind,
+                json_extract(r.signature,'$[3]') AS source_type,
+                json_extract(r.signature,'$[4]') AS cost_source,
+                json_extract(r.signature,'$[6]') AS origin,
+                json_extract(r.signature,'$[7]') AS rank,
+                e.turns,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd,e.duration_ms
+            FROM grouped e JOIN usage_routes r ON r.id=e.route
+            WHERE json_extract(r.signature,'$[4]')<>'{NO_USAGE_COST_SOURCE}'
+        )
+        SELECT e.day,e.provider,e.model,e.kind,e.cost_source,e.source_type,
+            SUM(e.turns),SUM(e.input),SUM(e.output),SUM(e.cache_read),SUM(e.cache_write),
+            SUM(e.cost_usd),SUM(e.duration_ms),MAX(e.origin!='live')
+        FROM attributed e JOIN ({BEST_SQL}) b USING(day,provider,model,rank)
+        GROUP BY e.day,e.rank,e.provider,e.model,e.kind,e.cost_source,e.source_type",
+        day = day_text_sql("e"),
+    )
 }
 
 fn fold_daily_amounts(days: &mut Days, amounts: &[AmountRow]) -> Result<()> {
@@ -806,4 +830,83 @@ pub(crate) fn rollup_usage(conn: &Connection, query: &RollupQuery) -> Result<Rol
         })
         .collect();
     Ok(Rollup { days, hourly })
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::StatementStatus;
+    use serde_json::json;
+
+    use super::*;
+    use crate::append::UsageRecord;
+    use crate::append::append_batch;
+    use crate::schema::prepare;
+    use crate::time::day_key;
+
+    const START: i64 = 1_795_500_000_000;
+
+    /// A ledger of `events` requests, one a second, over two routes that read the same but for their rates.
+    fn ledger(events: i64) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        prepare(&mut conn).unwrap();
+        let rows: Vec<UsageRecord> = (0..events)
+            .map(|n| {
+                let ts = START + n * 1_000;
+                serde_json::from_value(json!({
+                    "id": format!("r{n}"), "ts": ts, "day": day_key(ts), "provider": "p", "model": "m", "kind": "api",
+                    "sessionId": "s1", "sourceType": "lead", "input": 10, "output": 5, "cacheRead": 1, "cacheWrite": 2,
+                    "costUsd": 0.5, "costSource": "catalog", "rates": format!("{{\"input\":{}}}", n % 2), "origin": "live", "durationMs": 100
+                }))
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(append_batch(&mut conn, &rows).unwrap(), rows.len());
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM usage_routes", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        conn
+    }
+
+    /// The steps SQLite takes to answer `sql` over the whole of `conn`'s events.
+    fn steps(conn: &Connection, sql: &str) -> i32 {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let params: &[&dyn rusqlite::ToSql] = &[&0_i64, &i64::MAX, &FIRST_DAY, &LAST_DAY];
+        let mut rows = stmt.query(&params[..stmt_parameters(sql)]).unwrap();
+        while rows.next().unwrap().is_some() {}
+        drop(rows);
+        stmt.get_status(StatementStatus::VmStep)
+    }
+
+    fn stmt_parameters(sql: &str) -> usize {
+        sql.matches('?').count()
+    }
+
+    /// One request more costs a window's sums what adding it to its route costs, and no reading of the route's text.
+    #[test]
+    fn a_request_more_in_a_window_costs_its_sums_no_reading_of_its_route() {
+        const MORE: i32 = 1_000;
+        const ADDED_UP: &str = "SELECT day,route,COUNT(*),SUM(input),SUM(output),SUM(cache_read),SUM(cache_write),SUM(cost_usd),SUM(duration_ms)
+            FROM usage_events WHERE ts>=? AND ts<? GROUP BY day,route";
+        let (few, many) = (ledger(100), ledger(100 + i64::from(MORE)));
+        let more = |sql: &str| steps(&many, sql) - steps(&few, sql);
+
+        let (sums, added_up) = (more(&window_amounts_sql()), more(ADDED_UP));
+
+        assert!(added_up > MORE, "each request is read: {added_up} steps");
+        assert!(sums < added_up + MORE, "{sums} steps for {MORE} requests more, {added_up} to add them up");
+    }
+
+    /// Requests of two routes that read the same are one amount of the window, and those outside the window are none.
+    #[test]
+    fn a_windows_amounts_are_those_of_its_requests_whatever_route_they_took() {
+        let conn = ledger(10);
+        let (from, to) = (START + 2_000, START + 9_000);
+        let query = RollupQuery { from_ms: Some(from), to_ms: Some(to), ..RollupQuery::default() };
+
+        let amounts = read_daily_amounts(&conn, &query, from, to).unwrap();
+
+        let [row] = &amounts[..] else { panic!("one amount, not {}", amounts.len()) };
+        assert_eq!((row.day.as_str(), row.provider.as_str(), row.model.as_str(), row.kind.as_str()), (day_key(from).as_str(), "p", "m", "api"));
+        assert_eq!((row.cost_source.as_str(), row.conversation, row.imported), ("catalog", true, false));
+        assert_eq!([row.turns, row.input, row.output, row.cache_read, row.cache_write, row.duration_ms], [7.0, 70.0, 35.0, 7.0, 14.0, 700.0]);
+        assert_eq!(row.cost_usd, Some(3.5));
+    }
 }
