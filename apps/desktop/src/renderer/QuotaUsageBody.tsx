@@ -627,6 +627,8 @@ function useQuotaAnswer(api: QuotaApi, query: QuotaQuery) {
 function useQuotaHistoryAnswer(api: QuotaApi, historyQuestion: ReturnType<typeof quotaHistoryQuestion> | null) {
   const [historyAnswer, setHistoryAnswer] = useState<Row | null>(null);
   const [historyError, setHistoryError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another attempt reads the same question again
   useEffect(() => {
     if (!historyQuestion) return undefined;
     let current = true;
@@ -643,8 +645,8 @@ function useQuotaHistoryAnswer(api: QuotaApi, historyQuestion: ReturnType<typeof
     return () => {
       current = false;
     };
-  }, [api, historyQuestion]);
-  return { historyAnswer, historyError };
+  }, [api, historyQuestion, attempt]);
+  return { historyAnswer, historyError, reloadHistory: () => setAttempt((count) => count + 1) };
 }
 
 /** The four summary cards, with the usage and run-out time the rest of the body reads. */
@@ -759,7 +761,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     () => (shownSelection ? quotaHistoryQuestion(provider, account, label, historyPage) : null),
     [shownSelection, provider, account, label, historyPage]
   );
-  const { historyAnswer, historyError } = useQuotaHistoryAnswer(api, historyQuestion);
+  const { historyAnswer, historyError, reloadHistory } = useQuotaHistoryAnswer(api, historyQuestion);
   // Another subscription's rows never stand in while this one's are read.
   const historyOf = record(historyAnswer?.selection);
   const history =
@@ -850,6 +852,20 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     </div>
   );
 
+  const notice = (
+    <ErrorNotice
+      error={error || historyError}
+      failed={t("Couldn't load usage.")}
+      className="stats-error"
+      onRetry={() => {
+        // The same question as a new one reads it again.
+        if (error) setQuery({ ...query });
+        if (historyError) reloadHistory();
+      }}
+      retryDisabled={busy}
+    />
+  );
+  if (error && !subscriptions.length) return <div className="stats-surface quota-surface">{notice}</div>;
   return (
     <div
       className="stats-surface quota-surface"
@@ -911,7 +927,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
             seriesInk={seriesInk}
             loading={loading}
           />
-          {(error || historyError) && <ErrorNotice error={error || historyError} className="stats-error" />}
+          {(error || historyError) && notice}
           <QuotaTable
             provider={provider}
             providerNames={providerNames}

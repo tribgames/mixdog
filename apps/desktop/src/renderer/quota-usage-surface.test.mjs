@@ -339,3 +339,101 @@ test('subscription usage opens on the weekly window beside its selectors, every 
   assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
   assert.equal(document.querySelectorAll('.stats-card > b')[1].textContent, t('{{percent}} a day', { percent: '17%' }));
 });
+
+/** `api`, whose reads that `fails` names are refused. */
+const refusing = (api, fails) => ({
+  invokeCapability: async (request) => {
+    if (fails(request.args[0])) throw new Error('usage ledger is busy');
+    return api.invokeCapability(request);
+  },
+});
+const retry = () =>
+  [...document.querySelectorAll('.stats-error button')].find((node) => node.textContent === t('Retry'));
+
+test('a first read that fails ends the loading state with the error, and Retry reads again', async (context) => {
+  const render = harness(context);
+  const world = quotaApi(context);
+  let down = true;
+  const api = refusing(world.api, () => down);
+  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
+  await render({ surface: 'stats', open: true, onClose() {}, api });
+
+  const surface = () => document.querySelector('.quota-surface');
+  assert.deepEqual([surface().dataset.loading, surface().getAttribute('aria-busy')], [undefined, null]);
+  assert.equal(surface().querySelector('.usage-skeleton'), null);
+  assert.match(document.querySelector('.stats-error').textContent, new RegExp(t("Couldn't load usage.")));
+  assert.equal(document.querySelector('.quota-empty'), null, 'a failed read is not "nothing recorded"');
+  assert.equal(document.querySelector('.stats-card'), null, 'no figures stand in for what was not read');
+
+  down = false;
+  await act(async () => retry().click());
+  assert.equal(document.querySelector('.stats-error'), null);
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
+});
+
+test('a kept answer stays on screen while a newer one loads and when that read fails', async (context) => {
+  const render = harness(context);
+  const { gate, api: world } = quotaApi(context);
+  let down = false;
+  const api = refusing(world, (question) => down && question.page == null);
+  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
+  const props = { surface: 'stats', open: true, onClose() {}, api };
+  await render(props);
+  const used = () => document.querySelectorAll('.stats-card > b')[0].textContent;
+
+  await render({ ...props, open: false });
+  gate.hold = true;
+  await render(props);
+  assert.deepEqual([used(), document.querySelector('.quota-surface').dataset.loading], ['12%', undefined]);
+  gate.hold = false;
+  await act(async () => gate.release());
+
+  await render({ ...props, open: false });
+  down = true;
+  await render(props);
+  assert.equal(used(), '12%');
+  assert.ok(retry(), 'the failed refresh says so beside the kept answer');
+  down = false;
+  await act(async () => retry().click());
+  assert.deepEqual([used(), document.querySelector('.stats-error')], ['12%', null]);
+});
+
+test('a failed window history is read again by Retry', async (context) => {
+  const render = harness(context);
+  const { pages, api: world } = quotaApi(context);
+  let down = true;
+  const api = refusing(world, (question) => down && question.page != null);
+  focusQuotaUsage({ provider: 'anthropic-oauth', window: '5H' });
+  await render({ surface: 'stats', open: true, onClose() {}, api });
+  assert.equal(document.querySelector('.quota-history'), null);
+
+  down = false;
+  await act(async () => retry().click());
+  assert.equal(document.querySelector('.stats-error'), null);
+  assert.deepEqual([pages.length, document.querySelectorAll('.quota-history-open').length], [1, 1]);
+});
+
+test('a remembered limit no longer reported opens on the one the core picks, and that one is remembered', async (context) => {
+  const render = harness(context);
+  const { calls, api } = quotaWorld(context, {
+    readings: [
+      {
+        provider: 'anthropic-oauth',
+        account: 'default',
+        label: '7D',
+        ts: at(1),
+        usedPct: 12,
+        resetAt: resetAt + 5 * 24 * HOUR,
+      },
+    ],
+  });
+  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
+  const remembered = 'mixdog.desktop.usage-quota-subscription.v1';
+  window.localStorage.setItem(remembered, JSON.stringify({ provider: 'anthropic-oauth', window: '5H' }));
+  await render({ surface: 'stats', open: true, onClose() {}, api });
+
+  assert.equal(calls[0].window, '5H');
+  assert.deepEqual(texts('.quota-windows button'), ['7D']);
+  assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D');
+  assert.equal(JSON.parse(window.localStorage.getItem(remembered)).window, '7D');
+});
