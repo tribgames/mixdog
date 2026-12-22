@@ -404,14 +404,16 @@ export function createRemoteWebrtcHost(deps: RemoteWebrtcHostDeps) {
       }
     },
 
-    /** A source's newest picture; an older one not yet taken is superseded. */
-    frame(sourceKey: string, picture: RemoteWebrtcPicture): void {
+    /** A source's newest picture; an older one not yet taken is superseded.
+     *  True while a viewer's video is made of them. */
+    frame(sourceKey: string, picture: RemoteWebrtcPicture): boolean {
       const feed = feeds.get(sourceKey);
-      if (!feed) return;
+      if (!feed) return false;
       feed.framesCaptured += 1;
       if (feed.latest) feed.framesSuperseded += 1;
       feed.latest = picture;
       pump(sourceKey);
+      return wanted(sourceKey);
     },
 
     /** A captured source's plan changed: the sender reopens its track. */

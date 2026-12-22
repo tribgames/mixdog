@@ -3,15 +3,17 @@ import { REMOTE_BROWSER_FRAME_ACK_TIMEOUT_MS } from '../remote-browser-streams';
 import type { RemoteStream } from './remote-stream';
 
 const STREAM_MAX_FPS = 12;
-const STREAM_FRAME_INTERVAL_MS = Math.ceil(1_000 / STREAM_MAX_FPS);
+export const STREAM_FRAME_INTERVAL_MS = Math.ceil(1_000 / STREAM_MAX_FPS);
 
 type PublishState = Pick<RemoteStream, 'pending' | 'publishing' | 'publishTimer' | 'lastPublishedAt'>;
 type PublishFrame = (frame: DesktopRemoteBrowserStreamFrame) => Promise<void>;
+/** Called once per hand-off, when it ended, however it did. */
+type HandOffEnded = () => void;
 
 /** The hand-off in flight per stream: only it may reopen the gate. */
 const inFlight = new WeakMap<PublishState, object>();
 
-function publishNow(stream: PublishState, publishFrame: PublishFrame): void {
+function publishNow(stream: PublishState, publishFrame: PublishFrame, ended?: HandOffEnded): void {
   stream.publishTimer = null;
   const frame = stream.pending;
   if (!frame || stream.publishing) return;
@@ -25,8 +27,9 @@ function publishNow(stream: PublishState, publishFrame: PublishFrame): void {
     inFlight.delete(stream);
     clearTimeout(bound);
     stream.publishing = false;
+    ended?.();
     // Whatever arrived while the service was busy goes out next, newest only.
-    if (stream.pending) schedulePublish(stream, publishFrame);
+    if (stream.pending) schedulePublish(stream, publishFrame, ended);
   };
   // A hand-off the service never answers (its request lane stalled or
   // restarting) must not hold every later frame back: past the relay's own
@@ -41,12 +44,12 @@ function publishNow(stream: PublishState, publishFrame: PublishFrame): void {
 }
 
 /** The newest frame replaces any waiting one; sends are capped at ~12/s. */
-export function schedulePublish(stream: PublishState, publishFrame: PublishFrame): void {
+export function schedulePublish(stream: PublishState, publishFrame: PublishFrame, ended?: HandOffEnded): void {
   if (stream.publishTimer || stream.publishing) return;
   const wait = Math.max(0, stream.lastPublishedAt + STREAM_FRAME_INTERVAL_MS - Date.now());
-  if (wait === 0) publishNow(stream, publishFrame);
+  if (wait === 0) publishNow(stream, publishFrame, ended);
   else {
-    stream.publishTimer = setTimeout(() => publishNow(stream, publishFrame), wait);
+    stream.publishTimer = setTimeout(() => publishNow(stream, publishFrame, ended), wait);
     stream.publishTimer.unref?.();
   }
 }

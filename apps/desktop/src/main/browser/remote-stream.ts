@@ -10,6 +10,7 @@ import type {
 import type { RemoteWebrtcGeometry } from '../../shared/remote-webrtc';
 import type { BrowserGuestCdp } from './cdp';
 import type { RemoteLockedGeometry } from './remote-geometry';
+import type { CapturePace } from './remote-capture-pace';
 import type { BrowserGuestStateStore } from './host-state';
 import type { BrowserLeaveConfirmation } from './leave-confirmation';
 import type { BrowserRemoteDrive } from './remote-drive';
@@ -47,8 +48,9 @@ export interface BrowserRemoteControlHost {
    *  an explicit resize); null once the stream ended. */
   geometryChanged?(sessionId: string, geometry: RemoteWebrtcGeometry | null): void;
   /** Every captured picture of the current document at the locked geometry,
-   *  for the WebRTC sender (latest-only on its side). */
-  captured?(sessionId: string, picture: RemoteCapturedPicture): void;
+   *  for the WebRTC sender (latest-only on its side). True while a WebRTC
+   *  viewer's video is made of them. */
+  captured?(sessionId: string, picture: RemoteCapturedPicture): boolean | undefined;
   /** Renders a streamed page at the client's explicitly requested viewport,
    *  and restores the pane's. */
   drive?: Pick<BrowserRemoteDrive, 'apply' | 'restore'>;
@@ -86,6 +88,15 @@ export interface ScreencastRun {
   /** Screenshot capture: one in flight, and whether the page repainted since. */
   shooting: boolean;
   dirty: boolean;
+  /** Start the run's screencast; Chromium then counts no frame as unacknowledged. */
+  start(): Promise<unknown>;
+  pace: CapturePace;
+  /** A WebRTC viewer's video is made of every picture, not only of those published. */
+  video: boolean;
+  /** The page's newest frame as Chromium sent it. */
+  seen: string;
+  /** A screenshot or a restart made Chromium send the page again: the next frame may show nothing new. */
+  refreshed: boolean;
 }
 
 export interface RemoteStream {
@@ -100,6 +111,8 @@ export interface RemoteStream {
   watch: ReturnType<typeof setInterval>;
   pending: DesktopRemoteBrowserStreamFrame | null;
   lastPublishedAt: number;
+  /** The page reacts to the viewer's own input until then: its frames are acknowledged at once. */
+  reactingUntil: number;
   publishTimer: ReturnType<typeof setTimeout> | null;
   publishing: boolean;
   /** The viewport the page is fitted to — a take-over's `fit`, or an explicit
@@ -145,6 +158,7 @@ export function createRemoteStream(
     watch: setInterval(() => onWatch(created), STREAM_WATCH_MS),
     pending: null,
     lastPublishedAt: Number.NEGATIVE_INFINITY,
+    reactingUntil: Number.NEGATIVE_INFINITY,
     publishTimer: null,
     publishing: false,
     viewport: null,

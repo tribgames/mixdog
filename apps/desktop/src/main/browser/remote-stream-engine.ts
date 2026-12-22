@@ -2,6 +2,7 @@ import type { WebContents } from 'electron';
 
 import type { DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
 import { browserDocumentId } from './host-state';
+import { dropNewestFrame, freeFrames, handOffEnded, pictureMade } from './remote-capture-pace';
 import { buildFrame, frameSignature } from './remote-frame';
 import { schedulePublish } from './remote-frame-publish';
 import { lockRemoteGeometry, readRemotePagePixelRatio } from './remote-geometry';
@@ -38,6 +39,9 @@ type StreamEngineHost = Pick<
 >;
 
 const NO_PICTURE: PictureView = { size: { width: 0, height: 0 }, viewport: { width: 0, height: 0 } };
+
+/** How long a page acts on a person's input: Chromium's own measure, its transient user activation. */
+const REACTION_MS = 5_000;
 
 /** Whether the viewport fit asked for (if any) was applied to this very page and document. */
 function fitApplied(stream: RemoteStream, guest: WebContents, documentId: string): boolean {
@@ -121,42 +125,54 @@ function createStreamFeed(
       return;
     }
     run.shooting = true;
+    let queued = false;
     try {
       do {
         run.dirty = false;
+        queued = false;
+        run.refreshed = true;
         const data = await captureViewportScreenshot(cdp, run.guest);
         if (stream.run !== run || stream.geometry?.capture !== 'screenshot') return;
-        if (data) queueImage(sessionId, stream, run, data, viewport);
+        queued = Boolean(data) && queueImage(sessionId, stream, run, data, viewport);
       } while (run.dirty);
     } catch {
       // The page went away or refused the capture; the next repaint retries.
     } finally {
       run.shooting = false;
+      if (queued) pictureMade(cdp, stream, run);
+      else dropNewestFrame(cdp, stream, run);
     }
   }
 
   /** A screencast frame: the picture itself, or — when the locked geometry
-   *  captures at the page's device pixels — the signal that it repainted. */
+   *  captures at the page's device pixels — the signal that it repainted.
+   *  False when it is dropped, a paint of our own making included. */
   function onScreencastImage(
     sessionId: string,
     stream: RemoteStream,
     run: ScreencastRun,
     data: string,
     viewport: { width: number; height: number }
-  ): void {
-    if (stream.run !== run) return;
+  ): boolean {
+    if (stream.run !== run) return false;
     if (viewport.width > 0 && viewport.height > 0) {
       const locked = stream.geometry?.geometry;
       if (!locked) lock(sessionId, stream, viewport);
       else if (locked.cssWidth !== Math.round(viewport.width) || locked.cssHeight !== Math.round(viewport.height)) {
+        // Chromium enlarges an emulated page for its screenshot; the size of a fitted one changes for nothing else.
+        if (run.shooting && stream.viewport) return false;
         void relock(sessionId, stream, run, viewport);
       }
     }
+    const again = run.refreshed && data === run.seen;
+    run.refreshed = false;
+    if (again) return false;
+    run.seen = data;
     if (stream.geometry?.capture === 'screenshot') {
       void shoot(sessionId, stream, run, viewport);
-      return;
+      return true;
     }
-    queueImage(sessionId, stream, run, data, viewport);
+    return queueImage(sessionId, stream, run, data, viewport);
   }
 
   /** Queue a frame of a page's document: its facts, and the picture `view`
@@ -184,21 +200,21 @@ function createStreamFeed(
         stream.layout !== 'undecided' && fitApplied(stream, guest, documentId) && current && view.size.width > 0;
       stream.pending = settled ? { ...frame, fitSettled: true } : frame;
     }
-    schedulePublish(stream, host.publishFrame);
+    schedulePublish(stream, host.publishFrame, () => handOffEnded(cdp, stream));
   }
 
-  /** Queue the run's image of its page. */
+  /** Queue the run's image of its page. False when it is dropped. */
   function queueImage(
     sessionId: string,
     stream: RemoteStream,
     run: ScreencastRun,
     data: string,
     viewport: { width: number; height: number }
-  ): void {
+  ): boolean {
     const { guest } = run;
-    if (stream.run !== run || guest.isDestroyed()) return;
+    if (stream.run !== run || guest.isDestroyed()) return false;
     // A frame from before a navigation must not carry the new document's id.
-    if (browserDocumentId(state, guest) !== run.documentId) return;
+    if (browserDocumentId(state, guest) !== run.documentId) return false;
     run.view = { size: jpegSize(data) ?? viewport, viewport };
     composeFrame(
       sessionId,
@@ -210,7 +226,10 @@ function createStreamFeed(
       run.size === sizeKey(stream)
     );
     const geometry = stream.geometry?.geometry;
-    if (geometry) host.captured?.(sessionId, { documentId: run.documentId, geometry, mimeType: 'image/jpeg', data });
+    run.video =
+      !!geometry &&
+      host.captured?.(sessionId, { documentId: run.documentId, geometry, mimeType: 'image/jpeg', data }) === true;
+    return true;
   }
 
   function publishFacts(sessionId: string, stream: RemoteStream): void {
@@ -239,6 +258,11 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
   /** Push the page's facts, then reconcile the screencast and push what that changed. */
   async function check(sessionId: string, stream: RemoteStream): Promise<void> {
     publishFacts(sessionId, stream);
+    const loading = host.currentGuest(sessionId);
+    // The load an input started is the page's reaction too.
+    if (Date.now() < stream.reactingUntil && loading && !loading.isDestroyed() && loading.isLoadingMainFrame()) {
+      stream.reactingUntil = Date.now() + REACTION_MS;
+    }
     if (stream.checking) return;
     stream.checking = true;
     try {
@@ -307,6 +331,12 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
     });
   }
 
+  /** The viewer acts on the page: what it paints next is captured and sent without holding anything back. */
+  function react(stream: RemoteStream): void {
+    stream.reactingUntil = Date.now() + REACTION_MS;
+    if (stream.run) freeFrames(cdp, stream, stream.run);
+  }
+
   function reconcile(sessionId: string, stream: RemoteStream): Promise<void> {
     // A failed sync must not wedge the queue behind it; the next check retries.
     stream.work = stream.work.then(() => sync(sessionId, stream)).catch(() => undefined);
@@ -315,6 +345,7 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
 
   return {
     publishFacts,
+    react,
     check,
     reconcile,
     stopRun: (stream: RemoteStream) => stopRun(cdp, stream),

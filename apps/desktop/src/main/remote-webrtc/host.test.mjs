@@ -52,7 +52,8 @@ test('a demotion the phone caused by closing reaches it before the answer to tha
     remoteCertificate: { fingerprint: HEX, fingerprintAlgorithm: 'sha-256' },
   });
   await host.signal('c1', { v: REMOTE_WEBRTC_VERSION, source, type: 'geometry-ack', geometryGeneration: 1 });
-  host.frame('browser:s1', { documentId: 'p1:1', geometry, mimeType: 'image/jpeg', data: 'AA' });
+  const picture = { documentId: 'p1:1', geometry, mimeType: 'image/jpeg', data: 'AA' };
+  assert.equal(host.frame('browser:s1', picture), true, 'the page is captured at the rate of the video');
   const frame = commands.find((command) => command.type === 'frame');
   emit({ type: 'frame-done', sourceKey: 'browser:s1', frameId: frame.frameId, ok: true });
   await host.signal('c1', {
@@ -74,6 +75,7 @@ test('a demotion the phone caused by closing reaches it before the answer to tha
   gates.get('demote')();
   await reply;
   assert.equal(answered, true);
+  assert.equal(host.frame('browser:s1', picture), false, 'no video is made of it any more');
 });
 
 test('the promoted and stats diagnostics record the path the selected candidate pair settled on', async () => {

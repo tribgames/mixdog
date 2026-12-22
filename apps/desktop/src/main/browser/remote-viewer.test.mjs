@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 
+import { createBrowserRemoteHostMethods } from './host-methods.ts';
 import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
 import { createBrowserRemoteControl } from './remote-control.ts';
 
@@ -10,7 +11,7 @@ async function settle() {
   for (let index = 0; index < 8; index++) await flush();
 }
 
-function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot } = {}) {
+function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const state = new BrowserGuestStateStore();
   const changes = [];
@@ -55,6 +56,7 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot } = {}) {
       },
       call: async (guest, method, params) => {
         calls.push([guest.id, method, params]);
+        await gates.call?.(guest, method, params);
         // The page's layout metrics: its device pixel ratio, when a test sets one.
         if (method === 'Page.getLayoutMetrics' && pixelRatio) {
           return { cssVisualViewport: { clientWidth: 100 }, visualViewport: { clientWidth: 100 * pixelRatio } };
@@ -64,13 +66,17 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot } = {}) {
       },
     },
     geometryChanged: (sessionId, geometry) => geometries.push([sessionId, geometry]),
-    captured: (sessionId, picture) => pictures.push([sessionId, picture]),
+    captured: (sessionId, picture) => {
+      pictures.push([sessionId, picture]);
+      return video?.on;
+    },
     ensureGuest: async () => current.guest,
     currentGuest: () => current.guest,
     viewerChanged: (sessionId, active) => changes.push([sessionId, active]),
     dispatchPageInput: async (guest, input) => dispatched.push([guest.id, input.type]),
     publishFrame: async (frame) => {
       frames.push(frame);
+      await gates.publish?.(frame);
     },
     assertResolvedUrlAllowed: async () => {},
     drive: {
@@ -95,9 +101,18 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot } = {}) {
       },
     },
   });
-  const screencastFrame = (guest, ackId = 1, viewport = { deviceWidth: 400, deviceHeight: 300 }) =>
+  /** What a paired client's controls come through. */
+  const run = (_command, operation) => operation();
+  const { remoteBrowserControl: control } = createBrowserRemoteHostMethods({
+    remote,
+    sessions: { currentGuest: () => current.guest },
+    state,
+    queue: { executeLocal: run, executeSerialized: (command, _signal, operation) => run(command, operation), interruptForLocal() {} },
+    host: () => ({ browserPageControl: async (_sessionId, input) => void dispatched.push([current.guest.id, input.type]) }),
+  });
+  const screencastFrame = (guest, ackId = 1, viewport = { deviceWidth: 400, deviceHeight: 300 }, data = 'AAAA') =>
     ports.get(guest).emit('message', {}, 'Page.screencastFrame', {
-      data: 'AAAA',
+      data,
       sessionId: ackId,
       metadata: viewport,
     });
@@ -107,6 +122,7 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot } = {}) {
   };
   return {
     remote,
+    control,
     state,
     changes,
     frames,
@@ -249,6 +265,295 @@ test('every screencast frame is acked and published with its document and viewpo
   assert.equal(f.frames[1].url, 'https://a.test/');
   assert.equal(f.frames[1].viewportWidth, 400);
   assert.equal(f.frames[1].image.mimeType, 'image/jpeg');
+});
+
+/** Chromium's side of a guest's screencast (its page_handler.cc): it leaves at most three frames unacknowledged, drops what the page
+ *  paints past that for good, and a start counts from zero. Only one after a stop sends the page as it is now: a running capturer may refuse.
+ *  A screenshot draws the page once more, which is another frame. */
+function chromium(f, guest) {
+  const page = { paints: 0, session: 0, running: false, inFlight: 0, captured: [], acked: 0, overAcked: false };
+  const capture = () => {
+    page.inFlight += 1;
+    page.captured.push(page.paints);
+    f.screencastFrame(guest, page.session, undefined, picture(page.paints));
+  };
+  page.paint = () => {
+    page.paints += 1;
+    if (page.running && page.inFlight < 3) capture();
+  };
+  page.answer = (method, params) => {
+    if (method === 'Page.startScreencast') {
+      page.session += 1;
+      page.inFlight = 0;
+      if (page.paints && !page.running) queueMicrotask(capture);
+      page.running = true;
+    } else if (method === 'Page.stopScreencast') page.running = false;
+    else if (method === 'Page.screencastFrameAck') {
+      page.acked += 1;
+      if (params.sessionId === page.session) page.inFlight -= 1;
+      if (page.inFlight < 0) page.overAcked = true;
+    } else if (method === 'Page.captureScreenshot') {
+      if (page.running && page.inFlight < 3) capture();
+      return new Promise((resolve) => setTimeout(resolve, 24));
+    }
+  };
+  f.gates.call = (target, method, params) => (target === guest ? page.answer(method, params) : undefined);
+  return page;
+}
+const picture = (paint) => Buffer.from(`paint ${paint}`).toString('base64');
+
+/** Paints about 60 times a second for `ms`. */
+async function animate(f, page, ms) {
+  for (let at = 0; at < ms; at += 16) {
+    page.paint();
+    await f.advance(16);
+  }
+}
+/** Lets `ms` pass in steps, as answers arrive between timers. */
+async function rest(f, ms) {
+  for (let left = ms; left > 0; left -= 16) await f.advance(Math.min(16, left));
+}
+const images = (f) => f.frames.filter((frame) => frame.image).map((frame) => frame.image.data);
+
+test('a page painting 60 times a second is captured at the pace of publishing, and its last paint still arrives', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  await animate(f, page, 1_600);
+  const published = images(f).length;
+  assert.ok(published >= 16, `the stream keeps its rate (${published} in 1.6 s)`);
+  assert.ok(page.captured.length <= published + 3, `${page.captured.length} captured for ${published} published`);
+  await rest(f, 400);
+  assert.equal(images(f).at(-1), picture(page.paints));
+  assert.deepEqual([page.acked, page.inFlight, page.overAcked], [page.captured.length, 0, false], 'each frame once');
+  const settled = page.captured.length;
+  await rest(f, 2_000);
+  assert.equal(page.captured.length, settled, 'an idle page is not captured again');
+});
+
+test('a frame is acknowledged once its hand-off ended, also a refused, a throwing and a never answered one', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  await f.advance(100);
+  let answer;
+  f.gates.publish = () => new Promise((resolve) => (answer = resolve));
+  page.paint();
+  await settle();
+  assert.equal(page.acked, 0, 'not while the service has it');
+  answer();
+  await settle();
+  assert.equal(page.acked, 1);
+
+  f.gates.publish = async () => {
+    throw new Error('the service refused it');
+  };
+  await f.advance(100);
+  page.paint();
+  await settle();
+  assert.equal(page.acked, 2);
+
+  // Never answered: the gate reopens after the relay's ack window, and an answer after that acknowledges nothing again.
+  f.gates.publish = () => new Promise((resolve) => (answer = resolve));
+  await f.advance(100);
+  page.paint();
+  const late = answer;
+  await rest(f, 1_499);
+  assert.equal(page.acked, 2);
+  f.gates.publish = undefined;
+  await f.advance(1);
+  assert.equal(page.acked, 3);
+  late();
+  await settle();
+  assert.deepEqual([page.acked, page.inFlight, page.overAcked], [3, 0, false]);
+  await animate(f, page, 320);
+  await rest(f, 400);
+  assert.equal(images(f).at(-1), picture(page.paints), 'the stream goes on');
+});
+
+test('frames waiting when the page navigates, crashes or loses its viewer are acknowledged once and stall nothing', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  const onceEach = (message) =>
+    assert.deepEqual([page.acked, page.overAcked], [page.captured.length, false], `${message}: each frame once`);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  await animate(f, page, 48);
+  f.state.beginDocument(f.a);
+  f.a.emit('did-navigate');
+  await rest(f, 300);
+  onceEach('navigated');
+  assert.equal(images(f).at(-1), picture(page.paints), 'the new document is pictured');
+
+  // The renderer is gone: every command is refused, until the page loads again as another document.
+  await animate(f, page, 48);
+  const answered = page.answer;
+  page.answer = () => {
+    throw new Error('target crashed');
+  };
+  await rest(f, 1_000);
+  page.answer = answered;
+  f.state.beginDocument(f.a);
+  f.a.emit('did-navigate');
+  await animate(f, page, 320);
+  await rest(f, 400);
+  assert.equal(images(f).at(-1), picture(page.paints), 'the reloaded page streams');
+  assert.equal(page.overAcked, false);
+
+  [page.acked, page.captured.length] = [0, 0];
+  await animate(f, page, 48);
+  assert.ok(page.acked < page.captured.length, 'frames are waiting');
+  await f.remote.remoteBrowserStream('s', null);
+  await settle();
+  onceEach('left');
+});
+
+test('a metadata frame that replaces a waiting picture leaves no frame unacknowledged', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  page.paint();
+  // The page moved on but its capture cannot restart yet: facts go out, the old document's waiting picture does not.
+  f.gates.debugger = new Promise(() => undefined);
+  f.state.beginDocument(f.a);
+  f.a.emit('did-navigate');
+  await rest(f, 300);
+  assert.deepEqual(images(f), []);
+  for (let index = 0; index < 5; index += 1) page.paint();
+  await rest(f, 300);
+  assert.deepEqual([page.acked, page.overAcked], [page.captured.length, false]);
+});
+
+test('while a WebRTC viewer takes every picture beside a JPEG one, each frame is acknowledged at once', async (t) => {
+  const video = { on: false };
+  const f = fixture(t, { video });
+  const page = chromium(f, f.a);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  await animate(f, page, 480);
+  const paced = page.captured.length;
+  assert.ok(paced < 15, 'the JPEG viewer alone paces the capture');
+  video.on = true;
+  await rest(f, 400);
+  const before = f.pictures.length;
+  await animate(f, page, 480);
+  assert.ok(f.pictures.length - before >= 29, 'the video gets the page at its own rate');
+  // It leaves: the JPEG viewer paces the capture again, and gets the last paint.
+  video.on = false;
+  const left = page.captured.length;
+  await animate(f, page, 480);
+  assert.ok(page.captured.length - left < 15);
+  await rest(f, 400);
+  assert.equal(images(f).at(-1), picture(page.paints));
+  assert.deepEqual([page.inFlight, page.overAcked], [0, false]);
+});
+
+test('from the viewer’s own input on, each frame is acknowledged at once for as long as the page reacts to it', async (t) => {
+  const f = fixture(t, { leave: { request: () => {} }, tabs: { list: () => [], create() {}, select() {}, close() {} } });
+  const page = chromium(f, f.a);
+  const documentId = browserDocumentId(f.state, f.a);
+  const animated = async () => {
+    const before = page.captured.length;
+    await animate(f, page, 480);
+    return page.captured.length - before;
+  };
+  const idle = async (ms) => {
+    for (let left = ms; left > 0; left -= 1_000) {
+      await rest(f, Math.min(1_000, left));
+      await f.remote.remoteBrowserStream('s', SIZE);
+    }
+  };
+  await f.remote.remoteBrowserStream('s', SIZE);
+  for (const control of [
+    { type: 'pointer', phase: 'mousePressed', x: 1, y: 1, documentId },
+    { type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 5, documentId },
+    { type: 'key', key: 'a', documentId },
+    { type: 'navigate', url: 'https://b.test/' },
+    { type: 'back' },
+    { type: 'select-tab', tabId: 'p2' },
+    { type: 'answer-dialog', requestId: 'leave_1', accept: true, documentId },
+  ]) {
+    assert.ok((await animated()) < 15, `the page moves by itself before ${control.type}`);
+    assert.ok(page.inFlight > 0, 'frames are held');
+    await f.control('s', control);
+    assert.equal(page.inFlight, 0, `${control.type} gives them back`);
+    assert.equal(await animated(), 30, `every paint after ${control.type}`);
+    await idle(5_000);
+  }
+  await f.control('s', { type: 'viewport', width: 390, height: 400, deviceScaleFactor: 3 });
+  assert.ok((await animated()) < 15, 'the keyboard’s viewport is no input');
+
+  // A navigation takes longer than that to load: the page it brings still answers the input.
+  await f.control('s', { type: 'reload' });
+  f.a.isLoadingMainFrame = () => true;
+  await idle(12_000);
+  f.a.isLoadingMainFrame = () => false;
+  assert.equal(await animated(), 30);
+  assert.deepEqual([page.acked, page.overAcked], [page.captured.length, false]);
+});
+
+test('the last paint of a movement is published with little more than its turn', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  const publishedAt = new Map();
+  f.gates.publish = async (frame) => frame.image && publishedAt.set(frame.image.data, Date.now());
+  await f.remote.remoteBrowserStream('s', SIZE);
+  await animate(f, page, 480);
+  await rest(f, 500);
+  const waits = [];
+  // Ended at any point between two publishes, after a short and a long movement.
+  for (const ms of [48, 64, 80, 96, 112, 128, 960, 976, 992, 1_008, 1_024, 1_040]) {
+    await f.remote.remoteBrowserStream('s', SIZE);
+    await animate(f, page, ms);
+    const paintedAt = Date.now() - 16;
+    await rest(f, 500);
+    waits.push(publishedAt.get(picture(page.paints)) - paintedAt);
+  }
+  // Its turn comes every six of the test's 16 ms steps; finding the page still, and picturing it again, may take two more.
+  assert.ok(Math.max(...waits) <= 96 + 32, `waited ${waits.join(', ')} ms`);
+});
+
+test('a paint that the screencast started anew misses is still published', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  page.paint();
+  // Movements until the last paint of one is sent only by a screencast started anew.
+  let session = page.session;
+  for (let ms = 480; ms < 640 && page.captured.at(-1) === page.paints; ms += 16) {
+    await rest(f, 500);
+    await f.remote.remoteBrowserStream('s', SIZE);
+    ({ session } = page);
+    await animate(f, page, ms);
+  }
+  assert.notEqual(page.captured.at(-1), page.paints);
+  await rest(f, 96);
+  assert.deepEqual([page.captured.at(-1), page.session], [page.paints, session + 1]);
+  // The pause ends right there, and the young capturer refuses that paint for good.
+  const { inFlight } = page;
+  page.inFlight = 3;
+  page.paint();
+  page.inFlight = inFlight;
+  await rest(f, 600);
+  assert.equal(images(f).at(-1), picture(page.paints));
+  const settled = [page.captured.length, page.session];
+  await rest(f, 1_000);
+  assert.deepEqual([page.captured.length, page.session], settled, 'and the page is left alone after that');
+});
+
+test('so is the last paint of a movement when Chromium never sends it, though every frame was acknowledged', async (t) => {
+  const f = fixture(t);
+  const page = chromium(f, f.a);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  const documentId = browserDocumentId(f.state, f.a);
+  await f.control('s', { type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 5, documentId });
+  await animate(f, page, 48);
+  page.inFlight = 3;
+  page.paint();
+  page.inFlight = 0;
+  await rest(f, 400);
+  assert.equal(images(f).at(-1), picture(page.paints));
+  const settled = [page.captured.length, page.session];
+  await rest(f, 1_000);
+  assert.deepEqual([page.captured.length, page.session, page.overAcked], [...settled, false]);
 });
 
 test('a tab switch and a navigation each push a frame with the new document and url', async (t) => {
@@ -677,6 +982,82 @@ test('a page with more device pixels than CSS pixels is captured at its device p
     'the WebRTC sender is fed the same picture'
   );
 });
+
+test('a page captured at its device pixels is screenshot at the pace of publishing, and a refused screenshot stalls nothing', async (t) => {
+  const f = fixture(t, { pixelRatio: 2.625, screenshot: 'SHOT' });
+  const page = chromium(f, f.a);
+  let refused = false;
+  const signals = f.gates.call;
+  f.gates.call = async (guest, method, params) => {
+    if (method === 'Page.captureScreenshot' && refused) throw new Error('Unable to capture screenshot');
+    await signals(guest, method, params);
+  };
+  await f.remote.remoteBrowserStream('s', { maxWidth: 1080, maxHeight: 2100 });
+  const shots = () => f.calls.filter(([, method]) => method === 'Page.captureScreenshot').length;
+  await animate(f, page, 1_600);
+  const published = images(f).length;
+  assert.ok(published >= 16, `the stream keeps its rate (${published} in 1.6 s)`);
+  assert.ok(shots() <= published + 3, `${shots()} screenshots for ${published} published`);
+  await rest(f, 400);
+  assert.deepEqual([page.inFlight, page.overAcked], [0, false]);
+
+  refused = true;
+  const before = shots();
+  page.paint();
+  await rest(f, 1_000);
+  assert.equal(shots(), before + 1, 'retried by the next repaint only');
+  await animate(f, page, 480);
+  refused = false;
+  const count = images(f).length;
+  page.paint();
+  await rest(f, 400);
+  assert.ok(images(f).length > count);
+  assert.deepEqual([page.acked, page.inFlight, page.overAcked], [page.captured.length, 0, false]);
+});
+
+test('a screenshot is taken for a paint of the page, not for the one the screenshot itself causes', async (t) => {
+  const f = fixture(t, { pixelRatio: 2.625, screenshot: 'SHOT' });
+  const page = chromium(f, f.a);
+  const shots = () => f.calls.filter(([, method]) => method === 'Page.captureScreenshot').length;
+  await f.remote.remoteBrowserStream('s', { maxWidth: 1080, maxHeight: 2100 });
+  page.paint();
+  await rest(f, 1_000);
+  assert.equal(shots(), 1);
+  assert.deepEqual([images(f).length, page.inFlight, page.overAcked], [1, 0, false]);
+  // Painted while the screenshot is taken: that may not show it.
+  page.paint();
+  await settle();
+  page.paint();
+  await rest(f, 1_000);
+  assert.equal(shots(), 3);
+  assert.deepEqual([page.inFlight, page.overAcked], [0, false]);
+});
+
+test('the enlarged view a screenshot gives a fitted page is neither a paint nor a new geometry', async (t) => {
+  const f = fixture(t, { pixelRatio: 1.5, screenshot: 'SHOT' });
+  const size = { deviceWidth: 411, deviceHeight: 782 };
+  let shots = 0;
+  f.gates.call = async (guest, method) => {
+    if (method !== 'Page.captureScreenshot') return;
+    shots += 1;
+    f.screencastFrame(guest, 1, { deviceWidth: 719, deviceHeight: 1368 }, 'ENLARGED');
+    await new Promise((resolve) => setTimeout(resolve, 24));
+    f.screencastFrame(guest, 1, size, 'PAGE');
+  };
+  await f.remote.remoteBrowserStream('s', {
+    maxWidth: 1080,
+    maxHeight: 2100,
+    fit: { width: 411, height: 782, deviceScaleFactor: 2.625 },
+  });
+  f.screencastFrame(f.a, 1, size, 'PAGE');
+  await rest(f, 1_000);
+  assert.equal(shots, 1);
+  assert.deepEqual(
+    f.geometries.map(([, geometry]) => [geometry.cssWidth, geometry.cssHeight]),
+    [[411, 782]]
+  );
+});
+
 async function advance100(f) {
   await f.advance(100);
 }

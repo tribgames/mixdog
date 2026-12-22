@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron';
 
 import type { BrowserGuestCdp } from './cdp';
+import { acknowledge, createCapturePace, endPace, frameArrived } from './remote-capture-pace';
 import type { RemoteStream, ScreencastRun } from './remote-stream';
 
 /** Guest events that change what a frame reports; each triggers an immediate check. */
@@ -26,20 +27,25 @@ interface ScreencastTarget {
 interface ScreencastHandlers {
   /** A page event that may change what a frame reports. */
   onPageEvent(): void;
-  /** The screencast delivered an image of the run's page. */
-  onImage(run: ScreencastRun, data: string, viewport: { width: number; height: number }): void;
+  /** The screencast delivered an image of the run's page. False when it is dropped for good. */
+  onImage(run: ScreencastRun, data: string, viewport: { width: number; height: number }): boolean;
   /** No frame arrived in time; capture one directly. */
   onFirstFrameDue(run: ScreencastRun): void;
+}
+
+function detachRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream, 'run'>, run: ScreencastRun): void {
+  stream.run = null;
+  if (run.firstFrameTimer) clearTimeout(run.firstFrameTimer);
+  run.port.removeListener('message', run.listener);
+  run.detachGuest();
+  endPace(cdp, run);
 }
 
 /** Detach the stream's run and stop its screencast. */
 export async function stopRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream, 'run'>): Promise<void> {
   const run = stream.run;
   if (!run) return;
-  stream.run = null;
-  if (run.firstFrameTimer) clearTimeout(run.firstFrameTimer);
-  run.port.removeListener('message', run.listener);
-  run.detachGuest();
+  detachRun(cdp, stream, run);
   // The guest may already be gone; stopping its screencast is then moot.
   if (!run.guest.isDestroyed()) await cdp.call(run.guest, 'Page.stopScreencast').catch(() => undefined);
 }
@@ -97,11 +103,13 @@ export function runMatches(run: ScreencastRun | null, target: ScreencastTarget):
 /** Begin the screencast of `target` as the stream's run. */
 export async function startScreencastRun(
   cdp: Pick<BrowserGuestCdp, 'call'>,
-  stream: Pick<RemoteStream, 'run' | 'options'>,
+  stream: Pick<RemoteStream, 'run' | 'pending' | 'publishing' | 'lastPublishedAt' | 'reactingUntil' | 'options'>,
   target: ScreencastTarget,
   handlers: ScreencastHandlers
 ): Promise<void> {
   const { guest, port, documentId, size } = target;
+  // The bound the stream started with: renewals never restart the capture.
+  const { maxWidth, maxHeight } = stream.options;
   const run: ScreencastRun = {
     guest,
     port,
@@ -110,41 +118,36 @@ export async function startScreencastRun(
     view: null,
     shooting: false,
     dirty: false,
+    start: () =>
+      cdp.call(guest, 'Page.startScreencast', { format: 'jpeg', quality: STREAM_JPEG_QUALITY, maxWidth, maxHeight }),
+    pace: createCapturePace(),
+    video: false,
+    seen: '',
+    refreshed: false,
     detachGuest: () => {
       for (const name of PAGE_EVENTS) (guest as NodeJS.EventEmitter).removeListener(name, handlers.onPageEvent);
     },
     firstFrameTimer: null,
     listener: (_event, method, params, cdpSession) => {
       if (cdpSession || method !== 'Page.screencastFrame' || stream.run !== run) return;
-      // Acked at once: Chromium sends no further frame until this one is.
-      // A failed ack only means the guest is going away.
-      void cdp.call(guest, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
+      const frame = Number(params.sessionId);
+      const atOnce = run.video || Date.now() < stream.reactingUntil;
+      if (atOnce) acknowledge(cdp, run, [frame]);
+      else run.pace.unacked.push(frame);
       const metadata = (params.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
       const data = String(params.data ?? '');
-      if (!data) return;
-      handlers.onImage(run, data, {
-        width: metadata.deviceWidth || 0,
-        height: metadata.deviceHeight || 0,
-      });
+      const viewport = { width: metadata.deviceWidth || 0, height: metadata.deviceHeight || 0 };
+      const used = Boolean(data) && handlers.onImage(run, data, viewport);
+      frameArrived(cdp, stream, run, used, atOnce);
     },
   };
   stream.run = run;
   port.on('message', run.listener);
   for (const name of PAGE_EVENTS) (guest as NodeJS.EventEmitter).on(name, handlers.onPageEvent);
   try {
-    await cdp.call(guest, 'Page.startScreencast', {
-      format: 'jpeg',
-      quality: STREAM_JPEG_QUALITY,
-      // The bound the stream started with: renewals never restart the capture.
-      maxWidth: stream.options.maxWidth,
-      maxHeight: stream.options.maxHeight,
-    });
+    await run.start();
   } catch (error) {
-    if (stream.run === run) {
-      stream.run = null;
-      port.removeListener('message', run.listener);
-      run.detachGuest();
-    }
+    if (stream.run === run) detachRun(cdp, stream, run);
     throw error;
   }
   run.firstFrameTimer = setTimeout(() => {

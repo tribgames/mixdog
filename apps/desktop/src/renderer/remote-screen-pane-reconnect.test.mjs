@@ -428,6 +428,37 @@ test('regression: the app goes to the background, its relay session ends, and on
   }
 });
 
+test('a phone that takes its kept relay session up again gets its picture back on the PC’s close alone', async () => {
+  setRemoteConnectionState('connected');
+  const host = shimApi();
+  const element = document.createElement('main');
+  document.body.append(element);
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
+    );
+    await waitFor(() => readies(host) === 1);
+    await goLive(host, 20);
+    // The phone is out of reach: its relay leg drops and its video ends.
+    host.up = false;
+    await act(async () => setRemoteConnectionState('reconnecting'));
+    await act(async () => peers.at(-1).channel.onclose());
+    // The session is resumed: no ready event, only what the PC sent meanwhile.
+    host.up = true;
+    await act(async () => setRemoteConnectionState('connected'));
+    const ended = { connectionId: 'conn0000000000000020', generation: 1, reason: 'ice-failed' };
+    await act(async () => host.listener(desktop({ type: 'demote', ...ended, inputEpoch: 3 })));
+    await act(async () => host.listener(desktop({ type: 'close', ...ended, retryAfterMs: 0 })));
+    await waitFor(() => readies(host) === 2);
+    await goLive(host, 21);
+    assertSilent(element, 'live again');
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
 test('a PC that ends the attempt before offering shows the error card; Try again asks once more', async () => {
   setRemoteConnectionState('connected');
   const host = shimApi();
