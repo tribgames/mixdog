@@ -563,6 +563,14 @@ export interface VisualizePaneSource {
   /** Serves the page's own `fetch`/XHR of a project file (`reference` as the
    *  page wrote it, resolved against `page`); rejects anything else. */
   fetch?(reference: string): Promise<{ bytes: Uint8Array; mime: string }>;
+  /** Builds what a script of the page adds to it by address, with the files that names inside it: the page of a frame (`reference`
+   *  with its fragment), a stylesheet, a module script. `failures`: those of its files that could not be read. `signal`
+   *  stops once nothing waits for it. */
+  build?(
+    reference: string,
+    as: 'frame' | 'style' | 'module',
+    signal: AbortSignal
+  ): Promise<{ bytes: Uint8Array; mime: string; failures: readonly VisualizeResourceFailure[] }>;
   /** `srcdoc` is only the start of a long page: the whole of it, once it is here and built. `onFailure` hears of what
    *  fails in that. */
   rest?(onFailure?: (failure: VisualizeResourceFailure) => void): Promise<string>;

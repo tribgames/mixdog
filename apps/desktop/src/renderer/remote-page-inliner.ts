@@ -1,4 +1,4 @@
-import type { VisualizeResourceFailure } from '../shared/visualize';
+import type { VisualizePaneSource, VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import {
   BROKEN_MEDIA,
@@ -7,7 +7,9 @@ import {
   resolvePageReference,
   resourceFailureReason,
   translateRangeError,
+  withFramedPageBridge,
 } from './page-fetch-bridge';
+import { FRAME_BUILT_ATTRIBUTE, FRAME_LOADER, REFUSED_INTEGRITY } from './page-frame-bridge';
 import {
   concat,
   readRemoteFile,
@@ -29,6 +31,7 @@ import {
   type TextRange,
   withoutRanges,
 } from './remote-page-references';
+import { untilAborted } from './remote-read-stop';
 
 export { resolvePageReference } from './page-fetch-bridge';
 
@@ -52,6 +55,8 @@ interface BuildPageSrcdocOptions {
   late?: (element: Element, pagePath: string, spend: (bytes: number) => boolean) => Promise<boolean>;
   /** The page's frame has the page fetch bridge: a picture or sound of the page itself that is not inlined is left to it. */
   bridged?: boolean;
+  /** That bridge answers for frames too: one that is not inlined is left to it, and one that is gets the bridge itself. */
+  framed?: boolean;
   /** `main` is only the beginning of the page's text: the result is as much of the built page as cannot change with the
    *  rest, up to the last element that is whole. */
   start?: boolean;
@@ -85,6 +90,9 @@ interface DocumentBudget {
   trySpend(delta: number): boolean;
 }
 
+/** The files of one build, and who hears of those it goes without. */
+type BuildSource = ReturnType<typeof createBuildSource>;
+
 interface CssSegment {
   text: string;
   from: string;
@@ -112,6 +120,7 @@ interface PageContext {
   report: (reference: string, reason: string, isFinal?: boolean) => void;
   markInlined: () => void;
   late?: BuildPageSrcdocOptions['late'];
+  framed: boolean;
   /** What `element` of the page itself is built with: one of a start shown before is given again what it was given there,
    *  whatever stands before it in the whole page's order. */
   of: (element: Element) => PageContext;
@@ -277,27 +286,22 @@ function queueCssUrls(node: FrameNode, style: Element, segments: CssSegment[], c
   });
 }
 
+type LoadFile = PageContext['loadFile'];
+
 /** Reads each project file at most once while bounding individual reads to the
- *  remaining document byte budget. */
+ *  remaining document byte budget. `onRead` hears of each file read. */
 function createAssetLoader(
   call: Call,
   projectPath: string,
   accessToken: string | null,
-  onFailure?: (failure: VisualizeResourceFailure) => void
-) {
+  onRead?: (file: PageAsset) => void
+): LoadFile {
   const files = new Map<string, Exclude<AssetOutcome, { kind: 'skipped' }>>();
   const nonHtml = new Set<string>();
-  const emitFailure = createResourceFailureReporter(onFailure);
-  let allFailuresFinal = true;
-  const report = (reference: string, reason: string, isFinal = true): void => {
-    if (!isFinal) allFailuresFinal = false;
-    emitFailure(reference, reason);
-  };
-  const loadFile = async (
-    path: string,
-    maxBytes: number,
-    acceptMime?: (mime: string) => boolean
-  ): Promise<AssetOutcome> => {
+  /** What is being read now, by one of several builds of the same files. */
+  const reading = new Map<string, Promise<AssetOutcome>>();
+  const loadFile: LoadFile = async (path, maxBytes, acceptMime) => {
+    while (reading.has(path)) await reading.get(path);
     if (acceptMime && nonHtml.has(path)) return { kind: 'skipped' };
     const cached = files.get(path);
     if (cached && (cached.kind !== 'over-budget' || maxBytes <= cached.maxBytes)) {
@@ -305,6 +309,15 @@ function createAssetLoader(
       return cached;
     }
     if (maxBytes < 0) return { kind: 'over-budget', path, reason: srcdocLimitReason(), maxBytes, final: true };
+    const read = readFile(path, maxBytes, acceptMime);
+    reading.set(path, read);
+    try {
+      return await read;
+    } finally {
+      reading.delete(path);
+    }
+  };
+  const readFile: LoadFile = async (path, maxBytes, acceptMime) => {
     try {
       const file = await readRemoteFile(
         call,
@@ -314,6 +327,7 @@ function createAssetLoader(
       );
       const outcome: Exclude<AssetOutcome, { kind: 'skipped' }> = { kind: 'loaded', file: { ...file, path } };
       files.set(path, outcome);
+      onRead?.(outcome.file);
       return outcome;
     } catch (error) {
       if (error instanceof RemoteFileMimeRejectedError) {
@@ -340,6 +354,17 @@ function createAssetLoader(
       files.set(path, outcome);
       return outcome;
     }
+  };
+  return loadFile;
+}
+
+/** The files of `loadFile` as one build asks for them; each it goes without is told to `onFailure` once. */
+function createBuildSource(loadFile: LoadFile, onFailure?: (failure: VisualizeResourceFailure) => void) {
+  const emitFailure = createResourceFailureReporter(onFailure);
+  let allFailuresFinal = true;
+  const report = (reference: string, reason: string, isFinal = true): void => {
+    if (!isFinal) allFailuresFinal = false;
+    emitFailure(reference, reason);
   };
   const load: LoadAsset = (from, reference, maxBytes, acceptMime) => {
     if (isExternalReference(reference)) return Promise.resolve(null);
@@ -721,7 +746,7 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
 async function inlineFrames(node: FrameNode, chain: readonly string[], page: PageContext): Promise<void> {
   for (const frame of Array.from(node.doc.querySelectorAll('iframe[src]'))) {
     const context = page.of(frame);
-    const { load, budget, report, markInlined } = context;
+    const { load, budget, report, markInlined, framed } = context;
     const raw = frame.getAttribute('src') || '';
     if (isExternalReference(raw)) continue;
     const oldSrcAttrBytes = attrBytes('src', raw, node.frameDepth);
@@ -729,15 +754,21 @@ async function inlineFrames(node: FrameNode, chain: readonly string[], page: Pag
       /html/i.test(mime)
     );
     const file = loadedAsset(outcome, report);
+    // What the page has no room for is not left to its bridge either.
+    if (outcome?.kind === 'over-budget') frame.setAttribute('src', BROKEN_MEDIA);
     if (!file || !/html/i.test(file.mime) || chain.includes(file.path)) continue;
-    const innerDoc = new DOMParser().parseFromString(getAssetText(file), 'text/html');
+    const innerDoc = new DOMParser().parseFromString(
+      framed ? withFramedPageBridge(getAssetText(file), file.path, raw) : getAssetText(file),
+      'text/html'
+    );
     const initialInnerHtml = serializeDocument(innerDoc);
     const delta =
       attrBytes('srcdoc', initialInnerHtml, node.frameDepth) +
-      existingAttrAngleExtra(innerDoc, node.frameDepth + 1) -
-      oldSrcAttrBytes;
+      existingAttrAngleExtra(innerDoc, node.frameDepth + 1) +
+      (framed ? attrBytes(FRAME_BUILT_ATTRIBUTE, '', node.frameDepth) : -oldSrcAttrBytes);
     if (!budget.trySpend(delta)) {
       report(file.path, srcdocLimitReason(), true);
+      frame.setAttribute('src', BROKEN_MEDIA);
       continue;
     }
     markInlined();
@@ -892,8 +923,6 @@ function withoutEndTags(html: string, open: number): string {
 }
 
 const REFUSED_CSS_URL = `url("${BROKEN_MEDIA}")`;
-/** A hash no empty file has: a refused script or stylesheet reports an error, as one that cannot be reached does. */
-const REFUSED_INTEGRITY = `sha256-${'A'.repeat(43)}=`;
 
 const refuseCssFiles = (css: string): string =>
   css.replace(CSS_ADDRESS, (piece: string, ...groups: (string | undefined)[]) => {
@@ -910,9 +939,19 @@ const refuseSrcsetFiles = (srcset: string): string => {
     .join(', ');
 };
 
+/** Leaves the frames under `root` that name a file, and are not `built` from it, to the page fetch bridge: those of its
+ *  templates too, which a script puts in the page later. */
+function leaveFrames(root: ParentNode, built: ReadonlySet<Element>): void {
+  for (const frame of Array.from(root.querySelectorAll('iframe[src]:not([srcdoc])')))
+    if (!built.has(frame) && !isExternalReference(frame.getAttribute('src') || ''))
+      frame.setAttribute('srcdoc', FRAME_LOADER);
+  for (const template of Array.from(root.querySelectorAll('template'))) leaveFrames(template.content, built);
+}
+
 /** Makes every file of the page still named in `doc`, because it is not there or did not fit, a broken one: its own address
- *  would be asked of the server the app came from. Links a person taps stay. */
-function refuseFiles(doc: Document, bridged: boolean): void {
+ *  would be asked of the server the app came from. Links a person taps stay, and so do the addresses of `framed` frames, whose
+ *  srcdoc goes before them. */
+function refuseFiles(doc: Document, bridged: boolean, framed: boolean): void {
   const change = (element: Element, name: string, refuse: (value: string) => string): void => {
     const value = element.getAttribute(name);
     const next = value === null ? value : refuse(value);
@@ -938,6 +977,7 @@ function refuseFiles(doc: Document, bridged: boolean): void {
     const loadsCode = element.localName === 'script' ? 'src' : 'href';
     if (element.matches('script, link') && !isExternalReference(element.getAttribute(loadsCode) || ''))
       element.setAttribute('integrity', REFUSED_INTEGRITY);
+    if (framed && element.localName === 'iframe') continue;
     for (const name of ['src', 'poster', 'background', 'data', 'href']) change(element, name, refuseAddress);
   }
   for (const element of Array.from(doc.querySelectorAll('svg *'))) {
@@ -948,18 +988,20 @@ function refuseFiles(doc: Document, bridged: boolean): void {
   for (const frame of Array.from(doc.querySelectorAll('iframe[srcdoc]'))) {
     const inner = new DOMParser().parseFromString(frame.getAttribute('srcdoc') || '', 'text/html');
     const before = serializeDocument(inner);
-    refuseFiles(inner, false);
+    refuseFiles(inner, false, false);
     const after = serializeDocument(inner);
     if (after !== before) frame.setAttribute('srcdoc', after);
   }
 }
 
-function commitFrames(node: FrameNode, bridged: boolean): void {
-  refuseFiles(node.doc, bridged);
+function commitFrames(node: FrameNode, bridged: boolean, framed: boolean): void {
+  if (framed) leaveFrames(node.doc, new Set(node.children.map(({ frame }) => frame)));
+  refuseFiles(node.doc, bridged, framed);
   for (const { frame, node: child } of node.children) {
-    commitFrames(child, false);
+    commitFrames(child, false, framed);
     frame.setAttribute('srcdoc', serializeDocument(child.doc));
-    frame.removeAttribute('src');
+    if (framed) frame.setAttribute(FRAME_BUILT_ATTRIBUTE, '');
+    else frame.removeAttribute('src');
   }
 }
 
@@ -974,12 +1016,84 @@ export function createPageBuilder(
   accessToken: string | null,
   onFailure?: BuildPageSrcdocOptions['onFailure']
 ): BuildPage {
-  const loader = createAssetLoader(call, projectPath, accessToken, onFailure);
+  const source = createBuildSource(createAssetLoader(call, projectPath, accessToken), onFailure);
+  const readPage = async (): Promise<string> => {
+    const target: [string, string, string | null] = [projectPath, relPath, accessToken];
+    const { parts } = await readRemoteFile(call, target, REMOTE_PREVIEW_MAX_BYTES).catch(translateRangeError);
+    return new TextDecoder().decode(concat(parts));
+  };
   let start: StartGrants | null = null;
   return async (options = {}) => {
-    const { granted, ...built } = await buildPage(call, loader, projectPath, relPath, accessToken, options, start);
+    const text = options.main?.text ?? (await readPage());
+    const { granted, ...built } = await buildPage(source, relPath, text, options, start);
     start = granted;
     return built;
+  };
+}
+
+/** The document a frame shows a picture or a text by, as a browser makes one; null for a file of another kind. */
+function fileDocument(file: PageAsset): string | null {
+  const kind = file.mime.split('/', 1)[0].toLowerCase();
+  if (kind === 'image') return `<!doctype html><body style="margin:0"><img alt="" src="${getAssetUrl(file)}">`;
+  if (kind !== 'text' && !/json|xml|javascript/i.test(file.mime)) return null;
+  const text = getAssetText(file).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  return `<!doctype html><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${text}</pre>`;
+}
+
+type PartBuild = NonNullable<VisualizePaneSource['build']>;
+
+/** Builds what the scripts of a shown page add to it by address (`VisualizePaneSource.build`): the file at `path`, asked for by
+ *  `address`. All that one of these builds is built from the same files, each read once and told to `onRead`, and holds no
+ *  more together than a page may. */
+export function createPartBuilder(
+  call: Call,
+  onRead: (file: { path: string; parts: Uint8Array[]; mime: string }) => void
+) {
+  const loadFile = createAssetLoader(call, '', null, onRead);
+  const budget = createDocumentBudget(0, REMOTE_PREVIEW_MAX_BYTES);
+  const spend = (bytes: number): void => {
+    if (!budget.trySpend(bytes)) throw new Error(srcdocLimitReason());
+  };
+  return async (
+    path: string,
+    address: string,
+    as: Parameters<PartBuild>[1],
+    signal: AbortSignal
+  ): ReturnType<PartBuild> => {
+    const failures: VisualizeResourceFailure[] = [];
+    const source = createBuildSource(
+      async (...asked) => {
+        signal.throwIfAborted();
+        return untilAborted(loadFile(...asked), signal);
+      },
+      (failure) => failures.push(failure)
+    );
+    const outcome = await source.loadFile(path, maxRawForText(budget.remaining));
+    if (outcome.kind !== 'loaded') throw new Error(outcome.kind === 'skipped' ? containmentReason() : outcome.reason);
+    const { file } = outcome;
+    const built = (text: string, mime: string) => ({ bytes: encoder.encode(text), mime, failures });
+    if (as === 'frame' && /html/i.test(file.mime)) {
+      const text = withFramedPageBridge(getAssetText(file), path, address);
+      const { html } = await buildPage(source, path, text, { bridged: true, framed: true }, null, budget);
+      return built(html, 'text/html');
+    }
+    if (as === 'frame') {
+      const text = fileDocument(file);
+      if (text === null) throw new Error('This file type does not support an in-app preview.');
+      spend(escapedBytes(text));
+      return built(text, 'text/html');
+    }
+    const context: PageContext = { ...source, budget, markInlined: () => {}, framed: false, of: () => context };
+    const text = getAssetText(file);
+    spend(escapedBytes(text));
+    if (as === 'module') {
+      const modules = createModuleGraph(context, path, {}, 0);
+      return built(await modules.rewriteTopLevel(text, path, [path], budget), 'text/javascript');
+    }
+    const css: string[] = [];
+    for (const segment of await expandCssImports(text, path, [path], 0, context))
+      css.push(await inlineCssUrls(segment.text, segment.from, 0, context));
+    return built(refuseCssFiles(css.join('')), 'text/css');
   };
 }
 
@@ -995,39 +1109,31 @@ export function buildPageSrcdocDetailed(
   return createPageBuilder(call, projectPath, relPath, accessToken, onFailure)(options);
 }
 
+/** `shared`: the limit the page's bytes come out of, when it is not the page's alone. */
 async function buildPage(
-  call: Call,
-  { load, loadFile, report, isAllFailuresFinal }: ReturnType<typeof createAssetLoader>,
-  projectPath: string,
+  { load, loadFile, report, isAllFailuresFinal }: BuildSource,
   relPath: string,
-  accessToken: string | null,
+  text: string,
   options: Omit<BuildPageSrcdocOptions, 'onFailure'>,
-  start: StartGrants | null
+  start: StartGrants | null,
+  shared?: DocumentBudget
 ): Promise<BuildPageSrcdocResult & { granted: StartGrants | null }> {
   const notYet = { html: '', inlinedSibling: false, allFailuresFinal: true, granted: null };
-  const text =
-    options.main?.text ??
-    new TextDecoder().decode(
-      concat(
-        (
-          await readRemoteFile(call, [projectPath, relPath, accessToken], REMOTE_PREVIEW_MAX_BYTES).catch(
-            translateRangeError
-          )
-        ).parts
-      )
-    );
   const rootDoc = new DOMParser().parseFromString(text, 'text/html');
   const initialBytes = escapedBytes(serializeDocument(rootDoc)) + existingAttrAngleExtra(rootDoc, 0);
   const open = options.start ? cutOpenEnd(rootDoc) : 0;
   if (open === null) return notYet;
+  if (shared && !shared.trySpend(initialBytes)) throw new Error(srcdocLimitReason());
   const all = rootDoc.getElementsByTagName('*');
   const elements = all.length;
   const shown = new Set(Array.from({ length: Math.min(start?.elements ?? 0, elements) }, (_, index) => all[index]));
   options.onDocument?.(rootDoc);
-  const budget = createDocumentBudget(
-    initialBytes + (options.main?.omittedBytes ?? 0) + (start?.bytes ?? 0),
-    REMOTE_PREVIEW_MAX_BYTES
-  );
+  const budget =
+    shared ??
+    createDocumentBudget(
+      initialBytes + (options.main?.omittedBytes ?? 0) + (start?.bytes ?? 0),
+      REMOTE_PREVIEW_MAX_BYTES
+    );
   const room = budget.remaining;
   let inlinedSibling = false;
   let isFull = false;
@@ -1043,6 +1149,7 @@ async function buildPage(
       inlinedSibling = true;
     },
     late: options.late,
+    framed: options.framed === true,
     of: (element) => (shown.has(element) ? granted : context),
   };
   // `budget` holds what the start took from the beginning.
@@ -1063,7 +1170,7 @@ async function buildPage(
   await inlineMediaTree(rootNode, context);
   // Which files a full page goes without shows only in the whole of it.
   if (isFull) return notYet;
-  commitFrames(rootNode, options.bridged === true);
+  commitFrames(rootNode, options.bridged === true, options.framed === true);
   return {
     html: withoutEndTags(serializeDocument(rootNode.doc), open),
     inlinedSibling,

@@ -11,7 +11,9 @@ globalThis.DOMParser = window.DOMParser;
 const { createRemotePageCache, createRemotePreviewApi, readRemoteVisualizePane } = await import(
   './remote-file-preview.ts'
 );
-const { remoteConnectionInterruptedError } = await import('./remote-connection-state.ts');
+const { REMOTE_CONNECTION_READY_EVENT, remoteConnectionInterruptedError, setRemoteConnectionState } = await import(
+  './remote-connection-state.ts'
+);
 const { REMOTE_PREVIEW_MAX_BYTES } = await import('./remote-file-range.ts');
 const { PAGE_START_CHARS } = await import('./sandboxed-page-preview.ts');
 
@@ -329,6 +331,25 @@ test('files a page asks for itself come together, and again only when they chang
   await assert.rejects(changed.value.source.fetch('data/none.json'), /ENOENT/);
 });
 
+test('files a page asks for itself that need another answer start no reads of what they name', async () => {
+  const css = text(`@import "deep.css";/*${'x'.repeat(700_000)}*/`, 'text/css');
+  const host = paneHost({
+    'site/index.html': text('<p>text</p>', 'text/html'),
+    'site/one.css': css,
+    'site/two.css': css,
+    'site/deep.css': text('p{color:red}', 'text/css'),
+  });
+  const source = await open(host);
+  const { calls } = await host.during(async () => {
+    await Promise.all(['one.css', 'two.css'].map((name) => source.fetch(name)));
+    await later();
+  });
+  assert.deepEqual(
+    calls.map(({ params }) => params[3].map(({ rel }) => rel)),
+    [['site/one.css', 'site/two.css'], ['site/two.css']]
+  );
+});
+
 const longPage = (paragraphs) =>
   text(
     `<!doctype html><html><head><link rel="stylesheet" href="a.css"></head><body><main>..${Array.from(
@@ -522,6 +543,118 @@ function pageWithHugePicture(head, length, files) {
   return { call };
 }
 
+const comparison = () => {
+  const cast = (name) =>
+    text(`<link rel="stylesheet" href="cast.css"><script src="gen/sea.js"></script><p>${name}</p>`, 'text/html');
+  return {
+    'site/index.html': text('<p>frames come by script</p>', 'text/html'),
+    'site/a.html': cast('a'),
+    'site/b.html': cast('b'),
+    'site/cast.css': text('p{background:url(dot.png)}', 'text/css'),
+    'site/dot.png': text('DOT', 'image/png'),
+    'site/gen/sea.js': text(`sea()/*${'x'.repeat(1_100_000)}*/`, 'text/javascript'),
+  };
+};
+const buildFrame = async (source, address, signal = new AbortController().signal) => {
+  const { bytes, failures } = await source.build(address, 'frame', signal);
+  return { html: Buffer.from(bytes).toString(), failures };
+};
+
+test('the frames a page makes by script are built side by side from files read once, and again only from what changed', async () => {
+  const host = paneHost(comparison());
+  const cache = createRemotePageCache(() => 'pairing-a');
+  const source = await open(host, cache);
+  const both = () => Promise.all(['a.html#bare', '/site/b.html?x=1'].map((address) => buildFrame(source, address)));
+  const first = await host.during(both);
+  const [a, b] = first.value;
+  for (const [{ html, failures }, name] of [
+    [a, 'a'],
+    [b, 'b'],
+  ]) {
+    assert.match(
+      html,
+      new RegExp(`url\\("data:image/png;base64,${b64('DOT')}"\\)[\\s\\S]*sea\\(\\)[\\s\\S]*<p>${name}</p>`)
+    );
+    assert.deepEqual(failures, []);
+  }
+  const all = Object.entries(host.files).filter(([path]) => path !== 'site/index.html');
+  assert.equal(
+    first.sent,
+    all.reduce((sum, [, { bytes }]) => sum + bytes.length, 0)
+  );
+  const again = await host.during(both);
+  assert.deepEqual([again.sent, again.value], [0, first.value]);
+
+  host.files['site/cast.css'] = text('p{color:red}', 'text/css');
+  const changed = await host.during(() => buildFrame(source, 'a.html#bare'));
+  assert.match(changed.value.html, /color:red/);
+  assert.equal(changed.sent, 'p{color:red}'.length);
+});
+
+test('a frame whose page is gone reads nothing more, and one cut off with the connection is read on once that is back', async () => {
+  const host = paneHost(comparison());
+  let lost = false;
+  let cuts = 0;
+  const call = async (method, params) => {
+    if (!lost) return host.call(method, params);
+    cuts += 1;
+    throw remoteConnectionInterruptedError();
+  };
+  const lose = (value) => {
+    lost = value;
+    setRemoteConnectionState(value ? 'reconnecting' : 'connected');
+    if (!value) window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
+  };
+  const source = await open({ call });
+  const gone = new AbortController();
+  const building = buildFrame(source, 'a.html', gone.signal);
+  await later(3);
+  gone.abort();
+  await assert.rejects(building, { name: 'AbortError' });
+  const asked = host.calls.length;
+  await later();
+  assert.equal(host.calls.length, asked);
+
+  // Cut off before its own page is read, and while its files are.
+  for (const isBegun of [false, true]) {
+    cuts = 0;
+    lose(!isBegun);
+    const cut = buildFrame(source, 'a.html');
+    await later(3);
+    lose(true);
+    await later();
+    assert.ok(cuts > 0);
+    lose(false);
+    const { html, failures } = await cut;
+    assert.match(html, /sea\(\)[\s\S]*<p>a<\/p>/);
+    assert.deepEqual(failures, []);
+  }
+  await assert.rejects(buildFrame(source, 'none.html'), /ENOENT/);
+  delete host.files['site/dot.png'];
+  assert.deepEqual(
+    (await buildFrame(source, 'b.html')).failures.map(({ reference }) => reference),
+    ['site/dot.png']
+  );
+});
+
+test('frames built together hold no more than a page may', async () => {
+  const big = { bytes: Buffer.alloc(30 * 1024 * 1024, 'x'), mime: 'text/javascript' };
+  const files = {
+    'site/index.html': text('<p>x</p>', 'text/html'),
+    ...Object.fromEntries(
+      ['a', 'b', 'c'].map((name) => [`site/${name}.html`, text(`<script src="${name}.js"></script>`, 'text/html')])
+    ),
+    ...Object.fromEntries(['a', 'b', 'c'].map((name) => [`site/${name}.js`, big])),
+  };
+  const source = await open(paneHost(files));
+  const built = await Promise.all(['a.html', 'b.html', 'c.html'].map((address) => buildFrame(source, address)));
+  assert.deepEqual(
+    built.flatMap(({ failures }) => failures).map(({ reason }) => reason),
+    ['The page and its files exceed the 64 MiB a remote view can hold.']
+  );
+  assert.deepEqual((await buildFrame(source, 'c.html')).failures, [], 'one built after them has the room again');
+});
+
 test('near what a page may hold, its start takes no file the whole page has no room for', async () => {
   const css = text(`p{color:red}/*${'x'.repeat(200_000)}*/`, 'text/css');
   const head = `<head><link rel="stylesheet" href="a.css"></head><body><p>${'text '.repeat(70_000)}</p>`;
@@ -590,6 +723,8 @@ test('an HTML file opened from the file explorer is built as a pane is, with its
   const own = await host.during(() => page.fetch('a.css').catch((error) => error.message));
   assert.match(own.value, /may only read its own project files/);
   assert.equal(own.calls.length, 0, 'a file the page asks for itself is not served here, as before');
+
+  assert.equal(page.build, undefined, 'nor by a frame or a stylesheet');
 
   const again = await host.during(() => openFile(host, cache));
   assert.deepEqual([again.value.html === page.html, again.sent, again.rounds], [true, 0, 1]);

@@ -28,15 +28,15 @@ interface FoundFile {
 
 /** The files a page names, asked for as soon as the page (or a file of it) names them rather than when the builder comes to
  *  each: together in one answer from a host that serves `assets`, else as parallel first ranges. `read` is the builder's range
- *  call, answered from them. */
+ *  call, answered from them. `versions`: the files' versions as far as they are known, kept up to date. */
 export function createPaneFiles(
   range: Call,
   [projectPath, accessToken]: [string, string | null],
   assets: AssetsCall | null,
-  cache?: RemotePageCache
+  cache?: RemotePageCache,
+  versions = new Map<string, PageFileVersion>()
 ) {
   const found = new Map<string, { file: Promise<FoundFile | null>; settle(file: FoundFile | null): void }>();
-  const versions = new Map<string, PageFileVersion>();
   /** Files asked for or waiting to be, and files the builder has taken. */
   const named = new Set<string>();
   const taken = new Set<string>();
@@ -92,14 +92,14 @@ export function createPaneFiles(
     let room = ANSWER_BYTES;
     for (const { ask, size } of left) {
       if (size > room) {
-        void askTogether(group, true);
+        void askTogether(group, true, isAhead);
         group = [];
         room = ANSWER_BYTES;
       }
       room -= size;
       group.push({ rel: ask.rel, most: ask.most });
     }
-    if (group.length) void askTogether(group, true);
+    if (group.length) void askTogether(group, true, isAhead);
   };
 
   const waiting: string[] = [];
@@ -128,7 +128,7 @@ export function createPaneFiles(
   };
 
   /** Starts reading the files of `references` not asked for yet; `held` names the versions a kept page was built from. */
-  function want(references: readonly PageReference[], held?: ReadonlyMap<string, PageFileVersion>): void {
+  function want(references: readonly PageReference[], held: ReadonlyMap<string, PageFileVersion> = versions): void {
     for (const { path } of references) fetched.delete(path);
     const fresh = references.filter(({ path }) => !named.has(path) && !taken.has(path) && named.add(path));
     if (!assets) {
@@ -137,7 +137,7 @@ export function createPaneFiles(
       return;
     }
     const asks = fresh.map(({ path, late }): VisualizePaneAssetAsk => {
-      const version = held?.get(path)?.version;
+      const version = held.get(path)?.version;
       expect(path);
       return {
         rel: path,
@@ -251,8 +251,6 @@ export function createPaneFiles(
       complete ? [...versions.values()].filter(({ path }) => !fetched.has(path)) : null,
   };
 }
-
-export type PaneFiles = ReturnType<typeof createPaneFiles>;
 
 /** The references a kept page's files are asked for again with, and their versions. */
 function keptReferences(

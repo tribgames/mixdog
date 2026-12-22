@@ -256,7 +256,12 @@ function mountRemotePage({
           (isLateReference(reference) ? own : sourceRef.current)?.fetch?.(reference) ??
           Promise.reject(new Error('The page is not loaded.')),
         (failure) =>
-          onResourceFailure?.({ ...failure, reference: own?.lateName?.(failure.reference) ?? failure.reference })
+          onResourceFailure?.({ ...failure, reference: own?.lateName?.(failure.reference) ?? failure.reference }),
+        {
+          build: (reference, as, signal) =>
+            sourceRef.current?.build?.(reference, as, signal) ?? Promise.reject(new Error('The page is not loaded.')),
+          onFrameFailure: onResourceFailure,
+        }
       )
     : undefined;
   const unzoom = serveFrameZoom(frame);

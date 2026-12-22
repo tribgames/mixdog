@@ -27,6 +27,7 @@ import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from '
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import type { RemotePageCache } from './remote-page-cache';
+import { createPageBuilds } from './remote-page-builds';
 import { documentReferences } from './remote-page-references';
 import { createPaneFiles } from './remote-pane-files';
 import { createPanePage } from './remote-pane-page';
@@ -280,6 +281,7 @@ async function readPane(
               onFailure: (failure) => resourceFailures.push(failure),
               onDocument,
               bridged: true,
+              framed: true,
             });
             return { srcdoc, resourceFailures };
           })();
@@ -301,6 +303,10 @@ async function readPane(
         }).catch(translateRangeError);
         return { bytes: concat(file.parts), mime: file.mime };
       },
+      build: createPageBuilds({
+        page: meta.rel,
+        openFiles: (stop) => createPaneFiles(downloadCall(paneCall, stop), ['', null], null),
+      }),
     };
   }
   const streamUrl =
@@ -363,6 +369,7 @@ async function buildKeptPage(
     onFailure: (failure) => resourceFailures.push(failure),
     onDocument,
     bridged: true,
+    framed: true,
   });
   const ordered: Uint8Array[] = [];
   let read = 0;

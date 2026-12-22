@@ -8,6 +8,7 @@ import {
   translateRangeError,
 } from './page-fetch-bridge';
 import { onceConnected } from './remote-connection-state';
+import { createPageBuilds } from './remote-page-builds';
 import { KEPT_FILE_MAX_BYTES, type LateFile, type RemotePageCache, type RemotePageParts } from './remote-page-cache';
 import { type AssetsCall, createPaneFiles, SMALL_PICTURE_BYTES } from './remote-pane-files';
 import { type BuildPage, createPageBuilder } from './remote-page-inliner';
@@ -23,7 +24,7 @@ import {
   REMOTE_PREVIEW_MAX_BYTES,
   RemoteFileChangedError,
 } from './remote-file-range';
-import { untilAborted } from './remote-read-stop';
+import { downloadCall, untilAborted } from './remote-read-stop';
 import { PAGE_START_CHARS, pageStart } from './sandboxed-page-preview';
 
 /** Pictures read while the frame opens, before it asks for them: the call queue's slots for ranges. */
@@ -98,6 +99,18 @@ export function createPanePage(
     const parts = layout && createPageParts(paneCall, rel, meta.version, layout, cache);
     const late = new Map<string, LateFile>();
     const failures: VisualizeResourceFailure[] = [];
+    const buildPart = createPageBuilds({
+      page: rel,
+      openFiles: (stop, versions) =>
+        createPaneFiles(
+          downloadCall(paneCall, stop),
+          ['', null],
+          (asks, room) => onceConnected(() => untilAborted(assets(asks, room), stop), stop),
+          cache,
+          versions
+        ),
+      cache,
+    });
 
     const lateMedia = async (
       element: Element,
@@ -148,6 +161,7 @@ export function createPanePage(
           );
         },
         bridged: withLate && servesOwn,
+        framed: withLate,
         late: async (element, pagePath, spend) => {
           const media = withLate ? await lateMedia(element, pagePath, spend) : null;
           if (!media) return false;
@@ -327,6 +341,7 @@ export function createPanePage(
         early.delete(reference);
         return started ?? read(reference);
       },
+      ...(servesOwn ? { build: buildPart } : {}),
       lateName: (reference) => late.get(reference)?.path,
     };
   }
