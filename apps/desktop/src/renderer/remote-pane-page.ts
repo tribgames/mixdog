@@ -22,8 +22,8 @@ import {
   readRemoteFile,
   REMOTE_PREVIEW_MAX_BYTES,
   RemoteFileChangedError,
-  untilAborted,
 } from './remote-file-range';
+import { untilAborted } from './remote-read-stop';
 import { PAGE_START_CHARS, pageStart } from './sandboxed-page-preview';
 
 /** Pictures read while the frame opens, before it asks for them: the call queue's slots for ranges. */

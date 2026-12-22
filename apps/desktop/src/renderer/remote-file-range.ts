@@ -1,34 +1,8 @@
-import { t } from './i18n';
-
 /** `signal`: the caller stops waiting, and the call leaves the call queue (remote-protocol-queue.ts `run`). */
 export type Call = <T = unknown>(method: string, params?: unknown[], signal?: AbortSignal) => Promise<T>;
 
-/** The stop of a download the user cancelled, or of a page closed while it is read. */
-export function previewCancelled(): Error {
-  return new DOMException(t('Cancelled'), 'AbortError');
-}
-
 export function isPreviewCancelled(error: unknown): boolean {
   return (error as { name?: unknown } | null)?.name === 'AbortError';
-}
-
-export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const stop = (): void => reject(previewCancelled());
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-    if (signal.aborted) stop();
-    else signal.addEventListener('abort', stop, { once: true });
-  });
-}
-
-/** `call` as one whole-file download or one page's load sees it: once `signal` stops, nothing is asked for and what is still out
- *  leaves the call queue. */
-export function downloadCall(call: Call, signal?: AbortSignal): Call {
-  if (!signal) return call;
-  return async <T>(method: string, params: unknown[] = []): Promise<T> => {
-    if (signal.aborted) throw previewCancelled();
-    return untilAborted(call<T>(method, params, signal), signal);
-  };
 }
 
 /** Raw bytes requested per range (host clamps to 4 MiB): ~1.33 MiB of base64 JSON per answer, or the bytes themselves on a

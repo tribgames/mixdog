@@ -9,19 +9,17 @@ import {
 import {
   concat,
   createRemoteByteBudget,
-  downloadCall,
   isPreviewCancelled,
-  previewCancelled,
   rangeBytes,
   readRemoteFile,
   REMOTE_PREVIEW_MAX_BYTES,
   RemoteFileTooLargeError,
   releaseRemoteFileResume,
   shareRemoteFileResume,
-  untilAborted,
   type Call,
   type RangeResult,
 } from './remote-file-range';
+import { downloadCall, previewCancelled, untilAborted } from './remote-read-stop';
 import { t } from './i18n';
 import { isRemoteConnectionInterruptedError } from './remote-connection-state';
 import { translateRangeError } from './page-fetch-bridge';
