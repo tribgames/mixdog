@@ -42,11 +42,15 @@ function resizeTo(next) {
 }
 
 const { useAppShellPanels } = await import('./use-app-shell-panels.ts');
+const { installMobileSurfaceMarker } = await import('./mobile-surface.ts');
 const { SIDEBAR_OPEN_KEY } = await import('./side-panel-preferences.ts');
+const PHONE_MARK = 'data-mixdog-mobile-tabs';
+const setPhoneMark = (on) => act(async () => document.documentElement.toggleAttribute(PHONE_MARK, on));
+const savedSidebar = () => window.localStorage.getItem(SIDEBAR_OPEN_KEY);
+const closePage = () => window.dispatchEvent(new window.Event('pagehide'));
 async function mountAt(bootWidth, { phoneSurface }) {
   width = bootWidth;
-  if (phoneSurface) document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
-  else document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
+  document.documentElement.toggleAttribute(PHONE_MARK, phoneSurface);
   const harness = { panels: null };
   function Harness() {
     harness.panels = useAppShellPanels('pane-1');
@@ -64,11 +68,123 @@ test('a window booted on the phone surface gets the saved sidebar once unfolded 
   const harness = await mountAt(344, { phoneSurface: true });
   try {
     assert.equal(harness.panels.sidebarOpen, false, 'folded: the drawer starts closed');
-    document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
+    await setPhoneMark(false);
     await act(async () => resizeTo(690));
     assert.equal(harness.panels.sidebarOpen, false, 'unfolded portrait is still the narrow band: drawer');
     await act(async () => resizeTo(829));
     assert.equal(harness.panels.sidebarOpen, true, 'unfolded landscape: the saved open sidebar is back');
+  } finally {
+    await harness.unmount();
+  }
+});
+
+// Animation frames pause in the background, so the real marker clears after the band has already widened.
+test('unfolding in the background brings the saved sidebar back and never saves the folded drawer over it', async (t) => {
+  const define = (target, key, value) => {
+    const before = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, value });
+    t.after(() => (before ? Object.defineProperty(target, key, before) : delete target[key]));
+  };
+  const showOn = (screenWidth, screenHeight) => {
+    define(window, 'innerWidth', screenWidth);
+    define(window.screen, 'width', screenWidth);
+    define(window.screen, 'height', screenHeight);
+  };
+  const frames = [];
+  define(window, 'requestAnimationFrame', (callback) => frames.push(callback));
+  define(window, 'cancelAnimationFrame', () => {});
+  define(
+    window.navigator,
+    'userAgent',
+    'Mozilla/5.0 (Linux; Android 14; SM-F946B) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'
+  );
+  showOn(344, 882);
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+  const harness = await mountAt(344, { phoneSurface: true });
+  const removeMarker = installMobileSurfaceMarker();
+  try {
+    showOn(829, 690);
+    await act(async () => {
+      window.dispatchEvent(new window.Event('resize'));
+      resizeTo(829);
+    });
+    assert.equal(document.documentElement.hasAttribute(PHONE_MARK), true, 'no frame has run yet');
+    closePage();
+    assert.equal(savedSidebar(), 'true', 'a page closed in the background keeps the saved choice');
+    await act(async () => {
+      for (const frame of frames.splice(0)) frame(0);
+    });
+    assert.equal(harness.panels.sidebarOpen, true, 'back in the foreground: the saved open sidebar is back');
+    closePage();
+    assert.equal(savedSidebar(), 'true');
+  } finally {
+    removeMarker();
+    await harness.unmount();
+  }
+});
+
+test('a foldable turned sideways while folded still gets the saved sidebar once unfolded', async () => {
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+  const harness = await mountAt(344, { phoneSurface: true });
+  try {
+    await act(async () => resizeTo(882));
+    assert.equal(harness.panels.sidebarOpen, false, 'still a phone: the drawer stays closed');
+    closePage();
+    assert.equal(savedSidebar(), 'true');
+    await setPhoneMark(false);
+    assert.equal(harness.panels.sidebarOpen, true);
+  } finally {
+    await harness.unmount();
+  }
+});
+
+test('a foldable launched unfolded in portrait gets the saved sidebar after folding and unfolding wide', async () => {
+  for (const order of ['mark first', 'band first']) {
+    window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+    const harness = await mountAt(690, { phoneSurface: false });
+    try {
+      await act(async () => resizeTo(344));
+      await setPhoneMark(true);
+      if (order === 'mark first') await setPhoneMark(false);
+      await act(async () => resizeTo(829));
+      if (order === 'band first') await setPhoneMark(false);
+      assert.equal(harness.panels.sidebarOpen, true, order);
+    } finally {
+      await harness.unmount();
+    }
+  }
+});
+
+test('a sidebar closed by the user stays closed through folding and unfolding', async () => {
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
+  const harness = await mountAt(829, { phoneSurface: false });
+  try {
+    await act(async () => harness.panels.toggleSidebar({ timeStamp: 1000 }));
+    closePage();
+    assert.equal(savedSidebar(), 'false');
+    await act(async () => resizeTo(344));
+    await setPhoneMark(true);
+    await act(async () => resizeTo(829));
+    await setPhoneMark(false);
+    assert.equal(harness.panels.sidebarOpen, false);
+    closePage();
+    assert.equal(savedSidebar(), 'false');
+  } finally {
+    await harness.unmount();
+  }
+});
+
+test('a sidebar the user toggles on a sideways phone is still saved', async () => {
+  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'false');
+  const harness = await mountAt(412, { phoneSurface: true });
+  try {
+    await act(async () => resizeTo(915));
+    await act(async () => harness.panels.toggleSidebar({ timeStamp: 1000 }));
+    closePage();
+    assert.equal(savedSidebar(), 'true');
+    await act(async () => harness.panels.toggleSidebar({ timeStamp: 2000 }));
+    closePage();
+    assert.equal(savedSidebar(), 'false');
   } finally {
     await harness.unmount();
   }

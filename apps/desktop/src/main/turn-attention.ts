@@ -1,12 +1,13 @@
 // Taskbar attention: when a turn of a session open in the window finishes while the
 // window is unfocused, flash the taskbar button (Windows/Linux urgency hint)
-// or bounce the dock (macOS). Focusing the window clears the signal.
+// or bounce the dock (macOS). Focusing the window clears the flash.
 
 interface TurnAttentionHooks {
   isFocused(): boolean;
   /** Whether the session is open in one of the window's panes (screen-sessions.ts windowHasSessionOpen). */
   shows(sessionId: string): boolean;
   flashFrame(flag: boolean): void;
+  /** macOS only, instead of the flash: flashFrame bounces the dock there too. */
   bounceDock?(): void;
   /** This PC's taskbar-flash switch, quiet hours and the session's
    *  conversation mute (notification-decision.ts allowsTaskbarFlash). */
@@ -29,16 +30,19 @@ export function createTurnAttention(hooks: TurnAttentionHooks): TurnAttention {
         return;
       }
       if (focused || !hooks.shows(sessionId) || !hooks.allows(sessionId)) return;
+      if (hooks.bounceDock) {
+        try {
+          hooks.bounceDock();
+        } catch {
+          /* dock unavailable */
+        }
+        return;
+      }
       signaled = true;
       try {
         hooks.flashFrame(true);
       } catch {
         /* window is going away */
-      }
-      try {
-        hooks.bounceDock?.();
-      } catch {
-        /* dock unavailable */
       }
     },
     onFocus() {
