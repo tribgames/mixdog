@@ -1061,6 +1061,21 @@ impl WorkProvenance for WorkProvenanceStore {
         Some(self.book.lease(task_id, false))
     }
 
+    fn hold_sends(&self, which: &dyn Fn(&LaunchProvenance) -> bool) -> Vec<WorkLease> {
+        let picked: Vec<String> = {
+            let state = lock(&self.state);
+            let sends = state.records.iter().filter(|(_, record)| record.operation.as_deref() == Some("queued-send"));
+            sends.filter(|(_, record)| matches!(&record.payload, Payload::Active(send) if which(send))).map(|(id, _)| id.clone()).collect()
+        };
+        picked.iter().map(|id| self.book.lease(id, true)).collect()
+    }
+
+    fn send_awaited(&self, worker: &str) -> bool {
+        let state = lock(&self.state);
+        let sends = state.leases.keys().filter_map(|id| state.records.get(id)).filter(|record| record.operation.as_deref() == Some("queued-send"));
+        sends.map(Kept::full).any(|send| send.worker_session_id.as_deref() == Some(worker))
+    }
+
     fn adopt(&self, filter: &dyn Fn(&LaunchProvenance) -> bool) -> Vec<WorkLease> {
         let picked: Vec<String> = {
             let mut state = lock(&self.state);

@@ -3512,6 +3512,9 @@ impl ThreadStore for FailingUndoStore {
     fn read_header(&self, lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>, id: &ThreadId) -> Result<mixdog_store::schema::record::Header, CoreError> {
         self.inner.read_header(lane, id)
     }
+    fn queued_ids(&self, lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError> {
+        self.inner.queued_ids(lane, id)
+    }
     fn read_header_fields(
         &self,
         lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>,

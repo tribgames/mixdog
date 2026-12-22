@@ -607,6 +607,10 @@ pub trait ThreadStore: Send + Sync + 'static {
         Ok(vec![None; ids.len()])
     }
 
+    /// The ids of the entries a stored session's queue holds, in order, read without opening the thread: `threadNotFound` for an
+    /// unknown or deleted one.
+    fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;
+
     /// The `log_id` of a session `read_header` found.
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError>;
 

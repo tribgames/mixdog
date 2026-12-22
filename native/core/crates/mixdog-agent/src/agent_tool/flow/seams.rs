@@ -312,6 +312,8 @@ pub trait TurnListener: Send + Sync {
     /// be read without (a worker row's final status) is written here.
     fn turn_ending(&self, _outcome: &TurnOutcome) {}
     fn turn_settled(&self, outcome: TurnOutcome);
+    /// The prompts queued under these client submission ids left the session's queue, and no turn runs them.
+    fn follow_ups_dropped(&self, _submissions: &[String]) {}
 }
 
 pub type Unobserve = Box<dyn FnOnce() + Send>;

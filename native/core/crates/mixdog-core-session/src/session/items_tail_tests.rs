@@ -123,6 +123,9 @@ impl ThreadStore for DefaultTail {
     fn read_header(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<mixdog_store::schema::record::Header, CoreError> {
         self.0.read_header(lane, id)
     }
+    fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError> {
+        self.0.queued_ids(lane, id)
+    }
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError> {
         self.0.read_log_id(lane, id)
     }

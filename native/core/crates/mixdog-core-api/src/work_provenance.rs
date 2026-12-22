@@ -325,6 +325,17 @@ pub trait WorkProvenance: Send + Sync {
         None
     }
 
+    /// Leases for the unended queued sends `which` picks, whose messages a turn takes now: the turn's to hold until it ends, beside
+    /// whatever still holds them.
+    fn hold_sends(&self, _which: &dyn Fn(&LaunchProvenance) -> bool) -> Vec<WorkLease> {
+        Vec::new()
+    }
+
+    /// Whether a loop waits for a send queued on the worker session `worker`.
+    fn send_awaited(&self, _worker: &str) -> bool {
+        false
+    }
+
     /// The leases an earlier runtime's unsettled work holds until what adopts it here decides (`filter` picks the records):
     /// its shell jobs until the restart reconcile has run, a queued send until its worker's queue gives up the entry.
     fn adopt(&self, _filter: &dyn Fn(&LaunchProvenance) -> bool) -> Vec<WorkLease> {

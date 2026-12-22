@@ -504,6 +504,8 @@ impl SessionActor {
                 submission_ids.push(id.clone());
             }
         }
+        let taken = self.run.as_ref().map(|run| run.work.qids.clone()).unwrap_or_default();
+        self.hold_taken_sends(&taken);
         let route = self.admitted_route(admitted_pick);
         let start = TurnStart { turn_id: turn.as_str().to_owned(), started_at_ms: self.deps.clock.now_ms(), submission_ids, route };
         for listener in self.cell.turn_listeners() {
@@ -699,6 +701,7 @@ impl SessionActor {
             turn: turn.clone(),
             work,
             injected: Vec::new(),
+            sends: Vec::new(),
             stop: None,
             interrupt_end: None,
             provider: self.acked.header.get("provider").and_then(Value::as_str).unwrap_or_default().to_owned(),

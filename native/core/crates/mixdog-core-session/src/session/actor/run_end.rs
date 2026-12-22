@@ -264,6 +264,9 @@ impl SessionActor {
         // A wait on the person the run ended in (its requests were just taken) closes with it.
         let ended_at = self.deps.clock.now_ms();
         slot.paused.close(ended_at);
+        for (_, hold) in slot.sends {
+            hold.end_at(u64::try_from(ended_at).unwrap_or_default());
+        }
         let turn_loop = self.close_loop(&turn, ended_at);
         match error {
             Some(error) => {

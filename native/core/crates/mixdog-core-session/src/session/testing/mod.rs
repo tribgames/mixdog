@@ -782,6 +782,20 @@ impl ThreadStore for MemStore {
         self.header_of(id)
     }
 
+    fn queued_ids(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError> {
+        self.header_of(id)?;
+        let mut queue: Vec<String> = Vec::new();
+        for (_, record) in self.records(id) {
+            let Record::Queue(row) = record else { continue };
+            match row.action {
+                mixdog_store::schema::record::QueueAction::Enqueue => queue.push(row.qid.as_str().to_owned()),
+                mixdog_store::schema::record::QueueAction::Dequeue => queue.retain(|qid| qid != row.qid.as_str()),
+                mixdog_store::schema::record::QueueAction::Update | mixdog_store::schema::record::QueueAction::Prioritize => {}
+            }
+        }
+        Ok(queue)
+    }
+
     fn read_log_id(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError> {
         match lock(&self.stored(id)).first() {
             Some((_, Record::Session(session))) => Ok(session.log_id.as_str().to_owned()),
@@ -1450,6 +1464,7 @@ impl ThreadStore for CallCounted {
     forwarded! {
         fn read_head(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<HeadRead, CoreError>;
         fn read_header(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Header, CoreError>;
+        fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;
         fn read_header_fields(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, fields: &'static [&'static str]) -> Result<Option<Header>, CoreError>;
         fn listed_rows(&self, lane: &InLane<InteractiveIo>, ids: &[ThreadId], fields: &[&str]) -> Result<Vec<Option<Option<Header>>>, CoreError>;
         fn retain(&self, id: &ThreadId) -> ();

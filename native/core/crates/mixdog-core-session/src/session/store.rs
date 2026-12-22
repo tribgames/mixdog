@@ -2204,18 +2204,23 @@ impl StoreThreads {
 
     /// `pick` of the folded header of a stored session's record, read without opening the thread: `threadNotFound` for an
     /// unknown or deleted one.
-    #[allow(clippy::disallowed_methods, reason = "runs inside an interactive-io lane job (lane proof argument)")]
     fn with_header<T>(
         &self,
         lane: &InLane<InteractiveIo>,
         id: &ThreadId,
         pick: impl FnOnce(&mixdog_store::schema::shared_header::SharedHeader) -> T,
     ) -> Result<T, CoreError> {
+        self.with_fold(lane, id, |fold| pick(&fold.header))
+    }
+
+    /// [`Self::with_header`] of the whole fold.
+    #[allow(clippy::disallowed_methods, reason = "runs inside an interactive-io lane job (lane proof argument)")]
+    fn with_fold<T>(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, pick: impl FnOnce(&Fold) -> T) -> Result<T, CoreError> {
         let _gate = self.read_gate(id)?;
         if !self.dir(id.as_str()).is_dir() {
             return Err(Self::not_found(id));
         }
-        Ok(pick(&self.open(lane, id)?.fold.header))
+        Ok(pick(&self.open(lane, id)?.fold))
     }
 
     pub(super) async fn marked_catalog(&self) -> Result<Vec<mixdog_store::sqlite::lead::LeadRow>, String> {
@@ -3688,6 +3693,10 @@ impl ThreadStore for StoreThreads {
 
     fn read_header(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Header, CoreError> {
         self.with_header(lane, id, mixdog_store::schema::shared_header::SharedHeader::to_map)
+    }
+
+    fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError> {
+        self.with_fold(lane, id, |fold| fold.queue.iter().map(|entry| entry.qid.clone()).collect())
     }
 
     /// Kept by the version of the session's log (`log_epoch`), as [`StoreThreads::shape`] is: the header is folded

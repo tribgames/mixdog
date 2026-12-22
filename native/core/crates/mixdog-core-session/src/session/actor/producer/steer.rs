@@ -457,6 +457,7 @@ impl SessionActor {
             run.work.qids.retain(|qid| !undo.qids.contains(qid));
             run.work.submissions.retain(|sub| !undo.submissions.contains(sub));
             run.injected.retain(|unit| !undo.injected_ids.contains(&unit.id));
+            run.sends.retain(|(qid, _)| !undo.qids.contains(qid));
             if let Some(after_iid) = undo.last_model_after_iid.as_deref()
                 && run.last_model.as_ref().is_some_and(|row| row.iid.as_str() == after_iid)
             {
@@ -1497,6 +1498,7 @@ impl SessionActor {
                 }
             }
         }
+        self.hold_taken_sends(&delta.qids);
         for qid in taken.iter().chain(dropped) {
             self.sending_steers.remove(qid.as_str());
             self.accept_record(dequeue(qid.as_str()), Class::Control, Display::None, Vec::new(), Vec::new());

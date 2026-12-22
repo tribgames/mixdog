@@ -2137,6 +2137,41 @@ async fn a_queued_follow_up_holds_its_callers_loop_until_the_turn_that_ran_it_en
     assert!(holding(&provenance, "lead").is_empty(), "the turn took it as steering and ended");
 }
 
+/// A turn already under way when its worker was first observed took a follow-up: it lets go of its caller's loop as that turn ends,
+/// and one that still waits behind the turn holds on.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_taken_by_a_turn_under_way_before_it_was_observed_lets_go_as_that_turn_ends() {
+    use mixdog_agent::agent_tool::flow::worker_turns::QueuedFollowup;
+
+    backend();
+    let probe = Arc::new(Probe::default());
+    let clock: Arc<dyn Clock> = Arc::new(TestClock(AtomicI64::new(START)));
+    let board = JobBoard::new(clock.clone(), Some(Arc::new(Owner::default())), None);
+    let provenance = WorkProvenanceStore::in_memory();
+    let turns = WorkerTurns::new(Arc::new(Source(probe.clone())), Arc::new(Rows(probe.clone())), Arc::new(Names), clock, Arc::new(|| {}));
+    for task in ["taken", "waits"] {
+        let follow_up = QueuedFollowup {
+            board: board.clone(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            hop: 0,
+            meta: JobMeta::default(),
+            identity: serde_json::Map::new(),
+            canonical: true,
+            agent: "worker".into(),
+            queued_task_id: Some(task.into()),
+            lease: Some(Arc::new(provenance.admit(launched(task, "lead", "queued-send")).await.unwrap())),
+            submission: Some(format!("sub-{task}")),
+        };
+        turns.watch_queued("sess_w1", follow_up).commit();
+    }
+    let listener = lock(&probe.listener).clone().expect("observed");
+    let outcome = TurnOutcome { turn_id: "turn-1".into(), done: true, queued: true, submissions: vec!["sub-taken".into()], ..TurnOutcome::default() };
+    listener.turn_ending(&outcome);
+    listener.turn_settled(outcome);
+    assert_eq!(holding(&provenance, "lead"), ["waits"]);
+    assert_eq!(provenance.get("taken").map(|send| (send.state, send.settled_at_ms)), Some((WorkState::Admitted, None)), "its record stays as it was");
+}
+
 /// A job's run holds its launcher's loop until the run itself exits, whatever became of its row: cancelled with nobody told
 /// and pruned off the board meanwhile, it holds the loop while it goes on.
 #[tokio::test(start_paused = true)]

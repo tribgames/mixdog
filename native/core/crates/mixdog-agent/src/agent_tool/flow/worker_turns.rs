@@ -155,6 +155,15 @@ struct OwnerState {
     started: u64,
 }
 
+impl OwnerState {
+    /// Takes out the waiting follow-ups queued under `submissions`.
+    fn take_watched(&mut self, submissions: &[String]) -> VecDeque<Watched> {
+        let (taken, waiting): (VecDeque<_>, VecDeque<_>) = self.queued.drain(..).partition(|watched| watched.ran_in(submissions));
+        self.queued = waiting;
+        taken
+    }
+}
+
 struct Owner {
     session_id: String,
     state: Mutex<OwnerState>,
@@ -512,12 +521,11 @@ impl WorkerTurns {
             let mut state = owner.state();
             let ending = state.ending.take_if(|ending| ending.turn_id == outcome.turn_id);
             let (mut taken, mut released) = (Vec::new(), Vec::new());
+            let ran = state.take_watched(&outcome.submissions);
             if let Some(ending) = &ending {
                 // A follow-up the turn took as steering is answered by it: a session the turn's own notice reaches hears it
                 // once, any other gets the turn's outcome as its follow-up's report.
                 let mut notified: Vec<String> = ending.notified.iter().cloned().collect();
-                let (ran, waiting): (VecDeque<_>, VecDeque<_>) = state.queued.drain(..).partition(|watched| watched.ran_in(&outcome.submissions));
-                state.queued = waiting;
                 for Watched { id, followup, committed } in ran {
                     let session = followup.owner.notify_session();
                     if session.as_ref().is_some_and(|session| notified.contains(session)) {
@@ -532,6 +540,9 @@ impl WorkerTurns {
                         state.absorbed.insert(id, absorbed);
                     }
                 }
+            } else {
+                // Under way before its session was first observed: it reports nothing, and what it took waits no longer.
+                released.extend(ran.into_iter().map(|watched| watched.followup));
             }
             // A follow-up still waiting when no turn starts after this one unasked waits for a decision (or, from a queue that
             // names none, was taken as steering): its lease ends with this turn, and a turn that runs it later holds again.
@@ -729,5 +740,10 @@ impl TurnListener for OwnerListener {
         if let Some(inner) = self.turns.upgrade() {
             WorkerTurns { inner }.turn_settled(&self.owner, outcome);
         }
+    }
+
+    fn follow_ups_dropped(&self, submissions: &[String]) {
+        let dropped = self.owner.state().take_watched(submissions);
+        drop(dropped);
     }
 }

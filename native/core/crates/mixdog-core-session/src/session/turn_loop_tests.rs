@@ -1165,6 +1165,186 @@ async fn a_follow_up_queued_on_a_worker_holds_its_loop_across_a_restart_and_the_
     assert!(holds(&lead_id).is_empty());
 }
 
+/// The launch record of a send `lead` queued on `worker` as the entry `qid`.
+fn sent(task: &str, lead: &ThreadId, worker: &str, qid: Option<&str>) -> LaunchProvenance {
+    let mut send = record(task, AGENT, lead.as_str(), None, None);
+    (send.operation, send.worker_session_id, send.queued_id) = (Some("queued-send".into()), Some(worker.to_owned()), qid.map(str::to_owned));
+    send
+}
+
+/// The work that holds `lead`'s loop, and whether it runs.
+fn held(provenance: &WorkProvenanceStore, lead: &ThreadId) -> Vec<(String, bool)> {
+    provenance.holding(lead.as_str()).into_iter().map(|held| (held.work.task_id, held.running)).collect()
+}
+
+/// A process ended while its Lead's loop waited for three sends, of which only `waits` was still in its worker's queue: the process
+/// after it, its provenance, the Lead it opened, and that worker.
+async fn restarted(rig: &Rig, path: &std::path::Path) -> (Arc<SessionDirectory>, Arc<WorkProvenanceStore>, Arc<SessionHandle>, ThreadId) {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::bounded::Text;
+    use mixdog_store::schema::record::QueueAction;
+    use mixdog_store::schema::record::QueueRecord;
+
+    let (first, provenance, _next) = process(rig, path).await;
+    let [lead, waiting, finished] = [start_thread(&first).await, start_thread(&first).await, start_thread(&first).await];
+    let mut leases = Vec::new();
+    for send in [
+        sent("waits", &lead.id, waiting.id.as_str(), Some("q1")),
+        sent("left-the-queue", &lead.id, finished.id.as_str(), Some("q2")),
+        sent("worker-gone", &lead.id, "sess_gone", Some("q3")),
+    ] {
+        leases.push(provenance.admit(send).await.expect("admitted"));
+    }
+    at(rig, 1_000);
+    turn(&lead, "send follow-ups", "op-1").await;
+    assert_eq!(shown(&lead, 1).await, [end(1_000, None)]);
+    let (lead, waiting) = (lead.id.clone(), waiting.id.clone());
+    first.shutdown().await;
+    let entry = json!({ "message": "follow up", "options": {}, "enqueuedAt": 1, "priority": "next" });
+    rig.store.append_record(
+        &waiting,
+        Record::Queue(QueueRecord {
+            qid: Text::try_from("q1").expect("an id"),
+            action: QueueAction::Enqueue,
+            reason: None,
+            op: None,
+            entry: Some(Slot::Inline(entry)),
+        }),
+    );
+
+    let (second, provenance, _next) = process(rig, path).await;
+    let lead = second.open_handle(&lead, &CallContext::internal("test")).await.expect("open");
+    (Arc::new(second), provenance, lead, waiting)
+}
+
+/// After a restart the Lead's loop waits only for the send its worker's stored queue still holds, with no worker loaded to tell; every
+/// send's record stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_a_loop_waits_only_for_the_sends_still_queued() {
+    let rig = Rig::new();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (directory, provenance, lead, _waiting) = restarted(&rig, &dir.path().join("work-provenance.json")).await;
+    eventually_on!(&[&lead.cell.stepped], || (held(&provenance, &lead.id) == [("waits".to_owned(), true)]).then_some(())).await;
+    assert!(lead.cell.header.load().contains_key(HEADER_KEY), "the loop goes on");
+    for task in ["waits", "left-the-queue", "worker-gone"] {
+        assert_eq!(provenance.get(task).map(|send| (send.state, send.settled_at_ms)), Some((WorkState::Admitted, None)), "{task}");
+    }
+    assert_eq!(directory.loaded_ids(), [lead.id.clone()]);
+}
+
+/// The close of a worker that is not loaded lets go of the send that waits in its stored queue: the Lead's loop closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_worker_that_is_not_loaded_lets_go_of_the_send_in_its_stored_queue() {
+    let rig = Rig::new();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (directory, provenance, lead, waiting) = restarted(&rig, &dir.path().join("work-provenance.json")).await;
+    let providers = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(Arc::new(super::testing::NoProviders)));
+    let read_state = Arc::new(mixdog_tools::fs::ReadState::new(None));
+    let close = super::close::SessionClose::new(directory, providers, Arc::new(super::testing::NoShells), read_state);
+    assert!(close.detach(waiting.as_str(), "no live session clients", false).await);
+    let closed = shown(&lead, 2).await;
+    assert!(matches!(closed[1], Row::Done(Some(1_000), Some(_))), "{closed:?}");
+    assert!(held(&provenance, &lead.id).is_empty());
+}
+
+/// The next turn waits at the gate, and tells once it runs.
+fn gated(next: &Plan) -> (Arc<Notify>, Arc<Notify>) {
+    let (running, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut next = lock(next);
+    (next.launched, next.gate) = (Some(running.clone()), Some(gate.clone()));
+    (running, gate)
+}
+
+/// The entry the busy `worker` queues `input` as.
+async fn queued(worker: &SessionHandle, input: Value, op: &str) -> String {
+    let send = request("turn/start", json!({ "threadId": worker.id, "opId": op, "input": input }), op);
+    let Reply::Value(queued) = worker.request(send).await.expect("queued") else { panic!("a value") };
+    queued["queuedId"].as_str().expect("queued on the busy worker").to_owned()
+}
+
+/// A follow-up taken back out of a busy worker's queue lets go of the Lead's loop at once, before its record names its entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_taken_back_out_of_the_queue_lets_go_at_once() {
+    use mixdog_agent::agent_tool::board::JobBoard;
+    use mixdog_agent::agent_tool::board::JobMeta;
+    use mixdog_agent::agent_tool::board::JobOwner;
+    use mixdog_agent::agent_tool::flow::seams::RowUpdate;
+    use mixdog_agent::agent_tool::flow::seams::SessionNames;
+    use mixdog_agent::agent_tool::flow::seams::WorkerRows;
+    use mixdog_agent::agent_tool::flow::worker_turns::QueuedFollowup;
+    use mixdog_agent::agent_tool::flow::worker_turns::WorkerTurns;
+
+    struct Quiet;
+    impl WorkerRows for Quiet {
+        fn upsert(&self, _: &str, _: Option<&str>, _: RowUpdate) {}
+    }
+    impl SessionNames for Quiet {
+        fn tag_for_session(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn agent(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    impl mixdog_agent::env::Clock for Quiet {
+        fn now_ms(&self) -> i64 {
+            1
+        }
+    }
+
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let directory = Arc::new(directory);
+    let [lead, worker] = [start_thread(&directory).await, start_thread(&directory).await];
+    let (working, _gate) = gated(&next);
+    turn(&worker, "keep at work", "op-w1").await;
+    working.notified().await;
+    let turns = WorkerTurns::new(directory, Arc::new(Quiet), Arc::new(Quiet), Arc::new(Quiet), Arc::new(|| {}));
+    let lease = provenance.admit(sent("taken-back", &lead.id, worker.id.as_str(), None)).await.expect("admitted");
+    let follow_up = QueuedFollowup {
+        board: JobBoard::new(Arc::new(Quiet), None, None),
+        owner: JobOwner::default(),
+        hop: 0,
+        meta: JobMeta::default(),
+        identity: serde_json::Map::new(),
+        canonical: true,
+        agent: String::new(),
+        queued_task_id: Some("taken-back".into()),
+        lease: Some(Arc::new(lease)),
+        submission: Some("sub-1".into()),
+    };
+    let watch = turns.watch_queued(worker.id.as_str(), follow_up);
+    let qid = queued(&worker, json!({ "prompt": "follow up", "options": { "clientSubmissionId": "sub-1" } }), "op-w2").await;
+    watch.commit();
+    assert_eq!(held(&provenance, &lead.id), [("taken-back".to_owned(), true)]);
+    let back = json!({ "threadId": worker.id, "opId": "op-w3", "queuedId": qid, "restore": false });
+    worker.request(request("thread/queue/delete", back, "op-w3")).await.expect("taken back");
+    eventually_on!(&[&worker.cell.stepped], || held(&provenance, &lead.id).is_empty().then_some(())).await;
+}
+
+/// A follow-up that had let go of the Lead's loop, as one held for a decision does, holds it again while a later turn runs it, and
+/// lets go as that turn ends; its record stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_follow_up_holds_its_loop_again_while_a_turn_runs_it() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let [lead, worker] = [start_thread(&directory).await, start_thread(&directory).await];
+    let (working, gate) = gated(&next);
+    turn(&worker, "keep at work", "op-w1").await;
+    working.notified().await;
+    let qid = queued(&worker, json!({ "prompt": "follow up" }), "op-w2").await;
+    drop(provenance.admit(sent("held", &lead.id, worker.id.as_str(), Some(&qid))).await.expect("admitted"));
+    assert!(held(&provenance, &lead.id).is_empty());
+
+    let (running, done) = gated(&next);
+    gate.notify_one();
+    running.notified().await;
+    assert_eq!(held(&provenance, &lead.id), [("held".to_owned(), true)]);
+    done.notify_one();
+    eventually_on!(&[&worker.cell.stepped], || held(&provenance, &lead.id).is_empty().then_some(())).await;
+    assert_eq!(provenance.get("held").map(|send| (send.state, send.settled_at_ms)), Some((WorkState::Admitted, None)));
+}
+
 /// What a history change takes from the conversation.
 #[derive(Clone, Copy)]
 enum Removal {

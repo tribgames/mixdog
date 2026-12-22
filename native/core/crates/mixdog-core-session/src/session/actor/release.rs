@@ -270,7 +270,15 @@ impl SessionActor {
             self.early_results.remove(call_id);
             Arc::make_mut(&mut self.calls).released(call_id);
         }
+        let dequeues = matches!(
+            &entry.change,
+            Change::Record { record, .. }
+                if matches!(&**record, Record::WorkStop(_) | Record::Queue(QueueRecord { action: QueueAction::Dequeue, .. }))
+        );
+        let queued: Vec<(String, String)> =
+            if dequeues { self.acked.queue.iter().map(|q| q.qid.clone()).zip(submissions_of(&self.acked.queue)).collect() } else { Vec::new() };
         self.acked.apply_folded(&entry.change, ordinal, folded);
+        self.let_go_of_unrun(queued);
         if let Change::Archived(ordinals) = &entry.change {
             self.share_archived_with_tail(ordinals);
         }

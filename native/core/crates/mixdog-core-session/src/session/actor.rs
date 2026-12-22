@@ -630,6 +630,8 @@ struct RunSlot {
     work: WorkRef,
     /// Each entry the run took at a boundary, as its own unit of work: a targeted Stop freezes only the unit it targets.
     injected: Vec<WorkRef>,
+    /// The holds of the queued sends it took, by entry, until it ends ([`SessionActor::hold_taken_sends`]).
+    sends: Vec<(String, mixdog_core_api::work_provenance::WorkLease)>,
     /// The Stop that froze this run's work: its outcome is settled once the run's close is accepted.
     stop: Option<String>,
     /// A Stop ended the run with the `interrupt` reason, which leaves no interruption marker in the history: the end is
@@ -1487,6 +1489,11 @@ pub(in crate::session) enum JobDone {
     RecoveryDone(Result<(), RunError>),
     /// A closing of the open loop written to be shown once stored was not stored: the closing it owed (see `loop_closing`).
     LoopClosingFailed(super::turn_loop::Closing),
+    /// The entries the stored queue of `worker` holds ([`SessionActor::check_earlier_sends`]).
+    WorkerQueueRead {
+        worker: ThreadId,
+        queue: Result<Vec<String>, CoreError>,
+    },
     /// A prompt-history append job ended: the list as the writer saw it, and the appends that did
     /// not land (the write failed, or the lane refused or dropped the job).
     PromptFlushed {
@@ -3503,6 +3510,7 @@ impl SessionActor {
             }
             JobDone::Archived(ordinals) => self.show_archived(ordinals),
             JobDone::UnitsRead(read) => self.units_read(*read),
+            JobDone::WorkerQueueRead { worker, queue } => self.worker_queue_read(&worker, queue),
             JobDone::PromptFlushed { list, unwritten } => {
                 if let Some(list) = list {
                     let list = self.redacted_prompts(&list);

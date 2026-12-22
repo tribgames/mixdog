@@ -1,3 +1,5 @@
+use mixdog_core_api::work_provenance::WorkProvenance;
+
 use super::*;
 
 impl SessionActor {
@@ -24,9 +26,43 @@ impl SessionActor {
         drop(released);
     }
 
+    /// The turn under way holds the loops of the sends it took from the queue as the entries `qids` until it ends, also of those
+    /// that waited for a decision and had let go of them.
+    pub(super) fn hold_taken_sends(&mut self, qids: &[String]) {
+        let Some(provenance) = self.provenance().filter(|_| !qids.is_empty()) else { return };
+        let Some(run) = self.run.as_mut() else { return };
+        let me = self.id.as_str();
+        let holds =
+            provenance.hold_sends(&|send| send.worker_session_id.as_deref() == Some(me) && send.queued_id.as_ref().is_some_and(|qid| qids.contains(qid)));
+        for hold in holds {
+            if let Some(qid) = provenance.get(hold.task_id()).and_then(|send| send.queued_id) {
+                run.sends.push((qid, hold));
+            }
+        }
+    }
+
+    /// `left` (id, submission) were in the stored queue before the record just stored took entries out of it: the loops that waited
+    /// on those no turn runs let go. Whoever watches a follow-up is told its submission: its record may name no entry yet.
+    pub(super) fn let_go_of_unrun(&mut self, left: Vec<(String, String)>) {
+        let kept = |qid: &String| {
+            self.acked.queue.iter().chain(self.projected.queue.iter()).any(|q| q.qid == *qid)
+                || self.run.as_ref().is_some_and(|run| run.work.qids.contains(qid))
+        };
+        let (unrun, submissions): (Vec<String>, Vec<String>) = left.into_iter().filter(|(qid, _)| !kept(qid)).unzip();
+        if unrun.is_empty() {
+            return;
+        }
+        let released: Vec<_> = unrun.iter().filter_map(|qid| self.queue_holds.remove(qid)).collect();
+        drop(released);
+        for listener in self.cell.turn_listeners() {
+            listener.follow_ups_dropped(&submissions);
+        }
+    }
+
     /// What an earlier runtime left holding this thread's loop goes on holding it only when the loop the header kept waited on
     /// it (a send it queued on a worker, a shell job): no later loop of this thread is that work's. As a worker, the sends
-    /// queued on it before the restart are its queue's to hold while their entries run unasked.
+    /// queued on it before the restart are its queue's to hold while their entries run unasked; one its queue no longer holds was
+    /// taken or dropped before that runtime died.
     ///
     /// Known limits, accepted as the loop is a display fact a restart may close early: a queued send whose record names no
     /// queue id (`enqueue_turn` returned none) is let go of here, and a descendant's report queued before the restart held
@@ -46,11 +82,54 @@ impl SessionActor {
         let me = self.id.as_str().to_owned();
         let queued = provenance.adopt(&|record| record.operation.as_deref() == Some("queued-send") && record.worker_session_id.as_deref() == Some(&me));
         for lease in queued {
-            if let Some(qid) = provenance.get(lease.task_id()).and_then(|record| record.queued_id) {
+            let qid = provenance.get(lease.task_id()).and_then(|record| record.queued_id);
+            if let Some(qid) = qid.filter(|qid| self.projected.queue.iter().any(|q| q.qid == *qid)) {
                 self.queue_holds.entry(qid).or_default().push(lease);
             }
         }
+        self.check_earlier_sends(&*provenance);
         self.loop_check = true;
+    }
+
+    /// This loop waits on sends an earlier runtime queued on workers. A worker that loads answers for its own
+    /// ([`Self::adopt_earlier_work`]), but nothing loads one that is done: its stored queue is read beside this load
+    /// ([`JobDone::WorkerQueueRead`]).
+    fn check_earlier_sends(&self, provenance: &dyn WorkProvenance) {
+        let Some(directory) = self.ch.directory.upgrade() else { return };
+        let earlier = provenance.holding(self.id.as_str()).into_iter().map(|held| held.work);
+        let workers: std::collections::HashSet<String> = earlier
+            .filter(|work| work.operation.as_deref() == Some("queued-send") && work.runtime_id != provenance.runtime_id())
+            .filter_map(|work| work.worker_session_id)
+            .collect();
+        for worker in workers.into_iter().map(ThreadId::from).filter(|worker| directory.while_vacant(worker, || ()).is_some()) {
+            let (store, thread, jobs) = (self.deps.store.clone(), worker.clone(), self.jobs_tx.clone());
+            mixdog_core_base::support::lane_job(
+                self.deps.lanes.io,
+                "earlier-sends",
+                // Never cancelled: an actor that ended takes no answer, and the read changes nothing.
+                &CancellationToken::new(),
+                move |lane| store.queued_ids(lane, &thread),
+                move |queue| {
+                    let _ = jobs.send(JobDone::WorkerQueueRead { worker, queue: queue.and_then(|queue| queue) });
+                },
+            );
+        }
+    }
+
+    /// The sends of earlier runtimes that the stored queue of `worker` no longer holds died with those runtimes. A queue that could
+    /// not be read leaves its sends holding until this thread loads again.
+    pub(super) fn worker_queue_read(&self, worker: &ThreadId, queue: Result<Vec<String>, CoreError>) {
+        let queue = match queue {
+            Ok(queue) => queue,
+            Err(CoreError::ThreadNotFound { .. }) => Vec::new(),
+            Err(error) => {
+                tracing::debug!(thread = %worker, "the queue of an earlier send's worker was not read: {error:?}");
+                return;
+            }
+        };
+        if let Some(directory) = self.ch.directory.upgrade() {
+            directory.let_go_of_gone_sends(worker, &queue);
+        }
     }
 
     /// The open loop as the header keeps it and the runtime section shows it (`holds`), or none of it once it closed.
