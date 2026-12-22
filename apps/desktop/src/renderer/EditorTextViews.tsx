@@ -2,6 +2,7 @@ import { useState, type ComponentProps, type MouseEvent } from 'react';
 import { EditorDelimitedGrid } from './editor-delimited-grid';
 import { headingForAnchor, readHeadings, scrollToHeading } from './editor-markdown-outline';
 import MarkdownBody from './MarkdownBody';
+import { MarkdownKeptBlocksContext } from './markdown-kept-blocks';
 import { MarkdownDocumentDirContext, MarkdownOpenFileContext, MarkdownProjectContext } from './MarkdownLink';
 import { documentDirectory } from './rich-markdown/rich-markdown-links';
 import { CopyControl } from './transcript-primitives';
@@ -27,11 +28,10 @@ export function EditorSvgPreview({
   // The failure belongs to the source that failed: a changed URL or snapshot
   // gets a fresh attempt.
   const [failedUrl, setFailedUrl] = useState('');
-  const [loadedUrl, setLoadedUrl] = useState('');
-  const { natural, onNatural } = useImageSize(url);
+  const { natural, onNatural } = useImageSize(name);
   return (
     <ZoomFrame
-      ready={loadedUrl === url && !(error && failedUrl === url)}
+      ready={natural !== null && !(error && failedUrl === url)}
       intrinsicWidth={natural?.width}
       intrinsicHeight={natural?.height}
       memoryKey={zoomKey}
@@ -48,10 +48,7 @@ export function EditorSvgPreview({
             natural={natural}
             scale={scale}
             onNatural={onNatural}
-            onLoad={() => {
-              setLoadedUrl(url);
-              onComplete();
-            }}
+            onLoad={onComplete}
             onError={() => {
               setFailedUrl(url);
               onFail();
@@ -93,7 +90,9 @@ export function EditorMarkdownPreview({
         <MarkdownOpenFileContext.Provider value={onOpenFile ?? null}>
           {/* biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: delegated handler for the rendered anchors, which are real focusable links with their own keyboard activation. */}
           <div className="editor-text-view editor-markdown-preview markdown" onClick={followAnchor}>
-            <MarkdownBody text={text} copyControl={CopyControl} />
+            <MarkdownKeptBlocksContext.Provider value={true}>
+              <MarkdownBody text={text} copyControl={CopyControl} />
+            </MarkdownKeptBlocksContext.Provider>
           </div>
         </MarkdownOpenFileContext.Provider>
       </MarkdownDocumentDirContext.Provider>

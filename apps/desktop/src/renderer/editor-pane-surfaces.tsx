@@ -271,9 +271,10 @@ export function EditorPanePreviewSurface({
   const zoomable = preview.kind === 'image';
   // The user's own file carries no caption track to offer.
   const Media = preview.kind === 'video' ? 'video' : 'audio';
+  const file = zoomKey ?? relPath;
   // A playing file goes on where it was when its stream is replaced or its element made again (a reconnect, the app's return).
-  const resume = useMediaResume(zoomKey ?? relPath, { renew: onRenew, onError: onFail });
-  const { natural, onNatural } = useImageSize(preview.url);
+  const resume = useMediaResume(file, { renew: onRenew, onError: onFail });
+  const { natural, onNatural } = useImageSize(file);
   const body = (zoom: { scale: number } | null) => (
     <>
       {!loaded && !error && (
@@ -325,9 +326,9 @@ export function EditorPanePreviewSurface({
     <div className="editor-pane">
       {breadcrumbs}
       {zoomable ? (
-        // Keyed by source: another file starts again at fit.
+        // Keyed by file: another file starts again at fit; a newer picture of the same one takes the shown one's place.
         <ZoomFrame
-          key={preview.url}
+          key={file}
           ready={loaded && !error}
           intrinsicWidth={natural?.width}
           intrinsicHeight={natural?.height}

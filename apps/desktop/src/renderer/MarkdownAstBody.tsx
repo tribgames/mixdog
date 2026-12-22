@@ -14,6 +14,7 @@ import {
 
 import type { MarkdownAstRoot } from './markdown-ast';
 import { type HeldElements, markdownElements } from './markdown-held-elements';
+import { useKeptBlocks } from './markdown-kept-blocks';
 import { highlightMentions, MarkdownMentionNamesContext } from './markdown-mentions';
 import { markdownComponents, type MarkdownCopyControl } from './markdown-components';
 import { applyStreamFade, STREAM_FADE_BOX_TAGS, type StreamFadeTimeline } from './markdown-stream-fade';
@@ -170,10 +171,11 @@ export default memo(function MarkdownAstBody({
    *  of it revealed so far). */
   fadeEnd?: number;
 }) {
-  return useMarkdownAst(
+  const body = useMarkdownAst(
     root,
     copyControl,
     { timeline: fadeTimeline, offset: fadeOffset, from: fadeOffset, end: fadeEnd },
     null
   );
+  return useKeptBlocks(root, body);
 });

@@ -589,6 +589,34 @@ test('zoom resets for another file and is remembered per file', async () => {
   }
 });
 
+test('a newer picture of the shown file takes its place: same element, size and pill until it has loaded', async () => {
+  forgetZoomMemory();
+  setViewport(524);
+  const svg = (url) =>
+    React.createElement(EditorSvgPreview, { url, name: 'a.svg', error: '', onComplete: noop, onFail: noop });
+  const image = (url) => surface('image', true, { zoomKey: 'tab|a', preview: { kind: 'image', url } });
+  for (const show of [image, svg]) {
+    const { host, root } = await render(show('file:///1.png'));
+    try {
+      const shown = host.querySelector('img');
+      Object.defineProperty(shown, 'naturalWidth', { configurable: true, value: 200 });
+      Object.defineProperty(shown, 'naturalHeight', { configurable: true, value: 100 });
+      await act(async () => shown.dispatchEvent(new window.Event('load')));
+      assert.equal(shown.style.width, '200px');
+      await act(async () => root.render(show('file:///2.png')));
+      assert.equal(host.querySelector('img'), shown);
+      assert.equal(shown.getAttribute('src'), 'file:///2.png');
+      assert.equal(shown.style.width, '200px', 'the last size until the new one is known');
+      assert.ok(pillOf(host));
+      Object.defineProperty(shown, 'naturalWidth', { configurable: true, value: 300 });
+      await act(async () => shown.dispatchEvent(new window.Event('load')));
+      assert.equal(shown.style.width, '300px');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
+});
+
 test('the browser pill keeps its range, steps and always-visible state in the new look', async () => {
   const changes = [];
   const { host, root } = await render(

@@ -816,6 +816,10 @@ html[data-mixdog-mobile-tabs] .session-diff-summary .session-diff-count {
 .session-diff-section {
   min-width: 0;
 }
+/* The section already holds its diff's room; the loading line stays right under the header. */
+.session-diff-section[data-patch-pending] > .mx-empty-state {
+  flex: none;
+}
 .session-diff-section-head {
   position: sticky;
   top: 0;

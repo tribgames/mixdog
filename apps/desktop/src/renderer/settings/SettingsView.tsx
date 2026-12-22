@@ -46,6 +46,7 @@ import { CapabilitySettings, getCachedCapabilitySettings, preloadCapabilitySetti
 import { prefetchHarnessTools } from './harness-state';
 import { preloadConnectionInfo } from './connection-info';
 import { preloadDesktopStatus } from './desktop-status-cache';
+import { preloadNetworkProxy } from './network-proxy-settings';
 import { preloadProviderPanel } from './provider-panel';
 import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, trapTab } from './dialog-modality';
 import { preloadGitPanelInfo } from './git-panel-info';
@@ -154,6 +155,7 @@ function useSettingsWarmup(api: NonNullable<SettingsViewProps['api']>, open: boo
     };
     const warmDesktopStatus = () => warm('desktop-status', () => void preloadDesktopStatus(api));
     const warmProviders = () => warm('providers', () => void preloadProviderPanel(api).catch(() => undefined));
+    const warmNetworkProxy = () => warm('network-proxy', () => void preloadNetworkProxy());
 
     if (category === 'git' || category === 'worktrees') warmGit();
     if (category === 'connection') warmConnection();
@@ -168,8 +170,9 @@ function useSettingsWarmup(api: NonNullable<SettingsViewProps['api']>, open: boo
       warmDesktopStatus();
     }
     if (category === 'providers' || category === 'models') warmProviders();
+    if (category === 'system') warmNetworkProxy();
 
-    const targetCount = canWarmConnection ? 4 : 3;
+    const targetCount = canWarmConnection ? 5 : 4;
     if (warmed.size >= targetCount) return undefined;
 
     let cancelled = false;
@@ -181,6 +184,7 @@ function useSettingsWarmup(api: NonNullable<SettingsViewProps['api']>, open: boo
       warmConnection();
       warmDesktopStatus();
       warmProviders();
+      warmNetworkProxy();
     };
     const scheduleIdle = () => {
       if (cancelled) return;

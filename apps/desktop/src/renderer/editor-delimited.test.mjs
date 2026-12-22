@@ -244,6 +244,48 @@ test('the markdown preview opens other-Project links with their access token', a
   }
 });
 
+test('a rewritten document keeps the element of every block it still has', async () => {
+  const preview = (text) =>
+    React.createElement(EditorMarkdownPreview, { text, projectPath: '/p', relPath: 'keep.md' });
+  const { host, root } = await render(preview('# Title\n\nFirst\n\n## Part\n\nSecond\n\nLast\n'));
+  const block = (text) => [...host.querySelectorAll('h1, h2, p')].find((node) => node.textContent === text);
+  try {
+    await waitFor(() => block('Second'));
+    const kept = ['Title', 'First', 'Part', 'Second'].map((text) => [text, block(text)]);
+    const edited = block('Last');
+    // What takes an element out of the document loses the browser its place by it, even put back at once.
+    const taken = new Set();
+    const observer = new window.MutationObserver((records) => {
+      for (const record of records) for (const node of record.removedNodes) taken.add(node);
+    });
+    observer.observe(host, { childList: true, subtree: true });
+    await act(async () => root.render(preview('# Title\n\nNew on top\n\nFirst\n\n## Part\n\nSecond\n\nLast one\n')));
+    await waitFor(() => block('New on top'));
+    for (const [text, node] of kept) assert.equal(block(text), node, text);
+    assert.equal(block('Last one'), edited, 'an edited block stays the same element');
+    await flush();
+    assert.deepEqual([...taken], []);
+    observer.disconnect();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('a rewritten document shows none of the raw HTML it no longer has', async () => {
+  const preview = (text) =>
+    React.createElement(EditorMarkdownPreview, { text, projectPath: '/p', relPath: 'raw.md' });
+  const { host, root } = await render(preview('Top\n\n<div>one</div>\n\n<details>two</details>\n\nEnd\n'));
+  try {
+    await waitFor(() => /End/.test(host.textContent));
+    assert.match(host.textContent, /<div>one<\/div>\s+<details>two<\/details>/);
+    await act(async () => root.render(preview('New\n\nTop\n\n<details>two</details>\n\nEnd\n')));
+    await waitFor(() => /New/.test(host.textContent));
+    assert.equal(host.textContent.replace(/\s+/g, ' ').trim(), 'New Top <details>two</details> End');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 test('the SVG preview retries when its source changes after a failure', async () => {
   const bad = svgDataUrl('<svg');
   const good = svgDataUrl('<svg xmlns="http://www.w3.org/2000/svg"/>');

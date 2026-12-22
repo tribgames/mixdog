@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -116,7 +117,8 @@ function highlightRuns(rows: readonly ToolOutputRow[], language: string, numbere
 }
 
 /** Token spans per row from the transcript's own highlighter (the markdown
- *  worker). A row has no entry while its run is pending, unavailable, or the
+ *  worker). While a changed run is parsed, its lines keep the colours the same
+ *  text last had; a row has no entry while nothing is known of it, or when the
  *  result is over the size cap. */
 export function useHighlightedRows(rows: readonly ToolOutputRow[], language: string, numbered: boolean): ReactNode[][] {
   const runs = useMemo(() => highlightRuns(rows, language, numbered), [rows, language, numbered]);
@@ -136,18 +138,37 @@ export function useHighlightedRows(rows: readonly ToolOutputRow[], language: str
       cancelled = true;
     };
   }, [runs]);
-  return useMemo(() => {
-    const highlighted: ReactNode[][] = [];
+  const last = useRef<{ language: string; rows: readonly ToolOutputRow[]; highlighted: ReactNode[][] } | null>(null);
+  const highlighted = useMemo(() => {
+    const next: ReactNode[][] = [];
+    let known: Map<string, ReactNode[]> | null = null;
+    const knownTokens = (text: string) => {
+      if (!known) {
+        known = new Map();
+        const previous = last.current;
+        if (previous?.language === language) {
+          for (const [index, tokens] of previous.highlighted.entries()) {
+            if (tokens) known.set(previous.rows[index].text, tokens);
+          }
+        }
+      }
+      return known.get(text);
+    };
     for (const run of runs) {
       const root = readCachedStreamingMarkdownAst(run.source) ?? roots.get(run.source);
       const lines = root ? highlightedLines(root) : null;
-      if (lines?.length !== run.count) continue;
-      lines.forEach((line, index) => {
-        highlighted[run.start + index] = line;
-      });
+      if (lines && lines.length !== run.count) continue;
+      for (let index = run.start; index < run.start + run.count; index += 1) {
+        const tokens = lines ? lines[index - run.start] : knownTokens(rows[index].text);
+        if (tokens) next[index] = tokens;
+      }
     }
-    return highlighted;
-  }, [runs, roots]);
+    return next;
+  }, [runs, roots, rows, language]);
+  useLayoutEffect(() => {
+    last.current = { language, rows, highlighted };
+  }, [language, rows, highlighted]);
+  return highlighted;
 }
 
 export function ToolCode({

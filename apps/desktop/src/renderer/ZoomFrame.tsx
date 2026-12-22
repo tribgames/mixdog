@@ -227,22 +227,22 @@ const FALLBACK_NATURAL = { width: 800, height: 600 };
 // Pixel-sharp rendering from here up, so enlarged pixels stay crisp.
 const PIXELATED_FROM = 3;
 
-/** Natural size of the image at `src`, known once it has loaded. The frame
- *  needs it as its intrinsic width, so it lives with the caller. */
-export function useImageSize(src: string) {
-  const [size, setSize] = useState<{ src: string; width: number; height: number } | null>(null);
-  const natural = size && size.src === src ? size : null;
+/** Natural size of `file`'s image, known once it has loaded; a newer image of the same file takes over once it has loaded
+ *  too. The frame needs it as its intrinsic width, so it lives with the caller. */
+export function useImageSize(file: string) {
+  const [size, setSize] = useState<{ file: string; width: number; height: number } | null>(null);
+  const natural = size && size.file === file ? size : null;
   const onNatural = useCallback(
     (event: SyntheticEvent<HTMLImageElement>) => {
       const { naturalWidth, naturalHeight } = event.currentTarget;
       const known = naturalWidth > 0 && naturalHeight > 0;
       setSize({
-        src,
+        file,
         width: known ? naturalWidth : FALLBACK_NATURAL.width,
         height: known ? naturalHeight : FALLBACK_NATURAL.height,
       });
     },
-    [src]
+    [file]
   );
   return { natural, onNatural };
 }

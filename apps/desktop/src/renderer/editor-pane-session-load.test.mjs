@@ -6,18 +6,65 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const { restore } = installTestDom(null, {
   html: '<!doctype html><html><body><main></main></body></html>',
   jsdom: { url: 'https://mixdog.test/' },
-  expose: ['HTMLElement', 'Event', 'Node', 'Element'],
+  expose: ['navigator', 'HTMLElement', 'Event', 'Node', 'Element', 'MouseEvent', 'KeyboardEvent', 'UIEvent'],
   actEnvironment: false,
 });
 test.after(restore);
+window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 const { createRoot } = await import('react-dom/client');
 const { useEditorSessionLoad } = await import('./editor-pane-session-load.ts');
 const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
 const { enforceRendererCacheBudget, totalBudgetedChars } = await import('./renderer-cache-budget.ts');
 const { createRemotePreviewApi, notifyMediaSessionChanged } = await import('./remote-file-preview.ts');
-const { Position } = await import('monaco-editor/esm/vs/editor/common/core/position.js');
+const { Range } = await import('monaco-editor/esm/vs/editor/common/core/range.js');
 const { Selection } = await import('monaco-editor/esm/vs/editor/common/core/selection.js');
+const { TextModel } = await import('monaco-editor/esm/vs/editor/common/model/textModel.js');
+const { StandaloneServices } = await import('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js');
+const { IInstantiationService } = await import('monaco-editor/esm/vs/platform/instantiation/common/instantiation.js');
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+/** Monaco's own text buffer. */
+const textModel = (text) =>
+  StandaloneServices.get(IInstantiationService).createInstance(
+    TextModel,
+    text,
+    'plaintext',
+    TextModel.DEFAULT_CREATION_OPTIONS,
+    null
+  );
+
+/** An editor on `model`: 20px lines, in a view 200px tall. */
+function editorOn(model, { selections, scrollTop, scrollLeft = 0 }) {
+  return {
+    selections,
+    scroll: { scrollTop, scrollLeft },
+    getModel: () => model,
+    getSelections() {
+      return this.selections;
+    },
+    setSelections(next) {
+      this.selections = next;
+    },
+    getPosition() {
+      return this.selections[0].getPosition();
+    },
+    getScrollTop() {
+      return this.scroll.scrollTop;
+    },
+    getScrollLeft() {
+      return this.scroll.scrollLeft;
+    },
+    getTopForPosition: (lineNumber) => (lineNumber - 1) * 20,
+    getVisibleRanges() {
+      const first = Math.ceil(this.scroll.scrollTop / 20) + 1;
+      const last = Math.min(first + 9, model.getLineCount());
+      return first > last ? [] : [new Range(first, 1, last, model.getLineMaxColumn(last))];
+    },
+    setScrollPosition(next) {
+      this.scroll = { ...this.scroll, ...next };
+    },
+  };
+}
 
 test('a media-session change refreshes an SVG preview URL without touching its unsaved source', async (t) => {
   let session = 1;
@@ -399,68 +446,13 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   };
 
   let setValueCalls = 0;
-  let value = '';
-  const undoStack = [];
-  const splitLines = (text) => text.split(/\r\n|\r|\n/);
-  const model = {
-    getValue: () => value,
-    setValue(next) {
-      setValueCalls += 1;
-      value = next;
-      undoStack.length = 0;
-    },
-    getEOL: () => '\n',
-    pushEOL() {},
-    getLineCount: () => splitLines(value).length,
-    // ITextModel.validatePosition: a line past the end clamps to the end of the last line.
-    validatePosition({ lineNumber, column }) {
-      const lines = splitLines(value);
-      if (lineNumber < 1) return new Position(1, 1);
-      if (lineNumber > lines.length) return new Position(lines.length, lines[lines.length - 1].length + 1);
-      return new Position(lineNumber, Math.min(Math.max(1, column), lines[lineNumber - 1].length + 1));
-    },
-    getFullModelRange: () => {
-      const lines = splitLines(value);
-      return {
-        startLineNumber: 1,
-        startColumn: 1,
-        endLineNumber: lines.length,
-        endColumn: lines[lines.length - 1].length + 1,
-      };
-    },
-    pushStackElement() {},
-    pushEditOperations(beforeCursorState, edits, cursorStateComputer) {
-      const previous = value;
-      value = edits[0].text;
-      const after = cursorStateComputer?.([]) ?? null;
-      undoStack.push({ previous, beforeCursorState, after });
-      return after;
-    },
-    undo() {
-      const step = undoStack.pop();
-      if (!step) return;
-      value = step.previous;
-    },
+  const model = textModel('');
+  const setValue = model.setValue.bind(model);
+  model.setValue = (next) => {
+    setValueCalls += 1;
+    setValue(next);
   };
-
-  let selections = [new Selection(3, 10, 4, 4)];
-  let scroll = { scrollTop: 180, scrollLeft: 24 };
-  const editor = {
-    getModel: () => model,
-    getSelections: () => selections,
-    setSelections(next) {
-      selections = next;
-    },
-    getPosition: () => selections[0].getPosition(),
-    setPosition(next) {
-      selections = [Selection.fromPositions(next)];
-    },
-    getScrollTop: () => scroll.scrollTop,
-    getScrollLeft: () => scroll.scrollLeft,
-    setScrollPosition(next) {
-      scroll = { ...scroll, ...next };
-    },
-  };
+  const editor = editorOn(model, { selections: [new Selection(3, 10, 4, 4)], scrollTop: 180, scrollLeft: 24 });
 
   const ref = (current) => ({ current });
   let reloadFn;
@@ -530,7 +522,8 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   assert.equal(model.getValue(), disk);
 
   // Seed prior undo history before the external disk edit arrives.
-  undoStack.push({ previous: 'earlier user text', beforeCursorState: [], after: null });
+  const opened = disk;
+  model.pushEditOperations([], [{ range: new Range(4, 6, 4, 6), text: '!' }], () => null);
   const setValueAfterInitial = setValueCalls;
 
   // Disk file shrinks to 2 short lines; clean buffer reloads.
@@ -542,7 +535,7 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   assert.equal(model.getValue(), 'short1\nhi');
   assert.equal(setValueCalls, setValueAfterInitial, 'clean-buffer reload must not call setValue');
   assert.deepEqual(
-    selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
+    editor.selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
       selectionStartLineNumber,
       selectionStartColumn,
       positionLineNumber,
@@ -551,13 +544,142 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
     [{ selectionStartLineNumber: 2, selectionStartColumn: 3, positionLineNumber: 2, positionColumn: 3 }],
     'cursor and selection stay clamped to the shorter reloaded text'
   );
-  assert.deepEqual(scroll, { scrollTop: 180, scrollLeft: 24 }, 'scroll position is preserved');
+  assert.deepEqual(editor.scroll, { scrollTop: 180, scrollLeft: 24 }, 'scroll position is preserved');
 
   // Undoing reverses the reload and keeps earlier undo history intact.
   model.undo();
-  assert.equal(model.getValue(), 'line1\nline2\nline3 with more text\nline4');
+  assert.equal(model.getValue(), `${opened}!`);
   model.undo();
-  assert.equal(model.getValue(), 'earlier user text');
+  assert.equal(model.getValue(), opened);
+});
+
+test('a file rewritten on disk edits only the lines that differ, and the view and cursor stay on their text', async () => {
+  const { replaceEditorModelText } = await import('./editor-pane-session-load.ts');
+  const lines = Array.from({ length: 200 }, (_, index) => `line ${index + 1}`);
+  const open = (scrollTop) => {
+    const model = textModel(lines.join('\n'));
+    const changes = [];
+    model.onDidChangeContent((event) =>
+      changes.push(...event.changes.map(({ range, text }) => [Range.lift(range).toString(), text]))
+    );
+    return { model, changes, editor: editorOn(model, { selections: [new Selection(60, 3, 60, 5)], scrollTop }) };
+  };
+  const reload = ({ model, editor }, next) => replaceEditorModelText(model, next.join('\n'), editor);
+
+  // Three lines added above the view.
+  const above = open(1010);
+  reload(above, ['a', 'b', 'c', ...lines]);
+  assert.deepEqual(above.changes, [['[1,1 -> 1,1]', 'a\nb\nc\n']]);
+  assert.equal(above.editor.scroll.scrollTop, 1070);
+  assert.equal(above.editor.selections[0].toString(), '[63,3 -> 63,5]');
+
+  // Lines taken out above it and one changed below it, in one write.
+  const both = open(1010);
+  const next = [...lines.slice(10, 99), 'changed', ...lines.slice(100)];
+  reload(both, next);
+  assert.equal(both.model.getValue(), next.join('\n'));
+  assert.deepEqual(both.changes.map(([range]) => range).sort(), ['[1,1 -> 11,1]', '[100,1 -> 101,1]']);
+  assert.equal(both.editor.scroll.scrollTop, 810);
+  assert.equal(both.editor.selections[0].toString(), '[50,3 -> 50,5]');
+
+  // One changed line under the view, and one added at the end.
+  const below = open(1010);
+  reload(below, [...lines.slice(0, 99), 'changed', ...lines.slice(100)]);
+  assert.deepEqual(below.changes, [['[100,1 -> 101,1]', 'changed\n']]);
+  reload(below, [...lines.slice(0, 99), 'changed', ...lines.slice(100), 'last']);
+  assert.deepEqual(below.changes[1], ['[200,9 -> 200,9]', '\nlast']);
+  assert.equal(below.editor.scroll.scrollTop, 1010);
+
+  // A view at the start of the file stays at its start.
+  const start = open(0);
+  reload(start, ['a', ...lines]);
+  assert.equal(start.editor.scroll.scrollTop, 0);
+});
+
+test('an SVG or picture that changes on disk stays shown until the new one is in, and goes when it cannot be read', async (t) => {
+  let version = 1;
+  let answer = null;
+  const api = {
+    readProjectFile: async () => ({ content: '<svg/>', mtimeMs: 1, binary: false, tooLarge: false, encoding: 'utf8' }),
+    previewProjectFile: () =>
+      new Promise((resolve, reject) => {
+        const url = `https://host.test/m?v=${version}`;
+        answer = { land: () => resolve({ url, kind: 'image', mime: 'image/png', mtimeMs: version, size: 1 }), reject };
+      }),
+  };
+  const model = textModel('<svg/>');
+  const noop = () => undefined;
+  const ref = (current) => ({ current });
+  const setters = Object.fromEntries(
+    'setError setSaveError setRevertError setPreviewLoaded setPreviewError setRecovery setDiskChanged setContentRevision setDocumentPreview setDocumentError setDocumentOfficeMissing'
+      .split(' ')
+      .map((name) => [name, noop])
+  );
+  let loaded = false;
+  setters.setPreviewLoaded = (value) => {
+    loaded = value;
+  };
+  const seen = [];
+  let session = null;
+  function Probe({ relPath }) {
+    const [preview, setPreview] = React.useState(null);
+    const [load, setLoad] = React.useState(null);
+    seen.push(preview?.url ?? null);
+    const [refs] = React.useState(() => ({
+      loadedRef: ref(false),
+      readOnlyRef: ref(false),
+      savedMtime: ref(0),
+      savedDiskText: ref(''),
+      savedText: ref(''),
+      documentGeneration: ref(0),
+    }));
+    const [stable] = React.useState(() => ({
+      notifyReady: noop,
+      readModel: () => model,
+      markDirty: noop,
+      deleteBackup: async () => undefined,
+      resetDocument: () => 0,
+    }));
+    session = useEditorSessionLoad({
+      ...stable,
+      ...setters,
+      ...refs,
+      api,
+      projectPath: '/p',
+      relPath,
+      load,
+      preview,
+      documentPreview: null,
+      error: '',
+      setLoad,
+      setPreview,
+    });
+    return null;
+  }
+  const root = createRoot(document.querySelector('main'));
+  t.after(() => act(async () => root.unmount()));
+  for (const relPath of ['a.svg', 'b.png']) {
+    await act(async () => root.render(React.createElement(Probe, { relPath })));
+    assert.equal(seen.at(-1), null, 'another file starts without a picture');
+    version = 1;
+    await act(async () => session.reload());
+    await act(async () => answer.land());
+    loaded = true;
+    seen.length = 0;
+    version = 2;
+    await act(async () => session.reload());
+    await act(async () => answer.land());
+    assert.equal(seen.at(-1), 'https://host.test/m?v=2');
+    assert.equal(seen.includes(null), false, `${relPath} never leaves the screen`);
+    assert.equal(loaded, true);
+    await act(async () => session.reload());
+    await act(async () => answer.reject(new Error('gone')));
+    assert.equal(seen.at(-1), null);
+    await act(async () => session.reload());
+    assert.equal(loaded, false, 'read again after a failure, its picture is still to come');
+    await act(async () => answer.land());
+    assert.equal(seen.at(-1), 'https://host.test/m?v=2');
+  }
 });
 
 test('a paired device downloading a preview whole sees its bytes and can cancel it', async (t) => {
@@ -646,36 +768,19 @@ test('a paired device downloading a preview whole sees its bytes and can cancel 
 
 test('a reload whose line endings changed on disk leaves the buffer equal to the disk text', async () => {
   const { replaceEditorModelText } = await import('./editor-pane-session-load.ts');
-  // Like the real buffer: an edit's text is rewritten to the buffer's own line endings.
-  const buffer = (initial, initialEol) => {
-    let eol = initialEol;
-    let value = initial;
-    const withEol = (text) => text.replace(/\r\n|\r|\n/g, eol);
-    return {
-      getValue: () => value,
-      getEOL: () => eol,
-      pushEOL(sequence) {
-        eol = sequence === 1 ? '\r\n' : '\n';
-        value = withEol(value);
-      },
-      getFullModelRange: () => ({}),
-      pushStackElement() {},
-      pushEditOperations(_before, edits) {
-        value = withEol(edits[0].text);
-        return null;
-      },
-    };
-  };
-
-  const toLf = buffer('a\r\nb\r\n', '\r\n');
+  const toLf = textModel('a\r\nb\r\n');
   replaceEditorModelText(toLf, 'a\nb\nc\n');
   assert.equal(toLf.getValue(), 'a\nb\nc\n', 'a CRLF file an agent rewrote as LF');
 
-  const toCrlf = buffer('a\nb\n', '\n');
+  const toCrlf = textModel('a\nb\n');
   replaceEditorModelText(toCrlf, 'a\r\nb\r\nc\r\n');
   assert.equal(toCrlf.getValue(), 'a\r\nb\r\nc\r\n', 'an LF file rewritten as CRLF');
 
-  const oneLine = buffer('a\r\nb', '\r\n');
+  const breaksOnly = textModel('a\r\nb\r\n');
+  replaceEditorModelText(breaksOnly, 'a\nb\n');
+  assert.equal(breaksOnly.getValue(), 'a\nb\n', 'only the line endings differ');
+
+  const oneLine = textModel('a\r\nb');
   replaceEditorModelText(oneLine, 'single line');
   assert.equal(oneLine.getEOL(), '\r\n', 'text without a line break keeps the buffer line ending');
 });

@@ -70,7 +70,7 @@ async function answerCapability({ capability, args }) {
   return { value: structuredClone(host) };
 }
 const { createRoot } = await import('react-dom/client');
-const { NetworkProxyGroup, routeDescription } = await import('./network-proxy-settings.tsx');
+const { NetworkProxyGroup, preloadNetworkProxy, routeDescription } = await import('./network-proxy-settings.tsx');
 
 // The act commits what the answered reads and saves set.
 const settle = () => act(async () => void (await Promise.allSettled(answers.splice(0))));
@@ -107,6 +107,28 @@ async function mounted(fn) {
     await act(async () => root.unmount());
   }
 }
+
+test('the page opens on the settings read before it, so the groups below stay where they are', async () => {
+  reset({ route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }) });
+  const bridge = window.mixdogDesktop;
+  window.mixdogDesktop = { invokeCapability: bridge.invokeCapability };
+  const root = createRoot(document.getElementById('root'));
+  try {
+    await preloadNetworkProxy();
+    act(() => root.render(React.createElement(NetworkProxyGroup, { active: true })));
+    assert.match(desc('Proxy'), /proxy\.corp\.local:8080/, 'in the first commit');
+    await settle();
+    await choose('off');
+    await settle();
+    await act(async () => root.render(null));
+    act(() => root.render(React.createElement(NetworkProxyGroup, { active: true })));
+    assert.equal(select().value, 'off', 'a later visit opens on what was saved');
+    await settle();
+  } finally {
+    await act(async () => root.unmount());
+    window.mixdogDesktop = bridge;
+  }
+});
 
 test('system mode shows one proxy row naming the route in effect, with the three choices', async () => {
   reset({ route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }) });

@@ -50,6 +50,8 @@ test('the list is drawn while the files’ patches are read; each diff lands in 
     ['first.txt', 'second.txt']
   );
   for (const section of pending) assert.match(section.textContent, /Loading diff…/);
+  // Each holds the room of its header, its 41 changed lines and the unchanged ones around them.
+  for (const section of pending) assert.equal(section.style.minHeight, `${34 + (41 + 6) * 19}px`);
   release();
   await settle();
   await settle();
@@ -58,5 +60,6 @@ test('the list is drawn while the files’ patches are read; each diff lands in 
   for (const section of sections) {
     assert.match(section.textContent, /lazy /);
     assert.equal(section.textContent.includes('Loading diff…'), false);
+    assert.equal(section.style.minHeight, '', 'the diff has its own height');
   }
 });

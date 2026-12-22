@@ -23,6 +23,7 @@ import { releaseRemoteFileResume } from './remote-file-range';
 import { reportEditorLoadStage } from './renderer-load-metrics';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
+import { changedRuns } from './changed-runs';
 // @ts-expect-error Monaco publishes no types for its core modules; this is the Selection class its editor API exports.
 import { Selection as MonacoSelection } from 'monaco-editor/esm/vs/editor/common/core/selection.js';
 
@@ -31,20 +32,55 @@ type EditorModel = import('monaco-editor').editor.ITextModel;
 
 const Selection: typeof import('monaco-editor').Selection = MonacoSelection;
 
-/** A position on the shortened text keeps its column on the last line left: `validatePosition` alone sends a line past
- *  the end to the end of the file. */
-function clampPosition(model: EditorModel, { lineNumber, column }: import('monaco-editor').IPosition) {
-  return model.validatePosition({ lineNumber: Math.min(lineNumber, model.getLineCount()), column });
+/** The edits that make a buffer's text `text`: every line both have keeps its colours. */
+function lineEdits(model: EditorModel, text: string) {
+  const next = text.split(/\r\n|\r|\n/);
+  const count = model.getLineCount();
+  const runs = changedRuns(model.getLinesContent(), next);
+  const edits = runs.map(({ from, to, start, end }) => {
+    const lines = next.slice(start, end);
+    if (to < count) {
+      return {
+        range: { startLineNumber: from + 1, startColumn: 1, endLineNumber: to + 1, endColumn: 1 },
+        text: lines.map((line) => `${line}\n`).join(''),
+      };
+    }
+    if (from === 0) return { range: model.getFullModelRange(), text };
+    return {
+      range: {
+        startLineNumber: from,
+        startColumn: model.getLineMaxColumn(from),
+        endLineNumber: count,
+        endColumn: model.getLineMaxColumn(count),
+      },
+      text: lines.map((line) => `\n${line}`).join(''),
+    };
+  });
+  /** Where a position of the old text is once the edits are made: a kept line takes it along; on a changed one it keeps
+   *  its place among the changed lines. The column is clamped to the line. */
+  const moved = ({ lineNumber, column }: import('monaco-editor').IPosition) => {
+    let line = lineNumber;
+    for (const { from, to, start, end } of runs) {
+      if (lineNumber <= from) break;
+      line = lineNumber <= to ? start + Math.max(1, Math.min(lineNumber - from, end - start)) : lineNumber + end - to;
+    }
+    return model.validatePosition({ lineNumber: line, column });
+  };
+  return { edits, moved };
 }
 
-function clampSelection(model: EditorModel, selection: import('monaco-editor').Selection) {
-  const start = clampPosition(model, selection.getSelectionStart());
-  const end = clampPosition(model, selection.getPosition());
-  return new Selection(start.lineNumber, start.column, end.lineNumber, end.column);
+/** The text at the top of the editor's view and how far the view is scrolled past it. A view at the start of the file
+ *  has none: the start stays in view. */
+function topOfView(editor: EditorInstance) {
+  const scrollTop = editor.getScrollTop();
+  const first = scrollTop > 0 ? editor.getVisibleRanges()[0] : undefined;
+  if (!first) return null;
+  const position = first.getStartPosition();
+  return { position, past: scrollTop - editor.getTopForPosition(position.lineNumber, position.column) };
 }
 
-/** Replaces a loaded buffer's text as an undoable edit while keeping the
- *  editor's cursor, selection, and scroll position (clamped if shorter). */
+/** Replaces a loaded buffer's text as an undoable edit of the lines that differ. The editor's cursor, selection and the
+ *  text at the top of its view stay on their text. */
 export function replaceEditorModelText(model: EditorModel, text: string, editor?: EditorInstance | null): void {
   if (model.getValue() === text) return;
   const view =
@@ -53,6 +89,7 @@ export function replaceEditorModelText(model: EditorModel, text: string, editor?
           editor,
           selections: editor.getSelections() ?? [],
           position: editor.getPosition(),
+          top: topOfView(editor),
           scrollTop: editor.getScrollTop(),
           scrollLeft: editor.getScrollLeft(),
         }
@@ -68,15 +105,26 @@ export function replaceEditorModelText(model: EditorModel, text: string, editor?
     if (model.getEOL() !== eol)
       model.pushEOL((eol === '\r\n' ? 1 : 0) as import('monaco-editor').editor.EndOfLineSequence);
   }
-  const nextSelections = model.pushEditOperations(selections, [{ range: model.getFullModelRange(), text }], () =>
-    selections.length ? selections.map((selection) => clampSelection(model, selection)) : null
+  const { edits, moved } = lineEdits(model, text);
+  const movedSelection = (selection: import('monaco-editor').Selection) => {
+    const start = moved(selection.getSelectionStart());
+    const end = moved(selection.getPosition());
+    return new Selection(start.lineNumber, start.column, end.lineNumber, end.column);
+  };
+  const nextSelections = model.pushEditOperations(selections, edits, () =>
+    selections.length ? selections.map(movedSelection) : null
   );
   model.pushStackElement();
 
   if (!view) return;
   if (nextSelections?.length) view.editor.setSelections(nextSelections);
-  else if (view.position) view.editor.setPosition(clampPosition(model, view.position));
-  view.editor.setScrollPosition({ scrollTop: view.scrollTop, scrollLeft: view.scrollLeft });
+  else if (view.position) view.editor.setPosition(moved(view.position));
+  let { scrollTop } = view;
+  if (view.top) {
+    const { lineNumber, column } = moved(view.top.position);
+    scrollTop = view.editor.getTopForPosition(lineNumber, column) + view.top.past;
+  }
+  view.editor.setScrollPosition({ scrollTop, scrollLeft: view.scrollLeft });
 }
 
 export function useEditorSessionLoad({
@@ -328,6 +376,8 @@ export function useEditorSessionLoad({
     []
   );
   const cancelPreview = useCallback(() => previewStop.current?.abort(), []);
+  // The file the shown preview is of: read again after it changed on disk, its picture stays until the new one is in.
+  const previewFile = useRef('');
 
   const reload = useCallback(() => {
     blobLease.releasePending();
@@ -338,8 +388,12 @@ export function useEditorSessionLoad({
     setSaveError('');
     setRevertError('');
     setPreviewError('');
-    setPreviewLoaded(false);
-    setPreview(null);
+    const file = `${projectPath}\0${relPath}`;
+    if (previewFile.current !== file) {
+      previewFile.current = file;
+      setPreviewLoaded(false);
+      setPreview(null);
+    }
     passwordAttempt.current += 1;
     const generation = resetDocument();
     // PDFs go through the page viewer below (our scroller, scrollbars and
@@ -380,6 +434,8 @@ export function useEditorSessionLoad({
           if (generation !== documentGeneration.current) return;
           if (isPreviewCancelled(reason)) releaseRemoteFileResume(previewResume.current);
           setPreviewDownload(null);
+          previewFile.current = '';
+          setPreview(null);
           if (svg) return;
           setLoad(null);
           setError(isPreviewCancelled(reason) ? t('Cancelled') : fileAccessError(reason));

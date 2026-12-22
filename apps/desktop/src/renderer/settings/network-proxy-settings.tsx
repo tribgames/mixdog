@@ -37,6 +37,18 @@ export function onOpenNetworkProxyRequest(listener: () => void): () => void {
 const invoke = async <T,>(capability: 'getNetworkProxy' | 'setNetworkProxy' | 'testNetworkProxy', args: unknown[]) =>
   (await window.mixdogDesktop.invokeCapability<never>({ capability, args })).value as T;
 
+/** The last settings read or saved, by bridge: the page opens on them while it reads again, so what stands below the
+ *  group does not move when the answer lands. */
+const lastSettings = new WeakMap<object, DesktopNetworkProxySettings>();
+
+/** Settings opened: the group's settings are read before its page is. */
+export async function preloadNetworkProxy(): Promise<void> {
+  const bridge = window.mixdogDesktop;
+  if (!bridge?.invokeCapability || lastSettings.has(bridge)) return;
+  const value = await invoke<DesktopNetworkProxySettings | null>('getNetworkProxy', []).catch(() => null);
+  if (value && !lastSettings.has(bridge)) lastSettings.set(bridge, value);
+}
+
 /** `text` with `code` spans where it has backticks. */
 function withCode(text: string): ReactNode {
   return text.split(/`([^`]+)`/).map((part, index) =>
@@ -207,7 +219,13 @@ export function NetworkProxyGroup({ active }: Pick<PanelContext, 'active'>) {
   const [mainRoute] = useLeadMainRoute(active === true, window.mixdogDesktop);
   const provider = typeof mainRoute.provider === 'string' && mainRoute.provider ? mainRoute.provider : undefined;
   const options = provider ? [{ provider }] : [];
-  const [settings, setSettings] = useState<DesktopNetworkProxySettings | null>(null);
+  const [settings, showSettings] = useState<DesktopNetworkProxySettings | null>(
+    () => lastSettings.get(window.mixdogDesktop) ?? null
+  );
+  const setSettings = useCallback((value: DesktopNetworkProxySettings) => {
+    lastSettings.set(window.mixdogDesktop, value);
+    showSettings(value);
+  }, []);
   // Picking "Manual" without an address reveals the fields without changing the saved mode.
   const [draftManual, setDraftManual] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -238,7 +256,7 @@ export function NetworkProxyGroup({ active }: Pick<PanelContext, 'active'>) {
       .catch(() => {
         if (newest.current === mine) setLoadFailed(true);
       });
-  }, [clearCheck, provider]);
+  }, [clearCheck, provider, setSettings]);
   const latestLoad = useRef(load);
   latestLoad.current = load;
 

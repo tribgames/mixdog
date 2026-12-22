@@ -459,7 +459,8 @@
 .editor-text-placeholder-gutter {
   flex: none;
   box-sizing: content-box;
-  width: calc(var(--editor-placeholder-gutter-chars) * 1ch);
+  /* Monaco rounds its number column to a whole px. */
+  width: round(calc(var(--editor-placeholder-gutter-chars) * 1ch), 1px);
   /* Monaco: the glyph margin is one line tall wide; folding adds 16px to the
      10px decoration gutter. */
   padding-left: var(--editor-placeholder-line);

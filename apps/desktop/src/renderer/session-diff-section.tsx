@@ -87,6 +87,8 @@ function sectionBody(
 /** The file header's and one diff line's height in the dock (27-search-review.css). */
 const SECTION_HEAD_PX = 34;
 const DIFF_LINE_PX = 19;
+/** Unchanged lines Git records around a change inside a file: three before it, three after. */
+const DIFF_CONTEXT_LINES = 6;
 
 /** An unfolded section's height before it first renders: its header plus one
  *  line per patch line (wrapping only adds). */
@@ -105,7 +107,11 @@ function openSectionEstimate(row: SessionDiffRow): number {
   if (estimate === undefined) {
     if (row.parts.length > 0) estimate = sessionDiffSectionEstimate(row);
     else if (row.reason || sessionDiffRowTooLarge(row)) estimate = SECTION_HEAD_PX + DIFF_LINE_PX;
-    else estimate = SECTION_HEAD_PX + Math.max(1, row.additions + row.deletions) * DIFF_LINE_PX;
+    else {
+      const changed = row.additions + row.deletions;
+      const context = row.status === 'M' && changed > 0 ? DIFF_CONTEXT_LINES : 0;
+      estimate = SECTION_HEAD_PX + Math.max(1, changed + context) * DIFF_LINE_PX;
+    }
     openEstimates.set(row, estimate);
   }
   return estimate;
@@ -150,6 +156,7 @@ const SessionDiffSection = memo(function SessionDiffSection({
   const toggleLabel = collapsed
     ? t('Expand {{label}}', { label: fileBaseName(row.path) })
     : t('Collapse {{label}}', { label: fileBaseName(row.path) });
+  const pending = !whole && !collapsed && row.patchPending && !row.reason && !sessionDiffRowTooLarge(row);
   return (
     // biome-ignore lint/a11y/useSemanticElements: each file's diff is a section of a virtualized list, not a list-item box
     <section
@@ -161,6 +168,9 @@ const SessionDiffSection = memo(function SessionDiffSection({
       data-session-diff-path={row.path}
       data-status={row.status}
       data-collapsed={collapsed ? 'true' : undefined}
+      data-patch-pending={pending || undefined}
+      // The room its diff is about to take, so the files below it stay where they are.
+      style={pending ? { minHeight: openSectionEstimate(row) } : undefined}
     >
       {/* A file's own diff panel names the file in the body's first line instead. */}
       {!whole && (
