@@ -24,7 +24,7 @@ import {
   type SidePanelPlacement,
 } from './side-panel-preferences';
 import { expandedDockRect } from './surface-slots';
-import { useResizeGesture } from './resize-gesture';
+import { isActiveResize, onActiveResizeEnd, useResizeGesture } from './resize-gesture';
 import { SIDE_FILE_PROBLEMS_DEFAULT_HEIGHT } from './side-file-problems';
 import type { SideFileChrome } from './side-surface-strip';
 
@@ -337,13 +337,18 @@ function frameCoalesced(measure: () => void): { schedule(): void; cancel(): void
  *  resolves exact inline/overlay geometry on the opening commit. The first
  *  measure runs in the layout effect before first paint; subsequent
  *  ResizeObserver updates coalesce onto an animation frame without forcing
- *  synchronous React flushes. */
+ *  synchronous React flushes. `layoutAt` names the layout a width gives: a
+ *  divider drag renders the dock only as that changes, and the width it ends
+ *  at is taken in after it. */
 export function useDockCellWidth(
   hostRef: RefObject<HTMLDivElement | null>,
   active: boolean,
-  measureSignal?: unknown
+  measureSignal?: unknown,
+  layoutAt?: RefObject<(cellWidth: number) => string>
 ): number {
   const [cellWidth, setCellWidth] = useState(0);
+  const shownWidth = useRef(cellWidth);
+  shownWidth.current = cellWidth;
   useLayoutEffect(() => {
     if (!active) return undefined;
     const cell = hostRef.current?.parentElement;
@@ -351,14 +356,21 @@ export function useDockCellWidth(
     const measure = () => setCellWidth((current) => (current === cell.clientWidth ? current : cell.clientWidth));
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const scheduled = frameCoalesced(measure);
+    const follow = () => {
+      if (layoutAt && isActiveResize() && layoutAt.current(cell.clientWidth) === layoutAt.current(shownWidth.current))
+        return;
+      measure();
+    };
+    const scheduled = frameCoalesced(follow);
     const observer = new ResizeObserver(scheduled.schedule);
     observer.observe(cell);
+    const stopResizeEnd = onActiveResizeEnd(scheduled.schedule);
     return () => {
       observer.disconnect();
+      stopResizeEnd();
       scheduled.cancel();
     };
-  }, [hostRef, active]);
+  }, [hostRef, active, layoutAt]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `measureSignal` is not read inside; its change must re-measure the cell
   useLayoutEffect(() => {
     if (!active) return;
@@ -577,34 +589,39 @@ export function useDockRoomHeight(hostRef: RefObject<HTMLDivElement | null>, act
 }
 
 /**
- * Drag-resize of a bottom dock's top edge. Dragging up grows the dock; a
+ * Drag-resize of a bottom dock's top edge. Dragging up grows the dock: its
+ * element takes the height once per frame, the preference only at the end. A
  * cancel restores the preference as it stood when the gesture began, a
  * commit persists the dragged height.
  */
 export function useDockHeightDrag({
+  hostRef,
   heightPref,
   setHeightPref,
   renderedHeight,
+  hostHeight,
   room,
   storageKey,
 }: {
+  hostRef: RefObject<HTMLDivElement | null>;
   heightPref: number;
   setHeightPref: (height: number) => void;
   renderedHeight: number;
+  /** The height React writes on the host: none once the dock is closed or at the side. */
+  hostHeight: number | undefined;
   /** See paneDockRoom. */
   room: number | null;
   storageKey: string;
 }) {
   const start = useRef<{ y: number; height: number; pref: number } | null>(null);
   const pending = useRef<number | null>(null);
-  const lastPreviewed = useRef<number | null>(null);
-  const frameScheduled = useRef(false);
   const frameKey = useRef({});
   useEffect(() => () => cancelLayoutFrame(frameKey.current), []);
+  const applyHeight = (height: number | undefined) => {
+    if (hostRef.current) hostRef.current.style.height = height === undefined ? '' : `${height}px`;
+  };
   const gesture = useResizeGesture((commit) => {
     cancelLayoutFrame(frameKey.current);
-    frameScheduled.current = false;
-    lastPreviewed.current = null;
     const current = start.current;
     if (!current) return;
     start.current = null;
@@ -612,6 +629,8 @@ export function useDockHeightDrag({
     pending.current = null;
     // Only a height the gesture changed is written; otherwise the preference is put back.
     if (changed === null) return;
+    // Back to the height React wrote, so its own write of the next one is not skipped.
+    applyHeight(hostHeight);
     if (commit && changed !== current.height) {
       setHeightPref(changed);
       commitWidthPref(storageKey, changed);
@@ -622,9 +641,6 @@ export function useDockHeightDrag({
   return {
     onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return;
-      cancelLayoutFrame(frameKey.current);
-      frameScheduled.current = false;
-      lastPreviewed.current = null;
       gesture.begin(event);
       start.current = { y: event.clientY, height: renderedHeight, pref: heightPref };
       pending.current = null;
@@ -637,19 +653,7 @@ export function useDockHeightDrag({
       if (pending.current === null && next === current.height) return;
       if (pending.current === next) return;
       pending.current = next;
-      if (!frameScheduled.current) {
-        frameScheduled.current = true;
-        lastPreviewed.current = next;
-        setHeightPref(next);
-        scheduleLayoutFrame(frameKey.current, () => {
-          frameScheduled.current = false;
-          const latest = pending.current;
-          if (latest !== null && latest !== lastPreviewed.current) {
-            lastPreviewed.current = latest;
-            setHeightPref(latest);
-          }
-        });
-      }
+      scheduleLayoutFrame(frameKey.current, () => applyHeight(next));
     },
     ...gesture.handlers,
   };

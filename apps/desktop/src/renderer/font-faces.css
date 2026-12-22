@@ -69,6 +69,18 @@
   initial-value: 0px;
 }
 
+/* Widths a dragged divider rewrites every frame, read by the element they are
+   set on: a side panel's and the diff column's. Inherited, each write restyled
+   all the panel holds. No initial value, so a `var()` fallback still stands. */
+@property --workbench-side-panel-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --pane-dock-diff-width {
+  syntax: "*";
+  inherits: false;
+}
+
 /* The slash palette's end fade (desktop/23-route-editor.css). The ::after
    that paints the fade reads it from the palette. */
 @property --mx-palette-fade {

@@ -3,10 +3,11 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { useResizeGesture } from './resize-gesture.ts';
+import { isActiveResize, useResizeGesture } from './resize-gesture.ts';
 
-function Handle({ log }) {
+function Handle({ log, shown = true }) {
   const gesture = useResizeGesture((commit) => log.push(commit ? 'commit' : 'revert'));
+  if (!shown) return null;
   return React.createElement('div', {
     id: 'handle',
     onPointerDown: (event) => gesture.begin(event),
@@ -21,16 +22,17 @@ async function run(end) {
   });
   const log = [];
   const root = createRoot(document.getElementById('root'));
+  const render = (props) => root.render(React.createElement(Handle, { log, ...props }));
   try {
-    await act(async () => root.render(React.createElement(Handle, { log })));
+    await act(async () => render());
     const handle = document.getElementById('handle');
     handle.setPointerCapture = () => {};
     handle.releasePointerCapture = () => {};
     await act(async () => handle.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })));
-    await act(async () => end(handle, dom.window));
+    await act(async () => end(handle, dom.window, { log, render }));
     // A second end signal for the same gesture (e.g. lostpointercapture after pointerup) is ignored.
     await act(async () => handle.dispatchEvent(new dom.window.Event('lostpointercapture', { bubbles: true })));
-    return log;
+    return [...log];
   } finally {
     await act(async () => root.unmount());
     restore();
@@ -67,4 +69,19 @@ test('pointercancel, lostpointercapture and window blur revert', async () => {
     'revert',
   ]);
   assert.deepEqual(await run((_h, w) => w.dispatchEvent(new w.Event('blur'))), ['revert']);
+});
+
+test('the end of another pointer is not the end of the drag', async () => {
+  const ended = await run((h, w, { log }) => {
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+      h.dispatchEvent(Object.assign(new w.Event(type, { bubbles: true }), { pointerId: 2 }));
+    assert.deepEqual(log, []);
+    h.dispatchEvent(new w.Event('pointerup', { bubbles: true }));
+  });
+  assert.deepEqual(ended, ['commit']);
+});
+
+test('a handle that leaves the page while it is dragged reverts, though what drew it stays', async () => {
+  assert.deepEqual(await run((_h, _w, { render }) => render({ shown: false })), ['revert']);
+  assert.equal(isActiveResize(), false);
 });

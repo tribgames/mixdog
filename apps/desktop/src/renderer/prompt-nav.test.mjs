@@ -475,6 +475,46 @@ test('the rail fits the gutter it measures: a narrow one collapses it to an edge
   }
 });
 
+test('a pane growing wider writes nothing to a rail that already fits its gutter', async () => {
+  const observers = [];
+  const Stub = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      observers.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  const reply = drawnRow(1, 'AssistantPart');
+  reply.style.paddingLeft = '60px';
+  const nav = await mount(turns(5), {
+    before: ({ view, space }) => {
+      view.getBoundingClientRect = () => rect(0);
+      reply.getBoundingClientRect = () => rect(0);
+      space.append(reply);
+    },
+  });
+  try {
+    const written = [];
+    new window.MutationObserver((records) => written.push(...records)).observe(nav.nav(), { attributes: true });
+    for (const gutter of [64, 68, 72]) {
+      reply.style.paddingLeft = `${gutter}px`;
+      await act(async () => {
+        for (const resized of observers) resized([]);
+      });
+    }
+    assert.deepEqual(
+      written.map((record) => record.attributeName),
+      []
+    );
+    assert.equal(nav.nav().dataset.gutter, 'wide');
+  } finally {
+    await nav.unmount();
+    globalThis.ResizeObserver = Stub;
+  }
+});
+
 test('a blank row is not measured as the gutter, and a skin change measures it again', async () => {
   const reply = drawnRow(3, 'AssistantPart');
   const nav = await mount(turns(5), {

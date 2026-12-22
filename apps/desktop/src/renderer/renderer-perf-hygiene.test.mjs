@@ -501,6 +501,7 @@ test('PaneResizeHandle applies rAF-batched styles during drag, rolls back on can
   await act(async () => root.render(React.createElement(Harness)));
 
   const split = document.querySelector('.pane-split');
+  const splitStyle = split.style.cssText;
   const [firstCell, secondCell] = document.querySelectorAll('.pane-split-cell');
   const handle = document.querySelector('.pane-resize-handle');
   assert.equal(handle.getAttribute('role'), 'separator');
@@ -535,7 +536,7 @@ test('PaneResizeHandle applies rAF-batched styles during drag, rolls back on can
   assert.equal(frames.length, 1, 'drag preview coalesces onto a single rAF');
 
   frames.shift()(16);
-  assert.equal(split.style.getPropertyValue('--pane-split-ratio'), '0.65');
+  assert.equal(split.style.cssText, splitStyle, 'nothing the panes inherit is written: that restyles all they hold');
   assert.equal(firstCell.style.flex, '0.65 1 0%');
   assert.equal(secondCell.style.flex, '0.35 1 0%');
 
@@ -543,7 +544,6 @@ test('PaneResizeHandle applies rAF-batched styles during drag, rolls back on can
     handle.dispatchEvent(ptr('pointerup', 650));
   });
   assert.deepEqual(ratios, [0.65], 'pointerup commits ratio once even when release fires lostpointercapture');
-  assert.equal(split.style.getPropertyValue('--pane-split-ratio'), '');
   assert.equal(firstCell.style.flex, '0.65 1 0%', 'committed release is not rolled back by lostpointercapture');
 
   // Reset ratio via React state before testing cancel/lostpointercapture rollback.
@@ -564,7 +564,6 @@ test('PaneResizeHandle applies rAF-batched styles during drag, rolls back on can
     handle.dispatchEvent(ptr('pointercancel', 620));
   });
   assert.deepEqual(ratios, [], 'pointercancel does not commit onRatioChange');
-  assert.equal(split.style.getPropertyValue('--pane-split-ratio'), '');
   assert.equal(firstCell.style.flex, '0.5 1 0%', 'pointercancel restores first cell flex');
   assert.equal(secondCell.style.flex, '0.5 1 0%', 'pointercancel restores second cell flex');
 
@@ -582,7 +581,6 @@ test('PaneResizeHandle applies rAF-batched styles during drag, rolls back on can
     handle.dispatchEvent(lost);
   });
   assert.deepEqual(ratios, [], 'lostpointercapture without pointerup does not commit onRatioChange');
-  assert.equal(split.style.getPropertyValue('--pane-split-ratio'), '');
   assert.equal(firstCell.style.flex, '0.5 1 0%', 'lostpointercapture restores first cell flex');
   assert.equal(secondCell.style.flex, '0.5 1 0%', 'lostpointercapture restores second cell flex');
 

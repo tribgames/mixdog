@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { droppedLocalPaths, localPathDropState, type FileDropState } from './file-drag';
 import {
   cancelPaneDragPreview,
@@ -203,31 +203,31 @@ function usePanelDragForwarding() {
   }, []);
 }
 
-/** Whether the tree must collapse to one full-size pane (narrow shell or floors that do not fit). */
+/** Whether the tree must collapse to one full-size pane (narrow shell or floors that do not fit). The workspace renders
+ *  as that answer changes, not for every size the panel passes through. */
 export function useSinglePaneMode(layout: PaneNode) {
   const narrowShell = useMediaBand(NARROW_SHELL_QUERY);
-  const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
+  const panelSize = useRef({ width: 0, height: 0 });
+  const [, renderAnswer] = useReducer((count: number) => count + 1, 0);
+  const treeMinimum = layout.type === 'split' ? paneNodeMinimumSize(layout) : null;
+  const crowded = () => {
+    const { width, height } = panelSize.current;
+    return treeMinimum !== null && width > 0 && height > 0 && (treeMinimum.width > width || treeMinimum.height > height);
+  };
+  const answer = crowded();
+  const shown = useRef({ answer, crowded });
+  shown.current = { answer, crowded };
   useEffect(() => {
     const panel = document.querySelector<HTMLElement>('.main-panel');
     if (!panel || typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect) return;
-      setPanelSize((current) => {
-        const width = Math.round(rect.width);
-        const height = Math.round(rect.height);
-        return current.width === width && current.height === height ? current : { width, height };
-      });
+      panelSize.current = { width: Math.round(rect.width), height: Math.round(rect.height) };
+      if (shown.current.crowded() !== shown.current.answer) renderAnswer();
     });
     observer.observe(panel);
     return () => observer.disconnect();
   }, []);
-  const treeMinimum = layout.type === 'split' ? paneNodeMinimumSize(layout) : null;
-  const singlePaneMode =
-    narrowShell ||
-    (treeMinimum !== null &&
-      panelSize.width > 0 &&
-      panelSize.height > 0 &&
-      (treeMinimum.width > panelSize.width || treeMinimum.height > panelSize.height));
-  return singlePaneMode;
+  return narrowShell || answer;
 }

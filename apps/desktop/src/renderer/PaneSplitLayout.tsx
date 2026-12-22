@@ -49,7 +49,6 @@ function PaneResizeHandle({
       let pendingRatio: number | null = null;
       const applyPreview = (): void => {
         if (pendingRatio === null) return;
-        container.style.setProperty('--pane-split-ratio', String(pendingRatio));
         if (firstCell instanceof HTMLElement) firstCell.style.flex = `${pendingRatio} 1 0%`;
         if (secondCell instanceof HTMLElement) secondCell.style.flex = `${1 - pendingRatio} 1 0%`;
       };
@@ -71,7 +70,6 @@ function PaneResizeHandle({
         handle.removeEventListener('lostpointercapture', dispose);
         window.removeEventListener('blur', dispose);
         cancelLayoutFrame(previewFrameKey.current);
-        container.style.removeProperty('--pane-split-ratio');
         if (firstCell instanceof HTMLElement) firstCell.style.flex = initialFirstFlex;
         if (secondCell instanceof HTMLElement) secondCell.style.flex = initialSecondFlex;
         endActiveResize();

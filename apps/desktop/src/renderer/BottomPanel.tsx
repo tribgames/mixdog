@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from './i18n';
 import { IconButton } from './ui/primitives';
-import { cancelLayoutFrame, flushLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
+import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { beginBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
 import {
   bottomPanelOpenForPane,
@@ -10,6 +10,7 @@ import {
   setBottomPanelPaneOpen,
 } from './bottom-panel-pane-state';
 import { usePageHideFlush } from './layout-persistence';
+import { useResizeGesture } from './resize-gesture';
 import { BOTTOM_SHEET_QUERY } from './use-responsive-shell-bands';
 
 const BOTTOM_PANEL_KEY = 'mixdog.desktop.bottom-panel.v1';
@@ -132,7 +133,29 @@ export function useBottomPanelState(activePaneId: string, defaultTab = 'problems
   };
 }
 
-/** Keeps the panel overlaying the pane bottom when its height outgrows the workspace column. */
+function placeOverlay(panel: HTMLElement, overlap: number): void {
+  panel.style.marginTop = overlap > 0 ? `-${overlap}px` : '';
+  panel.dataset.overlaying = overlap > 0 ? 'true' : 'false';
+}
+
+/** The height past which the panel no longer fits its column. Read once as a drag starts, with the panel pushed past
+ *  the column, so that no move of the drag lays the page out to find it. Pushed by its margin: a taller panel would
+ *  lose the place its content is scrolled to. */
+function overlayStart(panel: HTMLElement): number {
+  const column = panel.parentElement;
+  if (!column) return Number.POSITIVE_INFINITY;
+  const { marginTop } = panel.style;
+  const push = column.clientHeight + 1;
+  panel.style.marginTop = `${push}px`;
+  const shortage = column.scrollHeight - column.clientHeight;
+  const taken = push + panel.offsetHeight;
+  panel.style.marginTop = marginTop;
+  // Nothing outgrows the column: the panel floats over it as a sheet.
+  return shortage > 0 ? taken - shortage : Number.POSITIVE_INFINITY;
+}
+
+/** Keeps the panel overlaying the pane bottom when its height outgrows the workspace column. Returns the measurement that
+ *  places it. */
 function useBottomPanelOverlay(panelRef: { current: HTMLDivElement | null }, open: boolean, height: number) {
   const syncOverlay = useCallback(() => {
     const panel = panelRef.current;
@@ -140,13 +163,7 @@ function useBottomPanelOverlay(panelRef: { current: HTMLDivElement | null }, ope
     if (!panel || !parent) return;
     panel.style.marginTop = '';
     const shortage = Math.max(0, parent.scrollHeight - parent.clientHeight);
-    const overlap = Math.min(shortage, panel.offsetHeight);
-    if (overlap > 0) {
-      panel.style.marginTop = `-${overlap}px`;
-      panel.dataset.overlaying = 'true';
-    } else {
-      panel.dataset.overlaying = 'false';
-    }
+    placeOverlay(panel, Math.min(shortage, panel.offsetHeight));
   }, [panelRef]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: height is not read inside; a height change must re-measure the overlay
   useLayoutEffect(() => {
@@ -174,64 +191,57 @@ function useBottomPanelOverlay(panelRef: { current: HTMLDivElement | null }, ope
 }
 
 /** Drag-to-resize from the top handle: the height previews on the panel and commits on release. */
-function useBottomPanelResize(syncOverlay: () => void, onHeightChange: (height: number) => void) {
+function useBottomPanelResize({
+  height,
+  onHeightChange,
+  syncOverlay,
+}: {
+  height: number;
+  onHeightChange: (height: number) => void;
+  syncOverlay: () => void;
+}) {
   const [dragging, setDragging] = useState(false);
-  const cleanupRef = useRef<(() => void) | null>(null);
-  const resizeFrameKey = useRef({});
-  useEffect(() => () => cleanupRef.current?.(), []);
-  const onPointerDown = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+  const drag = useRef<{ panel: HTMLElement; bottom: number; overlayFrom: number; height: number | null } | null>(null);
+  const frameKey = useRef({});
+  const gesture = useResizeGesture((commit) => {
+    cancelLayoutFrame(frameKey.current);
+    setDragging(false);
+    const current = drag.current;
+    drag.current = null;
+    if (!current || current.height === null) return;
+    // Back to the height React wrote, so its own write of the next one is not skipped.
+    current.panel.style.height = `${height}px`;
+    if (commit && current.height !== height) onHeightChange(current.height);
+    else syncOverlay();
+  });
+  const resizeProps = {
+    onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
       event.preventDefault();
-      const handle = event.currentTarget;
-      cleanupRef.current?.();
+      const panel = event.currentTarget.parentElement;
+      if (!panel) return;
+      gesture.begin(event);
       setDragging(true);
-      handle.setPointerCapture(event.pointerId);
-      const panel = handle.parentElement;
-      const anchorBottom = panel?.getBoundingClientRect().bottom ?? window.innerHeight;
-      let pendingHeight: number | null = null;
-      const applyPreview = (): void => {
-        if (panel && pendingHeight !== null) {
-          panel.style.height = `${pendingHeight}px`;
-          syncOverlay();
-        }
+      drag.current = {
+        panel,
+        bottom: panel.getBoundingClientRect().bottom,
+        overlayFrom: overlayStart(panel),
+        height: null,
       };
-      const onPointerMove = (moveEvent: PointerEvent): void => {
-        if (!handle.hasPointerCapture(event.pointerId)) return;
-        pendingHeight = clampBottomPanelHeight(anchorBottom - moveEvent.clientY, window.innerHeight);
-        scheduleLayoutFrame(resizeFrameKey.current, applyPreview);
-      };
-      let cleaned = false;
-      const cleanup = (commit: boolean): void => {
-        if (cleaned) return;
-        cleaned = true;
-        if (commit) flushLayoutFrame(resizeFrameKey.current);
-        else cancelLayoutFrame(resizeFrameKey.current);
-        setDragging(false);
-        try {
-          if (handle.hasPointerCapture(event.pointerId)) {
-            handle.releasePointerCapture(event.pointerId);
-          }
-        } catch {
-          // Chromium may already have dropped the capture on unmount.
-        }
-        handle.removeEventListener('pointermove', onPointerMove);
-        handle.removeEventListener('pointerup', stop);
-        handle.removeEventListener('pointercancel', stop);
-        handle.removeEventListener('lostpointercapture', stop);
-        if (commit && pendingHeight !== null) onHeightChange(pendingHeight);
-        if (cleanupRef.current === dispose) cleanupRef.current = null;
-      };
-      const stop = () => cleanup(true);
-      const dispose = () => cleanup(false);
-      handle.addEventListener('pointermove', onPointerMove);
-      handle.addEventListener('pointerup', stop);
-      handle.addEventListener('pointercancel', stop);
-      handle.addEventListener('lostpointercapture', stop);
-      cleanupRef.current = dispose;
     },
-    [onHeightChange, syncOverlay]
-  );
-  return { dragging, onPointerDown };
+    onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
+      const current = drag.current;
+      if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      const next = clampBottomPanelHeight(current.bottom - event.clientY, window.innerHeight);
+      if (current.height === next) return;
+      current.height = next;
+      scheduleLayoutFrame(frameKey.current, () => {
+        current.panel.style.height = `${next}px`;
+        placeOverlay(current.panel, Math.min(Math.max(0, next - current.overlayFrom), next));
+      });
+    },
+    ...gesture.handlers,
+  };
+  return { dragging, resizeProps };
 }
 
 /** The open animation's one-shot settled flag, and the closing slide held
@@ -309,7 +319,7 @@ export function BottomPanel({
     reportBootSurfaceStage('bottom-panel', activeTab, 'data');
     reportBootSurfaceReady('bottom-panel', activeTab);
   }, [activeTab, open]);
-  const { dragging, onPointerDown } = useBottomPanelResize(syncOverlay, onHeightChange);
+  const { dragging, resizeProps } = useBottomPanelResize({ height, onHeightChange, syncOverlay });
   const { settled, closing } = useSheetPresence(open, motion);
   if (!open && !closing) return null;
   return (
@@ -324,7 +334,7 @@ export function BottomPanel({
       data-settled={settled ? 'true' : undefined}
       data-motion={motion}
     >
-      <div className={`bottom-panel-resize${dragging ? ' is-dragging' : ''}`} onPointerDown={onPointerDown} />
+      <div className={`bottom-panel-resize${dragging ? ' is-dragging' : ''}`} {...resizeProps} />
       <div className={`bottom-panel-tabs${actions ? ' has-toolbar' : ''}`}>
         <div className="bottom-panel-tab-region">
           <div className="bottom-panel-tab-list" role="tablist">

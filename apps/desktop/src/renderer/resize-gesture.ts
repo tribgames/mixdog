@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 
 let activeResizeCount = 0;
 const activeResizeEndListeners = new Set<() => void>();
@@ -36,8 +36,10 @@ export function endActiveResize(): void {
 /**
  * One end-of-gesture path for pointer-captured resize handles. `finish(true)`
  * runs on pointerup (commit); `finish(false)` runs on pointercancel, lost
- * pointer capture, window blur, Escape, a superseding gesture or unmount
- * (revert to the last committed width). `finish` runs at most once per gesture.
+ * pointer capture, window blur, Escape, a superseding gesture, a handle that
+ * leaves the page, unmount or `cancel` (revert to the last committed width).
+ * Only the pointer that began the gesture ends it. `finish` runs at most once
+ * per gesture.
  */
 export function useResizeGesture(finish: (commit: boolean) => void) {
   const finishRef = useRef(finish);
@@ -62,7 +64,12 @@ export function useResizeGesture(finish: (commit: boolean) => void) {
     endActiveResize();
     finishRef.current(commit);
   }, []);
-  useEffect(() => () => end(false), [end]);
+  const cancel = useCallback(() => end(false), [end]);
+  useEffect(() => cancel, [cancel]);
+  // A removed handle hears no more of its pointer.
+  useLayoutEffect(() => {
+    if (session.current?.target.isConnected === false) cancel();
+  });
   const begin = (event: ReactPointerEvent<HTMLElement>) => {
     end(false);
     const target = event.currentTarget;
@@ -78,12 +85,16 @@ export function useResizeGesture(finish: (commit: boolean) => void) {
     session.current = { target, pointerId: event.pointerId, onBlur, onKeyDown };
     beginActiveResize();
   };
+  const ending = (commit: boolean) => (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.pointerId === session.current?.pointerId) end(commit);
+  };
   return {
     begin,
+    cancel,
     handlers: {
-      onPointerUp: () => end(true),
-      onPointerCancel: () => end(false),
-      onLostPointerCapture: () => end(false),
+      onPointerUp: ending(true),
+      onPointerCancel: ending(false),
+      onLostPointerCapture: ending(false),
     },
   };
 }

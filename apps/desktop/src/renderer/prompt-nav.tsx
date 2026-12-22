@@ -470,7 +470,8 @@ function PromptRail(props: PromptNavProps) {
         return;
       }
       drawn.disconnect();
-      setGutter(Math.round(width));
+      // A gutter the whole rail fits is one width to it: a pane being resized renders nothing here.
+      setGutter(Math.min(Math.round(width), RAIL_GUTTER));
     };
     // While no row is drawn to measure: the first one drawn is.
     const drawn = new MutationObserver(measure);

@@ -114,12 +114,9 @@ html[data-resizing="true"] webview {
   z-index: 2;
   pointer-events: none;
   background: var(--mx-border-structure);
-  transition:
-    background var(--mx-motion-chrome),
-    left var(--mx-motion-chrome),
-    top var(--mx-motion-chrome),
-    width var(--mx-motion-chrome),
-    height var(--mx-motion-chrome);
+  /* The colour alone: easing the line's one more pixel laid the workbench out
+     on every frame of it. */
+  transition: background var(--mx-motion-chrome);
 }
 /* Centred by layout, not a translate: the line is offset from the 1px
    divider by half the difference of the two thicknesses (0 at rest, −1px for
@@ -1776,6 +1773,11 @@ html[data-mixdog-mobile-tabs] .sidebar-diff-column {
     width 70ms ease-out,
     height 70ms ease-out,
     opacity var(--mx-motion-chrome);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pane-drop-overlay {
+    transition: none;
+  }
 }
 @starting-style {
   .pane-drop-overlay {

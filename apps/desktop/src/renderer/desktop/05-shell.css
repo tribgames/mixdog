@@ -4,7 +4,9 @@
 .desktop-body {
   position: relative;
   z-index: 0;
-  flex: 1 1 auto;
+  /* Not `auto`: measuring that basis lays the whole workbench out a second
+     time at no height, and every size container in it restyles twice. */
+  flex: 1 1 0%;
   min-width: 0;
   gap: 0;
   overflow: hidden;

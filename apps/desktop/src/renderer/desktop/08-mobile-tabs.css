@@ -194,6 +194,18 @@
     > :is(.session-panel-header, .session-sidebar-sessions, .session-sidebar-scroll) {
     min-width: calc(var(--workbench-side-panel-width, var(--session-sidebar-width)) - 16px);
   }
+  /* The panel's width is not inherited (font-faces.css): handed down to the
+     floor above. */
+  .workbench-side-panel > .workbench-side-panel-content,
+  .workbench-side-panel-content > .workbench-side-panel-body,
+  .workbench-side-panel-body > .workbench-side-section,
+  .workbench-side-section > .workbench-side-section-body,
+  .workbench-side-section-body > .sidebar.session-sidebar,
+  .workbench-side-section-body
+    > .sidebar.session-sidebar
+    > :is(.session-panel-header, .session-sidebar-sessions, .session-sidebar-scroll) {
+    --workbench-side-panel-width: inherit;
+  }
 }
 .workbench-side-section-body .session-sidebar-resize {
   display: none;

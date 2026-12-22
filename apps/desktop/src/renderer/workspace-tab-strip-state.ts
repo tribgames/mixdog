@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { clampOverlayIntoView } from './anchored-panel';
+import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { ENABLED_MENU_ITEM_SELECTOR } from './ScmContextMenu';
@@ -23,6 +24,7 @@ import {
   finishPaneDrag,
   type PaneDragSession,
 } from './pane-drag-session';
+import { isActiveResize, onActiveResizeEnd } from './resize-gesture';
 import {
   TAB_MOTION_SETTLE_MS,
   type SetTabMenu,
@@ -145,26 +147,47 @@ export function useTabMenuDismiss(
 }
 
 /** Layout INPUT: the width the tab run may spend — the shell minus the home
- *  slot, the fixed + slot and the three-control trailing safe zone. */
+ *  slot, the fixed + slot and the three-control trailing safe zone.
+ *  While a divider is dragged the cells follow it without a render: `sizeRun`
+ *  writes them itself and says whether that was all the run needed, and the
+ *  width is taken in once the drag is over. */
 export function useTabRunWidth(
   shellNode: RefObject<HTMLDivElement | null>,
   tabCount: number,
-  hasTrailing: boolean
+  hasTrailing: boolean,
+  sizeRun: RefObject<(available: number) => boolean>
 ): number {
-  const [, setShellWidth] = useState(0);
   const [stripAvailable, setStripAvailable] = useState(0);
+  // The cells hold widths a drag wrote, which React does not know of.
+  const sized = useRef(false);
   const measureWidths = useCallback(() => {
     const shell = shellNode.current;
     if (!shell) return;
     const width = shell.clientWidth;
-    setShellWidth((previous) => (previous === width ? previous : width));
     const homeButton = shell.querySelector<HTMLElement>(':scope > .workspace-tab-home');
     const newButton = shell.querySelector<HTMLElement>(':scope > .workspace-tab-new');
     const trailingBox = shell.querySelector<HTMLElement>(':scope > .workspace-tabs-trailing');
     const available =
       width - (homeButton?.offsetWidth ?? 0) - (newButton?.offsetWidth ?? 0) - (trailingBox?.offsetWidth ?? 0);
-    setStripAvailable((previous) => (previous === available ? previous : available));
-  }, [shellNode]);
+    const dragging = isActiveResize();
+    if (dragging || sized.current) {
+      const done = sizeRun.current(available);
+      sized.current = dragging && done;
+      if (sized.current) return;
+    }
+    setStripAvailable(available);
+  }, [shellNode, sizeRun]);
+  // On the next frame: the drag's own commit has laid the panes out by then.
+  useEffect(() => {
+    const settleKey = {};
+    const stop = onActiveResizeEnd(() => {
+      if (sized.current) scheduleLayoutFrame(settleKey, measureWidths);
+    });
+    return () => {
+      stop();
+      cancelLayoutFrame(settleKey);
+    };
+  }, [measureWidths]);
   const geometrySnapFrame = useRef(0);
   const observeWidths = useCallback(() => {
     const shell = shellNode.current;

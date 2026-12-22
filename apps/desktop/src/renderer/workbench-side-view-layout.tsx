@@ -623,55 +623,76 @@ function useDrawerClosingMark(panelRef: RefObject<HTMLElement | null>, open: boo
   }, [panelRef, open]);
 }
 
-/** One sash drag over combined views: previews each size set, stores the final
- *  one on release. Returns the cancel function (also the pointer-cancel and
- *  blur path); `release` runs once the gesture ends, with that function. */
-function trackSplitResize({
-  startY,
-  totalPx,
-  startSizes,
-  index,
-  storageKey,
-  preview,
-  release,
+/** The sashes between the views combined under `splitKey`. A drag writes each view's size once per frame, over the share
+ *  React holds on it, and only a release hands the sizes on and stores them. */
+function useSplitResize({
+  splitKey,
+  open,
+  sizes,
+  bodyRef,
+  onSizes,
 }: {
-  startY: number;
-  totalPx: number;
-  startSizes: number[];
-  index: number;
-  storageKey: string;
-  preview(sizes: number[]): void;
-  release(cancel: () => void): void;
-}): () => void {
-  let pending = startSizes;
-  const move = (moveEvent: PointerEvent) => {
-    pending = resizeSideSplitSizes(startSizes, index, moveEvent.clientY - startY, totalPx);
-    preview(pending);
-  };
-  let cleaned = false;
-  const cleanup = (commit: boolean) => {
-    if (cleaned) return;
-    cleaned = true;
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', stop);
-    window.removeEventListener('pointercancel', cancel);
-    window.removeEventListener('blur', cancel);
-    if (commit) {
-      try {
-        window.localStorage.setItem(storageKey, JSON.stringify(pending));
-      } catch {
-        /* split ratio remains active for this renderer */
-      }
+  splitKey: string;
+  open: boolean;
+  sizes: readonly number[];
+  bodyRef: RefObject<HTMLElement | null>;
+  onSizes(sizes: number[]): void;
+}) {
+  const drag = useRef<{
+    index: number;
+    y: number;
+    totalPx: number;
+    from: readonly number[];
+    sections: readonly HTMLElement[];
+    sizes: number[] | null;
+  } | null>(null);
+  const frameKey = useRef({});
+  const gesture = useResizeGesture((commit) => {
+    cancelLayoutFrame(frameKey.current);
+    const current = drag.current;
+    drag.current = null;
+    if (!current?.sizes) return;
+    for (const section of current.sections) section.style.removeProperty('flex-basis');
+    if (!commit) return;
+    onSizes(current.sizes);
+    try {
+      window.localStorage.setItem(splitKey, JSON.stringify(current.sizes));
+    } catch {
+      /* split ratio remains active for this renderer */
     }
-    release(cancel);
-  };
-  const stop = () => cleanup(true);
-  const cancel = () => cleanup(false);
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', stop);
-  window.addEventListener('pointercancel', cancel);
-  window.addEventListener('blur', cancel);
-  return cancel;
+  });
+  const { cancel } = gesture;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the views a drag was sizing are no longer the ones shown
+  useLayoutEffect(cancel, [cancel, splitKey, open]);
+  return (index: number) => ({
+    onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
+      const body = bodyRef.current;
+      if (event.button !== 0 || !body) return;
+      event.preventDefault();
+      gesture.begin(event);
+      drag.current = {
+        index,
+        y: event.clientY,
+        totalPx: Math.max(1, body.clientHeight),
+        from: sizes,
+        sections: Array.from(body.querySelectorAll<HTMLElement>(':scope > .workbench-side-section')),
+        sizes: null,
+      };
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
+      const current = drag.current;
+      if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      const { from, index, y, totalPx } = current;
+      const next = resizeSideSplitSizes(from, index, event.clientY - y, totalPx);
+      if (next[index] === (current.sizes ?? from)[index]) return;
+      current.sizes = next;
+      scheduleLayoutFrame(frameKey.current, () => {
+        // Its order is its place in the group, where a view of the group may not be drawn.
+        for (const section of current.sections) section.style.flexBasis = `${next[Number(section.style.order) / 2]}%`;
+      });
+    },
+    ...gesture.handlers,
+  });
 }
 
 function useRetainedRoots(
@@ -867,29 +888,16 @@ export function WorkbenchSidePanel({
   });
   const panelBodyRef = useRef<HTMLDivElement | null>(null);
   const [paneDrop, setPaneDrop] = useState<PaneDrop | null>(null);
-  const splitCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => splitCleanupRef.current?.(), []);
+  const splitSashProps = useSplitResize({
+    splitKey,
+    open,
+    sizes: splitSizes,
+    bodyRef: panelBodyRef,
+    onSizes: (sizes) => setSplitSizesByKey((current) => ({ ...current, [splitKey]: sizes })),
+  });
   const drawerPhone = usePhoneSurfaceMarked() && !embedded;
   usePhoneDrawerReach(panelRef, open, drawerPhone, Boolean(root) && groups.length > 0);
   useDrawerClosingMark(panelRef, open);
-  const startSplitResize = (index: number, event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const body = panelBodyRef.current;
-    if (!body) return;
-    splitCleanupRef.current?.();
-    splitCleanupRef.current = trackSplitResize({
-      startY: event.clientY,
-      totalPx: Math.max(1, body.clientHeight),
-      startSizes: [...splitSizes],
-      index,
-      storageKey: splitKey,
-      preview: (sizes) => setSplitSizesByKey((current) => ({ ...current, [splitKey]: sizes })),
-      release: (cancel) => {
-        if (splitCleanupRef.current === cancel) splitCleanupRef.current = null;
-      },
-    });
-    event.preventDefault();
-  };
   if (!root || groups.length === 0) return null;
   return (
     <aside
@@ -1031,7 +1039,7 @@ export function WorkbenchSidePanel({
                         aria-orientation="horizontal"
                         aria-label={t('Resize combined views')}
                         style={{ order: index * 2 + 1 }}
-                        onPointerDown={selected ? (event) => startSplitResize(index, event) : undefined}
+                        {...(selected ? splitSashProps(index) : undefined)}
                       />
                     )}
                   </Fragment>

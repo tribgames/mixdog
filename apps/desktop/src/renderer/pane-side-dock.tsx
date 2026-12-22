@@ -5,7 +5,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { FolderTree } from 'lucide-react';
@@ -734,10 +733,10 @@ function renderPaneDockHeader(
 function expandedHostStyle(
   dockExpanded: boolean,
   expandedRect: { left: number; top: number; width: number; height: number } | null | undefined
-): CSSProperties | undefined {
+) {
   if (!dockExpanded || !expandedRect) return undefined;
   return {
-    position: 'fixed',
+    position: 'fixed' as const,
     left: expandedRect.left,
     top: expandedRect.top,
     width: expandedRect.width,
@@ -808,7 +807,8 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const railPref = useSessionRailWidth();
   const hostMounted = groups.length > 0;
   useConversationCover(openNow && focused && hostMounted, hostRef);
-  const cellWidth = useDockCellWidth(hostRef, hostMounted, `${openNow}:${railWanted}`);
+  const layoutAt = useRef<(width: number) => string>(String);
+  const cellWidth = useDockCellWidth(hostRef, hostMounted, `${openNow}:${railWanted}`, layoutAt);
   // Desktop placement (Settings → Side panel position); the phone sheet keeps
   // its overlay grammar, so it always resolves to the right-hand layout.
   const desktopPlacement = useSidePanelPlacement();
@@ -821,13 +821,6 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   // footer leave, re-measured as they open, close or resize.
   const dockRoom = useDockRoomHeight(hostRef, openNow && bottom);
   const dockHeight = clampPaneDockHeight(heightPref, dockRoom);
-  const heightDrag = useDockHeightDrag({
-    heightPref,
-    setHeightPref,
-    renderedHeight: dockHeight,
-    room: dockRoom,
-    storageKey: PANE_SIDE_DOCK_HEIGHT_KEY,
-  });
   // The pane cell switches to its one-column grid (dock row under the chat)
   // through this flag rather than a :has() over the whole cell.
   useLayoutEffect(() => {
@@ -844,6 +837,18 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     entry.view,
     openNow
   );
+  const dockExpanded = expanded && openNow && !mobileSheet;
+  const hostStyle =
+    expandedHostStyle(dockExpanded, expandedRect) ?? (bottom && openNow ? { height: dockHeight } : undefined);
+  const heightDrag = useDockHeightDrag({
+    hostRef,
+    heightPref,
+    setHeightPref,
+    renderedHeight: dockHeight,
+    hostHeight: hostStyle?.height,
+    room: dockRoom,
+    storageKey: PANE_SIDE_DOCK_HEIGHT_KEY,
+  });
   const previewPanelWidthRef = useRef<(width: number | null) => void>(() => {});
   const previewDiffWidthRef = useRef<(width: number | null) => void>(() => {});
   const panelWidthDrag = usePanelWidthDrag({
@@ -905,9 +910,9 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   // Below the chat the unit owns the cell's width (its two borders and the
   // panel's column aside): no conversation floor to leave beside it, so it
   // never overlays.
-  const railLayoutFor = (panelPref: number, diffPrefValue: number) =>
+  const railLayoutFor = (panelPref: number, diffPrefValue: number, width = cellWidth) =>
     paneDockRailLayout({
-      cellWidth,
+      cellWidth: width,
       bottom,
       sheetFrame,
       rail: railWanted ? railPref : null,
@@ -923,6 +928,12 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       },
     });
   const layout = railLayoutFor(dockPref, diffPref);
+  const railFits = (width: number) => width <= 0 || sessionRailFit({ cellWidth: width, railPref }).width > 0;
+  // All that this render takes from the cell's width; a closed dock's own widths show nowhere.
+  layoutAt.current = (width) => {
+    const { dock, rail } = railLayoutFor(dockPref, diffPref, width);
+    return JSON.stringify([openNow && dock, rail, railFits(width)]);
+  };
   const { width: railWidth, reserve: railReserve } = layout.rail;
   // A dock open at the pane's side covers the panel, and a pane with no room
   // for it beside the conversation hides it (paneDockRailLayout): it stays
@@ -930,7 +941,6 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const railCovered = (openNow && !bottom) || railWidth === 0;
   const { diffDesired, twoDepth, pairShowing, overlay: sideOverlay, baseAsideWidth, diffWidth } = layout.dock;
   const overlay = sideOverlay && !bottom;
-  const dockExpanded = expanded && openNow && !mobileSheet;
   // Exactly the host's data-open="true", data-overlay≠"true", data-expanded≠"true" below.
   inlineDock.current = openNow && !overlay && !dockExpanded;
   const dockExpandValue = mobileSheet ? null : { expanded: dockExpanded, toggle: toggleExpanded };
@@ -994,12 +1004,11 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     showing: bodyShowing,
     diffView,
   });
-  const incomingRailFits = cellWidth <= 0 || sessionRailFit({ cellWidth, railPref }).width > 0;
   const incomingRailSlot = incomingRail
     ? {
         sessionId: incomingRail.sessionId,
         draftId: incomingRail.draftId,
-        covered: (incomingRail.dockOpen && !bottom) || !incomingRailFits,
+        covered: (incomingRail.dockOpen && !bottom) || !railFits(cellWidth),
       }
     : undefined;
   // The spacer holds the dock's row (below) or column (beside) while expanded.
@@ -1023,9 +1032,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
           // a freeze-frame of the outgoing tab: nothing on it is reachable.
           inert={closing || handingOver || undefined}
           aria-hidden={closing || undefined}
-          style={
-            expandedHostStyle(dockExpanded, expandedRect) ?? (bottom && openNow ? { height: dockHeight } : undefined)
-          }
+          style={hostStyle}
           onPointerDownCapture={
             focused
               ? undefined

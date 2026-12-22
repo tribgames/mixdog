@@ -7,6 +7,7 @@ import {
   SESSION_RAIL_GAP,
   SESSION_RAIL_MAX_WIDTH,
   SESSION_RAIL_MIN_WIDTH,
+  type SessionRailFit,
   type SessionRailIncoming,
   sessionRailFit,
   setSessionRailWidth,
@@ -39,6 +40,20 @@ function applyRailDom(aside: HTMLElement | null, covered: boolean, nextWidth: nu
   cell.style.setProperty('--session-rail-reserve', `${nextReserve}px`);
   // The panel's whole width: the tab strip ends at its edge, its toggle beside the panel.
   cell.style.setProperty('--session-rail-band', `${nextWidth + SESSION_RAIL_GAP}px`);
+  sizeRailNeighbours(cell, null);
+}
+
+/** What stands beside the panel sized by itself while the panel's edge is dragged, null giving it back to the cell's
+ *  variables: those are every element's of the pane, and one written per frame restyles them all. */
+function sizeRailNeighbours(cell: HTMLElement, fit: SessionRailFit | null): void {
+  const strip = cell.querySelector<HTMLElement>(':scope > .workspace-tabs-shell');
+  if (strip) strip.style.marginRight = fit ? `${fit.width + SESSION_RAIL_GAP}px` : '';
+  // The readers of --session-rail-reserve (session-rail.css, desktop/19-studio.css).
+  for (const surface of cell.querySelectorAll<HTMLElement>(
+    '.pane-conversation-slot > .conversation-persistent-surface > .workspace, .studio-root'
+  )) {
+    surface.style.paddingRight = fit ? `${fit.reserve}px` : '';
+  }
 }
 
 /** The session panel in a pane cell, a band at its right edge from the pane's
@@ -106,6 +121,7 @@ export function SessionRailCard({
     return () => {
       cell.style.removeProperty('--session-rail-reserve');
       cell.style.removeProperty('--session-rail-band');
+      sizeRailNeighbours(cell, null);
     };
   }, [reserve, width, covered]);
   // Imperative DOM preview during drag keeps width subscribers from re-rendering
@@ -119,9 +135,12 @@ export function SessionRailCard({
         applyRailDom(root.current, covered, width, reserve);
         return;
       }
-      const cellWidth = root.current?.parentElement?.clientWidth ?? 0;
+      const cell = root.current?.parentElement;
+      if (!root.current || !cell || covered) return;
+      const cellWidth = cell.clientWidth;
       const fitted = cellWidth > 0 ? sessionRailFit({ cellWidth, railPref: next }) : { width: next, reserve };
-      applyRailDom(root.current, covered, fitted.width, fitted.reserve);
+      root.current.style.width = `${fitted.width}px`;
+      sizeRailNeighbours(cell, fitted);
     },
   });
   const { resizeHandleProps } = useSidePanelWidth({

@@ -1,6 +1,5 @@
 interface FrameCoordinator {
   schedule(key: object, work: () => void): void;
-  flush(key: object): void;
   cancel(key: object): void;
   cancelAll(): void;
 }
@@ -89,13 +88,6 @@ export function createFrameCoordinator({
       jobs.set(key, work);
       if (handle === null) handle = requestFrame(run);
     },
-    flush(key) {
-      const work = jobs.get(key);
-      if (!work) return;
-      jobs.delete(key);
-      cancelHandleIfIdle();
-      work();
-    },
     cancel(key) {
       jobs.delete(key);
       cancelHandleIfIdle();
@@ -110,5 +102,4 @@ export function createFrameCoordinator({
 
 const layoutFrameCoordinator = createFrameCoordinator();
 export const scheduleLayoutFrame = (key: object, work: () => void): void => layoutFrameCoordinator.schedule(key, work);
-export const flushLayoutFrame = (key: object): void => layoutFrameCoordinator.flush(key);
 export const cancelLayoutFrame = (key: object): void => layoutFrameCoordinator.cancel(key);
