@@ -434,12 +434,25 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     },
   });
 
-  const run = async (request: ReturnType<typeof parseVisualizeRequest>): Promise<VisualizeResult> =>
+  /** Whether a request works on nothing the user is shown: a verify open, or an action on verify-only tabs. */
+  const isUnshown = (request: ReturnType<typeof parseVisualizeRequest>): boolean => {
+    if (request.action === 'open') return request.verify === true;
+    const tabs = sessions.get(request.sessionId)?.tabs ?? [];
+    if (request.action === 'close' && !request.tab) return tabs.every((tab) => tab.verify === true);
+    return tabs.find((tab) => tab.id === request.tab)?.verify === true;
+  };
+
+  /** `onStart` runs with the session's tabs loaded, before the action: by its end they may be closed or parked. */
+  const run = async (
+    request: ReturnType<typeof parseVisualizeRequest>,
+    onStart?: () => void
+  ): Promise<VisualizeResult> =>
     sessionParking.withSessionOp(request.sessionId, async (releaseEpoch) => {
       await turns.ended(request.sessionId);
       if (isSessionReleased(request.sessionId, releaseEpoch)) {
         throw new Error(`visualize session "${request.sessionId}" was released`);
       }
+      onStart?.();
       if (request.action === 'open') return opens.open(request);
       if (request.action === 'close') return tabs.close(request);
       if (request.action === 'annotate') return reads.annotate(request);
@@ -478,7 +491,11 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
       // live in the conversation it works for, where the user sees them.
       const owner = deps.ownerSessionId?.(parsed.sessionId) || parsed.sessionId;
       if (owner === parsed.sessionId) return run(parsed);
-      const result = await run({ ...parsed, sessionId: owner });
+      const request = { ...parsed, sessionId: owner };
+      let unshown = false;
+      const result = await run(request, () => {
+        unshown = isUnshown(request);
+      });
       // The opener works in its own folder: the owner's card of the tab reopens the files it resolved there.
       const held = sessions.get(owner)?.tabs;
       const tabs = result.tabs?.map((tab) => {
@@ -489,7 +506,7 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
       return {
         ...result,
         ...(tabs ? { tabs } : {}),
-        text: `${result.text}\n${visualizeOwnerNote(owner)}`,
+        text: unshown ? result.text : `${result.text}\n${visualizeOwnerNote(owner)}`,
         ownerSessionId: owner,
       };
     },

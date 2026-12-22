@@ -439,6 +439,86 @@ test('a verify open outside a turn reveals nothing', async () => {
   }
 });
 
+test("a sub-agent's verify open never says it is shown in its owner's panel", async () => {
+  const t = setup({ ownerSessionId: () => 'sess_lead' });
+  try {
+    for (const name of ['c.png', 'd.pdf', 'e.docx']) writeFileSync(join(t.cwd, 'site', name), name);
+    const inputs = [
+      { targets: ['site/a.html'] },
+      { targets: ['site/a.html', 'site/c.png'] },
+      { targets: ['site/c.png', 'site/d.pdf', 'site/e.docx'] },
+      { content: { kind: 'svg', source: '<svg/>', title: 'Flow' } },
+    ];
+    for (const input of inputs) {
+      const checked = await t.run('open', { ...input, verify: true });
+      assert.match(checked.text, /the user is not shown it/);
+      assert.doesNotMatch(checked.text, /side panel/);
+    }
+    const plain = await t.run('open', inputs[1]);
+    assert.match(
+      plain.text,
+      /\nShown in the side panel of session sess_lead \(the conversation this agent works for\)\.$/
+    );
+  } finally {
+    t.cleanup();
+  }
+});
+
+for (const [when, inTurn] of [
+  ['during a turn', true],
+  ['outside a turn', false],
+]) {
+  test(`a sub-agent's later actions on a verify tab never say it is shown either (${when})`, async () => {
+    const t = setup({
+      ownerSessionId: () => SESSION,
+      actOffscreen: async () => ({ outcomes: [{ step: 1, label: 'click h1', ok: true, detail: '' }], problems: [] }),
+      renderExport: async () => ({ data: Buffer.from('PAGE'), problems: [] }),
+    });
+    const asAgent = (action, input) => t.service.execute({ sessionId: 'sess_agent', cwd: t.cwd, action, input });
+    const actions = (tab) => [
+      ['check', { tab }],
+      ['capture', { tab, output: `${tab}.png` }],
+      ['inspect', { tab }],
+      ['act', { tab, steps: [{ do: 'click', selector: 'h1' }] }],
+      ['export', { tab, format: 'png', output: `${tab}-out.png` }],
+      ['close', { tab }],
+    ];
+    const note = /\nShown in the side panel of session s1 \(the conversation this agent works for\)\.$/;
+    try {
+      if (inTurn) await t.service.setTurnActive(SESSION, true);
+      await asAgent('open', { targets: ['site/a.html'], verify: true });
+      await asAgent('open', { targets: ['site/b.html'] });
+      for (const [action, input] of actions('v1')) {
+        assert.doesNotMatch((await asAgent(action, input)).text, /side panel/, action);
+      }
+      for (const [action, input] of actions('v2')) {
+        assert.match((await asAgent(action, input)).text, note, action);
+      }
+    } finally {
+      t.cleanup();
+    }
+  });
+}
+
+test("a sub-agent's close of every tab names the owner's panel only when a shown tab was among them", async () => {
+  const t = setup({ ownerSessionId: () => SESSION });
+  const asAgent = (action, input) => t.service.execute({ sessionId: 'sess_agent', cwd: t.cwd, action, input });
+  try {
+    await asAgent('open', { targets: ['site/a.html'], verify: true });
+    const hidden = await asAgent('close', {});
+    assert.match(hidden.text, /^Closed 1 visualize tab\./);
+    assert.doesNotMatch(hidden.text, /side panel/);
+
+    await asAgent('open', { targets: ['site/a.html'], verify: true });
+    await asAgent('open', { targets: ['site/b.html'] });
+    const mixed = await asAgent('close', {});
+    assert.match(mixed.text, /^Closed 2 visualize tabs\./);
+    assert.match(mixed.text, /\nShown in the side panel of session s1 /);
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('verify must be a boolean, and does not apply to a web URL', async () => {
   const t = setup();
   try {
