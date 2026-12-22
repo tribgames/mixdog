@@ -203,6 +203,17 @@ export function setRemoteConnectionState(state: RemoteConnectionState): void {
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
 
+/** The session goes on without a relay leg while its next is dialed (`lost`), or is carried again: the state stays as it is, but
+ *  the link to the PC is down meanwhile. */
+export function markRemoteLegLost(lost: boolean): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const data = document.documentElement.dataset;
+  if ((data.mixdogRemoteLeg === 'lost') === lost) return;
+  if (lost) data.mixdogRemoteLeg = 'lost';
+  else delete data.mixdogRemoteLeg;
+  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
+}
+
 export function clearRemoteConnectionState(): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   if (currentRemoteConnectionState() === null && !document.documentElement.dataset.mixdogRemotePhase) return;
@@ -211,6 +222,7 @@ export function clearRemoteConnectionState(): void {
   delete document.documentElement.dataset.mixdogRemoteError;
   delete document.documentElement.dataset.mixdogRemoteDesktop;
   delete document.documentElement.dataset.mixdogRemoteSync;
+  delete document.documentElement.dataset.mixdogRemoteLeg;
   delete document.documentElement.dataset.mixdogRemoteRedialAt;
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
@@ -240,13 +252,15 @@ export function markRemoteApprovalReason(reason: 'no-token' | 'no-key' | 'not-in
 }
 
 /** Whether the link to the PC is down — the only thing the calm "Connecting…"
- *  indicator counts toward. Every redial ('connecting', 'reconnecting') is;
- *  a view sync on a socket that is up is not — the transcript on screen stays
- *  readable — until that sync has failed. A cold boot has nothing on screen
- *  yet, so its sync counts too. */
+ *  indicator counts toward. Every redial ('connecting', 'reconnecting', a
+ *  session's next leg) is; a view sync on a socket that is up is not — the
+ *  transcript on screen stays readable — until that sync has failed. A cold
+ *  boot has nothing on screen yet, so its sync counts too. */
 export function isRemoteConnectionOutage(boot: boolean): boolean {
   const state = currentRemoteConnectionState();
+  if (state === null) return false;
   if (state === 'reconnecting' || state === 'connecting') return true;
+  if (document.documentElement.dataset.mixdogRemoteLeg === 'lost') return true;
   if (state === 'syncing') return boot || document.documentElement.dataset.mixdogRemoteSync === 'failed';
   return false;
 }

@@ -3,8 +3,9 @@
 // for a while after the send (a socket that died silently still reads as open, so its calls would otherwise wait out their full deadline).
 import { armRemoteCallDeadline } from './remote-call-deadline';
 
-/** A call on the wire this long with nothing arriving from the relay probes the leg. */
-const SILENT_CALL_PROBE_MS = 5_000;
+/** A call on the wire this long with nothing arriving from the relay probes the leg. How long a leg may stay silent before the probe gives
+ *  it up is its session's to say (relay-session.ts `allowance`), of which this is the least. */
+export const SILENT_CALL_PROBE_MS = 5_000;
 
 type Timers = Pick<Window, 'setTimeout' | 'clearTimeout'>;
 

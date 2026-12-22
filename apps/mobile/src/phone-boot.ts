@@ -10,6 +10,7 @@ import {
   REMOTE_WAKE_EVENT,
   beginRemoteConnectionTimeline,
   markRemoteDesktopOffline,
+  markRemoteLegLost,
   remoteConnectionInterruptedError,
   reportRemoteConnectionIssue,
   setRemoteConnectionPhase,
@@ -342,6 +343,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   let resyncAfterProbe = false;
 
   const onConnection = (next: PhoneConnection): void => {
+    markRemoteLegLost(false);
     switch (next.state) {
       case 'connecting':
       case 'reconnecting':
@@ -539,10 +541,13 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       },
       // A leg can be replaced in front, even midway through releasing the previous leg's threads.
       kept: () => {
-        if (generation === pairingGeneration) holdSessions();
+        if (generation !== pairingGeneration) return;
+        holdSessions();
+        markRemoteLegLost(true);
       },
       resumed: () => {
         if (generation !== pairingGeneration) return;
+        markRemoteLegLost(false);
         resyncOnWake = wasHidden || wasFrozen;
         resyncAfterProbe = false;
         ctx.connectionReady = true;

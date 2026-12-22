@@ -1314,6 +1314,27 @@ the PC's 30 ms saved per 2 MiB stands either way.
    - **Keys and sequences.** No key is derived, used again or restarted. The
      record sequences and the control lanes' high-water marks go on from where
      they were, so no nonce repeats. The resume key only makes the two proofs.
+   - **A leg that goes silent in front.** A socket can die with no close. The PC
+     pings the relay leg every 2 s, so while a request waits, a resumable
+     session's leg on which nothing arrived for 5 s is probed
+     (`relay-session.ts` `watchSilence`), whatever arrived since the request
+     left: a restore after a full reconnect waits on requests of the client's
+     own, which no call watch covers. The watch, and its one timer, exist only
+     while a request waits on a visible page. Any frame in the next 2.5 s
+     proves the leg, else the session is kept and resumed on the next one.
+     Without a relay leg the page counts the link as down
+     (`markRemoteLegLost`).
+   - **One allowance for a slow line.** A probe a waiting call sent (this
+     watch, a silent or overdue call) or a focus gives the leg up only once
+     nothing came for the session's `allowance` and 2.5 s more. The allowance
+     is 5 s, and each leg given up as silent doubles it up to the keepalive's
+     35 s, so a line whose single frames take longer gets them on a later leg.
+     It is 5 s again once a full 64 KiB frame crossed in that time, or
+     everything asked was answered with no longer silence between, or the page
+     was hidden. The requests' own time limits do not stretch with it.
+   - **A return to the front.** Its probe asks for 2.5 s alone, whatever came
+     just before the page was hidden. It comes once per return, and a leg it
+     gives up does not count as silent, so a slow line loses at most that one.
    - **Refused.** The PC answers `e2ee-resume-refused` when it keeps nothing
      for this proof. That covers another credential, a proof over another
      leg's challenge or session, a second try on one leg, an unpaired or

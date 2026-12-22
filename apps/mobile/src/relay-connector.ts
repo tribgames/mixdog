@@ -14,7 +14,14 @@
 // negotiation is the core's carrier, SPEC §4.7).
 import type { Connector, Target, TransportWriter } from '../../../packages/protocol-client/src/index.ts';
 import type { RelayE2EEDeviceKey, RelayE2EEPairingMaterial } from '../../desktop/src/shared/remote-e2ee.ts';
-import { CLOSE_NORMAL, CLOSE_PHONE_ENDED, RelaySession, closeParked, type ConnectorState } from './relay-session.ts';
+import {
+  CLOSE_NORMAL,
+  CLOSE_PHONE_ENDED,
+  RelaySession,
+  WAKE_TRAFFIC_PROOF_MS,
+  closeParked,
+  type ConnectorState,
+} from './relay-session.ts';
 
 /** The browser WebSocket surface this connector uses. */
 export interface RelaySocket {
@@ -155,7 +162,7 @@ export function createRelayConnector(deps: RelayConnectorDeps): RelayConnector {
       }
       if (state.current?.resumeKept()) return false;
       if (state.current?.restartIfStale(options?.force === true)) return false;
-      const probing = state.current?.probe() ?? false;
+      const probing = state.current?.probe(WAKE_TRAFFIC_PROOF_MS, false) ?? false;
       state.active?.wake();
       return probing;
     },

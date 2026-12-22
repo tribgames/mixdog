@@ -1,267 +1,21 @@
-// A kept transport session taken up on the phone's next relay leg (docs/remote-transport.md §5 "Resume"): the PC end here
-// speaks the real E2EE channel and the transport's binary records and controls over each relay socket the phone dials.
+// A kept transport session taken up on the phone's next relay leg (docs/remote-transport.md §5 "Resume").
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import type { TransportSink, TransportWriter } from '../../../packages/protocol-client/src/index.ts';
-import {
-  acceptRelayE2EEClientHello,
-  answerRelayE2EEResume,
-  createRelayE2EEChallenge,
-  generateRelayE2EEServerIdentity,
-  packRelayE2EEPlaintext,
-  relayE2EEPairingMaterial,
-  RELAY_E2EE_RELAY_LANE,
-  type RelayE2EEChannel,
-} from '../../desktop/src/shared/remote-e2ee.ts';
+import { relayE2EEPairingMaterial } from '../../desktop/src/shared/remote-e2ee.ts';
 import {
   decodeRemoteTransportMessage,
-  encodeRemoteTransportControl,
-  encodeRemoteTransportRecord,
-  readRemoteTransportControl,
-  readRemoteTransportMessage,
   REMOTE_TRANSPORT_PART_BYTES,
   REMOTE_TRANSPORT_PART_TAG,
-  RemoteTransportAssemblyPool,
-  RemoteTransportMessageAssembler,
-  RemoteTransportPartAssembler,
-  RemoteTransportReceiver,
-  remoteTransportAck,
   remoteTransportRecords,
-  splitRemoteTransportPayload,
-  type RemoteTransportControl,
 } from '../../desktop/src/shared/remote-transport.ts';
-import { createRelayConnector, type RelayConnectorDeps, type RelaySocket } from './relay-connector.ts';
+import { createRelayConnector, type RelayConnectorDeps } from './relay-connector.ts';
+import { counted, pc, settle, type Socket } from './relay-pc-fixtures.ts';
 import { RelaySession, type ConnectorState } from './relay-session.ts';
 
-async function settle(): Promise<void> {
-  for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r));
-}
-
-class Socket implements RelaySocket {
-  binaryType = '';
-  bufferedAmount = 0;
-  onopen: (() => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: { code: number; reason: string }) => void) | null = null;
-  onerror: (() => void) | null = null;
-  readonly sent: Array<string | Uint8Array> = [];
-  readonly closes: Array<[number | undefined, string | undefined]> = [];
-  private ended: () => void = () => {};
-  /** Settles once the phone closed this socket. */
-  readonly closing = new Promise<void>((resolve) => {
-    this.ended = resolve;
-  });
-  constructor(private readonly far: (socket: Socket, data: string | Uint8Array) => void) {}
-  send(data: string | Uint8Array): void {
-    this.sent.push(data);
-    this.far(this, data);
-  }
-  close(code?: number, reason?: string): void {
-    this.closes.push([code, reason]);
-    this.ended();
-  }
-  /** Bytes the phone wrote, strings by their UTF-8 length. */
-  bytes(): number {
-    return this.sent.reduce(
-      (n, d) => n + (typeof d === 'string' ? new TextEncoder().encode(d).byteLength : d.byteLength),
-      0
-    );
-  }
-  words(): Array<Record<string, unknown>> {
-    return this.sent.filter((d): d is string => typeof d === 'string').map((d) => JSON.parse(d));
-  }
-}
-
-type Answer = 'resumed' | 'refused' | 'forged';
-
-/** The PC end of one phone: the E2EE channel of its handshake and the transport stream, which outlive each relay socket. It
- *  opens every control the phone sends and acknowledges each record it takes. `offer`: what the PC's challenge offers; a 1.5.5 PC
- *  offers neither `resume` nor binary records, and its records are the JSON ones. */
-async function pc(offer: { resume: boolean; binaryRecords: boolean }) {
-  const identity = await generateRelayE2EEServerIdentity();
-  const flags = {
-    binaryFrames: 1 as const,
-    transportWebrtc: 1 as const,
-    ...(offer.binaryRecords ? { binaryRecords: 1 as const } : {}),
-    ...(offer.resume ? { resume: 1 as const } : {}),
-  };
-  let server: RelayE2EEChannel | undefined;
-  let session = '';
-  let fragment = 0;
-  const receiver = new RemoteTransportReceiver();
-  const parts = new RemoteTransportPartAssembler(new RemoteTransportAssemblyPool());
-  const assembler = new RemoteTransportMessageAssembler(new RemoteTransportAssemblyPool());
-  /** The carrier messages of each message the PC sent, in order. */
-  const sentMessages: Uint8Array[][] = [];
-  const delivered = counted<unknown>();
-  const controls: RemoteTransportControl[] = [];
-  let through = 0;
-  let answer: Answer = 'resumed';
-  let inbound: Promise<void> = Promise.resolve();
-  const challenges = new Map<Socket, string>();
-  /** Sockets whose writes the relay no longer forwards (the leg is dying). */
-  const lost = new Set<Socket>();
-  /** Bytes the PC wrote to each socket. */
-  const written = new Map<Socket, number>();
-  const put = (socket: Socket, data: string | ArrayBuffer): void => {
-    const bytes = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength;
-    written.set(socket, (written.get(socket) ?? 0) + bytes);
-    socket.onmessage?.({ data });
-  };
-
-  const fromPhone = async (socket: Socket, data: string | Uint8Array): Promise<void> => {
-    if (lost.has(socket)) return;
-    if (typeof data === 'string') {
-      const word = JSON.parse(data);
-      if (word.type === 'e2ee-hello') {
-        server = await acceptRelayE2EEClientHello(identity, { ...createChallengeOf(socket), ...flags }, word);
-        assert.equal(server.binaryRecords, offer.binaryRecords, 'binary records are settled exactly when offered');
-        await toPhone(socket, { type: 'e2ee-ready', version: 1, ...server.handshakeConfirmation() });
-        return;
-      }
-      if (word.type === 'e2ee-resume') {
-        const challenge = challenges.get(socket) ?? '';
-        const reply =
-          answer === 'refused' || !server
-            ? { type: 'e2ee-resume-refused', version: 1 }
-            : answer === 'forged'
-              ? { type: 'e2ee-resumed', version: 1, proof: word.proof }
-              : await answerRelayE2EEResume(server, session, challenge, word);
-        put(socket, JSON.stringify(reply ?? { type: 'e2ee-resume-refused', version: 1 }));
-        // Resumed, the PC says at once what it has: the phone sends again only what that leaves out.
-        if (reply?.type === 'e2ee-resumed' && answer === 'resumed') await acknowledge(socket);
-      }
-      return;
-    }
-    const decoded = decodeRemoteTransportMessage(data);
-    if (decoded.kind === 'control') {
-      const control = readRemoteTransportControl(
-        await server!.openControl(decoded.box, RELAY_E2EE_RELAY_LANE),
-        'client'
-      );
-      if (control) controls.push(control);
-      return;
-    }
-    receiver.accept(decoded, 0);
-    const before = through;
-    for (let next = receiver.next(); next; next = receiver.next()) {
-      if (!offer.binaryRecords) {
-        const value = await server!.decryptJson(next.box);
-        receiver.commit(next.sequence, 0);
-        through = next.sequence;
-        const result = assembler.accept(value, 0);
-        if (result.state === 'complete') delivered.push(result.payload);
-        continue;
-      }
-      const record = await server!.decryptRecord(next.box);
-      receiver.commit(next.sequence, 0);
-      through = next.sequence;
-      if (record[0] !== REMOTE_TRANSPORT_PART_TAG) delivered.push(readRemoteTransportMessage(record));
-      else {
-        const result = parts.accept(record, 0);
-        if (result.state === 'complete') delivered.push(readRemoteTransportMessage(result.bytes));
-      }
-    }
-    if (through !== before) await acknowledge(socket);
-  };
-  const acknowledge = async (socket: Socket): Promise<void> => {
-    const ack = encodeRemoteTransportControl(
-      await server!.sealControl(remoteTransportAck(through), RELAY_E2EE_RELAY_LANE)
-    );
-    if (!lost.has(socket)) put(socket, ack.slice().buffer);
-  };
-  const issued = new Map<Socket, ReturnType<typeof createRelayE2EEChallenge>>();
-  const createChallengeOf = (socket: Socket) => issued.get(socket)!;
-
-  /** Sends one message as this session's records; only its first `reach` carrier messages (or the carrier messages of its first
-   *  `reach.records` records) reach `socket` (the rest are lost). */
-  const toPhone = async (
-    socket: Socket,
-    value: unknown,
-    reach: number | { records: number } = Number.POSITIVE_INFINITY
-  ): Promise<void> => {
-    const messages: Uint8Array[] = [];
-    /** The carrier messages through the end of each record. */
-    const ends: number[] = [];
-    if (!offer.binaryRecords) {
-      for (const part of splitRemoteTransportPayload(value as never, ++fragment)) {
-        messages.push(...encodeRemoteTransportRecord(await server!.encryptBinary(part)));
-        ends.push(messages.length);
-      }
-    } else {
-      const { records, deflate } = remoteTransportRecords(value);
-      for (const record of records) {
-        messages.push(
-          ...encodeRemoteTransportRecord(
-            await server!.encryptPacked(await packRelayE2EEPlaintext(record, deflate && server!.compressionEnabled))
-          )
-        );
-        ends.push(messages.length);
-      }
-    }
-    sentMessages.push(messages);
-    const count = typeof reach === 'number' ? reach : (ends[reach.records - 1] ?? 0);
-    for (const message of messages.slice(0, count)) put(socket, message.slice().buffer);
-  };
-
-  return {
-    identity,
-    delivered: delivered.items,
-    /** Settles once `n` of the phone's messages reached the PC. */
-    received: delivered.reach,
-    controls,
-    answer: (value: Answer) => {
-      answer = value;
-    },
-    socket: () =>
-      new Socket((socket, data) => {
-        inbound = inbound.then(() => fromPhone(socket, data));
-      }),
-    /** The relay hands the phone this leg's challenge. */
-    challenge(socket: Socket): void {
-      const challenge = { ...createRelayE2EEChallenge(), ...flags };
-      issued.set(socket, challenge);
-      challenges.set(socket, challenge.challenge);
-      if (!session) session = challenge.challenge;
-      socket.onopen?.();
-      put(socket, JSON.stringify(challenge));
-    },
-    send: toPhone,
-    /** What the phone writes on `socket` from now on never reaches the PC, nor anything the PC writes back. */
-    lose(socket: Socket): void {
-      lost.add(socket);
-    },
-    /** Writes the `index`th message's records again (a retransmission of what the phone has not acknowledged). */
-    resend(socket: Socket, index: number): void {
-      for (const message of sentMessages[index] ?? []) put(socket, message.slice().buffer);
-    },
-    /** Carrier messages of the `index`th message. */
-    records: (index: number) => sentMessages[index]?.length ?? 0,
-    written: (socket: Socket) => written.get(socket) ?? 0,
-    settled: () => inbound,
-  };
-}
-
-/** A list whose length can be awaited: a test waits for what it expects to arrive, not for a number of turns. */
-function counted<T>() {
-  const items: T[] = [];
-  const waiters: Array<{ n: number; resolve: () => void }> = [];
-  return {
-    items,
-    push(item: T): void {
-      items.push(item);
-      for (const waiter of waiters.filter((w) => items.length >= w.n)) {
-        waiters.splice(waiters.indexOf(waiter), 1);
-        waiter.resolve();
-      }
-    },
-    reach: (n: number): Promise<void> =>
-      items.length >= n ? Promise.resolve() : new Promise((resolve) => waiters.push({ n, resolve })),
-  };
-}
-
 /** A phone session over the sockets `sockets` hands out in turn, recording what it delivers and how it ends. */
-function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
+function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[], now?: () => number) {
   const state: ConnectorState = { active: null, current: null, parked: null };
   const messages = counted<unknown>();
   /** What the session said each message took on the wire. */
@@ -281,6 +35,7 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
       return next;
     },
     closed: (code, reason) => closed.push({ code, reason }),
+    ...(now ? { now } : {}),
     kept: () => legs.push('held'),
     resumed: () => {
       legs.push('resumed');
@@ -428,7 +183,7 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   writer.send(request(1));
   await me.received(1);
   await far.received(1);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual(me.messages, [{ method: 'item/completed', params: { n: 1 } }]);
   assert.deepEqual(far.delivered, [JSON.parse(request(1))]);
   const fullBytes = first.bytes();
@@ -470,7 +225,7 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   await far.send(second, { method: 'item/completed', params: { n: 2 } });
   await me.received(2);
   await far.received(2);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual(me.messages, [
     { method: 'item/completed', params: { n: 1 } },
     { method: 'item/completed', params: { n: 2 } },
@@ -551,9 +306,9 @@ function sent(writer: TransportWriter, text: string): Promise<void> {
 }
 
 /** Until the PC and the phone have handled all that reached them. */
-async function handled(far: Awaited<ReturnType<typeof pc>>, writer: TransportWriter): Promise<void> {
+async function handled(far: Awaited<ReturnType<typeof pc>>): Promise<void> {
   await far.settled();
-  await writer.settled?.();
+  await settle();
 }
 
 test('a record the dying leg lost is sent again on the resumed leg, once; one the PC acknowledged is not', async () => {
@@ -565,20 +320,20 @@ test('a record the dying leg lost is sent again on the resumed leg, once; one th
   const writer = await me.ready;
   writer.send(request(1));
   await far.received(1);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual(far.delivered, [JSON.parse(request(1))], 'request 1 arrived and was acknowledged');
 
   // The leg dies with request 2 written to it: the relay never forwards it, and then the socket ends.
   far.lose(first);
   await sent(writer, request(2));
-  await handled(far, writer);
+  await handled(far);
   assert.equal(appRecords(first), 2, 'request 2 left on the dying leg');
   assert.deepEqual(far.delivered, [JSON.parse(request(1))], 'and was lost');
   first.onclose?.({ code: 1006, reason: '' });
   far.challenge(second);
   await me.taken();
   await far.received(2);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual([me.closed, me.sinkClosed], [[], []], 'the client saw no close');
   assert.deepEqual(far.delivered, [JSON.parse(request(1)), JSON.parse(request(2))], 'the lost record arrived, once');
   assert.equal(appRecords(second), 1, 'only the unacknowledged record was sent again');
@@ -602,7 +357,7 @@ test('a large message cut off mid-assembly by the lost leg is completed on the r
   );
   // Only its first two parts reach the phone before the leg dies: the part assembler holds them, partly filled.
   await far.send(first, large, { records: 2 });
-  await handled(far, writer);
+  while (me.state.active!.diagnostics().receiver.deliveredThrough < 3) await new Promise((r) => setImmediate(r));
   assert.deepEqual(me.messages, [], 'nothing delivered from a message still assembling');
   first.onclose?.({ code: 1006, reason: '' });
   far.challenge(second);
@@ -610,10 +365,375 @@ test('a large message cut off mid-assembly by the lost leg is completed on the r
   // The PC sends again what the phone has not acknowledged: the whole message, the parts it has included.
   far.resend(second, 1);
   await me.received(1);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual(me.messages, [large], 'the message assembled across both legs, once');
   assert.deepEqual(me.sinkClosed, []);
   writer.close(1000, 'done');
+});
+
+/** The page's timers and the session's clock, moved together and only by `pass`; what the crypto still owes is done between steps. */
+function clockOf(t: test.TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let mono = 1_000;
+  return {
+    now: () => mono,
+    pass: async (ms: number): Promise<void> => {
+      for (let left = ms; left > 0; left -= 250) {
+        mono += 250;
+        t.mock.timers.tick(250);
+        await settle();
+      }
+    },
+  };
+}
+
+/** An answer the line carries in several frames, however well it is packed. */
+const bulk = (id: number) => ({
+  id,
+  result: { text: Array.from({ length: 6_000 }, () => crypto.randomUUID()).join('') },
+});
+const pings = (socket: Socket): number => socket.words().filter((word) => word.ping === 1).length;
+
+test('a leg that goes silent under a request is replaced within seconds; an idle one is left to the keepalive', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const [first, second] = [far.socket(), far.socket()];
+  const me = phone(far, [first, second], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  await clock.pass(15_000);
+  assert.deepEqual([pings(first), me.dials()], [0, 0], 'nothing is asked: a quiet leg is no fault');
+
+  // One request answered, so the leg spoke after the next was sent; then it dies with that one's answer on it.
+  writer.send(request(1));
+  writer.send(request(2));
+  await far.received(2);
+  await far.send(first, { id: 1, result: {} });
+  await me.received(1);
+  far.lose(first);
+  await far.send(first, { id: 2, result: {} }, 0);
+  await clock.pass(8_000);
+  assert.equal(pings(first), 1, 'the leg was asked once whether it is alive');
+  assert.equal(me.dials(), 1, 'and replaced when it was not');
+  far.challenge(second);
+  await me.taken();
+  far.resend(second, 2);
+  await me.received(2);
+  await handled(far);
+  assert.deepEqual(me.messages, [
+    { id: 1, result: {} },
+    { id: 2, result: {} },
+  ]);
+  assert.deepEqual(far.delivered, [JSON.parse(request(1)), JSON.parse(request(2))], 'nothing was asked twice');
+  assert.deepEqual(me.sinkClosed, [], 'the client saw no close');
+});
+
+test('a slow line keeps its leg: a frame that takes 7 s to arrive proves it, with the pong still queued behind', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const first = far.socket();
+  const me = phone(far, [first], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  writer.send(request(1));
+  await far.received(1);
+  await far.send(first, bulk(1), 0);
+  const frames = far.records(1);
+  assert.ok(frames > 2, `${frames} frames`);
+  for (let nth = 0; nth < frames; nth += 1) {
+    await clock.pass(7_000);
+    far.carry(first, 1, nth);
+  }
+  await me.received(1);
+  assert.deepEqual([me.dials(), first.closes], [0, []], 'the answer crossed on the leg it began on');
+});
+
+test('a line slower still is given up once and then gets the time its frames take', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const [first, second] = [far.socket(), far.socket()];
+  const me = phone(far, [first, second], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  writer.send(request(1));
+  await far.received(1);
+  await far.send(first, bulk(1), 0);
+  await clock.pass(8_000);
+  assert.equal(me.dials(), 1);
+  far.challenge(second);
+  await me.taken();
+  for (let nth = 0; nth < far.records(1); nth += 1) {
+    await clock.pass(12_000);
+    far.carry(second, 1, nth);
+  }
+  await me.received(1);
+  assert.deepEqual([me.dials(), second.closes], [1, []], 'the next leg was not given up for the same slowness');
+});
+
+test('a leg that dies after two silent ones and a recovered one is noticed within the normal allowance', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const [first, second, third, fourth] = [far.socket(), far.socket(), far.socket(), far.socket()];
+  const me = phone(far, [first, second, third, fourth], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  writer.send(request(1));
+  await far.received(1);
+  await clock.pass(8_000);
+  assert.equal(me.dials(), 1);
+  far.challenge(second);
+  await me.taken();
+  await clock.pass(8_000);
+  assert.equal(me.dials(), 1, 'the second is given longer');
+  await clock.pass(5_000);
+  assert.equal(me.dials(), 2);
+  far.challenge(third);
+  await me.taken(2);
+  await far.send(third, { id: 1, result: {} });
+  await me.received(1);
+
+  writer.send(request(2));
+  await clock.pass(8_000);
+  assert.equal(me.dials(), 3, 'the answers came at once, so the next silence is judged as the first was');
+});
+
+/** The timers the page holds; those of `clockOf` must be in place. */
+function heldTimers(): Set<unknown> {
+  const held = new Set<unknown>();
+  const { setTimeout: set, clearTimeout: clear } = globalThis;
+  globalThis.setTimeout = ((run: () => void, ms: number) => {
+    const handle = set(() => {
+      held.delete(handle);
+      run();
+    }, ms);
+    held.add(handle);
+    return handle;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((handle: never) => {
+    held.delete(handle);
+    clear(handle);
+  }) as typeof clearTimeout;
+  return held;
+}
+
+test('a leg is timed only while a call waits on a visible page: not idle, hidden, suspended or kept', async (t) => {
+  const clock = clockOf(t);
+  const held = heldTimers();
+  const far = await pc({ resume: true, binaryRecords: true });
+  const sockets = [far.socket(), far.socket(), far.socket()];
+  const [first, second, third] = sockets as [Socket, Socket, Socket];
+  let visible = true;
+  let dials = 0;
+  const resumes = counted<number>();
+  const messages = counted<unknown>();
+  const closes: string[] = [];
+  const connector = createRelayConnector({
+    pairing: () => relayE2EEPairingMaterial(far.identity),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => sockets[dials++]!,
+    resumed: () => resumes.push(1),
+    visible: () => visible,
+    now: clock.now,
+    webrtc: {
+      createPeer: () => {
+        throw new Error('no direct path in this test');
+      },
+      visible: () => visible,
+      log: () => {},
+    },
+  });
+  const opening = connector.open({} as never, {
+    frame: () => assert.fail('a parsed value is handed over as it is'),
+    message: (value) => messages.push(value),
+    closed: (code, reason) => closes.push(`${code} ${reason}`),
+  });
+  await settle();
+  far.challenge(first);
+  const writer = await opening;
+  t.after(() => writer.close(1000, 'done'));
+  await clock.pass(500);
+  // The transport's own look at its queues.
+  const idle = held.size;
+
+  writer.send(request(1));
+  await far.received(1);
+  await clock.pass(500);
+  assert.equal(held.size, idle + 1, 'a call waits');
+  await far.send(first, { id: 1, result: {} });
+  await messages.reach(1);
+  await clock.pass(500);
+  assert.equal(held.size, idle, 'nothing waits');
+
+  writer.send(request(2));
+  await far.received(2);
+  visible = false;
+  connector.hidden();
+  assert.equal(held.size, 0, 'hidden');
+  writer.send(request(3));
+  await far.received(3);
+  await clock.pass(500);
+  assert.equal(held.size, 0, 'a call sent while hidden is not timed either');
+  visible = true;
+  connector.wake();
+  first.onmessage?.({ data: '{"pong":1}' });
+  await clock.pass(500);
+  assert.equal(held.size, idle + 1, 'the calls wait in front again');
+
+  visible = false;
+  connector.hidden();
+  connector.suspend();
+  await first.closing;
+  await settle();
+  assert.equal(held.size, 0, 'suspended');
+  visible = true;
+  connector.wake();
+  assert.equal(held.size, 1, 'kept: only the dial of the next leg is timed');
+  far.challenge(second);
+  await resumes.reach(1);
+  await clock.pass(500);
+  assert.equal(held.size, idle + 1, 'the calls wait on the new leg');
+
+  second.onclose?.({ code: 1006, reason: '' });
+  writer.send(request(4));
+  await settle();
+  assert.equal(held.size, 1, 'kept in front: the dial again');
+  far.challenge(third);
+  await resumes.reach(2);
+  for (const id of [2, 3, 4]) await far.send(third, { id, result: {} });
+  await messages.reach(4);
+  await clock.pass(500);
+  assert.equal(held.size, idle, 'all are answered');
+  assert.deepEqual(closes, [], 'the client saw no close');
+});
+
+test('back in front, a dead leg is replaced in the pong’s time, whatever came just before the page left and however many were silent', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const sockets = [far.socket(), far.socket(), far.socket(), far.socket()];
+  let visible = true;
+  let dials = 0;
+  const resumes = counted<number>();
+  const connector = createRelayConnector({
+    pairing: () => relayE2EEPairingMaterial(far.identity),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => sockets[dials++]!,
+    resumed: () => resumes.push(1),
+    visible: () => visible,
+    now: clock.now,
+    webrtc: {
+      createPeer: () => {
+        throw new Error('no direct path in this test');
+      },
+      visible: () => visible,
+      log: () => {},
+    },
+  });
+  const closes: string[] = [];
+  const opening = connector.open({} as never, {
+    frame: () => assert.fail('a parsed value is handed over as it is'),
+    message: () => {},
+    closed: (code, reason) => closes.push(`${code} ${reason}`),
+  });
+  await settle();
+  far.challenge(sockets[0]!);
+  const writer = await opening;
+  t.after(() => writer.close(1000, 'done'));
+  const leave = (): void => {
+    visible = false;
+    connector.hidden();
+    visible = true;
+    connector.wake();
+  };
+
+  writer.send(request(1));
+  await far.received(1);
+  await far.send(sockets[0]!, { method: 'item/completed', params: {} });
+  leave();
+  await clock.pass(2_500);
+  assert.equal(dials, 2, 'replaced, though a frame came the moment before');
+
+  // The next leg dies while the call waits in front: the one after it is given longer, until the page leaves again.
+  far.challenge(sockets[1]!);
+  await resumes.reach(1);
+  await clock.pass(8_000);
+  assert.equal(dials, 3);
+  far.challenge(sockets[2]!);
+  await resumes.reach(2);
+  leave();
+  sockets[2]!.onmessage?.({ data: '{"pong":1}' });
+  await clock.pass(8_000);
+  assert.equal(dials, 4, 'silence after a return is judged as the first was');
+  assert.deepEqual(closes, [], 'the client saw no close');
+});
+test('a probe an overdue call sent gives a living line the same allowance', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const first = far.socket();
+  const me = phone(far, [first], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  writer.send(request(1));
+  await far.received(1);
+  await far.send(first, bulk(1), 0);
+  far.carry(first, 1, 0);
+  await clock.pass(1_000);
+  assert.equal(me.state.current?.probe(), true);
+  await clock.pass(3_500);
+  far.carry(first, 1, 1);
+  await settle();
+  assert.deepEqual([me.dials(), first.closes], [0, []], 'the next frame came 4.5 s after the last');
+  await clock.pass(5_000);
+  assert.deepEqual([me.dials(), first.closes], [0, []]);
+});
+
+test('an idle leg whose frames follow the keepalive’s ping keeps its place with the pong still queued', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const first = far.socket();
+  const me = phone(far, [first], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  await clock.pass(30_000);
+  assert.equal(pings(first), 1);
+  await far.send(first, { method: 'item/completed', params: {} });
+  await clock.pass(12_000);
+  assert.deepEqual([me.dials(), first.closes], [0, []]);
+});
+
+test('a 291 KB answer over a 547 ms round trip keeps its leg, even on a line as slow as 291 KB in 25 s', async (t) => {
+  const clock = clockOf(t);
+  const far = await pc({ resume: true, binaryRecords: true });
+  const first = far.socket();
+  const me = phone(far, [first], clock.now);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  far.pace(first, 291_583 / 25, clock.now, 547 / 2);
+  writer.send(request(1));
+  await far.received(1);
+  const before = far.written(first);
+  await far.send(first, { id: 1, result: { text: randomBytes(218_600).toString('base64') } });
+  const size = far.written(first) - before;
+  assert.ok(size >= 291_000 && size < 300_000, `${size} bytes`);
+  let answered = false;
+  void me.received(1).then(() => {
+    answered = true;
+  });
+  let took = 0;
+  for (; !answered && took < 60_000; took += 250) {
+    await clock.pass(250);
+    await far.flow();
+    await settle();
+  }
+  assert.ok(answered);
+  t.diagnostic(`it crossed in ${took} ms`);
+  assert.deepEqual([me.dials(), first.closes], [0, []], `it crossed in ${took} ms on the leg it began on`);
 });
 
 for (const code of [4003, 4005]) {
@@ -700,7 +820,7 @@ test('a wake that comes while the suspension is still completing ends with the k
   assert.deepEqual(sinkClosed, [], 'the client saw no close');
   writer.send(request(2));
   await far.received(2);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual(far.delivered, [JSON.parse(request(1)), JSON.parse(request(2))]);
   writer.close(1000, 'done');
 });
@@ -759,7 +879,7 @@ test('a leg the network drops while the suspension is still completing keeps the
   assert.deepEqual(sinkClosed, [], 'the client saw no close');
   writer.send(request(2));
   await far.received(2);
-  await handled(far, writer);
+  await handled(far);
   assert.deepEqual(far.delivered, [JSON.parse(request(1)), JSON.parse(request(2))]);
   writer.close(1000, 'done');
 });
@@ -810,6 +930,6 @@ test('a network change during a resume dial drops that dial and resumes on the n
   assert.deepEqual(sinkClosed, [], 'the client saw no close');
   writer.send(request(1));
   await far.received(1);
-  await handled(far, writer);
+  await handled(far);
   writer.close(1000, 'done');
 });
