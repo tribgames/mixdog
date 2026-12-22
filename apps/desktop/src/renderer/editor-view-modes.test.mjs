@@ -13,6 +13,7 @@ installTestDom(null, {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { useEditorFileSession } = await import('./use-editor-file-session.ts');
+const { textModel } = await import('./test-support/editor-text-model.mjs');
 
 async function mountSession(api, relPath, model) {
   window.mixdogDesktop = api;
@@ -41,27 +42,8 @@ async function mountSession(api, relPath, model) {
   return { root, session };
 }
 
-/** A buffer with the ITextModel calls a load and a revert without a mounted editor make. */
-function fakeModel(initial) {
-  let value = initial;
-  return {
-    getValue: () => value,
-    setValue: (next) => {
-      value = next;
-    },
-    getEOL: () => '\n',
-    pushEOL() {},
-    pushStackElement() {},
-    getFullModelRange: () => ({}),
-    pushEditOperations(_before, edits) {
-      value = edits[0].text;
-      return null;
-    },
-  };
-}
-
 test('SVG loads its image preview and its text source together; edits survive the view switch', async () => {
-  const model = fakeModel('<svg/>');
+  const model = textModel('<svg/>');
   const writes = [];
   const api = {
     previewProjectFile: async () => ({
@@ -104,7 +86,7 @@ test('SVG loads its image preview and its text source together; edits survive th
 });
 
 test('a text file over 1 MB opens read-only and cannot be saved', async () => {
-  const model = fakeModel('big');
+  const model = textModel('big');
   const writes = [];
   const api = {
     readProjectFile: async () => ({
@@ -143,7 +125,7 @@ test('a text file over 1 MB opens read-only and cannot be saved', async () => {
 test('a mixed-EOL read-only file is clean on mount and keeps its raw disk text', async () => {
   const raw = 'a\r\nb\nc\nd\n';
   const normalized = 'a\nb\nc\nd\n';
-  const model = fakeModel(normalized);
+  const model = textModel(normalized);
   let reads = 0;
   const api = {
     readProjectFile: async () => ({
@@ -175,7 +157,7 @@ test('a mixed-EOL read-only file is clean on mount and keeps its raw disk text',
 });
 
 test('revert after an edit bumps the content revision although the loaded text is unchanged', async () => {
-  const model = fakeModel('A');
+  const model = textModel('A');
   const api = {
     readProjectFile: async () => ({ content: 'A', mtimeMs: 3, binary: false, tooLarge: false, encoding: 'utf8' }),
     readEditorBackup: async () => null,
@@ -203,7 +185,7 @@ test('a file over the 10 MB cap keeps the too-large fallback', async () => {
     readProjectFile: async () => ({ content: '', mtimeMs: 9, binary: false, tooLarge: true, encoding: 'utf8' }),
     readEditorBackup: async () => null,
   };
-  const { root, session } = await mountSession(api, 'logs/enormous.log', fakeModel(''));
+  const { root, session } = await mountSession(api, 'logs/enormous.log', textModel(''));
   try {
     assert.equal(session.current.load.tooLarge, true);
     assert.equal(session.current.load.readOnly, undefined);
@@ -222,7 +204,7 @@ test('invalidly encoded text is read-only, cannot restore a backup or save even 
   const bytes = Buffer.from([0x61, 0x80, 0x62]);
   await fs.writeFile(join(folder, 'bad.txt'), bytes);
   const opened = await readProjectTextFileIn(folder, 'bad.txt');
-  const model = fakeModel('a\uFFFDb');
+  const model = textModel('a\uFFFDb');
   let writes = 0;
   const api = {
     readProjectFile: async () => opened,
@@ -279,7 +261,7 @@ for (const action of ['keepEdits', 'revertFromDisk']) {
     const file = join(folder, 'a.txt');
     await fs.writeFile(file, 'original');
     let disk = await readProjectTextFileIn(folder, 'a.txt');
-    const model = fakeModel('original');
+    const model = textModel('original');
     const writes = [];
     let backupDeletes = 0;
     const api = {

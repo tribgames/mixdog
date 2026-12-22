@@ -20,26 +20,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { useEditorMountSession } = await import('./use-editor-mount-session.ts');
 const { useEditorFileSession } = await import('./use-editor-file-session.ts');
+const { editorOn, textModel } = await import('./test-support/editor-text-model.mjs');
 
-const { Position } = await import('monaco-editor/esm/vs/editor/common/core/position.js');
 const { Selection } = await import('monaco-editor/esm/vs/editor/common/core/selection.js');
 
 const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
-/** A buffer with the ITextModel calls a load and a replace without a mounted editor make, over `read` and `write`. */
-function textModel(read, write) {
-  return {
-    getValue: read,
-    setValue: write,
-    getEOL: () => '\n',
-    pushEOL() {},
-    pushStackElement() {},
-    getFullModelRange: () => ({}),
-    pushEditOperations(_before, edits) {
-      write(edits[0].text);
-      return null;
-    },
-  };
-}
 function fakeTimers(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
@@ -111,13 +96,7 @@ test('editor mount hook wires commands and model binding before publishing ready
 test('a hidden file can format, save and back up its retained model without a mounted editor', async () => {
   const writes = [];
   const backups = [];
-  let text = 'saved';
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-    }
-  );
+  const model = textModel('saved');
   let session;
   let formats = 0;
   window.mixdogDesktop = {
@@ -145,7 +124,7 @@ test('a hidden file can format, save and back up its retained model without a mo
       editorSettings: { formatOnSave: true },
       formatDocument: async () => {
         formats++;
-        text = text.trim();
+        model.setValue(model.getValue().trim());
       },
       notifyReady() {},
       onDirty() {},
@@ -155,13 +134,13 @@ test('a hidden file can format, save and back up its retained model without a mo
   const root = createRoot(document.querySelector('main'));
   try {
     await act(async () => root.render(React.createElement(Harness)));
-    text = ' edited ';
-    await act(async () => session.onEditorChange(text));
+    model.setValue(' edited ');
+    await act(async () => session.onEditorChange(model.getValue()));
     await act(async () => assert.equal(await session.save(), true));
     assert.equal(formats, 1);
     assert.deepEqual(writes[0].slice(0, 4), ['C:/Project/demo', 'a.txt', 'edited', 'saved']);
-    text = 'unsaved after save';
-    await act(async () => session.onEditorChange(text));
+    model.setValue('unsaved after save');
+    await act(async () => session.onEditorChange(model.getValue()));
   } finally {
     await act(async () => root.unmount());
     delete window.mixdogDesktop;
@@ -209,13 +188,7 @@ test('a tab whose file vanished explains it instead of printing ENOENT', async (
 
 test('a Rich-held edit is what backups keep, including the final one on unmount', async (t) => {
   const advance = fakeTimers(t);
-  let text = 'saved';
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-    }
-  );
+  const model = textModel('saved');
   const backups = [];
   let deletes = 0;
   let session;
@@ -262,15 +235,15 @@ test('a Rich-held edit is what backups keep, including the final one on unmount'
     assert.equal(backups.at(-1), heldText);
     // Released into the model: backups follow the model again.
     const deletesBefore = deletes;
-    text = heldText;
+    model.setValue(heldText);
     await act(async () => session.setRichHeld(false));
-    await act(async () => session.onEditorChange(text));
+    await act(async () => session.onEditorChange(model.getValue()));
     await advance(600);
     assert.equal(backups.at(-1), heldText);
     assert.equal(deletes, deletesBefore);
     // Held again, then the pane goes away before the debounce: the final
     // backup on unmount is the held text.
-    heldText = `${text} and last`;
+    heldText = `${model.getValue()} and last`;
     await act(async () => session.setRichHeld(true, () => heldText));
   } finally {
     await act(async () => root.unmount());
@@ -282,13 +255,7 @@ test('a Rich-held edit is what backups keep, including the final one on unmount'
 
 test('releasing a held edit with a clean model removes its backup', async (t) => {
   const advance = fakeTimers(t);
-  let text = 'saved';
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-    }
-  );
+  const model = textModel('saved');
   const log = [];
   let session;
   window.mixdogDesktop = {
@@ -332,19 +299,13 @@ test('releasing a held edit with a clean model removes its backup', async (t) =>
 });
 
 function heldBackupHarness(api, { active = false } = {}) {
-  let text = 'saved';
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-    }
-  );
+  const model = textModel('saved');
   const dirty = [];
   let loaded = () => {};
   const state = {
     session: null,
     dirty,
-    setText: (value) => (text = value),
+    setText: (value) => model.setValue(value),
     // The first dirty report is the load's.
     loaded: new Promise((resolve) => (loaded = resolve)),
   };
@@ -745,23 +706,17 @@ test('an emptied buffer of a deleted file is saved by creating the file, settled
 });
 
 function diskWatchHarness(api, { active = true } = {}) {
-  let text = 'v1';
   let replaced = () => {};
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-      replaced();
-    }
-  );
+  const model = textModel('v1');
+  model.onDidChangeContent(() => replaced());
   const watches = [];
   const listeners = new Set();
   let loaded = () => {};
   const state = {
     session: null,
     setActive: null,
-    text: () => text,
-    type: (value) => (text = value),
+    text: () => model.getValue(),
+    type: (value) => model.setValue(value),
     // The first dirty report is the load's.
     loaded: new Promise((resolve) => (loaded = resolve)),
     /** Settles when a reload next replaces the model text. */
@@ -894,13 +849,7 @@ test('a tab made active again reloads a change made on disk while it was inactiv
 });
 
 test('a Rich-held edit keeps the file dirty and refuses every save until it is resolved', async () => {
-  let text = 'saved';
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-    }
-  );
+  const model = textModel('saved');
   const writes = [];
   const dirty = [];
   let session;
@@ -953,68 +902,14 @@ test('a Rich-held edit keeps the file dirty and refuses every save until it is r
 
 test('revertFromDisk and restoreConflictingBackup replace text undoably and keep clamped cursor, selection and scroll', async () => {
   let disk = 'line1\nline2\nline3 longer\nline4';
-  let value = 'line1\nline2\nline3 edited\nline4';
   let setValueCalls = 0;
-  const undoStack = [{ previous: 'before edit' }];
-  const splitLines = (text) => text.split(/\r\n|\r|\n/);
-  const model = {
-    getValue: () => value,
-    setValue(next) {
-      setValueCalls += 1;
-      value = next;
-      undoStack.length = 0;
-    },
-    getEOL: () => '\n',
-    pushEOL() {},
-    getLineCount: () => splitLines(value).length,
-    // ITextModel.validatePosition: a line past the end clamps to the end of the last line.
-    validatePosition({ lineNumber, column }) {
-      const lines = splitLines(value);
-      if (lineNumber < 1) return new Position(1, 1);
-      if (lineNumber > lines.length) return new Position(lines.length, lines[lines.length - 1].length + 1);
-      return new Position(lineNumber, Math.min(Math.max(1, column), lines[lineNumber - 1].length + 1));
-    },
-    getFullModelRange: () => {
-      const lines = splitLines(value);
-      return {
-        startLineNumber: 1,
-        startColumn: 1,
-        endLineNumber: lines.length,
-        endColumn: lines[lines.length - 1].length + 1,
-      };
-    },
-    pushStackElement() {},
-    pushEditOperations(beforeCursorState, edits, cursorStateComputer) {
-      const previous = value;
-      value = edits[0].text;
-      const after = cursorStateComputer?.([]) ?? null;
-      undoStack.push({ previous, beforeCursorState, after });
-      return after;
-    },
-    undo() {
-      const step = undoStack.pop();
-      if (step) value = step.previous;
-    },
+  const model = textModel('line1\nline2\nline3 edited\nline4');
+  const setValue = model.setValue.bind(model);
+  model.setValue = (next) => {
+    setValueCalls += 1;
+    setValue(next);
   };
-  let selections = [new Selection(3, 8, 4, 5)];
-  let scroll = { scrollTop: 220, scrollLeft: 16 };
-  const editor = {
-    getModel: () => model,
-    getSelections: () => selections,
-    setSelections(next) {
-      selections = next;
-    },
-    getPosition: () => selections[0].getPosition(),
-    setPosition(next) {
-      selections = [Selection.fromPositions(next)];
-    },
-    getScrollTop: () => scroll.scrollTop,
-    getScrollLeft: () => scroll.scrollLeft,
-    setScrollPosition(next) {
-      scroll = { ...scroll, ...next };
-    },
-    focus() {},
-  };
+  const editor = editorOn(model, { selections: [new Selection(3, 8, 4, 5)], scrollTop: 220, scrollLeft: 16 });
 
   let session;
   window.mixdogDesktop = {
@@ -1053,48 +948,51 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
 
     // Restore conflicting backup: must be undoable and clamp selection to 2 lines while keeping scroll.
     const setValuesBeforeRestore = setValueCalls;
-    undoStack.push({ previous: 'user work before restore' });
-    selections = [new Selection(3, 8, 4, 5)];
-    scroll = { scrollTop: 220, scrollLeft: 16 };
+    editor.selections = [new Selection(3, 8, 4, 5)];
+    editor.scroll = { scrollTop: 220, scrollLeft: 16 };
     await act(async () => session.restoreConflictingBackup());
-    assert.equal(value, 'backup line 1\nbackup line 2');
+    assert.equal(model.getValue(), 'backup line 1\nbackup line 2');
     assert.equal(setValueCalls, setValuesBeforeRestore, 'restoreConflictingBackup must not call setValue');
     assert.deepEqual(
-      selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
-        selectionStartLineNumber,
-        selectionStartColumn,
-        positionLineNumber,
-        positionColumn,
-      })),
+      editor.selections.map(
+        ({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
+          selectionStartLineNumber,
+          selectionStartColumn,
+          positionLineNumber,
+          positionColumn,
+        })
+      ),
       [{ selectionStartLineNumber: 2, selectionStartColumn: 8, positionLineNumber: 2, positionColumn: 5 }],
       'each end keeps its column on the last line left'
     );
-    assert.deepEqual(scroll, { scrollTop: 220, scrollLeft: 16 });
+    assert.deepEqual(editor.scroll, { scrollTop: 220, scrollLeft: 16 });
     model.undo();
-    assert.equal(value, disk, 'undoing backup restore returns to pre-restore text');
+    assert.equal(model.getValue(), disk, 'undoing backup restore returns to pre-restore text');
 
     // Revert from disk when disk is shorter: must be undoable and preserve/clamp cursor and scroll.
     disk = 'only one';
-    value = 'line1\nline2\nline3 edited';
-    selections = [new Selection(2, 4, 3, 6)];
-    scroll = { scrollTop: 95, scrollLeft: 12 };
+    model.setValue('line1\nline2\nline3 edited');
+    editor.selections = [new Selection(2, 4, 3, 6)];
+    editor.scroll = { scrollTop: 95, scrollLeft: 12 };
     const setValuesBeforeRevert = setValueCalls;
     await act(async () => assert.equal(await session.revertFromDisk(), true));
-    assert.equal(value, 'only one');
+    assert.equal(model.getValue(), 'only one');
     assert.equal(setValueCalls, setValuesBeforeRevert, 'revertFromDisk must not call setValue');
     assert.deepEqual(
-      selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
-        selectionStartLineNumber,
-        selectionStartColumn,
-        positionLineNumber,
-        positionColumn,
-      })),
+      editor.selections.map(
+        ({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
+          selectionStartLineNumber,
+          selectionStartColumn,
+          positionLineNumber,
+          positionColumn,
+        })
+      ),
       [{ selectionStartLineNumber: 1, selectionStartColumn: 4, positionLineNumber: 1, positionColumn: 6 }],
       'a selection below the shortened text keeps its columns instead of collapsing to the end of the file'
     );
-    assert.deepEqual(scroll, { scrollTop: 95, scrollLeft: 12 });
+    assert.deepEqual(editor.scroll, { scrollTop: 95, scrollLeft: 12 });
     model.undo();
-    assert.equal(value, 'line1\nline2\nline3 edited', 'undoing revert restores pre-revert edits');
+    assert.equal(model.getValue(), 'line1\nline2\nline3 edited', 'undoing revert restores pre-revert edits');
   } finally {
     await act(async () => root.unmount());
     delete window.mixdogDesktop;
@@ -1103,13 +1001,7 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
 
 test('format-on-save errors still save the unformatted text and report that formatting failed', async () => {
   const writes = [];
-  let text = 'saved';
-  const model = textModel(
-    () => text,
-    (value) => {
-      text = value;
-    }
-  );
+  const model = textModel('saved');
   let session;
   window.mixdogDesktop = {
     readProjectFile: async () => ({ content: 'saved', mtimeMs: 1, binary: false, tooLarge: false }),
@@ -1144,8 +1036,8 @@ test('format-on-save errors still save the unformatted text and report that form
   try {
     await act(async () => root.render(React.createElement(Harness)));
     await flush();
-    text = 'unformatted  text';
-    await act(async () => session.onEditorChange(text));
+    model.setValue('unformatted  text');
+    await act(async () => session.onEditorChange(model.getValue()));
     await act(async () => assert.equal(await session.save(), true));
     assert.equal(writes.length, 1, 'unformatted text is still written to disk');
     assert.deepEqual(writes[0].slice(0, 4), ['C:/Project/demo', 'broken.ts', 'unformatted  text', 'saved']);

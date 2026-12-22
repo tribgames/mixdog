@@ -18,53 +18,8 @@ const { enforceRendererCacheBudget, totalBudgetedChars } = await import('./rende
 const { createRemotePreviewApi, notifyMediaSessionChanged } = await import('./remote-file-preview.ts');
 const { Range } = await import('monaco-editor/esm/vs/editor/common/core/range.js');
 const { Selection } = await import('monaco-editor/esm/vs/editor/common/core/selection.js');
-const { TextModel } = await import('monaco-editor/esm/vs/editor/common/model/textModel.js');
-const { StandaloneServices } = await import('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js');
-const { IInstantiationService } = await import('monaco-editor/esm/vs/platform/instantiation/common/instantiation.js');
+const { editorOn, textModel } = await import('./test-support/editor-text-model.mjs');
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-/** Monaco's own text buffer. */
-const textModel = (text) =>
-  StandaloneServices.get(IInstantiationService).createInstance(
-    TextModel,
-    text,
-    'plaintext',
-    TextModel.DEFAULT_CREATION_OPTIONS,
-    null
-  );
-
-/** An editor on `model`: 20px lines, in a view 200px tall. */
-function editorOn(model, { selections, scrollTop, scrollLeft = 0 }) {
-  return {
-    selections,
-    scroll: { scrollTop, scrollLeft },
-    getModel: () => model,
-    getSelections() {
-      return this.selections;
-    },
-    setSelections(next) {
-      this.selections = next;
-    },
-    getPosition() {
-      return this.selections[0].getPosition();
-    },
-    getScrollTop() {
-      return this.scroll.scrollTop;
-    },
-    getScrollLeft() {
-      return this.scroll.scrollLeft;
-    },
-    getTopForPosition: (lineNumber) => (lineNumber - 1) * 20,
-    getVisibleRanges() {
-      const first = Math.ceil(this.scroll.scrollTop / 20) + 1;
-      const last = Math.min(first + 9, model.getLineCount());
-      return first > last ? [] : [new Range(first, 1, last, model.getLineMaxColumn(last))];
-    },
-    setScrollPosition(next) {
-      this.scroll = { ...this.scroll, ...next };
-    },
-  };
-}
 
 test('a media-session change refreshes an SVG preview URL without touching its unsaved source', async (t) => {
   let session = 1;

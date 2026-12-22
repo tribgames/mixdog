@@ -276,7 +276,8 @@ function mockSectionBoxes(t, view) {
   });
   return box;
 }
-const ESTIMATE = 34 + 2 * 19;
+/** A modified file's height before its patch is measured: its header, its two changed lines and Git's six lines of context. */
+const ESTIMATE = 34 + (2 + 6) * 19;
 /** The distance from the viewport's top to a file's section, from the stack's
  *  drawn children (spacers at their heights, sections at their boxes). */
 function offsetInViewport(stack, path) {
@@ -393,7 +394,7 @@ test('4: a measurement replacing an estimate above the viewport keeps what is sh
   await docks.render(1);
   await settle();
   box.sections = true;
-  // Estimated 72px each, f20 is at the viewport's top; the overscan above it
+  // Every file at its estimate, f20 is at the viewport's top; the overscan above it
   // is drawn, and measured at 100px, by this scroll.
   docks.scrollTo(20 * ESTIMATE);
   await settle();
