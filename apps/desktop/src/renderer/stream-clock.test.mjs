@@ -115,10 +115,9 @@ test('the stepped fade is the plain one, read once a step', (t) => {
   });
 });
 
-test('a reply streaming on a 165 Hz screen changes only on the clock, its fades stepping with it', {
-  skip: STREAM_STEPS_PER_SECOND === Number.POSITIVE_INFINITY && 'the app streams with every frame',
-}, async (t) => {
-  const stepMs = 1000 / STREAM_STEPS_PER_SECOND;
+test('a reply streaming on a 165 Hz screen changes at most once a step of the clock, its fades with it', async (t) => {
+  const stepped = Number.isFinite(STREAM_STEPS_PER_SECOND);
+  const stepMs = 1000 / (stepped ? STREAM_STEPS_PER_SECOND : 165);
   let now = 5_000;
   let ids = 0;
   let queue = new Map();
@@ -168,10 +167,14 @@ test('a reply streaming on a 165 Hz screen changes only on the clock, its fades 
     if (painted !== shown) changedAt.push(now);
     shown = painted;
   }
-  const steps = changedAt.filter((at) => at > 5_200).map((at) => Math.floor(at / stepMs));
+  const steps = changedAt.filter((at) => at > 5_200).map((at) => Math.floor(at / stepMs + 1e-6));
   assert.ok(steps.length > 15, `it streams (${steps.length})`);
   assert.equal(new Set(steps).size, steps.length, `one change a step: ${steps}`);
   const fade = [...host.querySelectorAll('[data-stream-fade]')].at(-1).style;
+  if (!stepped) {
+    assert.equal(fade.getPropertyValue('--mx-fade-ease'), '', 'the plain fade');
+    return;
+  }
   assert.match(fade.getPropertyValue('--mx-fade-ease'), /^linear\(/);
   const start = changedAt.map((at) => (at + Number.parseFloat(fade.getPropertyValue('--mx-fade-delay'))) / stepMs);
   assert.ok(

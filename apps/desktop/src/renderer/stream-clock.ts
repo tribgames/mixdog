@@ -1,6 +1,6 @@
 /** How often streamed text reveals and fades on a faster screen, each step a draw of the whole window (Infinity: with every
- *  frame, whatever the screen). */
-export const STREAM_STEPS_PER_SECOND = 60;
+ *  frame, whatever the screen). 60 draws a 165 Hz window a third less while a reply streams. */
+export const STREAM_STEPS_PER_SECOND = Number.POSITIVE_INFINITY;
 /** A screen is faster when its frames take less than this share of a step (for 60 steps, above 109 Hz: 100 Hz is not, 120 Hz
  *  is); on any other, text steps with every frame. */
 const FAST_FRAME_SHARE = 0.55;
