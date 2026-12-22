@@ -712,6 +712,7 @@ fn build(name: &'static str, rt: &'static str) -> io::Result<(Runtime, Arc<Atomi
             pause::point(|| format!("parked {rt}"));
             parks.store(false, SeqCst);
             released();
+            pause::point(|| format!("idle {rt}"));
         })
         .on_thread_unpark(move || {
             pause::point(|| format!("unparking {rt}"));
@@ -959,7 +960,8 @@ pub mod pause {
         RELEASED.notify_all();
     }
 
-    pub(crate) fn point(name: impl FnOnce() -> String) {
+    /// Stops the calling thread here while a test holds `name` ([`hold`]).
+    pub fn point(name: impl FnOnce() -> String) {
         if ARMED.load(SeqCst) == 0 {
             return;
         }

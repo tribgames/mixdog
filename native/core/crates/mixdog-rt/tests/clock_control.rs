@@ -161,10 +161,12 @@ enum Job {
     Cancelled,
 }
 
-/// A timer at 100 starts a lane job; the submitting task on RT-W awaits the job's result and then the task it spawned.
+/// A timer at 100 starts a lane job; the submitting task on RT-W awaits the job's result and then the task it spawned. The
+/// points in [`HOLD`] are armed just before it submits, and `job-submitted` is a point between its submit and its await.
 fn lane(tokens: LaneTokens, kind: Job) {
     drop(mixdog_rt::spawn("submitter", TaskClass::Work, async move {
         time::sleep(ms(100)).await;
+        hold_here();
         let cancel = CancellationToken::new();
         if kind == Job::Cancelled {
             cancel.cancel();
@@ -172,6 +174,7 @@ fn lane(tokens: LaneTokens, kind: Job) {
         let job = tokens
             .interactive_io
             .submit(&cancel, move |_| (kind == Job::Spawning).then(|| mixdog_rt::spawn("from-lane", TaskClass::Control, async { event("from-lane") })));
+        virtual_clock::pause::point(|| "job-submitted".to_owned());
         match job.expect("the lane takes the job").await {
             Ok(spawned) => {
                 if let Some(spawned) = spawned {
@@ -397,6 +400,15 @@ impl Core {
     /// The lines up to `line`.
     fn until_line(&self, line: &str) -> Vec<String> {
         self.until(line, |seen| seen == line).1
+    }
+
+    /// Both `points` held, in whichever order their threads reach them.
+    fn until_held(&self, points: [&str; 2]) {
+        let mut left = points.map(|point| format!("pause held {point}")).to_vec();
+        while !left.is_empty() {
+            let (line, _) = self.until(&left.join(" and "), |line| left.iter().any(|held| held == line));
+            left.retain(|held| *held != line);
+        }
     }
 
     /// The next `pause settle-waits <busy>` line's `<busy>`.
@@ -637,26 +649,44 @@ fn a_wake_from_a_thread_of_its_own_counts_from_its_push_on() {
 #[test]
 fn the_reviewers_interleaving() {
     // A job that wakes nothing but its waiter: no other runtime activity moves the epoch.
-    let (core, mut control, mut gates) = gated("lane-plain", &[], "");
+    let (core, mut control, mut gates) = gated("lane-plain", &[], "idle RT-W");
     gates.hold(&core, "lane-start");
     control.send("advance 100");
-    core.until_line("pause held lane-start");
+    // The job goes on only once RT-W has parked: a submitter still running takes the result without an unpark (the next test).
+    core.until_held(["lane-start", "idle RT-W"]);
+    // The settle reads the epoch anew after this report, so the read held below starts after RT-W's park moved it.
     core.settle_waits();
     gates.hold(&core, "settle-read-queues");
     core.until_line("pause held settle-read-queues");
     gates.hold(&core, "unparking RT-W");
     gates.hold(&core, "lane-released");
+    gates.release("idle RT-W");
     gates.release("lane-start");
-    let both = |line: &str| line == "pause held unparking RT-W" || line == "pause held lane-released";
-    let (first, _) = core.until("RT-W or the lane held", both);
-    let (second, _) = core.until("the other of RT-W and the lane held", both);
-    assert_ne!(first, second);
+    core.until_held(["unparking RT-W", "lane-released"]);
     // RT-W's queue holds the waiter, its flag is clear, and the lane has left the count: settle's read goes on.
     gates.release("settle-read-queues");
     assert_eq!(core.settle_waits(), "RT-W has 1 task(s) queued");
     control.unanswered("RT-W's unpark hook");
     gates.release("unparking RT-W");
     gates.release("lane-released");
+    assert_eq!(control.line("advance 100"), format!("now {}", WALL + 100));
+    assert!(control.wait(Duration::ZERO, "event job-result 100").is_some());
+}
+
+/// A job that ends before its submitter awaits it queues no waiter: RT-W takes the result without an unpark, and the advance
+/// answers only after that.
+#[test]
+fn an_advance_waits_for_a_submitter_whose_job_ended_before_it_was_awaited() {
+    let (core, mut control, mut gates) = gated("lane-plain", &[], "");
+    gates.hold(&core, "job-submitted");
+    gates.hold(&core, "lane-released");
+    control.send("advance 100");
+    core.until_held(["job-submitted", "lane-released"]);
+    gates.hold(&core, "unparking RT-W");
+    control.unanswered("the submitter");
+    gates.release("job-submitted");
+    let before = core.until_line("event job-result 100");
+    assert!(!before.iter().any(|line| line == "pause held unparking RT-W"), "RT-W unparked for the result: {before:?}");
     assert_eq!(control.line("advance 100"), format!("now {}", WALL + 100));
     assert!(control.wait(Duration::ZERO, "event job-result 100").is_some());
 }
