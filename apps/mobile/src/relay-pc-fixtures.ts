@@ -2,6 +2,7 @@
 // The PC end of a phone's transport session over the relay, for tests: it speaks the real E2EE channel and the transport's binary
 // records and controls over each relay socket the phone dials (docs/remote-transport.md §5 "Resume").
 import assert from 'node:assert/strict';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
   acceptRelayE2EEClientHello,
   answerRelayE2EEResume,
@@ -32,8 +33,56 @@ import {
 } from '../../desktop/src/shared/remote-transport.ts';
 import type { RelaySocket } from './relay-connector.ts';
 
+/** Web Crypto calls under way. They run on the thread pool and take real time, which a test that moves the page's clock itself knows
+ *  nothing of. */
+let ciphering = 0;
+const subtle = globalThis.crypto.subtle as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+for (const name of [
+  'decrypt',
+  'deriveBits',
+  'deriveKey',
+  'digest',
+  'encrypt',
+  'exportKey',
+  'generateKey',
+  'importKey',
+  'sign',
+  'verify',
+]) {
+  const native = subtle[name]!.bind(subtle);
+  subtle[name] = async (...args) => {
+    ciphering += 1;
+    try {
+      return await native(...args);
+    } finally {
+      ciphering -= 1;
+    }
+  };
+}
+
+/** Compression, which Node hands to the thread pool too, done in place. */
+const inPlace = (work: (bytes: Uint8Array) => Uint8Array) =>
+  class {
+    readonly readable: ReadableStream<Uint8Array>;
+    readonly writable: WritableStream<Uint8Array>;
+    constructor() {
+      const chunks: Uint8Array[] = [];
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk) => void chunks.push(chunk),
+        flush: (controller) => controller.enqueue(new Uint8Array(work(Buffer.concat(chunks)))),
+      });
+      this.readable = readable;
+      this.writable = writable;
+    }
+  };
+Object.assign(globalThis, { CompressionStream: inPlace(deflateRawSync), DecompressionStream: inPlace(inflateRawSync) });
+
+/** Settles once nothing is left to do but wait for a clock or the network: no cipher under way, and turns that started none. */
 export async function settle(): Promise<void> {
-  for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r));
+  for (let idle = 0; idle < 5; ) {
+    await new Promise((resolve) => setImmediate(resolve));
+    idle = ciphering === 0 ? idle + 1 : 0;
+  }
 }
 
 export class Socket implements RelaySocket {

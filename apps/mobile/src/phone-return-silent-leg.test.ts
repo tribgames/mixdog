@@ -15,7 +15,7 @@ import {
   page,
   resetPage,
 } from './phone-boot-fixtures.ts';
-import { pc, type Socket } from './relay-pc-fixtures.ts';
+import { pc, settle, type Socket } from './relay-pc-fixtures.ts';
 
 const PC_KEEPS_MS = 600_000;
 const FINGERPRINT = Array.from({ length: 32 }, (_, i) => (i + 16).toString(16).toUpperCase()).join(':');
@@ -105,7 +105,7 @@ test('back after the PC let its session go, on a leg that dies under the restore
   /** The leg under the restore: what the core answers from here on is lost with it. */
   let dead = false;
   const turn = async (): Promise<void> => {
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     while (at.answered < at.far.delivered.length) {
       const asked = at.far.delivered[at.answered++] as Asked;
       for (const frame of answersOf(asked, at.seq)) {
@@ -132,7 +132,11 @@ test('back after the PC let its session go, on a leg that dies under the restore
   const pass = async (ms: number): Promise<void> => {
     for (let rest = ms; rest > 0; rest -= 250) {
       move(250);
-      for (let i = 0; i < 20; i += 1) await turn();
+      // What the turn answered is taken in the next.
+      for (let before = -1; before !== at.answered; ) {
+        before = at.answered;
+        await turn();
+      }
     }
   };
   const asked = (method: string): number =>
@@ -240,9 +244,11 @@ async function pacedPage(t: test.TestContext) {
   const sockets: Socket[] = [];
   let rate = FAST_BYTES_PER_SECOND;
   let answered = 0;
+  /** All that can happen at this moment of the page's clock. */
   const turn = async (): Promise<void> => {
     await far.flow();
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
+    if (answered === far.delivered.length) return;
     while (answered < far.delivered.length) {
       const asked = far.delivered[answered++] as Asked & { params?: { threadId?: string } };
       const frames =
@@ -251,13 +257,14 @@ async function pacedPage(t: test.TestContext) {
           : answersOf(asked, 20, asked.params?.threadId);
       for (const frame of frames) await far.send(far.leg(), frame);
     }
+    await turn();
   };
   const pass = async (ms: number, done: () => boolean = () => false): Promise<number> => {
     let passed = 0;
     for (; passed < ms && !done(); passed += 250) {
       mono += 250;
       t.mock.timers.tick(250);
-      for (let i = 0; i < 40; i += 1) await turn();
+      await turn();
     }
     return passed;
   };
