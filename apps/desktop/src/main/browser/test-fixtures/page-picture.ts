@@ -30,8 +30,8 @@ const TAKEN_MS = 1_800;
 
 const PAGES: Record<string, (port: number) => string> = {
   '/hanging': () => '<iframe src="/never"></iframe>',
-  '/password': (port) => `<iframe src="http://localhost:${port}/filled"></iframe>`,
-  '/filled': () => '<input type="password" value="secret">',
+  '/password': (port) => `<iframe src="http://localhost:${port}/filled"></iframe><script src="/after-field"></script>`,
+  '/filled': () => '<input type="password" value="secret"><img src="/field-there">',
   '/sandboxed': () => `<iframe sandbox srcdoc='<input type="password" value="secret">'></iframe>`,
   '/typed': () => '<input id="user">',
   '/untyped': () => '<input id="user">',
@@ -56,9 +56,24 @@ const MOVED: Record<string, string> = {
   '/moved.ico': '/bitmaps.ico',
 };
 
+/** `/password` is still loading until its frame has the field: a picture taken before that shows none, and is kept. */
+let fieldThere = (): void => undefined;
+const field = new Promise<void>((resolve) => {
+  fieldThere = resolve;
+});
+
 const server = createServer((request, response) => {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname;
   if (path === '/never') return;
+  if (path === '/field-there') {
+    fieldThere();
+    response.writeHead(404).end();
+    return;
+  }
+  if (path === '/after-field') {
+    void field.then(() => response.setHeader('content-type', 'text/javascript').end());
+    return;
+  }
   if (path === '/missing.png') {
     response.writeHead(404).end();
     return;

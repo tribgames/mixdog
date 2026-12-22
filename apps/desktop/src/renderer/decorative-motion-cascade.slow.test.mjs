@@ -728,8 +728,9 @@ test('an icon that starts turning from rest starts at its resting pose, and noth
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     // Read in a frame: between two the browser only estimates its timeline, and the next frame can be stamped before that.
     const frameTime = () => new Promise((resolve) => requestAnimationFrame(() => resolve(document.timeline.currentTime)));
-    // A page reads its timeline in steps of 0.1 ms, a loop's own time exactly.
-    const CLOCK_STEP_MS = 0.1;
+    // The browser stamps a loop's start with the time of its own drawing frame, up to one frame before the one the page
+    // reads. The jump looked for, to the shared clock's pose, is the hundreds of milliseconds the page has run.
+    const FRAME_MS = 1000 / 60;
     const jumps = [];
     /** Five frames: the turn never gets further than the time since `from`, on top of the `turned` it had. */
     const watch = async (name, from, turned = 0) => {
@@ -738,7 +739,7 @@ test('an icon that starts turning from rest starts at its resting pose, and noth
         const [loop] = icon.getAnimations();
         const most = turned + document.timeline.currentTime - from;
         if (loop?.playState !== 'running') jumps.push(`${name}, frame ${shown}: does not turn`);
-        else if (loop.currentTime > most + CLOCK_STEP_MS)
+        else if (loop.currentTime > most + FRAME_MS)
           jumps.push(`${name}, frame ${shown}: at ${loop.currentTime}ms, not ${most}ms`);
       }
     };
