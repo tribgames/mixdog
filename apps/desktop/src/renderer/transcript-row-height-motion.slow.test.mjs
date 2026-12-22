@@ -405,7 +405,8 @@ const turn = (n, calls) => [
 ];
 const history = (turns, calls) => Array.from({ length: turns }, (_, n) => turn(n + 1, calls)).flat();
 
-/** Every frame of a motion from `from`: the box where the curve puts it until it rests at `to`. */
+/** Every frame of a motion from `from`: the box where the curve puts it until it rests at `to`. Each seat that moves is
+ *  a whole number of device pixels tall, at most half a one off the curve, and up to two move at once. */
 function assertEased(run, from, to, label) {
   assert.ok(
     run.frames.some((frame) => frame.box > Math.min(from, to) + 1 && frame.box < Math.max(from, to) - 1),
@@ -413,7 +414,7 @@ function assertEased(run, from, to, label) {
   );
   for (const [at, frame] of run.frames.entries()) {
     const expected = easedAt(from, to, frame.at - run.startedAt);
-    assert.ok(Math.abs(frame.box - expected) < 0.5, `${label}: frame ${at} box ${frame.box}, curve ${expected}`);
+    assert.ok(Math.abs(frame.box - expected) <= 1, `${label}: frame ${at} box ${frame.box}, curve ${expected}`);
   }
 }
 const assertJudged = (run, label) => {

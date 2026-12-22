@@ -176,13 +176,13 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* Both band texts are 24px boxes with centred content, the same construction
-   the settled footer uses — equal baseline offsets, so baseline alignment puts
-   the verb and the readout on one line without lifting either off the row's
-   centre. */
+/* Both band texts are one line box centred in the 24px row, the same line box
+   the settled status (.turn-status) has: a taller one centres its glyphs a
+   fraction apart at 125%/175% and on a phone, and the text hopped by it as the
+   turn settled. */
 .live-activity-status > [data-component="text-shimmer"],
 .live-activity-meta {
-  min-height: 24px;
+  line-height: var(--mx-line-ui);
 }
 .live-activity-meta::before,
 .live-activity-quiet::before {
@@ -195,7 +195,6 @@
    meta only shrinks once they are gone, and loses its tail before its start. */
 .live-activity-status > [data-component="text-shimmer"] {
   flex: 0 1 auto;
-  line-height: 24px;
 }
 /* Block spans, so the verb ellipsizes (the glint's copy does in its own box). */
 .live-activity-status > [data-component="text-shimmer"],
@@ -210,7 +209,6 @@
 .live-activity-meta {
   flex: 0 0.001 auto;
   display: block;
-  line-height: 24px;
   overflow: hidden;
   text-overflow: ellipsis;
 }

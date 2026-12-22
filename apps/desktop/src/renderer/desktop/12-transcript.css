@@ -362,6 +362,10 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-tag="Thinking"] {
   flex: none;
 }
+/* Nothing runs: the row keeps the band's room for the turn about to start. */
+.transcript-virtual-row-content[data-band-idle="true"] {
+  visibility: hidden;
+}
 .transcript-virtual-row:has(.live-activity-reasoning) {
   overflow: visible;
   z-index: 2;
@@ -655,6 +659,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* A user prompt carries NO footer (see TranscriptView): the clock + copy row
    below the bubble is gone, so no .message-meta-line grammar lives here. */
 .response-footer {
+  /* The list moves it down by the part of a device pixel its reply ends short of one (transcript-list-geometry.ts). */
+  position: relative;
   min-height: 24px;
   display: flex;
   flex-wrap: nowrap;

@@ -9,6 +9,7 @@ import {
   type Ref,
 } from 'react';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
+import { laidOutLength, roundToDevicePixel } from './transcript-list-geometry';
 
 /** One box's step in a frame, as the list holding it is told. */
 export interface HeightMotionStep {
@@ -196,8 +197,13 @@ function step(now: number): void {
       motion.shown = target;
       landed.push(motion);
     } else {
-      motion.shown = motion.from + (target - motion.from) * ease(progress);
-      box.style.height = `${motion.shown}px`;
+      // A whole number of device pixels short of where it lands: the scroll offset that follows it moves by whole ones, so
+      // what stands under the box keeps its place on every frame, the landing one too.
+      // Rounding never takes it past where it started: it would first move away from where it lands.
+      const { from } = motion;
+      const at = target - roundToDevicePixel((target - from) * (1 - ease(progress)));
+      motion.shown = target < from ? Math.min(from, at) : Math.max(from, at);
+      box.style.height = `${laidOutLength(motion.shown)}px`;
       view = box.ownerDocument.defaultView;
     }
     if (motion.host) {

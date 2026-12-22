@@ -116,6 +116,7 @@ export function renderFlowRow(
       data-divider-step={dividerStep ? 'true' : undefined}
       data-divider-gap={dividerGap ? 'true' : undefined}
       data-blank={blank ? 'true' : undefined}
+      data-band-idle={row._tag === 'Thinking' && !row.active ? 'true' : undefined}
       data-variant={variant || undefined}
     >
       <MarkdownParseOffscreenContext.Provider value={parseMode}>

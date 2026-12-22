@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { deliveryUncertain, itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
 import { noteTurnRowsReveal, turnCardsRevealed, turnOf } from './conversation-turn-index';
 import type { TranscriptItem } from './desktop-types';
 import { isRoomTypingItem } from './agent-chat-place';
@@ -11,6 +11,7 @@ import {
   closingEnd,
   createSettledProjector,
   endBeforeTrailingReports,
+  standingBand,
   type TranscriptRowModel,
 } from './transcript-rows';
 import {
@@ -157,6 +158,25 @@ function visibleTailEnd(items: readonly TranscriptItem[], room: boolean, arrivin
 
 /** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
+
+/** How long the band's room outlasts a turn that ends with a message waiting. The core starts the next turn once the end is
+ *  stored, and the end is published before that start: a room gone meanwhile drops the message by its height and raises it
+ *  again. Nothing the core publishes says that start is coming (an update it waits for, a lost connection or a closed
+ *  session leaves the message waiting), so the room is kept for this long and no longer, and no line stands in it. */
+const NEXT_TURN_ROOM_MS = 1_000;
+
+function useNextTurnRoom(waits: boolean): boolean {
+  const [spent, setSpent] = useState(false);
+  useEffect(() => {
+    if (!waits) {
+      setSpent(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setSpent(true), NEXT_TURN_ROOM_MS);
+    return () => clearTimeout(timer);
+  }, [waits]);
+  return waits && !spent;
+}
 
 export function useTranscriptRows({
   identity,
@@ -417,6 +437,7 @@ export function useTranscriptRows({
     trailingDividerId !== null &&
     commandBaseline !== null &&
     trailingDividerId !== commandBaseline.divider;
+  const shownRows = useRef<readonly TranscriptRowModel[] | undefined>(undefined);
   const thinking = Boolean(
     (busy && !turnSettled) ||
       endFooterHeld ||
@@ -429,7 +450,11 @@ export function useTranscriptRows({
       steerItems?.some((item) => item.steer === 'sending')
   );
   const opening = thinking && turnPastEnd;
-  const shownRows = useRef<readonly TranscriptRowModel[] | undefined>(undefined);
+  const bandRoom = useNextTurnRoom(
+    !thinking &&
+      standingBand(identity, shownRows.current?.at(-1)) !== undefined &&
+      Boolean(steerItems?.some((item) => item.steer === 'pending' && !deliveryUncertain(item)))
+  );
   const transcriptRows = useMemo(() => {
     const rows = appendLiveTranscriptRows({
       sessionKey: identity,
@@ -440,7 +465,9 @@ export function useTranscriptRows({
       callsAfterLive,
       afterLiveTurnKeys,
       thinking,
+      room: bandRoom,
       opening,
+      closing: closingRowStreaming,
       turnRunning: Boolean(busy),
       prior: shownRows.current,
     });
@@ -454,7 +481,9 @@ export function useTranscriptRows({
     steerItems,
     busy,
     thinking,
+    bandRoom,
     opening,
+    closingRowStreaming,
     liveItem,
     callsAfterLive,
     afterLiveTurnKeys,

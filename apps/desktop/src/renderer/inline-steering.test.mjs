@@ -283,7 +283,7 @@ test('a refused start takes the bubble and its band back out; the transcript is 
   assert.deepEqual(pane.shape(), before, 'no bubble, no band: the core shows no row for a refused start');
 });
 
-test('a queued send stays one bubble through its drain and gets the band with its own turn', async (t) => {
+test('a queued send stays one bubble through its drain, and the band keeps its room from the turn it waited for to its own', async (t) => {
   const running = [prompt, { kind: 'assistant', id: 'a0', text: 'Working on it' }];
   const pane = await mountSendPane(t, { queuedAtSubmit: true });
   await pane.show({ settledItems: running, busy: true });
@@ -304,12 +304,50 @@ test('a queued send stays one bubble through its drain and gets the band with it
   const ended = [...running, { kind: 'turndone', id: 'd0' }];
   await pane.show({ settledItems: ended, queued: [entry] });
   assert.equal(pane.bubble('sub-1')?.key, key);
-  assert.equal(pane.banded(), false, 'an idle session states no running turn');
+  assert.equal(pane.banded(), true, 'the core starts the waiting message next: the band keeps its room');
+  assert.equal(pane.view.rows.at(-1).active, false, 'nothing runs meanwhile: no line stands in it');
   // The drain publishes dequeue, durable row, and turn start in one state.
   await pane.show({ settledItems: [...ended, sentRow], busy: true });
   assert.equal(pane.bubble('sub-1')?.key, key, 'the durable row lands where the bubble stood');
   assert.equal(pane.bubble('sub-1').item.pending, undefined);
-  assert.ok(pane.banded(), 'the running turn brings the band');
+  assert.equal(pane.view.rows.at(-1).active, true, 'the running turn brings the band');
+});
+
+test('a waiting message no turn takes (an update holds the queue, the core is gone) keeps the band its room for a second, without a line', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const running = [prompt, { kind: 'assistant', id: 'a0', text: 'Working on it' }];
+  const ended = [...running, { kind: 'turndone', id: 'd0' }];
+  const entry = { id: 'sub-1', displayText: 'next step', submittedAt: 5 };
+  const pane = await mountSendPane(t);
+  const band = () => (pane.banded() ? pane.view.rows.at(-1).active : null);
+  for (const run of ['first', 'second']) {
+    await pane.show({ settledItems: running, busy: true, queued: [entry] });
+    assert.equal(band(), true, `${run} run: the turn runs`);
+    await pane.show({ settledItems: ended, queued: [entry] });
+    assert.equal(band(), false, `${run} run: room, no line`);
+    await act(async () => t.mock.timers.tick(900));
+    await pane.show({ settledItems: ended, queued: [entry] });
+    assert.equal(band(), false, `${run} run: a state told again does not prolong it`);
+    await act(async () => t.mock.timers.tick(100));
+    assert.equal(band(), null, `${run} run: the room is let go`);
+    await pane.show({ settledItems: ended, queued: [entry] });
+    assert.equal(band(), null, `${run} run: and stays gone`);
+  }
+});
+
+test('a message waiting in an idle session brings no band of its own, and one taken back takes the band that stood', async (t) => {
+  const running = [prompt, { kind: 'assistant', id: 'a0', text: 'Working on it' }];
+  const ended = [...running, { kind: 'turndone', id: 'd0' }];
+  const entry = { id: 'sub-1', displayText: 'next step', submittedAt: 5 };
+  const opened = await mountSendPane(t);
+  await opened.show({ settledItems: ended, queued: [entry] });
+  assert.ok(opened.bubble('sub-1'), 'the waiting message shows');
+  assert.equal(opened.banded(), false, 'no turn ran here');
+  await opened.show({ settledItems: running, busy: true, queued: [entry] });
+  await opened.show({ settledItems: ended, queued: [entry] });
+  assert.equal(opened.banded(), true);
+  await opened.show({ settledItems: ended });
+  assert.equal(opened.banded(), false, 'nothing runs next');
 });
 
 test('a message the running turn took in stops waiting with the row that carries its submission id', async (t) => {

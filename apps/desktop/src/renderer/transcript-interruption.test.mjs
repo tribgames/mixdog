@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { carriedFrom } from './list-carry.ts';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
 
 function project(text) {
@@ -94,4 +95,28 @@ test('a failed turn keeps earlier statusdone rows instead of swallowing them whe
   );
   assert.equal(afterRows.at(-1)?._tag, 'Error');
   assert.ok(afterRows.length >= beforeRows.length, 'row count does not drop when failure lands');
+});
+
+test('the row a stopped or failed turn ends in waits while its reply is still being drawn', () => {
+  for (const status of ['cancelled', 'failed']) {
+    const settled = projectSettledTranscriptRows({
+      sessionKey: 'session',
+      items: [
+        { kind: 'user', id: 'u1', text: 'hello' },
+        { kind: 'assistant', id: 'a1', text: 'an answer' },
+        { kind: 'turndone', id: 'd1', status },
+      ],
+      turnKeys: ['turn', 'turn', 'turn'],
+      failedTurns: new Set(status === 'failed' ? ['turn'] : []),
+    });
+    const drawing = appendLiveTranscriptRows({ sessionKey: 'session', settled, thinking: true, closing: true });
+    assert.deepEqual(
+      drawing.map((row) => row._tag),
+      [...settled.rows.slice(0, -1).map((row) => row._tag), 'Thinking'],
+      `${status}: the band stands alone`
+    );
+    const drawn = appendLiveTranscriptRows({ sessionKey: 'session', settled, prior: drawing });
+    assert.deepEqual(drawn, settled.rows, `${status}: its end takes the band's place`);
+    assert.equal(carriedFrom(drawn)?.kept, drawing.length - 1, `${status}: only the end is new`);
+  }
 });

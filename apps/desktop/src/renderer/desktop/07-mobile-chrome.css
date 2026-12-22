@@ -1826,6 +1826,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-band-seat="tr
 html[data-mixdog-mobile-tabs] .markdown-code > header {
   min-height: var(--mx-touch-fixed-main);
 }
+/* The settled status centres in that taller slot: the working line stands on the same line. Its reasoning link keeps
+   its own place under it. */
+html[data-mixdog-mobile-tabs] .live-activity-slot[data-busy="true"] .live-activity-status {
+  margin-top: calc((var(--mx-touch-fixed-main) - 24px) / 2);
+}
 html[data-mixdog-mobile-tabs] .turn-review-action-slot {
   width: auto;
 }

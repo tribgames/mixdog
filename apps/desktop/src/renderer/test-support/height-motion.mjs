@@ -25,8 +25,10 @@ export function cssCubicBezier(x1, y1, x2, y2) {
 
 export const emphasized = cssCubicBezier(0.2, 0, 0, 1);
 
-/** Where a motion from `from` to `to` px puts a box at `elapsed` ms of the motion's clock. */
-export const easedAt = (from, to, elapsed) => from + (to - from) * emphasized(Math.min(1, elapsed / MOTION_MS));
+/** Where a motion from `from` to `to` px puts a box at `elapsed` ms of the motion's clock: what is left of it is a whole
+ *  number of device pixels, on a page with one to a CSS pixel. */
+export const easedAt = (from, to, elapsed) =>
+  to - Math.round((to - from) * (1 - emphasized(Math.min(1, elapsed / MOTION_MS))));
 
 export function installHeightMotion(window, boxHeight, { reduced = false } = {}) {
   const saved = {

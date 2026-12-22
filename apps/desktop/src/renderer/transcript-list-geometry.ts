@@ -1,8 +1,13 @@
+import { TRANSCRIPT_BAND_LEAD_PX } from './transcript-virtual-cache';
+
 function pixelRatio(): number {
   return typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
     ? window.devicePixelRatio
     : 1;
 }
+
+/** The share of a device pixel layout counts in; a length is cut down to a whole number of them. */
+const LAYOUT_UNIT = 1 / 64;
 
 /** `value` rounded to the nearest device-pixel boundary. */
 export function roundToDevicePixel(value: number): number {
@@ -14,10 +19,59 @@ export function roundToDevicePixel(value: number): number {
  *  following row cannot sit over a sub-pixel bottom hairline. */
 export function ceilRowHeight(height: number): number {
   if (!Number.isFinite(height) || height <= 0) return 0;
-  if (Number.isInteger(height)) return height;
   const dpr = pixelRatio();
-  const ceiled = Math.ceil(height * dpr - 1e-6) / dpr;
+  if (Number.isInteger(height * dpr)) return height;
+  const ceiled = Math.ceil(height * dpr - LAYOUT_UNIT / 2) / dpr;
   return Math.max(height, ceiled);
+}
+
+/** `value`, a size read back from layout or made of device pixels, as the length laid out at exactly it: as a decimal it
+ *  may fall a hair short, and be cut down to one layout unit less. */
+export function laidOutLength(value: number): number {
+  const dpr = pixelRatio();
+  return Number.isInteger(value) && Number.isInteger(dpr) ? value : value + LAYOUT_UNIT / 2 / dpr;
+}
+
+const FOOTER = '.response-footer';
+
+/** A row as laid out: its height, and `slot` (`footerSlot`). */
+export interface RowBox {
+  height: number;
+  slot: number;
+}
+
+export function rowBox(element: Element, height = element.getBoundingClientRect().height): RowBox {
+  return { height, slot: footerSlot(element) };
+}
+
+/** The height a turn's status line takes at the end of its reply's row, its lead included; 0 where the row has none. */
+function footerSlot(element: Element): number {
+  const height = element.querySelector(FOOTER)?.getBoundingClientRect().height ?? 0;
+  return height > 0 ? height + TRANSCRIPT_BAND_LEAD_PX : 0;
+}
+
+/** The whole device pixels a row `height` px tall takes. The status line it may end in (`slot`) counts by itself, as the
+ *  live band whose place it takes did in a row of its own: the turn ending moves nothing. */
+export function rowSize({ height, slot }: RowBox): number {
+  return slot > 0 && height > slot ? ceilRowHeight(height - slot) + ceilRowHeight(slot) : ceilRowHeight(height);
+}
+
+function setRoom(element: HTMLElement, side: 'marginBottom' | 'top', room: number): void {
+  const next = room * pixelRatio() < LAYOUT_UNIT / 2 ? 0 : laidOutLength(room);
+  if (Math.abs((Number.parseFloat(element.style[side]) || 0) - next) < LAYOUT_UNIT / 8) return;
+  element.style[side] = next > 0 ? `${next}px` : '';
+}
+
+/** Ends the row `element`, laid out as `box`, on a whole device pixel; the size it then takes, which the list's model holds
+ *  it at. A scroll offset is a whole number of them, so rows ending in between left a followed view a different fraction off
+ *  its end at every height: what stands under them moved up and down by it. The status line it ends in starts on one too. */
+export function endRowOnPixel(element: HTMLElement, box: RowBox): number {
+  const { height, slot } = box;
+  const size = rowSize(box);
+  setRoom(element, 'marginBottom', size - height);
+  const footer = slot > 0 && height > slot ? element.querySelector<HTMLElement>(FOOTER) : null;
+  if (footer) setRoom(footer, 'top', ceilRowHeight(height - slot) - (height - slot));
+  return size;
 }
 
 export function rememberRowHeight(element: HTMLElement, height: number): number {

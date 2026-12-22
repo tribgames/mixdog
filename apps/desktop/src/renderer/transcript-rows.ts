@@ -63,7 +63,8 @@ export type TranscriptRowModel =
       _tag: 'Thinking';
       key: string;
       turnKey: string;
-      active: true;
+      /** false: nothing runs, the row only keeps the band's room (use-conversation-rows.ts `useNextTurnRoom`). */
+      active: boolean;
     }
   | {
       _tag: 'Error';
@@ -918,13 +919,18 @@ export function appendLiveTranscriptRows({
   callsAfterLive = [],
   afterLiveTurnKeys,
   thinking = false,
+  room = false,
   opening = false,
+  closing = false,
   turnRunning = false,
   prior,
 }: {
   /** What runs has settled no row yet after a turn's end: its band and its arriving reply open a turn of their own
    *  instead of reopening the ended turn, whose footer and cards stand. */
   opening?: boolean;
+  /** The ended turn's last reply is still being drawn, its band under it: the row its end has of its own (a stop, a
+   *  failure) waits, and takes the band's place once the band goes. */
+  closing?: boolean;
   /** The rows this made last: a row that is the same again is that row, and the list says how many of its leading rows
    *  are the ones `prior` holds. */
   prior?: readonly TranscriptRowModel[];
@@ -940,6 +946,8 @@ export function appendLiveTranscriptRows({
   /** The turn key each of `callsAfterLive` settles under, by index. */
   afterLiveTurnKeys?: readonly string[];
   thinking?: boolean;
+  /** Nothing runs, and the band's row keeps its room for the turn about to start. */
+  room?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
 }): TranscriptRowModel[] {
@@ -953,6 +961,8 @@ export function appendLiveTranscriptRows({
     priorRowKey: (key) => settled.hasRowKey(key),
   };
   const itemCount = settled.itemCount;
+  const waits = closing && endsTurnAlone(builder.rows.at(-1)) ? builder.rows.length - 1 : -1;
+  if (waits >= 0) builder.rows.pop();
   pendingItems.forEach((item, index) => {
     pushBuilderItem(builder, sessionKey, item, itemCount + index, `pending:${String(item.id ?? index)}`);
   });
@@ -996,21 +1006,23 @@ export function appendLiveTranscriptRows({
   const optimisticSubmission = pendingItems.some(
     (item) => item?.kind === 'user' && item.pending === true && !settled.hasSettledItem(item.id)
   );
-  if (thinking || optimisticSubmission) {
+  if (thinking || optimisticSubmission || room) {
     pushThinkingRow(
       builder,
       sessionKey,
       steerItems.length ? builder.currentTurnKey : activeTurnKey,
+      thinking || optimisticSubmission,
       prior?.at(-1),
       steerItems.length && opening ? builder.currentTurnKey : runTurnKey(builder.rows, activeTurnKey)
     );
   }
-  settledUnder.set(builder.rows, { rows: settled.rows, opened });
+  settledUnder.set(builder.rows, { rows: settled.rows, opened, waits });
   const under = prior ? settledUnder.get(prior) : undefined;
   if (prior && under) {
-    // The settled rows both lists begin with, less the group either shows open in place of its settled row.
+    // The settled rows both lists begin with, less the group either shows open in place of its settled row and the end
+    // either leaves out.
     let kept = Math.min(keptFrom(settled.rows, under.rows), settled.rows.length, under.rows.length);
-    for (const at of [opened, under.opened]) {
+    for (const at of [opened, under.opened, waits, under.waits]) {
       if (at >= 0 && at < kept && builder.rows[at] !== prior[at]) kept = at;
     }
     noteCarried(builder.rows, prior, kept);
@@ -1018,11 +1030,17 @@ export function appendLiveTranscriptRows({
   return builder.rows;
 }
 
-/** The settled rows a live list was appended to, and the row it shows open (-1: none), by the list. */
+/** The settled rows a live list was appended to, the row it shows open and the end it leaves out (-1: none), by the
+ *  list. */
 const settledUnder = new WeakMap<
   readonly TranscriptRowModel[],
-  { rows: readonly TranscriptRowModel[]; opened: number }
+  { rows: readonly TranscriptRowModel[]; opened: number; waits: number }
 >();
+
+/** A turn's end in a row of its own, not folded into its reply. */
+function endsTurnAlone(row: TranscriptRowModel | undefined): boolean {
+  return row?._tag === 'Error' || (row?._tag === 'AssistantPart' && row.item.kind === 'turndone');
+}
 
 function pushLiveAssistantRow(
   builder: TranscriptRowBuilder,
@@ -1061,11 +1079,17 @@ function runTurnKey(rows: readonly TranscriptRowModel[], turnKey: string): strin
   return key;
 }
 
+/** The session's own band, where `last`, the row that ends a list, is one. */
+export function standingBand(sessionKey: string, last: TranscriptRowModel | undefined): TranscriptRowModel | undefined {
+  return last?._tag === 'Thinking' && last.key.startsWith(`${sessionKey}:thinking:`) ? last : undefined;
+}
+
 /** `held`: the row that ended the list made before. */
 function pushThinkingRow(
   builder: TranscriptRowBuilder,
   sessionKey: string,
   turnKey: string,
+  active: boolean,
   held?: TranscriptRowModel,
   /** The running turn the band stands for: its identity while messages queue under it and leave. */
   keyTurn = turnKey
@@ -1073,12 +1097,11 @@ function pushThinkingRow(
   beginBuilderTurn(builder, sessionKey, turnKey);
   // A band that stood in the list before is the same row for as long as one is shown: the turn it stands for is renamed
   // by its end, and passes to the turn that follows with no pause.
-  const stands = held?._tag === 'Thinking' && held.key.startsWith(`${sessionKey}:thinking:`);
-  const key = stands ? held.key : thinkingRowKey(sessionKey, keyTurn);
+  const key = standingBand(sessionKey, held)?.key ?? thinkingRowKey(sessionKey, keyTurn);
   builder.rows.push(
-    held?._tag === 'Thinking' && held.key === key && held.turnKey === turnKey
+    held?._tag === 'Thinking' && held.key === key && held.turnKey === turnKey && held.active === active
       ? held
-      : { _tag: 'Thinking', key, turnKey, active: true }
+      : { _tag: 'Thinking', key, turnKey, active }
   );
   builder.previousRowWasUser = false;
 }

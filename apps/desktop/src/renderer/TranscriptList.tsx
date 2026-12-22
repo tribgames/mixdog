@@ -25,7 +25,15 @@ import { END_TOLERANCE_PX } from './transcript-follow-rules';
 import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
 import type { MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { useTranscriptRowEstimates } from './transcript-list-estimates';
-import { ceilRowHeight, rememberRowHeight, transcriptThreadInset } from './transcript-list-geometry';
+import {
+  ceilRowHeight,
+  endRowOnPixel,
+  type RowBox,
+  rememberRowHeight,
+  rowBox,
+  rowSize,
+  transcriptThreadInset,
+} from './transcript-list-geometry';
 import { takeParkedGrowthAbove } from './markdown-block-parking';
 import {
   type HeightMotionHost,
@@ -239,6 +247,8 @@ export function TranscriptList({
   const lastPinTargetRef = useRef<number | null>(null);
   // The native offset the list last left the followed view at (null until it pins after follow begins).
   const endTopRef = useRef<number | null>(null);
+  // What that offset is the end of: the heights of the rows' space and of the viewport, and the end as it reads.
+  const endExtentRef = useRef({ space: 0, view: 0, end: 0 });
 
   const { setSelectionPin, selectionPinnedIndexes } = useSelectionPin(rowsRef);
   const activeIndexesRef = useActiveRowIndexes(rows);
@@ -331,6 +341,17 @@ export function TranscriptList({
     return scrollInsetRef.current;
   }, []);
 
+  // The spacers bring the rows, and the end of the scrolled content, to whole device pixels: the browser rounds that
+  // end to one, and an end halfway between two would go to either.
+  const topRoom = useCallback((win: FlowWindow): number => ceilRowHeight(model.topSpacerHeight(win.start)), [model]);
+  const bottomRoom = useCallback(
+    (win: FlowWindow): number => {
+      const inset = scrollInsetRef.current;
+      return ceilRowHeight(inset + model.bottomSpacerHeight(win.end, bottomInset.current)) - inset;
+    },
+    [model]
+  );
+
   // Capture a shrink clamp before a spacer grows in the same pass and hides `nativeTop === nativeMaxTop`.
   const noteScrollClamp = useCallback(() => {
     if (
@@ -356,8 +377,8 @@ export function TranscriptList({
     (win: FlowWindow = windowRef.current) => {
       const topEl = topSpacerRef.current;
       const bottomEl = bottomSpacerRef.current;
-      const topHeight = model.topSpacerHeight(win.start);
-      const bottomHeight = model.bottomSpacerHeight(win.end, bottomInset.current);
+      const topHeight = topRoom(win);
+      const bottomHeight = bottomRoom(win);
       const prevTop = topEl ? Number.parseFloat(topEl.style.height || '0') || 0 : 0;
       const prevBottom = bottomEl ? Number.parseFloat(bottomEl.style.height || '0') || 0 : 0;
       if ((topEl && topHeight > prevTop) || (bottomEl && bottomHeight > prevBottom)) {
@@ -390,7 +411,7 @@ export function TranscriptList({
         }
       }
     },
-    [model, noteScrollClamp]
+    [bottomRoom, model, noteScrollClamp, topRoom]
   );
 
   const motionHostRef = useRef<HeightMotionHost | null>(null);
@@ -479,21 +500,28 @@ export function TranscriptList({
       const win = windowRef.current;
       if (win.start < 0 || win.end < win.start) return false;
       const targets: { index: number; key: unknown; el: HTMLDivElement; trackStreaming: boolean }[] = [];
+      const easing: HTMLDivElement[] = [];
       for (let i = win.start; i <= win.end && i < currentRows.length; i += 1) {
         const row = currentRows[i];
         if (!row) continue;
         const trackStreaming = (row._tag === 'AssistantPart' && row.live) || streamingPeaksRef.current.has(row.key);
         if (onlyUnmeasured && !trackStreaming && exactRowHeightsRef.current.has(row.key)) continue;
-        if (easingRowsRef.current.has(row.key)) continue;
         const el = rowElementsRef.current.get(row.key);
         if (!el?.isConnected) continue;
-        targets.push({ index: i, key: row.key, el, trackStreaming });
+        if (easingRowsRef.current.has(row.key)) easing.push(el);
+        else targets.push({ index: i, key: row.key, el, trackStreaming });
       }
-      if (targets.length === 0) return false;
       for (const target of targets) {
         if (target.trackStreaming) syncStreamingShrinkHold(target.key, target.el);
       }
-      const measured: { index: number; key: unknown; el: HTMLDivElement; rectHeight: number; pending: boolean }[] = [];
+      const measured: {
+        index: number;
+        key: unknown;
+        el: HTMLDivElement;
+        box: RowBox;
+        pending: boolean;
+      }[] = [];
+      const eased = easing.map((el) => rowBox(el));
       for (const target of targets) {
         const rect = target.el.getBoundingClientRect();
         if (rect.width === 0 && rect.height === 0) continue;
@@ -501,10 +529,11 @@ export function TranscriptList({
           index: target.index,
           key: target.key,
           el: target.el,
-          rectHeight: rect.height,
+          box: rowBox(target.el, rect.height),
           pending: Boolean(target.el.querySelector('[data-transcript-pending]')),
         });
       }
+      for (const [at, el] of easing.entries()) endRowOnPixel(el, eased[at]);
       let changed = false;
       for (const entry of measured) {
         if (entry.pending) {
@@ -516,8 +545,8 @@ export function TranscriptList({
           }
           continue;
         }
-        exactRowHeightsRef.current.set(entry.key, entry.rectHeight);
-        const height = ceilRowHeight(entry.rectHeight);
+        exactRowHeightsRef.current.set(entry.key, entry.box.height);
+        const height = endRowOnPixel(entry.el, entry.box);
         rememberRowHeight(entry.el, height);
         if (model.setMeasuredSize(entry.key, height)) changed = true;
         learnRowSizeAt(entry.el, entry.index, height);
@@ -525,6 +554,41 @@ export function TranscriptList({
       return changed;
     },
     [learnRowSizeAt, model, streamingPeaksRef, syncStreamingShrinkHold]
+  );
+
+  // The rows whose content just changed end on whole device pixels, on the page and in the model, and a streaming one's floor
+  // rises with it, before the end is pinned or the reader's place kept: their resize then finds nothing left to write, and
+  // one too small for the observer to tell is not missed. Only the rows are read, none of what they hold: a row that ends in
+  // a status line waits for its resize, and one taller than its floor is as tall as its content. True when the model changed.
+  const sizeChangedRows = useCallback(
+    (records: readonly MutationRecord[]): boolean => {
+      const changed = new Map<HTMLDivElement, { key: unknown; height: number; grew: boolean }>();
+      const seen = new Set<Element>();
+      for (const { target } of records) {
+        const from = target.nodeType === 1 ? (target as Element) : target.parentElement;
+        const el = from?.closest<HTMLDivElement>('.transcript-virtual-row');
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        const row = rowsRef.current[Number(el.dataset.index)];
+        if (!row || rowElementsRef.current.get(row.key) !== el || easingRowsRef.current.has(row.key)) continue;
+        if (el.dataset.pinnedOutside === 'true') continue;
+        if (el.querySelector('[data-transcript-pending], .response-footer')) continue;
+        const { height } = el.getBoundingClientRect();
+        const streams = (row._tag === 'AssistantPart' && row.live) || streamingPeaksRef.current.has(row.key);
+        changed.set(el, { key: row.key, height, grew: streams && height > (Number.parseFloat(el.style.minHeight) || 0) });
+      }
+      let resized = false;
+      for (const [el, { key, height, grew }] of changed) {
+        if (height <= 0) continue;
+        exactRowHeightsRef.current.set(key, height);
+        const size = endRowOnPixel(el, { height, slot: 0 });
+        rememberRowHeight(el, size);
+        if (model.setMeasuredSize(key, size)) resized = true;
+        if (grew) syncStreamingShrinkHold(key, el, height, true);
+      }
+      return resized;
+    },
+    [model, streamingPeaksRef, syncStreamingShrinkHold]
   );
 
   const cancelEndPin = useCallback(() => {
@@ -592,8 +656,23 @@ export function TranscriptList({
       }
       const yields = pinTarget !== settledMaxTop;
       lastPinTargetRef.current = pinTarget;
-      if (Math.abs(before - pinTarget) >= 0.5) {
+      if (yields) {
         element.scrollTop = pinTarget;
+      } else {
+        // The end reads in whole CSS pixels and lies on a device pixel, up to one of either away. A view not already left
+        // at the end of these heights is sent past it: the browser stops it at the end itself.
+        const space = spacer.current?.getBoundingClientRect().height ?? 0;
+        const view = element.getBoundingClientRect().height;
+        const extent = endExtentRef.current;
+        if (
+          before !== endTopRef.current ||
+          space !== extent.space ||
+          view !== extent.view ||
+          settledMaxTop !== extent.end
+        ) {
+          element.scrollTop = element.scrollHeight;
+          endExtentRef.current = { space, view, end: settledMaxTop };
+        }
       }
       const landed = element.scrollTop;
       domTop.current = landed;
@@ -1477,7 +1556,7 @@ export function TranscriptList({
     }
     const element = viewport.current;
     const laidOut = Boolean(shownRef.current && laidOutRef.current && element?.isConnected);
-    const painted = new Map<unknown, number>();
+    const painted = new Map<unknown, RowBox>();
     let reading: {
       anchor: LiveAnchor;
       viewportEdge: number;
@@ -1488,7 +1567,9 @@ export function TranscriptList({
       logicalTop: number;
     } | null = null;
     if (laidOut && element) {
-      for (const [key, group] of groups) painted.set(key, group.el.getBoundingClientRect().height);
+      for (const [key, group] of groups) {
+        painted.set(key, rowBox(group.el));
+      }
       if (!followingRef.current && !pendingPlaceRef.current) {
         const anchor = anchorRef.current.find((candidate) => {
           const el = rowElementsRef.current.get(candidate.key);
@@ -1528,23 +1609,24 @@ export function TranscriptList({
       }
       if (boxes.size > 0) easingRowsRef.current.set(key, boxes);
       else easingRowsRef.current.delete(key);
-      const height = painted.get(key);
-      if (height === undefined) {
+      const paint = painted.get(key);
+      if (paint === undefined) {
         if (boxes.size === 0 && model.clearEasing(key)) changed = true;
         easingPaintedRef.current.delete(key);
         continue;
       }
+      const { height, slot } = paint;
+      const size = endRowOnPixel(group.el, paint);
       const before = easingPaintedRef.current.get(key) ?? exactRowHeightsRef.current.get(key) ?? height;
       if (Math.abs(height - before) >= 0.01) shifts.push({ index: group.index, delta: height - before });
       if (boxes.size > 0) {
         easingPaintedRef.current.set(key, height);
-        if (model.setEasingSize(key, ceilRowHeight(landingHeight(group, height)), height)) changed = true;
+        if (model.setEasingSize(key, rowSize({ height: landingHeight(group, height), slot }), size)) changed = true;
         continue;
       }
       easingPaintedRef.current.delete(key);
       model.clearEasing(key);
       exactRowHeightsRef.current.set(key, height);
-      const size = ceilRowHeight(height);
       rememberRowHeight(group.el, size);
       model.setMeasuredSize(key, size);
       learnRowSizeAt(group.el, group.index, size);
@@ -1658,6 +1740,7 @@ export function TranscriptList({
     pinEndNow,
     reconcileInitialWidthCache,
     releaseEndedStreamingFloors,
+    sizeChangedRows,
     syncDockInset,
     syncLayoutReadiness,
     syncStreamingShrinkHold,
@@ -1739,8 +1822,18 @@ export function TranscriptList({
           return;
         }
 
-        // The height a streaming row's content lays out at under its floor, from its own resize.
-        const contents = new Map<unknown, { el: HTMLDivElement; height: number | undefined }>();
+        // What each row that resized paints, read before anything is written: an entry's own size is cut to a coarser
+        // fraction than layout counts in, and a model told it could hold the row a device pixel under what it takes.
+        const painted = new Map<Element, RowBox>();
+        for (const { target } of entries) {
+          const row = target.classList.contains('transcript-virtual-row')
+            ? rowsRef.current[Number((target as HTMLElement).dataset.index)]
+            : undefined;
+          if (row && !easingRowsRef.current.has(row.key)) painted.set(target, rowBox(target));
+        }
+
+        // The height a streaming row's content lays out at under its floor.
+        const contents = new Map<unknown, { el: HTMLDivElement; height: number }>();
         let contentsSeen = 0;
         for (const entry of entries) {
           const target = entry.target as HTMLElement;
@@ -1748,8 +1841,7 @@ export function TranscriptList({
           const row = el ? rowsRef.current[Number(el.dataset.index)] : undefined;
           if (!el || !row || streamingContentRef.current.get(row.key) !== target) continue;
           contentsSeen += 1;
-          const box = entry.borderBoxSize?.[0];
-          contents.set(row.key, { el, height: box ? Number(box.blockSize) : undefined });
+          contents.set(row.key, { el, height: target.getBoundingClientRect().height });
         }
 
         // Batched row size updates (zero scrollTop writes inside this loop).
@@ -1776,14 +1868,12 @@ export function TranscriptList({
             ? h.syncStreamingShrinkHold(row.key, target, content?.height, true)
             : false;
           if (target.querySelector('[data-transcript-pending]')) continue;
-          const box = entry.borderBoxSize?.[0];
-          const observed = box && !holdAdjusted ? Number(box.blockSize) : target.getBoundingClientRect().height;
-          const inlineSize = box ? Number(box.inlineSize) : target.getBoundingClientRect().width;
-          if (!Number.isFinite(observed)) continue;
-          const collapsed = observed === 0 && inlineSize > 0;
-          if (observed > 0 || collapsed) {
-            exactRowHeightsRef.current.set(row.key, observed);
-            const height = ceilRowHeight(observed);
+          const paint = (!holdAdjusted && painted.get(target)) || rowBox(target);
+          const inlineSize = entry.borderBoxSize?.[0]?.inlineSize ?? target.getBoundingClientRect().width;
+          const collapsed = paint.height === 0 && inlineSize > 0;
+          if (paint.height > 0 || collapsed) {
+            exactRowHeightsRef.current.set(row.key, paint.height);
+            const height = endRowOnPixel(target, paint);
             rememberRowHeight(target, height);
             if (model.setMeasuredSize(row.key, height)) anyRowChanged = true;
             h.learnRowSizeAt(target, idx, height);
@@ -1917,13 +2007,14 @@ export function TranscriptList({
         if (!root.isConnected || lastHeightRef.current <= 0) return;
         if (followingRef.current) {
           if (heldEndRef.current) return;
-          // The end is put back before any later frame callback reads the view; the rows' sizes come from the resize
-          // that lays them out.
+          // The end is put back before any later frame callback reads the view.
           h.releaseEndedStreamingFloors();
-          h.pinEndNow();
-        } else {
-          h.compensateReadingAnchor();
         }
+        const resized = h.sizeChangedRows(records);
+        if (resized) h.applySpacers();
+        if (followingRef.current) h.pinEndNow();
+        else h.compensateReadingAnchor();
+        if (resized) h.commitWindowIfChanged(-1, true);
       });
     }
     const syncMutationObserver = () => {
@@ -2167,8 +2258,8 @@ export function TranscriptList({
   // rows never unmount/remount when crossing the overscan boundary.
   const mountedRows = mountedFlowRows(renderWindow, rows.length);
 
-  const topSpacerHeight = model.topSpacerHeight(renderWindow.start);
-  const bottomSpacerHeight = model.bottomSpacerHeight(renderWindow.end, bottomInset.current);
+  const topSpacerHeight = topRoom(renderWindow);
+  const bottomSpacerHeight = bottomRoom(renderWindow);
 
   const entryRows =
     !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;

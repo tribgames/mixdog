@@ -27,6 +27,7 @@ import {
 } from '../pane-layout';
 import { PaneSideDock } from '../pane-side-dock';
 import { setSessionPanelShown } from '../side-panel-preferences';
+import { installShellViewport } from '../shell-viewport';
 import { navigationKey } from '../text-format';
 import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../../shared/desktop-transcript-limits';
 import { desktopSessionState, sessionReducer, windowWant } from '../../../../../packages/protocol-client/src/index.ts';
@@ -443,13 +444,18 @@ const core = {
     const state = desktopSessionState(fold, []);
     return (state.items?.length ?? 0) + (state.transcriptViewItems?.length ?? 0);
   },
-  /** A prompt is stored as it is sent, and its turn runs. */
-  prompt(id) {
+  /** A prompt is stored as it is sent, and its turn runs. `sent`: the message the composer sent (`rig.onSubmit`). */
+  prompt(id, sent) {
     const t = thread(id);
     const n = ++t.turn;
     const record = `${id}-u${n}`;
     const item = stored(
-      { type: 'userMessage', id: record, content: [{ type: 'text', text: `Prompt ${n}: ${text(n, 2)}` }] },
+      {
+        type: 'userMessage',
+        id: record,
+        ...(sent ? { clientSubmissionId: sent.id, meta: { at: sent.at } } : {}),
+        content: [{ type: 'text', text: sent?.text ?? `Prompt ${n}: ${text(n, 2)}` }],
+      },
       record
     );
     store(t, { id: record, items: [item] });
@@ -511,11 +517,16 @@ const core = {
   /** The model's message carrying the started calls `callIds` is stored before any of them runs: one record whose calls
    *  are unanswered, as the core's window holds them (window.rs `open_call`: the provider id on `run.callId`, no `live`,
    *  no result), each with the id of the card it started as (`apply_provisional_tool_identities`), else `call:<callId>`.
-   *  `input(callId)`: each call's completed arguments. */
+   *  Text the message streamed before its calls is the record's first item. `input(callId)`: each call's completed
+   *  arguments. */
   commit(id, callIds, input = () => ({})) {
     const t = thread(id);
-    const record = `${id}-m${t.turn}`;
-    const items = callIds.map((callId) => {
+    const stem = `${id}-m${t.turn}`;
+    const earlier = t.records.filter((held) => held.id === stem || held.id.startsWith(`${stem}.`)).length;
+    const record = earlier ? `${stem}.${earlier}` : stem;
+    const said = t.live ? [stored({ type: 'agentMessage', id: t.live.id, text: t.live.text }, record)] : [];
+    t.live = null;
+    const calls = callIds.map((callId) => {
       const live = t.loose.find((held) => held.run?.callId === callId);
       const call = {
         type: 'toolCall',
@@ -525,16 +536,35 @@ const core = {
       };
       return stored({ ...call, run: { callId, count: 1, completedCount: 0 }, meta: {} }, record);
     });
+    const items = [...said, ...calls];
     t.loose = t.loose.filter((held) => !items.some((item) => item.id === held.id));
     store(t, { id: record, items });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
-  /** The reply starts streaming (a row no record holds). */
-  stream(id, delta = '', revisions) {
+  /** Committed call `callId` is answered: its record is told again with the result. */
+  answered(id, callId, { output = 'ok', error = false } = {}) {
+    const t = thread(id);
+    const at = t.records.findIndex((held) => held.items.some((item) => item.run?.callId === callId));
+    const items = t.records[at].items.map((item) =>
+      item.run?.callId === callId
+        ? {
+            ...item,
+            output,
+            run: { ...item.run, completedCount: 1 },
+            meta: { ...item.meta, status: error ? 'failed' : 'completed' },
+          }
+        : item
+    );
+    t.records[at] = { ...t.records[at], items };
+    tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'replace', unit: unitOf(t.records[at]) } }]);
+  },
+  /** The reply starts streaming (a row no record holds). `liveId`: the id it starts under, when the turn has said something
+   *  before it. */
+  stream(id, delta = '', revisions, liveId) {
     const t = thread(id);
     if (revisions) t.revisions = { ...t.revisions, ...revisions };
     if (!t.live) {
-      t.live = { id: `${id}-r${t.turn}`, text: '' };
+      t.live = { id: liveId ?? `${id}-r${t.turn}`, text: '' };
       tell(t, [
         'item/started',
         {
@@ -561,8 +591,8 @@ const core = {
   },
   /** The turn ends: its end is stored with the reply's record and the session goes idle.
    *  `changes: true` carries the sealed `TurnEndChanges` derived from `core.changes(checkpointId, ...)` in core shape;
-   *  an object passes explicit `TurnEndChanges` verbatim. */
-  end(id, { changes } = {}) {
+   *  an object passes explicit `TurnEndChanges` verbatim. `status`: how it ended (`cancelled`, `failed`). */
+  end(id, { changes, status = 'done' } = {}) {
     const t = thread(id);
     const record = t.records.at(-1);
     const reply = record.items.find((item) => item.type === 'agentMessage');
@@ -578,7 +608,7 @@ const core = {
       {
         type: 'turnEnd',
         id: endId,
-        status: 'done',
+        status,
         elapsedMs: 1200,
         ...(reply ? { finalAssistantId: reply.id } : {}),
         ...(resolvedChanges ? { changes: resolvedChanges } : {}),
@@ -641,6 +671,21 @@ const core = {
       .join('');
     sessionChanges.set(id, { files, patch });
   },
+  /** What the core publishes of the running turn beside its rows: its spinner, its reasoning (`thinking`). */
+  runtime(id, patch) {
+    const t = thread(id);
+    t.runtime = { ...t.runtime, ...patch };
+    tell(t, ['thread/runtime/updated', { value: t.runtime }]);
+  },
+  /** The messages waiting behind the running turn, in order: their texts, or what the composer sent (`rig.onSubmit`). */
+  queue(id, waiting) {
+    const t = thread(id);
+    t.queued = waiting.map((entry, at) => {
+      const sent = typeof entry === 'string' ? { id: `${id}-q${at}`, text: entry } : entry;
+      return { ...sent, submittedAt: sent.at, displayText: sent.text, mode: 'prompt', priority: 'next' };
+    });
+    tell(t, ['thread/queue/changed', { queued: t.queued }]);
+  },
   /** The session's step list: `done` of `total` steps completed, the next in progress. */
   todo(id, total, done) {
     const tasks = Array.from({ length: total }, (_, at) => ({
@@ -672,10 +717,26 @@ const core = {
     ];
     publish(t);
   },
-  answer(id) {
+  /** The request is off the session. `result`: a question's end as its call's record will say it, shown on the call until
+   *  that record lands (session-state.ts `HeldQuestion`). */
+  answer(id, result) {
     const t = thread(id);
+    const callId = t.requests.at(-1)?.params.card.toolCallId;
     t.requests = [];
+    if (result !== undefined && t.sub) t.sub.fold = { ...t.sub.fold, heldQuestions: [{ callId, result }] };
     publish(t);
+  },
+  /** A compaction is stored: its divider after the rows so far, which are read again, archived. */
+  compacted(id) {
+    const t = thread(id);
+    t.records = t.records.map((held) => ({
+      ...held,
+      items: held.items.map((item) => ({ ...item, meta: { ...item.meta, ext: { ...item.meta?.ext, archived: true } } })),
+    }));
+    const divider = `divider:${id}-k${++stamp}`;
+    store(t, { id: divider, items: [stored({ type: 'contextCompaction', id: divider }, divider)] });
+    tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
+    core.reread(id);
   },
 };
 
@@ -930,6 +991,8 @@ function sideDock(leaf, focused, presentedLeaf) {
   );
 }
 
+/** What a message sent from a pane's composer does (`rig.onSubmit`); accepted until a case says otherwise. */
+let submitted = async () => true;
 function conversationProps(selection, focused, visible, leafId) {
   const sessionId = selection.kind === 'session' ? selection.id : '';
   const draftKey = selection.kind === 'new' ? selection.draftId || 'default' : '';
@@ -942,7 +1005,7 @@ function conversationProps(selection, focused, visible, leafId) {
     reconcileOnMount: true,
     invokeResult: async (action) => action(),
     errors: [],
-    submit: async () => true,
+    submit: (content, options) => submitted(content, options),
     applySnapshot: noop,
     transitioning: false,
     composerFocusRequest: 0,
@@ -1413,6 +1476,11 @@ let panelHost = null;
 createRoot(document.getElementById('root')).render(<Workspace />);
 window.rig = {
   advance,
+  onSubmit(send) {
+    submitted = send;
+  },
+  /** The phone app's viewport variables, written as its boot writes them. */
+  phoneViewport: installShellViewport,
   /** The renderer's idle reclaim: every parsed reply and cached read it may drop is dropped. */
   reclaim: _runIdleReclaimForTest,
   /** No reply of a turn's changes is held: each card reads again. */

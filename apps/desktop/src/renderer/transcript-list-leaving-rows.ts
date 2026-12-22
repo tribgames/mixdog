@@ -1,17 +1,40 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { TranscriptRowModel } from './transcript-rows';
+import { flattenedToolActivityItems } from './transcript-tool-core';
 
 const NONE: ReadonlySet<unknown> = new Set();
 
 type Key = TranscriptRowModel['key'];
 type Leaving = ReadonlyMap<unknown, { row: TranscriptRowModel; under: readonly Key[] }>;
 
-/** A queued or steering prompt the turn takes away, or the gap it stood under: it eases shut where it stood instead of
- *  leaving in one step. */
-function leavesEased(rows: readonly TranscriptRowModel[], at: number, gone: (key: Key) => boolean): boolean {
-  const row = rows[at];
+/** The calls the rows show, by the id of the row each stands for. */
+const callIds = (rows: readonly TranscriptRowModel[]): string[] =>
+  rows.flatMap((row) =>
+    row._tag === 'ToolActivity' ? flattenedToolActivityItems(row.items).map((call) => String(call.rowId ?? call.id)) : []
+  );
+
+/** A tool row that goes with its calls: the model started them and withdrew them before any was committed. One whose
+ *  calls `rows` still shows only changed its row. */
+function withdrawn(row: TranscriptRowModel, rows: readonly TranscriptRowModel[]): boolean {
+  if (row._tag !== 'ToolActivity') return false;
+  if (!flattenedToolActivityItems(row.items).every((call) => call.provisional === true)) return false;
+  const shown = new Set(callIds(rows));
+  return !callIds([row]).some((id) => shown.has(id));
+}
+
+/** A queued or steering prompt the turn takes away, the gap it stood under, a withdrawn tool row, or the band's room no
+ *  turn came for: it eases shut where it stood instead of leaving in one step. */
+function leavesEased(
+  previous: readonly TranscriptRowModel[],
+  at: number,
+  rows: readonly TranscriptRowModel[],
+  gone: (key: Key) => boolean
+): boolean {
+  const row = previous[at];
   if (row?._tag === 'UserMessage') return Boolean(row.item.steer);
-  const next = rows[at + 1];
+  if (row?._tag === 'Thinking') return row.active === false;
+  if (row && withdrawn(row, rows)) return true;
+  const next = previous[at + 1];
   return row?._tag === 'TurnGap' && next?._tag === 'UserMessage' && Boolean(next.item.steer) && gone(next.key);
 }
 
@@ -22,7 +45,7 @@ function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly Tra
   const goneKey = (key: Key) => !keys.has(key);
   const next = new Map([...leaving].filter(([key]) => !keys.has(key)));
   for (const [at, row] of previous.entries()) {
-    if (keys.has(row.key) || !leavesEased(previous, at, goneKey)) continue;
+    if (keys.has(row.key) || !leavesEased(previous, at, rows, goneKey)) continue;
     const under: Key[] = [];
     for (let above = at - 1; above >= 0; above -= 1) {
       const key = previous[above]?.key as Key;
@@ -34,7 +57,7 @@ function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly Tra
   return next;
 }
 
-/** The rows to draw: `rows`, with each queued or steering prompt that has just left kept where it stood until its seat
+/** The rows to draw: `rows`, with each row that leaves eased (`leavesEased`) kept where it stood until its seat
  *  has eased shut (`leave` then lets it go). `leaving`: their keys, which the rows around them no longer stand against.
  *  Another session's rows keep none. */
 export function useLeavingRows(rows: readonly TranscriptRowModel[], sessionKey: string) {
