@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 
+import { IDLE_RELEASE_MS } from '../main/browser/tab-policy';
 import type { DesktopApi } from '../shared/contract';
 import { type VisualizePaneView, visualizeProblemLocation } from '../shared/visualize';
 import { visualizePaneMarks } from '../shared/visualize-annotations';
@@ -76,7 +77,8 @@ function problemOrigin(tab: VisualizeTab, problem: NonNullable<VisualizeTab['pro
 }
 
 /** How many tabs keep their page mounted: the shown one and the ones viewed
- *  just before it, so switching among them never reloads a page. */
+ *  just before it, so switching among them does not reload a page whose files
+ *  did not change (useKeptTabs says when one of them lets its page go). */
 export const VISUALIZE_KEPT_TABS = 4;
 
 /** The tabs to keep mounted: `shown` first, then the recently viewed ones. */
@@ -781,6 +783,7 @@ function VisualizeTabBody({
   live,
   waking,
   restingTabs,
+  unload,
   panelActive,
   solo,
   stacked,
@@ -800,6 +803,8 @@ function VisualizeTabBody({
   /** About to be shown: still under the shown body, drawing again. */
   waking: boolean;
   restingTabs: Set<string>;
+  /** Lets go of the pages of the tab (useKeptTabs). */
+  unload(id: string): void;
   panelActive: boolean;
   solo: number | null;
   stacked: boolean;
@@ -884,6 +889,16 @@ function VisualizeTabBody({
   // A paired device's frame loads before its page is read, and only its own pane learns when that page has painted.
   const kept = !live && !waking && !remoteSource;
   const { body, resting, onLoadCapture } = useBodyRest(shown.id, kept, shown.revision, restingTabs);
+  // A minimized window, or one behind another app's, still counts as showing its tab: it is what the user comes back to.
+  const onScreen = useSurfaceActive();
+  const seen = Boolean(remoteSource) || (live && onScreen);
+  useEffect(() => {
+    if (seen) return undefined;
+    const timer = setTimeout(() => {
+      if (!holdsCommentText(body.current)) unload(shown.id);
+    }, IDLE_RELEASE_MS);
+    return () => clearTimeout(timer);
+  }, [seen, shown.id, unload, body]);
   const attach = useCallback(
     (element: HTMLDivElement | null) => {
       body.current = element;
@@ -938,6 +953,7 @@ function VisualizeBodies({
   activeId,
   wakingId,
   restingTabs,
+  unload,
   panelActive,
   solo,
   stacked,
@@ -959,6 +975,7 @@ function VisualizeBodies({
   /** The tab about to be shown (useShownTab), or the shown one. */
   wakingId: string;
   restingTabs: Set<string>;
+  unload(id: string): void;
   panelActive: boolean;
   solo: number | null;
   stacked: boolean;
@@ -984,6 +1001,7 @@ function VisualizeBodies({
           live={shown.id === activeId}
           waking={shown.id === wakingId}
           restingTabs={restingTabs}
+          unload={unload}
           panelActive={panelActive}
           solo={solo}
           stacked={stacked}
@@ -1032,25 +1050,62 @@ function useShownTab(
   return waking && before ? before : wanted;
 }
 
-/** The shown tab and the last ones viewed before it, which stay mounted (hidden). */
-function useKeptTabs(tabs: VisualizeTab[], tabId: string): VisualizeTab[] {
-  const [recentTabs, setRecentTabs] = useState<string[]>([]);
+/** Whether a comment card open in `body` (each pane has its own) has text: it is kept nowhere else. */
+function holdsCommentText(body: HTMLElement | null): boolean {
+  const notes = body?.querySelectorAll<HTMLTextAreaElement>('.visualize-region-note textarea') ?? [];
+  return [...notes].some((note) => note.value.trim() !== '');
+}
+
+/** A recently viewed tab: its pages are at `revision`, or were when they were `unloaded`. */
+interface RecentTab {
+  id: string;
+  revision: number;
+  unloaded: boolean;
+}
+
+/** The shown tab and the last ones viewed before it, which stay mounted (hidden) until `unload`, or until their content
+ *  changes while they are not among `seen` (null: every tab counts as seen); being seen mounts them again. */
+function useKeptTabs(
+  tabs: VisualizeTab[],
+  tabId: string,
+  seen: readonly string[] | null,
+  body: HTMLElement | null
+): { keptTabs: VisualizeTab[]; unload(id: string): void } {
+  const [recentTabs, setRecentTabs] = useState<RecentTab[]>([]);
   const keptIds = visualizeKeptTabs(
     tabId,
-    recentTabs.filter((id) => tabs.some((candidate) => candidate.id === id))
+    recentTabs.map(({ id }) => id).filter((id) => tabs.some((candidate) => candidate.id === id))
   );
-  const keptKey = keptIds.join('\n');
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keptKey carries keptIds
-  useEffect(() => setRecentTabs(keptIds), [keptKey]);
+  const kept = keptIds.flatMap((id) =>
+    tabs
+      .filter((candidate) => candidate.id === id)
+      .map(({ revision, panes }): RecentTab => {
+        const before = recentTabs.find((recent) => recent.id === id);
+        if (!before || !seen || seen.includes(id)) return { id, revision, unloaded: false };
+        if (before.revision === revision) return before;
+        // The host waits for a static pane's report of each new render.
+        const reports = panes.some((pane) => pane.kind === 'inline');
+        return { id, revision, unloaded: !reports && !(id === tabId && holdsCommentText(body)) };
+      })
+  );
+  // Set while rendering: a page that goes never starts on its new revision.
+  if (JSON.stringify(kept) !== JSON.stringify(recentTabs)) setRecentTabs(kept);
+  const unload = useCallback(
+    (id: string) =>
+      setRecentTabs((current) => current.map((recent) => (recent.id === id ? { ...recent, unloaded: true } : recent))),
+    []
+  );
+  const loadedIds = kept.filter(({ unloaded }) => !unloaded).map(({ id }) => id);
   // Mount order, never the viewing or the state's order (an agent's reopen
   // moves its tab last): a moved iframe would reload.
   const mounted = useRef<string[]>([]);
-  const stay = mounted.current.filter((id) => keptIds.includes(id));
+  const stay = mounted.current.filter((id) => loadedIds.includes(id));
   mounted.current = [
     ...stay,
-    ...tabs.filter((candidate) => keptIds.includes(candidate.id) && !stay.includes(candidate.id)).map(({ id }) => id),
+    ...tabs.filter((candidate) => loadedIds.includes(candidate.id) && !stay.includes(candidate.id)).map(({ id }) => id),
   ];
-  return mounted.current.flatMap((id) => tabs.filter((candidate) => candidate.id === id));
+  const keptTabs = mounted.current.flatMap((id) => tabs.filter((candidate) => candidate.id === id));
+  return { keptTabs, unload };
 }
 
 /** Remembers whether the session's panel is on screen, and closes the panel
@@ -1127,7 +1182,9 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   const visiblePanes = solo === null ? paneCount : 1;
   const stacked = tab ? visualizePanesStacked(bodyWidth, visiblePanes) : false;
 
-  const keptTabs = useKeptTabs(state.tabs, tabId);
+  const onScreen = useSurfaceActive() && active;
+  const seenTabs = onScreen && !missing ? [tabId, wanted?.id ?? ''] : [];
+  const { keptTabs, unload } = useKeptTabs(state.tabs, tabId, remoteSource ? null : seenTabs, body);
 
   // Remote PDF / Office panes that fell back from rasterized page images to
   // Chromium's built-in viewer frame, keyed by session/tab/revision/pane.
@@ -1198,9 +1255,8 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
       onToggleProblems={toggleProblems}
     />
   );
-  const parentSurfaceActive = useSurfaceActive();
   return (
-    <SurfaceActiveContext.Provider value={parentSurfaceActive && active}>
+    <SurfaceActiveContext.Provider value={onScreen}>
       <section ref={setPanel} className="visualize-pane" aria-label={t('Visualize')} hidden={!active || undefined}>
         <DockHeaderRow
           className="session-diff-header"
@@ -1237,6 +1293,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             activeId={missing ? '' : tab.id}
             wakingId={wanted?.id ?? ''}
             restingTabs={restingTabs}
+            unload={unload}
             panelActive={active}
             solo={solo}
             stacked={stacked}

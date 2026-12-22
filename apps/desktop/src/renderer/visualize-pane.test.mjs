@@ -17,6 +17,8 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 };
 window.HTMLElement.prototype.scrollIntoView = () => {};
+window.HTMLElement.prototype.attachEvent = () => {};
+window.HTMLElement.prototype.detachEvent = () => {};
 globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
 globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
 window.mixdogDesktop = { visualizeCommand: async () => ({}) };
@@ -25,6 +27,10 @@ const { VisualizePane, visualizePaneTitle, visualizeKeptTabs, VISUALIZE_KEPT_TAB
   './VisualizePane.tsx'
 );
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
+const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = await import(
+  './visualize-feedback-store.ts'
+);
+const { IDLE_RELEASE_MS } = await import('../main/browser/tab-policy.ts');
 const { readZoomBarVisible, setZoomBarVisible } = await import('./zoom-bar-pref.ts');
 const { BrowserZoomPill } = await import('./BrowserZoomPill.tsx');
 
@@ -988,14 +994,16 @@ test('switching tabs keeps recent pages mounted (hidden), so switching back does
 });
 
 test('a kept page rests once it had time to paint, and wakes under the shown one before it is shown', async (t) => {
-  const page = (id, revision = 0) => ({
+  const page = (id) => ({
     id,
     label: `${id}.html`,
-    revision,
+    revision: 0,
     panes: [{ kind: 'html', label: `${id}.html`, target: `${id}.html`, url: `http://127.0.0.1:1/tok/${id}.html` }],
   });
-  const publish = (active, tabs = [page('r1'), page('r2')]) =>
-    act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
+  const publish = (active) =>
+    act(async () =>
+      applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [page('r1'), page('r2')], active } })
+    );
   await publish('r1');
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   t.after(() => delete document.hidden);
@@ -1027,20 +1035,14 @@ test('a kept page rests once it had time to paint, and wakes under the shown one
     await tick(1);
     assert.equal(kept('r1'), 'resting');
 
-    await publish('r2', [page('r1', 1), page('r2')]);
-    assert.equal(kept('r1'), '', 'a reload paints before it rests');
-    await load('r1');
-    await tick(VISUALIZE_REST_MS);
-    assert.equal(kept('r1'), 'resting');
-
-    await publish('r1', [page('r1', 1), page('r2')]);
+    await publish('r1');
     assert.deepEqual([kept('r1'), kept('r2')], ['', null], 'it wakes under the shown page');
     await frame();
     assert.deepEqual([kept('r1'), kept('r2')], ['', null], 'its first frame comes one after the wake');
     await frame();
     assert.deepEqual([kept('r1'), kept('r2')], [null, ''], 'then it is shown');
 
-    await publish('r2', [page('r1', 1), page('r2')]);
+    await publish('r2');
     assert.deepEqual([kept('r1'), kept('r2')], ['', null], 'a page not yet at rest shows at once');
   } finally {
     await act(async () => root.unmount());
@@ -1049,17 +1051,17 @@ test('a kept page rests once it had time to paint, and wakes under the shown one
 
 /** Two page tabs with the first kept behind the second, on a mocked clock. */
 async function keptPage(t) {
-  const page = (id) => ({
+  const page = (id, revision = 0) => ({
     id,
     label: `${id}.html`,
-    revision: 0,
+    revision,
     panes: [{ kind: 'html', label: `${id}.html`, target: `${id}.html`, url: `http://127.0.0.1:1/tok/${id}.html` }],
   });
-  const publish = (shown) =>
+  const publish = (shown, revision) =>
     act(async () =>
       applyVisualizeEvent({
         sessionId: 's1',
-        state: { sessionId: 's1', tabs: [page('q1'), page('q2')], active: shown },
+        state: { sessionId: 's1', tabs: [page('q1', revision), page('q2')], active: shown },
       })
     );
   await publish('q1');
@@ -1075,6 +1077,7 @@ async function keptPage(t) {
     publish,
     render,
     tick: (ms = VISUALIZE_REST_MS) => act(async () => t.mock.timers.tick(ms)),
+    frames: (id) => [...document.querySelectorAll(`iframe[src$="/${id}.html"]`)],
     kept: () => document.querySelectorAll('.visualize-body')[0].getAttribute('data-kept'),
     load: () =>
       act(async () => document.querySelector('iframe[src$="/q1.html"]').dispatchEvent(new window.Event('load'))),
@@ -1143,6 +1146,154 @@ test('a page rests only after its time to paint passed on screen', async (t) => 
   assert.equal(pane.kept(), '');
   await pane.tick(1);
   assert.equal(pane.kept(), 'resting');
+});
+
+test('a kept page whose file changes goes instead of loading it, and loads it when it is shown', async (t) => {
+  const pane = await keptPage(t);
+  await pane.load();
+  const [before] = pane.frames('q1');
+  await pane.publish('q2');
+  await pane.tick();
+  assert.equal(pane.kept(), 'resting');
+  const added = [];
+  const observer = new window.MutationObserver((records) => added.push(...records.flatMap((r) => [...r.addedNodes])));
+  observer.observe(document.querySelector('.visualize-bodies'), { childList: true, subtree: true });
+  await pane.publish('q2', 1);
+  assert.deepEqual(pane.frames('q1'), [], 'its page went');
+  await pane.publish('q2', 2);
+  observer.disconnect();
+  assert.deepEqual(added, [], 'neither revision was loaded unseen');
+
+  const ready = [];
+  t.mock.method(window.mixdogDesktop, 'visualizeCommand', async (command) => void ready.push(command));
+  await pane.publish('q1', 2);
+  const [after] = pane.frames('q1');
+  assert.ok(after && after !== before);
+  assert.equal(document.querySelector('[data-visualize-body]').dataset.visualizeTab, 'q1', 'it shows at once');
+  await pane.load();
+  assert.deepEqual(
+    ready.filter(({ action }) => action === 'ready').map(({ tabId, revision }) => [tabId, revision]),
+    [['q1', 2]],
+    'the host hears that the current revision is in'
+  );
+});
+
+test('a kept page goes after five minutes unseen; a return before that keeps it and starts them over', async (t) => {
+  const pane = await keptPage(t);
+  const [page] = pane.frames('q1');
+  await pane.publish('q2');
+  await pane.tick(IDLE_RELEASE_MS - 1);
+  assert.deepEqual(pane.frames('q1'), [page]);
+  await pane.publish('q1');
+  assert.deepEqual(pane.frames('q1'), [page], 'the same page, not a reload');
+  await pane.publish('q2');
+  await pane.tick(IDLE_RELEASE_MS - 1);
+  assert.deepEqual(pane.frames('q1'), [page]);
+  await pane.tick(1);
+  assert.deepEqual(pane.frames('q1'), []);
+  assert.equal(pane.frames('q2').length, 1, 'the shown page stays');
+  await pane.publish('q1');
+  assert.equal(pane.frames('q1').length, 1);
+});
+
+test('the shown page goes once the pane was off screen for five minutes, and loads again with it', async (t) => {
+  const pane = await keptPage(t);
+  const [page] = pane.frames('q1');
+  await pane.render(false);
+  await pane.tick(IDLE_RELEASE_MS - 1);
+  await pane.render(true);
+  await pane.tick(IDLE_RELEASE_MS);
+  assert.deepEqual(pane.frames('q1'), [page], 'back in time: the same page');
+  await pane.render(false);
+  await pane.tick(IDLE_RELEASE_MS);
+  assert.deepEqual(pane.frames('q1'), []);
+  await pane.render(true);
+  assert.equal(pane.frames('q1').length, 1);
+  assert.ok(document.querySelector('[data-visualize-body] iframe'));
+});
+
+test('a minimized window keeps the shown page, not the kept ones', async (t) => {
+  const pane = await keptPage(t);
+  await pane.publish('q2');
+  const [page] = pane.frames('q2');
+  await pane.hide(true);
+  await pane.tick(IDLE_RELEASE_MS * 2);
+  assert.deepEqual(pane.frames('q2'), [page]);
+  assert.deepEqual(pane.frames('q1'), []);
+});
+
+const regionPin = (pane, note) =>
+  addVisualizePin('s1', {
+    tabId: 'q1',
+    tabLabel: 'q1.html',
+    pane,
+    paneKind: 'html',
+    file: 'q1.html',
+    note,
+    label: 'Region',
+    target: { type: 'region', view: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } },
+  });
+const openNotes = () => [...document.querySelectorAll('.visualize-region-note textarea')].map(({ value }) => value);
+
+test('a page with a comment being written on it stays while the pane is off screen', async (t) => {
+  const pane = await keptPage(t);
+  t.after(resetVisualizeFeedback);
+  const pin = regionPin(0, 'wider');
+  await act(async () => requestVisualizePinOpen('s1', pin.id));
+  assert.deepEqual(openNotes(), ['wider']);
+  const [page] = pane.frames('q1');
+  await pane.render(false);
+  await pane.publish('q1', 1);
+  await pane.tick(IDLE_RELEASE_MS);
+  assert.equal(pane.frames('q1')[0], page);
+  assert.deepEqual(openNotes(), ['wider']);
+});
+
+test('a comment being written on the second pane keeps the tab, with an empty card open on the first', async (t) => {
+  const pane = await keptPage(t);
+  t.after(resetVisualizeFeedback);
+  const html = (name) => ({ kind: 'html', label: name, target: name, url: `http://127.0.0.1:1/tok/${name}` });
+  const tabs = [{ id: 'q1', label: 'q1.html', revision: 0, panes: [html('q1.html'), html('q2.html')] }];
+  await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active: 'q1' } }));
+  for (const pin of [regionPin(0, ''), regionPin(1, 'wider')]) {
+    await act(async () => requestVisualizePinOpen('s1', pin.id));
+  }
+  assert.deepEqual(openNotes(), ['', 'wider']);
+  await pane.render(false);
+  await pane.tick(IDLE_RELEASE_MS);
+  assert.deepEqual(openNotes(), ['', 'wider']);
+});
+
+test('a static pane draws a new revision unseen, also once it went: the host waits for its report', async (t) => {
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  t.after(() => delete globalThis.getComputedStyle);
+  const pane = await keptPage(t);
+  const reports = [];
+  t.mock.method(window.mixdogDesktop, 'visualizeCommand', async (command) => {
+    if (command.action === 'render') reports.push(command.renderId);
+  });
+  const show = (active, revision) => {
+    const inline = { kind: 'svg', source: `<svg><text>${revision}</text></svg>` };
+    const flow = { kind: 'inline', label: 'flow', target: 'flow', url: '', renderId: `r${revision}`, inline };
+    const tabs = [
+      { id: 'n1', label: 'flow', revision, panes: [flow] },
+      { id: 'n2', label: 'two.png', revision: 0, panes: [image('two.png')] },
+    ];
+    return act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
+  };
+  const drawn = async (count) => {
+    for (let turn = 0; turn < 50 && reports.length < count; turn += 1) await act(async () => setImmediate(() => {}));
+    return reports;
+  };
+  await show('n1', 0);
+  assert.deepEqual(await drawn(1), ['r0']);
+  await show('n2', 0);
+  await show('n2', 1);
+  assert.deepEqual(await drawn(2), ['r0', 'r1']);
+  await pane.tick(IDLE_RELEASE_MS);
+  assert.equal(document.querySelectorAll('.visualize-body').length, 1);
+  await show('n2', 2);
+  assert.deepEqual(await drawn(3), ['r0', 'r1', 'r2']);
 });
 
 test('a file-change update marks a background tab with a dot and does not switch to it', async () => {
@@ -1243,7 +1394,7 @@ test('split panes stay stacked at fractional width 719.5px and only switch side-
   }
 });
 
-test('a hidden kept live image unmounts when missing, stays unmounted across return and switch-away, and recovers on a new revision', async () => {
+test('a hidden kept live image unmounts when missing, stays unmounted across return and switch-away, and shows its new revision once recovered', async () => {
   const show = (tabs, active) =>
     act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
   const tabA = (extra = {}) => ({ id: 'img-a', label: 'a.png', revision: 0, panes: [image('a.png')], ...extra });
@@ -1289,12 +1440,10 @@ test('a hidden kept live image unmounts when missing, stays unmounted across ret
 
     const recoveredA = tabA({ revision: 1, panes: [image('a.png', { url: 'x://a-recovered.png' })] });
     await show([recoveredA, tabB, tabC], 'img-b');
-    const recoveredImg = document.querySelector('img[src="x://a-recovered.png"]');
-    assert.ok(recoveredImg, 'recovering on a new revision mounts the new image');
+    assert.equal(document.querySelector('img[src="x://a-recovered.png"]'), null, 'the new revision waits to be shown');
     await show([recoveredA, tabB, tabC], 'img-a');
-    assert.equal(
-      document.querySelector('[data-visualize-body][data-visualize-tab="img-a"] img'),
-      recoveredImg,
+    assert.ok(
+      document.querySelector('[data-visualize-body][data-visualize-tab="img-a"] img[src="x://a-recovered.png"]'),
       'returning after recovery shows the recovered image'
     );
     assert.equal(document.querySelector('[data-visualize-body] [role="status"]'), null);
