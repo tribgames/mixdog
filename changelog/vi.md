@@ -4,10 +4,11 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
-Bản phát hành này giữ cho cuộc trò chuyện và các bảng ổn định khi nội dung xuất hiện, mở các trang lớn trên điện thoại trong khoảng một giây và giúp bạn nhảy nhanh giữa các tin nhắn của mình.
+Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay trong ứng dụng khi agent đang làm việc, giữ cho cuộc trò chuyện và các bảng ổn định khi nội dung xuất hiện, đồng thời mở các trang lớn trên điện thoại trong khoảng một giây.
 
 ### Tính năng mới
 
+- **Đăng nhập trong ứng dụng** — Thêm khả năng đăng nhập từ bảng trình duyệt của ứng dụng khi agent yêu cầu: đăng nhập trên trang và nhấn “Xong” để tiếp tục, chọn tài khoản đã lưu hoặc nhập vào thẻ, hay hoàn tất từ điện thoại hoặc cho máy tính kết nối từ xa (#680).
 - **Danh sách tin nhắn** — Thêm danh sách bên cạnh cuộc trò chuyện trên máy tính hiển thị các tin nhắn của bạn. Nhấp vào một tin nhắn để nhảy tới đó, hoặc nhấn `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` trên macOS) (#600).
 - **Đặt tên tác vụ mới** — Thêm khả năng đặt tên cho “Tác vụ mới” trước tin nhắn đầu tiên, từ menu thẻ hoặc tiêu đề trên máy tính và điện thoại (#671, #674, thanks @Lahai-Roi).
 - **Chỉnh sửa Harness qua Mixy** — Thêm hỗ trợ nhờ Mixy đọc và chỉnh sửa hướng dẫn trong Cấu hình Harness, cùng hướng dẫn và nhân cách của chính Mixy (#673).
@@ -26,6 +27,10 @@ Bản phát hành này giữ cho cuộc trò chuyện và các bảng ổn đị
 - Giảm mức sử dụng CPU khi nhiều agent chạy cùng lúc.
 - Đổi trạng thái cuộc trò chuyện sau 30 giây im lặng từ “Không có phản hồi mới” sang “Vẫn đang suy nghĩ”.
 - Câu trả lời không dùng công cụ nay chỉ hiển thị thời gian và nút “Sao chép”. Đồng thời bỏ khung nền ở các nút biểu tượng trong thẻ mục tiêu, ghép nối điện thoại, cổng máy chủ và Studio.
+- Khi tắt “Tự động đăng nhập”, agent nay hỏi trước thay vì tự ý dùng các tài khoản đã lưu.
+- Tính năng tự động nhập từ Chrome không còn ghi đè các lượt đăng nhập bạn đã thực hiện trong ứng dụng.
+- “Quyền truy cập PC” — tính năng xử lý yêu cầu quyền quản trị từ điện thoại — không còn cho phép bật mới nữa. Các máy tính đã bật sẵn vẫn hoạt động bình thường.
+- Bảng “Mức dùng” nay liệt kê tài khoản đang sử dụng lên đầu tiên (#686).
 
 ### Sửa lỗi
 
@@ -58,6 +63,19 @@ Bản phát hành này giữ cho cuộc trò chuyện và các bảng ổn đị
 - Sửa lỗi tiến trình chạy nền tự tắt và làm gián đoạn mọi tác vụ đang chạy khi ổ đĩa đầy.
 - Sửa lỗi cửa sổ “Cần khôi phục ứng dụng” hiện lên trong khi ứng dụng vẫn đang hoạt động bình thường khi một trang trong Trực quan hóa bị chậm.
 - Sửa lỗi nút “Hủy” và “Gửi ngay” dưới các tin nhắn đang chờ bị lệch hàng. Đồng thời sửa lỗi thanh bên trên điện thoại bị khựng khi đóng.
+- Sửa lỗ hổng có thể khiến mật khẩu đã lưu bị đọc qua một đường dẫn bên ngoài ứng dụng.
+- Sửa lỗi Google từ chối đăng nhập trong trình duyệt tích hợp.
+- Sửa lỗi bỏ sót một số lượt đăng nhập khi nhập từ Chrome. Sau khi cập nhật, hãy nhấn “Nhập” một lần.
+- Sửa lỗi không tìm thấy thông tin đăng nhập đã lưu cho các địa chỉ bắt đầu bằng `www.`.
+- Sửa lỗi thiếu biểu tượng cho các trang như Google, Naver và Notion.
+- Sửa lỗi ảnh xem trước của trang web và nội dung trực quan hóa bị trống.
+- Sửa lỗi thao tác chạm đầu tiên ngay sau khi mở bảng bên trên Android bị bỏ qua.
+- Sửa lỗi trạng thái “Chưa xác nhận hủy” vẫn còn sau khi đã hủy agent (#684).
+- Sửa lỗi nút bên hông chuột nhấn ngoài cửa sổ làm chuyển cuộc trò chuyện.
+- Sửa lỗi các trang trực quan hóa bạn không xem vẫn tiêu tốn tài nguyên máy tính.
+- Sửa lỗi agent có thể không biết các tệp đã thay đổi trong kho lưu trữ khi bắt đầu cuộc trò chuyện mới.
+- Sửa lỗi chạm vào thông báo trên ứng dụng iPhone không mở cuộc trò chuyện tương ứng, và hai nút “Cho phép” và “Từ chối” trên thông báo không hoạt động.
+- Sửa lỗi tự động nén bị tắt trong các tác vụ dài chỉ đọc và tìm kiếm mà không chỉnh sửa tệp.
 
 ## v1.5.8 - 2026-12-20
 

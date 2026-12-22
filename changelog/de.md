@@ -4,10 +4,11 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
-Diese Version hält Chats und Bereiche beim Eintreffen neuer Inhalte ruhig, öffnet große Seiten auf Smartphones in etwa einer Sekunde und lässt Sie direkt zwischen Ihren eigenen Nachrichten springen.
+Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in der App bei Websites anzumelden, hält Chats und Bereiche beim Eintreffen neuer Inhalte ruhig und öffnet große Seiten auf Smartphones in etwa einer Sekunde.
 
 ### Neue Funktionen
 
+- **In der App anmelden** — Wenn ein Agent darum bittet, können Sie sich jetzt direkt im Browser-Bereich der App anmelden: Melden Sie sich auf der Seite an und klicken Sie auf „Fertig“, damit die Aufgabe weiterläuft. Sie können auch ein gespeichertes Konto wählen oder eines in der Karte eingeben und die Anmeldung vom Smartphone oder für einen entfernt verbundenen PC abschließen (#680).
 - **Nachrichtenliste** — Neben Desktop-Chats gibt es jetzt eine Liste Ihrer eigenen Nachrichten. Klicken Sie einen Eintrag an oder drücken Sie `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` unter macOS), um direkt dorthin zu springen (#600).
 - **Neue Aufgaben benennen** — Eine „Neue Aufgabe“ lässt sich jetzt schon vor der ersten Nachricht über das Tab-Menü oder die Kopfzeile auf Desktop und Smartphones benennen (#671, #674, thanks @Lahai-Roi).
 - **Harness-Bearbeitung über Mixy** — Sie können Mixy jetzt bitten, Anweisungen der Harness-Konfiguration sowie Mixys eigene Anweisungen und Persönlichkeit zu lesen und zu bearbeiten (#673).
@@ -26,6 +27,10 @@ Diese Version hält Chats und Bereiche beim Eintreffen neuer Inhalte ruhig, öff
 - Multi-Agenten-Läufe beanspruchen weniger Prozessorzeit, wenn viele Agenten gleichzeitig arbeiten.
 - Nach 30 Sekunden ohne Ausgabe zeigt der Chat-Status jetzt „Denkt noch nach“ statt „Keine neue Antwort“.
 - Antworten ohne Tool-Nutzung zeigen nur noch die Zeit und „Kopieren“. Außerdem wurden Hintergrundrahmen von Symbolschaltflächen in Zielkarten, der Smartphone-Kopplung, den Server-Ports und im Studio entfernt.
+- Wenn „Automatische Anmeldung“ ausgeschaltet ist, fragen Agenten jetzt zuerst nach, statt gespeicherte Konten eigenständig zu verwenden.
+- Der automatische Chrome-Import überschreibt keine Anmeldungen mehr, die Sie direkt in der App vorgenommen haben.
+- „PC-Zugriff“, mit dem Administrator-Aufforderungen vom Smartphone aus bearbeitet werden, lässt sich nicht mehr neu aktivieren. Auf PCs, auf denen er bereits aktiv ist, funktioniert er weiterhin.
+- Im Bereich „Nutzung“ wird das aktuell verwendete Konto jetzt ganz oben aufgeführt (#686).
 
 ### Fehlerbehebungen
 
@@ -58,6 +63,19 @@ Diese Version hält Chats und Bereiche beim Eintreffen neuer Inhalte ruhig, öff
 - Wenn der Datenträger voll war, beendete sich der Hintergrundprozess und unterbrach alle laufenden Aufgaben.
 - Das Fenster „Wiederherstellung erforderlich“ erschien trotz laufender App, wenn eine Seite in „Visualisieren“ langsam war.
 - Die Schaltflächen „Abbrechen“ und „Jetzt senden“ unter wartenden Nachrichten waren falsch ausgerichtet. Außerdem ruckelte die Seitenleiste auf Smartphones beim Schließen.
+- Eine Lücke wurde geschlossen, über die gespeicherte Passwörter von außerhalb der App ausgelesen werden konnten.
+- Google verweigerte die Anmeldung im integrierten Browser.
+- Beim Import aus Chrome wurden einzelne Anmeldungen ausgelassen. Klicken Sie nach dem Update einmal auf „Importieren“.
+- Gespeicherte Anmeldungen wurden für Adressen, die mit `www.` beginnen, nicht gefunden.
+- Symbole für Websites wie Google, Naver und Notion fehlten.
+- Vorschaubilder von Webseiten und Visualisierungen blieben leer.
+- Unter Android wurde das erste Tippen unmittelbar nach dem Öffnen einer Seitenleiste ignoriert.
+- Nach dem Abbrechen eines Agenten blieb „Abbruch unbestätigt“ stehen (#684).
+- Außerhalb des Fensters gedrückte Seitentasten der Maus wechselten den Chat.
+- Visualisierungsseiten, die gerade nicht sichtbar waren, verbrauchten PC-Ressourcen.
+- Beim Start eines neuen Chats kannte ein Agent geänderte Dateien im Repository unter Umständen nicht.
+- In der iPhone-App öffnete das Tippen auf eine Benachrichtigung nicht den zugehörigen Chat, und die Schaltflächen „Zulassen“ und „Ablehnen“ blieben ohne Wirkung.
+- Bei langen Aufgaben, die nur lesen und suchen, ohne Dateien zu bearbeiten, schaltete sich die automatische Komprimierung selbst ab.
 
 ## v1.5.8 - 2026-12-20
 

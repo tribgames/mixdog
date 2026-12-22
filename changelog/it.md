@@ -4,10 +4,11 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
-Questa versione mantiene stabili chat e pannelli mentre arrivano i contenuti, apre le pagine grandi sul telefono in circa un secondo e ti consente di spostarti tra i tuoi messaggi.
+Questa versione ti consente di accedere ai siti web all’interno dell’app mentre un agente lavora, mantiene stabili chat e pannelli mentre arrivano i contenuti e apre le pagine grandi sul telefono in circa un secondo.
 
 ### Nuove funzionalità
 
+- **Accesso all’interno dell’app** — Aggiunto l’accesso dal pannello browser dell’app quando un agente lo richiede: accedi nella pagina e premi Fatto per continuare, scegli un account salvato o inseriscine uno nella scheda, oppure completa dal telefono o per un PC connesso da remoto (#680).
 - **Elenco messaggi** — Aggiunto un elenco accanto alle chat su desktop che mostra i tuoi messaggi. Fai clic su uno per raggiungerlo o premi `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` su macOS) (#600).
 - **Nome per le nuove attività** — Aggiunta la possibilità di dare un nome a una Nuova attività prima del primo messaggio, dal menu della scheda o dall’intestazione su desktop e telefono (#671, #674, thanks @Lahai-Roi).
 - **Modifiche all’harness tramite Mixy** — Aggiunto il supporto per chiedere a Mixy di leggere e modificare le istruzioni in Configurazione harness, oltre alle istruzioni e alla personalità di Mixy stesso (#673).
@@ -26,6 +27,10 @@ Questa versione mantiene stabili chat e pannelli mentre arrivano i contenuti, ap
 - Le esecuzioni multi-agente usano meno tempo del processore quando molti agenti lavorano contemporaneamente.
 - Dopo 30 secondi di inattività, lo stato della chat mostra «Sta ancora pensando» anziché «Nessuna nuova risposta».
 - Le risposte senza strumenti mostrano solo l’orario e Copia. Rimosse anche le cornici di sfondo dai pulsanti icona in schede degli obiettivi, associazione telefono, porte del server e Studio.
+- Quando «Accesso automatico» è disattivato, gli agenti chiedono prima anziché usare da soli gli account salvati.
+- L’importazione automatica da Chrome non sovrascrive più gli accessi effettuati nell’app.
+- «Accesso al PC», che gestisce le richieste dell’amministratore dal telefono, non può più essere attivato per la prima volta. I PC che lo hanno già attivo continuano a funzionare.
+- Il pannello Utilizzo mostra per primo l’account in uso (#686).
 
 ### Correzioni di bug
 
@@ -58,6 +63,19 @@ Questa versione mantiene stabili chat e pannelli mentre arrivano i contenuti, ap
 - Il processo in background si arrestava interrompendo tutte le attività in corso quando il disco era pieno.
 - La finestra «Ripristino necessario» compariva mentre l’app funzionava normalmente quando una pagina in Visualizza era lenta.
 - I pulsanti Annulla e Invia ora sotto i messaggi in attesa non erano allineati. Risolto anche lo scatto della barra laterale del telefono in chiusura.
+- Chiusa una falla che poteva consentire la lettura delle password salvate da un percorso esterno all’app.
+- Google rifiutava l’accesso nel browser integrato.
+- Alcuni accessi venivano omessi durante l’importazione da Chrome. Dopo l’aggiornamento, premi Importa una volta.
+- Gli accessi salvati non venivano trovati per gli indirizzi che iniziano con `www.`.
+- Mancavano le icone di siti come Google, Naver e Notion.
+- Le immagini di anteprima di pagine web e visualizzazioni apparivano vuote.
+- Su Android il primo tocco subito dopo l’apertura di un pannello laterale veniva ignorato.
+- «Annullamento non confermato» rimaneva visibile dopo l’annullamento di un agente (#684).
+- I pulsanti laterali del mouse premuti fuori dalla finestra cambiavano chat.
+- Le pagine di visualizzazione che non stavi guardando consumavano risorse del PC.
+- All’avvio di una nuova chat un agente poteva non conoscere i file modificati nel repository.
+- Nell’app per iPhone, toccare una notifica non apriva la relativa chat e i suoi pulsanti Consenti e Nega non facevano nulla.
+- La compattazione automatica si disattivava durante attività lunghe di lettura e ricerca senza modifiche ai file.
 
 ## v1.5.8 - 2026-12-20
 

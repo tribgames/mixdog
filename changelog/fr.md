@@ -5,10 +5,11 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
-Cette version garde les discussions et les panneaux stables à l’arrivée du contenu, ouvre les grandes pages sur téléphone en une seconde environ et vous permet de passer directement d’un de vos messages à l’autre.
+Cette version vous permet de vous connecter aux sites web dans l’application pendant qu’un agent travaille, garde les discussions et les panneaux stables à l’arrivée du contenu et ouvre les grandes pages sur téléphone en une seconde environ.
 
 ### Nouvelles fonctionnalités
 
+- **Connexion dans l’application** — Ajout de la connexion depuis le panneau navigateur de l’application lorsqu’un agent le demande : connectez-vous sur la page et appuyez sur « Terminé » pour continuer, choisissez un compte enregistré ou saisissez-le dans la carte, ou terminez depuis un téléphone ou pour un PC connecté à distance (#680).
 - **Liste des messages** — Ajout d’une liste de vos messages à côté des discussions sur ordinateur. Cliquez sur un message pour y accéder directement, ou appuyez sur `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` sur macOS) (#600).
 - **Nommer les nouvelles tâches** — Ajout de la possibilité de nommer une « Nouvelle tâche » avant son premier message, depuis le menu d’onglet ou l’en-tête sur ordinateur et téléphone (#671, #674, thanks @Lahai-Roi).
 - **Modification du harness via Mixy** — Ajout de la possibilité de demander à Mixy de lire et modifier les instructions de Configuration du harness, ainsi que les instructions et la personnalité de Mixy (#673).
@@ -27,6 +28,10 @@ Cette version garde les discussions et les panneaux stables à l’arrivée du c
 - Les exécutions multi-agents consomment moins de temps processeur lorsque de nombreux agents travaillent en même temps.
 - Après 30 secondes sans réponse, l’état de la discussion affiche désormais « Réflexion toujours en cours » au lieu de « Pas de nouvelle réponse ».
 - Les réponses sans outil n’affichent plus que l’heure et « Copier ». Les cadres d’arrière-plan des boutons d’icônes ont également été supprimés dans les cartes d’objectifs, l’appairage du téléphone, les ports du serveur et Studio.
+- Lorsque « Connexion automatique » est désactivée, les agents demandent d’abord au lieu d’utiliser seuls les comptes enregistrés.
+- L’importation automatique depuis Chrome n’écrase plus les connexions effectuées dans l’application.
+- « Accès au PC », qui gère les invites d’administrateur depuis un téléphone, ne peut plus être activé pour la première fois. Les PC sur lesquels il est déjà activé continuent de fonctionner.
+- Le panneau « Utilisation » affiche désormais le compte en cours d’utilisation en premier (#686).
 
 ### Corrections de bugs
 
@@ -59,6 +64,19 @@ Cette version garde les discussions et les panneaux stables à l’arrivée du c
 - Le processus en arrière-plan s’arrêtait et interrompait toutes les tâches en cours lorsque le disque était plein.
 - La fenêtre « Récupération nécessaire » apparaissait alors que l’application fonctionnait normalement lorsqu’une page dans « Visualiser » était lente.
 - Les boutons « Annuler » et « Envoyer maintenant » étaient mal alignés sous les messages en attente. La barre latérale sur téléphone saccadait également à la fermeture.
+- Correction d’une faille qui pouvait permettre de lire des mots de passe enregistrés depuis un chemin extérieur à l’application.
+- Google refusait la connexion dans le navigateur intégré.
+- Certains identifiants étaient omis lors de l’importation depuis Chrome. Après la mise à jour, appuyez une fois sur « Importer ».
+- Les connexions enregistrées étaient introuvables pour les adresses commençant par `www.`.
+- Les icônes de sites tels que Google, Naver et Notion étaient manquantes.
+- Les images d’aperçu des pages web et des visualisations apparaissaient vides.
+- Sur Android, le premier appui juste après l’ouverture d’un panneau latéral était ignoré.
+- « Annulation non confirmée » restait affiché après l’annulation d’un agent (#684).
+- Les boutons latéraux de la souris pressés en dehors de la fenêtre changeaient de discussion.
+- Les pages de visualisation que vous ne regardiez pas consommaient des ressources du PC.
+- Un agent pouvait ignorer les fichiers modifiés dans le dépôt au démarrage d’une nouvelle discussion.
+- Dans l’application iPhone, appuyer sur une notification n’ouvrait pas sa discussion, et ses boutons « Autoriser » et « Refuser » ne faisaient rien.
+- Le compactage automatique se désactivait de lui-même lors de longues tâches de lecture et de recherche sans modification de fichiers.
 
 ## v1.5.8 - 2026-12-20
 

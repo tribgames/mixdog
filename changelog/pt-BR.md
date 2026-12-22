@@ -4,10 +4,11 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
-Esta versão mantém os chats e painéis estáveis enquanto o conteúdo chega, abre páginas grandes no celular em cerca de um segundo e permite ir direto para as suas próprias mensagens.
+Esta versão permite fazer login em sites dentro do aplicativo enquanto um agente trabalha, mantém os chats e painéis estáveis enquanto o conteúdo chega e abre páginas grandes no celular em cerca de um segundo.
 
 ### Novos recursos
 
+- **Login dentro do aplicativo** — Adicionada a opção de fazer login pelo painel de navegador do aplicativo quando um agente solicita: entre na página e pressione Concluído para continuar, escolha uma conta salva ou digite uma no cartão, ou conclua pelo celular ou para um PC conectado remotamente (#680).
 - **Lista de mensagens** — Adicionada uma lista ao lado dos chats no computador com as suas mensagens. Clique em uma para ir até ela ou pressione `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` no macOS) (#600).
 - **Nomear novas tarefas** — Adicionada a opção de nomear uma “Nova tarefa” antes da primeira mensagem, pelo menu da aba ou pelo cabeçalho no computador e no celular (#671, #674, thanks @Lahai-Roi).
 - **Edições do harness pela Mixy** — Adicionado suporte para pedir à Mixy que leia e edite as instruções de Configuração do harness, além das próprias instruções e da persona da Mixy (#673).
@@ -26,6 +27,10 @@ Esta versão mantém os chats e painéis estáveis enquanto o conteúdo chega, a
 - Execuções com vários agentes consomem menos processador quando muitos agentes trabalham ao mesmo tempo.
 - Após 30 segundos sem resposta, o status do chat passa de “Nenhuma resposta nova” para “Ainda pensando”.
 - Respostas sem ferramentas mostram apenas o horário e Copiar. Os botões de ícone nos cartões de objetivo, pareamento de celular, portas de servidor e Studio não têm mais moldura de fundo.
+- Quando “Login automático” está desativado, os agentes agora perguntam antes em vez de usar contas salvas por conta própria.
+- A importação automática do Chrome não sobrescreve mais os logins feitos no aplicativo.
+- O “Acesso ao PC”, que lida com solicitações de administrador pelo celular, não pode mais ser ativado pela primeira vez. Os PCs que já o têm ativado continuam funcionando.
+- O painel Uso agora lista primeiro a conta em uso (#686).
 
 ### Correções de bugs
 
@@ -58,6 +63,19 @@ Esta versão mantém os chats e painéis estáveis enquanto o conteúdo chega, a
 - O processo em segundo plano encerrava e interrompia todas as tarefas em execução quando o disco ficava cheio.
 - A janela “Recuperação necessária” aparecia enquanto o aplicativo estava funcionando quando uma página em Visualizar ficava lenta.
 - Os botões Cancelar e Enviar agora sob mensagens em espera ficavam desalinhados. A barra lateral no celular também engasgava ao fechar.
+- Corrigida uma brecha que poderia permitir que senhas salvas fossem lidas por um caminho fora do aplicativo.
+- O Google recusava o login no navegador integrado.
+- Alguns logins ficavam de fora ao importar do Chrome. Após atualizar, pressione Importar uma vez.
+- Logins salvos não eram encontrados para endereços que começam com `www.`.
+- Ícones de sites como Google, Naver e Notion estavam ausentes.
+- Imagens de prévia de páginas da web e visualizações apareciam em branco.
+- No Android, o primeiro toque logo após abrir um painel lateral era ignorado.
+- “Cancelamento não confirmado” permanecia visível depois que um agente era cancelado (#684).
+- Botões laterais do mouse pressionados fora da janela trocavam de chat.
+- Páginas de visualização que você não estava vendo consumiam recursos do PC.
+- Ao iniciar um novo chat, um agente podia não saber sobre arquivos alterados no repositório.
+- No aplicativo para iPhone, tocar em uma notificação não abria o chat correspondente, e seus botões Permitir e Negar não faziam nada.
+- A compactação automática se desativava durante tarefas longas que apenas leem e pesquisam sem editar arquivos.
 
 ## v1.5.8 - 2026-12-20
 

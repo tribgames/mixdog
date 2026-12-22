@@ -5,10 +5,11 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
-Esta versión mantiene estables los chats y paneles a medida que llega el contenido, abre páginas grandes en teléfonos en alrededor de un segundo y te permite saltar entre tus propios mensajes.
+Esta versión te permite iniciar sesión en sitios web dentro de la aplicación mientras trabaja un agente, mantiene estables los chats y paneles a medida que llega el contenido y abre páginas grandes en teléfonos en alrededor de un segundo.
 
 ### Nuevas funciones
 
+- **Iniciar sesión dentro de la aplicación** — Se añadió el inicio de sesión desde el panel del navegador de la aplicación cuando un agente lo solicita: inicia sesión en la página y pulsa Listo para continuar, elige una cuenta guardada o escríbela en la tarjeta, o termínalo desde un teléfono o para un PC conectado de forma remota (#680).
 - **Lista de mensajes** — Se añadió una lista junto a los chats de escritorio que muestra tus mensajes. Haz clic en uno para saltar hasta él, o pulsa `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` en macOS) (#600).
 - **Nombrar nuevas tareas** — Se añadió la posibilidad de poner nombre a una Nueva tarea antes de su primer mensaje, desde el menú de pestaña o el encabezado en escritorio y teléfonos (#671, #674, thanks @Lahai-Roi).
 - **Edición del harness con Mixy** — Se añadió la opción de pedir a Mixy que lea y edite las instrucciones de Configuración del harness, así como las propias instrucciones y la personalidad de Mixy (#673).
@@ -27,6 +28,10 @@ Esta versión mantiene estables los chats y paneles a medida que llega el conten
 - Las ejecuciones con varios agentes consumen menos tiempo de procesador cuando muchos trabajan a la vez.
 - Tras 30 segundos sin actividad, el estado del chat muestra «Sigue pensando» en lugar de «Sin respuesta nueva».
 - Las respuestas sin herramientas muestran solo la hora y Copiar. También se quitaron los marcos de fondo de los botones de icono en tarjetas de objetivos, emparejamiento móvil, puertos del servidor y Studio.
+- Cuando «Inicio de sesión automático» está desactivado, los agentes preguntan primero en lugar de usar cuentas guardadas por su cuenta.
+- La importación automática de Chrome ya no sobrescribe los inicios de sesión que hiciste en la aplicación.
+- «Acceso al PC», que permite gestionar las confirmaciones de administrador desde un teléfono, ya no puede activarse por primera vez. Los PC que ya lo tienen activado siguen funcionando.
+- El panel Uso muestra primero la cuenta en uso (#686).
 
 ### Correcciones de errores
 
@@ -59,6 +64,19 @@ Esta versión mantiene estables los chats y paneles a medida que llega el conten
 - El proceso en segundo plano se cerraba e interrumpía todas las tareas en curso cuando el disco estaba lleno.
 - Aparecía la ventana «Es necesario recuperar la aplicación» mientras la aplicación funcionaba con normalidad cuando una página en Visualizar iba lenta.
 - Los botones Cancelar y Enviar ahora bajo los mensajes en espera aparecían desalineados. También se corrigió el tirón de la barra lateral móvil al cerrarse.
+- Se cerró una brecha que podía permitir leer contraseñas guardadas desde una ruta externa a la aplicación.
+- Google rechazaba el inicio de sesión en el navegador integrado.
+- Al importar desde Chrome se omitían algunos inicios de sesión. Tras actualizar, pulsa Importar una vez.
+- No se encontraban los inicios de sesión guardados para direcciones que empiezan por `www.`.
+- Faltaban los iconos de sitios como Google, Naver y Notion.
+- Las imágenes de vista previa de páginas web y visualizaciones aparecían en blanco.
+- En Android se ignoraba el primer toque justo después de abrir un panel lateral.
+- «Cancelación no confirmada» permanecía visible tras cancelar un agente (#684).
+- Los botones laterales del ratón pulsados fuera de la ventana cambiaban de chat.
+- Las páginas de visualización que no estabas mirando consumían recursos del PC.
+- Al iniciar un nuevo chat, un agente podía desconocer los archivos modificados en el repositorio.
+- En la aplicación para iPhone, tocar una notificación no abría su chat y sus botones Permitir y Denegar no hacían nada.
+- La compactación automática se desactivaba durante tareas largas que solo leen y buscan sin editar archivos.
 
 ## v1.5.8 - 2026-12-20
 

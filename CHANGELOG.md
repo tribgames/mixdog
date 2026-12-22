@@ -5,10 +5,11 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
-This release keeps chats and panels steady as content arrives, opens large pages on phones in about a second, and lets you jump between your own messages.
+This release lets you sign in to websites inside the app while an agent works, keeps chats and panels steady as content arrives, and opens large pages on phones in about a second.
 
 ### New features
 
+- **Sign in inside the app** — Added signing in from the app’s browser panel when an agent asks: sign in on the page and press Done to continue, pick a saved account or enter one in the card, or finish from a phone or for a remotely connected PC (#680).
 - **Message list** — Added a list beside desktop chats showing your messages. Click one to jump, or press `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` on macOS) (#600).
 - **Name new tasks** — Added naming a New task before its first message, from the tab menu or header on desktop and phones (#671, #674, thanks @Lahai-Roi).
 - **Harness edits via Mixy** — Added support for asking Mixy to read and edit Harness configuration instructions, plus Mixy’s own instructions and persona (#673).
@@ -27,6 +28,10 @@ This release keeps chats and panels steady as content arrives, opens large pages
 - Adjusted multi-agent runs to use less processor time when many agents work at once.
 - Changed the chat status after 30 quiet seconds from “No new response” to “Still thinking”.
 - Adjusted tool-free replies to show only time and Copy. Also removed background frames from icon buttons in goal cards, phone pairing, server ports, and Studio.
+- Changed agents to ask first instead of using saved accounts on their own when Auto login is off.
+- Changed automatic Chrome import to no longer overwrite sign-ins you made in the app.
+- Changed PC access, which handles administrator prompts from a phone, so it can no longer be newly turned on. PCs that already have it on keep working.
+- Changed the Usage panel to list the account in use first (#686).
 
 ### Bug fixes
 
@@ -59,6 +64,19 @@ This release keeps chats and panels steady as content arrives, opens large pages
 - Fixed the background process shutting down and interrupting every running task when the disk was full.
 - Fixed the “Mixdog needs to recover” window appearing while the app was working, when a page in Visualize was slow.
 - Fixed misaligned Cancel and Send now buttons under waiting messages. Also fixed the phone sidebar stuttering while closing.
+- Fixed a gap that could let saved passwords be read by a path outside the app.
+- Fixed Google refusing sign-in in the built-in browser.
+- Fixed some sign-ins being left out when importing from Chrome. After updating, press Import once.
+- Fixed saved sign-ins not being found for addresses starting with `www.`.
+- Fixed missing icons for sites such as Google, Naver, and Notion.
+- Fixed blank preview pictures of web pages and visualizations.
+- Fixed the first tap being ignored right after opening a side panel on Android.
+- Fixed “Cancel unconfirmed” staying after an agent was cancelled (#684).
+- Fixed mouse side buttons pressed outside the window switching chats.
+- Fixed visualization pages you are not looking at using PC resources.
+- Fixed an agent possibly not knowing about changed files in the repository when a new chat started.
+- Fixed tapping a notification in the iPhone app not opening its chat, and its Allow and Deny buttons doing nothing.
+- Fixed automatic compaction turning itself off during long tasks that read and search without editing files.
 
 ## v1.5.8 - 2026-12-20
 
