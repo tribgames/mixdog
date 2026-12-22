@@ -229,8 +229,7 @@ impl EphemeralFiles {
             let _ = mixdog_fsio::remove_dir_all(proof, &dir);
         }
         if let Some(session) = self.session {
-            remove_safe_brain_dir_with_proof(proof, &session.gemini_dir, &session.brain_dir);
-            remove_ephemeral_conversation_files_with_proof(proof, &session.gemini_dir, &session.session_id);
+            remove_session_files(proof, &session.gemini_dir, &session.session_id);
         }
     }
 
@@ -252,6 +251,13 @@ impl TempDirGuard {
     pub(crate) fn new_on_lane(sandbox_dir: PathBuf, io: CredentialIo) -> Self {
         let mut guard = Self::new(sandbox_dir);
         guard.io = Some(io);
+        guard
+    }
+
+    /// A guard of one session's files alone, with no sandbox.
+    pub(super) fn for_session(gemini_dir: &Path, session_id: &str, io: Option<CredentialIo>) -> Self {
+        let mut guard = Self { files: EphemeralFiles::default(), io };
+        guard.set_session(gemini_dir, session_id);
         guard
     }
 
@@ -1931,7 +1937,28 @@ fn session_brain_dir(gemini_dir: &Path, session_id: &str) -> Option<PathBuf> {
     Some(gemini_dir.join("antigravity-cli").join("brain").join(trimmed))
 }
 
+/// Removes everything `agy` keeps for a session: its brain folder, its conversation store and its annotation.
+fn remove_session_files(proof: &impl WriteProof, gemini_dir: &Path, session_id: &str) {
+    if let Some(brain_dir) = session_brain_dir(gemini_dir, session_id) {
+        remove_safe_brain_dir_with_proof(proof, gemini_dir, &brain_dir);
+    }
+    remove_ephemeral_conversation_files_with_proof(proof, gemini_dir, session_id);
+}
+
+/// Whether `path` or a folder above it, up to the one `gemini_dir` is in, is a link (a symlink or a Windows junction), or
+/// cannot be told not to be one: what is behind it is not ours to remove.
+pub(super) fn is_linked(proof: &impl ReadProof, gemini_dir: &Path, path: &Path) -> bool {
+    let ours = path.ancestors().take_while(|at| at.starts_with(gemini_dir));
+    ours.chain(gemini_dir.parent()).any(|at| match mixdog_fsio::symlink_metadata(proof, at) {
+        Ok(meta) => meta.file_type().is_symlink(),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
 fn remove_safe_brain_dir_with_proof(proof: &impl WriteProof, gemini_dir: &Path, brain_dir: &Path) {
+    if is_linked(proof, gemini_dir, brain_dir) {
+        return;
+    }
     let Ok(resolved_gemini) = mixdog_fsio::canonicalize(proof, gemini_dir) else {
         return;
     };
@@ -1950,12 +1977,12 @@ fn remove_ephemeral_conversation_files_with_proof(proof: &impl WriteProof, gemin
     }
     let app_dir = gemini_dir.join("antigravity-cli");
     let conv_dir = app_dir.join("conversations");
-    for suffix in ["", "-wal", "-shm", ".checkpoints"] {
-        let path = conv_dir.join(format!("{session_id}.db{suffix}"));
-        let _ = mixdog_fsio::remove_file(proof, &path);
+    let store = ["", "-wal", "-shm", ".checkpoints"].map(|suffix| conv_dir.join(format!("{session_id}.db{suffix}")));
+    for path in store.into_iter().chain([app_dir.join("annotations").join(format!("{session_id}.pbtxt"))]) {
+        if !is_linked(proof, gemini_dir, &path) {
+            let _ = mixdog_fsio::remove_file(proof, &path);
+        }
     }
-    let annotation = app_dir.join("annotations").join(format!("{session_id}.pbtxt"));
-    let _ = mixdog_fsio::remove_file(proof, &annotation);
 }
 
 #[allow(clippy::too_many_arguments)]

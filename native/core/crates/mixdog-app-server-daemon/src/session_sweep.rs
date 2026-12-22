@@ -83,7 +83,8 @@ pub trait SweepStore: Send + Sync {
     /// Reclaims unreferenced Phase 1 JSON slot blobs under the store's purge and migration gates.
     /// Paced by the store so idle ticks do not re-read every log every five minutes.
     async fn reap_blobs(&self) {}
-    /// Removes the agents' session files no stored session owns, when the start's pass found their storage busy.
+    /// Removes the files of the Antigravity CLI's ended model probes, and the agents' session files no stored session owns
+    /// when the start's pass found their storage busy.
     async fn reap_agent_storage(&self) {}
 }
 

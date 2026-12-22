@@ -89,6 +89,9 @@ use super::host::LiveAgyTransport;
 use super::host::PreparedAccount;
 use super::host::STARTUP_TIMEOUT;
 use super::host::StepParams;
+use super::session_files::PROBE_AGENT_DESCRIPTION;
+use super::session_files::PROBE_AGENT_NAME;
+use super::session_files::ProbeFiles;
 
 /// Domain model specification alias used by [`agy_model_info_to_spec`].
 pub type ModelSpec = ModelRecord;
@@ -97,7 +100,6 @@ pub type ModelSpec = ModelRecord;
 pub const MODEL_CACHE_FILENAME: &str = "acp-antigravity-models.json";
 
 const MODEL_CACHE_VERSION: u64 = 2;
-const PROBE_AGENT_NAME: &str = "mixdog-probe";
 
 fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(PoisonError::into_inner)
@@ -960,52 +962,10 @@ impl AntigravityCliAdapter {
             let defaults = active_default_thought(&parsed.config).into_iter().collect();
             return Ok((parsed, defaults));
         }
-        let probe_cfg = AgentDefConfig {
-            name: PROBE_AGENT_NAME.to_owned(),
-            description: "Mixdog model catalog probe".to_owned(),
-            builtin_tools: Vec::new(),
-            mcp_server: None,
-            body: String::new(),
-        };
-        write_agent_definition_on_lane(&gemini_dir, &probe_cfg, self.credential_file.io())
-            .await
-            .map_err(|err| transient_error(sanitize_diagnostic(&format!("failed to write probe agent definition: {err}")), DeliveryState::NotSent))?;
-
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-        let env: Vec<(String, String)> = agy_base_env().into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-        let launch = AcpLaunchConfig { binary, agent_name: PROBE_AGENT_NAME.to_owned(), gemini_dir, cwd: cwd.clone(), env, extra_args: Vec::new() };
-        let (client, _incoming) = AcpClient::spawn(&launch).map_err(map_probe_rpc_error)?;
-
-        let result = async {
-            client.initialize(STARTUP_TIMEOUT).await?;
-            let mut parsed = client.new_session_parsed(&cwd, Vec::new(), None, STARTUP_TIMEOUT).await?;
-            super::credentials::record_plan(&self.credential_file, grant, parsed.config.plan_name.as_deref()).await;
-            let mut defaults: HashMap<String, String> = active_default_thought(&parsed.config).into_iter().collect();
-            for model in &mut parsed.config.models {
-                if parsed.config.active_model.as_ref() == Some(&model.id) || strip_effort_suffix(&model.id).is_some() {
-                    continue;
-                }
-                let reply = match client.set_config_option(&parsed.config.session_id, "model", &model.id, STARTUP_TIMEOUT).await {
-                    Ok(reply) => reply,
-                    Err(AcpRpcError::Rpc { code: -32601, .. }) => break,
-                    Err(AcpRpcError::Rpc { .. }) => continue,
-                    Err(err) => return Err(err),
-                };
-                if let Some(options) = reply.get("configOptions").and_then(Value::as_array) {
-                    let mut selected = AgySessionConfig::default();
-                    selected.update_thought_options(options);
-                    if let Some(default) = selected.default_thought_level.filter(|level| selected.thought_levels.contains(level)) {
-                        defaults.insert(model.id.clone(), default);
-                    }
-                    model.efforts = selected.thought_levels;
-                }
-            }
-            Ok((parsed, defaults))
-        }
-        .await;
-
-        client.shutdown().await;
-        result.map_err(map_probe_rpc_error)
+        let (credential_file, grant) = (self.credential_file.clone(), grant.clone());
+        // On a task of its own: a caller that stops waiting must not cut off the removal of the probe's files.
+        let probe = mixdog_rt::spawn("ai.antigravity_cli.probe", TaskClass::Work, async move { run_probe(binary, gemini_dir, &credential_file, &grant).await });
+        probe.await.unwrap_or_else(|err| Err(transient_error(format!("Antigravity CLI probe ended early: {err}"), DeliveryState::NotSent)))
     }
 
     #[cfg(test)]
@@ -1229,6 +1189,104 @@ impl AntigravityCliAdapter {
         let identity = RosterIdentity { account: Some(prepared.account_key), endpoint: None, client_version: prepared.binary_version };
         Ok((group_effort_variants(&parsed.config, enriched, &self.listing), identity))
     }
+}
+
+/// What the model probe asks of its `agy acp` process.
+#[async_trait]
+trait ProbeClient: Send + Sync {
+    async fn initialize(&self) -> Result<(), AcpRpcError>;
+    async fn open(&self, cwd: &Path) -> Result<ParsedSessionConfig, AcpRpcError>;
+    async fn select_model(&self, session_id: &str, model_id: &str) -> Result<Value, AcpRpcError>;
+    async fn shutdown(&self);
+}
+
+#[async_trait]
+impl ProbeClient for AcpClient {
+    async fn initialize(&self) -> Result<(), AcpRpcError> {
+        AcpClient::initialize(self, STARTUP_TIMEOUT).await.map(drop)
+    }
+
+    async fn open(&self, cwd: &Path) -> Result<ParsedSessionConfig, AcpRpcError> {
+        self.new_session_parsed(cwd, Vec::new(), None, STARTUP_TIMEOUT).await
+    }
+
+    async fn select_model(&self, session_id: &str, model_id: &str) -> Result<Value, AcpRpcError> {
+        self.set_config_option(session_id, "model", model_id, STARTUP_TIMEOUT).await
+    }
+
+    async fn shutdown(&self) {
+        AcpClient::shutdown(self).await;
+    }
+}
+
+type ProbedCatalog = (ParsedSessionConfig, HashMap<String, String>);
+
+async fn run_probe(
+    binary: PathBuf,
+    gemini_dir: PathBuf,
+    credential_file: &CredentialFile,
+    grant: &AntigravityCliGrant,
+) -> Result<ProbedCatalog, ProviderError> {
+    let probe_cfg = AgentDefConfig {
+        name: PROBE_AGENT_NAME.to_owned(),
+        description: PROBE_AGENT_DESCRIPTION.to_owned(),
+        builtin_tools: Vec::new(),
+        mcp_server: None,
+        body: String::new(),
+    };
+    write_agent_definition_on_lane(&gemini_dir, &probe_cfg, credential_file.io())
+        .await
+        .map_err(|err| transient_error(sanitize_diagnostic(&format!("failed to write probe agent definition: {err}")), DeliveryState::NotSent))?;
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let env: Vec<(String, String)> = agy_base_env().into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let launch =
+        AcpLaunchConfig { binary, agent_name: PROBE_AGENT_NAME.to_owned(), gemini_dir: gemini_dir.clone(), cwd: cwd.clone(), env, extra_args: Vec::new() };
+    let (client, _incoming) = AcpClient::spawn(&launch).map_err(map_probe_rpc_error)?;
+    let files = ProbeFiles::begin(gemini_dir, credential_file.io()).await;
+    read_catalog(&client, &cwd, files, credential_file, grant).await.map_err(map_probe_rpc_error)
+}
+
+/// Reads the model catalog over one session of `client`, and ends both the process and the session's files whatever came of it.
+async fn read_catalog(
+    client: &impl ProbeClient,
+    cwd: &Path,
+    mut files: ProbeFiles,
+    credential_file: &CredentialFile,
+    grant: &AntigravityCliGrant,
+) -> Result<ProbedCatalog, AcpRpcError> {
+    let result = async {
+        client.initialize().await?;
+        let mut parsed = client.open(cwd).await?;
+        files.opened(&parsed.config.session_id);
+        super::credentials::record_plan(credential_file, grant, parsed.config.plan_name.as_deref()).await;
+        let mut defaults: HashMap<String, String> = active_default_thought(&parsed.config).into_iter().collect();
+        for model in &mut parsed.config.models {
+            if parsed.config.active_model.as_ref() == Some(&model.id) || strip_effort_suffix(&model.id).is_some() {
+                continue;
+            }
+            let reply = match client.select_model(&parsed.config.session_id, &model.id).await {
+                Ok(reply) => reply,
+                Err(AcpRpcError::Rpc { code: -32601, .. }) => break,
+                Err(AcpRpcError::Rpc { .. }) => continue,
+                Err(err) => return Err(err),
+            };
+            if let Some(options) = reply.get("configOptions").and_then(Value::as_array) {
+                let mut selected = AgySessionConfig::default();
+                selected.update_thought_options(options);
+                if let Some(default) = selected.default_thought_level.filter(|level| selected.thought_levels.contains(level)) {
+                    defaults.insert(model.id.clone(), default);
+                }
+                model.efforts = selected.thought_levels;
+            }
+        }
+        Ok((parsed, defaults))
+    }
+    .await;
+
+    client.shutdown().await;
+    files.remove().await;
+    result
 }
 
 fn active_default_thought(config: &AgySessionConfig) -> Option<(String, String)> {
@@ -1480,6 +1538,7 @@ mod tests {
     use mixdog_core_api::domain::provider::RequestOptions;
 
     use super::super::credentials::save_grant;
+    use super::super::session_files::SWEPT_MARK;
     use crate::oauth::http::testing::Scripted;
 
     fn test_adapter(data_dir: PathBuf) -> AntigravityCliAdapter {
@@ -1498,6 +1557,90 @@ mod tests {
             email: Some(email.to_owned()),
             account_id: None,
         }
+    }
+
+    /// An `agy` process whose one session has its files from `session/new` on.
+    struct FakeProbe {
+        gemini_dir: PathBuf,
+        opened: Result<(), AcpRpcError>,
+        selected: Result<Value, AcpRpcError>,
+        files_at_shutdown: Mutex<Option<usize>>,
+    }
+
+    impl FakeProbe {
+        fn files(&self) -> [PathBuf; 6] {
+            let cli = self.gemini_dir.join("antigravity-cli");
+            let database = |suffix: &str| cli.join("conversations").join(format!("probe-1.db{suffix}"));
+            [database(""), database("-wal"), database("-shm"), database(".checkpoints"), cli.join("annotations/probe-1.pbtxt"), cli.join("brain/probe-1/note")]
+        }
+
+        #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+        fn left(&self) -> usize {
+            self.files().iter().filter(|file| file.exists()).count()
+        }
+    }
+
+    #[async_trait]
+    impl ProbeClient for FakeProbe {
+        async fn initialize(&self) -> Result<(), AcpRpcError> {
+            Ok(())
+        }
+
+        #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+        async fn open(&self, _cwd: &Path) -> Result<ParsedSessionConfig, AcpRpcError> {
+            for file in self.files() {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, b"x").unwrap();
+            }
+            self.opened.clone()?;
+            let model = |id: &str| AgyModelInfo { id: id.to_owned(), name: id.to_owned(), efforts: Vec::new(), context_window: None, is_default: false };
+            let config = AgySessionConfig { session_id: "probe-1".to_owned(), models: vec![model("claude-sonnet-5-5")], ..Default::default() };
+            Ok(ParsedSessionConfig { config, ..Default::default() })
+        }
+
+        async fn select_model(&self, _session_id: &str, _model_id: &str) -> Result<Value, AcpRpcError> {
+            self.selected.clone()
+        }
+
+        async fn shutdown(&self) {
+            *self.files_at_shutdown.lock().unwrap() = Some(self.left());
+        }
+    }
+
+    /// One probe over `client` in an account whose leftovers were all removed; whether the read succeeded.
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+    async fn probe_over(client: &FakeProbe) -> bool {
+        let adapter = test_adapter(client.gemini_dir.clone());
+        std::fs::write(client.gemini_dir.join(SWEPT_MARK), b"").unwrap();
+        let files = ProbeFiles::begin(client.gemini_dir.clone(), adapter.credential_file.io()).await;
+        assert!(!client.gemini_dir.join(SWEPT_MARK).exists(), "an app that ends now owes the sweep");
+        read_catalog(client, &client.gemini_dir, files, &adapter.credential_file, &test_grant("probe@example.com")).await.is_ok()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+    async fn the_probes_files_go_once_its_process_ended_however_the_read_ended() {
+        let timeout = AcpRpcError::Timeout { method: "session/set_config_option".to_owned(), timeout_ms: 1 };
+        let closed = AcpRpcError::Closed { exit_code: None, stderr_tail: String::new() };
+        for (selected, read) in [(Ok(json!({})), true), (Err(timeout), false), (Err(closed), false)] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let client = FakeProbe { gemini_dir: tmp.path().to_path_buf(), opened: Ok(()), selected, files_at_shutdown: Mutex::default() };
+            assert_eq!(probe_over(&client).await, read);
+            assert_eq!(*client.files_at_shutdown.lock().unwrap(), Some(6), "a process that still runs has them open");
+            assert_eq!(client.left(), 0);
+            assert!(tmp.path().join(SWEPT_MARK).exists(), "nothing is left to sweep");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+    async fn a_probe_cut_off_before_it_named_its_session_is_left_to_the_sweep() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let timeout = AcpRpcError::Timeout { method: "session/new".to_owned(), timeout_ms: 1 };
+        let client = FakeProbe { gemini_dir: tmp.path().to_path_buf(), opened: Err(timeout), selected: Ok(json!({})), files_at_shutdown: Mutex::default() };
+        assert!(!probe_over(&client).await);
+        assert_eq!(client.left(), 6);
+        assert!(!tmp.path().join(SWEPT_MARK).exists());
     }
 
     #[tokio::test]

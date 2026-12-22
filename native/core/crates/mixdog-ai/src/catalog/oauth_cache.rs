@@ -60,6 +60,8 @@ pub enum Roster {
     CommandCode,
     OpencodeGo,
     MuseCode,
+    /// Version 1, 24 h: each read costs a process and a conversation, and a new version of the CLI is looked for once a day.
+    Antigravity,
 }
 
 impl Roster {
@@ -72,6 +74,7 @@ impl Roster {
             "command-code-oauth" => Self::CommandCode,
             "opencode-go-oauth" => Self::OpencodeGo,
             "muse-code-oauth" => Self::MuseCode,
+            "acp-antigravity" => Self::Antigravity,
             _ => return None,
         })
     }
@@ -89,6 +92,7 @@ impl Roster {
             Self::CommandCode => "command-code-oauth",
             Self::OpencodeGo => "opencode-go-oauth",
             Self::MuseCode => "muse-code-oauth",
+            Self::Antigravity => "acp-antigravity",
         }
     }
 
@@ -101,6 +105,8 @@ impl Roster {
             Self::CommandCode => "command-code-oauth-models.json",
             Self::OpencodeGo => "opencode-go-oauth-models.json",
             Self::MuseCode => "muse-code-oauth-models.json",
+            // No file of `roster_files`: the metadata lookup that completes these rows must not read them back as its source.
+            Self::Antigravity => "acp-antigravity-roster.json",
         }
     }
 
@@ -108,7 +114,7 @@ impl Roster {
         match self {
             Self::Anthropic | Self::Grok => VERSION,
             Self::Codex => CODEX_VERSION,
-            Self::Mimo | Self::CommandCode | Self::OpencodeGo | Self::MuseCode => 1,
+            Self::Mimo | Self::CommandCode | Self::OpencodeGo | Self::MuseCode | Self::Antigravity => 1,
         }
     }
 
@@ -142,6 +148,14 @@ impl Roster {
                 codex_row_extras(listed, row);
                 if let Some(budget) = record.persistent_turn_budget {
                     row.insert("persistentTurnBudget".into(), json!(budget));
+                }
+            }
+            if self == Self::Antigravity {
+                // The listing row leaves out what a model cannot do; this route states it (a text-only model).
+                for (key, capability) in [("supportsVision", record.vision), ("supportsReasoning", record.reasoning)] {
+                    if capability == super::record::Capability::No {
+                        row.insert(key.into(), json!(false));
+                    }
                 }
             }
         }
@@ -237,7 +251,8 @@ pub enum Cached {
     /// A fetched roster of this schema version past its TTL.
     Stale(Vec<ModelRecord>),
     /// A fetched roster of this schema version within its TTL but fetched for an older client than the one asking (or for
-    /// one it did not record): the backend lists what the reported client version unlocks, so it is not fresh.
+    /// one it did not record; for Antigravity, for any other one): the backend lists what the reported client version
+    /// unlocks, so it is not fresh.
     OlderClient(Vec<ModelRecord>),
     /// No file for this identity (an identity of no account has none), one of another schema version, or one that does not
     /// state that it was fetched for exactly this identity: a file proves nothing about an account it does not name.
@@ -499,6 +514,8 @@ impl OauthModelCache {
                 // live version is never fresh.
                 _ => true,
             }
+        } else if self.roster == Roster::Antigravity {
+            record.get("clientVersion").and_then(Value::as_str) != client_version
         } else {
             client_version.is_some_and(|current| {
                 let sent = record.get("clientVersion").and_then(Value::as_str).filter(|v| crate::client_versions::is_semver(v));

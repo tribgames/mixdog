@@ -18,6 +18,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use mixdog_ai::providers::antigravity_cli::ProbeLeftovers;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_core_api::ids::ThreadId;
@@ -154,16 +155,24 @@ pub struct DirectorySweepStore {
     scratch: Option<ScratchReaper>,
     blobs: OnceLock<BlobReaper>,
     agent_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>,
+    probe_leftovers: Option<ProbeLeftovers>,
 }
 
 impl DirectorySweepStore {
     pub fn new(rows: Arc<dyn SweepRows>, sessions: Arc<dyn GuardedSessions>, cancel: CancellationToken) -> Self {
-        Self { rows, sessions, cancel, scratch: None, blobs: OnceLock::new(), agent_storage: None }
+        Self { rows, sessions, cancel, scratch: None, blobs: OnceLock::new(), agent_storage: None, probe_leftovers: None }
     }
 
     /// The store also finishes the reconcile of the agents' session storage a busy start left.
     pub fn with_agent_storage(mut self, agent_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>) -> Self {
         self.agent_storage = agent_storage;
+        self
+    }
+
+    /// The store also removes the files the Antigravity CLI's model probes left. What such a file holds proves it is one, so
+    /// this waits on nothing the session catalog has to state.
+    pub fn with_probe_leftovers(mut self, probe_leftovers: ProbeLeftovers) -> Self {
+        self.probe_leftovers = Some(probe_leftovers);
         self
     }
 
@@ -220,6 +229,9 @@ impl SweepStore for DirectorySweepStore {
     }
 
     async fn reap_agent_storage(&self) {
+        if let Some(probes) = &self.probe_leftovers {
+            probes.reap(&self.cancel).await;
+        }
         let Some(agent_storage) = &self.agent_storage else { return };
         agent_storage.reap(&self.cancel).await;
     }
@@ -566,6 +578,19 @@ mod tests {
             assert!(kept.join("note.txt").exists(), "{}", kept.display());
         }
     }
+
+    /// The sweep goes through the Antigravity CLI's accounts, and is done with one that holds no probe's files.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sweep_goes_through_the_antigravity_accounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let account = tmp.path().join("acp-agents").join("runtime").join("acct");
+        std::fs::create_dir_all(&account).unwrap();
+        let probes = ProbeLeftovers::new(tmp.path(), mixdog_rt::testing::tokens().maintenance_io);
+        let store = store(&Arc::new(Runtime::default()), Vec::new()).with_probe_leftovers(probes);
+        sweep_once(&store, NOW).await.unwrap();
+        assert!(account.join("mixdog-probes-swept").exists());
+    }
+
     /// A session listed before its log exists (one of the earlier version still converting) is not
     /// judged by the sweep, yet it exists: the ids the scratch reaper reads include it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

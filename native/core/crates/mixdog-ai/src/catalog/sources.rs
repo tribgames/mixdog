@@ -475,7 +475,7 @@ impl ModelSource {
     ///   lists again for the account signed in now;
     /// - a failed fetch answers as the route's Node listing did: Anthropic its public floor, Codex the list kept for an
     ///   older client within its TTL (unless the credential was rejected) else no list, Grok the failure; the compat
-    ///   routes keep their last good roster (unless the credential was rejected), else the failure;
+    ///   routes and Antigravity keep their last good roster (unless the credential was rejected), else the failure;
     /// - a successful answer with no models, or the provider's seed in place of a listing, never replaces a kept roster: no
     ///   route's account is entitled to nothing, so it is a degraded answer, and the kept roster is shown, not complete;
     /// - rows shown in place of the provider's answer carry the cause the listing stated, so the catalog says why;
@@ -638,7 +638,7 @@ impl ModelSource {
                     Ok(self.shown_after(Vec::new(), error))
                 }
             },
-            Roster::Mimo | Roster::CommandCode | Roster::OpencodeGo | Roster::MuseCode => match previous.filter(|_| !rejected) {
+            Roster::Mimo | Roster::CommandCode | Roster::OpencodeGo | Roster::MuseCode | Roster::Antigravity => match previous.filter(|_| !rejected) {
                 Some(rows) => {
                     tracing::warn!(provider, kind = ?error.kind, "[provider] listModels failed; keeping the last good roster");
                     Ok(self.shown_after(rows, error))

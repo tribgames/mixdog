@@ -98,6 +98,7 @@ use super::reconcile::hash_system_and_tools;
 use super::reconcile::message_digest;
 use super::reconcile::plan_turn;
 use super::reconcile::sha256_hex;
+use super::session_files::Throwaway;
 use crate::oauth::CredentialFile;
 use crate::oauth::CredentialIo;
 use crate::transport::HttpSend;
@@ -473,6 +474,7 @@ struct LiveSession {
     tools_hash: String,
     cwd: PathBuf,
     credential_version: Option<String>,
+    throwaway: Arc<Throwaway>,
 }
 
 fn try_recv_incoming(buffered: &mut VecDeque<AcpIncoming>, rx: &mut mpsc::UnboundedReceiver<AcpIncoming>) -> Result<AcpIncoming, mpsc::error::TryRecvError> {
@@ -1149,8 +1151,7 @@ impl AgyHost {
     }
 
     async fn reset_session(&mut self) {
-        let mut taken_session = self.session.take();
-        if let Some(session) = taken_session.as_mut() {
+        if let Some(mut session) = self.session.take() {
             if !self.is_turn_free() {
                 let _ = session.connection.cancel(&session.session_config.session_id);
             }
@@ -1160,6 +1161,9 @@ impl AgyHost {
             }
             while let Ok(call) = session.mcp_calls.try_recv() {
                 let _ = call.reply.send(McpToolReply::error("Antigravity CLI session was reset before tool execution started."));
+            }
+            if let Some(throwaway) = Arc::into_inner(session.throwaway) {
+                throwaway.remove().await;
             }
         }
         reject_parked_calls(&mut self.parked_calls, "Antigravity CLI session was reset before tool execution completed.");
@@ -1232,6 +1236,11 @@ impl AgyHost {
                     && s.supports_close.load(Ordering::Acquire)
                     && !s.connection.is_transport_closed()
             });
+        // Carried on while the process stays or its conversation is loaded again: removed now, that load would find no files.
+        let throwaway = match &self.session {
+            Some(session) if reuse || matches!(start, SessionStart::Rebind(_)) => Arc::clone(&session.throwaway),
+            _ => Throwaway::new(&params.gemini_dir, params.io),
+        };
         let previous = if reuse { self.session.take() } else { None };
         self.reset_session().await;
 
@@ -1335,6 +1344,9 @@ impl AgyHost {
                 return Err((cancelled, false));
             }
         };
+        if Checkpoint::for_step(params, cwd).is_none() {
+            throwaway.add(&session_config.session_id);
+        }
 
         if let Err(err) = configure_session(&*connection, &mut session_config, &params.request, false, startup_timeout, cancel).await {
             shutdown_started(&connection, started.mcp_bridge).await;
@@ -1391,6 +1403,7 @@ impl AgyHost {
             tools_hash: tools_hash.to_owned(),
             cwd: cwd.to_path_buf(),
             credential_version: params.credential_version.clone(),
+            throwaway,
         });
         self.active_prompt = Some(prompt_future);
         self.prompt_timing.start_prompt(prompt_start);
@@ -2549,10 +2562,15 @@ impl AgyHost {
             return;
         }
 
-        let (connection, main_sid, cwd, supports_close, transport_dead) = match self.session.as_ref() {
-            Some(s) => {
-                (Arc::clone(&s.connection), s.session_config.session_id.clone(), s.cwd.clone(), Arc::clone(&s.supports_close), Arc::clone(&s.transport_dead))
-            }
+        let (connection, main_sid, cwd, supports_close, transport_dead, throwaway) = match self.session.as_ref() {
+            Some(s) => (
+                Arc::clone(&s.connection),
+                s.session_config.session_id.clone(),
+                s.cwd.clone(),
+                Arc::clone(&s.supports_close),
+                Arc::clone(&s.transport_dead),
+                Arc::clone(&s.throwaway),
+            ),
             None => return,
         };
 
@@ -2566,8 +2584,14 @@ impl AgyHost {
         let fork_conn = Arc::clone(&connection);
         let fork_main_sid = main_sid.clone();
         let fork_cwd = cwd.clone();
-        let mut fork_fut: Pin<Box<dyn Future<Output = Result<String, AcpRpcError>> + Send>> =
-            Box::pin(async move { fork_conn.fork_session(&fork_main_sid, &fork_cwd, Vec::new(), fork_timeout).await });
+        // Nothing loads this fork: it ends with the process, whichever path below lets go of it.
+        let mut fork_fut: Pin<Box<dyn Future<Output = Result<String, AcpRpcError>> + Send>> = Box::pin(async move {
+            let fork = fork_conn.fork_session(&fork_main_sid, &fork_cwd, Vec::new(), fork_timeout).await?;
+            if fork != fork_main_sid {
+                throwaway.add(&fork);
+            }
+            Ok(fork)
+        });
 
         let fork_res = tokio::select! {
             biased;
@@ -6557,6 +6581,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
     async fn credential_rotation_reloads_the_parked_conversation_only_after_confirmed_cancellation() {
         let _ = mixdog_rt::testing::tokens();
         #[derive(Debug)]
@@ -6589,6 +6614,11 @@ mod tests {
             ]);
             let mut host = AgyHost::with_transport(AgyHostTimers::default(), transport.clone());
             let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("Read once".into()))], sample_tools());
+            let root = tempfile::tempdir().unwrap();
+            params.gemini_dir = root.path().to_owned();
+            let held = root.path().join("antigravity-cli").join("conversations").join("held.db");
+            std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+            std::fs::write(&held, b"turns").unwrap();
             let history = "앞선 기록".repeat(if lost_after_load { 1 } else { 20_000 });
             let (reply, mut parked) = oneshot::channel();
             let (tx, rx) = mpsc::channel(16);
@@ -6643,6 +6673,7 @@ mod tests {
             assert_eq!(old.cancel_count(), 1);
             assert!(parked.await.unwrap().is_error);
             assert_eq!(prompt.session_id, "held");
+            assert!(held.exists(), "the conversation to reload keeps its files past its first process");
             assert!(matches!(&prompt.blocks[..], [notice, AcpContentBlock::Text { text }, steer]
                 if *notice == AcpContentBlock::text(LOAD_NOTICE) && text.matches("unique result").count() == 1 && text.contains("[result_record id=\"c1\"")
                     && !text.contains("<tool_call") && !text.contains("conversation-checkpoint") && *steer == AcpContentBlock::text("steering")));
@@ -7614,6 +7645,47 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &next));
         assert!(Checkpoint::for_step(&params, root.path()).is_none());
         pool.release_scope(&scope).await;
+    }
+
+    /// A conversation its checkpoint names is loaded again later. A keepalive's fork never is, nor the conversation of a
+    /// caller without a session: `agy` would keep their files for good.
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+    async fn a_conversation_nothing_loads_again_takes_its_files_with_its_process() {
+        let tokens = mixdog_rt::testing::tokens();
+        for (thread, main_kept) in [(Some("thread"), true), (None, false)] {
+            let root = tempfile::tempdir().unwrap();
+            let conversations = root.path().join("antigravity-cli").join("conversations");
+            std::fs::create_dir_all(&conversations).unwrap();
+            let database = |id: &str| conversations.join(format!("{id}.db"));
+            for id in ["main", "fork-1"] {
+                std::fs::write(database(id), b"turns").unwrap();
+            }
+            let (conn, mut calls) = FakeAcpConnection::with_session_capabilities("main", true, true);
+            let (incoming, incoming_rx) = mpsc::unbounded_channel();
+            let (_tools, mcp_rx) = mpsc::unbounded_channel();
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, incoming_rx, mcp_rx));
+            let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("Hello".into()))], sample_tools());
+            params.gemini_dir = root.path().to_owned();
+            params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+            Arc::make_mut(&mut params.request).options.session_id = thread.map(Into::into);
+            let ended = || Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() });
+            let (tx, _rx) = mpsc::channel(16);
+            tokio::join!(host.run_step(params, tx, CancellationToken::new()), async {
+                let call = calls.recv().await.unwrap();
+                incoming.send(AcpIncoming::Update { session_id: "main".into(), update: AcpNotification::TextChunk("ok".into()) }).unwrap();
+                call.responder.send(ended()).unwrap();
+            });
+            let live = CancellationToken::new();
+            tokio::join!(host.run_cache_keepalive_ping(&live), async {
+                let ping = calls.recv().await.unwrap();
+                assert_eq!(ping.session_id, "fork-1");
+                ping.responder.send(ended()).unwrap();
+            });
+            assert!(database("main").exists() && database("fork-1").exists(), "the process has them open");
+            host.shutdown().await;
+            assert_eq!((database("main").exists(), database("fork-1").exists()), (main_kept, false), "{thread:?}");
+        }
     }
 
     #[tokio::test]

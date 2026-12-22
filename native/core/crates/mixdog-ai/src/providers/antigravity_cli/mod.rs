@@ -11,7 +11,9 @@ pub mod host;
 pub mod mcp_bridge;
 pub mod quota;
 pub mod reconcile;
+mod session_files;
 
 pub use adapter::AntigravityCliAdapter;
 pub use credentials::AntigravityCliLogin;
 pub use credentials::PROVIDER_ID;
+pub use session_files::ProbeLeftovers;

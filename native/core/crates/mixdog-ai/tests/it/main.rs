@@ -5,6 +5,7 @@ mod anthropic_send;
 mod anthropic_stream;
 mod anthropic_wire;
 mod antigravity_request_rules;
+mod antigravity_roster;
 mod api_usage_lookups;
 mod broker;
 mod cache_warm;

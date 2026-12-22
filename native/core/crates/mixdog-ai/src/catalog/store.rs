@@ -1291,7 +1291,8 @@ impl ProviderCatalog {
         claimed
     }
 
-    /// Whether the picker should recheck a roster that depends on the live client or account.
+    /// Whether the picker should recheck a roster that depends on the live client or account. The source's saved roster still
+    /// answers the recheck while both are the ones it was fetched for.
     pub fn revalidates_on_open(source: &ModelSource) -> bool {
         matches!(source.provider().as_str(), "openai-oauth" | "acp-antigravity")
     }

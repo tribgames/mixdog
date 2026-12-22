@@ -56,6 +56,8 @@ reqwest = { workspace = true, features = ["stream", "socks", "gzip", "brotli", "
 # A proxy reached over https: the TLS client of the CONNECT tunnel and of the connection check.
 rustls = { workspace = true, features = ["ring", "std"] }
 rustls-native-certs = { workspace = true }
+# Read-only: the conversation databases the Antigravity CLI leaves in our runtime folder.
+rusqlite = { workspace = true }
 # The connection check's one HEAD, over the connection its own typed tunnel opened.
 http-body-util = { workspace = true }
 hyper = { workspace = true }
