@@ -140,6 +140,23 @@ test('host/visualize/command equals the loopback bridge on every step', async ()
   }
 });
 
+test('host/capture/fileSnapshot tells the window process when the core no longer waits', async () => {
+  let handle;
+  let asked;
+  const connection = {
+    handleRequest: (method, handler) => {
+      if (method === 'host/capture/fileSnapshot') handle = handler;
+    },
+  };
+  registerFilesHost(connection, () => ({
+    captureFileSnapshot: async (_root, _rel, _grant, signal) => (asked = signal),
+  }));
+  const core = new AbortController();
+  await handle({ root: 'C:/p', rel: 'a.html' }, core.signal);
+  core.abort();
+  assert.equal(asked?.aborted, true);
+});
+
 test('host/capture/fileSnapshot equals the window-process handler', async () => {
   const { root, cwd } = workspace();
   const renders = [];
@@ -154,7 +171,7 @@ test('host/capture/fileSnapshot equals the window-process handler', async () => 
   const todaySnapshot = (a0, a1, a2) => snapshots.capture(String(a0 || ''), String(a1 || ''), a2 === true);
   const wire = handlers();
   registerFilesHost(wire.connection, () => ({
-    captureFileSnapshot: (r, rel, grant) => snapshots.capture(r, rel, grant),
+    captureFileSnapshot: (r, rel, grant, signal) => snapshots.capture(r, rel, grant, signal),
   }));
   const outcome = async (run) => {
     try {

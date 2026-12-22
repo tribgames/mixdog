@@ -60,6 +60,14 @@ export interface VisualizeResult {
   ownerSessionId?: string;
 }
 
+/** A card picture that could not be drawn: of the tab as it was at `revision`, of its kept `version`, or both. */
+export interface UndrawnPicture {
+  revision?: number;
+  version?: number;
+  /** When another try is worth it; absent: never. */
+  retryAt?: number;
+}
+
 export interface TabState {
   id: string;
   label: string;
@@ -119,6 +127,10 @@ export interface TabState {
   thumbnail?: string;
   /** …of this version (0 for a tab without versions). */
   thumbnailVersion?: number;
+  /** Drawn without the outside network the page may use: shown while the tab is open, never saved. */
+  thumbnailOffline?: boolean;
+  /** What an off-screen render got no picture of: a card asking again does not draw it again. */
+  undrawn?: UndrawnPicture[];
   /** Direct-renderer tabs: the live content (no files, `targets` is empty). */
   inline?: VisualizeInlineContent;
   /** Kept contents of an inline tab, oldest first (held in memory), with the
@@ -737,6 +749,18 @@ export function versionNote(tab: TabState): string {
   return ` ${list.length} versions kept${range}; pass input.version to show an older one.${full}`;
 }
 
+/** The tab's card picture as its views carry it. */
+export function thumbnailFields(
+  tab: TabState
+): Pick<VisualizeTabView, 'thumbnail' | 'thumbnailVersion' | 'thumbnailOffline'> {
+  if (!tab.thumbnail) return {};
+  return {
+    thumbnail: tab.thumbnail,
+    thumbnailVersion: tab.thumbnailVersion ?? 0,
+    ...(tab.thumbnailOffline ? { thumbnailOffline: true as const } : {}),
+  };
+}
+
 export function view(tab: TabState): VisualizeTabView {
   return {
     id: tab.id,
@@ -747,7 +771,7 @@ export function view(tab: TabState): VisualizeTabView {
     ...(tab.problems.length ? { problems: tab.problems } : {}),
     ...(tab.allowNetwork ? { networkAllowed: true as const } : {}),
     ...versionFields(tab),
-    ...(tab.thumbnail ? { thumbnail: tab.thumbnail, thumbnailVersion: tab.thumbnailVersion ?? 0 } : {}),
+    ...thumbnailFields(tab),
     ...(currentAnnotations(tab).length ? { annotations: currentAnnotations(tab) } : {}),
   };
 }

@@ -8,7 +8,7 @@ import { waitUntil } from '../bounded-wait.mjs';
 import { remoteVisualizeState, versionProducedAt } from '../../shared/visualize.ts';
 import { TURN_END_THUMBNAIL_MS } from './thumbnails.ts';
 import { framesShowPassword, VISIBLE_PASSWORD_SCRIPT } from './export-render.ts';
-import { exportTabBytes, isThumbnailRefused, thumbnailRenderers } from './host-export-path.ts';
+import { DocumentConverting, exportTabBytes, isThumbnailRefused, thumbnailRenderers } from './host-export-path.ts';
 import { createVisualizeService } from './service.ts';
 
 const SESSION = 's1';
@@ -434,6 +434,7 @@ test('a stale thumbnail from an earlier version does not block capturing the new
       if (!onScreen) return null;
       return png(`PIC-V${tab.versions?.at(-1)?.n ?? 0}`);
     },
+    thumbnailOffscreen: async () => null,
   });
   try {
     await t.service.setShownSessions([SESSION]);
@@ -971,6 +972,506 @@ test('an on-screen password refusal is recorded per revision across resize, re-s
     assert.equal(onscreenCalls, 2, 'a new revision captures normally');
     assert.equal(t.shownTabs()[0].thumbnail, dataUrl('SAFE-NOW'));
     assert.equal(isThumbnailRefused(new Error('the page shows a password field')), false);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a version replaced before its picture was taken is drawn from its kept files once its card asks', async () => {
+  const drawn = [];
+  let draws = false;
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen(_sessionId, _tab, files) {
+      const text = files.map((file) => readFileSync(file, 'utf8')).join();
+      drawn.push(text);
+      return draws ? png(`PIC ${text}`) : null;
+    },
+  });
+  try {
+    await t.service.setTurnActive(SESSION, true);
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.setTurnActive(SESSION, false);
+    // The next turn follows at once and changes the page: version 1 never got its picture.
+    await t.service.setTurnActive(SESSION, true);
+    writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>two</h1>');
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    drawn.length = 0;
+    draws = true;
+    const [first, again] = await Promise.all([t.thumbnailOf('v1', 1), t.thumbnailOf('v1', 1)]);
+    assert.equal(first, dataUrl('PIC <h1>one</h1>'), 'the earlier card shows its own version, during the turn too');
+    assert.equal(again, first);
+    assert.equal(await t.thumbnailOf('v1', 1), first);
+    assert.deepEqual(drawn, ['<h1>one</h1>'], 'drawn once, then kept');
+    assert.equal(await t.thumbnailOf('v1', 9), undefined);
+    assert.equal(await t.thumbnailOf('v9', 1), undefined);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a card whose tab no window draws gets the picture of a new version once it asks', async () => {
+  const changes = [];
+  let asked = 0;
+  const t = setup({
+    watch: (_path, onChange) => {
+      changes.push(onChange);
+      return () => {};
+    },
+    thumbnail: async () => null,
+    async thumbnailOffscreen(_sessionId, tab) {
+      asked += 1;
+      return png(`OFF-${tab.versions.at(-1).n}`);
+    },
+  });
+  try {
+    await t.service.setShownSessions([SESSION]);
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    // The file changes with the side panel closed (or on another tab, its page dropped).
+    writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>two</h1>');
+    for (const onChange of changes) onChange();
+    await t.service.settled();
+    assert.equal(asked, 0, 'nothing is drawn for a card nobody looks at');
+    assert.equal(await t.thumbnailOf('v1', 2), dataUrl('OFF-2'));
+    assert.deepEqual([t.shownTabs()[0].thumbnail, t.shownTabs()[0].thumbnailVersion], [dataUrl('OFF-2'), 2]);
+    assert.equal(asked, 1);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('what cannot be drawn is tried once per version, however often its card asks', async () => {
+  let asked = 0;
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen() {
+      asked += 1;
+      return asked === 3 ? { png: null, refused: true } : null;
+    },
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v1', 1), undefined);
+    assert.equal(asked, 1, 'the current version');
+    writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>two</h1>');
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v1', 1), undefined);
+    assert.equal(asked, 2, 'version 1 from its kept files');
+    for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v1', 2), undefined);
+    assert.equal(asked, 3, 'version 2, refused');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a card that asks while its picture is being taken waits for that one; the tab closing ends the wait', async () => {
+  let asked = 0;
+  let arrive;
+  const t = setup({
+    thumbnail: async () => null,
+    thumbnailOffscreen: (_sessionId, _tab, _files, signal) => {
+      asked += 1;
+      return new Promise((resolve) => {
+        arrive = resolve;
+        signal.addEventListener('abort', () => resolve(null), { once: true });
+      });
+    },
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    const waiting = Promise.all([t.thumbnailOf('v1', 1), t.thumbnailOf('v1', 1)]);
+    await waitUntil(() => arrive, 'the render to start');
+    arrive(png('ONE'));
+    assert.deepEqual(await waiting, [dataUrl('ONE'), dataUrl('ONE')]);
+    assert.equal(asked, 1);
+    arrive = undefined;
+    await t.run('open', { targets: ['site/b.html'] });
+    await t.service.settled();
+    const closing = t.thumbnailOf('v2', 1);
+    await waitUntil(() => arrive, 'the second render to start');
+    await t.service.command({ sessionId: SESSION, tabId: 'v2', action: 'close' });
+    assert.equal(await closing, undefined);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a turn's end never waits for a running drawing, and its pictures come before the drawings that wait", async () => {
+  const drawn = [];
+  const gates = new Map();
+  let gated = true;
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen(sessionId, _tab, files) {
+      const text = `${sessionId}:${files.map((file) => readFileSync(file, 'utf8')).join()}`;
+      drawn.push(text);
+      if (gated) await new Promise((resolve) => gates.set(text, resolve));
+      return png(text);
+    },
+  });
+  const other = (action, input) => t.service.execute({ sessionId: 's2', cwd: t.cwd, action, input });
+  const page = join(t.cwd, 'site', 'a.html');
+  try {
+    // An idle conversation's page has three versions, and its cards ask for the first two.
+    for (const text of ['one', 'two', 'three']) {
+      writeFileSync(page, text);
+      await other('open', { targets: ['site/a.html'] });
+    }
+    await t.service.settled();
+    const ask = (version) => t.service.command({ sessionId: 's2', tabId: 'v1', action: 'thumbnail', version });
+    const asked = [ask(1)];
+    await waitUntil(() => gates.has('s2:one'), 'the first drawing to start');
+    asked.push(ask(2));
+
+    await t.service.setTurnActive(SESSION, true);
+    await t.run('open', { targets: ['site/b.html'] });
+    mock.timers.enable({ apis: ['setTimeout'] });
+    // The turn's time never passes: only an end that waits for nothing gets here.
+    await t.service.setTurnActive(SESSION, false);
+    mock.timers.reset();
+    assert.equal(t.shownTabs()[0].thumbnail, undefined);
+    assert.deepEqual(drawn, ['s2:one'], 'one render at a time');
+
+    gated = false;
+    gates.get('s2:one')();
+    await Promise.all(asked);
+    await t.service.settled();
+    assert.deepEqual(drawn, ['s2:one', 's1:<h1>b</h1>', 's2:two']);
+    const own = t.events.filter((event) => !event.held && event.sessionId === SESSION).at(-1).state.tabs[0];
+    assert.equal(own.thumbnail, dataUrl('s1:<h1>b</h1>'));
+    assert.deepEqual(
+      (await Promise.all(asked)).map((answer) => answer.thumbnail),
+      [dataUrl('s2:one'), dataUrl('s2:two')]
+    );
+  } finally {
+    mock.timers.reset();
+    t.cleanup();
+  }
+});
+
+test('a document still being converted holds up no other picture, and gets its own once converted', async () => {
+  const base = { page: async () => png('P'), document: async () => png('D'), readFile: async () => png('R') };
+  let finish;
+  const converting = new Promise((resolve) => (finish = resolve));
+  const renderers = thumbnailRenderers(
+    { ...base, mermaidSource: async () => '', documentPages: () => converting },
+    new AbortController().signal,
+    { documentLimitMs: 10 }
+  );
+  const stopped = await renderers.documentPages('/p/slow.docx', [1]).then(assert.fail, (error) => error);
+  assert.ok(stopped instanceof DocumentConverting);
+
+  let ready = false;
+  const drawn = [];
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen(_sessionId, tab) {
+      drawn.push(tab.id);
+      return tab.id === 'v1' && !ready ? { png: null, converting: stopped.converted } : png(tab.id);
+    },
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/b.html'] });
+    await t.service.settled();
+    const slow = t.thumbnailOf('v1', 1);
+    await waitUntil(() => drawn.length === 1, 'the document to be asked for');
+    assert.equal(await t.thumbnailOf('v2', 1), dataUrl('v2'));
+    ready = true;
+    finish({ pageCount: 1, pages: [] });
+    assert.equal(await slow, dataUrl('v1'));
+    assert.deepEqual(drawn, ['v1', 'v2', 'v1']);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a document whose conversion fails after the limit is not converted over and over', async () => {
+  let asked = 0;
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen() {
+      asked += 1;
+      assert.ok(asked < 3);
+      return { png: null, converting: Promise.resolve(false) };
+    },
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    assert.equal(await t.thumbnailOf('v1', 1), undefined);
+    assert.equal(await t.thumbnailOf('v1', 1), undefined);
+    assert.equal(asked, 1);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a page drawn without the network it may use is shown, but never kept as its version', async () => {
+  let network = false;
+  const drawn = [];
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen(_sessionId, _tab, files) {
+      const text = readFileSync(files[0], 'utf8');
+      drawn.push(text);
+      // Longer than an ask takes to read the kept pictures: both asks below meet one drawing.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return network ? png(`NET ${text}`) : { png: png(`BARE ${text}`), provisional: true, offline: true };
+    },
+  });
+  const saved = () => readdirSync(t.versions, { recursive: true }).filter((name) => String(name).endsWith('.png'));
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    const answer = () => t.service.command({ sessionId: SESSION, tabId: 'v1', action: 'thumbnail', version: 1 });
+    const bare = { thumbnail: dataUrl('BARE <h1>one</h1>'), thumbnailOffline: true };
+    assert.deepEqual(await Promise.all([answer(), answer()]), [bare, bare], 'the current version');
+    assert.equal(drawn.length, 1);
+    assert.equal(t.shownTabs()[0].thumbnailOffline, true);
+    assert.deepEqual(await answer(), bare);
+    assert.equal(drawn.length, 2, 'drawn again for a card that asks again');
+    writeFileSync(join(t.cwd, 'site', 'a.html'), 'two');
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    assert.deepEqual(await answer(), bare, 'an earlier one');
+    await t.service.settled();
+    assert.deepEqual(saved(), []);
+
+    network = true;
+    assert.equal(await t.thumbnailOf('v1', 1), dataUrl('NET <h1>one</h1>'));
+    await t.service.settled();
+    assert.equal(saved().length, 1);
+    drawn.length = 0;
+    assert.equal(await t.thumbnailOf('v1', 1), dataUrl('NET <h1>one</h1>'));
+    assert.deepEqual(drawn, [], 'kept now');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a card of a conversation released from memory before its picture was taken still gets it', async (context) => {
+  const warned = context.mock.method(console, 'warn', () => {});
+  const drawn = [];
+  let ready = false;
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen(_sessionId, tab) {
+      drawn.push(`${tab.id}:${tab.panes[0].inline.source}`);
+      return ready && tab.id === 'v1' ? png('DIAGRAM') : null;
+    },
+  });
+  const reasons = () => warned.mock.calls.map((call) => String(call.arguments[0]));
+  try {
+    // The window is hidden: the conversation is released as soon as its turn ends.
+    await t.service.setShownSessions([]);
+    await t.service.setTurnActive(SESSION, true);
+    await t.run('open', { content: { kind: 'mermaid', source: 'graph TD; A-->B' } });
+    await t.run('open', { content: { kind: 'svg', source: '<svg/>' }, newTab: true });
+    await t.service.setTurnActive(SESSION, false);
+    await t.service.settled();
+    assert.equal(t.service.tabView(SESSION, 'v1'), null, 'released');
+
+    ready = true;
+    drawn.length = 0;
+    warned.mock.resetCalls();
+    assert.equal(await t.thumbnailOf('v1', 1), dataUrl('DIAGRAM'));
+    assert.equal(await t.thumbnailOf('v1', 1), dataUrl('DIAGRAM'));
+    assert.deepEqual(drawn, ['v1:graph TD; A-->B'], 'drawn once, from its source');
+    assert.equal(t.service.tabView(SESSION, 'v1'), null, 'released again');
+    assert.deepEqual(reasons(), []);
+
+    assert.equal(await t.thumbnailOf('v2', 1), undefined);
+    assert.equal(await t.thumbnailOf('v2', 1), undefined);
+    assert.deepEqual(drawn.slice(1), ['v2:<svg/>'], 'what cannot be drawn is not drawn again');
+    assert.equal(reasons().length, 1);
+    assert.match(reasons()[0], /card picture failed: v2 \(svg\)/);
+    assert.equal(await t.thumbnailOf('v9', 1), undefined);
+  } finally {
+    t.cleanup();
+  }
+});
+
+/** `setup` with a hidden window: every conversation is released once nothing works on it. `awake`: those with a watched
+ *  file (one page each, named after it); `restores`: how often one was brought back to memory. */
+async function setupReleased(thumbnailOffscreen) {
+  const watched = new Map();
+  const state = { restores: 0, mostAwake: 0 };
+  const t = setup({
+    thumbnail: async () => null,
+    thumbnailOffscreen,
+    watch(path) {
+      const name = String(path).replace(/^.*[\\/]/, '');
+      if (!watched.get(name)) state.restores += 1;
+      watched.set(name, (watched.get(name) ?? 0) + 1);
+      state.mostAwake = Math.max(state.mostAwake, awake().length);
+      return () => watched.set(name, watched.get(name) - 1);
+    },
+  });
+  const awake = () => [...watched].filter(([, count]) => count > 0).map(([name]) => name);
+  await t.service.setShownSessions([]);
+  const open = async (sessionId, name, text) => {
+    writeFileSync(join(t.cwd, 'site', name), text);
+    await t.service.execute({ sessionId, cwd: t.cwd, action: 'open', input: { targets: [`site/${name}`] } });
+    await t.service.settled();
+  };
+  const ask = (sessionId, tabId, version) => t.service.command({ sessionId, tabId, action: 'thumbnail', version });
+  return { ...t, state, awake, open, ask };
+}
+
+test('what could not be drawn is remembered while its conversation is released', async (context) => {
+  context.mock.method(console, 'warn', () => {});
+  const drawn = [];
+  const t = await setupReleased(async (_sessionId, _tab, files) => {
+    const text = readFileSync(files[0], 'utf8');
+    drawn.push(text);
+    if (text === 'slow') throw new Error('the page took too long to render for the export');
+    return { png: null, reason: 'only the panel can draw this tab', lasting: true };
+  });
+  try {
+    await t.open(SESSION, 'a.html', 'one');
+    await t.open(SESSION, 'a.html', 'slow');
+    await t.open(SESSION, 'a.html', 'three');
+    const askAll = async () => {
+      for (const version of [1, 2, 3]) assert.deepEqual(await t.ask(SESSION, 'v1', version), {});
+    };
+    await askAll();
+    assert.deepEqual(drawn, ['one', 'slow', 'three']);
+    assert.deepEqual(t.awake(), []);
+
+    t.state.restores = 0;
+    drawn.length = 0;
+    await askAll();
+    assert.deepEqual([drawn, t.state.restores], [[], 0]);
+
+    const now = Date.now();
+    context.mock.method(Date, 'now', () => now + 3_600_000);
+    await askAll();
+    await askAll();
+    assert.deepEqual([drawn, t.state.restores], [['slow'], 1], 'only what can pass is tried again, once');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('one released conversation at a time is restored for a picture, and only while it is drawn', async () => {
+  const started = [];
+  let finish;
+  const t = await setupReleased(async (sessionId) => {
+    started.push([sessionId, t.awake()]);
+    await new Promise((resolve) => (finish = resolve));
+    return png(sessionId);
+  });
+  const step = async (count) => {
+    await waitUntil(() => started.length === count, `drawing ${count}`);
+    finish();
+  };
+  try {
+    for (const name of ['a', 'b', 'c']) await t.open(name, `${name}.html`, name);
+    // Another conversation, open on a phone, has the one render.
+    await t.service.setShownSessions(['live']);
+    await t.service.execute({
+      sessionId: 'live',
+      cwd: t.cwd,
+      action: 'open',
+      input: { content: { kind: 'svg', source: '<svg/>' } },
+    });
+    const live = t.ask('live', 'v1', 1);
+    await waitUntil(() => started.length === 1, 'the live drawing');
+    t.state.mostAwake = 0;
+    t.state.restores = 0;
+    const asks = ['a', 'b', 'c', 'a'].map((name) => t.ask(name, 'v1', 1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(t.state.restores, 0, 'none waits in memory for its turn');
+    for (const count of [1, 2, 3, 4]) await step(count);
+    assert.deepEqual(
+      (await Promise.all([live, ...asks])).map((answer) => answer.thumbnail),
+      ['live', 'a', 'b', 'c', 'a'].map(dataUrl)
+    );
+    assert.deepEqual(started.slice(1).sort(), [
+      ['a', ['a.html']],
+      ['b', ['b.html']],
+      ['c', ['c.html']],
+    ]);
+    assert.deepEqual([t.state.mostAwake, t.awake()], [1, []]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a released conversation does not wait in memory for a document still being converted', async (context) => {
+  const warned = context.mock.method(console, 'warn', () => {});
+  let convert;
+  const converting = new Promise((resolve) => (convert = resolve));
+  let asked = 0;
+  const t = await setupReleased(async (sessionId) => {
+    if (sessionId === 'other') return png('OTHER');
+    asked += 1;
+    return { png: null, converting };
+  });
+  try {
+    await t.open(SESSION, 'a.html', 'a');
+    await t.open('other', 'b.html', 'b');
+    const slow = t.ask(SESSION, 'v1', 1);
+    await waitUntil(() => asked === 1, 'the document to be asked for');
+    assert.equal((await t.ask('other', 'v1', 1)).thumbnail, dataUrl('OTHER'));
+    assert.deepEqual(t.awake(), []);
+    convert(false);
+    assert.deepEqual(await slow, {});
+    assert.deepEqual(await t.ask(SESSION, 'v1', 1), {});
+    assert.equal(asked, 1);
+    assert.equal(warned.mock.callCount(), 1);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('pictures drawn without their network stay in the state of a released conversation, drawn again later', async (context) => {
+  const drawn = [];
+  const t = await setupReleased(async (_sessionId, tab) => {
+    drawn.push(tab.id);
+    return { png: png(`BARE-${tab.id}`), offline: true };
+  });
+  const bare = (tabId) => ({ thumbnail: dataUrl(`BARE-${tabId}`), thumbnailOffline: true });
+  try {
+    await t.open(SESSION, 'a.html', 'a');
+    await t.open(SESSION, 'b.html', 'b');
+    for (const tabId of ['v1', 'v2', 'v1', 'v2']) assert.deepEqual(await t.ask(SESSION, tabId, 1), bare(tabId));
+    assert.deepEqual(drawn, ['v1', 'v2']);
+    // A card whose picture went missing from the state asks again: two of them would keep each other drawing.
+    assert.deepEqual(
+      t.shownTabs().map((tab) => tab.thumbnail),
+      [bare('v1').thumbnail, bare('v2').thumbnail]
+    );
+    const now = Date.now();
+    context.mock.method(Date, 'now', () => now + 3_600_000);
+    assert.deepEqual(await t.ask(SESSION, 'v1', 1), bare('v1'));
+    assert.deepEqual(drawn, ['v1', 'v2', 'v1']);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a conversation shown again with its side panel closed draws the active tab too', async () => {
+  const t = setup({
+    thumbnail: async () => null,
+    thumbnailOffscreen: async (_sessionId, tab) => png(`OFF-${tab.id}`),
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/b.html'] });
+    await t.service.settled();
+    await t.service.setShownSessions([SESSION]);
+    await t.service.settled();
+    assert.deepEqual(
+      t.shownTabs().map((tab) => tab.thumbnail),
+      [dataUrl('OFF-v1'), dataUrl('OFF-v2')]
+    );
   } finally {
     t.cleanup();
   }

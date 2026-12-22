@@ -1,7 +1,7 @@
 // Dragging toward the Studio's slots: a slot's own item, a recent file, a gallery work or a file from outside.
 // One hub per pane knows what is dragged, whether the model takes it, which slot is under the pointer and what
 // letting go there does; the composer, the session panel and the gallery reach it through context.
-import { ArrowLeftRight, AudioLines, Ban, Film, ImageIcon, Minus, Plus, RefreshCw } from 'lucide-react';
+import { ArrowLeftRight, Ban, Minus, Plus, RefreshCw } from 'lucide-react';
 import {
   createContext,
   type DragEvent,
@@ -26,6 +26,7 @@ import {
   type StudioSlotTarget,
   studioSlotOccupant,
 } from './studio-attachments';
+import { StudioInputIcon } from './studio-input-icon';
 import type { StudioReference } from './studio-media-types';
 import { namedFileType, studioMediaExtension } from './studio-pane-support';
 import type { MediaAsset, StudioClip, StudioInput } from './studio-support';
@@ -534,12 +535,6 @@ const BADGES: Partial<Record<StudioDropAction, { icon: ReactNode; danger?: boole
   remove: { icon: <Minus aria-hidden="true" />, danger: true },
   refuse: { icon: <Ban aria-hidden="true" />, danger: true },
 };
-
-export function StudioInputIcon({ input, size = 16 }: { input: StudioInput; size?: number }) {
-  if (input === 'video') return <Film size={size} aria-hidden="true" />;
-  if (input === 'audio') return <AudioLines size={size} aria-hidden="true" />;
-  return <ImageIcon size={size} aria-hidden="true" />;
-}
 
 export function StudioDragGhost({
   ghostRef,

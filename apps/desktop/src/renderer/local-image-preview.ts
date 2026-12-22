@@ -56,8 +56,15 @@ export function useRemoteHostImageUrl(path: string): string {
  *  URL; the result is only ever shown through `<img>`. `sessionId`: the
  *  conversation that links the image, which a paired device's host finds it by
  *  (as for the link itself). `active`: the URL is drawn or about to be; while it
- *  is not, its blob (on a paired device) is not held. */
-export function useLocalImagePreview(project: string, path: string, sessionId = '', active = true): LocalImagePreview {
+ *  is not, its blob (on a paired device) is not held. A new `retry` asks again;
+ *  the last answer stands until the next one. */
+export function useLocalImagePreview(
+  project: string,
+  path: string,
+  sessionId = '',
+  active = true,
+  retry = 0
+): LocalImagePreview {
   const [state, setState] = useState<{ key: string; value: LocalImagePreview }>({ key: '', value: PENDING });
   const [blobRefresh, setBlobRefresh] = useState(0);
   const refreshRevokedBlob = useCallback(() => {
@@ -67,7 +74,7 @@ export function useLocalImagePreview(project: string, path: string, sessionId = 
   const mediaSession = useMediaSessionEpoch();
   const current = state.key === key ? state.value : PENDING;
   const blobLease = useBlobPreviewLease(active ? current.url : '', refreshRevokedBlob);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mediaSession and blobRefresh only re-trigger the resolve.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mediaSession, blobRefresh and retry only re-trigger the resolve.
   useEffect(() => {
     const previewFile = window.mixdogDesktop?.previewProjectFile;
     if (!previewFile) {
@@ -90,7 +97,7 @@ export function useLocalImagePreview(project: string, path: string, sessionId = 
       active = false;
       blobLease.releasePending();
     };
-  }, [project, path, sessionId, key, mediaSession, blobRefresh, blobLease]);
+  }, [project, path, sessionId, key, mediaSession, blobRefresh, blobLease, retry]);
   return current;
 }
 

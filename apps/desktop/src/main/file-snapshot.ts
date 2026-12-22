@@ -5,8 +5,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSharedOffscreenPartition } from './offscreen-partition';
 import { tagRendererSurface } from './process-memory-diagnostics';
 import { projectEntryPathIn } from './project-entry-path';
+import { CONTENT_WAIT_MS, captureWithContent } from './visualize/page-content';
 
-export const SNAPSHOT_TIMEOUT_MS = 4_000;
+/** A heavy page (inline data, a long first script) needs seconds before it draws; the card asks only once per file version. */
+export const SNAPSHOT_TIMEOUT_MS = 15_000;
 /** Time for scripts, fonts and images to settle after the load event. */
 const SNAPSHOT_SETTLE_MS = 300;
 const SNAPSHOT_MAX_WIDTH = 640;
@@ -15,7 +17,6 @@ const SNAPSHOT_MAX_FILE_BYTES = 8 * 1024 * 1024;
 /** Largest result returned; a PNG over this is re-encoded as JPEG. */
 const SNAPSHOT_MAX_RESULT_BYTES = 400 * 1024;
 const CACHE_LIMIT = 48;
-const QUEUE_LIMIT = 16;
 
 const HTML = new Set(['.html', '.htm']);
 const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.avif']);
@@ -94,11 +95,22 @@ export interface FileSnapshotDeps {
   timeoutMs?: number;
 }
 
+interface SnapshotJob {
+  key: string;
+  start(): Promise<FileSnapshot>;
+  controller: AbortController;
+  /** Callers still waiting for the picture. */
+  waiting: number;
+  result: Promise<FileSnapshot>;
+  resolve(snapshot: FileSnapshot): void;
+  reject(error: unknown): void;
+}
+
 export function createFileSnapshotService({ confine, render, timeoutMs = SNAPSHOT_TIMEOUT_MS }: FileSnapshotDeps) {
   const cache = new Map<string, FileSnapshot>();
-  const inflight = new Map<string, Promise<FileSnapshot>>();
-  let tail: Promise<void> = Promise.resolve();
-  let queued = 0;
+  const inflight = new Map<string, SnapshotJob>();
+  const queue: SnapshotJob[] = [];
+  let running = false;
   let epoch = 0;
 
   const run = async (
@@ -107,25 +119,23 @@ export function createFileSnapshotService({ confine, render, timeoutMs = SNAPSHO
     key: string,
     info: { mtimeMs: number; size: number },
     grant: boolean,
-    captureEpoch: number
+    captureEpoch: number,
+    controller: AbortController
   ) => {
-    const controller = new AbortController();
-    let timer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error('The snapshot took too long to render.'));
-      }, timeoutMs);
+    const { signal } = controller;
+    const stopped = new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
+    const timer = setTimeout(() => controller.abort(new Error('The snapshot took too long to render.')), timeoutMs);
     try {
       const rendering = render({
         fileUrl: pathToFileURL(absolute).href,
         root,
         ...(grant ? { onlyFile: absolute } : {}),
-        signal: controller.signal,
+        signal,
       });
       rendering.catch(() => undefined);
-      const dataUrl = await Promise.race([rendering, deadline]);
+      const dataUrl = await Promise.race([rendering, stopped]);
       const snapshot = { dataUrl, mtimeMs: info.mtimeMs, size: info.size };
       if (captureEpoch === epoch) {
         cache.delete(key);
@@ -138,43 +148,82 @@ export function createFileSnapshotService({ confine, render, timeoutMs = SNAPSHO
     }
   };
 
+  const forget = (job: SnapshotJob): void => {
+    if (inflight.get(job.key) === job) inflight.delete(job.key);
+  };
+
+  /** The latest asked goes first: a caller that left without a word (a card scrolled away) never holds up a card on screen. */
+  const next = (): void => {
+    const job = running ? undefined : queue.pop();
+    if (!job) return;
+    running = true;
+    void job
+      .start()
+      .then(job.resolve, job.reject)
+      .finally(() => {
+        running = false;
+        forget(job);
+        next();
+      });
+  };
+
+  const abandon = (job: SnapshotJob): void => {
+    const at = queue.indexOf(job);
+    if (at >= 0) queue.splice(at, 1);
+    forget(job);
+    job.controller.abort(new Error('Nothing waits for the snapshot any more.'));
+  };
+
+  const wait = (job: SnapshotJob, signal?: AbortSignal): Promise<FileSnapshot> => {
+    job.waiting += 1;
+    if (!signal) return job.result;
+    return new Promise((resolveWait, rejectWait) => {
+      const leave = () => {
+        job.waiting -= 1;
+        if (!job.waiting) abandon(job);
+        rejectWait(new Error('The snapshot was cancelled.'));
+      };
+      signal.addEventListener('abort', leave, { once: true });
+      void job.result.then(resolveWait, rejectWait).finally(() => signal.removeEventListener('abort', leave));
+    });
+  };
+
   return {
     /** `grant`: the file was granted on its own, so `root` is only its parent
-     *  folder and the capture may load nothing but the file itself. */
-    async capture(root: string, rel: string, grant = false): Promise<FileSnapshot> {
+     *  folder and the capture may load nothing but the file itself. `signal`
+     *  aborts when its caller is gone: a picture no caller waits for is not
+     *  drawn, or stops. */
+    async capture(root: string, rel: string, grant = false, signal?: AbortSignal): Promise<FileSnapshot> {
       const captureEpoch = epoch;
       const absolute = confine(root, rel);
       if (!snapshotKind(absolute)) throw new Error('This file type has no snapshot.');
       const info = await stat(absolute);
       if (!info.isFile()) throw new Error('The snapshot target is not a file.');
       if (info.size > SNAPSHOT_MAX_FILE_BYTES) throw new Error('This file is too large for a snapshot.');
+      signal?.throwIfAborted();
       const key = `${grant ? 'grant' : 'project'}\0${absolute}\0${info.mtimeMs}:${info.size}`;
       const cached = cache.get(key);
       if (cached) return cached;
       const pending = inflight.get(key);
-      if (pending) return pending;
-      if (queued >= QUEUE_LIMIT) throw new Error('Too many snapshots are waiting.');
-      queued += 1;
-      const job = tail.then(() => run(root, absolute, key, info, grant, captureEpoch));
-      const nextTail = job.then(
-        () => undefined,
-        () => undefined
-      );
-      tail = nextTail;
-      const tracked = job.finally(() => {
-        queued -= 1;
-        if (inflight.get(key) === tracked) inflight.delete(key);
-        if (tail === nextTail) tail = Promise.resolve();
+      if (pending) return wait(pending, signal);
+      const controller = new AbortController();
+      const start = () => run(root, absolute, key, info, grant, captureEpoch, controller);
+      const job = { key, start, controller, waiting: 0 } as SnapshotJob;
+      job.result = new Promise((resolveJob, rejectJob) => {
+        job.resolve = resolveJob;
+        job.reject = rejectJob;
       });
-      inflight.set(key, tracked);
-      return tracked;
+      job.result.catch(() => undefined);
+      inflight.set(key, job);
+      queue.push(job);
+      next();
+      return wait(job, signal);
     },
     /** Releases cached base64 snapshot data URLs from main's heap. */
     clear(): void {
       epoch += 1;
       cache.clear();
       inflight.clear();
-      if (queued === 0) tail = Promise.resolve();
     },
   };
 }
@@ -237,8 +286,20 @@ export async function renderFileSnapshot({ fileUrl, root, onlyFile, signal }: Sn
     contents.on('will-navigate', (event) => event.preventDefault());
     const render = async (): Promise<string> => {
       await window.loadURL(`${own.origin}/${rel.split(sep).map(encodeURIComponent).join('/')}`);
-      await new Promise((resolveSettle) => setTimeout(resolveSettle, SNAPSHOT_SETTLE_MS));
-      let image = await contents.capturePage();
+      const settle = () => new Promise((resolveSettle) => setTimeout(resolveSettle, SNAPSHOT_SETTLE_MS));
+      const capture = () => contents.capturePage();
+      await settle();
+      let image = await capture();
+      // A page may draw well after its load event; a flat image file is its own content.
+      if (snapshotKind(fileUrl) === 'html') {
+        const run = (script: string) => contents.executeJavaScript(script);
+        const drawn = await captureWithContent(image, capture, run, CONTENT_WAIT_MS, signal);
+        if (!drawn) throw new Error('The page rendered nothing.');
+        if (drawn !== image) {
+          await settle();
+          image = await capture();
+        }
+      }
       const { width } = image.getSize();
       if (width > SNAPSHOT_MAX_WIDTH) image = image.resize({ width: SNAPSHOT_MAX_WIDTH, quality: 'best' });
       if (image.isEmpty()) throw new Error('The page rendered nothing.');

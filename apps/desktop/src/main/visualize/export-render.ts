@@ -3,6 +3,7 @@ import { getSharedOffscreenPartition, type OffscreenRenderHooks } from '../offsc
 import { tagRendererSurface } from '../process-memory-diagnostics';
 import { IGNORED_REQUEST_ERRORS } from './host-page-observer';
 import { isOffscreenOriginUrl } from './offscreen-origins';
+import { captureWithContent, PAGE_SETTLE_LIMIT_MS, pauseAbortable, stabilitySample } from './page-content';
 import { isResizeObserverDeferral, leasePrefixOf, localizeProblemText } from './page-problems';
 
 /** Viewport width the page lays out at, and the tallest/widest PNG taken. */
@@ -211,33 +212,6 @@ export const STABILITY_QUIET_MS = 400;
 /** …or as the page looks after this many rounds (~1.2 s): an animation or
  *  endless stream costs at most this many captures. */
 export const STABILITY_ROUNDS = 4;
-/** Captures are compared at this width: whether the picture still moves, not
- *  every pixel of a full-resolution bitmap. */
-const STABILITY_COMPARE_WIDTH = 64;
-
-/** Downscaled bitmap (or PNG fallback in lightweight test fakes) used to test
- *  whether two consecutive captures of a page match. */
-export function stabilitySample(image: import('electron').NativeImage): Buffer {
-  const { width } = image.getSize();
-  const scaled =
-    width > STABILITY_COMPARE_WIDTH && typeof image.resize === 'function'
-      ? image.resize({ width: STABILITY_COMPARE_WIDTH, quality: 'good' })
-      : image;
-  return typeof scaled.toBitmap === 'function' ? scaled.toBitmap() : scaled.toPNG();
-}
-
-/** `sleep` that ends early once `signal` aborts. */
-export const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> =>
-  new Promise<void>((resolve) => {
-    if (signal?.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener('abort', done, { once: true });
-  });
 
 /** In-page helpers both frame checks share: whether an element is visible, whether a frame's sandbox keeps it from
  *  running script, and a document with every open shadow tree under it (a web component's field is as visible as any
@@ -385,20 +359,48 @@ type InspectableFrame = Pick<import('electron').WebFrameMain, 'isDestroyed' | 'e
   url?: string;
 };
 
+/** The page removed a frame while it was being checked: neither what that frame showed nor what replaced it is known. */
+export class FramesChanged extends Error {
+  constructor() {
+    super('the page replaced a frame while it was being checked');
+  }
+}
+
+/** How often a frame that has not answered yet is looked at: one removed meanwhile never answers. */
+const FRAME_GONE_CHECK_MS = 250;
+
+async function runInFrame(frame: InspectableFrame, script: string): Promise<unknown> {
+  let timer: NodeJS.Timeout | undefined;
+  const gone = new Promise<never>((_resolve, reject) => {
+    timer = setInterval(() => {
+      if (frame.isDestroyed()) reject(new FramesChanged());
+    }, FRAME_GONE_CHECK_MS);
+  });
+  try {
+    return await Promise.race([frame.executeJavaScript(script), gone]);
+  } catch (error) {
+    throw frame.isDestroyed() ? new FramesChanged() : error;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 /** Whether any live frame in `frames` shows a visible password field (covers
  *  `iframe srcdoc`, sandboxed iframes, and cross-origin child frames). Fails
  *  closed when a frame cannot be read; script-less sandboxed iframes are
  *  verified from their live ancestor frame via `contentDocument` / static
- *  `srcdoc` parsing without executing script inside the sandboxed frame. */
+ *  `srcdoc` parsing without executing script inside the sandboxed frame.
+ *  Throws `FramesChanged` when the page removed one meanwhile. */
 export async function framesShowPassword(frames: readonly InspectableFrame[]): Promise<boolean> {
   const checkedOk = new Set<InspectableFrame>();
   const failed: InspectableFrame[] = [];
   for (const frame of frames) {
     if (frame.isDestroyed()) continue;
     try {
-      if ((await frame.executeJavaScript(VISIBLE_PASSWORD_SCRIPT)) !== false) return true;
+      if ((await runInFrame(frame, VISIBLE_PASSWORD_SCRIPT)) !== false) return true;
       checkedOk.add(frame);
-    } catch {
+    } catch (error) {
+      if (error instanceof FramesChanged) throw error;
       failed.push(frame);
     }
   }
@@ -452,8 +454,11 @@ export async function framesShowPassword(frames: readonly InspectableFrame[]): P
 /** The size a card picture's page is laid out at (the card's 16:10). */
 export const THUMBNAIL_VIEWPORT = { width: EXPORT_WIDTH, height: 800 };
 
-/** Typed outcome of an off-screen card thumbnail render. */
-export type PageThumbnailResult = { refused: false; data: Buffer; stable: boolean } | { refused: true };
+/** Typed outcome of an off-screen card thumbnail render. `blank`: the page has drawn nothing. `offline`: drawn without
+ *  the outside network it may use, since that did not answer. */
+export type PageThumbnailResult =
+  | { refused: false; data: Buffer; stable: boolean; blank?: true; offline?: true }
+  | { refused: true };
 
 /** Awaits in-page readiness: document load (or DOMContentLoaded when
  *  `waitForLoad: false`), fonts, readable same-origin child frames
@@ -558,7 +563,8 @@ async function offscreenShowsPassword(window: import('electron').BrowserWindow):
       return !live.length || (await framesShowPassword(live));
     }
     return (await window.webContents.executeJavaScript(VISIBLE_PASSWORD_SCRIPT)) !== false;
-  } catch {
+  } catch (error) {
+    if (error instanceof FramesChanged) throw error;
     return true;
   }
 }
@@ -573,7 +579,7 @@ async function settleOffscreenCapture(
     /** False while the page still has requests under way: two matching captures then prove nothing. */
     idle?: () => boolean;
   } = {}
-): Promise<{ refused: boolean; image: import('electron').NativeImage | null; stable: boolean }> {
+): Promise<SettledPage> {
   const quietMs = options.quietMs ?? STABILITY_QUIET_MS;
   const rounds = options.rounds ?? STABILITY_ROUNDS;
   const none = { refused: false, image: null, stable: false };
@@ -582,16 +588,23 @@ async function settleOffscreenCapture(
   let previous: Buffer | null = null;
   for (let round = 0; round < rounds; round += 1) {
     if (options.signal?.aborted) return none;
-    if (options.checkPassword && (await offscreenShowsPassword(window))) return refused;
-    if (options.signal?.aborted) return none;
-    const idle = options.idle?.() !== false;
-    image = await window.webContents.capturePage();
-    if (options.signal?.aborted) return none;
-    // Check again after the capture: drop the image if a password field appeared mid-capture.
-    if (options.checkPassword && (await offscreenShowsPassword(window))) return refused;
-    const sample = stabilitySample(image);
-    if (idle && previous?.equals(sample)) return { refused: false, image, stable: true };
-    previous = idle ? sample : null;
+    try {
+      if (options.checkPassword && (await offscreenShowsPassword(window))) return refused;
+      if (options.signal?.aborted) return none;
+      const idle = options.idle?.() !== false;
+      const taken = await window.webContents.capturePage();
+      if (options.signal?.aborted) return none;
+      // Check again after the capture: drop the image if a password field appeared mid-capture.
+      if (options.checkPassword && (await offscreenShowsPassword(window))) return refused;
+      image = taken;
+      const sample = stabilitySample(image);
+      if (idle && previous?.equals(sample)) return { refused: false, image, stable: true };
+      previous = idle ? sample : null;
+    } catch (error) {
+      // This round proves nothing of the page; the next one looks at its frames as they are then.
+      if (!(error instanceof FramesChanged)) throw error;
+      previous = null;
+    }
     if (round < rounds - 1) await pauseAbortable(quietMs, options.signal);
   }
   // Still moving or still loading after every round: the page as it looks now, marked as such.
@@ -605,24 +618,68 @@ const THUMBNAIL_QUIET_MS = 200;
 /** A chat card's picture of one page off screen: its first screen at
  *  THUMBNAIL_VIEWPORT as a PNG (never the whole page). Uses pixel-stability
  *  sampling and fails closed (before and after every capture) to a typed
- *  refusal when any frame shows a visible password field or cannot be checked. */
+ *  refusal when any frame shows a visible password field or cannot be checked.
+ *  A page that never finishes loading is pictured as it stands after
+ *  `settleLimitMs`, or without the outside network when that keeps it from
+ *  being drawn at all; with `contentWaitMs`, one that has drawn nothing yet is
+ *  waited on that long. */
 export async function renderPageThumbnail(
   pageUrl: string,
   allowNetwork: boolean,
-  options: { signal?: AbortSignal; ready?: string; quietMs?: number } = {}
+  options: {
+    signal?: AbortSignal;
+    ready?: string;
+    quietMs?: number;
+    settleLimitMs?: number;
+    contentWaitMs?: number;
+  } = {}
 ): Promise<PageThumbnailResult> {
+  const { settleLimitMs = PAGE_SETTLE_LIMIT_MS, contentWaitMs = 0, ...rest } = options;
+  const card = { settleLimitMs, contentWaitMs };
   const read = await withOffscreenPage(
     pageUrl,
     allowNetwork,
-    { ...options, quietMs: options.quietMs ?? THUMBNAIL_QUIET_MS, size: THUMBNAIL_VIEWPORT, checkPassword: true },
+    { ...rest, quietMs: options.quietMs ?? THUMBNAIL_QUIET_MS, size: THUMBNAIL_VIEWPORT, card },
     async (_window, settled): Promise<PageThumbnailResult> => {
       if (settled.refused) return { refused: true };
       options.signal?.throwIfAborted();
-      if (!settled.image) return { refused: true };
-      return { refused: false, data: settled.image.toPNG(), stable: settled.stable };
+      if (!settled.image) throw new FramesChanged();
+      const data = settled.image.toPNG();
+      return { refused: false, data, stable: settled.stable, ...(settled.blank ? { blank: true as const } : {}) };
     }
-  );
+  ).catch(async (error: unknown) => {
+    if (!(error instanceof OutsideStalled)) throw error;
+    const alone = await renderPageThumbnail(pageUrl, false, options);
+    return { data: alone.refused ? alone : { ...alone, stable: false, offline: true as const } };
+  });
   return read.data;
+}
+
+/** The page is not parsed yet: an outside script or style that never answers keeps its own content from being drawn. */
+class OutsideStalled extends Error {}
+
+interface SettledPage {
+  refused: boolean;
+  image: import('electron').NativeImage | null;
+  stable: boolean;
+  blank?: boolean;
+}
+
+/** `settled`, or, when it shows nothing, the page once it has drawn something (`blank` when it has not in `waitMs`). */
+async function settledWithContent(
+  window: import('electron').BrowserWindow,
+  settled: SettledPage,
+  waitMs: number,
+  signal: AbortSignal,
+  settle: () => Promise<SettledPage>
+): Promise<SettledPage> {
+  if (!settled.image) return settled;
+  const contents = window.webContents;
+  // The frame's own runner: the contents' waits for a load that may never finish.
+  const run = (script: string) => (contents.mainFrame ?? contents).executeJavaScript(script);
+  const drawn = await captureWithContent(settled.image, () => contents.capturePage(), run, waitMs, signal);
+  if (!drawn) return { ...settled, blank: true };
+  return drawn === settled.image ? settled : settle();
 }
 
 async function withOffscreenPage<T>(
@@ -633,14 +690,15 @@ async function withOffscreenPage<T>(
     signal?: AbortSignal;
     ready?: string;
     size?: { width: number; height: number };
-    checkPassword?: boolean;
     quietMs?: number;
+    /** A card's picture (`renderPageThumbnail`). */
+    card?: { settleLimitMs: number; contentWaitMs: number };
     /** The page may navigate within the lease it was loaded from. */
     navigable?: boolean;
   },
   work: (
     window: import('electron').BrowserWindow,
-    settled: { refused: boolean; image: import('electron').NativeImage | null; stable: boolean },
+    settled: SettledPage,
     /** The URL prefix of the lease the page was loaded from. */
     lease: string
   ) => Promise<T>
@@ -736,16 +794,35 @@ async function withOffscreenPage<T>(
       };
       options.signal?.addEventListener('abort', onAbort, { once: true });
     });
-    const draw = async (): Promise<T> => {
+    const { card } = options;
+    const load = async (): Promise<void> => {
       await window.loadURL(`${origin}${page.pathname}${page.search}${page.hash}`);
       await contents.executeJavaScript(pageReadyScript(options.ready ? { ready: options.ready } : {}));
-      const settled = await settleOffscreenCapture(window, {
+    };
+    const settle = () =>
+      settleOffscreenCapture(window, {
         signal: renderAbort.signal,
-        checkPassword: options.checkPassword,
+        checkPassword: card !== undefined,
         quietMs: options.quietMs,
         idle: () => open.size === 0,
       });
-      return work(window, settled, lease);
+    const loadCard = async (limitMs: number): Promise<void> => {
+      const loaded = load();
+      loaded.catch(() => {});
+      const limit = pauseAbortable(limitMs, renderAbort.signal);
+      if (await Promise.race([loaded.then(() => true), limit.then(() => false)])) return;
+      if (!allowNetwork || renderAbort.signal.aborted) return;
+      const parsed = await (contents.mainFrame ?? contents).executeJavaScript("document.readyState !== 'loading'");
+      if (parsed !== true) throw new OutsideStalled();
+    };
+    const draw = async (): Promise<T> => {
+      // A page that says itself when it has drawn shows nothing before that.
+      if (card && !options.ready) await loadCard(card.settleLimitMs);
+      else await load();
+      const settled = await settle();
+      if (!card) return work(window, settled, lease);
+      const { contentWaitMs } = card;
+      return work(window, await settledWithContent(window, settled, contentWaitMs, renderAbort.signal, settle), lease);
     };
     const rendering = draw();
     // The window is destroyed when the deadline wins: a late failure of the

@@ -129,6 +129,7 @@ export function VisualizeCommentCard({
                   className={current ? 'is-current' : undefined}
                   aria-current={current ? 'true' : undefined}
                   title={node.name || undefined}
+                  data-trusted-click=""
                   onClick={(event) => {
                     if (event.nativeEvent.isTrusted && !current) retarget(node.selector);
                   }}

@@ -1343,6 +1343,8 @@ export async function prepareAppDir(instanceDir) {
   await copyFile(join(repoDir, 'package.json'), join(instanceDir, 'package.json'));
   await symlink(join(repoDir, 'src'), join(instanceDir, 'src'), linkType);
   await symlink(join(repoDir, 'native'), join(instanceDir, 'native'), linkType);
+  // The bundle finds the packages the desktop shares with the runtime (sharp) here, as it does in the checkout.
+  await symlink(join(repoDir, 'node_modules'), join(instanceDir, 'node_modules'), linkType);
   await symlink(join(desktopDir, 'node_modules'), join(appDir, 'node_modules'), linkType);
   await symlink(join(desktopDir, 'build'), join(appDir, 'build'), linkType);
   const pkg = JSON.parse(await readFile(join(desktopDir, 'package.json'), 'utf8'));

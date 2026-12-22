@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useReducer, useState, useSyncExternalStore } from 'react';
 import { submissionIdentity } from './transcript-rows';
 import {
   fitImageThumbnail,
@@ -24,6 +24,7 @@ import { imagePreviewCache, imagePreviewKey, sentImagePreview, sentImageSlot } f
 import { registerIdleReclaim } from './idle-reclaim';
 import { RendererLruCache } from './renderer-lru-cache';
 import { enforceRendererCacheBudget, RENDERER_CACHE_BUDGET_CHARS } from './renderer-cache-budget';
+import { useThumbnailRetry } from './thumbnail-retry';
 
 export function stripImageTokens(text: string): string {
   return text
@@ -166,19 +167,23 @@ function markerChipRefs(
 }
 
 const inflightThumbnails = new Map<string, Promise<string | undefined>>();
-const failedThumbnails = new Set<string>();
+/** How often the host is asked for a picture it answers it has none of: its decoder being busy reads the same as none. */
+const THUMBNAIL_ASKS = 3;
+/** The asks each picture not had has left in this run. */
+const thumbnailAsksLeft = new Map<string, number>();
 
 onSessionPreviewsDeleted((session) => {
   const prefix = previewKey(session, '');
   for (const key of inflightThumbnails.keys()) if (key.startsWith(prefix)) inflightThumbnails.delete(key);
-  for (const key of failedThumbnails) if (key.startsWith(prefix)) failedThumbnails.delete(key);
+  for (const key of thumbnailAsksLeft.keys()) if (key.startsWith(prefix)) thumbnailAsksLeft.delete(key);
   storedPastes.deletePrefix(storedPasteKey(session, ''));
 });
 
 /** The cached thumbnail of a stored attachment; on a miss it is rebuilt from
  *  the stored original through the host (one host call per ref at a time). A
- *  ref the host has no picture for is not asked again in this run; a failed
- *  call (host unreachable) is retried on the next render that needs it. */
+ *  ref the host has no picture for is asked `THUMBNAIL_ASKS` times in this run,
+ *  one whose picture does not decode once; a failed call (host unreachable)
+ *  does not count. */
 export function loadAttachmentThumbnail(
   session: string,
   ref: string,
@@ -191,7 +196,8 @@ export function loadAttachmentThumbnail(
     const cached = await persistentImagePreviews.get(key).catch(() => undefined);
     if (inflightThumbnails.get(key) !== request) return undefined;
     if (cached) return cached;
-    if (failedThumbnails.has(key)) return undefined;
+    const asksLeft = thumbnailAsksLeft.get(key) ?? THUMBNAIL_ASKS;
+    if (asksLeft <= 0) return undefined;
     const read = window.mixdogDesktop?.readAttachmentThumbnail;
     if (!read) return undefined;
     let picture: string | null;
@@ -204,9 +210,10 @@ export function loadAttachmentThumbnail(
     const url = picture ? await fit(picture).catch(() => undefined) : undefined;
     if (inflightThumbnails.get(key) !== request) return undefined;
     if (!url) {
-      failedThumbnails.add(key);
+      thumbnailAsksLeft.set(key, picture ? 0 : asksLeft - 1);
       return undefined;
     }
+    thumbnailAsksLeft.delete(key);
     await persistentImagePreviews.put(key, session, url).catch(() => undefined);
     return url;
   };
@@ -218,22 +225,30 @@ export function loadAttachmentThumbnail(
 }
 
 /** The thumbnail of a sent image, by its stored attachment ref. Loaded async;
- *  the card keeps its size meanwhile. */
-function useStoredImagePreview(session: string, attachmentRef: string | undefined): string | undefined {
+ *  the card keeps its size meanwhile. `needed`: the card has no other picture. */
+function useStoredImagePreview(
+  session: string,
+  attachmentRef: string | undefined,
+  needed: boolean
+): string | undefined {
   const key = attachmentRef ? previewKey(session, `attachment:${attachmentRef}`) : '';
   const sync = key ? persistentImagePreviews.peek(key) : undefined;
-  const [loaded, setLoaded] = useState<{ key: string; url: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; url: string | undefined } | null>(null);
+  const [retry, askAgain] = useReducer((count: number) => count + 1, 0);
+  const stored = sync ?? (loaded?.key === key ? loaded.url : undefined);
+  useThumbnailRetry(needed && key !== '' && loaded?.key === key && !stored, askAgain);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry only re-triggers the load.
   useEffect(() => {
     if (!key || !attachmentRef) return;
     let active = true;
     void loadAttachmentThumbnail(session, attachmentRef).then((url) => {
-      if (url && active) setLoaded({ key, url });
+      if (active) setLoaded({ key, url });
     });
     return () => {
       active = false;
     };
-  }, [key, session, attachmentRef]);
-  return sync ?? (loaded?.key === key ? loaded.url : undefined);
+  }, [key, session, attachmentRef, retry]);
+  return stored;
 }
 
 /** The host file behind a sent image: its store reference in this session. */
@@ -550,7 +565,7 @@ function SentImageCard({
   queued?: boolean;
   menuProps: ReturnType<typeof useAttachmentContextMenu>['menuProps'];
 }) {
-  const stored = useStoredImagePreview(session, attachmentRef);
+  const stored = useStoredImagePreview(session, attachmentRef, !live);
   const preview = live || stored;
   const openFile = useContext(MarkdownOpenFileContext);
   // The host serves an attachment by id only once the session's transcript

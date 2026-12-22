@@ -1,5 +1,15 @@
 import { AudioLines, Download, FileText, FolderOpen, Play, X } from 'lucide-react';
-import { useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { ImageLightbox, lightboxItemsFor, useLightboxRegistration, type LightboxItem } from './image-lightbox';
 import { openProjectFileInDefaultApp, useLocalImagePreview } from './local-image-preview';
 import type { ResolvedLocalLink } from './local-link-resolver';
@@ -23,6 +33,7 @@ import { isSshConnectionWindow } from './desktop-connection';
 import { transcriptArtifacts, type TranscriptArtifact } from './transcript-artifacts';
 import { byteSize } from './text-format';
 import { useLaneUrl, useMediaResume } from './media-resume';
+import { useThumbnailRetry } from './thumbnail-retry';
 
 /** file:// href for a local artifact path; a Windows drive segment stays unencoded. */
 function artifactHref(path: string): string {
@@ -67,6 +78,8 @@ function mediaFrame(
   return { width: Math.max(MIN_CARD_WIDTH, width), fit };
 }
 
+const NO_FAILED: ReadonlySet<string> = new Set();
+
 /** Image/video card and its full-size dialog, shared by generated media and
  *  images written to local files. The thumbnail is the one the source already
  *  has; a video plays only inside the dialog, after the user starts it. */
@@ -74,22 +87,30 @@ function MediaFigure({
   artifact,
   original,
   preview,
+  still = '',
   actions,
   square,
   target,
   openDefault,
+  onPreviewFailed,
+  onRetry,
 }: {
   artifact: TranscriptArtifact;
   original: string;
   preview: string;
+  /** The picture in place of a `preview` there is none of. */
+  still?: string;
   actions: ReactNode;
   square: boolean;
   /** Project file behind an image, for the lightbox's "Open in tab". */
   target?: ResolvedLocalLink | null;
   /** The artifact's existing open-in-OS path, for the lightbox. */
   openDefault?: () => void;
+  onPreviewFailed?: () => void;
+  /** Resolves the URLs of a local file again; without it the same URLs are asked for again. */
+  onRetry?: () => void;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<ReadonlySet<string>>(NO_FAILED);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; startId: string } | null>(null);
@@ -97,12 +118,13 @@ function MediaFigure({
   const frameRef = useRef<HTMLButtonElement>(null);
   const id = useId();
   const video = artifact.kind === 'video';
+  const loadable = (url: string): boolean => url !== '' && !failed.has(url);
   useEffect(() => {
     if (expanded && video) dialog.current?.showModal();
   }, [expanded, video]);
   useLightboxRegistration(
     frameRef,
-    !video && original && !failed ? { id, src: original, name: artifact.name, target, openDefault } : null
+    !video && loadable(original) ? { id, src: original, name: artifact.name, target, openDefault } : null
   );
   // A picture that loaded is kept per session + file; when the source is gone
   // (deleted file, expired media asset) the kept copy stands in.
@@ -111,12 +133,18 @@ function MediaFigure({
   const kept = usePersistedThumbnail(
     session,
     `artifact|${artifact.assetId || artifact.path || artifact.name}`,
-    loadedSrc || undefined
+    loadable(loadedSrc) ? loadedSrc : undefined
   );
-  let source = '';
-  if (!failed) source = video ? preview : preview || original;
-  const thumbnail = source || kept || '';
-  const openable = Boolean(original) && (video || !failed);
+  const sources = video ? [preview, still] : [preview, still, original];
+  const source = sources.find(loadable) ?? '';
+  const thumbnail = source || (kept && loadable(kept) ? kept : '');
+  useThumbnailRetry(
+    !source && sources.some(Boolean),
+    onRetry ?? (() => setFailed(NO_FAILED)),
+    useContext(MarkdownProjectContext),
+    onRetry && artifact.path
+  );
+  const openable = Boolean(original) && (video || !failed.has(original));
   const frame = mediaFrame(artifact.kind, size, artifact.aspect, square);
   const label = video ? artifact.name : t('Open image');
   return (
@@ -146,11 +174,11 @@ function MediaFigure({
             onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
               if (width > 0 && height > 0) setSize({ width, height });
-              if (!failed && event.currentTarget.currentSrc !== kept) setLoadedSrc(event.currentTarget.currentSrc);
+              if (source) setLoadedSrc(event.currentTarget.currentSrc);
             }}
-            onError={(event) => {
-              if (!video && event.currentTarget.src !== original) event.currentTarget.src = original;
-              else setFailed(true);
+            onError={() => {
+              setFailed((before) => new Set(before).add(thumbnail));
+              if (thumbnail === preview) onPreviewFailed?.();
             }}
           />
         ) : (
@@ -191,7 +219,7 @@ function MediaFigure({
           {artifact.assetId && isRemoteHostRenderer() && (
             <MediaDownloadButton assetId={artifact.assetId} name={artifact.name} />
           )}
-          {original && <ArtifactVideo artifact={artifact} src={original} poster={preview} />}
+          {original && <ArtifactVideo artifact={artifact} src={original} poster={source} />}
         </dialog>
       )}
       {expanded && !video && lightbox && (
@@ -264,8 +292,15 @@ function GeneratedMedia({
     false
   );
   const kind = artifact.kind === 'video' || artifact.kind === 'audio' ? artifact.kind : 'image';
-  // No media lane on a paired device: the asset is read over RPC instead.
-  const fallback = useGeneratedMediaFallback(api, assetId, kind, remote && !laneOriginal);
+  // No media lane on a paired device: the asset is read over RPC instead. So is a clip's poster the lane does not have
+  // (yet): it is made after the clip is saved, and the read waits for it.
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const fallback = useGeneratedMediaFallback(
+    api,
+    assetId,
+    kind,
+    (remote && !laneOriginal) || (kind === 'video' && previewFailed)
+  );
   const actions = (
     <>
       {/* Same icon-only action grammar as the response copy control: transparent
@@ -304,7 +339,9 @@ function GeneratedMedia({
     <MediaFigure
       artifact={artifact}
       original={laneOriginal || (kind === 'video' ? '' : fallback.still)}
-      preview={lanePreview || fallback.still}
+      preview={lanePreview}
+      still={fallback.still}
+      onPreviewFailed={() => setPreviewFailed(true)}
       square={square}
       openDefault={remote ? undefined : () => void open()}
       actions={actions}
@@ -347,7 +384,10 @@ function AudioFigure({ artifact, src, actions }: { artifact: TranscriptArtifact;
 function LocalImageArtifact({ artifact, square }: { artifact: TranscriptArtifact; square: boolean }) {
   const project = useContext(MarkdownProjectContext);
   const href = artifactHref(artifact.path);
-  const { url, target, unavailable } = useLocalImagePreview(project, parseLocalFileLocation(href).path);
+  const { path } = parseLocalFileLocation(href);
+  const [retry, askAgain] = useReducer((count: number) => count + 1, 0);
+  const { url, target, unavailable } = useLocalImagePreview(project, path, '', true, retry);
+  useThumbnailRetry(unavailable, askAgain, project, path);
   if (unavailable) return <DocumentArtifact artifact={artifact} />;
   return (
     <MediaFigure
@@ -358,6 +398,7 @@ function LocalImageArtifact({ artifact, square }: { artifact: TranscriptArtifact
       square={square}
       target={target}
       openDefault={target && !isRemoteHostRenderer() ? () => void openProjectFileInDefaultApp(target) : undefined}
+      onRetry={askAgain}
       actions={
         <MarkdownLink className="icon-button" title={t('Open file')} href={href}>
           <MxIcon name="open-file" size={14} />
@@ -413,17 +454,24 @@ async function documentThumb(match: ResolvedLocalLink, name: string, session: st
 function useDocumentThumb(project: string, session: string, href: string, name: string) {
   const [thumb, setThumb] = useState<DocumentThumb>({ phase: 'loading' });
   const [size, setSize] = useState<number | null>(null);
+  const [retry, askAgain] = useReducer((count: number) => count + 1, 0);
+  const { path } = parseLocalFileLocation(href);
+  useThumbnailRetry(thumb.phase === 'failed' || thumb.phase === 'missing', askAgain, project, path);
+  const answered = useRef(retry);
   useEffect(() => {
-    setSize(null);
     const api = window.mixdogDesktop;
+    // A retry leaves the card as it is until it has an answer.
+    const again = answered.current !== retry;
+    answered.current = retry;
+    if (!again) setSize(null);
     if (!api?.statProjectFile) {
       setThumb({ phase: 'failed' });
       return;
     }
-    setThumb({ phase: 'loading' });
+    if (!again) setThumb({ phase: 'loading' });
     let active = true;
     let owned = '';
-    verifyLocalLink(project, parseLocalFileLocation(href).path).then(
+    verifyLocalLink(project, path).then(
       (match) => {
         if (!active) return;
         api.statProjectFile?.(match.project, match.path, match.accessToken).then(
@@ -456,7 +504,7 @@ function useDocumentThumb(project: string, session: string, href: string, name: 
       if (owned) URL.revokeObjectURL(owned);
       owned = '';
     };
-  }, [project, href, name, session]);
+  }, [project, path, name, session, retry]);
   return { thumb, size };
 }
 

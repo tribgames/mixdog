@@ -232,6 +232,7 @@ function FindingRow({
         onMouseLeave={() => onHover(null)}
         onFocus={() => onHover(finding.selector)}
         onBlur={() => onHover(null)}
+        data-trusted-click=""
         onClick={(event) => onPin(finding.selector, event.nativeEvent.isTrusted)}
       >
         <Icon size={14} aria-label={finding.severity} />
@@ -289,6 +290,7 @@ function InspectionReport({
                   onMouseLeave={() => hover(null)}
                   onFocus={() => hover(item.selector)}
                   onBlur={() => hover(null)}
+                  data-trusted-click=""
                   onClick={(event) => pin(item.selector, event.nativeEvent.isTrusted)}
                 >
                   <span className="visualize-elements-role">
@@ -314,6 +316,7 @@ function InspectionReport({
               onMouseLeave={() => hover(null)}
               onFocus={() => hover(element.selector)}
               onBlur={() => hover(null)}
+              data-trusted-click=""
               onClick={(event) => pin(element.selector, event.nativeEvent.isTrusted)}
             >
               <span className="visualize-elements-role">{element.role}</span>

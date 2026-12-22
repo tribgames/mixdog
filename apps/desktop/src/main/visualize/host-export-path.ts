@@ -20,6 +20,7 @@ import {
   renderPageExportDetailed,
   renderPageThumbnail,
 } from './export-render';
+import { CONTENT_WAIT_MS, PAGE_SETTLE_LIMIT_MS } from './page-content';
 
 /** What an export draws with: a hidden window per page, and the pane files. */
 export interface ExportRenderers {
@@ -63,43 +64,70 @@ export function isThumbnailRefused(error: unknown): boolean {
   return error instanceof ThumbnailRefused;
 }
 
+/** The document is still being converted; `converted` resolves once that is over, to whether it succeeded. */
+export class DocumentConverting extends Error {
+  constructor(readonly converted: Promise<boolean>) {
+    super('the document is still being converted');
+  }
+}
+
+export interface ThumbnailRenderOptions {
+  /** Nothing waits on the picture, so a page that shows nothing yet is waited on. */
+  late?: boolean;
+  documentLimitMs?: number;
+  onUnstable?(): void;
+  onBlank?(): void;
+  onOffline?(): void;
+}
+
 /** `base` drawing a chat card's picture instead of an export: every page
  *  only its first screen (`renderPageThumbnail`, which fails closed on a
  *  password field), stopped once `signal` aborts. */
 export function thumbnailRenderers(
   base: ExportRenderers,
   signal: AbortSignal,
-  onUnstable?: () => void
+  { late, documentLimitMs = PAGE_SETTLE_LIMIT_MS, onUnstable, onBlank, onOffline }: ThumbnailRenderOptions = {}
 ): ExportRenderers {
+  const picture = { signal, ...(late ? { contentWaitMs: CONTENT_WAIT_MS } : {}) };
   const unwrap = async (result: Promise<PageThumbnailResult>): Promise<Buffer> => {
     const rendered = await result;
     if (rendered.refused) throw new ThumbnailRefused();
     if (!rendered.stable) onUnstable?.();
+    if (rendered.blank) onBlank?.();
+    if (rendered.offline) onOffline?.();
     return rendered.data;
   };
   return {
     ...base,
-    page: (url, _format, allowNetwork) => unwrap(renderPageThumbnail(url, allowNetwork, { signal })),
-    // A document's first page is its picture; aborts immediately if cancelled.
+    page: (url, _format, allowNetwork) => unwrap(renderPageThumbnail(url, allowNetwork, picture)),
+    // A document's first page is its picture; aborts immediately if cancelled. A first conversion may take minutes (the
+    // core allows LibreOffice two, Microsoft Office five) and keeps its pages: it holds up other cards only as long as
+    // a page that loads may.
     documentPages: async (file) => {
       if (signal.aborted) throw new Error('the thumbnail capture was cancelled');
-      let onAbort: (() => void) | undefined;
-      const aborted = new Promise<never>((_resolve, reject) => {
+      const pending = base.documentPages(file, [1], signal);
+      const converted = pending.then(
+        () => true,
+        () => false
+      );
+      let onAbort = () => {};
+      let timer: NodeJS.Timeout | undefined;
+      const stopped = new Promise<never>((_resolve, reject) => {
         onAbort = () => reject(new Error('the thumbnail capture was cancelled'));
         signal.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(() => reject(new DocumentConverting(converted)), documentLimitMs);
       });
-      const pending = base.documentPages(file, [1], signal);
-      pending.catch(() => undefined);
       try {
-        const first = await Promise.race([pending, aborted]);
+        const first = await Promise.race([pending, stopped]);
         return { pageCount: 1, pages: first.pages.slice(0, 1) };
       } finally {
-        if (onAbort) signal.removeEventListener('abort', onAbort);
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
       }
     },
     async document({ files, ready }) {
       const url = await coreLocalPages().virtual(files);
-      return unwrap(renderPageThumbnail(url, false, { signal, ...(ready ? { ready } : {}) }));
+      return unwrap(renderPageThumbnail(url, false, { ...picture, ...(ready ? { ready } : {}) }));
     },
   };
 }

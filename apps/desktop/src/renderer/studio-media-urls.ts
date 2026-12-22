@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { subscribeRemoteReturn } from './remote-connection-state';
 import { useMediaSessionEpoch } from './remote-file-preview';
 import { mediaTransportIsLocal, mediaUrl, mediaVariantKey, probeMediaLane, type StudioApi } from './studio-support';
 
@@ -13,12 +14,22 @@ export function useStudioMediaUrls(api: StudioApi, active: boolean) {
   const urlBrokenRef = useRef<Record<string, boolean>>({});
   const failCounts = useRef<Record<string, number>>({});
   const probing = useRef(false);
+  // Bumped when the PC can be reached again and something here failed meanwhile; a healthy lane is left alone.
+  const [returned, setReturned] = useState(0);
+  const laneReadyRef = useRef(laneReady);
+  laneReadyRef.current = laneReady;
+  useEffect(() => {
+    if (localTransport) return undefined;
+    return subscribeRemoteReturn(() => {
+      if (laneReadyRef.current === false || Object.keys(urlBrokenRef.current).length) setReturned((count) => count + 1);
+    });
+  }, [localTransport]);
   // A lane URL names the media session it was made on: a new session (a reconnect) makes every URL again, and what failed while the
   // last one ended is tried again on the new one. A resumed session, or a media-session notice that left the URLs as they were (the
   // page's return), makes nothing again: a URL an asset would get is the lane's identity.
   const mediaSession = useMediaSessionEpoch();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a media-session notice is when the lane may have changed.
-  const lane = useMemo(() => mediaUrl(api, LANE_SAMPLE_ASSET, 'thumb'), [api, mediaSession]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a media-session notice or the PC's return is when the lane may have changed.
+  const lane = useMemo(() => mediaUrl(api, LANE_SAMPLE_ASSET, 'thumb'), [api, mediaSession, returned]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new lane only makes the URLs again.
   const assetUrl = useCallback(
@@ -54,7 +65,7 @@ export function useStudioMediaUrls(api: StudioApi, active: boolean) {
     [api, localTransport]
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new lane probes again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new lane probes again, and so does the PC's return after a failure.
   useEffect(() => {
     if (!active) return undefined;
     const clearBroken = () => {
@@ -83,7 +94,7 @@ export function useStudioMediaUrls(api: StudioApi, active: boolean) {
     return () => {
       stopped = true;
     };
-  }, [active, api, localTransport, lane]);
+  }, [active, api, localTransport, lane, returned]);
 
   return { assetUrl, laneReady, localTransport, markUrlBroken };
 }

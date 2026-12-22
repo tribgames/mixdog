@@ -7,7 +7,8 @@ import { join, sep } from 'node:path';
 import test, { mock } from 'node:test';
 
 import { waitUntil } from '../bounded-wait.mjs';
-import { captureTabBody, settledBodyCapture, settledBodyImage } from './host.ts';
+import { captureTabBody, cardThumbnail, settledBodyCapture, settledBodyImage } from './host.ts';
+import { PAGE_SETTLE_LIMIT_MS } from './page-content.ts';
 import { createVisualizeService } from './service.ts';
 
 function workspace() {
@@ -931,4 +932,68 @@ test('ready IPC drives at most one retake per revision and network remount waits
     service.dispose();
     cleanup();
   }
+});
+
+test('a shown page that never reports ready, or shows nothing yet, is left to an off-screen render', async (t) => {
+  const leaseUrl = `http://127.0.0.1:1/${'e'.repeat(32)}/index.html`;
+  const tab = {
+    id: 'v1',
+    label: 'index.html',
+    revision: 0,
+    panes: [{ kind: 'html', label: 'index.html', target: 'index.html', url: leaseUrl }],
+  };
+  let captures = 0;
+  let drew = false;
+  const pane = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => {
+      if (script.includes('input[type="password"]')) return false;
+      return script.includes('first-contentful-paint') ? drew : true;
+    },
+  };
+  pane.framesInSubtree = [pane];
+  const window = {
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    webContents: {
+      executeJavaScript: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+      getZoomFactor: () => 1,
+      mainFrame: { framesInSubtree: [pane] },
+      async capturePage() {
+        captures += 1;
+        return {
+          isEmpty: () => false,
+          getSize: () => ({ width: 64, height: 40 }),
+          toBitmap: () => Buffer.alloc(16, 255),
+          toPNG: () => Buffer.from('FLAT'),
+        };
+      },
+    },
+  };
+  const { signal } = new AbortController();
+  const take = (ready) => cardThumbnail(window, 's1', tab, [{ kind: 'html', path: 'index.html' }], signal, ready);
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  let waiting;
+  const stuck = take({
+    isReady: () => false,
+    waitReady: (stop) =>
+      new Promise((resolve) => {
+        waiting = stop;
+        stop.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+  });
+  await waitUntil(() => waiting, 'the capture to wait for the frame');
+  mock.timers.tick(PAGE_SETTLE_LIMIT_MS);
+  assert.deepEqual(await stuck, { png: null, fallbackOffscreen: true });
+  assert.equal(captures, 0, 'the frame still on screen is an earlier revision');
+  mock.timers.reset();
+
+  const ready = { isReady: () => true, waitReady: async () => true };
+  assert.deepEqual(await take(ready), { png: null, fallbackOffscreen: true }, 'nothing drawn yet');
+  drew = true;
+  assert.deepEqual(await take(ready), { png: Buffer.from('FLAT'), provisional: false }, 'a flat colour the page drew');
 });

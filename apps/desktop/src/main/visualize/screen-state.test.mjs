@@ -92,8 +92,8 @@ async function driveRetries(t, action) {
     return id;
   };
   globalThis.clearTimeout = (id) => {
-    pending.delete(id);
-    return mockedClearTimeout(id);
+    // The mock clears by queue position: a timer of an earlier run would take one of this run's with it.
+    if (pending.delete(id)) mockedClearTimeout(id);
   };
   try {
     let settled = false;

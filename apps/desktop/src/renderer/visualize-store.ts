@@ -14,6 +14,7 @@ import { uiFormatLocale } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
 import { linkOpenTarget } from './link-open-target';
 import { isMobileRemoteSurface } from './mobile-surface';
+import type { ThumbnailPicture } from './persisted-thumbnail';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import { estimateRetainedChars } from './renderer-value-weight';
 import { useSurfaceActive } from './surface-activity';
@@ -1798,15 +1799,16 @@ export async function requestVisualizeVersion(
   });
 }
 
-/** The card picture kept of the tab's version `version` (taken when its turn
- *  ended); undefined when it has none or the host cannot say. */
+/** The card picture of the tab's version `version`; undefined when it has none
+ *  or the host cannot say. */
 export async function readVisualizeVersionThumbnail(
   sessionId: string,
   tabId: string,
   version: number
-): Promise<string | undefined> {
+): Promise<ThumbnailPicture | undefined> {
   const result = await window.mixdogDesktop?.visualizeCommand?.({ sessionId, tabId, action: 'thumbnail', version });
-  return visualizeThumbnail(result?.thumbnail) || undefined;
+  const url = visualizeThumbnail(result?.thumbnail);
+  return url ? { url, temporary: result?.thumbnailOffline === true } : undefined;
 }
 
 /** Toggle Compare: on from live compares the previous version with live.

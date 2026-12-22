@@ -1,6 +1,7 @@
 import type { DesktopVisualizeTabCommand, VisualizeCommandResult } from '../../shared/visualize';
 import type { VisualizeServiceContext } from './context';
 import type { SessionState, TabState } from './tab-state';
+import type { HeldSlot } from './thumbnails';
 import {
   dropShown,
   followShown,
@@ -152,6 +153,7 @@ export function createPanelCommands(
     if (command.action === 'network') {
       if (!!tab.allowNetwork === command.allow) return;
       tab.allowNetwork = command.allow;
+      tab.undrawn = undefined;
       ctx.leases.updatePolicy(command.sessionId, tab);
       // Inline pages are held in memory, not reloaded from files: remount them.
       if (tab.shown || tab.inline) {
@@ -174,12 +176,20 @@ export function createPanelCommands(
     select(command.sessionId, state, tab);
   };
   return {
-    async command(command: DesktopVisualizeTabCommand): Promise<VisualizeCommandResult | undefined> {
-      // A card's picture is a read: it changes nothing and never lifts a hold.
+    /** `slot`: the render slot the caller holds for this card's picture. */
+    async command(command: DesktopVisualizeTabCommand, slot?: HeldSlot): Promise<VisualizeCommandResult | undefined> {
+      // A card's picture is a read: it changes nothing the panel shows and never lifts a hold. One never taken is
+      // drawn now, off screen, since a card asks only while it is on screen.
       if (command.action === 'thumbnail') {
-        const tab = sessions.get(command.sessionId)?.tabs.find((candidate) => candidate.id === command.tabId);
-        const thumbnail = tab && !tab.url ? await versionThumbnail(ctx, command.sessionId, tab, command.version) : '';
-        return thumbnail ? { thumbnail } : {};
+        const { sessionId, version } = command;
+        const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === command.tabId);
+        if (!tab || tab.url) return {};
+        const kept = await versionThumbnail(ctx, sessionId, tab, version);
+        if (kept) return { thumbnail: kept };
+        const offline = await ctx.thumbnails.draw(sessionId, tab, version, slot);
+        const thumbnail = await versionThumbnail(ctx, sessionId, tab, version);
+        if (thumbnail) return { thumbnail };
+        return offline ? { thumbnail: offline, thumbnailOffline: true } : {};
       }
       // No command lifts a running turn's hold. A pane's own reports name the tab the page was drawn from, and a
       // reopen is decided where its file is resolved (open-actions.ts).

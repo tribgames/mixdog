@@ -35,7 +35,8 @@ import {
   StudioWaySlots,
   useStudioSlotDrops,
 } from './studio-reference-ways';
-import { StudioDropNote, StudioInputIcon, useStudioDrag } from './studio-attach-drag';
+import { StudioDropNote, useStudioDrag } from './studio-attach-drag';
+import { StudioInputIcon } from './studio-input-icon';
 import { StudioAttachMenu } from './studio-attach-menu';
 import type { StudioRecentItem } from './studio-pane-references';
 import { studioRoomSize } from './studio-request-options';

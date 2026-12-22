@@ -1,8 +1,9 @@
 import { AudioLines, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef } from 'react';
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { t } from './i18n';
 import { useMediaResume } from './media-resume';
+import { StudioInputIcon } from './studio-input-icon';
 import { assetLabel, type MediaAsset } from './studio-support';
 import { StudioZoomImage } from './studio-zoom-image';
 import { horizontalSwipe } from './touch-gestures';
@@ -145,6 +146,15 @@ export function StudioDetailStage({
   );
 }
 
+/** A work's picture in the strip, or the icon of its kind while there is none to show. */
+function FilmPicture({ asset, src }: { asset: MediaAsset; src: string }) {
+  const [failed, setFailed] = useState('');
+  // The gallery withdraws a source that failed; the same address handed back is a new try.
+  if (!src && failed) setFailed('');
+  if (!src || src === failed) return <StudioInputIcon input={asset.kind} />;
+  return <img src={src} alt="" loading="lazy" draggable={false} onError={() => setFailed(src)} />;
+}
+
 /** Every loaded work as a strip under the stage, the open one marked and the results of one run framed
  *  together. */
 export function StudioDetailFilm({
@@ -174,23 +184,19 @@ export function StudioDetailFilm({
     if (run && last?.[0]?.jobId === run && last[0].outputIndex !== undefined) last.push(entry);
     else runs.push([entry]);
   }
-  const thumb = (entry: MediaAsset) => {
-    // A sound has no picture to show.
-    const src = entry.kind === 'audio' ? '' : thumbUrl(entry);
-    return (
-      <button
-        key={entry.id}
-        type="button"
-        className="studio-detail-film-thumb"
-        aria-label={assetLabel(entry)}
-        aria-current={entry.id === asset.id ? 'true' : undefined}
-        onClick={() => onSelect(entry)}
-      >
-        {src ? <img src={src} alt="" loading="lazy" draggable={false} /> : null}
-        {entry.kind === 'audio' ? <AudioLines size={16} aria-hidden="true" /> : null}
-      </button>
-    );
-  };
+  const thumb = (entry: MediaAsset) => (
+    <button
+      key={entry.id}
+      type="button"
+      className="studio-detail-film-thumb"
+      aria-label={assetLabel(entry)}
+      aria-current={entry.id === asset.id ? 'true' : undefined}
+      onClick={() => onSelect(entry)}
+    >
+      {/* A sound has no picture to show. */}
+      <FilmPicture asset={entry} src={entry.kind === 'audio' ? '' : thumbUrl(entry)} />
+    </button>
+  );
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: label names the strip without adding a role, which would change screen-reader semantics
     <div className="studio-detail-film" ref={strip} aria-label={t('Generated media')}>

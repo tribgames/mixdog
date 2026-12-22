@@ -15,18 +15,19 @@ import { visualizeOverlayScript } from '../../shared/visualize-annotations';
 import { actScriptStillRunning, runActSteps } from './act-steps';
 import {
   actPageOffscreen,
+  FramesChanged,
   framesShowPassword,
   inspectPageOffscreen,
   pageReadyScript,
-  pauseAbortable,
   RENDER_TIMEOUT_MS,
   renderPageExportDetailed,
   STABILITY_QUIET_MS,
   STABILITY_ROUNDS,
-  stabilitySample,
 } from './export-render';
+import { isNotDrawable, NotDrawable } from './export-offscreen';
 import {
   chooseExportPath,
+  DocumentConverting,
   type ExportRenderers,
   exportRenderers,
   exportTabBytes,
@@ -48,6 +49,7 @@ import { inlinePageUrl, panePreviewUrl, revokeInlinePageUrl } from './host-pane-
 import { watchPageContents, watchPageRequests } from './host-page-observer';
 import { annotatePanes, inspectPanes, requireShownWindow, shownHtmlFrames } from './host-page-ops';
 import { watchVisualizeZoomInput } from './host-zoom-input';
+import { PAGE_SETTLE_LIMIT_MS, pauseAbortable, showsContent, stabilitySample } from './page-content';
 import { preparePaneFrame } from './host-pane-frame';
 import {
   createVisualizeService,
@@ -116,7 +118,7 @@ async function awaitPagesReady(window: BrowserWindow, tab: VisualizeTabView, sig
 
 /** Whether a page pane of the tab (or any frame nested inside it) shows a
  *  password field now. Uses `framesInSubtree` directly and fails closed on
- *  any error, rejection, or missing live frame. */
+ *  any error, rejection, or missing live frame; `FramesChanged` is thrown on. */
 async function showsPassword(window: BrowserWindow, tab: VisualizeTabView): Promise<boolean> {
   try {
     for (const { frames } of htmlPaneFrames(window, tab)) {
@@ -129,7 +131,8 @@ async function showsPassword(window: BrowserWindow, tab: VisualizeTabView): Prom
       if (!seen.size || (await framesShowPassword([...seen]))) return true;
     }
     return false;
-  } catch {
+  } catch (error) {
+    if (error instanceof FramesChanged) throw error;
     return true;
   }
 }
@@ -259,7 +262,47 @@ export async function captureTabBody(
   }
 }
 
-async function cardThumbnail(
+/** Whether the shown page has drawn nothing yet, so its picture would be an empty box. */
+async function showsNothing(window: BrowserWindow, tab: VisualizeTabView, image: NativeImage): Promise<boolean> {
+  // A flat image file is its own content; markup and pages draw theirs after they are on screen.
+  if (!tab.panes.every((pane) => pane.kind === 'html' || pane.kind === 'inline')) return false;
+  const inAnyPage = async (script: string) => {
+    const answers = await Promise.all(
+      htmlPaneFrames(window, tab).map(({ frames }) => frames[0]?.executeJavaScript(script))
+    );
+    return answers.includes(true);
+  };
+  return !(await showsContent(image, inAnyPage));
+}
+
+/** The picture of the tab as the window shows it; null when it shows none of it. */
+async function shownThumbnail(
+  window: BrowserWindow,
+  sessionId: string,
+  tab: VisualizeTabView,
+  signal: AbortSignal,
+  ready: { isReady(): boolean; waitReady(signal: AbortSignal): Promise<boolean> }
+): Promise<VisualizeThumbnailResult> {
+  // A buffered pane shows its revision once the renderer says so: until then the frame on screen is the earlier one.
+  const waits =
+    tab.panes.some(isBufferedPane) &&
+    !ready.isReady() &&
+    (await bodyRectNow(window, sessionId, tab.id).catch(() => null)) !== null;
+  if (waits && !(await ready.waitReady(signal))) return null;
+  if (signal.aborted) return null;
+  const result = await settledBodyCapture(window, sessionId, tab, signal);
+  // A page showing a password field (or failing the check) is never pictured or stood in for.
+  if (result.refused) return { png: null, refused: true };
+  if (!result.image) return null;
+  if (await showsNothing(window, tab, result.image)) return { png: null, fallbackOffscreen: true };
+  const png = fitVisualizeThumbnail(result.image);
+  return png && { png, provisional: !result.settled };
+}
+
+/** The card picture of a tab from the window, while that shows it. A page not on screen within the limit (it never
+ *  finishes loading, or the user went to another tab), or replacing its frames as they are checked, is left to an
+ *  off-screen render. */
+export async function cardThumbnail(
   window: BrowserWindow | null,
   sessionId: string,
   tab: VisualizeTabView,
@@ -268,19 +311,15 @@ async function cardThumbnail(
   ready: { isReady(): boolean; waitReady(signal: AbortSignal): Promise<boolean> }
 ): Promise<VisualizeThumbnailResult> {
   if (window?.isVisible() && !window.isMinimized()) {
-    // A buffered pane shows its revision once the renderer says so: until then the frame on screen is the earlier one.
-    const waits =
-      tab.panes.some(isBufferedPane) &&
-      !ready.isReady() &&
-      (await bodyRectNow(window, sessionId, tab.id).catch(() => null)) !== null;
-    if (waits && !(await ready.waitReady(signal))) return null;
-    if (!signal.aborted) {
-      const result = await settledBodyCapture(window, sessionId, tab, signal);
-      // A page showing a password field (or failing the check) is never pictured or stood in for.
-      if (result.refused) return { png: null, refused: true };
-      const png = result.image ? fitVisualizeThumbnail(result.image) : null;
-      if (png) return { png, provisional: !result.settled };
-    }
+    const waiting = new AbortController();
+    const stop = () => waiting.abort();
+    const timer = setTimeout(stop, PAGE_SETTLE_LIMIT_MS);
+    signal.addEventListener('abort', stop, { once: true });
+    const shown = await raceAbort(shownThumbnail(window, sessionId, tab, waiting.signal, ready), waiting.signal);
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+    if (shown.ok && shown.value) return shown.value;
+    if (!shown.ok && !signal.aborted) return { png: null, fallbackOffscreen: true };
   }
   if (signal.aborted) return null;
   const first = targets[0];
@@ -390,25 +429,44 @@ export function createDesktopVisualize(options: {
     thumbnail: (sessionId, tab, targets, signal) =>
       cardThumbnail(liveWindow(), sessionId, tab, targets, signal, tabReadiness(sessionId, tab)),
     // Audio and video need the panel (the capture fallback): no picture.
-    async thumbnailOffscreen(_sessionId, tab, files, signal) {
+    async thumbnailOffscreen(_sessionId, tab, files, signal, late) {
       let provisional = false;
+      let blank = false;
+      let offline = false;
       let png: Buffer;
       try {
-        png = await exportTabBytes(() => Promise.reject(new Error('only the panel can draw this tab')), tab, 'png', 0, {
+        const panelOnly = () => Promise.reject(new NotDrawable('only the panel can draw this tab'));
+        png = await exportTabBytes(panelOnly, tab, 'png', 0, {
           files,
-          renderers: thumbnailRenderers({ ...exportRenderers, documentPages }, signal, () => {
-            provisional = true;
+          renderers: thumbnailRenderers({ ...exportRenderers, documentPages }, signal, {
+            late,
+            onUnstable: () => {
+              provisional = true;
+            },
+            onBlank: () => {
+              blank = true;
+            },
+            onOffline: () => {
+              offline = true;
+            },
           }),
           tiles: true,
         });
       } catch (error) {
         if (isThumbnailRefused(error)) return { png: null, refused: true };
+        if (error instanceof DocumentConverting) return { png: null, converting: error.converted };
+        if (isNotDrawable(error)) return { png: null, reason: (error as Error).message, lasting: true };
         throw error;
       }
       if (signal.aborted) return null;
+      // An empty page gets no picture: its card shows the kind's icon, not a blank box. One not waited on, or still
+      // loading, may show something the next time.
+      if (blank && tab.panes.length === 1)
+        return { png: null, reason: 'the page shows nothing', lasting: late === true && !provisional && !offline };
       const { nativeImage } = await import('electron');
       const fitted = fitVisualizeThumbnail(nativeImage.createFromBuffer(png));
-      return fitted ? { png: fitted, provisional } : null;
+      if (!fitted) return { png: null, reason: 'the picture is empty or too large', lasting: true };
+      return { png: fitted, provisional, offline };
     },
     ...(options.sessionCwd ? { sessionCwd: options.sessionCwd } : {}),
     ...(options.ownerSessionId ? { ownerSessionId: options.ownerSessionId } : {}),

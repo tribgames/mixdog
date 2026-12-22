@@ -31,7 +31,7 @@ import {
 import { agentPoolStore } from './agent-activity-model';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
-import { usePersistedThumbnail } from './persisted-thumbnail';
+import { usePersistedThumbnail, useThumbnailPicture } from './persisted-thumbnail';
 import { reportVisualizeFailure } from './visualize-failure';
 import {
   monogramHue,
@@ -217,12 +217,23 @@ function VisualizeTile({
   // earlier one, a restart), else asked of the host once. An unkept live reload
   // stays on placeholder until its own live picture (version 0) exists.
   const tabId = tab?.id ?? '';
-  const thumbnail = usePersistedThumbnail(
+  const liveUrl = visualizeCardLiveThumbnail(tab, version);
+  const picture = useThumbnailPicture(
     sessionId,
     call.tabId && !unkeptLive ? visualizeCardThumbnailLine(call, version) : '',
-    visualizeCardLiveThumbnail(tab, version),
+    liveUrl ? { url: liveUrl, temporary: tab?.thumbnailOffline } : undefined,
     tabId && version ? () => readVisualizeVersionThumbnail(sessionId, tabId, version) : undefined
   );
+  // Once the tab is gone (a restart too) nothing says which version, or for a preview which tab, the card stood for:
+  // such a card's last picture is also kept under the card itself.
+  const namesVersion = !call.preview && version === (call.version ?? 0);
+  const ownLine = tab ? Boolean(picture && !picture.temporary) && !namesVersion : !picture;
+  const last = usePersistedThumbnail(
+    sessionId,
+    ownLine ? `visualize|card|${call.callId ?? call.id}` : '',
+    tab ? picture?.url : undefined
+  );
+  const thumbnail = picture?.url ?? (tab ? undefined : last);
   const kind = visualizeCardKind(call, tab);
   const Icon = KIND_ICONS[kind.kind];
   const problems = tab?.problems?.length ?? 0;

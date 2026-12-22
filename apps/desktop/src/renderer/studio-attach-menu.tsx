@@ -6,7 +6,8 @@ import { ComposerPalette } from './ComposerPalette';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { usePhoneSheet } from './phone-sheet';
-import { StudioInputIcon, useStudioDrag } from './studio-attach-drag';
+import { useStudioDrag } from './studio-attach-drag';
+import { StudioInputIcon } from './studio-input-icon';
 import { type StudioRecentItem, studioRecentKey as recentKey } from './studio-pane-references';
 import { type StudioInput, studioClock } from './studio-support';
 

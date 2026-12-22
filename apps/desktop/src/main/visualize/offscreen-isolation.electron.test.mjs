@@ -102,4 +102,12 @@ test('off-screen renders and snapshots keep origin-scoped storage to themselves 
     `expected ProbeFont:loaded, got ${JSON.stringify(result.font.statuses)}`
   );
   assert.equal(result.font.originHeader, null, 'synthetic origin header is not forwarded to loopback page server');
+
+  assert.deepEqual(result.cards, {
+    late: 'drawn',
+    stalledHead: 'drawn',
+    stalledBody: 'drawn',
+    frames: 'drawn',
+    empty: 'blank',
+  });
 });

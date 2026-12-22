@@ -201,6 +201,11 @@ test('only a trusted click on a row starts a pin: Comment mode comes on and the 
   const row = [...page.host.querySelectorAll('.visualize-elements-row')].find((node) =>
     node.textContent.includes('Save')
   );
+  assert.deepEqual(
+    [...page.host.querySelectorAll('.visualize-elements-row:not([data-trusted-click])')],
+    [],
+    'every row says that it needs the user’s own click (touch-gestures.ts)'
+  );
   await scriptClick(row);
   assert.equal(page.state.comment, false, 'a script-made click does nothing');
   assert.equal(

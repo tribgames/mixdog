@@ -180,9 +180,18 @@ const VERIFICATION_CACHE_LIMIT = 256;
 interface Verification {
   result: Promise<ResolvedLocalLink>;
   expiresAt: number;
+  failed?: boolean;
 }
 
 const verifications = new WeakMap<object, Map<string, Verification>>();
+
+/** Lets go of the lookups that found nothing: what kept them from it is gone, so the next one asks the host. */
+export function forgetFailedLocalLinks(): void {
+  const api = window.mixdogDesktop;
+  const cache = api && verifications.get(api);
+  if (!cache) return;
+  for (const [key, entry] of cache) if (entry.failed) cache.delete(key);
+}
 
 /** Confirm that an automatic mention names an existing file or folder: the
  *  conversation's Project first, then the other registered Projects (or the
@@ -225,6 +234,7 @@ export function verifyLocalLink(project: string, path: string, sessionId?: strin
       entry.expiresAt = Date.now() + VERIFIED_TTL_MS;
     },
     () => {
+      entry.failed = true;
       entry.expiresAt = Date.now() + MISSING_TTL_MS;
     }
   );

@@ -12,7 +12,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
 import { extname, join, normalize } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, session } from 'electron';
+import { app, nativeImage, session } from 'electron';
 
 import { renderFileSnapshot } from '../../file-snapshot';
 import { actPageOffscreen, inspectPageOffscreen, renderPageThumbnail } from '../export-render';
@@ -124,7 +124,7 @@ async function project(name: string): Promise<string> {
   // the URL of an image it requests.
   await writeFile(
     join(root, 'snap.html'),
-    `<!doctype html><title>${name}</title>${STORAGE}<script>(async () => {
+    `<!doctype html><title>${name}</title><h1>${name}</h1>${STORAGE}<script>(async () => {
       const before = await storageState();
       await writeStorage(document.title);
       const after = await storageState();
@@ -335,6 +335,37 @@ async function run() {
   );
   const font = { statuses: fontRead.data, problems: fontRead.problems, originHeader: fontOriginHeader };
 
+  // Card pictures that must not end empty: a page drawing well after its load, one an outside script stalls, and one
+  // that keeps replacing its frame.
+  const stalled = createHttpServer(() => undefined);
+  await new Promise<void>((done) => stalled.listen(0, '127.0.0.1', done));
+  const script = `<script src="http://${EXTERNAL}:${(stalled.address() as AddressInfo).port}/never.js"></script>`;
+  const heading = '<h1 style="background:#c33">drawn</h1>';
+  const pages = {
+    late: `<div id="o"></div><script>setTimeout(() => { o.innerHTML = '${heading}'; }, 1200)</script>`,
+    stalledHead: `<head>${script}</head>${heading}`,
+    stalledBody: `${heading}${script}`,
+    frames: `${heading}<div id="o"></div><script>setInterval(() => { o.innerHTML = '<iframe srcdoc="<p>x</p>"></iframe>'; }, 200)</script>`,
+    empty: '<p></p>',
+  };
+  const cards: Record<string, string> = {};
+  for (const [name, body] of Object.entries(pages)) {
+    await writeFile(join(first, `${name}.html`), `<!doctype html>${body}`);
+    const picture = await renderPageThumbnail(pageA.replace(/page\.html$/, `${name}.html`), true, {
+      settleLimitMs: 1000,
+      contentWaitMs: 5000,
+    }).catch((error: Error) => ({ refused: false as const, data: Buffer.alloc(0), blank: undefined, error }));
+    if (picture.refused) cards[name] = 'refused';
+    else if ('error' in picture) cards[name] = picture.error.message;
+    else if (picture.blank) cards[name] = 'blank';
+    else {
+      const bitmap = nativeImage.createFromBuffer(picture.data).resize({ width: 64 }).toBitmap();
+      cards[name] = bitmap.every((byte, at) => at < 4 || byte === bitmap[at - 4]) ? 'flat' : 'drawn';
+    }
+  }
+  stalled.closeAllConnections();
+  stalled.close();
+
   return {
     written,
     laterOther,
@@ -348,6 +379,7 @@ async function run() {
     snapshotState,
     snapshotPicture: picture.slice(0, 22),
     font,
+    cards,
   };
 }
 

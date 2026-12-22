@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -7,6 +10,7 @@ import {
   memoryPreviewBackend,
   previewKey,
 } from './image-preview-store.ts';
+import { createFileSnapshotService } from '../main/file-snapshot.ts';
 import { rememberThumbnail, resetSavedThumbnails } from './persisted-thumbnail.ts';
 
 const png = `data:image/png;base64,${'A'.repeat(40)}`;
@@ -76,12 +80,57 @@ test('a file snapshot is saved once per file version and reused; failures fall b
   const failing = {
     ...api,
     captureFileSnapshot: async () => {
-      throw new Error('timeout');
+      throw new Error('This file is too large for a snapshot.');
     },
   };
   info = { mtimeMs: 3, size: 1 };
   assert.equal(await fileSnapshot('s', target, failing, store), undefined);
-  assert.equal(await fileSnapshot('s', target, api, store), undefined, 'a failed version is not retried');
+  assert.equal(await fileSnapshot('s', target, api, store), undefined, 'a refused version is not retried');
+});
+
+test('a capture that failed in passing is made on the next look at the same version', async () => {
+  const { fileSnapshot } = await import('./persisted-thumbnail.ts');
+  resetSavedThumbnails();
+  const store = createImagePreviewStore(memoryPreviewBackend());
+  const failures = ['The snapshot took too long to render.', 'The connection to the core was lost.'];
+  const api = {
+    statProjectFile: async () => ({ mtimeMs: 1, size: 10 }),
+    captureFileSnapshot: async () => {
+      const failure = failures.shift();
+      if (failure) throw new Error(failure);
+      return { dataUrl: png };
+    },
+  };
+  const look = () => fileSnapshot('s', { project: '/p', path: 'slow.html' }, api, store);
+  assert.equal(await look(), undefined);
+  assert.equal(await look(), undefined);
+  assert.equal(await look(), png);
+});
+
+test("the host's refusals of a file are final for that version", async (t) => {
+  const { fileSnapshot } = await import('./persisted-thumbnail.ts');
+  resetSavedThumbnails();
+  const store = createImagePreviewStore(memoryPreviewBackend());
+  const root = await mkdtemp(join(tmpdir(), 'thumbnail-refusal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'huge.html'), '');
+  await truncate(join(root, 'huge.html'), 64 * 1024 * 1024);
+  await mkdir(join(root, 'folder.html'));
+  const service = createFileSnapshotService({ confine: join, render: async () => png });
+  for (const path of ['huge.html', 'folder.html']) {
+    let captures = 0;
+    const api = {
+      statProjectFile: async () => ({ mtimeMs: 1, size: 10 }),
+      captureFileSnapshot: (project, rel) => {
+        captures += 1;
+        return service.capture(project, rel);
+      },
+    };
+    for (let look = 0; look < 2; look += 1) {
+      assert.equal(await fileSnapshot('s', { project: root, path }, api, store), undefined);
+    }
+    assert.equal(captures, 1, path);
+  }
 });
 
 test('neither a downscale nor a file capture can save a thumbnail after session deletion', async () => {
@@ -121,7 +170,7 @@ test('the failed-snapshot set is bounded: the oldest failure is retried once evi
     statProjectFile: async (_project, path) => ({ mtimeMs: 1, size: path.length }),
     captureFileSnapshot: async () => {
       captures += 1;
-      if (fail) throw new Error('timeout');
+      if (fail) throw new Error('This file is too large for a snapshot.');
       return { dataUrl: 'data:image/png;base64,OK' };
     },
   };

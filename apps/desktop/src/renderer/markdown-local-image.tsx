@@ -1,4 +1,4 @@
-import { useContext, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useId, useReducer, useRef, useState, type ReactNode } from 'react';
 import { ImageLightbox, lightboxItemsFor, useLightboxRegistration, type LightboxItem } from './image-lightbox';
 import { t } from './i18n';
 import { usePictureHold } from './local-image-hold';
@@ -11,6 +11,7 @@ import {
 } from './MarkdownLink';
 import { usePersistedThumbnail } from './persisted-thumbnail';
 import { isRemoteHostRenderer } from './remote-ui-projection';
+import { useThumbnailRetry } from './thumbnail-retry';
 import { parseLocalFileLocation } from '../shared/local-files';
 
 const NO_FAILED: ReadonlySet<string> = new Set();
@@ -32,7 +33,8 @@ export function MarkdownLocalImage({
   const documentDir = useContext(MarkdownDocumentDirContext);
   const path = documentRelativePath(documentDir, parseLocalFileLocation(String(src || '')).path);
   const session = useContext(MarkdownSessionContext);
-  const preview = useLocalImagePreview(project, path, session);
+  const [retry, askAgain] = useReducer((count: number) => count + 1, 0);
+  const preview = useLocalImagePreview(project, path, session, true, retry);
   // The pictures that failed to load: the kept copy stands in for the live one, the link for both; a new URL is tried.
   const [failed, setFailed] = useState<ReadonlySet<string>>(NO_FAILED);
   const [opened, setOpened] = useState<{ items: LightboxItem[]; startId: string } | null>(null);
@@ -42,6 +44,8 @@ export function MarkdownLocalImage({
   // The picture is kept per session + file; a deleted or moved image still
   // shows the kept copy instead of falling back to a bare path link.
   const live = preview.url && !failed.has(preview.url) ? preview.url : '';
+  // A URL that failed stays failed: a changed file comes under a new one.
+  useThumbnailRetry(preview.unavailable || (preview.url !== '' && !live), askAgain, project, path);
   const line = `markdown-image|${project}|${path}`;
   const url = usePersistedThumbnail(session, line, live || undefined) ?? '';
   const ready = url !== '' && !failed.has(url);

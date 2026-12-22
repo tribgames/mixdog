@@ -23,12 +23,12 @@ import type { StudioReference } from './studio-media-types';
 import { studioMediaExtension, studioReferenceName } from './studio-pane-support';
 import {
   type StudioDropAction,
-  StudioInputIcon,
   sameSlotTarget,
   StudioWorkMenuContext,
   studioSlotAction,
   useStudioDrag,
 } from './studio-attach-drag';
+import { StudioInputIcon } from './studio-input-icon';
 import { studioRoomSize } from './studio-request-options';
 import { type StudioClip, type StudioInput, type StudioRoom, studioClock } from './studio-support';
 

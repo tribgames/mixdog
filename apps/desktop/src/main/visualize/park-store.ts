@@ -19,6 +19,7 @@ import {
   resolvedCanonicalKey,
   type SessionState,
   type TabState,
+  type UndrawnPicture,
 } from './tab-state';
 
 export interface ParkedTab {
@@ -40,6 +41,8 @@ export interface ParkedTab {
   liveStat?: string;
   thumbnail?: string;
   thumbnailVersion?: number;
+  thumbnailOffline?: boolean;
+  undrawn?: UndrawnPicture[];
   inline?: VisualizeInlineContent;
   inlineHistory?: Array<{
     n: number;
@@ -111,6 +114,8 @@ export function serializeSession(state: SessionState, cwd?: string): ParkedSessi
       ...(tab.liveStat ? { liveStat: tab.liveStat } : {}),
       ...(tab.thumbnail ? { thumbnail: tab.thumbnail } : {}),
       ...(tab.thumbnailVersion !== undefined ? { thumbnailVersion: tab.thumbnailVersion } : {}),
+      ...(tab.thumbnailOffline ? { thumbnailOffline: true } : {}),
+      ...(tab.undrawn ? { undrawn: tab.undrawn } : {}),
       ...(tab.inline ? { inline: tab.inline } : {}),
       ...(tab.inlineHistory ? { inlineHistory: tab.inlineHistory } : {}),
       ...(tab.annotations ? { annotations: tab.annotations } : {}),
@@ -388,6 +393,8 @@ export function createHydratedTab(parked: ParkedTab, panes: TabState['panes'], s
     ...(parked.liveStat ? { liveStat: parked.liveStat } : {}),
     ...(parked.thumbnail ? { thumbnail: parked.thumbnail } : {}),
     ...(parked.thumbnailVersion !== undefined ? { thumbnailVersion: parked.thumbnailVersion } : {}),
+    ...(parked.thumbnailOffline ? { thumbnailOffline: true } : {}),
+    ...(parked.undrawn ? { undrawn: parked.undrawn } : {}),
     ...(inline ? { inline } : {}),
     ...(inlineHistory ? { inlineHistory } : {}),
     ...(parked.annotations ? { annotations: parked.annotations } : {}),

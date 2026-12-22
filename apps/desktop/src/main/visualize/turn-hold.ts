@@ -16,6 +16,7 @@ import {
   shownFilePaths,
   tabCanonicalKey,
   type TabState,
+  thumbnailFields,
   view,
 } from './tab-state';
 import { isFileMissing } from './targets';
@@ -334,9 +335,13 @@ export function joinShown(
  *  is now (a tab the running turn made or changed keeps its picture for that turn's end). */
 export function joinPicture(hold: TurnHold, tab: TabState): void {
   if (!tab.thumbnail || !showsTab(hold, tab)) return;
-  const picture = { thumbnail: tab.thumbnail, thumbnailVersion: tab.thumbnailVersion ?? 0 };
-  const put = <T extends { id: string }>(tabs: T[]): T[] =>
-    tabs.map((shown) => (shown.id === tab.id ? { ...shown, ...picture } : shown));
+  const put = <T extends { id: string; thumbnailOffline?: true }>(tabs: T[]): T[] =>
+    tabs.map((shown) => {
+      if (shown.id !== tab.id) return shown;
+      const next = { ...shown, ...thumbnailFields(tab) };
+      if (!tab.thumbnailOffline) delete next.thumbnailOffline;
+      return next;
+    });
   const { state, host } = hold.shown;
   hold.shown = { ...hold.shown, state: { ...state, tabs: put(state.tabs) }, host: { ...host, tabs: put(host.tabs) } };
 }

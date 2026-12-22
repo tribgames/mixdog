@@ -207,12 +207,16 @@ test('a deleted session drops its failed-thumbnail and live-turn records', async
     },
   };
   const asIs = async (value) => value;
-  assert.equal(await loadAttachmentThumbnail('chat-gone', 'ref-1', asIs), undefined);
-  assert.equal(await loadAttachmentThumbnail('chat-gone', 'ref-1', asIs), undefined);
-  assert.deepEqual(calls, ['ref-1'], 'a miss is remembered while the session lives');
+  const askOften = async () => {
+    for (let ask = 0; ask < 5; ask += 1) {
+      assert.equal(await loadAttachmentThumbnail('chat-gone', 'ref-1', asIs), undefined);
+    }
+  };
+  await askOften();
+  assert.equal(calls.length, 3, 'a miss is remembered while the session lives');
   deleteSessionImagePreviews('chat-gone');
-  assert.equal(await loadAttachmentThumbnail('chat-gone', 'ref-1', asIs), undefined);
-  assert.deepEqual(calls, ['ref-1', 'ref-1'], 'deleting the session forgot the miss');
+  await askOften();
+  assert.equal(calls.length, 6, 'deleting the session forgot the miss');
 
   const { restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' }, expose: ['navigator'] });
   const root = createRoot(document.getElementById('root'));

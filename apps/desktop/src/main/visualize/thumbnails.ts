@@ -1,9 +1,17 @@
-import { visualizeThumbnail } from '../../shared/visualize';
+import { type VisualizePaneView, visualizeThumbnail } from '../../shared/visualize';
 import type { VisualizeServiceContext } from './context';
+import { createRenderQueue } from './render-queue';
 import type { VisualizeThumbnailResult } from './service';
 import { shownFilePaths, type TabState, view } from './tab-state';
 import { joinPicture, showsTab } from './turn-hold';
-import { keepVersionThumbnail, shownVersionOf } from './version-thumbnails';
+import {
+  isUndrawn,
+  keepVersionThumbnail,
+  rememberUndrawn,
+  shownVersionOf,
+  storeVersionThumbnail,
+} from './version-thumbnails';
+import { keptTargets } from './versions';
 
 /** How long a turn's end waits for its cards' pictures; a card whose picture
  *  is not ready by then shows its kind placeholder. */
@@ -12,27 +20,57 @@ export const TURN_END_THUMBNAIL_MS = 1500;
 const pngThumbnail = (png: Buffer | null | undefined): string =>
   png?.length ? visualizeThumbnail(`data:image/png;base64,${png.toString('base64')}`) : '';
 
-function normalizeThumbnailResult(result: VisualizeThumbnailResult | undefined): {
+interface ThumbnailOutcome {
   png: Buffer | null;
   refused: boolean;
   fallbackOffscreen: boolean;
   provisional: boolean;
-} {
-  if (!result) return { png: null, refused: false, fallbackOffscreen: false, provisional: false };
-  if (Buffer.isBuffer(result)) return { png: result, refused: false, fallbackOffscreen: false, provisional: false };
+  offline: boolean;
+  reason: string;
+  lasting: boolean;
+}
+
+function normalizeThumbnailResult(result: VisualizeThumbnailResult | undefined): ThumbnailOutcome {
+  const fields = Buffer.isBuffer(result) ? { png: result } : result;
   return {
-    png: result.png ?? null,
-    refused: result.refused === true,
-    fallbackOffscreen: result.fallbackOffscreen === true,
-    provisional: result.provisional === true,
+    png: fields?.png ?? null,
+    refused: fields?.refused === true,
+    fallbackOffscreen: fields?.fallbackOffscreen === true,
+    provisional: fields?.provisional === true,
+    offline: fields?.offline === true,
+    reason: fields?.reason ?? 'nothing visible was drawn',
+    lasting: fields?.lasting === true,
   };
 }
 
+/** A drawing that threw: what stopped it (a time limit, the network, a page that changed meanwhile) can pass. */
+const noPicture = (error: unknown): VisualizeThumbnailResult => ({ png: null, reason: (error as Error).message });
+
+/** The one render slot, held for a single card's drawing. */
+export interface HeldSlot {
+  /** Set by the drawing when its document is still being converted: it is worth another turn once this resolved… */
+  converting?: Promise<boolean>;
+  /** …to this. */
+  converted?: boolean;
+}
+
 export function createThumbnails(
-  ctx: Pick<VisualizeServiceContext, 'deps' | 'sessions' | 'pendingReloads' | 'publish' | 'holds' | 'versions'>
+  ctx: Pick<
+    VisualizeServiceContext,
+    'deps' | 'sessions' | 'pendingReloads' | 'publish' | 'holds' | 'versions' | 'panes' | 'tabs'
+  >
 ) {
-  /** The in-flight chat-card picture of each tab: at most one per tab. */
-  const thumbnailJobs = new WeakMap<TabState, { revision: number; controller: AbortController }>();
+  /** The in-flight chat-card picture of each tab: at most one per tab. `done`: it has ended, and what it left to an
+   *  off-screen render has started. */
+  const thumbnailJobs = new WeakMap<
+    TabState,
+    { revision: number; controller: AbortController; done?: Promise<void> }
+  >();
+  /** Each kept version a card asked for and its render, kept once it has its picture: a version never changes. Resolves
+   *  to a picture that may be shown but not kept with the version, else to ''. */
+  const keptDraws = new WeakMap<TabState, Map<number, Promise<string>>>();
+  /** Revisions whose turn ended without their picture: drawn before the others that wait. */
+  const missedRevisions = new WeakMap<TabState, number>();
   /** The revision at which the tab's current thumbnail was taken (disambiguates unversioned reloads). */
   const thumbnailRevisions = new WeakMap<TabState, number>();
   /** Revisions deliberately refused (password field or failed privacy check): never retried. */
@@ -43,8 +81,24 @@ export function createThumbnails(
   const readyRevisions = new WeakMap<TabState, number>();
   /** Waiters awaiting a revision-scoped `ready` report for a tab. */
   const readyWaiters = new WeakMap<TabState, Set<{ revision: number; resolve(ready: boolean): void }>>();
-  /** Serializes every off-screen thumbnail capture across all sessions and triggers (one hidden window at a time). */
-  let offscreenChain: Promise<void> = Promise.resolve();
+  /** Every off-screen thumbnail capture across all sessions and triggers (one hidden window at a time). */
+  const renders = createRenderQueue();
+
+  const noteUndrawn = (
+    tab: TabState,
+    what: { revision?: number; version?: number },
+    { refused, reason, lasting }: Pick<ThumbnailOutcome, 'refused' | 'reason' | 'lasting'>
+  ): void => {
+    rememberUndrawn(tab, what, refused || lasting);
+    const kind = tab.inline?.kind ?? tab.targets.map((target) => target.kind).join('+');
+    const why = refused ? 'refused, the page may show a password' : reason;
+    console.warn(`visualize card picture failed: ${tab.id} (${kind}): ${why}`);
+  };
+
+  const refuse = (tab: TabState, revision: number): void => {
+    refusedRevisions.set(tab, revision);
+    noteUndrawn(tab, { revision, version: shownVersionOf(tab) }, { refused: true, reason: '', lasting: true });
+  };
 
   const notifyReadyWaiters = (tab: TabState, revision: number, ready: boolean): void => {
     const waiters = readyWaiters.get(tab);
@@ -58,50 +112,32 @@ export function createThumbnails(
     if (!waiters.size) readyWaiters.delete(tab);
   };
 
-  const runOffscreenSerialized = <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T | null> => {
-    if (signal.aborted) return Promise.resolve(null);
-    const previous = offscreenChain;
-    let release!: () => void;
-    let released = false;
-    const releaseOnce = () => {
-      if (released) return;
-      released = true;
-      release();
-    };
-    offscreenChain = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let started = false;
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<null>((resolve) => {
-      onAbort = () => {
-        // Release immediately if this job already holds the slot so queued
-        // turn-end captures are not starved by a slow unabortable render.
-        if (started) releaseOnce();
-        resolve(null);
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    const run = (async (): Promise<T | null> => {
-      try {
-        await previous;
-        if (signal.aborted) return null;
-        started = true;
-        const pending = work();
-        pending.catch(() => {});
-        return await Promise.race([pending, aborted]);
-      } finally {
-        releaseOnce();
+  /** `take` in its turn. A document still being converted gives its place up and is drawn once the conversion ended. */
+  const drawOffscreen = async (
+    signal: AbortSignal,
+    take: () => Promise<VisualizeThumbnailResult>,
+    { first = false, slot }: { first?: boolean; slot?: HeldSlot } = {}
+  ): Promise<VisualizeThumbnailResult> => {
+    const unconverted = { png: null, reason: 'the document could not be converted' };
+    if (slot?.converted === false) return unconverted;
+    for (;;) {
+      const raw = slot ? await take() : await renders.run(signal, take, first);
+      const converting = Buffer.isBuffer(raw) ? undefined : raw?.converting;
+      if (!converting || signal.aborted) return raw;
+      if (slot) {
+        slot.converting = converting;
+        return null;
       }
-    })();
-    run.catch(() => {});
-    return Promise.race([run, aborted]).finally(() => {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-    });
+      const converted = await new Promise<boolean>((resolve) => {
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+        void converting.then(resolve);
+      });
+      if (!converted) return unconverted;
+    }
   };
 
   const hasCurrentThumbnail = (tab: TabState): boolean => {
-    if (!tab.thumbnail) return false;
+    if (!tab.thumbnail || tab.thumbnailOffline) return false;
     const n = shownVersionOf(tab);
     if ((tab.thumbnailVersion ?? 0) !== n) return false;
     if (thumbnailRevisions.has(tab) && thumbnailRevisions.get(tab) !== tab.revision) return false;
@@ -123,16 +159,17 @@ export function createThumbnails(
     tab: TabState,
     revision: number,
     thumbnail: string,
-    provisional: boolean
+    { provisional, offline }: ThumbnailOutcome
   ): void => {
-    if (provisional) provisionalRevisions.set(tab, revision);
+    if (provisional || offline) provisionalRevisions.set(tab, revision);
     else provisionalRevisions.delete(tab);
+    if (offline) rememberUndrawn(tab, { revision }, false);
     const n = shownVersionOf(tab);
-    if (thumbnail === tab.thumbnail && tab.thumbnailVersion === n) {
+    if (thumbnail === tab.thumbnail && tab.thumbnailVersion === n && (offline || !tab.thumbnailOffline)) {
       thumbnailRevisions.set(tab, revision);
       return;
     }
-    keepVersionThumbnail(ctx, sessionId, tab, n, thumbnail);
+    keepVersionThumbnail(ctx, sessionId, tab, n, thumbnail, offline);
     thumbnailRevisions.set(tab, revision);
     // A turn that started meanwhile keeps its own work back, not this picture of what the session shows.
     const held = ctx.holds.get(sessionId);
@@ -141,13 +178,16 @@ export function createThumbnails(
   };
 
   /** Resolves when the capture it started has ended (undefined: none was started). */
-  const refreshOffscreen = (sessionId: string, tab: TabState): Promise<void> | undefined => {
+  const refreshOffscreen = (sessionId: string, tab: TabState, slot?: HeldSlot): Promise<void> | undefined => {
     const take = ctx.deps.thumbnailOffscreen;
     if (!take || !canCaptureNow(sessionId, tab)) return undefined;
     if (refusedRevisions.get(tab) === tab.revision) return undefined;
     cancel(tab);
     const revision = tab.revision;
-    const job = { revision, controller: new AbortController() };
+    const job: { revision: number; controller: AbortController; done?: Promise<void> } = {
+      revision,
+      controller: new AbortController(),
+    };
     thumbnailJobs.set(tab, job);
     const { signal } = job.controller;
     const current = () =>
@@ -157,22 +197,24 @@ export function createThumbnails(
       tab.revision === revision;
     const files = shownFilePaths(tab);
     const run = (async () => {
-      const raw = await runOffscreenSerialized(signal, async () => {
+      const draw = async (): Promise<VisualizeThumbnailResult> => {
         if (!current()) return null;
-        return take(sessionId, view(tab), files, signal).catch((error: unknown) => {
-          if (!signal.aborted) console.warn('visualize card picture failed:', (error as Error).message);
-          return null;
-        });
-      });
-      if (!current()) return;
+        return take(sessionId, view(tab), files, signal, true).catch(noPicture);
+      };
+      const raw = await drawOffscreen(signal, draw, { first: missedRevisions.get(tab) === revision, slot });
+      if (!current() || slot?.converting) return;
       const outcome = normalizeThumbnailResult(raw);
       if (outcome.refused) {
-        refusedRevisions.set(tab, revision);
+        refuse(tab, revision);
         return;
       }
       const thumbnail = pngThumbnail(outcome.png);
-      if (!thumbnail) return;
-      commitThumbnail(sessionId, tab, revision, thumbnail, outcome.provisional);
+      if (!thumbnail) {
+        // What can pass says nothing of the version's own kept files, drawn once the tab has moved on.
+        noteUndrawn(tab, { revision, ...(outcome.lasting ? { version: shownVersionOf(tab) } : {}) }, outcome);
+        return;
+      }
+      commitThumbnail(sessionId, tab, revision, thumbnail, outcome);
     })()
       .catch((error: unknown) => {
         console.warn('visualize card picture failed:', (error as Error).message);
@@ -180,6 +222,7 @@ export function createThumbnails(
       .finally(() => {
         if (thumbnailJobs.get(tab) === job) thumbnailJobs.delete(tab);
       });
+    job.done = run;
     ctx.pendingReloads.add(run);
     void run.then(() => ctx.pendingReloads.delete(run));
     return run;
@@ -193,7 +236,10 @@ export function createThumbnails(
     if (thumbnailJobs.get(tab)?.revision === tab.revision) return;
     cancel(tab);
     const revision = tab.revision;
-    const job = { revision, controller: new AbortController() };
+    const job: { revision: number; controller: AbortController; done?: Promise<void> } = {
+      revision,
+      controller: new AbortController(),
+    };
     thumbnailJobs.set(tab, job);
     const { signal } = job.controller;
     const current = () =>
@@ -212,7 +258,7 @@ export function createThumbnails(
       if (!current()) return;
       const outcome = normalizeThumbnailResult(raw);
       if (outcome.refused) {
-        refusedRevisions.set(tab, revision);
+        refuse(tab, revision);
         return;
       }
       const thumbnail = pngThumbnail(outcome.png);
@@ -221,7 +267,7 @@ export function createThumbnails(
           fallbackToOffscreen = true;
         return;
       }
-      commitThumbnail(sessionId, tab, revision, thumbnail, outcome.provisional);
+      commitThumbnail(sessionId, tab, revision, thumbnail, outcome);
     })()
       .catch((error: unknown) => {
         console.warn('visualize thumbnail failed:', (error as Error).message);
@@ -230,89 +276,203 @@ export function createThumbnails(
         if (thumbnailJobs.get(tab) === job) thumbnailJobs.delete(tab);
         if (fallbackToOffscreen && !signal.aborted && tab.revision === revision) whenMissingOffscreen(sessionId, tab);
       });
+    job.done = run;
     ctx.pendingReloads.add(run);
     void run.then(() => ctx.pendingReloads.delete(run));
   };
 
+  /** The pictures of a turn's end, taken in one go. While another render runs none is waited for: the cards appear with
+   *  their placeholders, and their pictures come next (`missedRevisions`). */
   const takeAtTurnEnd = async (sessionId: string, tabs: readonly TabState[]): Promise<void> => {
+    const due = new Set<TabState>();
+    for (const tab of tabs) {
+      if (tab.url || tab.compare) continue;
+      const n = shownVersionOf(tab);
+      // (Without kept versions the number does not tell what changed.)
+      if (n && !tab.historyFull && !tab.liveUnkept && tab.thumbnail && tab.thumbnailVersion === n)
+        thumbnailRevisions.set(tab, tab.revision);
+      else due.add(tab);
+    }
+    if (!due.size) return;
     const take = ctx.deps.thumbnailOffscreen;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TURN_END_THUMBNAIL_MS);
-    const timedOut = new Promise<null>((resolve) =>
-      controller.signal.addEventListener('abort', () => resolve(null), { once: true })
-    );
-    try {
-      for (const tab of tabs) {
-        if (tab.url || tab.compare) continue;
-        const n = shownVersionOf(tab);
-        // (Without kept versions the number does not tell what changed.)
-        if (n && !tab.historyFull && !tab.liveUnkept && tab.thumbnail && tab.thumbnailVersion === n) {
-          thumbnailRevisions.set(tab, tab.revision);
-          continue;
-        }
-        cancel(tab);
-        if (controller.signal.aborted) {
-          tab.thumbnail = undefined;
-          tab.thumbnailVersion = undefined;
-          continue;
-        }
-        const files = shownFilePaths(tab);
-        const taken = take
-          ? runOffscreenSerialized(controller.signal, () =>
-              take(sessionId, view(tab), files, controller.signal).catch((error: unknown) => {
-                if (!controller.signal.aborted)
-                  console.warn('visualize card picture failed:', (error as Error).message);
-                return null;
-              })
-            )
-          : null;
-        const raw = taken ? await Promise.race([taken, timedOut]) : null;
+    const { signal } = controller;
+    const none = (tab: TabState): void => {
+      // Never the picture of an earlier version on this one's card.
+      tab.thumbnail = undefined;
+      tab.thumbnailVersion = undefined;
+    };
+    let started = false;
+    const takeAll = async (): Promise<void> => {
+      started = true;
+      for (const tab of [...due]) {
         if (tab.compare) continue;
-        if (controller.signal.aborted && !raw && taken) {
-          console.warn(`visualize card picture of tab ${tab.id} was not ready within ${TURN_END_THUMBNAIL_MS} ms`);
-        }
+        const n = shownVersionOf(tab);
+        const raw = await take?.(sessionId, view(tab), shownFilePaths(tab), signal).catch((error: unknown) => {
+          if (!signal.aborted) console.warn('visualize card picture failed:', (error as Error).message);
+          return null;
+        });
+        if (signal.aborted) return;
+        if (tab.compare) continue;
         const outcome = normalizeThumbnailResult(raw);
-        if (outcome.refused) {
-          refusedRevisions.set(tab, tab.revision);
-          tab.thumbnail = undefined;
-          tab.thumbnailVersion = undefined;
-          continue;
-        }
         const thumbnail = pngThumbnail(outcome.png);
-        if (thumbnail) {
-          keepVersionThumbnail(ctx, sessionId, tab, n, thumbnail);
+        if (outcome.refused) {
+          refuse(tab, tab.revision);
+          none(tab);
+        } else if (thumbnail) {
+          keepVersionThumbnail(ctx, sessionId, tab, n, thumbnail, outcome.offline);
           thumbnailRevisions.set(tab, tab.revision);
-          if (outcome.provisional) provisionalRevisions.set(tab, tab.revision);
+          if (outcome.provisional || outcome.offline) provisionalRevisions.set(tab, tab.revision);
           else provisionalRevisions.delete(tab);
-        } else {
-          // Never the picture of an earlier version on this one's card.
-          tab.thumbnail = undefined;
-          tab.thumbnailVersion = undefined;
-        }
+        } else continue;
+        due.delete(tab);
       }
+    };
+    const timer = setTimeout(() => {
+      controller.abort();
+      console.warn(`visualize card pictures were not ready within ${TURN_END_THUMBNAIL_MS} ms`);
+    }, TURN_END_THUMBNAIL_MS);
+    try {
+      const taken = take ? renders.run(signal, takeAll, true) : null;
+      // A render of one of these tabs shows what it was before the turn: with it stopped, this end is next.
+      for (const tab of due) cancel(tab);
+      if (started) await taken;
     } finally {
       clearTimeout(timer);
       controller.abort();
     }
+    for (const tab of due) {
+      if (tab.compare) continue;
+      none(tab);
+      missedRevisions.set(tab, tab.revision);
+    }
   };
 
-  /** No picture is current for the tab's revision and none is being taken. */
-  const pictureDue = (tab: TabState): boolean =>
+  /** No picture is current for the tab's revision and none is being taken (`replacing`: one being taken is given up). */
+  const pictureDue = (tab: TabState, replacing = false): boolean =>
     !tab.url &&
     !tab.verify &&
     !tab.compare &&
     refusedRevisions.get(tab) !== tab.revision &&
     !hasCurrentThumbnail(tab) &&
-    thumbnailJobs.get(tab)?.revision !== tab.revision;
+    (replacing || thumbnailJobs.get(tab)?.revision !== tab.revision);
 
   const whenMissing = (sessionId: string, tab: TabState, options: { fallbackOffscreen?: boolean } = {}): void => {
     if (pictureDue(tab)) refresh(sessionId, tab, options);
   };
 
-  const whenMissingOffscreen = (sessionId: string, tab: TabState): Promise<void> | undefined =>
-    pictureDue(tab) ? refreshOffscreen(sessionId, tab) : undefined;
+  const whenMissingOffscreen = (sessionId: string, tab: TabState, slot?: HeldSlot): Promise<void> | undefined => {
+    // (A picture drawn without its network is shown meanwhile, and due.)
+    if (!tab.thumbnailOffline && isUndrawn(tab, shownVersionOf(tab))) return undefined;
+    return pictureDue(tab, slot !== undefined) ? refreshOffscreen(sessionId, tab, slot) : undefined;
+  };
+
+  /** The picture of what the tab shows: the one being taken, else one drawn off screen. One drawn without its network is
+   *  the answer itself, and is drawn again for the next card that asks. */
+  const drawShown = async (sessionId: string, tab: TabState, n: number, slot?: HeldSlot): Promise<string> => {
+    const { revision } = tab;
+    const pictured = () => Boolean(tab.thumbnail) && tab.thumbnailVersion === n;
+    let waited = false;
+    // One that waits for the slot held here would never come: this drawing takes its place.
+    while (!slot) {
+      const job = thumbnailJobs.get(tab);
+      if (job?.revision !== revision || tab.revision !== revision) break;
+      waited = true;
+      await job.done;
+    }
+    if (tab.revision === revision && !(waited && pictured())) await whenMissingOffscreen(sessionId, tab, slot);
+    return pictured() && tab.thumbnailOffline ? (tab.thumbnail ?? '') : '';
+  };
+
+  /** The panes and files of the tab's kept version `n`; null when it is gone. */
+  const keptVersion = async (
+    sessionId: string,
+    tab: TabState,
+    n: number
+  ): Promise<{ panes: VisualizePaneView[]; files: string[] } | null> => {
+    if (tab.inline) {
+      const entry = tab.inlineHistory?.find((candidate) => candidate.n === n);
+      return entry ? { panes: [await ctx.panes.inlinePaneFor(entry.content)], files: [] } : null;
+    }
+    const version = ctx.versions?.get(sessionId, tab.id, n);
+    if (!version) return null;
+    const targets = keptTargets(version, tab.targets);
+    return { panes: await ctx.panes.preparePanes(targets), files: targets.map((target) => target.path) };
+  };
+
+  const takeKept = async (sessionId: string, tab: TabState, n: number, slot?: HeldSlot): Promise<string> => {
+    const take = ctx.deps.thumbnailOffscreen;
+    const { signal } = tab.lifetime;
+    const { revision } = tab;
+    if (!take) return '';
+    let gone = false;
+    const draw = async (): Promise<VisualizeThumbnailResult> => {
+      const kept = await keptVersion(sessionId, tab, n);
+      gone = !kept;
+      if (!kept) return null;
+      try {
+        const drawn = {
+          id: tab.id,
+          label: tab.label,
+          revision,
+          panes: kept.panes.map((pane) => ({ ...pane, version: n })),
+          ...(tab.allowNetwork ? { networkAllowed: true as const } : {}),
+        };
+        return signal.aborted ? null : await take(sessionId, drawn, kept.files, signal, true);
+      } finally {
+        ctx.tabs.releasePanes(kept.panes);
+      }
+    };
+    const raw = await drawOffscreen(signal, () => draw().catch(noPicture), { slot });
+    if (signal.aborted || gone || slot?.converting) return '';
+    const outcome = normalizeThumbnailResult(raw);
+    const thumbnail = pngThumbnail(outcome.png);
+    const shown = !tab.compare && tab.revision === revision && shownVersionOf(tab) === n;
+    if (!thumbnail) {
+      noteUndrawn(tab, { ...(shown ? { revision } : {}), version: n }, outcome);
+      return '';
+    }
+    if (shown) commitThumbnail(sessionId, tab, revision, thumbnail, outcome);
+    else if (!outcome.offline) storeVersionThumbnail(ctx, sessionId, tab, n, thumbnail);
+    return outcome.offline ? thumbnail : '';
+  };
+
+  /** A kept version's own picture, drawn from its kept files: the tab has moved on, or a running turn is changing them. */
+  const drawKept = async (sessionId: string, tab: TabState, n: number, slot?: HeldSlot): Promise<string> => {
+    const draws = keptDraws.get(tab) ?? new Map<number, Promise<string>>();
+    keptDraws.set(tab, draws);
+    // One that waits for the slot held here would never come.
+    const drawing = slot ? undefined : draws.get(n);
+    if (drawing) return drawing;
+    if (isUndrawn(tab, n)) return '';
+    const run = takeKept(sessionId, tab, n, slot).catch((error: unknown) => {
+      console.warn('visualize card picture failed:', (error as Error).message);
+      return '';
+    });
+    draws.set(n, run);
+    const pending = run.then((unkept) => {
+      // The network may answer the next time a card asks, and what could not be drawn may be worth another try.
+      if (unkept || tab.undrawn?.some((one) => one.version === n)) draws.delete(n);
+    });
+    ctx.pendingReloads.add(pending);
+    void pending.then(() => ctx.pendingReloads.delete(pending));
+    return run;
+  };
 
   return {
+    /** `work` in its turn among the renders; what it draws itself is given `slot` and does not queue again. */
+    async holdSlot<T>(slot: HeldSlot, work: (slot: HeldSlot) => Promise<T>): Promise<T | null> {
+      return renders.run(new AbortController().signal, () => work(slot));
+    },
+    /** A card on screen has no picture of the tab's version `n`: resolves once it is taken, or cannot be. A picture that
+     *  may be shown but not kept is the answer itself; else ''. */
+    async draw(sessionId: string, tab: TabState, n: number, slot?: HeldSlot): Promise<string> {
+      if (!ctx.deps.thumbnailOffscreen || tab.verify) return '';
+      const shown = shownVersionOf(tab) === n && !tab.compare;
+      if (shown && refusedRevisions.get(tab) === tab.revision) return '';
+      if (shown && !ctx.holds.has(sessionId)) return drawShown(sessionId, tab, n, slot);
+      return n ? drawKept(sessionId, tab, n, slot) : '';
+    },
     cancel,
     refresh,
     takeAtTurnEnd,

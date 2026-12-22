@@ -120,6 +120,84 @@ test('captures run one at a time and a file version renders once', async () => {
   assert.equal(renders, 3, 'a changed file renders again');
 });
 
+test('a long conversation asking for many files at once gets every picture', async () => {
+  const root = project();
+  const names = Array.from({ length: 24 }, (_, index) => `page-${index}.html`);
+  for (const name of names) writeFileSync(join(root, name), name);
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const snapshots = service(async ({ fileUrl }) => {
+    await gate;
+    return `data:image/png;base64,${fileUrl.split('/').at(-1)}`;
+  });
+  const asked = Promise.all(names.map((name) => snapshots.capture(root, name)));
+  // Every file is read before the first picture is done.
+  setTimeout(release, 100);
+  const taken = await asked;
+  assert.deepEqual(
+    taken.map(({ dataUrl }) => dataUrl),
+    names.map((name) => `data:image/png;base64,${name}`)
+  );
+});
+
+test('a picture nobody waits for any more leaves the queue, or stops; one somebody else waits for is drawn', async () => {
+  const root = project();
+  for (const name of ['running', 'left', 'shared']) writeFileSync(join(root, `${name}.html`), name);
+  const drawn = [];
+  const stopped = [];
+  let begun;
+  const beginning = new Promise((resolve) => (begun = resolve));
+  const snapshots = service(({ fileUrl, signal }) => {
+    const name = fileUrl.split('/').at(-1);
+    drawn.push(name);
+    begun();
+    if (name !== 'running.html') return Promise.resolve(`data:image/png;base64,${name}`);
+    signal.addEventListener('abort', () => stopped.push(name));
+    return new Promise(() => {});
+  });
+  const window = new AbortController();
+  const ask = (name, signal) => snapshots.capture(root, `${name}.html`, false, signal);
+  const running = assert.rejects(ask('running', window.signal), /cancelled/);
+  await beginning;
+  const left = assert.rejects(ask('left', window.signal), /cancelled/);
+  const gone = assert.rejects(ask('shared', window.signal), /cancelled/);
+  const shared = ask('shared', new AbortController().signal);
+  // Every file is read, so each has its place in the queue.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  window.abort();
+  await Promise.all([running, left, gone]);
+  assert.equal((await shared).dataUrl, 'data:image/png;base64,shared.html');
+  assert.deepEqual(stopped, ['running.html']);
+  assert.deepEqual(drawn, ['running.html', 'shared.html']);
+  // Asked again, it is drawn as if never asked.
+  assert.equal((await ask('left')).dataUrl, 'data:image/png;base64,left.html');
+});
+
+test('the card asked for last is pictured first', async () => {
+  const root = project();
+  const drawn = [];
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  let begun;
+  const beginning = new Promise((resolve) => (begun = resolve));
+  const snapshots = service(async ({ fileUrl }) => {
+    drawn.push(fileUrl.split('/').at(-1));
+    begun();
+    await gate;
+    return 'data:image/png;base64,OK';
+  });
+  const asked = [];
+  for (const name of ['a.html', 'b.html', 'c.html']) {
+    writeFileSync(join(root, name), name);
+    asked.push(snapshots.capture(root, name));
+    await beginning;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  release();
+  await Promise.all(asked);
+  assert.deepEqual(drawn, ['a.html', 'c.html', 'b.html']);
+});
+
 test('the capture window may only load file: resources of the project', () => {
   const root = project();
   const url = (path) => new URL(`file:///${path.replace(/\\/g, '/')}`).href;

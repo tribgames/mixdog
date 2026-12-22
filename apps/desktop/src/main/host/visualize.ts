@@ -64,6 +64,7 @@ function visualizeWireState(state: VisualizeHostState): VisualizeHostState {
       ({
         thumbnail: _thumbnail,
         thumbnailVersion: _thumbnailVersion,
+        thumbnailOffline: _thumbnailOffline,
         versions: _versions,
         problems: _problems,
         annotations: _annotations,

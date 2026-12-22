@@ -220,6 +220,9 @@ export interface VisualizeTabView {
   /** The version `thumbnail` shows (0 for a tab without versions): a card
    *  of another version never takes it. */
   thumbnailVersion?: number;
+  /** `thumbnail` was drawn without the outside network the page may use, since that did not answer: shown meanwhile,
+   *  never saved. */
+  thumbnailOffline?: true;
   /** The agent's annotation marks on the displayed panes (main draws them in
    *  the desktop window; a paired device draws them from here). */
   annotations?: VisualizeAnnotation[];
@@ -286,9 +289,10 @@ export interface VisualizeCommandResult {
   path?: string;
   openable?: boolean;
   canceled?: boolean;
-  /** `thumbnail`: the kept picture of the asked version (a data URL), absent
-   *  when it has none. */
+  /** `thumbnail`: the picture of the asked version (a data URL), absent
+   *  when it has none; `thumbnailOffline` as in `VisualizeTabView`. */
   thumbnail?: string;
+  thumbnailOffline?: true;
 }
 
 /** A text pane's source (an HTML file; inline content travels in the tab). */
@@ -437,6 +441,7 @@ export interface VisualizeHostTab {
   /** A data URL (path-free). */
   thumbnail?: string;
   thumbnailVersion?: number;
+  thumbnailOffline?: true;
   /** Selectors and labels only (path-free). */
   annotations?: VisualizeAnnotation[];
   /** See `VisualizeTabView.turnWork`. */
@@ -643,6 +648,7 @@ function remoteVisualizeTab(tab: VisualizeHostState['tabs'][number]): VisualizeS
     ...(tab.versions ? versionFields(tab.versions) : {}),
     ...(thumbnail ? { thumbnail } : {}),
     ...(thumbnail && Number.isInteger(tab.thumbnailVersion) ? { thumbnailVersion: tab.thumbnailVersion } : {}),
+    ...(thumbnail && tab.thumbnailOffline === true ? { thumbnailOffline: true as const } : {}),
     ...(annotations.length ? { annotations } : {}),
     ...(tab.turnWork === true ? { turnWork: true as const } : {}),
   };

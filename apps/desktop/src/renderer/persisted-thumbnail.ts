@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { displayErrorMessage } from '../shared/coded-error';
 import type { DesktopApi } from '../shared/contract';
 import {
   type ImagePreviewStore,
@@ -51,26 +52,38 @@ export async function rememberThumbnail(
   }
 }
 
+export interface ThumbnailPicture {
+  url: string;
+  /** Stands in until a better one can be taken: shown, never saved. */
+  temporary?: boolean;
+}
+
 /** `live` while the source has a picture (saving it); else the saved copy
  *  (instantly when this window already has it, otherwise once loaded); else,
- *  with `fetchMissing`, what it fetches (saved too). */
-export function usePersistedThumbnail(
+ *  with `fetchMissing`, what it fetches (saved too). A temporary one is only
+ *  shown, and one already there on mount is asked for again. */
+export function useThumbnailPicture(
   session: string,
   line: string,
-  live: string | undefined,
-  fetchMissing?: () => Promise<string | undefined>
-): string | undefined {
+  live: ThumbnailPicture | undefined,
+  fetchMissing?: () => Promise<ThumbnailPicture | undefined>
+): ThumbnailPicture | undefined {
   const key = line ? previewKey(session, line) : '';
-  const [loaded, setLoaded] = useState<{ key: string; url: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; picture: ThumbnailPicture } | null>(null);
   const fetcher = useRef(fetchMissing);
   fetcher.current = fetchMissing;
+  const askedKey = useRef('');
   const canFetch = Boolean(fetchMissing);
+  const final = live && !live.temporary ? live.url : '';
+  const temporary = Boolean(live?.temporary);
   useEffect(() => {
     if (!key) return;
-    if (live) {
-      void rememberThumbnail(key, session, live);
+    if (final) {
+      void rememberThumbnail(key, session, final);
       return;
     }
+    // The answer to this card's own question, told by its source too.
+    if (temporary && askedKey.current === key) return;
     let active = true;
     let deleted = false;
     const unsubscribe = onSessionPreviewsDeleted((id) => {
@@ -79,23 +92,32 @@ export function usePersistedThumbnail(
     void persistentImagePreviews
       .get(key)
       .catch(() => undefined)
-      .then(async (stored) => {
-        if (stored || !canFetch || !active || deleted) return stored;
+      .then(async (stored): Promise<ThumbnailPicture | undefined> => {
+        if (stored) return { url: stored };
+        if (!canFetch || !active || deleted) return undefined;
+        askedKey.current = key;
         const fetched = await fetcher.current?.().catch(() => undefined);
-        if (!deleted && fetched) void rememberThumbnail(key, session, fetched);
+        if (!deleted && fetched && !fetched.temporary) void rememberThumbnail(key, session, fetched.url);
         return fetched;
       })
-      .then((url) => {
-        if (active && !deleted && url) setLoaded({ key, url });
+      .then((picture) => {
+        if (active && !deleted && picture) setLoaded({ key, picture });
       })
       .finally(unsubscribe);
     return () => {
       active = false;
     };
-  }, [key, session, live, canFetch]);
-  if (live) return live;
-  if (!key) return undefined;
-  return persistentImagePreviews.peek(key) ?? (loaded?.key === key ? loaded.url : undefined);
+  }, [key, session, final, temporary, canFetch]);
+  if (final) return live;
+  if (!key) return live;
+  const saved = persistentImagePreviews.peek(key);
+  if (saved) return { url: saved };
+  return loaded?.key === key ? loaded.picture : live;
+}
+
+/** `useThumbnailPicture` of a source whose pictures are all worth saving. */
+export function usePersistedThumbnail(session: string, line: string, live: string | undefined): string | undefined {
+  return useThumbnailPicture(session, line, live ? { url: live } : undefined)?.url;
 }
 
 /** Test seam: forget what was saved this run. */
@@ -112,11 +134,15 @@ type SnapshotApi = Pick<DesktopApi, 'statProjectFile' | 'captureFileSnapshot'>;
 const snapshotRuns = new Map<string, Promise<string | undefined>>();
 const FAILED_SNAPSHOT_LIMIT = 512;
 const failedSnapshots = new Set<string>();
+/** The host's refusals that hold for as long as the file is the same; its errors carry no code. Any other failure (a
+ *  timeout, a lost connection) may pass. */
+const FINAL_SNAPSHOT_FAILURE =
+  /file type has no snapshot|target is not a file|too large for a snapshot|outside its folder|not available for server files/i;
 
 /** A picture of a local file, for a card whose live source has none: the saved
  *  one when the file is unchanged (key = path + mtime + size), else one the
- *  host renders now (saved for next time). Once per file version; undefined
- *  when the host cannot or the capture failed. */
+ *  host renders now (saved for next time). Undefined when the host cannot or the
+ *  capture failed; a version the host refused is not asked for again. */
 export async function fileSnapshot(
   session: string,
   target: { project: string; path: string; accessToken?: string },
@@ -145,8 +171,8 @@ export async function fileSnapshot(
         await store.put(key, session, dataUrl).catch(() => undefined);
         return dataUrl;
       })
-      .catch(() => {
-        if (snapshotRuns.get(key) !== run) return undefined;
+      .catch((error: unknown) => {
+        if (snapshotRuns.get(key) !== run || !FINAL_SNAPSHOT_FAILURE.test(displayErrorMessage(error))) return undefined;
         failedSnapshots.add(key);
         while (failedSnapshots.size > FAILED_SNAPSHOT_LIMIT) {
           failedSnapshots.delete(failedSnapshots.values().next().value as string);

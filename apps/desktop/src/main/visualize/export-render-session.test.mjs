@@ -90,6 +90,8 @@ function admitted(session, url, webContentsId, pending = false) {
 let onLoadConsole = [];
 let passwordCheckHook = null;
 let captureHook = null;
+let contentHook = null;
+let parsed = true;
 let loadUrlHook = null;
 
 class FakeWindow {
@@ -113,6 +115,8 @@ class FakeWindow {
       getURL: () => this.current ?? this.loaded,
       executeJavaScript: async (script) => {
         if (passwordCheckHook && script.includes('input[type="password"]')) return passwordCheckHook(script, this);
+        if (contentHook && script.includes('first-contentful-paint')) return contentHook();
+        if (script.startsWith('document.readyState')) return parsed;
         return false;
       },
       capturePage: async () => {
@@ -174,8 +178,15 @@ registerHooks({
 
 const { OFFSCREEN_FETCH_PARTITION, OFFSCREEN_PARTITION } = await import('../offscreen-partition.ts');
 const { renderFileSnapshot } = await import('../file-snapshot.ts');
-const { actPageOffscreen, exportConsoleProblem, inspectPageOffscreen, ownOriginProxyHeaders, renderPageThumbnail } =
-  await import('./export-render.ts');
+const {
+  actPageOffscreen,
+  exportConsoleProblem,
+  FramesChanged,
+  framesShowPassword,
+  inspectPageOffscreen,
+  ownOriginProxyHeaders,
+  renderPageThumbnail,
+} = await import('./export-render.ts');
 const { pathToFileURL } = await import('node:url');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
@@ -572,5 +583,74 @@ test('an off-screen picture is settled by two matching captures with no request 
   } finally {
     captureHook = null;
     loadUrlHook = null;
+  }
+});
+
+test('a page an outside address keeps loading is pictured as it stands, or without the network when it cannot be', async () => {
+  windows.length = 0;
+  loadUrlHook = async (win) => {
+    if (admitted(win.session, 'https://cdn.example.test/stalled.js', win.webContents.id, true))
+      await new Promise(() => {});
+  };
+  const take = () => {
+    windows.length = 0;
+    return renderPageThumbnail('http://127.0.0.1:4100/stalled/', true, { quietMs: 5, settleLimitMs: 20 });
+  };
+  const outside = () => windows.flatMap((window) => window.requests.filter(([name]) => name === 'foreign'));
+  try {
+    // An image at the end of the page stalls: the page itself is parsed and drawn.
+    parsed = true;
+    assert.deepEqual(await take(), { refused: false, data: Buffer.from('png'), stable: false });
+    assert.deepEqual(outside(), [['foreign', true]]);
+    // A script in its head stalls: nothing of the page is there yet.
+    parsed = false;
+    assert.deepEqual(await take(), { refused: false, data: Buffer.from('png'), stable: false, offline: true });
+    assert.deepEqual(outside(), [
+      ['foreign', true],
+      ['foreign', false],
+    ]);
+  } finally {
+    loadUrlHook = null;
+  }
+});
+
+test('a frame the page removes while it is checked never holds the render up', async () => {
+  const kept = { isDestroyed: () => false, executeJavaScript: async () => false };
+  let gone = false;
+  const removed = {
+    isDestroyed: () => gone,
+    executeJavaScript: () => {
+      gone = true;
+      return new Promise(() => {});
+    },
+  };
+  await assert.rejects(framesShowPassword([kept, removed]), FramesChanged);
+  assert.equal(await framesShowPassword([kept]), false);
+});
+
+test('a page that has drawn nothing is waited on when nothing waits for its picture, and is never an empty box', async () => {
+  windows.length = 0;
+  const empty = Buffer.alloc(16, 255);
+  let drawn = false;
+  let looked = 0;
+  contentHook = async () => drawn;
+  captureHook = async () => {
+    looked += 1;
+    drawn = looked > 4;
+    return drawn ? Buffer.from('content') : empty;
+  };
+  try {
+    const atTurnEnd = await renderPageThumbnail('http://127.0.0.1:4100/late/', false, { quietMs: 5 });
+    assert.deepEqual(atTurnEnd, { refused: false, data: empty, stable: true, blank: true });
+    const later = await renderPageThumbnail('http://127.0.0.1:4100/late/', false, { quietMs: 5, contentWaitMs: 500 });
+    assert.deepEqual(later, { refused: false, data: Buffer.from('content'), stable: true });
+    // One flat colour the page did draw (a canvas, an image) is its content.
+    captureHook = async () => empty;
+    drawn = true;
+    const flat = await renderPageThumbnail('http://127.0.0.1:4100/flat/', false, { quietMs: 5 });
+    assert.equal(flat.blank, undefined);
+  } finally {
+    contentHook = null;
+    captureHook = null;
   }
 });

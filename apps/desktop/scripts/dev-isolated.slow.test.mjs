@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -85,6 +86,15 @@ test('the instance root carries the runtime package.json the SSH server payload 
   assert.equal(await readFile(join(instanceDir, 'package.json'), 'utf8'), repoPackage);
   assert.ok(existsSync(join(instanceDir, 'src', 'defaults', 'plugin.json')));
   assert.ok(existsSync(join(instanceDir, 'app', 'desktop', 'package.json')));
+});
+
+test("the instance's main bundle finds sharp, which only the runtime's packages hold", async (t) => {
+  const root = await tempRoot(t);
+  const instanceDir = join(root, 'instances', 'sharp-000000');
+  await mkdir(instanceDir, { recursive: true });
+  const appDir = await prepareAppDir(instanceDir);
+  const found = createRequire(join(appDir, 'out', 'main', 'index.js')).resolve('sharp');
+  assert.equal(found, createRequire(import.meta.url).resolve('sharp'));
 });
 
 test('a port in use is skipped and its reservation released', async (t) => {

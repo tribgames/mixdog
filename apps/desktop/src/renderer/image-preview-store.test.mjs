@@ -154,7 +154,7 @@ test('a store hit makes no host call', async () => {
   assert.deepEqual(calls, []);
 });
 
-test('two rows with the same ref make one host call; a missing picture is not asked again', async () => {
+test('two rows with the same ref make one host call; a missing picture is asked for three times, one that does not decode once', async () => {
   let release;
   const calls = stubHost(() => new Promise((resolve) => (release = resolve)));
   const a = loadAttachmentThumbnail('chat-s', 'ref-s', asIs);
@@ -164,9 +164,15 @@ test('two rows with the same ref make one host call; a missing picture is not as
   assert.deepEqual(await Promise.all([a, b]), [url('D'), url('D')]);
   assert.deepEqual(calls, ['ref-s']);
   const failing = stubHost(async () => null);
-  assert.equal(await loadAttachmentThumbnail('chat-x', 'ref-x', asIs), undefined);
-  assert.equal(await loadAttachmentThumbnail('chat-x', 'ref-x', asIs), undefined);
-  assert.deepEqual(failing, ['ref-x']);
+  for (let ask = 0; ask < 5; ask += 1) assert.equal(await loadAttachmentThumbnail('chat-x', 'ref-x', asIs), undefined);
+  assert.deepEqual(failing, ['ref-x', 'ref-x', 'ref-x']);
+  const odd = stubHost(async () => url('O'));
+  const undecodable = async () => {
+    throw new Error('image could not be decoded');
+  };
+  for (let ask = 0; ask < 2; ask += 1)
+    assert.equal(await loadAttachmentThumbnail('chat-x', 'ref-o', undecodable), undefined);
+  assert.deepEqual(odd, ['ref-o']);
 });
 
 test('a thumbnail arriving after deletion cannot put the picture back in storage', async () => {

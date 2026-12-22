@@ -1,5 +1,6 @@
 import {
   deferInlineContent,
+  type VisualizeCommandResult,
   type VisualizeHostState,
   type VisualizePaneView,
   type VisualizeSessionState,
@@ -30,8 +31,10 @@ import {
   type TabState,
 } from './tab-state';
 import { versionViewsOf } from './tab-versions';
+import type { HeldSlot } from './thumbnails';
 import { liveFilesFingerprint, OutsideRecordedRootError, resolveTargetWithin } from './targets';
 import { type ShownFileTab, shownFileTabOf, type ShownState, shownNow, type TurnHold } from './turn-hold';
+import { isUndrawn } from './version-thumbnails';
 import { changedRestoreAssets, keptTargets, VersionHistoryFullError } from './versions';
 
 const DEFAULT_RECENT_SHOWN_LIMIT = 3;
@@ -71,7 +74,7 @@ const stripParkedDesktop = (state: VisualizeSessionState): VisualizeSessionState
   const deferred = withDeferredInline(state);
   return {
     ...deferred,
-    tabs: deferred.tabs.map(({ thumbnail: _t, thumbnailVersion: _tv, ...tab }) => ({
+    tabs: deferred.tabs.map(({ thumbnail: _t, thumbnailVersion: _tv, thumbnailOffline: _to, ...tab }) => ({
       ...tab,
       panes: tab.panes.map((pane) => (pane.url ? { ...pane, url: '' } : pane)),
     })),
@@ -80,7 +83,7 @@ const stripParkedDesktop = (state: VisualizeSessionState): VisualizeSessionState
 
 const stripParkedHost = (state: VisualizeHostState): VisualizeHostState => ({
   ...state,
-  tabs: state.tabs.map(({ thumbnail: _t, thumbnailVersion: _tv, ...tab }) => ({
+  tabs: state.tabs.map(({ thumbnail: _t, thumbnailVersion: _tv, thumbnailOffline: _to, ...tab }) => ({
     ...tab,
     panes: tab.panes.map((pane) => (pane.inline ? { ...pane, inline: deferInlineContent(pane.inline) } : pane)),
   })),
@@ -320,6 +323,8 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
   const shownSessions = new Set<string>();
   const recentShown = new Set<string>();
   const activeOps = new Map<string, number>();
+  /** Sessions restored for one card's drawing only: parked again right after it. */
+  const wokenToDraw = new Set<string>();
   const lifecycleChains = new Map<string, Promise<void>>();
 
   const touchSession = (sessionId: string): void => {
@@ -554,19 +559,47 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
     return enqueueLifecycle(sessionId, () => hydrateNow(sessionId, false, true));
   };
 
-  const readParkedThumbnail = async (sessionId: string, tabId: string, version: number): Promise<string> => {
-    let data: ParkedSession | null;
+  const withSessionOp = async <T>(sessionId: string, work: (releaseEpoch: number) => Promise<T>): Promise<T> => {
+    const releaseEpoch = ctx.sessionReleaseEpoch?.(sessionId) ?? 0;
+    if (isDisposed()) throw new Error(`visualize session "${sessionId}" was released`);
+    touchSession(sessionId);
+    activeOps.set(sessionId, (activeOps.get(sessionId) ?? 0) + 1);
     try {
-      data = await parkStore.load(sessionId);
-    } catch {
-      return '';
+      await hydrateSession(sessionId);
+      if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
+        throw new Error(`visualize session "${sessionId}" was released`);
+      }
+      return await work(releaseEpoch);
+    } finally {
+      touchSession(sessionId);
+      const remaining = (activeOps.get(sessionId) ?? 1) - 1;
+      if (remaining > 0) activeOps.set(sessionId, remaining);
+      else activeOps.delete(sessionId);
+      if (!ctx.isSessionReleased?.(sessionId, releaseEpoch)) await parkIfHidden(sessionId);
     }
-    const tab = data?.tabs.find((candidate) => candidate.id === tabId && !candidate.url);
-    if (!tab) return '';
-    if (tab.thumbnail && tab.thumbnailVersion === version) return tab.thumbnail;
-    if (!version) return '';
-    if (tab.inline) return tab.inlineHistory?.find((candidate) => candidate.n === version)?.thumbnail ?? '';
-    return (await versions?.readThumbnail(sessionId, tabId, version)) ?? '';
+  };
+
+  /** What the parked session's file says of a card's picture; null when it takes a drawing. */
+  const readParkedThumbnail = async (
+    sessionId: string,
+    tabId: string,
+    version: number
+  ): Promise<VisualizeCommandResult | null> => {
+    const data = await parkStore.load(sessionId).catch(() => null);
+    if (!data) return null;
+    const tab = data.tabs.find((candidate) => candidate.id === tabId && !candidate.url);
+    if (!tab || tab.verify) return {};
+    const own = tab.thumbnail && tab.thumbnailVersion === version ? tab.thumbnail : '';
+    if (own && !tab.thumbnailOffline) return { thumbnail: own };
+    if (version) {
+      const kept = tab.inline
+        ? tab.inlineHistory?.find((candidate) => candidate.n === version)?.thumbnail
+        : await versions?.readThumbnail(sessionId, tabId, version);
+      if (kept) return { thumbnail: kept };
+      if (!tab.versions?.some((candidate) => candidate.n === version)) return {};
+    }
+    if (!isUndrawn(tab, version)) return deps.thumbnailOffscreen ? null : {};
+    return own ? { thumbnail: own, thumbnailOffline: true } : {};
   };
 
   /** A session comes into view: its transcript shows a tile for every tab, the ones behind the active one too.
@@ -575,7 +608,7 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
     const state = sessions.get(sessionId);
     if (!state) return;
     const active = activePanelTab(state);
-    if (active) ctx.thumbnails.whenMissing(sessionId, active);
+    if (active) ctx.thumbnails.whenMissing(sessionId, active, { fallbackOffscreen: true });
     const behind = state.tabs.filter((tab) => tab !== active);
     void (async () => {
       for (const tab of behind) {
@@ -599,25 +632,7 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
       unpublishedHydrations.delete(sessionId);
     },
     parkIfHidden,
-    async withSessionOp<T>(sessionId: string, work: (releaseEpoch: number) => Promise<T>): Promise<T> {
-      const releaseEpoch = ctx.sessionReleaseEpoch?.(sessionId) ?? 0;
-      if (isDisposed()) throw new Error(`visualize session "${sessionId}" was released`);
-      touchSession(sessionId);
-      activeOps.set(sessionId, (activeOps.get(sessionId) ?? 0) + 1);
-      try {
-        await hydrateSession(sessionId);
-        if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
-          throw new Error(`visualize session "${sessionId}" was released`);
-        }
-        return await work(releaseEpoch);
-      } finally {
-        touchSession(sessionId);
-        const remaining = (activeOps.get(sessionId) ?? 1) - 1;
-        if (remaining > 0) activeOps.set(sessionId, remaining);
-        else activeOps.delete(sessionId);
-        if (!ctx.isSessionReleased?.(sessionId, releaseEpoch)) await parkIfHidden(sessionId);
-      }
-    },
+    withSessionOp,
     async setShownSessions(sessionIds: Iterable<string>): Promise<void> {
       if (isDisposed()) return;
       trackingShown = true;
@@ -686,16 +701,41 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
     parkedHostEntries(): Array<readonly [string, VisualizeHostState]> {
       return [...parkedSessions.entries()].map(([id, views]) => [id, views.host] as const);
     },
-    async tryReadParkedThumbnail(
+    /** A card's picture while its session is parked; null when the session is awake and answers itself. One that has to
+     *  be drawn first has the session restored once its turn among the renders came, for that drawing alone: never two at
+     *  a time, nor while another render runs or a document is still being converted. */
+    async parkedThumbnail(
       sessionId: string,
       tabId: string,
-      version: number
-    ): Promise<{ thumbnail?: string } | null> {
-      if (!parkedSessions.has(sessionId) || sessions.has(sessionId)) return null;
-      await (lifecycleChains.get(sessionId) ?? Promise.resolve());
-      if (!parkedSessions.has(sessionId) || sessions.has(sessionId)) return null;
-      const thumbnail = await readParkedThumbnail(sessionId, tabId, version);
-      return thumbnail ? { thumbnail } : {};
+      version: number,
+      draw: (slot: HeldSlot) => Promise<VisualizeCommandResult>
+    ): Promise<VisualizeCommandResult | null> {
+      const parked = () => parkedSessions.has(sessionId) && !sessions.has(sessionId);
+      const asleep = () => parked() || wokenToDraw.has(sessionId);
+      const read = async (): Promise<VisualizeCommandResult | null> => {
+        await lifecycleChains.get(sessionId);
+        return parked() ? readParkedThumbnail(sessionId, tabId, version) : null;
+      };
+      let converted: boolean | undefined;
+      while (asleep()) {
+        const known = await read();
+        if (known) return known;
+        const slot: HeldSlot = { converted };
+        const answer = await ctx.thumbnails.holdSlot(slot, async () => {
+          // Another card's turn may have drawn it, or the session woken for good.
+          const meanwhile = await read();
+          if (meanwhile || !asleep()) return meanwhile;
+          wokenToDraw.add(sessionId);
+          try {
+            return await withSessionOp(sessionId, () => draw(slot));
+          } finally {
+            wokenToDraw.delete(sessionId);
+          }
+        });
+        if (slot.converting) converted = await slot.converting;
+        else if (answer) return answer;
+      }
+      return null;
     },
     clearSessionState(sessionId: string): void {
       parkedSessions.delete(sessionId);

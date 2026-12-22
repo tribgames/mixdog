@@ -463,6 +463,40 @@ test('a loaded turn: its previews fill the card, its changes card keeps the rest
   ]);
 });
 
+test('a preview keeps its picture once its tab is gone: after a restart nothing names that tab', async (t) => {
+  const picture =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const view = await mountTurn(t, {
+    files: [file('site/kept.html')],
+    replyText: '[a](site/kept.html)',
+    sessionId: 'preview-kept',
+  });
+  const shown = () => view.q('.transcript-visualize-thumb img')?.getAttribute('src');
+  const panel = (tabs) =>
+    act(async () =>
+      applyVisualizeEvent({
+        sessionId: 'preview-kept',
+        state: { sessionId: 'preview-kept', tabs, active: tabs[0]?.id ?? null },
+      })
+    );
+  await panel([
+    {
+      id: 'v3',
+      label: 'kept.html',
+      revision: 0,
+      panes: [{ kind: 'html', target: `${ROOT}/site/kept.html`, url: '' }],
+      version: null,
+      versions: [{ n: 1, at: 1 }],
+      thumbnail: picture,
+      thumbnailVersion: 1,
+    },
+  ]);
+  assert.equal(shown(), picture);
+  await panel([]);
+  await settle();
+  assert.equal(shown(), picture);
+});
+
 test('every changed file a tile: no changes card, Undo on the preview card', async (t) => {
   const view = await mountTurn(t, {
     files: [file('reports/a.pdf', 'A'), file('site/b.html')],

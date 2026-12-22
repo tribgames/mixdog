@@ -501,6 +501,7 @@ export function VisualizeCommentLayer({
         ref={attachLayer}
         className={`visualize-region-layer${comment ? ' is-commenting' : ''}`}
         style={capturing ? { visibility: 'hidden' } : undefined}
+        data-trusted-click=""
         onClick={onClick}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -602,7 +603,7 @@ function VisualizeChoiceConfirm({ proposalKey, active = true }: { proposalKey: s
     // biome-ignore lint/a11y/useSemanticElements: a floating confirm bar, not a form fieldset
     <div className="visualize-choice-confirm" role="group" aria-label={t('Choose {{label}}?', { label })}>
       <span className="visualize-choice-confirm-text">{t('Choose {{label}}?', { label })}</span>
-      <button type="button" className="is-primary" onClick={confirm}>
+      <button type="button" className="is-primary" data-trusted-click="" onClick={confirm}>
         {t('Choose')}
       </button>
       <button type="button" onClick={cancel}>

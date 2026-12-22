@@ -16,6 +16,14 @@ const JS = 'text/javascript; charset=utf-8';
 const PAGE = 'index.html';
 const MERMAID_FILE = 'mermaid.js';
 const MERMAID_ERROR = 'data-mixdog-render-error';
+const MERMAID_FAILED = 'The Mermaid diagram could not be rendered: ';
+
+/** The content itself cannot be drawn: another try would end the same. */
+export class NotDrawable extends Error {}
+
+/** Whether drawing fails for what the content is. A diagram's own error crosses from its page as text only. */
+export const isNotDrawable = (error: unknown): boolean =>
+  error instanceof NotDrawable || (error instanceof Error && error.message.includes(MERMAID_FAILED));
 
 /** Pane width the side-by-side page gives each pane (the export window's). */
 const PANE_WIDTH = 1280;
@@ -45,7 +53,7 @@ const staticPage = (body: string, style = STATIC_STYLE): ExportDocument => ({
 const MERMAID_SCRIPT = `(function () {
   var root = document.documentElement;
   function fail(error) {
-    root.setAttribute('${MERMAID_ERROR}', 'The Mermaid diagram could not be rendered: ' + ((error && error.message) || error));
+    root.setAttribute('${MERMAID_ERROR}', '${MERMAID_FAILED}' + ((error && error.message) || error));
   }
   try {
     var source = JSON.parse(document.getElementById('source').textContent);
@@ -98,7 +106,7 @@ export async function inlineExportDocument(
 ): Promise<ExportDocument> {
   switch (content.kind) {
     case 'svg':
-      if (!/<svg[\s>]/i.test(content.source)) throw new Error('The source is not an <svg> document.');
+      if (!/<svg[\s>]/i.test(content.source)) throw new NotDrawable('The source is not an <svg> document.');
       return staticPage(content.source);
     case 'markdown': {
       const { marked } = await import('marked');

@@ -58,10 +58,22 @@ function visualizeOwnerNote(ownerSessionId: string): string {
 
 /** Outcome of a card thumbnail capture: a plain Buffer, null (unavailable now),
  *  or a structured result carrying a typed privacy refusal or off-screen fallback.
- *  `provisional`: the page was still loading or moving when pictured; a later capture replaces it. */
+ *  `provisional`: the page was still loading or moving when pictured; a later capture replaces it.
+ *  `offline`: drawn without the outside network the page may use: shown, but never kept as the version's picture.
+ *  `converting`: no picture yet, the document is still being converted; resolves once that has ended, to whether it succeeded.
+ *  `reason`: why there is no picture, for the log; `lasting`: another try would end the same. */
 export type VisualizeThumbnailResult =
   | Buffer
-  | { png: Buffer | null; refused?: boolean; fallbackOffscreen?: boolean; provisional?: boolean }
+  | {
+      png: Buffer | null;
+      refused?: boolean;
+      fallbackOffscreen?: boolean;
+      provisional?: boolean;
+      offline?: boolean;
+      converting?: Promise<boolean>;
+      reason?: string;
+      lasting?: boolean;
+    }
   | null;
 
 export interface VisualizeServiceDeps {
@@ -176,12 +188,15 @@ export interface VisualizeServiceDeps {
   /** The same picture drawn without the panel (a turn's end, when the panel
    *  still shows what it showed before): `files` is the file behind each
    *  displayed pane. Null (or a rejection) when it cannot be drawn or must
-   *  not be (a page showing a password field); stops once `signal` aborts. */
+   *  not be (a page showing a password field); stops once `signal` aborts.
+   *  `late`: nothing waits on it, so a page that is still blank gets time to
+   *  draw. */
   thumbnailOffscreen?(
     sessionId: string,
     tab: VisualizeTabView,
     files: readonly string[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    late?: boolean
   ): Promise<VisualizeThumbnailResult>;
   /** The session's working directory, for reopening a closed tab from its
    *  chat card when this run never saw the session. */
@@ -568,8 +583,13 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     command: async (command: DesktopVisualizeTabCommand) => {
       if (command.action === 'ready' && !sessions.has(command.sessionId)) return undefined;
       if (command.action === 'thumbnail') {
-        const parked = await sessionParking.tryReadParkedThumbnail(command.sessionId, command.tabId, command.version);
-        if (parked !== null) return parked;
+        const parked = await sessionParking.parkedThumbnail(
+          command.sessionId,
+          command.tabId,
+          command.version,
+          async (slot) => (await commands.command(command, slot)) ?? {}
+        );
+        if (parked) return parked;
       }
       return sessionParking.withSessionOp(command.sessionId, () => commands.command(command));
     },

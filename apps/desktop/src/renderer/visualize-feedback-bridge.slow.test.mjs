@@ -86,7 +86,13 @@ async function userEvent(node, event) {
   await act(async () => jsdomUtils.implForWrapper(node)._dispatch(impl));
 }
 const mouse = (type, init = {}) => new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init });
-const userClick = (node, init) => userEvent(node, mouse('click', init));
+const userClick = (node, init) => {
+  assert.ok(
+    node.matches('[data-trusted-click]'),
+    'a control that needs the user’s own click says so (touch-gestures.ts)'
+  );
+  return userEvent(node, mouse('click', init));
+};
 /** A trusted drag from one point to another (the click that follows included). */
 async function userDrag(node, [x1, y1], [x2, y2]) {
   await userEvent(node, mouse('pointerdown', { clientX: x1, clientY: y1 }));

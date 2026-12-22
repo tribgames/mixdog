@@ -135,7 +135,7 @@ export function AttachmentCard({
   kind,
   name: storedName,
   tooltip,
-  imageUrl,
+  imageUrl: givenImageUrl,
   imageDraggable,
   content,
   code,
@@ -154,7 +154,7 @@ export function AttachmentCard({
   name: string;
   /** Hover text; defaults to the name (and the meta, for a non-image card). */
   tooltip?: string;
-  /** Thumbnail source; an image without one renders as an icon card. */
+  /** Thumbnail source; an image without one, or with one that does not decode, renders as an icon card. */
   imageUrl?: string;
   /** False while `imageUrl` is only a stand-in for the picture: dragging it would hand out the stand-in. */
   imageDraggable?: boolean;
@@ -180,12 +180,16 @@ export function AttachmentCard({
   removeDisabled?: boolean;
 }) {
   const name = localizedAttachmentName(storedName);
+  const [brokenUrl, setBrokenUrl] = useState('');
+  if (brokenUrl && brokenUrl !== givenImageUrl) setBrokenUrl('');
+  const imageUrl = givenImageUrl === brokenUrl ? undefined : givenImageUrl;
   const imageFallback = kind === 'image' && !imageUrl;
   const pasted = kind === 'pasted' && !!meta;
   const label = pasted ? `${t('Paste')} · ${meta}` : name;
   let body: ReactNode;
   let hover = tooltip || name;
   if (imageUrl) {
+    const image = <img src={imageUrl} alt={name} draggable={imageDraggable} onError={() => setBrokenUrl(imageUrl)} />;
     body = onOpen ? (
       <button
         type="button"
@@ -194,10 +198,10 @@ export function AttachmentCard({
         onPointerDown={(event) => event.stopPropagation()}
         onClick={onOpen}
       >
-        <img src={imageUrl} alt={name} draggable={imageDraggable} />
+        {image}
       </button>
     ) : (
-      <img src={imageUrl} alt={name} draggable={imageDraggable} />
+      image
     );
   } else if (imageFallback) {
     body = (

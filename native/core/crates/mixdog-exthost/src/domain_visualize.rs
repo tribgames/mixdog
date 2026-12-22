@@ -445,7 +445,14 @@ impl DomainService for VisualizeService {
         }
         // A phone gets only the outcome it may use: a thumbnail, or an export's project path.
         let answer = match action {
-            "thumbnail" => thumbnail(result.get("thumbnail")).map_or(Value::Null, |t| json!({ "thumbnail": t })),
+            "thumbnail" => match thumbnail(result.get("thumbnail")) {
+                // Drawn without the page's network: the phone shows it but does not save it.
+                Some(t) if result.get("thumbnailOffline") == Some(&Value::Bool(true)) => {
+                    json!({ "thumbnail": t, "thumbnailOffline": true })
+                }
+                Some(t) => json!({ "thumbnail": t }),
+                None => Value::Null,
+            },
             "export" => match result.get("path").and_then(Value::as_str) {
                 Some(path) if result.get("openable") == Some(&Value::Bool(true)) => {
                     json!({ "path": path, "openable": true })
@@ -592,6 +599,11 @@ mod tests {
         let mut thumb = input.clone();
         thumb.as_object_mut().unwrap().insert("version".into(), json!(1));
         assert_eq!(value(&service, Origin::Relay, json!({ "action": "thumbnail", "input": thumb.clone() })).await.unwrap(), json!({ "thumbnail": png_data }));
+        channel.reply(Method("host/visualize/command"), json!({ "thumbnail": png_data, "thumbnailOffline": true }));
+        assert_eq!(
+            value(&service, Origin::Relay, json!({ "action": "thumbnail", "input": thumb.clone() })).await.unwrap(),
+            json!({ "thumbnail": png_data, "thumbnailOffline": true })
+        );
         channel.reply(Method("host/visualize/command"), json!({ "thumbnail": "data:image/jpeg;base64,AAAA" }));
         assert_eq!(value(&service, Origin::Relay, json!({ "action": "thumbnail", "input": thumb })).await.unwrap(), Value::Null);
         channel.reply(Method("host/visualize/command"), json!({ "x": 1 }));

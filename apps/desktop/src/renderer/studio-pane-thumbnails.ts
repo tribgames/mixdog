@@ -2,6 +2,7 @@
 // failures, renderer fallbacks, video durations and frame ratios, and the
 // hydration loop that fills them for the visible tiles.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { subscribeRemoteReturn } from './remote-connection-state';
 import type { posterFromVideo } from './studio-media-decode';
 import type { useStudioMediaUrls } from './studio-media-urls';
 import { useStudioThumbRatios } from './studio-pane-persisted';
@@ -96,8 +97,19 @@ export function useStudioThumbnailHydration({
   localTransport: StudioMediaUrls['localTransport'];
   visibleAssets: MediaAsset[];
 }): void {
-  const { thumbFallbacks } = state;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the refs and setters in `state` are stable; the fallbacks restart the loop
+  const { thumbFallbacks, failedThumbsRef, setFailedThumbs } = state;
+  // A read that failed with the link, or timed out under it, is asked again once the PC can be reached; reads under way go on.
+  const [returned, setReturned] = useState(0);
+  useEffect(() => {
+    if (!active || localTransport) return undefined;
+    return subscribeRemoteReturn(() => {
+      if (!Object.keys(failedThumbsRef.current).length) return;
+      failedThumbsRef.current = {};
+      setFailedThumbs({});
+      setReturned((count) => count + 1);
+    });
+  }, [active, localTransport, failedThumbsRef, setFailedThumbs]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the refs and setters in `state` are stable; the fallbacks and the PC's return restart the loop
   useEffect(() => {
     if (!active || laneReady === null) return undefined;
     return startStudioThumbnailHydration({
@@ -108,5 +120,5 @@ export function useStudioThumbnailHydration({
       visibleAssets,
       ...state,
     });
-  }, [active, api, assetUrl, captureVideoPoster, laneReady, localTransport, thumbFallbacks, visibleAssets]);
+  }, [active, api, assetUrl, captureVideoPoster, laneReady, localTransport, returned, thumbFallbacks, visibleAssets]);
 }

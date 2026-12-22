@@ -30,6 +30,8 @@ export function StudioThumbnail({
   onStallRef.current = onStall;
   useEffect(() => {
     settledRef.current = false;
+    // The gallery withdraws a source that failed; the same address handed back is a new try.
+    if (!src) setFailedSource('');
     if (!src || !onStallRef.current) return undefined;
     const timer = window.setTimeout(() => {
       if (!settledRef.current) onStallRef.current?.();
