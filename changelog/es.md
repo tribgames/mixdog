@@ -55,6 +55,8 @@ Esta versión mantiene estables los chats y paneles a medida que llega el conten
 - La aplicación de escritorio se congelaba brevemente cuando el disco iba lento.
 - «Esperando a agentes» contaba las solicitudes de seguimiento como agentes adicionales o permanecía tras un reinicio. También se corrigieron las etiquetas de estado de agentes que saltaban de línea y el parpadeo de la barra de desplazamiento del selector de modelos.
 - Antigravity llenaba el disco con un nuevo archivo de sesión cada vez que se leía su lista de modelos; los archivos sobrantes se limpian en segundo plano (#682).
+- Modelos habituales como GPT-6-Luna y GPT-6.1-Terra faltaban en la lista de modelos de OpenAI API una vez que se lanzaron sus versiones Healthcare (#683).
+- El proceso en segundo plano se cerraba e interrumpía todas las tareas en curso cuando el disco estaba lleno.
 - Los botones Cancelar y Enviar ahora bajo los mensajes en espera aparecían desalineados. También se corrigió el tirón de la barra lateral móvil al cerrarse.
 
 ## v1.5.8 - 2026-12-20

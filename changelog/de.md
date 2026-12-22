@@ -54,6 +54,8 @@ Diese Version hält Chats und Bereiche beim Eintreffen neuer Inhalte ruhig, öff
 - Bei einem langsamen Datenträger fror die Desktop-App kurz ein.
 - „Wartet auf Agenten“ zählte Folgeanfragen als zusätzliche Agenten oder blieb nach einem Neustart stehen. Außerdem wurden umbrochene Agenten-Statusbeschriftungen und eine flackernde Bildlaufleiste in der Modellauswahl behoben.
 - Antigravity füllte den Datenträger bei jedem Auslesen der Modellliste mit einer neuen Sitzungsdatei; übrig gebliebene Dateien werden im Hintergrund bereinigt (#682).
+- Reguläre Modelle wie GPT-6-Luna und GPT-6.1-Terra fehlten in der Modellliste der OpenAI API, sobald ihre Healthcare-Versionen veröffentlicht wurden (#683).
+- Wenn der Datenträger voll war, beendete sich der Hintergrundprozess und unterbrach alle laufenden Aufgaben.
 - Die Schaltflächen „Abbrechen“ und „Jetzt senden“ unter wartenden Nachrichten waren falsch ausgerichtet. Außerdem ruckelte die Seitenleiste auf Smartphones beim Schließen.
 
 ## v1.5.8 - 2026-12-20

@@ -54,6 +54,8 @@ Bản phát hành này giữ cho cuộc trò chuyện và các bảng ổn đị
 - Sửa lỗi ứng dụng máy tính bị đơ nhẹ khi ổ đĩa chậm.
 - Sửa lỗi trạng thái “Đang chờ agent” đếm các yêu cầu nối tiếp như thêm agent mới hoặc vẫn còn lưu lại sau khi khởi động lại. Đồng thời sửa lỗi nhãn trạng thái agent bị xuống dòng và thanh cuộn của bộ chọn mô hình bị nhấp nháy.
 - Sửa lỗi Antigravity tạo tệp phiên mới làm đầy ổ đĩa mỗi lần đọc danh sách mô hình; các tệp tồn đọng nay được dọn trong nền (#682).
+- Sửa lỗi các mô hình thông thường như GPT-6-Luna và GPT-6.1-Terra bị thiếu khỏi danh sách mô hình của OpenAI API sau khi các phiên bản Healthcare của chúng được phát hành (#683).
+- Sửa lỗi tiến trình chạy nền tự tắt và làm gián đoạn mọi tác vụ đang chạy khi ổ đĩa đầy.
 - Sửa lỗi nút “Hủy” và “Gửi ngay” dưới các tin nhắn đang chờ bị lệch hàng. Đồng thời sửa lỗi thanh bên trên điện thoại bị khựng khi đóng.
 
 ## v1.5.8 - 2026-12-20
