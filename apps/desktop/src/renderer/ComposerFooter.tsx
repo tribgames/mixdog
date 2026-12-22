@@ -323,6 +323,8 @@ export function ComposerFooter({
             error={dictation.dictationError}
             disabled={transitioning || dictation.dictationState === 'transcribing'}
             onToggle={() => void dictation.toggleDictation()}
+            onTouchDown={dictation.touchDictation}
+            onTouchCancel={dictation.releaseTouch}
           />
         )}
         {sendButton}

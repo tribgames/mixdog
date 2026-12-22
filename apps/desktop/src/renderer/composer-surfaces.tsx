@@ -401,12 +401,17 @@ export function DictationButton({
   error,
   disabled,
   onToggle,
+  onTouchDown,
+  onTouchCancel,
 }: {
   state: DictationState;
   /** Why the last take failed; shown until the next one starts. */
   error: string;
   disabled: boolean;
   onToggle: () => void;
+  /** A finger landed on the disc: `onToggle` follows if it proves a tap, `onTouchCancel` if the browser takes it over. */
+  onTouchDown: () => void;
+  onTouchCancel: () => void;
 }) {
   const live = state === 'recording' || state === 'preparing';
   const failed = state === 'idle' && Boolean(error);
@@ -446,6 +451,10 @@ export function DictationButton({
       aria-pressed={live}
       data-tooltip={tooltip}
       data-tooltip-side="top"
+      onPointerDown={(event) => {
+        if (event.pointerType === 'touch' && event.isPrimary) onTouchDown();
+      }}
+      onPointerCancel={onTouchCancel}
       onClick={onToggle}
     >
       {glyph}

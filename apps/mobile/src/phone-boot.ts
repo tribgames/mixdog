@@ -3,6 +3,7 @@
 // banner and the gates) is driven from the client's status.
 import { ladderDelay, type ProtocolClient, type SessionFold } from '../../../packages/protocol-client/src/index.ts';
 import { earlyUiT } from '../../desktop/src/renderer/early-ui-i18n.ts';
+import { provideConnectionHold } from '../../desktop/src/renderer/connection-hold.ts';
 import { runIdleReclaim } from '../../desktop/src/renderer/idle-reclaim.ts';
 import { deviceTakenMessage } from '../../desktop/src/renderer/remote-pairing-recovery.ts';
 import {
@@ -781,34 +782,37 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   // Tapping the disconnect overlay runs the same recovery a wake does.
   window.addEventListener(REMOTE_WAKE_EVENT, wake);
 
+  const sendLink = (): SendLink => {
+    const generation = pairingGeneration;
+    return {
+      present: inFront,
+      live: () => inFront() && generation === pairingGeneration && phone?.client.status.state === 'ready',
+      ended: () => generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
+      onChange: (listener) => {
+        sendLinkListeners.add(listener);
+        return () => void sendLinkListeners.delete(listener);
+      },
+      pending: (over) => {
+        if (over.aborted || generation !== pairingGeneration || pendingSends.has(over)) return;
+        pendingSends.add(over);
+        over.addEventListener(
+          'abort',
+          () => {
+            if (!pendingSends.delete(over)) return;
+            if (suspendWhenIdle && pendingSends.size === 0) suspend();
+          },
+          { once: true }
+        );
+      },
+    };
+  };
+  provideConnectionHold((over) => sendLink().pending?.(over));
+
   return {
     start,
     wakeProbe: () => probe(),
     silentSince: (since: number): boolean => phone?.link.silentSince(since) ?? false,
-    sendLink: () => {
-      const generation = pairingGeneration;
-      return {
-        present: inFront,
-        live: () => inFront() && generation === pairingGeneration && phone?.client.status.state === 'ready',
-        ended: () => generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
-        onChange: (listener) => {
-          sendLinkListeners.add(listener);
-          return () => void sendLinkListeners.delete(listener);
-        },
-        pending: (over) => {
-          if (over.aborted || generation !== pairingGeneration || pendingSends.has(over)) return;
-          pendingSends.add(over);
-          over.addEventListener(
-            'abort',
-            () => {
-              if (!pendingSends.delete(over)) return;
-              if (suspendWhenIdle && pendingSends.size === 0) suspend();
-            },
-            { once: true }
-          );
-        },
-      };
-    },
+    sendLink,
     client: () => phone?.client,
     onCatchUp: (listener) => {
       catchUpListeners.add(listener);

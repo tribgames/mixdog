@@ -447,6 +447,122 @@ public class ReconnectCheck {
 }
 `;
 
+const dictationSource = `package io.mixdog.app;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+public class DictationCheck {
+  static int failures = 0;
+  static void eq(Object actual, Object expected, String label) {
+    if (!java.util.Objects.equals(actual, expected)) { failures++; System.out.println("FAIL " + label + ": " + actual + " != " + expected); }
+  }
+  static final int BLOCK = 640;
+  static final long STARTED = 5_000_000_000L;
+  static long at(double seconds) { return STARTED + (long) (seconds * 1e9); }
+
+  /** The blocks still in the pipeline were said before the tap but reach the reader only once the take was told to end. */
+  static final class Mic implements DictationTake.Microphone {
+    final Semaphore blocks;
+    final int inPipeline;
+    final DictationTake.Position position;
+    final AtomicInteger released = new AtomicInteger();
+    volatile boolean stopped, failing;
+    volatile int silent, reads;
+    Mic(int delivered, int inPipeline, DictationTake.Position position) {
+      this.blocks = new Semaphore(delivered); this.inPipeline = inPipeline; this.position = position;
+    }
+    public int read(byte[] block) {
+      blocks.acquireUninterruptibly();
+      if (stopped) return 0;
+      if (failing) return -3;
+      java.util.Arrays.fill(block, (byte) (silent > 0 ? 0 : 1));
+      // After digital silence, a room so quiet that one sample of the block moves by one step.
+      if (silent > 0 && reads >= silent) block[block.length - 2] = 1;
+      reads++;
+      return block.length;
+    }
+    public DictationTake.Position position() { return position; }
+    public void stop() { stopped = true; blocks.release(); }
+    public void release() { released.incrementAndGet(); }
+  }
+
+  static final class Heard implements DictationTake.Listener {
+    final CountDownLatch blocks;
+    final CountDownLatch failed = new CountDownLatch(1);
+    Heard(int blocks) { this.blocks = new CountDownLatch(blocks); }
+    public void level(double rms) { blocks.countDown(); }
+    public void failed() { failed.countDown(); }
+  }
+
+  /** How many blocks had been read when the take first said that audio flows. */
+  static int flowsAt(int silent) throws Exception {
+    Mic mic = new Mic(50, 0, null);
+    mic.silent = silent;
+    BlockingQueue<Integer> first = new LinkedBlockingQueue<>();
+    DictationTake take = new DictationTake(1, mic, STARTED, 500, new DictationTake.Listener() {
+      public void level(double rms) { first.add(mic.reads); }
+      public void failed() {}
+    });
+    take.start();
+    int at = first.poll(10, TimeUnit.SECONDS);
+    take.discard();
+    return at;
+  }
+
+  static DictationTake take(Mic mic, int delivered, Heard heard) throws Exception {
+    DictationTake take = new DictationTake(1, mic, STARTED, 500, heard);
+    take.start();
+    eq(heard.blocks.await(10, TimeUnit.SECONDS), true, "what was delivered is read");
+    return take;
+  }
+  static int frames(Mic mic, int delivered, long end) throws Exception {
+    DictationTake take = take(mic, delivered, new Heard(delivered));
+    FutureTask<byte[]> ending = new FutureTask<>(() -> take.end(end));
+    Thread stop = new Thread(ending);
+    stop.start();
+    while (stop.getState() != Thread.State.TIMED_WAITING && !ending.isDone()) Thread.onSpinWait();
+    mic.blocks.release(mic.inPipeline);
+    int frames = ending.get(10, TimeUnit.SECONDS).length / 2;
+    eq(take.end(end).length / 2, frames, "asked again, the same audio");
+    eq(mic.stopped, true, "the microphone is stopped");
+    eq(mic.released.get(), 1, "and released once");
+    return frames;
+  }
+
+  public static void main(String[] args) throws Exception {
+    // Capture began 0.2 s after the start call; at the tap (1 s) only 0.4 s of its 0.8 s had been delivered.
+    eq(frames(new Mic(10, 100, new DictationTake.Position(1600, at(0.3))), 10, at(1)), 20 * BLOCK, "reads up to the tap by the capture timestamp, no further");
+    eq(frames(new Mic(10, 100, new DictationTake.Position(1600, at(0.3))), 10, at(1.01)), 21 * BLOCK, "the block the tap falls in is whole");
+    eq(frames(new Mic(10, 100, null), 10, at(1)), 25 * BLOCK, "without a timestamp, up to the time since the start");
+    eq(frames(new Mic(10, 100, new DictationTake.Position(900_000, at(0.3))), 10, at(1)), 25 * BLOCK, "no timestamp reaches past the time since the start");
+    eq(frames(new Mic(10, 100, new DictationTake.Position(1600, at(0.3))), 10, at(0.5)), 11 * BLOCK, "a tap already covered waits for the block under way only");
+    eq(frames(new Mic(10, 3, null), 10, at(1)), 13 * BLOCK, "a microphone gone quiet still answers, with what it gave");
+    eq(frames(new Mic(0, 0, null), 0, at(1)), 0, "a microphone that never spoke still answers");
+
+    eq(flowsAt(0), 1, "the first captured block says that audio flows");
+    eq(flowsAt(3), 4, "digital zeros are no audio, a quiet room is");
+    eq(flowsAt(1000), 38, "a microphone that delivers only zeros is taken as it is after 1.5 s");
+
+    Mic discarded = new Mic(10, 100, null);
+    DictationTake dropped = take(discarded, 10, new Heard(10));
+    dropped.discard();
+    dropped.discard();
+    eq(discarded.released.get(), 1, "a discarded take releases the microphone once");
+
+    Mic broken = new Mic(10, 0, null);
+    Heard heard = new Heard(10);
+    DictationTake cut = take(broken, 10, heard);
+    broken.failing = true;
+    broken.blocks.release();
+    eq(heard.failed.await(10, TimeUnit.SECONDS), true, "a failed microphone is reported");
+    eq(cut.end(at(1)).length / 2, 10 * BLOCK, "what was said before the failure is kept");
+    eq(broken.released.get(), 1, "a failed microphone is released");
+
+    if (failures > 0) System.exit(1);
+    System.out.println("dictation take (java): ok");
+  }
+}
+`;
+
 const dir = mkdtempSync(join(tmpdir(), 'mixdog-origin-'));
 try {
   const pkg = join(dir, 'io', 'mixdog', 'app');
@@ -468,6 +584,8 @@ try {
     join(pkg, 'NetworkSwitchTracker.java')
   );
   writeFileSync(join(pkg, 'ReconnectCheck.java'), reconnectSource);
+  cpSync(join(root, 'android/app/src/main/java/io/mixdog/app/DictationTake.java'), join(pkg, 'DictationTake.java'));
+  writeFileSync(join(pkg, 'DictationCheck.java'), dictationSource);
   execFileSync(
     'javac',
     [
@@ -481,10 +599,12 @@ try {
         'FileSaveSessions',
         'ReconnectState',
         'NetworkSwitchTracker',
+        'DictationTake',
         'OriginPolicyCheck',
         'QueueCheck',
         'FileSaveCheck',
         'ReconnectCheck',
+        'DictationCheck',
       ].map((n) => join(pkg, `${n}.java`)),
     ],
     { stdio: 'inherit' }
@@ -493,6 +613,7 @@ try {
   execFileSync('java', ['-cp', dir, 'io.mixdog.app.QueueCheck'], { stdio: 'inherit' });
   execFileSync('java', ['-cp', dir, 'io.mixdog.app.FileSaveCheck'], { stdio: 'inherit' });
   execFileSync('java', ['-cp', dir, 'io.mixdog.app.ReconnectCheck'], { stdio: 'inherit' });
+  execFileSync('java', ['-cp', dir, 'io.mixdog.app.DictationCheck'], { stdio: 'inherit' });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

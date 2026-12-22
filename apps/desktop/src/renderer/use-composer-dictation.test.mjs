@@ -10,6 +10,7 @@ import { remoteCallTimeoutError } from './remote-call-deadline.ts';
 import { remoteConnectionInterruptedError } from './remote-connection-state.ts';
 import { watchLocalCoreLink } from './local-core-link.ts';
 import { hasUnsentInput } from './unsent-input.ts';
+import { provideConnectionHold } from './connection-hold.ts';
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -55,7 +56,13 @@ function fakeNativeHost(window, starts) {
       const answer = () => setTimeout(() => host.onmessage({ data: JSON.stringify({ id, result }) }));
       if (method === 'startDictation') {
         result = starts;
-        if (starts) host.take = args.take;
+        // One microphone: a new take drops the audio of one still running.
+        if (starts) {
+          host.take = args.take;
+          host.captured = [];
+        }
+      } else if (args.take !== host.take) {
+        result = method === 'stopDictation' ? null : false;
       } else if (method === 'stopDictation') {
         result = host.encodes
           ? { data: Buffer.from(host.captured.join(' ')).toString('base64'), mimeType: 'audio/wav' }
@@ -71,9 +78,10 @@ function fakeNativeHost(window, starts) {
     speak(words) {
       if (host.take === undefined) return;
       host.captured.push(words);
-      window.dispatchEvent(
-        new window.CustomEvent('mixdognativedictation', { detail: { take: host.take, type: 'level', level: 0.1 } })
-      );
+      host.emit(host.take, { type: 'level', level: 0.1 });
+    },
+    emit(take, detail) {
+      window.dispatchEvent(new window.CustomEvent('mixdognativedictation', { detail: { take, ...detail } }));
     },
   };
   return host;
@@ -667,6 +675,319 @@ test('cancelling while the Android app starts capturing releases its mic', async
     assert.equal(ctx.hook.dictationState, 'idle');
     assert.equal(ctx.micRequests, 0);
   });
+});
+
+// The phone ends a take on its own when a call or another app takes the audio, or the app leaves the screen.
+test('an Android take the phone ends keeps what was said, over a connection held until its words land', async () => {
+  const held = [];
+  provideConnectionHold((over) => held.push(over));
+  try {
+    await withDictation({ nativeStarts: true }, async (ctx) => {
+      const native = await recordNatively(ctx);
+      assert.equal(held.length, 1, 'held before the phone can say it left the screen');
+      ctx.holdTranscript();
+      await act(async () => {
+        native.emit(native.take, { type: 'ended' });
+        await ctx.transcriptAsked;
+      });
+      assert.equal(ctx.hook.dictationState, 'transcribing');
+      assert.equal(held[0].aborted, false, 'the words are still on their way');
+      await act(async () => {
+        ctx.releaseTranscript();
+        await ctx.transcriptReady;
+        await tick();
+      });
+      assert.equal(Buffer.from(ctx.uploaded.data, 'base64').toString(), 'opening words');
+      assert.equal(ctx.draft, 'first words');
+      assert.equal(held[0].aborted, true);
+      assert.equal(held.length, 1);
+    });
+  } finally {
+    provideConnectionHold(undefined);
+  }
+});
+
+test('an Android take the phone ends before the page has it leaves the composer idle, its mic released', async () => {
+  await withDictation({ nativeStarts: true }, async (ctx) => {
+    const native = ctx.dom.window.MixdogNativeHost;
+    await act(async () => {
+      const starting = ctx.hook.toggleDictation();
+      native.emit(native.take, { type: 'ended' });
+      await starting;
+      await tick();
+    });
+    assert.equal(ctx.hook.dictationState, 'idle');
+    assert.deepEqual(native.requests, ['startDictation', 'stopDictation']);
+    assert.equal(ctx.called('transcribeAudio'), 0);
+    assert.equal(hasUnsentInput(), false);
+  });
+});
+
+/** The mic disc over the composer's own handlers, as the footer mounts it, and the press timers it leaves running. */
+async function withMicDisc(ctx, run) {
+  const { DictationButton } = await import('./composer-surfaces.tsx');
+  const { window } = ctx.dom;
+  const timers = new Map();
+  const { setTimeout: set, clearTimeout: clear } = window;
+  let nextTimer = 1;
+  window.setTimeout = (callback) => {
+    timers.set(nextTimer, callback);
+    return nextTimer++;
+  };
+  window.clearTimeout = (id) => timers.delete(id);
+  const host = window.document.body.appendChild(window.document.createElement('div'));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      React.createElement(DictationButton, {
+        state: ctx.hook.dictationState,
+        error: '',
+        disabled: false,
+        onToggle: () => void ctx.hook.toggleDictation(),
+        onTouchDown: () => ctx.hook.touchDictation(),
+        onTouchCancel: () => ctx.hook.releaseTouch(),
+      })
+    )
+  );
+  const send = (type, init = {}) =>
+    act(async () => {
+      const Kind = type === 'click' ? window.MouseEvent : window.PointerEvent;
+      host.querySelector('button').dispatchEvent(new Kind(type, { bubbles: true, isPrimary: true, ...init }));
+      await tick();
+      await tick();
+    });
+  try {
+    await run({ send, timers });
+  } finally {
+    window.setTimeout = set;
+    window.clearTimeout = clear;
+    await act(async () => root.unmount());
+  }
+}
+
+// Defect caught: the mic opened only at the click, a finger's whole time on the glass after the user began.
+test('in the Android app the mic opens as the finger lands, and the tap goes on with that take', async () => {
+  await withDictation({ nativeStarts: true }, async (ctx) => {
+    const native = ctx.dom.window.MixdogNativeHost;
+    await withMicDisc(ctx, async ({ send, timers }) => {
+      await send('pointerdown', { pointerType: 'touch' });
+      assert.deepEqual(native.requests, ['startDictation']);
+      assert.equal(ctx.hook.dictationState, 'idle', 'nothing shows until the touch is a tap');
+      native.speak('opening');
+      await send('click');
+      assert.deepEqual(native.requests, ['startDictation'], 'one take');
+      assert.equal(ctx.hook.dictationState, 'recording');
+      assert.equal(timers.size, 1, 'only the take’s own limit still runs');
+      native.speak('words');
+    });
+    await act(async () => {
+      await ctx.hook.toggleDictation();
+      await ctx.transcriptReady;
+    });
+    assert.equal(Buffer.from(ctx.uploaded.data, 'base64').toString(), 'opening words');
+  });
+});
+
+test('a touch on the mic that becomes no tap gives the mic back', async () => {
+  for (const end of ['taken over by a scroll', 'held or slid off']) {
+    await withDictation({ nativeStarts: true }, async (ctx) => {
+      const native = ctx.dom.window.MixdogNativeHost;
+      await withMicDisc(ctx, async ({ send, timers }) => {
+        await send('pointerdown', { pointerType: 'touch' });
+        if (end === 'held or slid off') {
+          await act(async () => {
+            for (const run of [...timers.values()]) run();
+            await tick();
+          });
+        } else await send('pointercancel', { pointerType: 'touch' });
+        assert.deepEqual(native.requests, ['startDictation', 'cancelDictation'], end);
+        assert.equal(native.take, undefined);
+        assert.equal(ctx.hook.dictationState, 'idle');
+        // A click that comes all the same starts a take of its own.
+        await send('click');
+        assert.deepEqual(native.requests, ['startDictation', 'cancelDictation', 'startDictation'], end);
+      });
+    });
+  }
+});
+
+test('only a finger in the Android app opens the mic ahead of the click, and none asks for permission', async () => {
+  await withDictation({ nativeStarts: true }, async (ctx) => {
+    const native = ctx.dom.window.MixdogNativeHost;
+    await withMicDisc(ctx, async ({ send }) => {
+      for (const pointerType of ['mouse', 'pen', '']) await send('pointerdown', { pointerType });
+      assert.deepEqual(native.requests, []);
+      await send('click');
+      assert.deepEqual(native.requests, ['startDictation'], 'the click alone starts it');
+      await send('pointerdown', { pointerType: 'touch' });
+      assert.deepEqual(native.requests, ['startDictation'], 'a take that runs is not replaced');
+    });
+  });
+  await withDictation({}, async (ctx) => {
+    await withMicDisc(ctx, async ({ send }) => {
+      await send('pointerdown', { pointerType: 'touch' });
+      assert.equal(ctx.micRequests, 0, 'the browser mic waits for the click');
+    });
+  });
+  // No permission yet: the phone refuses, and the browser's prompt still comes from the tap alone.
+  await withDictation({ nativeStarts: false }, async (ctx) => {
+    await withMicDisc(ctx, async ({ send }) => {
+      await send('pointerdown', { pointerType: 'touch' });
+      assert.equal(ctx.micRequests, 0);
+      await send('click');
+      assert.equal(ctx.micRequests, 1);
+      await act(async () => {
+        ctx.resolveMic(ctx.stream);
+        await tick();
+      });
+      assert.equal(ctx.recorder.state, 'recording');
+    });
+  });
+});
+
+/** A second composer on the same page: the other pane of a split view. */
+async function withOtherPane(ctx, run) {
+  const { document } = ctx.dom.window;
+  const pane = { dom: ctx.dom, hook: null, draft: '', notices: [] };
+  function Other() {
+    pane.hook = useComposerDictation({
+      identityScope: 'session-b',
+      transitioningRef: { current: false },
+      textarea: { current: null },
+      setDraft: (update) => {
+        pane.draft = update(pane.draft);
+      },
+      showNotice: (message) => pane.notices.push(message),
+      requestVoiceInstall: () => assert.fail('Already installed'),
+    });
+    return null;
+  }
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  ctx.answerProbes = true;
+  await act(async () => {
+    root.render(React.createElement(SurfaceActiveContext.Provider, { value: true }, React.createElement(Other)));
+    await tick();
+  });
+  try {
+    await run(pane);
+  } finally {
+    await act(async () => {
+      pane.hook.cancelDictation();
+      root.unmount();
+    });
+  }
+}
+
+// Defect caught: a finger on pane B's mic threw away what pane A was recording, and A went on as if it recorded.
+test('in a split view a touch on the other mic leaves a running take alone, and a tap ends it with its words kept', async () => {
+  const held = [];
+  provideConnectionHold((over) => held.push(over));
+  try {
+    await withDictation({ nativeStarts: true }, async (ctx) => {
+      await withOtherPane(ctx, async (other) => {
+        const native = await recordNatively(ctx);
+        const first = native.take;
+        await withMicDisc(other, async ({ send }) => {
+          await send('pointerdown', { pointerType: 'touch' });
+          await send('pointercancel', { pointerType: 'touch' });
+          assert.deepEqual(native.requests, ['startDictation'], 'a touch opens and ends nothing');
+          assert.equal(native.take, first);
+          native.speak('and more');
+
+          await send('pointerdown', { pointerType: 'touch' });
+          await send('click');
+          await act(async () => {
+            await ctx.transcriptReady;
+            await tick();
+          });
+        });
+        assert.deepEqual(native.requests, ['startDictation', 'stopDictation', 'startDictation']);
+        assert.equal(Buffer.from(ctx.uploaded.data, 'base64').toString(), 'opening words and more');
+        assert.equal(ctx.draft, 'first words');
+        assert.equal(ctx.hook.dictationState, 'idle');
+        assert.deepEqual(ctx.notices, []);
+        assert.equal(held[0].aborted, true, 'the first take holds the connection no longer');
+
+        await act(async () => {
+          native.speak('second pane');
+          await tick();
+        });
+        assert.equal(other.hook.dictationState, 'recording');
+        await act(async () => {
+          other.hook.cancelDictation();
+          await tick();
+        });
+        assert.equal(hasUnsentInput(), false, 'nor a reload');
+        assert.equal(other.draft, '');
+      });
+    });
+  } finally {
+    provideConnectionHold(undefined);
+  }
+});
+
+test('a tap takes the mic from a touch elsewhere that was never tapped', async () => {
+  await withDictation({ nativeStarts: true }, async (ctx) => {
+    await withOtherPane(ctx, async (other) => {
+      const native = ctx.dom.window.MixdogNativeHost;
+      await act(async () => {
+        ctx.hook.touchDictation();
+        await tick();
+      });
+      const touched = native.take;
+      await act(async () => {
+        await other.hook.toggleDictation();
+        ctx.hook.releaseTouch();
+        await tick();
+        native.speak('second pane');
+        await tick();
+      });
+      assert.notEqual(native.take, touched);
+      assert.equal(other.hook.dictationState, 'recording');
+      assert.equal(ctx.hook.dictationState, 'idle');
+      assert.equal(ctx.called('transcribeAudio'), 0);
+      assert.deepEqual(ctx.notices, []);
+    });
+  });
+});
+
+// Defect caught: a tap in the next conversation went on with audio begun in the one before.
+test('an early capture ends when its conversation is left or hidden, or voice is turned off', async () => {
+  const leave = {
+    'another conversation': (ctx) => act(async () => ctx.hook.moveTo('session-b', false)),
+    hidden: (ctx) => ctx.place({ surfaceActive: false }),
+    'voice off': (ctx) =>
+      act(async () => {
+        ctx.dom.window.dispatchEvent(
+          new ctx.dom.window.CustomEvent('mixdog:voice-runtime-changed', {
+            detail: { installed: true, enabled: false },
+          })
+        );
+      }),
+  };
+  for (const [name, left] of Object.entries(leave)) {
+    await withDictation({ nativeStarts: true }, async (ctx) => {
+      const native = ctx.dom.window.MixdogNativeHost;
+      await act(async () => {
+        ctx.hook.touchDictation();
+        await tick();
+      });
+      const before = native.take;
+      assert.notEqual(before, undefined);
+      await left(ctx);
+      await act(async () => {
+        await tick();
+      });
+      assert.deepEqual(native.requests, ['startDictation', 'cancelDictation'], name);
+      assert.equal(native.take, undefined, name);
+      if (name !== 'another conversation') return;
+      await act(async () => {
+        await ctx.hook.toggleDictation();
+        await tick();
+      });
+      assert.notEqual(native.take, before, 'the tap there starts a take of its own');
+    });
+  }
 });
 
 test('a muted mic track stays preparing until it unmutes', async () => {

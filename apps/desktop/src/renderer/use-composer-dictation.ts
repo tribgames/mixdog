@@ -19,12 +19,14 @@ import {
 } from '../shared/voice-error-codes';
 import { createVoiceTakeId } from '../shared/voice-take';
 import { stashComposerDraft, stashedComposerDraft } from './composer-draft';
+import { holdsConnection } from './connection-hold';
 import { CONNECTION_REATTACHED_EVENT } from './desktop-connection';
 import { t } from './i18n';
 import { localCoreLink, subscribeLocalCoreLink } from './local-core-link';
-import { NativeDictationRecorder, startNativeDictation } from './native-dictation';
+import { NativeDictationRecorder, startNativeDictation, touchNativeDictation } from './native-dictation';
 import { isRemoteCallTimeoutError } from './remote-call-deadline';
 import { isRemoteConnectionInterruptedError, REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
+import { TOUCH_LONG_PRESS_MS } from './remote-touch-gestures';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { useSurfaceActive } from './surface-activity';
@@ -386,15 +388,30 @@ export function useComposerDictation({
   // any phone background-grace hold stop immediately instead of running to completion.
   const transcription = useRef<{ cancelled: boolean; abort(): void } | null>(null);
 
-  /** Discards a take whose microphone is still opening; true when one was. */
+  // A take the phone began as the finger landed on the mic, until the tap claims it.
+  const touched = useRef<{ start: Promise<NativeDictationRecorder | null>; timer: number } | null>(null);
+  const claimTouch = useCallback((): Promise<NativeDictationRecorder | null> | null => {
+    const touch = touched.current;
+    touched.current = null;
+    if (touch) window.clearTimeout(touch.timer);
+    return touch?.start ?? null;
+  }, []);
+
+  /** The touch is no tap: its take is dropped. */
+  const releaseTouch = useCallback((): void => {
+    void claimTouch()?.then((recorder) => recorder?.discard());
+  }, [claimTouch]);
+
+  /** Discards a take whose microphone is still opening, a touch's included; true when a tapped one was. */
   const cancelPendingAttempt = useCallback((): boolean => {
+    releaseTouch();
     const pending = dictationAttempt.current;
     if (!pending) return false;
     pending.cancelled = true;
     dictationAttempt.current = null;
     setDictationState('idle');
     return true;
-  }, []);
+  }, [releaseTouch]);
 
   const cancelTranscription = useCallback((): boolean => {
     const running = transcription.current;
@@ -416,6 +433,16 @@ export function useComposerDictation({
     for (const track of active.stream?.getTracks() ?? []) track.stop();
   }, [cancelPendingAttempt, cancelTranscription]);
   useVoiceStatus(setVoiceStatus, voiceAvailableRef, voiceGeneration, discardTakeOnVoiceLoss);
+
+  /** A finger landed on the mic: the phone app starts capturing now, since the click comes only once the finger is up
+   *  again. Nothing is shown or asked for until the click; without the mic permission the phone refuses. */
+  const touchDictation = useCallback((): void => {
+    if (dictationState !== 'idle' || transitioningRef.current || !voiceAvailableRef.current) return;
+    if (dictationSession.current || dictationAttempt.current || touched.current) return;
+    const start = touchNativeDictation();
+    // A touch held this long, or slid away, sends no click.
+    if (start) touched.current = { start, timer: window.setTimeout(releaseTouch, TOUCH_LONG_PRESS_MS) };
+  }, [dictationState, releaseTouch, transitioningRef]);
 
   const toggleDictation = useCallback(async () => {
     if (dictationState === 'transcribing' || transitioningRef.current) return;
@@ -447,10 +474,11 @@ export function useComposerDictation({
       }
       const generation = voiceGeneration.current;
       setDictationState('preparing');
-      // The phone app records natively from the tap: the WebView's getUserMedia
-      // spends up to seconds opening the mic, and every word said meanwhile was
-      // lost. Elsewhere, and in an app that cannot record yet, the browser mic.
-      const nativeStart = startNativeDictation();
+      // The phone app records natively from the touch or the tap: the WebView's
+      // getUserMedia spends up to seconds opening the mic, and every word said
+      // meanwhile was lost. Elsewhere, and in an app that cannot record yet, the
+      // browser mic.
+      const nativeStart = claimTouch() ?? startNativeDictation();
       const native = nativeStart && (await nativeStart);
       if (attempt.cancelled || generation !== voiceGeneration.current) {
         native?.discard();
@@ -632,7 +660,12 @@ export function useComposerDictation({
         })().finally(releaseTake);
       };
       recorder.start();
-      const releaseTake = holdsUnsentInput(() => true);
+      const releaseInput = holdsUnsentInput(() => true);
+      const releaseConnection = holdsConnection();
+      const releaseTake = (): void => {
+        releaseInput();
+        releaseConnection();
+      };
       dictationSession.current = session;
       latestTake.current = session;
       if (native) native.onlevel = (rms) => easeLevel(dictationLevelRef, rms);
@@ -652,6 +685,7 @@ export function useComposerDictation({
       if (dictationAttempt.current === attempt) dictationAttempt.current = null;
     }
   }, [
+    claimTouch,
     voiceStatus,
     dictationState,
     deliverNotice,
@@ -758,6 +792,8 @@ export function useComposerDictation({
     dictationState,
     dictationAvailable,
     toggleDictation,
+    touchDictation,
+    releaseTouch,
     stopDictationAndSend,
     cancelDictation,
     moveTo,

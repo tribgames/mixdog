@@ -399,6 +399,26 @@ test('an installed app sent to the background with a send still out suspends whe
   }
 });
 
+// Defect caught: leaving the app mid-dictation suspended the socket before the take's audio was ready to upload.
+test('an installed app sent to the background suspends once the work the renderer holds it for is over', async () => {
+  resetPage();
+  const { holdsConnection } = await import('../../desktop/src/renderer/connection-hold.ts');
+  const { boot, ctx, far } = await bootInstalledPhone();
+  try {
+    const release = holdsConnection();
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(far.closes, [], 'the socket stays open for the take');
+    release();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(ctx.backgroundSuspended, true);
+    assert.deepEqual(far.closes, [[1000, 'background']]);
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
 test('the network coming back does not cancel a suspension that waits for a send', async () => {
   resetPage();
   const { boot, ctx, far } = await bootInstalledPhone();

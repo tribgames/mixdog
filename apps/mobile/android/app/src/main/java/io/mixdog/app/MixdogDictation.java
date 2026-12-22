@@ -3,14 +3,23 @@ package io.mixdog.app;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioRecordingConfiguration;
+import android.media.AudioTimestamp;
 import android.media.MediaRecorder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
+import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -24,8 +33,11 @@ import org.json.JSONObject;
  * <p>Calls (JSON replies): `startDictation {take}` → true once capturing (false: no permission or
  * no mic; the page then uses getUserMedia), `stopDictation {take}` → `{data, mimeType}` (16 kHz
  * mono PCM16 WAV, base64) or null without audio, `cancelDictation {take}` → true. While capturing,
- * `mixdognativedictation` events carry `{take, type: "level", level}` per captured block (the
- * first one means audio is flowing) and `{take, type: "ended"}` when the mic stops on its own.
+ * `mixdognativedictation` events carry `{take, type: "level", level}` per captured block from the
+ * first that holds sound (audio is flowing) and `{take, type: "ended"}` when the take ended on its own: the
+ * mic failed, another app or a call took the audio, the system silenced the input, or the app left
+ * the screen. `stopDictation` then answers what was said until that moment. Other apps' sound is
+ * paused for as long as the mic is open.
  */
 final class MixdogDictation {
   interface Reply {
@@ -36,34 +48,24 @@ final class MixdogDictation {
     void emit(JSONObject detail);
   }
 
-  private static final int RATE = 16_000;
-  private static final int BLOCK_BYTES = RATE / 25 * 2;
-  // The page stops a take at 120 s; this only bounds memory when it never does.
-  private static final int MAX_BYTES = RATE * 2 * 130;
-
-  private static final class Take {
-    final int id;
-    final AudioRecord record;
-    final ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-    volatile boolean running = true;
-    Thread reader;
-
-    Take(int id, AudioRecord record) {
-      this.id = id;
-      this.record = record;
-    }
-  }
+  private static final int RATE = DictationTake.RATE;
+  // 160 ms: a reader held up that long loses nothing.
+  private static final int MIN_BUFFER_BYTES = RATE * 2 * 160 / 1000;
 
   private final Context context;
   private final Events events;
+  private final AudioManager audio;
+  private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService executor =
       Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "mixdog-dictation"));
-  // Touched on the executor only.
-  private Take active;
+  // Written on the executor only. A take that ended on its own stays until the page asks for it.
+  private volatile DictationTake active;
+  private volatile boolean offScreen;
 
   MixdogDictation(Context context, Events events) {
     this.context = context;
     this.events = events;
+    this.audio = context.getSystemService(AudioManager.class);
   }
 
   static boolean handles(String method) {
@@ -80,6 +82,7 @@ final class MixdogDictation {
   /** `reply` receives the JSON result off the UI thread; the call never throws. */
   void handle(String method, JSONObject args, Reply reply) {
     int take = args.optInt("take", -1);
+    long at = System.nanoTime();
     try {
       executor.execute(
           () -> {
@@ -90,7 +93,7 @@ final class MixdogDictation {
                   result = start(take) ? "true" : "false";
                   break;
                 case "stopDictation":
-                  result = stop(take);
+                  result = stop(take, at);
                   break;
                 default:
                   result = cancel(take) ? "true" : "false";
@@ -105,14 +108,21 @@ final class MixdogDictation {
     }
   }
 
+  /** The app left the screen: Android gives it silence from here on. */
+  void onBackground() {
+    offScreen = true;
+    DictationTake take = active;
+    if (take != null) interrupted(take);
+  }
+
+  void onForeground() {
+    offScreen = false;
+  }
+
   /** The page that owned the take is gone: its mic is released. */
   void reset() {
     try {
-      executor.execute(
-          () -> {
-            if (active != null) finish(active);
-            active = null;
-          });
+      executor.execute(this::discardActive);
     } catch (RejectedExecutionException ignored) {
       // Already closed.
     }
@@ -126,8 +136,7 @@ final class MixdogDictation {
   private boolean start(int id) {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
         != PackageManager.PERMISSION_GRANTED) return false;
-    if (active != null) finish(active);
-    active = null;
+    discardActive();
     int minimum =
         AudioRecord.getMinBufferSize(
             RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -138,11 +147,12 @@ final class MixdogDictation {
             RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-            Math.max(minimum, BLOCK_BYTES * 4));
+            Math.max(minimum, MIN_BUFFER_BYTES));
     if (record.getState() != AudioRecord.STATE_INITIALIZED) {
       record.release();
       return false;
     }
+    long startedAt = System.nanoTime();
     try {
       record.startRecording();
     } catch (IllegalStateException e) {
@@ -153,32 +163,53 @@ final class MixdogDictation {
       record.release();
       return false;
     }
-    Take take = new Take(id, record);
-    take.reader = new Thread(() -> capture(take), "mixdog-dictation-capture");
-    take.reader.start();
+    Input input = new Input(record);
+    DictationTake[] self = new DictationTake[1];
+    DictationTake take =
+        new DictationTake(
+            id,
+            input,
+            startedAt,
+            record.getBufferSizeInFrames() * 1000L / RATE,
+            new DictationTake.Listener() {
+              @Override
+              public void level(double rms) {
+                emit(id, "level", rms);
+              }
+
+              @Override
+              public void failed() {
+                interrupted(self[0]);
+              }
+            });
+    self[0] = take;
+    take.start();
     active = take;
+    // System calls, made once the reader runs so that no first word waits for them.
+    input.watch(() -> interrupted(take));
+    if (offScreen) interrupted(take);
     return true;
   }
 
-  private void capture(Take take) {
-    byte[] block = new byte[BLOCK_BYTES];
-    while (take.running) {
-      int read = take.record.read(block, 0, block.length);
-      if (read < 0) {
-        if (take.running) emit(take.id, "ended", -1);
-        return;
-      }
-      if (read == 0) continue;
-      if (take.pcm.size() < MAX_BYTES) take.pcm.write(block, 0, read);
-      emit(take.id, "level", rms(block, read));
+  /** The take ended on its own (any thread): what was said until now is kept for `stopDictation`. */
+  private void interrupted(DictationTake take) {
+    long at = System.nanoTime();
+    emit(take.id, "ended", -1);
+    try {
+      executor.execute(
+          () -> {
+            if (active == take) take.end(at);
+          });
+    } catch (RejectedExecutionException ignored) {
+      // Already closed.
     }
   }
 
-  private String stop(int id) throws Exception {
-    Take take = active;
+  private String stop(int id, long at) throws Exception {
+    DictationTake take = active;
     if (take == null || take.id != id) return "null";
     active = null;
-    byte[] pcm = finish(take);
+    byte[] pcm = take.end(at);
     if (pcm.length < 2) return "null";
     return new JSONObject()
         .put("data", Base64.encodeToString(wav(pcm), Base64.NO_WRAP))
@@ -188,25 +219,119 @@ final class MixdogDictation {
 
   private boolean cancel(int id) {
     if (active == null || active.id != id) return false;
-    finish(active);
-    active = null;
+    discardActive();
     return true;
   }
 
-  private static byte[] finish(Take take) {
-    take.running = false;
-    try {
-      take.record.stop();
-    } catch (IllegalStateException ignored) {
-      // Never started or already stopped.
+  private void discardActive() {
+    DictationTake take = active;
+    active = null;
+    if (take != null) take.discard();
+  }
+
+  /** The phone's microphone, with the hold on other apps' sound that lasts until its release. */
+  private final class Input implements DictationTake.Microphone {
+    private final AudioRecord record;
+    private AudioManager.OnAudioFocusChangeListener focusListener;
+    // An AudioFocusRequest; its class does not exist before Android 8.
+    private Object focusRequest;
+    // An AudioManager.AudioRecordingCallback of `record`, from Android 10.
+    private Object silencing;
+
+    Input(AudioRecord record) {
+      this.record = record;
     }
-    try {
-      take.reader.join();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
+
+    /** `lost` runs when another app or a call takes the audio, or the system silences the input. */
+    void watch(Runnable lost) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) watchSilencing(lost);
+      focusListener =
+          change -> {
+            if (change == AudioManager.AUDIOFOCUS_LOSS
+                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) lost.run();
+          };
+      // Refused during a call: the take goes on, and ends if its input is silenced.
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) requestFocus();
+      else requestFocusBeforeO();
     }
-    take.record.release();
-    return take.pcm.toByteArray();
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private void requestFocus() {
+      AudioFocusRequest request =
+          new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+              .setAudioAttributes(
+                  new AudioAttributes.Builder()
+                      .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                      .build())
+              .setOnAudioFocusChangeListener(focusListener, main)
+              .build();
+      focusRequest = request;
+      audio.requestAudioFocus(request);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestFocusBeforeO() {
+      audio.requestAudioFocus(
+          focusListener,
+          AudioManager.STREAM_MUSIC,
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private void watchSilencing(Runnable lost) {
+      AudioManager.AudioRecordingCallback callback =
+          new AudioManager.AudioRecordingCallback() {
+            @Override
+            public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
+              for (AudioRecordingConfiguration config : configs) {
+                if (config.isClientSilenced()) {
+                  lost.run();
+                  return;
+                }
+              }
+            }
+          };
+      silencing = callback;
+      record.registerAudioRecordingCallback(main::post, callback);
+      // The callback tells changes only.
+      AudioRecordingConfiguration current = record.getActiveRecordingConfiguration();
+      if (current != null && current.isClientSilenced()) lost.run();
+    }
+
+    @Override
+    public int read(byte[] block) {
+      return record.read(block, 0, block.length);
+    }
+
+    @Override
+    public DictationTake.Position position() {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null;
+      AudioTimestamp timestamp = new AudioTimestamp();
+      if (record.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) != AudioRecord.SUCCESS)
+        return null;
+      return new DictationTake.Position(timestamp.framePosition, timestamp.nanoTime);
+    }
+
+    @Override
+    public void stop() {
+      try {
+        record.stop();
+      } catch (IllegalStateException ignored) {
+        // Already stopped.
+      }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void release() {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && silencing != null)
+        record.unregisterAudioRecordingCallback((AudioManager.AudioRecordingCallback) silencing);
+      record.release();
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null)
+        audio.abandonAudioFocusRequest((AudioFocusRequest) focusRequest);
+      else if (focusListener != null) audio.abandonAudioFocus(focusListener);
+    }
   }
 
   private void emit(int take, String type, double level) {
@@ -217,18 +342,6 @@ final class MixdogDictation {
     } catch (Exception ignored) {
       // The page is gone.
     }
-  }
-
-  /** Same scale as the page's own meter: RMS of samples in [-1, 1]. */
-  private static double rms(byte[] block, int length) {
-    int samples = length / 2;
-    if (samples == 0) return 0;
-    double sum = 0;
-    for (int i = 0; i + 1 < length; i += 2) {
-      double sample = (short) ((block[i] & 0xff) | (block[i + 1] << 8)) / 32768.0;
-      sum += sample * sample;
-    }
-    return Math.sqrt(sum / samples);
   }
 
   /**

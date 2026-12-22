@@ -35,7 +35,8 @@ export interface NativeImageEvent {
 }
 
 /** `level`: a block of audio was captured (RMS of samples in [-1, 1]); the first one means audio flows.
- *  `ended`: the mic stopped on its own. */
+ *  `ended`: the take ended on its own (the mic failed, a call or another app took the audio, the app left the screen);
+ *  `stopDictation` then answers what was said until then. */
 export interface NativeDictationEvent {
   take: number;
   type: 'level' | 'ended';
