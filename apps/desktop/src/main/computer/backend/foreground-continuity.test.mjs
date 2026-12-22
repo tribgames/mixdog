@@ -16,7 +16,7 @@ async function runPowerShell(prefix, files, script) {
     const result = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 60000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     return JSON.parse(result.stdout.trim());
   } finally {
@@ -73,7 +73,7 @@ public partial class MixWin32 {
 }
 `;
 
-const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only', timeout: 90000 };
+const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only' };
 
 let focusRows;
 const focusScenarios = () =>

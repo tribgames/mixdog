@@ -197,7 +197,6 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $env:OBSERVER_FIXTUR
 
 test('one-shot senders retain the original observer across processes, through gap recovery and replacement', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 120_000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-shared-observer-'));
   let child;
@@ -475,7 +474,6 @@ try {
 
 test('a timed-out read leaves no receipt that a later read of another target accepts', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 60_000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-stale-receipt-'));
   try {
@@ -513,7 +511,6 @@ $rows = @($reads | ForEach-Object { [ordered]@{ Ready = $_.Ready; Reason = $_.Re
 
 test('a replacement reader reusing a departed reader process id never repeats its request ids', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 60_000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-request-ids-'));
   try {

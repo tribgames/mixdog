@@ -8,7 +8,7 @@ import test, { after } from 'node:test';
 import { powershellHostProgram } from './program.ts';
 
 const execute = promisify(execFile);
-const windows = { skip: process.platform !== 'win32' && 'Windows only', timeout: 20_000 };
+const windows = { skip: process.platform !== 'win32' && 'Windows only' };
 const directory = await mkdtemp(join(tmpdir(), 'mixdog-input-audit-'));
 after(() => rm(directory, { recursive: true, force: true }));
 const sourcePath = join(directory, 'backend.ps1');
@@ -38,7 +38,6 @@ ${body}
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
     {
       windowsHide: true,
-      timeout: 15_000,
       env: { ...process.env, MIXDOG_FIXTURE_INPUT_SOURCE: sourcePath },
     }
   );

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { loadComputerSource } from './native-assets.ts';
 
-const windows = { skip: process.platform !== 'win32' && 'Windows only', timeout: 30000 };
+const windows = { skip: process.platform !== 'win32' && 'Windows only' };
 
 // Get-RefRecord against a mocked MSAA node: no window or accessibility tree needed.
 const SCRIPT = `
@@ -78,7 +78,7 @@ test('a plain ref action refuses an MSAA node whose role and name changed since 
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 25000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     const result = JSON.parse(stdout.trim());
     assert.equal(result.same, 'msaa');

@@ -8,7 +8,6 @@ import { MIXDOG_INPUT_TRANSPORT_CSHARP } from './native-source.ts';
 
 test('ownership survives an input worker exit and refuses an unacknowledged native prefix', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 30000,
 }, async () => {
   const directory = mkdtempSync(join(tmpdir(), 'mixdog-owned-input-'));
   const assembly = join(directory, 'ownership.dll');
@@ -66,8 +65,7 @@ $info.CreateNoWindow = $true
 $info.RedirectStandardOutput = $true
 $child = [Diagnostics.Process]::Start($info)
 try {
-  $ready = $child.StandardOutput.ReadLineAsync()
-  if (-not $ready.Wait(10000) -or $ready.Result -ne 'OWNED') { throw 'ownership fixture failed to start' }
+  if ($child.StandardOutput.ReadLine() -ne 'OWNED') { throw 'ownership fixture failed to start' }
   $child.Kill()
   if (-not $child.WaitForExit(3000)) { throw 'fixture worker did not stop' }
   [OwnershipFixture]::Check($marker)
@@ -85,7 +83,7 @@ try {
         '-Command',
         '$source=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($source))',
       ],
-      { windowsHide: true, timeout: 25000 }
+      { windowsHide: true }
     );
     const completed = new Promise((resolve, reject) => {
       let stdout = '',

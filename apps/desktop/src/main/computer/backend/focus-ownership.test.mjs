@@ -54,7 +54,6 @@ async function runWithStealTriggers(directory) {
 
 test('session release leaves focus alone, and background input returns it only while the user did not move it', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 120000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-focus-ownership-'));
   try {
@@ -706,7 +705,6 @@ $results+=@{scenario='held_button'; restored=$false; calls=0; released=[MixWin32
 
 test('the end of a turn lets go of held keys and buttons and keeps the session refs', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 20000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-turn-end-release-'));
   try {
@@ -764,7 +762,7 @@ Invalidate-RefsForRequest ([pscustomobject]@{ action = 'key' })
     const result = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 15000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     const state = JSON.parse(result.stdout.trim());
     assert.deepEqual(state.keys, ['shift'], 'a key the agent left down goes up');

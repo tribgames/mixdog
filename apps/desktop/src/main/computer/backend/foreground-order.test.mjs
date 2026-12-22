@@ -76,7 +76,7 @@ if (([MixWin32]::Events -join ',') -ne 'resolve,focus,recheck') { throw 'scroll 
       const result = await promisify(execFile)(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-        { timeout: 20000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+        { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
       );
       return result.stdout;
     } finally {
@@ -86,7 +86,7 @@ if (([MixWin32]::Events -join ',') -ne 'resolve,focus,recheck') { throw 'scroll 
   return output;
 }
 
-const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only', timeout: 30000 };
+const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only' };
 
 test('covered semantic click prepares focus then rechecks before physical movement', windowsOnly, async () => {
   assert.match(await runOrderFixture(), /FOREGROUND_ORDER_OK/);

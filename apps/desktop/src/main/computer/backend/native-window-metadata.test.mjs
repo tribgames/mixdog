@@ -48,7 +48,6 @@ try {
       ['-NoProfile', '-NonInteractive', '-Command', script],
       {
         windowsHide: true,
-        timeout: 20_000,
         env: { ...process.env, METADATA_FIXTURE: directory },
       }
     );

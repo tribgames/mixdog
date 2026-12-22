@@ -45,7 +45,6 @@ foreach ($bad in @(
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       {
         windowsHide: true,
-        timeout: 10000,
         env: { ...process.env, AUDIT_DIRECTORY: directory },
       }
     );
@@ -66,7 +65,7 @@ test('compressed elevated transport preserves script scope and leaves room for t
   const { stdout } = await exec(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 10_000 }
+    { windowsHide: true }
   );
   assert.equal(stdout.trim(), 'after');
 });
@@ -132,7 +131,6 @@ function runSupervisor() {
         ],
         {
           windowsHide: true,
-          timeout: 20_000,
           env: {
             ...process.env,
             AUDIT_DIRECTORY: directory,

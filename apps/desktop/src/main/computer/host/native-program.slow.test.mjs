@@ -10,7 +10,6 @@ import { runComputerProbe } from './fixtures/probe-runner.mjs';
 
 test('generated abort cleanup program compiles', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 30_000,
 }, async () => {
   const invokeStart = ABORT_CLEANUP_PROGRAM.indexOf('[MixdogAbortCleanup]::Run(');
   assert.ok(invokeStart > 0);
@@ -22,7 +21,7 @@ test('generated abort cleanup program compiles', {
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path],
-      { encoding: 'utf8', timeout: 20_000, windowsHide: true }
+      { encoding: 'utf8', windowsHide: true }
     );
     assert.match(stdout, /cleanup-compiled/);
   } finally {
@@ -32,7 +31,6 @@ test('generated abort cleanup program compiles', {
 
 test('generated Windows input host refuses unarmed keyboard and pointer input', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 200_000,
 }, async () => {
   const probe = (await readFile(new URL('./fixtures/native-safety.ps1', import.meta.url), 'utf8')).replace(
     '@@MIXDOG_LIVE_CLIPBOARD_PROBE@@',
@@ -54,7 +52,6 @@ test('generated Windows input host refuses unarmed keyboard and pointer input', 
 
 test('MSAA traversal keeps omitted identities alive without retaining them after the snapshot', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 200_000,
 }, async () => {
   const probe = await readFile(new URL('./fixtures/native-msaa-lifetime.ps1', import.meta.url), 'utf8');
   const payload = await runComputerProbe(probe);

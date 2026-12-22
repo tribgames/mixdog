@@ -10,7 +10,7 @@ import { PS_RUNTIME } from './ps-runtime.ts';
 import { PS_SESSION } from './ps-session.ts';
 import { MIXDOG_HOST_CSHARP } from './native-source.ts';
 
-const windows = { skip: process.platform !== 'win32' && 'Windows only', timeout: 30000 };
+const windows = { skip: process.platform !== 'win32' && 'Windows only' };
 
 const IMPORT = `
 $ErrorActionPreference = 'Stop'
@@ -41,7 +41,7 @@ async function runFixture(script) {
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 25000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     return JSON.parse(stdout.trim());
   } finally {

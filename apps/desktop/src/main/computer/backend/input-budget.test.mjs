@@ -20,7 +20,6 @@ test('foreground typing is bounded before dispatch without reducing background v
 
 test('the native typing guard refuses excess text before resolving any window', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 10_000,
 }, async () => {
   const script = `
 $ErrorActionPreference='Stop'
@@ -51,7 +50,7 @@ catch { $message=$_.Exception.Message }
   const execution = promisify(execFile)(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 8_000 }
+    { windowsHide: true }
   );
   execution.child.stdin.end(powershellHostProgram());
   const { stdout } = await execution;

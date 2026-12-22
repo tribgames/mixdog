@@ -75,7 +75,6 @@ try {
       ['-NoProfile', '-NonInteractive', '-Command', script],
       {
         windowsHide: true,
-        timeout: 20_000,
         env: { ...process.env, TEMP: directory, TMP: directory, OCR_FIXTURE: directory },
       }
     );

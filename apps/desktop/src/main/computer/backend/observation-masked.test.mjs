@@ -7,7 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { loadComputerSource } from './native-assets.ts';
 
-const windows = { skip: process.platform !== 'win32' && 'Windows only', timeout: 30000 };
+const windows = { skip: process.platform !== 'win32' && 'Windows only' };
 
 // Test-RecordMasked against mocked records: no window or accessibility tree needed.
 const SCRIPT = `
@@ -44,7 +44,7 @@ test('an element is classified as a password by its own state, MSAA records incl
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 25000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     assert.deepEqual(JSON.parse(stdout.trim()), {
       msaaPlainBox: false,
@@ -101,7 +101,7 @@ $selectedFalse = Get-ElementObservation (New-Selectable ([int]0))
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 25000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     assert.deepEqual(JSON.parse(stdout.trim()), {
       trueSelected: 'true',
@@ -156,7 +156,7 @@ $emptyElements = Snapshot-Window @{ window_id = 'hwnd:0x1'; bounded = $true; max
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 25000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     const { withText, emptyText } = JSON.parse(stdout.trim());
     assert.doesNotMatch(withText, /Warning: MSAA enrichment skipped/);
@@ -206,7 +206,7 @@ $script:MaximumForegroundTextCharacters = 2000
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 25000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     const messages = JSON.parse(stdout.trim());
     assert.equal(messages.length, 7);

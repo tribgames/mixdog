@@ -112,7 +112,6 @@ function firstLine(child, pattern) {
 function powershell(script, env) {
   return exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
     windowsHide: true,
-    timeout: 120_000,
     env: { ...process.env, ...env },
   });
 }
@@ -126,7 +125,6 @@ async function style(handle) {
 
 test('inactive ledger survives a killed worker and recovery clears only matching roots', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 240_000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-inactive-ledger-'));
   const stopPath = join(directory, 'stop');

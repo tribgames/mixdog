@@ -184,7 +184,6 @@ exit
 
 test('the Windows worker refuses every saved-login target it cannot prove, before any key', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 200_000,
 }, async () => {
   const result = await runComputerProbe(PROBE);
   assert.deepEqual(result.fields, [

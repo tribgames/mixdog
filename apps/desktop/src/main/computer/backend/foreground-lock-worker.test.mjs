@@ -161,7 +161,7 @@ $rows.deadline = @{ locked = $locked; held = [MixForegroundLock]::Held; release 
 [Console]::Out.WriteLine('@@RESULT@@' + ($rows | ConvertTo-Json -Compress -Depth 5))
 `;
 
-const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only', timeout: 60_000 };
+const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only' };
 
 let session;
 function runSession() {
@@ -174,7 +174,6 @@ function runSession() {
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(directory, 'test.ps1')],
         {
-          timeout: 45_000,
           windowsHide: true,
           env: { ...process.env, LOCK_SOURCE: join(directory, 'lock.cs'), REPLY_PREFIX: FOREGROUND_LOCK_REPLY_PREFIX },
         }

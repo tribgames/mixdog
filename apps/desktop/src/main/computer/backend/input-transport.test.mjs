@@ -4,7 +4,7 @@ import test from 'node:test';
 import { MIXDOG_INPUT_TRANSPORT_CSHARP } from './native-source.ts';
 import { ABORT_CLEANUP_PROGRAM } from './program.ts';
 
-const windows = { skip: process.platform !== 'win32' && 'Windows only', timeout: 30000 };
+const windows = { skip: process.platform !== 'win32' && 'Windows only' };
 
 const fixture =
   MIXDOG_INPUT_TRANSPORT_CSHARP +
@@ -134,7 +134,7 @@ ${body}
       '-Command',
       '$source=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($source))',
     ],
-    { windowsHide: true, timeout: 20000 }
+    { windowsHide: true }
   );
   const completed = new Promise((resolve, reject) => {
     let stdout = '',

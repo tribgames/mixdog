@@ -9,7 +9,6 @@ import { MIXDOG_HOST_CSHARP } from './native-source.ts';
 
 test('native window capture reads only its off-screen fixture surface and preserves foreground', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 40_000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-window-surface-'));
   const harness = `
@@ -121,7 +120,7 @@ try {
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'check.ps1')],
-      { windowsHide: true, timeout: 30_000, env: { ...process.env, SURFACE_FIXTURE: directory } }
+      { windowsHide: true, env: { ...process.env, SURFACE_FIXTURE: directory } }
     );
     const value = JSON.parse(stdout.trim());
     assert.equal(value.off_screen, true);

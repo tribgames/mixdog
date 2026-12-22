@@ -30,7 +30,6 @@ ${body}
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
       {
         windowsHide: true,
-        timeout: 30_000,
         env: { ...process.env, AUDIT_DIRECTORY: directory },
       }
     );

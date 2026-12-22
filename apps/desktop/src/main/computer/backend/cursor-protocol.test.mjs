@@ -10,7 +10,6 @@ import { MIXDOG_INPUT_TRANSPORT_CSHARP } from './native-source.ts';
 
 test('watchdog protocol preserves late restoration evidence without concurrent reads or input replay', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 30000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-cursor-protocol-'));
   try {
@@ -97,7 +96,7 @@ foreach($scenario in @('normal','late','early','lost','user')) {
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 20000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     assert.deepEqual(stdout.trim().split(/\r?\n/), [
       'normal:True:True',

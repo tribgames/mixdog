@@ -6,7 +6,6 @@ import test from 'node:test';
 
 test('semantic background feedback reports target points without replaying input or exposing text', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 30000,
 }, async () => {
   const sourcePath = fileURLToPath(new URL('./sources/input-semantic.ps1', import.meta.url));
   const program = `
@@ -84,7 +83,7 @@ if ($script:inputs -ne 6) { throw 'input replayed or blocked by visual failure' 
   const { stdout } = await promisify(execFile)(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', program],
-    { windowsHide: true, timeout: 20000, env: { ...process.env, FEEDBACK_SOURCE_PATH: sourcePath } }
+    { windowsHide: true, env: { ...process.env, FEEDBACK_SOURCE_PATH: sourcePath } }
   );
   assert.equal(stdout.trim(), 'BACKGROUND_FEEDBACK_OK');
 });

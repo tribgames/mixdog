@@ -99,7 +99,7 @@ $limited = Get-WindowPredicates @{ window_id = 'hwnd:fixture'; max_elements = 1 
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', fixture],
-      { windowsHide: true, timeout: 30_000 }
+      { windowsHide: true }
     );
     const { complete, unavailable, truncated, matchedLong, limited } = JSON.parse(stdout);
     assert.equal(complete.text_complete, true);

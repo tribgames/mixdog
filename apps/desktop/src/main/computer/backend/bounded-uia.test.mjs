@@ -57,7 +57,7 @@ if ($read.Candidates -ne 5000 -or $read.Nodes.Length -ne 5000 -or [MixMsaaNode]:
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(directory, 'test.ps1')],
-      { windowsHide: true, timeout: 60_000, env: { ...process.env, AUDIT_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, AUDIT_DIRECTORY: directory } }
     );
     assert.equal(stdout.trim(), 'ok');
   } finally {

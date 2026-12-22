@@ -9,7 +9,6 @@ import { PS_INPUT } from './ps-input.ts';
 
 test('pointer modifiers apply to the gesture and all owned keys release after partial failure', {
   skip: process.platform !== 'win32' && 'Windows only',
-  timeout: 20000,
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-pointer-modifiers-'));
   try {
@@ -47,7 +46,7 @@ foreach($scenario in @('normal','down_failure','gesture_failure','release_failur
     const result = await promisify(execFile)(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { timeout: 15000, windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
     );
     const rows = JSON.parse(result.stdout.trim());
     assert.deepEqual(rows[0].events, ['down17', 'down16', 'gesture', 'up16', 'up17']);

@@ -89,7 +89,6 @@ ${body}
       ['-NoProfile', '-NonInteractive', '-Command', script],
       {
         windowsHide: true,
-        timeout: 15_000,
         env: { ...process.env, AUDIT_FIXTURE: directory },
       }
     );

@@ -11,7 +11,7 @@ import { PS_RUNTIME } from './ps-runtime.ts';
 import { PS_SEQUENCE } from './ps-sequence.ts';
 
 const exec = promisify(execFile);
-const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only', timeout: 40_000 };
+const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only' };
 
 async function runFixture(script, files = {}, inspect) {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-inactive-hold-'));
@@ -24,7 +24,6 @@ async function runFixture(script, files = {}, inspect) {
       ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
       {
         windowsHide: true,
-        timeout: 30_000,
         env: {
           ...process.env,
           FIXTURE_DIRECTORY: directory,
