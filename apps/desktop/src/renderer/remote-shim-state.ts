@@ -12,7 +12,7 @@ import type {
   SessionSnapshot,
 } from '../shared/contract';
 import type { BrowserApprovalAnswer } from './browser-approval-protocol';
-import type { ReleaseOffer } from './remote-pairing-screen';
+import type { ReleaseOffer } from './remote-pairing-recovery';
 import type { RelayE2EEChannel, RelayE2EEDeviceKey, RelayE2EEPairingMaterial } from '../shared/remote-e2ee';
 import type { RemoteWebrtcDesktopSignal } from '../shared/remote-webrtc';
 import type { ActivityRailPinsState } from '../shared/activity-rail-pins';

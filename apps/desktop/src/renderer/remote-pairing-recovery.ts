@@ -196,3 +196,9 @@ export function clearStoredRemotePairing(
 ): void {
   for (const key of Object.values(keys)) storage.removeItem(key);
 }
+
+/** The PC's newer release, on offer until the user opens it. `open` answers false when it cannot be had. */
+export interface ReleaseOffer {
+  version: string;
+  open: () => Promise<boolean>;
+}
