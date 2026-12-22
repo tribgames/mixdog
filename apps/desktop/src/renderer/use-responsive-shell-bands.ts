@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
  *  a custom property; keep both sides in step. */
 export const NARROW_SHELL_QUERY = '(max-width: 760px)';
 export const BOTTOM_SHEET_QUERY = '(max-width: 940px)';
+/** A touch layout: no pointer that could hover the prompt rail. */
+export const TOUCH_POINTER_QUERY = 'not all and (pointer: fine)';
 
 export function useMediaBand(queryText: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia?.(queryText).matches === true);

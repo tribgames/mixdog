@@ -1,5 +1,5 @@
-/* The user's prompts as marks in the transcript's left gutter, with a list beside them on hover (prompt-nav.tsx;
-   design/mockups/600-prompt-nav-final). Inside the transcript shell, which ends at the dock's top edge. */
+/* The user's prompts as dots in the transcript's left gutter, with a list beside them on hover (prompt-nav.tsx;
+   design/mockups/prompt-nav-options). Inside the transcript shell, which ends at the dock's top edge. */
 .prompt-nav {
   --prompt-nav-list-left: 44px;
   position: absolute;
@@ -7,13 +7,13 @@
   z-index: 3;
   pointer-events: none;
 }
-/* 9px a prompt, never longer than 88px (prompt-nav-model.ts). */
+/* The gutter's width, as tall as its dots (prompt-nav-model.ts). Centred by its margins: a transform could set the dots
+   between two pixels. */
 .prompt-nav-rail {
   position: absolute;
-  top: 50%;
-  left: 10px;
-  width: 26px;
-  transform: translateY(-50%);
+  inset: 0 auto 0 0;
+  width: 36px;
+  margin-block: auto;
   pointer-events: auto;
 }
 .prompt-nav-hit {
@@ -26,40 +26,36 @@
   background: transparent;
   cursor: pointer;
 }
-/* The end marks sit on the rail's edges: the target reaches past them. */
+/* The end dots sit on the rail's edges: the target, and its focus ring, reach past them. */
 .prompt-nav-hit::before {
   content: "";
   position: absolute;
-  inset: -6px 0;
+  inset: -8px 0;
+  border-radius: inherit;
 }
 .prompt-nav-hit:focus-visible {
   outline: 0;
+}
+.prompt-nav-hit:focus-visible::before {
   box-shadow: var(--mx-list-focus-ring);
 }
-/* A dash: 10px at rest, 14px when current or pointed at. */
+/* Only its colour tells a dot from the others. */
 .prompt-nav-mark {
   position: absolute;
-  left: 0;
+  left: calc(50% - 2.5px);
   display: block;
-  width: 14px;
-  height: 2px;
-  margin-top: -1px;
+  width: 5px;
+  height: 5px;
   border-radius: var(--mx-radius-pill);
   background: var(--mx-border-strong);
-  transform: scaleX(calc(10 / 14));
-  transform-origin: left;
   pointer-events: none;
-  transition:
-    transform 200ms var(--mx-ease-standard),
-    background-color 200ms var(--mx-ease-standard);
+  transition: background-color 200ms var(--mx-ease-standard);
 }
 .prompt-nav-mark[data-hover] {
   background: var(--mx-text-muted);
-  transform: none;
 }
 .prompt-nav-mark[data-active] {
   background: var(--mx-text);
-  transform: none;
 }
 
 /* Every prompt up to seven, else a seven-row window centred on the one pointed at: the popup's tokens (16-overlays.css). */
@@ -158,20 +154,17 @@
 }
 
 /* A gutter narrower than the rail (a narrow pane, a skin, an agent chat): an edge strip as wide as the gutter allows,
-   its marks shown while it is pointed at, focused or open. */
+   never less than a dot, its dots shown while it is pointed at, focused or open. */
 .prompt-nav[data-gutter="narrow"] {
-  --prompt-nav-rail-width: min(26px, max(4px, calc(var(--prompt-nav-gutter) - 4px)));
+  --prompt-nav-rail-width: min(26px, max(5px, calc(var(--prompt-nav-gutter) - 4px)));
   --prompt-nav-list-left: calc(var(--prompt-nav-rail-width) + 8px);
 }
 .prompt-nav[data-gutter="narrow"] .prompt-nav-rail {
-  left: 0;
   width: var(--prompt-nav-rail-width);
 }
 .prompt-nav[data-gutter="narrow"] .prompt-nav-mark {
-  left: 2px;
   opacity: 0;
   transition:
-    transform 200ms var(--mx-ease-standard),
     background-color 200ms var(--mx-ease-standard),
     opacity 150ms var(--mx-ease-standard);
 }

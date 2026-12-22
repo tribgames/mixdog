@@ -28,11 +28,15 @@ const { heldInPlace, setHistoryPositions } = await import('../../../../packages/
 const { PaneKeyContext } = await import('./pane-key-context.ts');
 const { openReaderPlace, pendingReaderPlace, voidReaderPlace } = await import('./transcript-list-reader-place.ts');
 const { noteCarried } = await import('./list-carry.ts');
-const { createWheelStepper, mergeStoredPrompts, navPrompts, promptRailHeight } = await import('./prompt-nav-model.ts');
+const { createWheelStepper, mergeStoredPrompts, navPrompts } = await import('./prompt-nav-model.ts');
 const { PromptNav, promptStepOf } = await import('./prompt-nav.tsx');
+const { setPromptRail } = await import('./prompt-rail-preference.ts');
+const { GeneralPanel } = await import('./settings/general-panel.tsx');
 
 const PANE = 'pane-1';
 const SESSION = 'session-1';
+/** A dot's size (desktop/prompt-nav.css). */
+const DOT = 5;
 
 /** `count` turns: each prompt (stored at `positionOf(n)`) followed by a reply row. */
 function turns(count, text = (n) => `Prompt number ${n}`, positionOf = (i) => `p${i}`) {
@@ -104,14 +108,18 @@ async function mount(rows, { sessionId = '', before } = {}) {
     current: () => shell.querySelector('.prompt-nav-row[aria-current="true"]')?.dataset.index,
     numbers: () => [...shell.querySelectorAll('.prompt-nav-num')].map((node) => Number(node.textContent)),
     labels: () => [...shell.querySelectorAll('.prompt-nav-label')].map((node) => node.textContent),
-    marks: () => shell.querySelectorAll('.prompt-nav-mark').length,
+    /** Each dot's top on the rail. */
+    dots: () => [...shell.querySelectorAll('.prompt-nav-mark')].map((node) => Number.parseFloat(node.style.top)),
+    /** The dots lit as `state` (`active`, `hover`), by their place on the rail. */
+    lit: (state) =>
+      [...shell.querySelectorAll('.prompt-nav-mark')].flatMap((node, dot) => (node.dataset[state] ? [dot] : [])),
     railHeight: () => shell.querySelector('.prompt-nav-rail')?.style.height,
     /** Points at prompt `index` of `count` on a laid-out rail. */
     async pointAt(index, count) {
-      const height = promptRailHeight(count);
+      const height = Number.parseFloat(this.railHeight());
       const node = hit();
       node.getBoundingClientRect = () => rect(100, height, 8);
-      const clientY = 100 + (index / (count - 1)) * height;
+      const clientY = 100 + DOT / 2 + (index / (count - 1)) * (height - DOT);
       await act(async () => node.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true, clientY })));
     },
     async click(node, init = { detail: 1 }) {
@@ -180,6 +188,18 @@ function installPointer(t, { touch }) {
   });
 }
 
+const RAIL_KEY = 'mixdog.desktop.prompt-rail.v1';
+
+/** Where no rail is drawn: a touch layout, or a desktop with the setting off. */
+const RAILLESS = {
+  'a touch layout': (t) => installPointer(t, { touch: true }),
+  'the rail turned off': (t) => {
+    installPointer(t, { touch: false });
+    setPromptRail(false);
+    t.after(() => setPromptRail(true));
+  },
+};
+
 const wheel = (node, deltaY, deltaMode = 0) => {
   const event = new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY, deltaMode });
   node.dispatchEvent(event);
@@ -199,8 +219,8 @@ test('a short conversation keeps a short rail and lists each prompt whole on one
     turns(5, (n) => (n === 3 ? '다크 모드에서\n  아이콘 대비가 낮아 보여요.' : `짧은 질문 ${n}`))
   );
   try {
-    assert.equal(nav.railHeight(), '36px');
-    assert.equal(nav.marks(), 5);
+    assert.equal(nav.railHeight(), '53px');
+    assert.deepEqual(nav.dots(), [0, 12, 24, 36, 48]);
     assert.deepEqual(nav.numbers(), [1, 2, 3, 4, 5]);
     assert.equal(nav.labels()[2], '다크 모드에서 아이콘 대비가 낮아 보여요.');
     assert.equal(nav.open(), false);
@@ -210,8 +230,10 @@ test('a short conversation keeps a short rail and lists each prompt whole on one
     assert.equal(nav.hit().getAttribute('aria-expanded'), 'true');
     assert.equal(nav.hit().getAttribute('aria-controls'), nav.list().id);
     assert.equal(nav.hovered(), '2');
+    assert.deepEqual(nav.lit('hover'), [2]);
     // The view stands at its end: the last prompt is the current one.
     assert.equal(nav.current(), '4');
+    assert.deepEqual(nav.lit('active'), [4]);
   } finally {
     await nav.unmount();
   }
@@ -221,35 +243,68 @@ test('seven prompts are all listed; the eighth makes the list a seven-row window
   const seven = await mount(turns(7));
   try {
     assert.deepEqual(seven.numbers(), [1, 2, 3, 4, 5, 6, 7]);
-    assert.equal(seven.railHeight(), '54px');
-    assert.equal(seven.marks(), 7);
   } finally {
     await seven.unmount();
   }
   const eight = await mount(turns(8));
   try {
     assert.equal(eight.numbers().length, 7);
-    assert.equal(eight.railHeight(), '63px');
-    assert.equal(eight.marks(), 8);
   } finally {
     await eight.unmount();
   }
 });
 
-test('marks sit 9px apart up to ten prompts, then tighten to keep the rail within 88px', () => {
-  assert.equal(promptRailHeight(10), 81);
-  assert.equal(promptRailHeight(11), 88);
-  assert.equal(promptRailHeight(12), 88);
+test('a dot stands for each prompt up to seven, seven for any more, every one 12px from the next', async () => {
+  for (const [count, dots] of [
+    [2, 2],
+    [3, 3],
+    [7, 7],
+    [8, 7],
+    [18, 7],
+    [100, 7],
+  ]) {
+    const nav = await mount(turns(count));
+    try {
+      assert.deepEqual(
+        nav.dots(),
+        Array.from({ length: dots }, (_, dot) => 12 * dot),
+        `${count} prompts`
+      );
+      assert.equal(nav.railHeight(), `${12 * (dots - 1) + DOT}px`, `${count} prompts: the rail ends with its dots`);
+      // The first dot is the first prompt and the last the last, however many stand between.
+      await nav.pointAt(0, count);
+      assert.deepEqual([nav.hovered(), nav.lit('hover')], ['0', [0]]);
+      await nav.pointAt(count - 1, count);
+      assert.deepEqual([nav.hovered(), nav.lit('hover')], [String(count - 1), [dots - 1]]);
+    } finally {
+      await nav.unmount();
+    }
+  }
 });
 
-test('a long conversation caps the rail at 88px, merges marks, and centres the window on the prompt pointed at', async () => {
+test('pointing at a dot of a short conversation names its own prompt from edge to edge', async () => {
+  const nav = await mount(turns(7));
+  try {
+    const node = nav.hit();
+    node.getBoundingClientRect = () => rect(100, Number.parseFloat(nav.railHeight()));
+    for (const [dot, top] of nav.dots().entries()) {
+      for (const clientY of [100 + top, 100 + top + DOT]) {
+        await act(async () => node.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true, clientY })));
+        assert.equal(nav.hovered(), String(dot), `${clientY - 100}px down`);
+      }
+    }
+  } finally {
+    await nav.unmount();
+  }
+});
+
+test('a long conversation lights the dot nearest a prompt, and centres the window on the prompt pointed at', async () => {
   const nav = await mount(turns(100));
   try {
-    assert.equal(nav.railHeight(), '88px');
-    assert.equal(nav.marks(), 18);
     await nav.pointAt(64, 100);
     assert.deepEqual(nav.numbers(), [62, 63, 64, 65, 66, 67, 68]);
     assert.equal(nav.hovered(), '64');
+    assert.deepEqual([nav.lit('hover'), nav.lit('active')], [[4], [6]]);
     await nav.pointAt(1, 100);
     assert.deepEqual(nav.numbers(), [1, 2, 3, 4, 5, 6, 7]);
     await nav.pointAt(99, 100);
@@ -343,7 +398,7 @@ test('clicking the rail jumps to the prompt under the pointer; a prompt still se
   try {
     await nav.pointAt(1, 4);
     const box = nav.hit().getBoundingClientRect();
-    await nav.click(nav.hit(), { detail: 1, clientY: box.top + box.height / 3 });
+    await nav.click(nav.hit(), { detail: 1, clientY: box.top + nav.dots()[1] });
     assert.deepEqual(placed(), { position: 'p1', key: 'u1', top: 20 });
     await nav.pointAt(3, 4);
     await nav.click(nav.row(3));
@@ -479,7 +534,7 @@ test('the rail fits the gutter it measures: a narrow one collapses it to an edge
       space.append(reply);
     },
   });
-  // The rail's right edge is 36px (left 10px + 26px): a 36px gutter holds it whole.
+  // The rail is 36px wide: a 36px gutter holds it whole.
   const wide = await mount(turns(5), withGutter(0, 36));
   try {
     assert.equal(wide.nav().dataset.gutter, 'wide');
@@ -643,7 +698,7 @@ test('the whole conversation is listed from the stored prompts, and one not held
       ['thread-1', { limit: 200 }],
       ['thread-1', { cursor: 'o:50', limit: 200 }],
     ]);
-    assert.equal(nav.railHeight(), '88px');
+    assert.equal(nav.dots().length, 7);
     // The view stands at the live end: the newest prompt is the one being read.
     assert.equal(nav.hit().getAttribute('aria-label'), 'Jump to message: held 250');
     await nav.pointAt(10, 250);
@@ -939,15 +994,16 @@ test('the prompts are read on from the rows a list left in place, and stay the s
   assert.equal(prompts.length, 4, 'a list given out stays as it was');
 });
 
-for (const layout of ['the rail', 'a touch layout'])
+for (const layout of ['the rail', ...Object.keys(RAILLESS)])
   test(`${layout}: a prompt stored while its row stays as drawn is jumped to at once and listed once`, async (t) => {
-    const touch = layout === 'a touch layout';
-    installPointer(t, { touch });
+    const railless = layout in RAILLESS;
+    if (railless) RAILLESS[layout](t);
+    else installPointer(t, { touch: false });
     const data = ['p3', 'p2', 'p1', 'p0'].map((position) => ({ position, text: `stored ${position}` }));
     let asked = 0;
     // The rail lists the prompt once without waiting for the next read.
     window.mixdogDesktop = {
-      listRewindTargets: () => (asked++ && !touch ? new Promise(() => {}) : Promise.resolve({ data })),
+      listRewindTargets: () => (asked++ && !railless ? new Promise(() => {}) : Promise.resolve({ data })),
     };
     t.after(() => {
       window.mixdogDesktop = undefined;
@@ -969,7 +1025,7 @@ for (const layout of ['the rail', 'a touch layout'])
       noteCarried(next, rows, rows.length);
       await nav.update(next);
       const listed = ['Prompt number 1', 'Prompt number 2', 'Prompt number 3', 'Prompt number 4'];
-      assert.deepEqual(nav.labels(), touch ? [] : listed);
+      assert.deepEqual(nav.labels(), railless ? [] : listed);
       await nav.key(nav.view, ALT_UP);
       assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
       await nav.key(nav.view, ALT_DOWN);
@@ -1018,33 +1074,105 @@ test('a streamed delta reads no layout and keeps the observers; a new prompt, a 
   }
 });
 
-test('a touch layout mounts no rail: nothing is read, observed or asked for until Alt+Up/Down is pressed, which still jumps', async (t) => {
-  installPointer(t, { touch: true });
-  const work = countPageWork(t);
-  // The rows held are the last three turns; the conversation has two prompts before them.
-  const tail = (text) => streamed(turns(5).slice(4), text);
-  const nav = await mount(tail('o'), { sessionId: 'thread-1', before: (dom) => scroller(dom, [[0, 1000]]) });
-  try {
-    assert.equal(nav.nav(), null);
-    for (const text of ['ok', 'ok then']) await nav.update(tail(text));
-    for (const top of [100, 2000, 4500]) await nav.scrollTo(top);
-    await nav.update([...tail('ok then'), ...turns(6).slice(10)]);
-    assert.deepEqual(work.counts, NOTHING, 'opened, streaming, scrolling and sending');
-    await nav.update(tail('ok then'));
+for (const layout of Object.keys(RAILLESS))
+  test(`${layout} mounts no rail: nothing is read, observed or asked for until Alt+Up/Down is pressed, which still jumps`, async (t) => {
+    RAILLESS[layout](t);
+    const work = countPageWork(t);
+    // The rows held are the last three turns; the conversation has two prompts before them.
+    const tail = (text) => streamed(turns(5).slice(4), text);
+    const nav = await mount(tail('o'), { sessionId: 'thread-1', before: (dom) => scroller(dom, [[0, 1000]]) });
+    try {
+      assert.equal(nav.nav(), null);
+      for (const text of ['ok', 'ok then']) await nav.update(tail(text));
+      for (const top of [100, 2000, 4500]) await nav.scrollTo(top);
+      await nav.update([...tail('ok then'), ...turns(6).slice(10)]);
+      assert.deepEqual(work.counts, NOTHING, 'opened, streaming, scrolling and sending');
+      await nav.update(tail('ok then'));
 
-    // Two presses before the stored prompts arrive are two steps.
-    const first = nav.key(nav.field, ALT_UP);
-    const second = nav.key(nav.view, ALT_UP);
-    assert.equal((await first).defaultPrevented, true);
-    await second;
-    assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
-    assert.equal(work.counts.requests, 1);
-    await nav.key(nav.view, ALT_UP);
-    assert.deepEqual(placed(), { position: 'p1', top: 20 }, 'and on to a prompt the rows do not hold');
-    await nav.key(nav.view, ALT_DOWN);
-    assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
-    assert.equal(work.counts.requests, 1, 'the stored prompts are kept while the newest is the same');
+      // Two presses before the stored prompts arrive are two steps.
+      const press = () => new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...ALT_UP });
+      const first = press();
+      await act(async () => {
+        nav.field.dispatchEvent(first);
+        nav.view.dispatchEvent(press());
+      });
+      assert.equal(first.defaultPrevented, true);
+      assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
+      assert.equal(work.counts.requests, 1);
+      await nav.key(nav.view, ALT_UP);
+      assert.deepEqual(placed(), { position: 'p1', top: 20 }, 'and on to a prompt the rows do not hold');
+      await nav.key(nav.view, ALT_DOWN);
+      assert.deepEqual(placed(), { position: 'p2', key: 'u2', top: 20 });
+      assert.equal(work.counts.requests, 1, 'the stored prompts are kept while the newest is the same');
+    } finally {
+      await nav.unmount();
+    }
+  });
+
+/** Settings › General, and its "Message list" row. */
+async function mountSettings() {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(React.createElement(GeneralPanel, { data: {}, pending: '', run: async () => ({}) }))
+  );
+  const group = [...host.querySelectorAll('.settings-group')].find(
+    (node) => node.querySelector('h3')?.textContent === 'Conversation'
+  );
+  return {
+    titles: () => [...group.querySelectorAll('.mixdog-settings__row-title')].map((node) => node.textContent),
+    row: () => group.querySelector('.mixdog-settings__row:last-child'),
+    toggle: () => group.querySelector('input[aria-label="Message list"]'),
+    async unmount() {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+test('Settings › General › Message list: on by default, it takes the rail off an open pane and puts it back at once', async (t) => {
+  window.localStorage.removeItem(RAIL_KEY);
+  installPointer(t, { touch: false });
+  t.after(() => setPromptRail(true));
+  const settings = await mountSettings();
+  const nav = await mount(turns(5));
+  try {
+    assert.deepEqual(settings.titles(), ['Confirm question answers', 'Suggest the next message', 'Message list']);
+    assert.equal(
+      settings.row().querySelector('.mixdog-settings__row-desc')?.textContent,
+      'Shows where your messages are as dots beside the chat.'
+    );
+    assert.equal(settings.toggle().checked, true);
+    assert.equal(nav.dots().length, 5);
+
+    await act(async () => settings.toggle().click());
+    assert.equal(window.localStorage.getItem(RAIL_KEY), 'off');
+    assert.deepEqual([nav.nav(), nav.list()], [null, null]);
+    await nav.key(nav.field, ALT_UP);
+    assert.deepEqual(placed(), { position: 'p3', key: 'u3', top: 20 });
+
+    await act(async () => settings.toggle().click());
+    assert.equal(window.localStorage.getItem(RAIL_KEY), 'on');
+    assert.equal(nav.dots().length, 5);
+
+    // Another window of the app turned it off.
+    window.localStorage.setItem(RAIL_KEY, 'off');
+    await act(async () => window.dispatchEvent(new window.StorageEvent('storage', { key: RAIL_KEY })));
+    assert.equal(nav.nav(), null);
+    assert.equal(settings.toggle().checked, false);
   } finally {
     await nav.unmount();
+    await settings.unmount();
+  }
+});
+
+test('a touch layout, which never draws the rail, is not offered the setting', async (t) => {
+  installPointer(t, { touch: true });
+  const settings = await mountSettings();
+  try {
+    assert.deepEqual(settings.titles(), ['Confirm question answers', 'Suggest the next message']);
+  } finally {
+    await settings.unmount();
   }
 });

@@ -5,12 +5,12 @@ import { carriedFold } from './list-carry';
 import { isVisibleTranscriptItem, userTranscriptDisplayText } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
 
-/** Rail pitch per prompt, and the rail's longest extent: up to ten prompts sit 9px apart, past that the marks squeeze
- *  to keep the rail within 88px. */
-const PROMPT_RAIL_PITCH = 9;
-const PROMPT_RAIL_CAP = 88;
-/** Marks closer than this merge into one (a 2px mark needs the gap to stay apart). */
-const PROMPT_MARK_MIN_GAP = 5;
+/** A dot for each prompt up to this many; with more, this many stand for the whole conversation, first to last. */
+const PROMPT_MARKS_MAX = 7;
+/** A dot's size (prompt-nav.css draws it) and the pitch between two: a multiple of four, so every gap is the same whole
+ *  number of the screen's pixels at 125, 150 and 175 % too. */
+const PROMPT_MARK_SIZE = 5;
+const PROMPT_MARK_PITCH = 12;
 /** Rows the list shows at once. */
 export const PROMPT_WINDOW = 7;
 /** Fewer prompts than this have nowhere to go. */
@@ -137,28 +137,29 @@ export function mergeStoredPrompts(held: readonly NavPrompt[], stored: readonly 
   return merged;
 }
 
-export function promptRailHeight(count: number): number {
-  return Math.max(1, Math.min((count - 1) * PROMPT_RAIL_PITCH, PROMPT_RAIL_CAP));
+export function promptMarkCount(count: number): number {
+  return Math.min(count, PROMPT_MARKS_MAX);
 }
 
-export function promptMarkCount(count: number, railHeight: number): number {
-  return Math.min(count, Math.max(2, Math.floor(railHeight / PROMPT_MARK_MIN_GAP) + 1));
+export function promptMarkTop(mark: number): number {
+  return mark * PROMPT_MARK_PITCH;
 }
 
-/** The mark nearest the prompt's own place on the rail. */
+export function promptRailHeight(marks: number): number {
+  return promptMarkTop(marks - 1) + PROMPT_MARK_SIZE;
+}
+
+/** The mark nearest the prompt's own place in the conversation. */
 export function promptMarkOf(index: number, count: number, marks: number): number {
-  return marks >= count ? index : Math.round((index / (count - 1)) * (marks - 1));
+  return Math.round((index / (count - 1)) * (marks - 1));
 }
 
-/** The mark's top on a rail `height` tall, on a whole pixel so every dash draws equally sharp. */
-export function promptMarkTop(index: number, count: number, height: number): number {
-  return count <= 1 ? 0 : Math.round((index / (count - 1)) * height);
-}
-
-/** The prompt under the pointer on a rail `height` tall; null on a rail not laid out. */
+/** The prompt under the pointer on a rail `height` tall, the first and the last at its end dots' centres; null on a rail
+ *  not laid out. */
 export function promptIndexAt(count: number, top: number, height: number, y: number): number | null {
   if (count <= 0 || height <= 0) return null;
-  return Math.round(clamp((y - top) / height, 0, 1) * (count - 1));
+  const along = (y - top - PROMPT_MARK_SIZE / 2) / (height - PROMPT_MARK_SIZE);
+  return Math.round(clamp(along, 0, 1) * (count - 1));
 }
 
 /** The first row of the list's window, centred on `index`. */

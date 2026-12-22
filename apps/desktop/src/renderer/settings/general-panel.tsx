@@ -24,6 +24,7 @@ import {
   setNextMessageSuggestion,
   subscribeNextMessageSuggestion,
 } from '../next-message-suggestion-preference';
+import { getPromptRail, setPromptRail, subscribePromptRail } from '../prompt-rail-preference';
 import { ComposerStyleGroup } from './composer-style-preview';
 import { record } from '../record-utils';
 import { getStartupView, setStartupView, subscribeStartupView, type StartupView } from '../startup-view-preference';
@@ -52,7 +53,7 @@ import { label, rows, type PanelContext, sectionError } from './capability-data'
 import { ImportConversationsDialog } from './import-conversations-dialog';
 import { SessionRetentionSettings } from './session-retention-settings';
 import { AutoCleanupSetting } from './auto-cleanup-setting';
-import { NARROW_SHELL_QUERY } from '../use-responsive-shell-bands';
+import { NARROW_SHELL_QUERY, TOUCH_POINTER_QUERY, useMediaBand } from '../use-responsive-shell-bands';
 import { desktopBridge } from './desktop-bridge';
 
 function UiLanguageChoices({ pending }: Pick<PanelContext, 'pending'>) {
@@ -153,6 +154,23 @@ function NextMessageSuggestionToggle({ pending }: Pick<PanelContext, 'pending'>)
       checked={enabled}
       disabled={Boolean(pending)}
       onChange={setNextMessageSuggestion}
+    />
+  );
+}
+
+/** Per-device: the dots beside a conversation and their list; not offered where neither is ever drawn. */
+function MessageListToggle({ pending }: Pick<PanelContext, 'pending'>) {
+  const enabled = useSyncExternalStore(subscribePromptRail, getPromptRail, () => true);
+  const touch = useMediaBand(TOUCH_POINTER_QUERY);
+  if (touch) return null;
+  return (
+    <ToggleRow
+      title={t('Message list')}
+      description={t('Shows where your messages are as dots beside the chat.')}
+      showDescription
+      checked={enabled}
+      disabled={Boolean(pending)}
+      onChange={setPromptRail}
     />
   );
 }
@@ -316,6 +334,7 @@ function ConversationGroup({ pending }: Pick<PanelContext, 'pending'>) {
     <Group title={t('Conversation')}>
       <QuestionConfirmToggle pending={pending} />
       <NextMessageSuggestionToggle pending={pending} />
+      <MessageListToggle pending={pending} />
     </Group>
   );
 }

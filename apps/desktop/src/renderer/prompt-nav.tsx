@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 import './desktop/prompt-nav.css';
@@ -32,6 +33,7 @@ import {
   sameNavPrompts,
   type StoredPrompt,
 } from './prompt-nav-model';
+import { getPromptRail, subscribePromptRail } from './prompt-rail-preference';
 import {
   openReaderPlace,
   owedReaderPlace,
@@ -41,7 +43,7 @@ import {
   useReaderPane,
 } from './transcript-list-reader-place';
 import type { TranscriptRowModel } from './transcript-rows';
-import { useMediaBand } from './use-responsive-shell-bands';
+import { TOUCH_POINTER_QUERY, useMediaBand } from './use-responsive-shell-bands';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 const ROW = '.transcript-virtual-row-content';
@@ -58,7 +60,7 @@ const COMPOSER_FIELD = '.composer-text-field';
 const LANDED_SLACK = 2;
 /** Stored prompts read per request (the list's most). */
 const STORED_PAGE = 200;
-/** The rail's right edge in a gutter wide enough to hold it (left 10px + 26px). */
+/** The width of the rail, and of a gutter that holds it whole. */
 const RAIL_GUTTER = 36;
 /** Rows that start the reading column (12-transcript.css); a blank row takes no room and no inset. */
 const COLUMN_ROWS = ['AssistantPart', 'UserMessage']
@@ -366,7 +368,7 @@ interface StoredRead {
   readonly owed: (-1 | 1)[];
 }
 
-/** Where no pointer can open the rail's list (a touch layout), the keys alone: the rows, the view and the stored prompts
+/** Where the rail is not drawn (a touch layout, or turned off), the keys alone: the rows, the view and the stored prompts
  *  are read when one is pressed. */
 function PromptKeys(props: PromptNavProps) {
   const { viewport } = props;
@@ -420,13 +422,14 @@ function useHeldPrompts(rows: readonly TranscriptRowModel[]): readonly NavPrompt
   return held.current;
 }
 
-/** The user's own prompts as a rail of marks in the transcript's left gutter, with a list beside it on hover: a
+/** The user's own prompts as a rail of dots in the transcript's left gutter, with a list beside it on hover: a
  *  prompt picked there, or stepped to with Alt+Up/Down anywhere in the conversation, is opened at the top of the view
  *  and tinted a moment. The whole conversation's prompts are listed: one the rows held do not reach is read in. */
 export function PromptNav(props: PromptNavProps) {
+  const enabled = useSyncExternalStore(subscribePromptRail, getPromptRail, () => true);
   // A touch reader has no hover to open the list with. A viewer that cannot tell its pointer has the rail.
-  const touch = useMediaBand('not all and (pointer: fine)');
-  return touch ? <PromptKeys {...props} /> : <PromptRail {...props} />;
+  const touch = useMediaBand(TOUCH_POINTER_QUERY);
+  return enabled && !touch ? <PromptRail {...props} /> : <PromptKeys {...props} />;
 }
 
 function PromptRail(props: PromptNavProps) {
@@ -538,8 +541,7 @@ function PromptRail(props: PromptNavProps) {
     const rect = event.currentTarget.getBoundingClientRect();
     return promptIndexAt(count, rect.top, rect.height, event.clientY);
   };
-  const height = promptRailHeight(count);
-  const marks = promptMarkCount(count, height);
+  const marks = promptMarkCount(count);
   const reading = Math.max(0, Math.min(current, count - 1));
   const currentMark = current < 0 ? -1 : promptMarkOf(reading, count, marks);
   const hoverMark = hover === null ? -1 : promptMarkOf(hover, count, marks);
@@ -557,7 +559,7 @@ function PromptRail(props: PromptNavProps) {
       data-gutter={fit}
       style={gutter === null ? undefined : ({ '--prompt-nav-gutter': `${gutter}px` } as CSSProperties)}
     >
-      <nav className="prompt-nav-rail" aria-label={t('My messages')} style={{ height }}>
+      <nav className="prompt-nav-rail" aria-label={t('My messages')} style={{ height: promptRailHeight(marks) }}>
         <button
           type="button"
           ref={hitRef}
@@ -604,7 +606,7 @@ function PromptRail(props: PromptNavProps) {
               className="prompt-nav-mark"
               data-active={mark === currentMark ? 'true' : undefined}
               data-hover={mark === hoverMark ? 'true' : undefined}
-              style={{ top: `${promptMarkTop(mark, marks, height)}px` }}
+              style={{ top: promptMarkTop(mark) }}
               aria-hidden="true"
             />
           ))}
