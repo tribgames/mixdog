@@ -197,6 +197,7 @@ import {
   setTranscriptReadDiagnosticSink,
 } from '../shared/transcript-read-diagnostics';
 import {
+  interfaceStaysHung,
   normalizeRendererComposerActionDiagnostic,
   normalizeRendererDiagnostic,
   normalizeRendererFollowReleaseDiagnostic,
@@ -1565,7 +1566,7 @@ function appQuitting(): boolean {
 function appClosing(): boolean {
   return desktopDisposing || appQuitting();
 }
-/** Each window's reload of its interface on the user's request (the hang prompt, the tray). */
+/** Each window's reload of its interface, for the tray's request. */
 const interfaceReloads = new WeakMap<BrowserWindow, () => void>();
 let desktopTray: DesktopTray | null = null;
 const backgroundWindow = createBackgroundWindow({
@@ -2544,45 +2545,21 @@ function installRendererCrashRecovery(
   });
 }
 
-/** A window whose renderer stopped answering says so: the user reloads the interface or keeps waiting, and the prompt goes
- *  when the renderer answers again or a quit begins. */
-function installRendererHangPrompt(window: BrowserWindow, reloadInterface: () => void): void {
-  let open: AbortController | null = null;
+/** A window reported as unresponsive is asked itself: a framed page that does not take its input is reported the same way.
+ *  Only an interface that runs nothing for the whole wait is ended, and the crash recovery loads it again. */
+function installRendererHangRecovery(window: BrowserWindow): void {
+  // A renderer paused in the developer tools is not hung.
+  const exempt = () => appQuitting() || window.isDestroyed() || window.webContents.isDevToolsOpened();
+  let asking = false;
   window.on('unresponsive', () => {
-    // A renderer paused in the developer tools is not hung.
-    if (open || appQuitting() || window.isDestroyed() || window.webContents.isDevToolsOpened()) {
-      return;
-    }
-    const prompt = new AbortController();
-    open = prompt;
-    void dialog
-      .showMessageBox(window, {
-        type: 'warning',
-        title: nativeT('Mixdog needs to recover'),
-        message: nativeT('Mixdog needs to recover'),
-        detail: nativeT('Your active task remains in the desktop host. Reload the interface to continue.'),
-        buttons: [nativeT('Reload interface'), nativeT('Cancel')],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-        signal: prompt.signal,
-      })
-      .then(({ response }) => {
-        if (response !== 0 || prompt.signal.aborted) return;
-        diagnostics?.write('renderer-unresponsive-reload');
-        reloadInterface();
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (open === prompt) open = null;
-      });
-  });
-  const dismiss = () => open?.abort();
-  window.on('responsive', dismiss);
-  app.on('before-quit', dismiss);
-  window.on('closed', () => {
-    dismiss();
-    app.off('before-quit', dismiss);
+    if (asking || exempt()) return;
+    asking = true;
+    void interfaceStaysHung(() => window.webContents.mainFrame.executeJavaScript('0')).then((hung) => {
+      asking = false;
+      if (!hung || exempt()) return;
+      diagnostics?.write('renderer-unresponsive-reload');
+      window.webContents.forcefullyCrashRenderer();
+    });
   });
 }
 
@@ -3356,7 +3333,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
     window.webContents.forcefullyCrashRenderer();
   };
   interfaceReloads.set(window, reloadInterface);
-  installRendererHangPrompt(window, reloadInterface);
+  installRendererHangRecovery(window);
 
   installNavigationGuards(window, isAllowedNavigation);
   const presentation = createWindowPresentation(

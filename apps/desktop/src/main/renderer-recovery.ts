@@ -3,7 +3,8 @@ import { VIEW_CHANGE_CAUSES, VIEW_TAB_KINDS } from '../shared/contract-workspace
 import { record as recordOf } from '../shared/core-lanes/section-reads';
 import { MAX_SESSION_ID_LENGTH, SESSION_ID_PATTERN } from '../shared/session-link';
 
-const RECOVERY_WINDOW_MS = 60_000;
+/** Holds three ends of an interface that hangs on every load, each of which takes about 45 s to be ended. */
+const RECOVERY_WINDOW_MS = 180_000;
 const AUTO_RELOAD_LIMIT = 2;
 /** The one end of a renderer that leaves nothing to recover: every other reason, a new one of Electron's included
  *  (`killed` and `memory-eviction` are how a renderer ends when the machine runs out of memory), left a dead window. */
@@ -26,6 +27,32 @@ export function rendererRecoveryDecision(
     failures,
     action: failures.length <= AUTO_RELOAD_LIMIT ? 'reload' : 'prompt',
   };
+}
+
+/** As long as Chromium itself waits for a page to take its input before it reports the window. */
+const HANG_ANSWER_MS = 15_000;
+
+/** Whether `ask` stays unanswered. A rejection is an answer: the interface ended, which has its own recovery. */
+async function unanswered(ask: () => Promise<unknown>): Promise<boolean> {
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  const silent = new Promise<boolean>((resolve) => {
+    limit = setTimeout(resolve, HANG_ANSWER_MS, true);
+  });
+  const answered = (async () => ask())().then(
+    () => false,
+    () => false
+  );
+  try {
+    return await Promise.race([answered, silent]);
+  } finally {
+    clearTimeout(limit);
+  }
+}
+
+/** Whether an interface reported as unresponsive is hung itself: `ask` settles once its main frame runs a script. It is
+ *  asked twice, since a sleep of the PC can run out the first wait before the answer is read. */
+export async function interfaceStaysHung(ask: () => Promise<unknown>): Promise<boolean> {
+  return (await unanswered(ask)) && (await unanswered(ask));
 }
 
 function token(value: unknown, fallback: string, limit = 80): string {
