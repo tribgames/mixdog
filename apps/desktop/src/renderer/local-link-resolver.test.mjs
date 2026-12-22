@@ -241,3 +241,42 @@ test('each desktop API instance keeps its own verification results', async (t) =
   await assert.rejects(verifyLocalLink(PROJECT, 'src/app.ts'), /File not found/);
   assert.ok(first.length > 0 && second.calls.length > 0);
 });
+
+test('verification never asks the host about a path on a server; a click does', async (t) => {
+  const calls = installApi(t, { [PROJECT]: ['src/app.ts'] });
+  calls.window.mixdogDesktop.resolveLocalPaths = async ([absolutePath], _session, options) => {
+    calls.push(['resolveLocalPaths', absolutePath, options]);
+    return [{ absolutePath, projectPath: '//evil/share', relPath: 'a.txt' }];
+  };
+  for (const path of [
+    '\\\\evil\\share\\a.txt',
+    '//evil/share/a.txt',
+    '/\\evil\\share\\a.txt',
+    '\\\\?\\UNC\\evil\\share\\a.txt',
+    '%5C%5Cevil%5Cshare%5Ca.txt',
+    'file://evil/share/a.txt',
+    'file:\\\\evil\\share\\a.txt',
+    'file:////evil/share/a.txt',
+    'file://localhost//evil/share/a.txt',
+  ]) {
+    await assert.rejects(verifyLocalLink(PROJECT, path), undefined, path);
+  }
+  assert.deepEqual([...calls], []);
+  await resolveLocalLink(PROJECT, '\\\\evil\\share\\a.txt');
+  assert.deepEqual([...calls], [['resolveLocalPaths', '//evil/share/a.txt', { chatLink: true, allowNetwork: true }]]);
+});
+
+test('a relative mention in a conversation whose own folder is on a server is still verified', async (t) => {
+  const calls = installApi(t, {});
+  const denied = Object.assign(new Error('Project is not available.'), { code: 'PROJECT_UNAVAILABLE' });
+  calls.window.mixdogDesktop.statProjectFile = async (project) => {
+    if (project === '//nas/work') throw denied;
+    return { size: 1, mtimeMs: 1 };
+  };
+  calls.window.mixdogDesktop.resolveLocalPaths = async ([absolutePath], _session, options) => {
+    calls.push(['resolveLocalPaths', absolutePath, options]);
+    return [{ absolutePath, projectPath: '//nas/work/docs', relPath: 'a.md' }];
+  };
+  assert.deepEqual(await verifyLocalLink('//nas/work', 'docs/a.md'), { project: '//nas/work/docs', path: 'a.md' });
+  assert.deepEqual([...calls], [['resolveLocalPaths', '//nas/work/docs/a.md', { chatLink: true, allowNetwork: true }]]);
+});

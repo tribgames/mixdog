@@ -210,9 +210,9 @@ function scanEmphasisRuns(masked) {
   return runs;
 }
 
-function closeEmphasis(text) {
+function closeEmphasis(text, maskPaths) {
   const open = [];
-  const runs = scanEmphasisRuns(maskCode(text));
+  const runs = scanEmphasisRuns(maskPaths(maskCode(text)));
   const last = runs[runs.length - 1];
   for (const run of runs) {
     let length = run.length;
@@ -228,7 +228,7 @@ function closeEmphasis(text) {
     // A run ending the text that closed nothing has no content after it yet:
     // it painted as literal `**` until the next token turned it into style.
     if (run === last && run.end === text.length && length === run.length) {
-      return closeEmphasis(text.slice(0, run.at));
+      return closeEmphasis(text.slice(0, run.at), maskPaths);
     }
     if (length > 0 && run.canOpen) open.push({ marker: run.marker, length });
   }
@@ -263,8 +263,9 @@ function linkDestinationEnd(text, start) {
   return -1;
 }
 
-function healIncompleteLink(text, isPendingLocalPath) {
-  const masked = maskCode(text);
+function healIncompleteLink(text, isPendingLocalPath, maskPaths) {
+  const uncoded = maskCode(text);
+  const masked = maskPaths(uncoded);
   let open = -1;
   let depth = 0;
   let label = -1;
@@ -279,7 +280,8 @@ function healIncompleteLink(text, isPendingLocalPath) {
     } else if (masked[index] === ']' && depth > 0 && --depth === 0) {
       label = index;
       if (masked[index + 1] === '(') {
-        const end = linkDestinationEnd(masked, index + 1);
+        // A `\)` escapes in a destination, a path or not.
+        const end = linkDestinationEnd(uncoded, index + 1);
         if (end < 0) break;
         index = end;
       } else if (index === masked.length - 1) {
@@ -306,7 +308,7 @@ function healIncompleteLink(text, isPendingLocalPath) {
   // Keep link typography from the first label token, including the `]` → `(`
   // boundary. An empty destination is inert in the renderer: a streamed URL
   // must never become clickable before its closing parenthesis arrives.
-  return `${prefix}[${closeEmphasis(caption)}${']'.repeat(Math.max(0, depth - 1))}]()`;
+  return `${prefix}[${closeEmphasis(caption, maskPaths)}${']'.repeat(Math.max(0, depth - 1))}]()`;
 }
 
 const PIPE_ROW = /^ {0,3}\|/;
@@ -350,8 +352,9 @@ function hasCellPipe(line) {
 
 /** `text`, the open end of a streamed reply, with its unfinished syntax closed or held back. What a reader has seen of
  *  it is the renderer's to keep: it shows a parse of this text only where that parse keeps it. `fences`: a fence scan
- *  (createFenceScan) the caller keeps while `text` only grows, so each call reads the lines added since. */
-export function healStreamingMarkdownTail(text, isPendingLocalPath, fences) {
+ *  (createFenceScan) the caller keeps while `text` only grows, so each call reads the lines added since. `maskPaths`
+ *  gives a text with the paths the renderer reads as plain text blanked to letters: their `_` and `\` are no syntax. */
+export function healStreamingMarkdownTail(text, isPendingLocalPath, fences, maskPaths = (source) => source) {
   const source = String(text ?? '');
   let fence = null;
   if (fences) fence = scanFences(source, fences).open;
@@ -371,7 +374,10 @@ export function healStreamingMarkdownTail(text, isPendingLocalPath, fences) {
   const hasSyntax = HEALABLE_MARKDOWN_SYNTAX.test(value);
   if (!value || (!hasSyntax && !isPendingLocalPath)) return value;
   const healed = hasSyntax
-    ? closeEmphasis(healIncompleteLink(closeInlineCode(value, isPendingLocalPath), isPendingLocalPath))
+    ? closeEmphasis(
+        healIncompleteLink(closeInlineCode(value, isPendingLocalPath), isPendingLocalPath, maskPaths),
+        maskPaths
+      )
     : value;
   // Only an unfinished final token can still grow into a compact file link.
   // Reuse the renderer's path grammar; code and completed links stay intact.

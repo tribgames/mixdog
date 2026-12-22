@@ -4,6 +4,7 @@ import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import { containsMarkdownMath } from './markdown-math-detect';
 import { safeMarkdownUrl } from './markdown-url';
+import { readWindowsPathsAsText } from './markdown-windows-path';
 import { rehypeSharedHighlight } from './shared-lowlight';
 
 import {
@@ -167,6 +168,7 @@ type MarkdownProcessor = {
 function buildProcessor(mathPlugins?: typeof import('./markdown-math-plugins')): MarkdownProcessor {
   const processor = unified()
     .use(remarkParse)
+    .use(readWindowsPathsAsText)
     .use(repairAdjacentStrongPunctuation)
     .use(remarkGfm, { singleTilde: false })
     .use(trimAutolinkCjkSuffix);

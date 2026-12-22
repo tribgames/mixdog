@@ -42,6 +42,7 @@ import type { ConnectionKind } from './connections/contract';
 import { connectionFeatureGate } from './connections/feature-gates';
 import { requiredAttachmentFile } from './ipc-validation';
 import { LAZY_IPC_CHANNELS } from './ipc-lazy-channels';
+import { LocalAccessDeniedError } from './local-access-denied';
 
 /** The ipcMain surface one window's registration uses: Electron's ipcMain or
  *  that window's connection-router scope (connections/ipc-router). */
@@ -243,10 +244,20 @@ function createWindowFileAccess({
       : selectedFiles.requireGrant(accessToken, projectPath, relPath);
   // A chat link opens wherever it is, so main hands back the file's folder as
   // its root instead of a one-off grant. The picker and drop keep their grants.
-  const describeLocalPaths = async (value: unknown, _sessionId?: unknown, options?: unknown) =>
-    server
-      ? (await server).files.grants.describe(value)
-      : selectedFiles.describe(value, (options as { chatLink?: unknown } | undefined)?.chatLink !== true);
+  const describeLocalPaths = async (value: unknown, _sessionId?: unknown, options?: unknown) => {
+    if (server) return (await server).files.grants.describe(value);
+    const { chatLink, allowNetwork } = (options ?? {}) as { chatLink?: unknown; allowNetwork?: unknown };
+    // Windows offers the user's sign-in to a server it stats a file on: only the user's own open goes there.
+    if (
+      chatLink === true &&
+      allowNetwork !== true &&
+      Array.isArray(value) &&
+      value.some((path) => typeof path === 'string' && /^\s*[\\/]{2}/.test(path))
+    ) {
+      throw new LocalAccessDeniedError('A link to a server opens only when you click it.');
+    }
+    return selectedFiles.describe(value, chatLink !== true);
+  };
   const stagingOwner = {};
   const stageAttachment = server
     ? async (dataUrl: unknown, name: unknown) => {

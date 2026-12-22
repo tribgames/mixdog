@@ -16,6 +16,7 @@ import {
   resolveStreamingMarkdownChunks,
 } from './streaming-markdown';
 import { LOCAL_IMAGE_TAG } from './markdown-plugins';
+import { windowsPathEnd } from './markdown-windows-path';
 import { noteStreamSyncParse, noteStreamWorkerParse } from './transcript-stream-metrics';
 
 export type MarkdownAstChild = MarkdownAstRoot['children'][number];
@@ -1595,7 +1596,8 @@ export class LiveMarkdownDocument {
       return resumed ? used(replacedOnPath(path, level, resumed)) : asSource();
     }
     // Prose: the rest of its line parsed as continuing it, a letter standing for that line (and the backslash escaping
-    // the rest's first character). The lines after it show as written: whether one starts a block of its own (a list's
+    // the rest's first character). A Windows path the line ends in goes on as written: a letter does not stand for its
+    // drive. The lines after it show as written: whether one starts a block of its own (a list's
     // next item, a table) or runs on the paragraph only the block's parse can say.
     const lineEnd = rest.indexOf('\n');
     const line = lineEnd < 0 ? rest : rest.slice(0, lineEnd);
@@ -1603,15 +1605,21 @@ export class LiveMarkdownDocument {
     if (!line.trim()) return replacedOnPath(path, level, { ...inner, children: [...children, ...after] });
     // An image's `!` the parse already shows as written: no letter can stand for it, and the rest shows as written too.
     if (text[from - 1] === '!' && rest[0] === '[') return asSource();
+    const pathEnd = windowsPathEnd(text, from);
+    const written = Math.max(0, pathEnd - from);
+    const asPath = written > 0 ? [sourceRun(rest.slice(0, written), at)] : [];
+    const prose = line.slice(written);
+    if (!prose.trim()) return replacedOnPath(path, level, { ...inner, children: [...children, ...asPath, ...after] });
     let slashes = 0;
     while (from - slashes > 0 && text[from - slashes - 1] === '\\') slashes += 1;
-    const lead = slashes % 2 && /\S/.test(rest[0] ?? '') ? 'x\\' : 'x';
-    const paragraph = soleElement(parsedWithin(`${lead}${line}`, start + from - lead.length));
+    const lead = pathEnd < 0 && slashes % 2 && /\S/.test(rest[0] ?? '') ? 'x\\' : 'x';
+    const proseAt = from + written;
+    const paragraph = soleElement(parsedWithin(`${lead}${prose}`, start + proseAt - lead.length));
     const [first, ...others] = paragraph?.tagName === 'p' ? (paragraph.children ?? []) : [];
     if (first?.type !== 'text' || !String(first.value).startsWith('x')) return asSource();
     const kept = withoutFirstCharacter(first);
-    const added = [...(kept ? [kept] : []), ...others].map((part) => shifted(part, at - lead.length));
-    return used(replacedOnPath(path, level, { ...inner, children: [...children, ...added, ...after] }));
+    const added = [...(kept ? [kept] : []), ...others].map((part) => shifted(part, at + written - lead.length));
+    return used(replacedOnPath(path, level, { ...inner, children: [...children, ...asPath, ...added, ...after] }));
   }
 
   /** The parse of `text`, a block's last lines at `at` in the reply, healed as the open block is; null when it cannot be

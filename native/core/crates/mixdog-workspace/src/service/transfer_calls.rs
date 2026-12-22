@@ -391,12 +391,18 @@ impl WorkspaceService {
         }
         let path = s(params, "path")?.to_owned();
         let session = params.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_owned();
-        self.hide_from_device(req, vec![crate::pathguard::absolute_local_path(&path)?]).await?;
+        let requested = crate::pathguard::absolute_local_path(&path)?;
+        let projects: Vec<String> = self.catalog.list().await?.into_iter().map(|project| project.path).collect();
+        // A device asks this for paths a reply names, unasked by the user: Windows would offer the user's sign-in to the
+        // server a stat goes to, so only a share the user added a project on is looked at.
+        if crate::transfer::is_network_path(&requested.to_string_lossy()) && crate::grants::owning_project(&projects, &requested).is_none() {
+            return Err(crate::transfer::not_local());
+        }
+        self.hide_from_device(req, vec![requested]).await?;
         let entry = run_fallible(self.lanes.interactive, &cancel, move || fsops::stat_local(&path)).await?;
         let mut row = json!(entry);
         if !entry.dir {
             let absolute = PathBuf::from(&entry.absolute_path);
-            let projects: Vec<String> = self.catalog.list().await?.into_iter().map(|project| project.path).collect();
             let owner = if session.is_empty() { crate::grants::owning_project(&projects, &absolute) } else { None };
             match owner {
                 Some((project, relative)) => {

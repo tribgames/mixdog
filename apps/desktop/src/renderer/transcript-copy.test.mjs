@@ -202,7 +202,7 @@ test('CopyControl succeeds only when the trusted-sender clipboard-sanitized-writ
 
 test('response footer copy writes the exact response Markdown', async () => {
   const writes = recordClipboard();
-  const text = `**답변**\n\n${SOURCE}\n\n- item`;
+  const text = `**답변**\n\n${SOURCE}\n\n- C:\\Users\\me\\.mixdog\\a.txt and my\\_var`;
   const view = await mountSurface(
     React.createElement(TranscriptRow, {
       item: { kind: 'assistant', id: 'a1', text },

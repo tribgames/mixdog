@@ -3,6 +3,7 @@ import { filePreviewTypeForPath } from '../shared/file-preview';
 import { isOsDocumentExtension, parseLocalFileLocation } from '../shared/local-files';
 import { sessionIdFromLink } from '../shared/session-link';
 import { isLocalMarkdownLink, localMarkdownPath } from './markdown-url';
+import { windowsPathLengthAt, windowsPathSpans } from './markdown-windows-path';
 
 interface SourcePoint {
   line: number;
@@ -32,7 +33,8 @@ const ESCAPE_OR_REFERENCE = /\\[!-/:-@[-`{-~]|&(?:#(?:\d{1,7}|x[\da-f]{1,6})|[\d
  *  sits in `source`. The source between characters holds what the parser
  *  dropped (container markers, indentation, the spaces trimmed at line ends,
  *  line ends a code span turned into spaces); outside code (`code` false) an
- *  escape or a reference decodes, and its characters sit where it starts.
+ *  escape or a reference decodes, and its characters sit where it starts,
+ *  while a Windows path reads as written.
  *  null: `value` does not read off that source. */
 export function sourceOffsets(
   source: string,
@@ -53,6 +55,13 @@ export function sourceOffsets(
     let span = 1;
     for (; at < end && found === -1; at += found === -1 ? 1 : 0) {
       if (!code) {
+        const path = source[at] === '\\' ? Math.min(windowsPathLengthAt(source, at), end - at) : 0;
+        if (path > 0 && value.startsWith(source.slice(at, at + path), index)) {
+          found = at;
+          width = path;
+          span = path;
+          continue;
+        }
         ESCAPE_OR_REFERENCE.lastIndex = at;
         const construct = ESCAPE_OR_REFERENCE.exec(source)?.[0];
         const decoded = construct === undefined ? '' : decodeString(construct);
@@ -67,36 +76,54 @@ export function sourceOffsets(
       if (char === value[index] || (code && value[index] === ' ' && (char === '\n' || char === '\r'))) found = at;
     }
     if (found === -1) return null;
-    for (let part = 0; part < width; part += 1) offsets.push(found);
+    for (let part = 0; part < width; part += 1) offsets.push(width === span ? found + part : found);
     index += width;
     at = found + span;
   }
   return offsets;
 }
 
-function pointAt(source: string, offset: number): SourcePoint {
-  const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
+/** The place of an offset of `source`, for offsets that mostly grow. */
+function pointReader(source: string): (offset: number) => SourcePoint {
   let line = 1;
-  for (let at = source.indexOf('\n'); at !== -1 && at < lineStart; at = source.indexOf('\n', at + 1)) line += 1;
-  return { line, column: offset - lineStart + 1, offset };
+  let lineStart = 0;
+  let lineEnd = source.indexOf('\n');
+  return (offset) => {
+    if (offset < lineStart) {
+      line = 1;
+      lineStart = 0;
+      lineEnd = source.indexOf('\n');
+    }
+    while (lineEnd !== -1 && lineEnd < offset) {
+      line += 1;
+      lineStart = lineEnd + 1;
+      lineEnd = source.indexOf('\n', lineStart);
+    }
+    return { line, column: offset - lineStart + 1, offset };
+  };
 }
 
-/** A text node holding [from, to) of text node `node`'s value, placed at the
+/** Text nodes holding [from, to) of text node `node`'s value, each placed at the
  *  source of those characters (`source`: the markdown parsed; without it, or
  *  for a node with no place, unplaced, as the node was). */
-function textSlice(node: HastLikeNode, from: number, to: number, source: string | undefined): HastLikeNode {
+function textSlicer(node: HastLikeNode, source: string | undefined): (from: number, to: number) => HastLikeNode {
   const value = String(node.value ?? '');
-  const slice: HastLikeNode = { type: 'text', value: value.slice(from, to) };
   const start = node.position?.start.offset;
   const end = node.position?.end?.offset;
-  if (source === undefined || start === undefined || end === undefined || from >= to) return slice;
-  const offsets = sourceOffsets(source, start, end, value, false);
-  if (!offsets) return slice;
-  const sliceEnd = to < value.length ? offsets[to] : end;
-  slice.position = { start: pointAt(source, offsets[from]), end: pointAt(source, sliceEnd) };
-  return slice;
+  const placed = source !== undefined && start !== undefined && end !== undefined;
+  const offsets = placed ? sourceOffsets(source, start, end, value, false) : null;
+  const pointAt = pointReader(source ?? '');
+  return (from, to) => {
+    const slice: HastLikeNode = { type: 'text', value: value.slice(from, to) };
+    if (!offsets || end === undefined || from >= to) return slice;
+    slice.position = { start: pointAt(offsets[from]), end: pointAt(to < value.length ? offsets[to] : end) };
+    return slice;
+  };
 }
 
+function textSlice(node: HastLikeNode, from: number, to: number, source: string | undefined): HastLikeNode {
+  return textSlicer(node, source)(from, to);
+}
 function sourceOf(file: SourceFile | undefined): string | undefined {
   return typeof file?.value === 'string' ? file.value : undefined;
 }
@@ -321,8 +348,20 @@ export const PATH_LINK_CLASS = 'markdown-path-link';
 /** Element standing in for a previewable local image (see markdown-local-image). */
 export const LOCAL_IMAGE_TAG = 'mx-local-image';
 const SEGMENT = '[\\p{L}\\p{N}_.@+-]+';
-const PATH_PREFIX = '(?:[A-Za-z]:[\\\\/]|\\.{1,2}[\\\\/]|[\\\\/](?![\\\\/]))';
+const PATH_PREFIX = '(?:\\.{1,2}[\\\\/]|\\\\{2}(?=[\\p{L}\\p{N}])|[\\\\/](?![\\\\/]))';
+const DRIVE_PREFIX = '[A-Za-z]:[\\\\/]';
+/** A drive path is unambiguous: its names hold what inline code allows them (codeMention), brackets in pairs. */
+const DRIVE_SEGMENT = "(?:[\\p{L}\\p{N}_.@+~&'!-]|\\([^\\s()\\[\\]\\\\/]*\\)|\\[[^\\s()\\[\\]\\\\/]*\\])+";
 const EXTENSION = '\\.[A-Za-z][A-Za-z0-9]{0,11}';
+/** A folder of names like `segment` and its separator; a space in its name as markdown-windows-path reads one. */
+function spacedFolder(segment: string): string {
+  return `(?:${segment}[\\\\/]|${segment}(?<![_~.!']|${EXTENSION}) (?![_~])${segment}\\\\)`;
+}
+const DRIVE_FOLDER = spacedFolder(DRIVE_SEGMENT);
+/** A share's names hold what inline code allows them, brackets in pairs. */
+const SHARE_SEGMENT = `(?:[\\p{L}\\p{N}_.@+-]|\\([\\p{L}\\p{N}_.@+-]*\\))+`;
+const SHARE_PREFIX = `\\\\{2}(?=[\\p{L}\\p{N}])${SEGMENT}\\\\`;
+const SHARE_FOLDER = spacedFolder(SHARE_SEGMENT);
 const LOCATION =
   '(?::(?<line>\\d+)(?::(?<column>\\d+))?(?:-\\d+)?' +
   '|#L(?<hashLine>\\d+)(?:C(?<hashColumn>\\d+))?(?:-L?\\d+(?:C\\d+)?)?)?';
@@ -331,9 +370,12 @@ const LOCATION =
 // is a slash in running text, not a folder.
 const PROSE_PATH = new RegExp(
   `(?<![\\p{L}\\p{N}_./\\\\:@-])(?:` +
-    `(?<file>(?:${PATH_PREFIX}(?:${SEGMENT}[\\\\/])*|(?:${SEGMENT}[\\\\/])+)(?:${SEGMENT})?${EXTENSION})` +
+    `(?<file>(?:${DRIVE_PREFIX}${DRIVE_FOLDER}*(?:${DRIVE_SEGMENT})?` +
+    `|${SHARE_PREFIX}${SHARE_FOLDER}*(?:${SHARE_SEGMENT})?` +
+    `|(?:${PATH_PREFIX}(?:${SEGMENT}[\\\\/])*|(?:${SEGMENT}[\\\\/])+)(?:${SEGMENT})?)${EXTENSION})` +
     `${LOCATION}(?![A-Za-z0-9_/\\\\])` +
-    `|(?<folder>${PATH_PREFIX}?(?:${SEGMENT}[\\\\/])+)(?![\\p{L}\\p{N}_/\\\\]))`,
+    `|(?<folder>(?:${DRIVE_PREFIX}${DRIVE_FOLDER}+|${SHARE_PREFIX}${SHARE_FOLDER}+|${PATH_PREFIX}?(?:${SEGMENT}[\\\\/])+))` +
+    `(?![\\p{L}\\p{N}_/\\\\]))`,
   'gu'
 );
 const CODE_LOCATION = new RegExp(`^(?<path>[\\s\\S]*?)${LOCATION}$`, 'u');
@@ -601,14 +643,37 @@ function skipsPathLinks(node: HastLikeNode): boolean {
   return names.some((name) => /katex|math/.test(name));
 }
 
+/** The PROSE_PATH matches of `text` that name a path. A share's path is one only where it is in inline code, and whole:
+ *  no part of it is a path of its own. */
+function* prosePaths(text: string): Generator<RegExpExecArray> {
+  const shares = text.includes('\\\\') ? windowsPathSpans(text) : [].values();
+  let share = shares.next();
+  let linkedShare = -1;
+  PROSE_PATH.lastIndex = 0;
+  for (let match = PROSE_PATH.exec(text); match; match = PROSE_PATH.exec(text)) {
+    while (!share.done && (share.value[1] <= match.index || text[share.value[0] + 1] !== '\\')) share = shares.next();
+    if (!share.done && share.value[0] <= match.index && share.value[0] !== linkedShare) {
+      const [from, to] = share.value;
+      const path = match.groups?.file || match.groups?.folder || '';
+      const cut = !match.groups?.file && text.slice(PROSE_PATH.lastIndex, to).includes('\\');
+      if (match.index > from || cut || !codeMention(path)) {
+        PROSE_PATH.lastIndex = to;
+        continue;
+      }
+      linkedShare = from;
+    }
+    yield match;
+  }
+}
 /** Text node `node` with its path mentions linked, its pieces placed at
  *  their source (null: none). */
 function linkifyText(node: HastLikeNode, source: string | undefined): HastLikeNode[] | null {
   const value = String(node.value);
   const out: HastLikeNode[] = [];
   let last = 0;
-  PROSE_PATH.lastIndex = 0;
-  for (let match = PROSE_PATH.exec(value); match; match = PROSE_PATH.exec(value)) {
+  let slice: ((from: number, to: number) => HastLikeNode) | undefined;
+  for (const match of prosePaths(value)) {
+    slice ??= textSlicer(node, source);
     const path = match.groups?.file || match.groups?.folder || '';
     let end = match.index + match[0].length;
     let location = matchedLocation(match.groups);
@@ -619,13 +684,12 @@ function linkifyText(node: HastLikeNode, source: string | undefined): HastLikeNo
         end += trailing.consumed;
       }
     }
-    if (match.index > last) out.push(textSlice(node, last, match.index, source));
-    out.push(pathLink(locationHref(path, location), [textSlice(node, match.index, end, source)]));
+    if (match.index > last) out.push(slice(last, match.index));
+    out.push(pathLink(locationHref(path, location), [slice(match.index, end)]));
     last = end;
-    PROSE_PATH.lastIndex = end;
   }
-  if (!out.length) return null;
-  if (last < value.length) out.push(textSlice(node, last, value.length, source));
+  if (!slice) return null;
+  if (last < value.length) out.push(slice(last, value.length));
   return out;
 }
 
@@ -693,8 +757,7 @@ export function linkedLocalPaths(markdown: string): string[] {
       if (mention) add(mention.path);
       return ' ';
     });
-  PROSE_PATH.lastIndex = 0;
-  for (let match = PROSE_PATH.exec(text); match; match = PROSE_PATH.exec(text)) {
+  for (const match of prosePaths(text)) {
     if (match.groups?.file) add(match.groups.file);
   }
   return [...found];

@@ -15,11 +15,18 @@ import { SELECTED_FILE_GRANT_UNAVAILABLE } from '../shared/file-error-codes';
 // Project described with grant gets a token; a chat link (grant false) gets none.
 function fakeGrants() {
   const granted = new Map();
+  const described = [];
   return {
+    described,
     async describe(paths, grant) {
+      described.push(...paths);
       const rows = [];
       for (const path of paths) {
         const absolutePath = resolve(path);
+        if (/^[\\/]{2}/.test(path)) {
+          rows.push({ absolutePath, name: basename(absolutePath), dir: true, size: 0 });
+          continue;
+        }
         const info = await stat(absolutePath);
         const row = {
           absolutePath,
@@ -124,6 +131,7 @@ async function fixture(t) {
   t.after(remove);
   const event = { sender: webContents, senderFrame: mainFrame };
   return {
+    described: grants.described,
     directory,
     project,
     opened,
@@ -215,3 +223,25 @@ test('a launch offered for any file type opens a picture without asking', async 
   assert.deepEqual(f.opened, [await realpath(picture)]);
 });
 
+test('a chat link to a server is described only for the user opening it', async (t) => {
+  const f = await fixture(t);
+  const describe = async (...args) => {
+    const reply = await f.handlers.get(DESKTOP_IPC.resolveLocalPaths)(f.event, ...args);
+    const error = ipcErrorFromEnvelope(reply);
+    if (error) throw error;
+    return reply;
+  };
+  for (const path of [
+    '\\\\evil\\share\\a.txt',
+    '//evil/share/a.txt',
+    '/\\evil/share/a.txt',
+    ' \\\\evil\\share\\a.txt',
+  ]) {
+    await assert.rejects(describe([path], undefined, { chatLink: true }), undefined, path);
+    await assert.rejects(describe([join(f.directory), path], undefined, { chatLink: true }), undefined, path);
+  }
+  assert.deepEqual(f.described, [], 'the core was never asked');
+  await describe(['//evil/share/a'], undefined, { chatLink: true, allowNetwork: true });
+  await describe(['//evil/share/a']);
+  assert.deepEqual(f.described, ['//evil/share/a', '//evil/share/a']);
+});

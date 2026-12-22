@@ -1559,12 +1559,12 @@ impl Drop for Reporting<'_> {
     }
 }
 
-fn not_local() -> WsError {
+pub(crate) fn not_local() -> WsError {
     download("file-download:not-a-file", "Only files on this PC can be downloaded.")
 }
 
 /// Node's `NETWORK_PATH` (`/^[\\/]{2}/`): a UNC path, however its separators are written.
-fn is_network_path(text: &str) -> bool {
+pub(crate) fn is_network_path(text: &str) -> bool {
     let mut leading = text.chars();
     matches!((leading.next(), leading.next()), (Some('/' | '\\'), Some('/' | '\\')))
 }

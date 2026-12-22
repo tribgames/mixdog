@@ -341,14 +341,11 @@ impl mixdog_core_api::state::CatalogObserver for GrantStore {
 
 /// `owningProject`: the deepest registered project that contains the file, and the file's path in it with `/`.
 pub fn owning_project<'a>(projects: &'a [String], file: &Path) -> Option<(&'a str, String)> {
-    let target = comparable(file);
-    let separator = std::path::MAIN_SEPARATOR;
     projects
         .iter()
         .filter_map(|project| {
             let root = lexical(&std::path::absolute(project).ok()?);
-            let prefix = comparable(&root);
-            (target.starts_with(&format!("{prefix}{separator}")) || target == prefix).then_some((project.as_str(), root))
+            crate::pathguard::is_within(&root, file).then_some((project.as_str(), root))
         })
         .max_by_key(|(_, root)| root.as_os_str().len())
         .map(|(project, root)| {

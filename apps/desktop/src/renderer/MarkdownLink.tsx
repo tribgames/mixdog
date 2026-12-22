@@ -5,7 +5,7 @@ import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { observeFileLinkFit } from './markdown-file-link-fit';
 import { localPathMentionHref, PATH_LINK_CLASS } from './markdown-plugins';
-import { isLocalMarkdownLink, localMarkdownPath, projectRelativeFilePath } from './markdown-url';
+import { isLocalMarkdownLink, isNetworkPath, localMarkdownPath, projectRelativeFilePath } from './markdown-url';
 import { cancelEditorPanePrefetch, prefetchEditorPane, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { resolveLocalLinkForOpen, verifyLocalLink, type ResolvedLocalLink } from './local-link-resolver';
 import { isLocalWebPage, localLinkKind, parseLocalFileLocation } from '../shared/local-files';
@@ -137,6 +137,8 @@ function displayPath(project: string, rel: string, suffix: string): string {
 interface LocalLinkTarget {
   /** False for web URLs, anchors and unsupported schemes. */
   local: boolean;
+  /** On a server: nothing looks it up before the user opens it. */
+  network: boolean;
   /** True only after an automatic mention's resolved target has been statted. */
   verified: boolean;
   /** True once an automatic mention's verification has failed. */
@@ -329,6 +331,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   const local = isLocalMarkdownLink(target);
   const authored = parseLocalFileLocation(target);
   const location = local ? { ...authored, path: documentRelativePath(documentDir, authored.path) } : authored;
+  const network = local && isNetworkPath(location.path);
   const kind = localLinkKind(location.path);
   const rel = local ? projectRelativeFilePath(projectPath, location.path) : null;
   // Only a relative mention without folders is a bare name; `C:/work/a.docx`
@@ -339,7 +342,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   const columnSuffix = location.column ? `:${location.column}` : '';
   const suffix = location.line ? `:${location.line}${columnSuffix}` : '';
   const { resolvedTitle, resolvedTarget, adoptResolved, verified, missing, missingReason } = useLinkVerification({
-    verify,
+    verify: verify && !network,
     local,
     projectPath,
     path: location.path,
@@ -352,7 +355,10 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       .replace(/[\\/]+$/, '')
       .split(/[\\/]/)
       .at(-1) || location.path) + (kind === 'folder' ? '/' : '');
-  const title = resolvedTitle || (rel && !bare && projectPath ? displayPath(projectPath, rel, suffix) : undefined);
+  const title =
+    resolvedTitle ||
+    (network ? `${location.path}${suffix}` : undefined) ||
+    (rel && !bare && projectPath ? displayPath(projectPath, rel, suffix) : undefined);
   const downloadable = local && kind !== 'folder';
   const downloadSupport = useFileDownloadSupport(local && isRemoteHostRenderer());
   const downloadBlocked = fileDownloadBlockedReason(downloadSupport);
@@ -393,7 +399,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   };
   // Hover or keyboard focus on a document link: start its conversion now so
   // the click finds the pages ready. Errors are the click's to report.
-  const documentTarget = local && kind === 'file' && Boolean(documentPreviewFormatForPath(location.path));
+  const documentTarget = local && !network && kind === 'file' && Boolean(documentPreviewFormatForPath(location.path));
   const prefetchDocument = documentTarget
     ? () => {
         resolveTarget()
@@ -529,7 +535,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   const revealTitle = local
     ? () => {
         if (editorTarget) scheduleEditorPanePrefetch();
-        if (resolvedTitle) return;
+        if (resolvedTitle || network) return;
         resolveTarget().catch(() => {});
       }
     : undefined;
@@ -574,6 +580,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     downloadBlocked,
     webPage,
     local,
+    network,
     verified,
     missing,
     missingReason,
@@ -748,7 +755,7 @@ export function MarkdownLink({
   const mentionClass = [linkClass, MENTION_CLASS].filter(Boolean).join(' ');
   // A mention still being verified, or whose lookup failed, is plain text:
   // the same children as the verified link, with no ink, underline or click.
-  if (verify && mention && !link.verified) {
+  if (verify && mention && !link.verified && !link.network) {
     // A paired phone has no hover for the reason (a secret, a missing file):
     // a tap says it instead.
     const explain =

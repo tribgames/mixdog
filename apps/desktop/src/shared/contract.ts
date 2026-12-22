@@ -493,11 +493,14 @@ export interface DesktopApi {
    *  only when an assistant reply links it: in `sessionId`'s transcript when
    *  given, otherwise in a conversation this device currently views.
    *  On the desktop `chatLink` describes a chat link's path: a file outside
-   *  every Project is addressed in its own folder with no one-off grant. */
+   *  every Project is addressed in its own folder with no one-off grant. A
+   *  chat link to a server (`\\host\share\…`) is refused without
+   *  `allowNetwork`: the user opens it, or the conversation's own folder is
+   *  there. */
   resolveLocalPaths?(
     paths: string[],
     sessionId?: string,
-    options?: { chatLink?: boolean }
+    options?: { chatLink?: boolean; allowNetwork?: boolean }
   ): Promise<DesktopLocalPathEntry[]>;
   /** Remote surfaces only: downloads of host files to this device
    *  (shared/file-downloads.ts). Absent on the desktop app. */

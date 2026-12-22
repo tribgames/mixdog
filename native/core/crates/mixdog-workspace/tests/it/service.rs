@@ -224,6 +224,43 @@ async fn a_path_outside_every_project_is_minted_a_one_file_grant_and_one_inside_
     assert!(attachment["accessToken"].is_string());
 }
 
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_on_a_server_no_project_is_on_is_refused_before_it_is_looked_at() {
+    let (env, _outside) = granted_env("granted-network");
+    for path in [r"\\mixdog-test.invalid\share\a.txt", "//mixdog-test.invalid/share/a.txt", r"\\?\UNC\mixdog-test.invalid\share\a.txt"] {
+        let refused = call(&env, "transfer/grant/mint", json!({ "path": path })).await;
+        assert!(matches!(&refused, Err(CoreError::DomainError { code, .. }) if code.as_deref() == Some("file-download:not-a-file")), "{path}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_file_is_owned_by_the_deepest_project_even_one_at_a_share_or_drive_root() {
+    let owned = |projects: &[&str], file: &str| {
+        let projects: Vec<String> = projects.iter().map(|project| (*project).to_owned()).collect();
+        mixdog_workspace::grants::owning_project(&projects, Path::new(file)).map(|(project, relative)| (project.to_owned(), relative))
+    };
+    let cases: &[(&[&str], &str, Option<(&str, &str)>)] = if cfg!(windows) {
+        &[
+            (&[r"\\nas\share"], r"\\nas\share\docs\a.txt", Some((r"\\nas\share", "docs/a.txt"))),
+            (&[r"\\nas\share\"], r"\\NAS\Share\a.txt", Some((r"\\nas\share\", "a.txt"))),
+            (&[r"\\nas\share"], r"\\nas\share2\a.txt", None),
+            (&[r"\\nas\share"], r"\\nas2\share\a.txt", None),
+            (&[r"\\wsl.localhost\Ubuntu"], r"\\wsl.localhost\Ubuntu\home\a.txt", Some((r"\\wsl.localhost\Ubuntu", "home/a.txt"))),
+            (&[r"\\nas\share", r"\\nas\share\docs"], r"\\nas\share\docs\a.txt", Some((r"\\nas\share\docs", "a.txt"))),
+            (&[r"C:\"], r"C:\docs\a.txt", Some((r"C:\", "docs/a.txt"))),
+            (&[r"C:\"], r"c:\a.txt", Some((r"C:\", "a.txt"))),
+            (&[r"C:\"], r"D:\a.txt", None),
+            (&[r"D:\work"], r"D:\work2\a.txt", None),
+        ]
+    } else {
+        &[(&["/"], "/docs/a.txt", Some(("/", "docs/a.txt"))), (&["/work"], "/work2/a.txt", None), (&["/", "/work"], "/work/a.txt", Some(("/work", "a.txt")))]
+    };
+    for (projects, file, owner) in cases {
+        assert_eq!(owned(projects, file), owner.map(|(project, relative)| (project.to_owned(), relative.to_owned())), "{projects:?} {file}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_granted_file_is_begun_and_read_by_range() {
     let (env, outside) = granted_env("granted-outside");
