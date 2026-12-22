@@ -84,7 +84,7 @@ impl ReadWindows {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let mut meta = answer.clone();
-        meta.as_object_mut().expect("a file's reply is an object").remove("content");
+        meta.as_object_mut().expect("a file's reply is an object").shift_remove("content");
         answer["nextChar"] = json!(max);
         answer["readId"] = json!(id);
         answer["totalChars"] = json!(total);
