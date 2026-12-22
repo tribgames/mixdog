@@ -77,14 +77,18 @@ test('a change made elsewhere shows on the next open, after the cached first fra
 });
 
 test('while open, an announced setup change re-reads; after it closes, none does', async () => {
+  // A module the store imports listens on the window for good.
+  const others = new Set(setupListeners);
   const stop = store.watchWorktreeSettings();
   await settle();
   host = { ...host, autoCleanup: !host.autoCleanup };
-  for (const listener of [...setupListeners]) listener();
+  const watching = [...setupListeners].filter((listener) => !others.has(listener));
+  assert.ok(watching.length > 0);
+  for (const listener of watching) listener();
   await settle();
   assert.equal(store.peekWorktreeSettings().autoCleanup, host.autoCleanup);
   stop();
-  assert.equal(setupListeners.size, 0);
+  assert.deepEqual([...setupListeners], [...others]);
 });
 
 test('a change announced during a read is read again, not lost', async () => {
