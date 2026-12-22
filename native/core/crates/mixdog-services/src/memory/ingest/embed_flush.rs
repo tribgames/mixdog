@@ -158,6 +158,7 @@ pub struct RawEmbedFlush {
     making: mixdog_rt::KeyedGate,
     /// Held by the one request for vectors that is with the model, until a host it ended may be replaced: a text that ends the host takes no other
     /// text with it, and a search's query finds at most one text ahead of it.
+    #[allow(clippy::disallowed_types, reason = "one request is with the model at a time, held across its answer")]
     model_turn: tokio::sync::Mutex<()>,
     /// Rows the model failed at while it answered another text. Once can be the machine's doing (a host ended from outside, a timeout across a sleep);
     /// at the second failure the text is at fault.
@@ -308,7 +309,7 @@ impl RawEmbedFlush {
             pruned_at: Mutex::new(0),
             cache_max_rows: resolve_cache_max_rows(std::env::var("MIXDOG_EMBED_CACHE_MAX_ROWS").ok().as_deref()),
             making: mixdog_rt::KeyedGate::new(),
-            model_turn: tokio::sync::Mutex::default(),
+            model_turn: Default::default(),
             failed_once: Mutex::default(),
             #[cfg(test)]
             calls: Mutex::new(Vec::new()),

@@ -378,8 +378,8 @@ const CONVERSION_ATTRIBUTES: [&str; 6] = ["text", "crlf", "eol", "ident", "filte
 fn unspecified_paths(listing: &[u8]) -> HashSet<String> {
     let fields: Vec<&[u8]> = listing.split(|b| *b == 0).collect();
     let mut unspecified: HashSet<String> = HashSet::new();
-    for path in fields.chunks_exact(3 * CONVERSION_ATTRIBUTES.len()) {
-        let plain = path.chunks_exact(3).all(|field| field[0] == path[0] && field[2] == b"unspecified");
+    for path in fields.as_chunks::<{ 3 * CONVERSION_ATTRIBUTES.len() }>().0 {
+        let plain = path.as_chunks::<3>().0.iter().all(|field| field[0] == path[0] && field[2] == b"unspecified");
         if plain && let Ok(path) = std::str::from_utf8(path[0]) {
             unspecified.insert(path.to_owned());
         }

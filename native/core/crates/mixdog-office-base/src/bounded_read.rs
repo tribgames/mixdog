@@ -93,7 +93,7 @@ pub fn detect_text_codec(bytes: &[u8], partial: bool) -> TextCodec {
     if nul_even == 0 && nul_odd == 0 {
         return certain(Encoding::Utf8, 0);
     }
-    if bytes.len() < UTF16_MIN_EVIDENCE_BYTES || bytes.len() % 2 != 0 {
+    if bytes.len() < UTF16_MIN_EVIDENCE_BYTES || !bytes.len().is_multiple_of(2) {
         return undecidable;
     }
     let even_slots = bytes.len().div_ceil(2) as f64;
@@ -257,7 +257,7 @@ pub fn read_bounded_file<P: ReadProof>(
     if opts.classify_only {
         return Ok(BoundedRead::Classified { meta, size: total });
     }
-    if let Some(budget) = budget.as_deref_mut() {
+    if let Some(budget) = budget {
         if total > budget.remaining {
             return Ok(omitted(OmitReason::Budget, total));
         }

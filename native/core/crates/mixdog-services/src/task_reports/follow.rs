@@ -10,7 +10,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use serde_json::Value;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -119,12 +118,13 @@ pub struct Follow {
     settle: Duration,
     poll: Duration,
     state: Mutex<State>,
-    rows: AsyncMutex<ChainRows>,
+    #[allow(clippy::disallowed_types, reason = "one reader of this task's record at a time, held across that read")]
+    rows: tokio::sync::Mutex<ChainRows>,
 }
 
 impl Follow {
     pub fn new(host: Arc<dyn FollowHost>, args: FollowArgs, settle: Duration, poll: Duration) -> Arc<Self> {
-        let rows = AsyncMutex::new(ChainRows::new(&args.run_id));
+        let rows = ChainRows::new(&args.run_id).into();
         Arc::new(Self { host, args, settle, poll, state: Mutex::default(), rows })
     }
 

@@ -124,6 +124,7 @@ struct Rearm {
     /// The session could not be loaded after the restart.
     unloadable: bool,
     state: Mutex<State>,
+    #[allow(clippy::disallowed_types, reason = "see Follow::rows")]
     rows: tokio::sync::Mutex<ChainRows>,
 }
 
@@ -394,7 +395,7 @@ pub async fn rearm_task_watch(host: Arc<dyn RearmHost>, watch: &Value, quiet: bo
         host,
         watch,
         quiet,
-        rows: tokio::sync::Mutex::new(ChainRows::new(&turn_id)),
+        rows: ChainRows::new(&turn_id).into(),
         turn_id,
         unloadable: loaded.is_err(),
         runtime: loaded.unwrap_or_default(),
