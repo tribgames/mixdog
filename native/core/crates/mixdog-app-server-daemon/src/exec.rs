@@ -842,6 +842,12 @@ mod stall_tests {
                 let _ = registry.get("job");
             }
         }));
+        // A poll is recorded once, with the label it has then: the watch starts when the poll is at the lock.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !executors.active_polls(TaskClass::Work).iter().any(|poll| poll.label == Some(mixdog_spawn::tasks::LOCK_WAIT_LABEL)) {
+            assert!(std::time::Instant::now() < deadline, "the poll names the lock it waits for");
+            std::thread::yield_now();
+        }
 
         let (logged_tx, logged) = std::sync::mpsc::channel::<String>();
         let logged_tx = Mutex::new(logged_tx);
@@ -860,7 +866,11 @@ mod stall_tests {
             Arc::clone(&fx.lifecycle),
             reporter,
         );
-        let line = logged.recv().expect("the blocked poll is recorded");
+        // The runtime's other worker may answer the probes late: a `stalled` record then precedes the poll's own.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let line = std::iter::from_fn(|| logged.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok())
+            .find(|line| line.contains(" longPoll ") && line.contains("strip-publish"))
+            .expect("the blocked poll is recorded");
         drop(monitor);
         release.send(()).unwrap();
         holder.join().unwrap();

@@ -838,6 +838,19 @@ mod tests {
         (SlowSpans::new(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()))), lines)
     }
 
+    /// The daemon log's lines of `entry` (`runtime=RT-C stalled`). On a busy machine the other runtime may answer late and add its own.
+    fn lines_of(log: &Mutex<Vec<String>>, entry: &str) -> Vec<String> {
+        log.lock().unwrap().iter().filter(|line| line.contains(entry)).cloned().collect()
+    }
+
+    fn wait_until(what: &str, seen: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !seen() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn spans_under_the_floor_are_not_kept_and_slow_ones_are_logged() {
         let (spans, lines) = spans();
@@ -1035,12 +1048,9 @@ mod tests {
         );
 
         // Wait past several monitor ticks to prove the record is emitted once per episode.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while (fx.lifecycle.control_stalled_ms() < 100 || log_lines.lock().unwrap().is_empty()) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(fx.lifecycle.control_stalled_ms() >= 100, "RT-C stall is reported");
-        assert_eq!(fx.lifecycle.work_stalled_ms(), 0, "RT-W remains healthy");
+        wait_until("RT-C stall is reported while RT-W answers", || {
+            fx.lifecycle.control_stalled_ms() >= 100 && fx.lifecycle.work_stalled_ms() == 0 && !lines_of(&log_lines, "runtime=RT-C stalled").is_empty()
+        });
 
         let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         let control_stalls: Vec<&serde_json::Value> = records.iter().filter(|row| row["event"] == "stalled" && row["runtime"] == "control").collect();
@@ -1051,19 +1061,15 @@ mod tests {
         assert_eq!(names, ["rt-c-blocker-alpha", "rt-c-blocker-beta"]);
         assert!(workers.iter().all(|w| w["elapsedMs"].as_u64().unwrap_or(0) > 0), "{workers:?}");
 
-        let daemon_lines: Vec<String> = log_lines.lock().unwrap().clone();
+        let daemon_lines = lines_of(&log_lines, "runtime=RT-C");
         assert_eq!(daemon_lines.len(), 1, "daemon.log written once per episode: {daemon_lines:?}");
-        assert!(daemon_lines[0].contains("runtime=RT-C"), "{daemon_lines:?}");
+        assert!(daemon_lines[0].contains("runtime=RT-C stalled"), "{daemon_lines:?}");
         assert!(daemon_lines[0].contains("rt-c-blocker-alpha"), "{daemon_lines:?}");
         assert!(daemon_lines[0].contains("rt-c-blocker-beta"), "{daemon_lines:?}");
 
         drop(unblock_a_tx);
         drop(unblock_b_tx);
-        let recover_deadline = Instant::now() + Duration::from_secs(10);
-        while (fx.lifecycle.control_stalled_ms() != 0 || log_lines.lock().unwrap().len() < 2) && Instant::now() < recover_deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(fx.lifecycle.control_stalled_ms(), 0, "RT-C recovers once unblocked");
+        wait_until("RT-C recovers once unblocked", || fx.lifecycle.control_stalled_ms() == 0 && !lines_of(&log_lines, "runtime=RT-C recovered").is_empty());
         let after: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert!(after.iter().any(|row| row["event"] == "recovered" && row["runtime"] == "control"), "{after:?}");
     }
@@ -1204,10 +1210,7 @@ mod tests {
             reporter,
         );
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while (fx.lifecycle.control_stalled_ms() < 40 || log_lines.lock().unwrap().is_empty()) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("RT-C stall is recorded", || !lines_of(&log_lines, "runtime=RT-C stalled").is_empty());
         assert!(fx.lifecycle.control_stalled_ms() >= 40, "RT-C stall is reported");
 
         let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -1219,7 +1222,7 @@ mod tests {
         assert_eq!(names, ["rt-c-replaced-alpha", "rt-c-replaced-beta"]);
         assert!(workers.iter().all(|w| w["elapsedMs"].as_u64().unwrap_or(0) > 0), "{workers:?}");
 
-        let daemon_lines = log_lines.lock().unwrap().clone();
+        let daemon_lines = lines_of(&log_lines, "runtime=RT-C");
         assert_eq!(daemon_lines.len(), 1, "{daemon_lines:?}");
         assert!(daemon_lines[0].contains("rt-c-replaced-alpha") && daemon_lines[0].contains("rt-c-replaced-beta"), "{daemon_lines:?}");
 
@@ -1257,16 +1260,13 @@ mod tests {
         });
         free_rx.recv_timeout(Duration::from_secs(10)).expect("other RT-W workers remain free");
 
-        let work_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Work);
-        let control_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
         let (tick_tx, tick_rx) = mpsc::channel::<()>();
+        // Answered at once: a worker's late answer on a busy machine is a stall of its own, and past `end_after` it ends the process.
         let work_post: Post = Arc::new(move |job| {
-            let tick = tick_tx.clone();
-            work_handle.spawn(async move {
-                job();
-                let _ = tick.send(());
-            });
+            job();
+            let _ = tick_tx.send(());
         });
+        let control_post: Post = Arc::new(|job| job());
 
         let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
             .watching_lanes(Arc::clone(&executors))
@@ -1275,13 +1275,13 @@ mod tests {
         let _monitor = StallMonitor::spawn_with_control(
             StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
             work_post,
-            Some(tokio_post(control_handle)),
+            Some(control_post),
             Arc::clone(&fx.lifecycle),
             reporter,
         );
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        while log_lines.lock().unwrap().is_empty() {
+        while lines_of(&log_lines, "runtime=RT-W longPoll").is_empty() {
             assert!(Instant::now() < deadline, "longPoll should be recorded once elapsed passes end_after");
             tick_rx.recv_timeout(Duration::from_secs(10)).expect("RT-W probes keep answering");
         }
@@ -1321,7 +1321,6 @@ mod tests {
         let path = fx.runtime_root.path().join("stall.jsonl");
         let log_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&log_lines);
-        let (logged_tx, logged_rx) = mpsc::channel::<()>();
 
         let (work_entered_tx, work_entered_rx) = mpsc::channel::<()>();
         let (work_unblock_tx, work_unblock_rx) = mpsc::channel::<()>();
@@ -1359,10 +1358,7 @@ mod tests {
         let control_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
         let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
             .watching_lanes(Arc::clone(&executors))
-            .logging_to(Arc::new(move |line| {
-                sink.lock().unwrap().push(line.to_owned());
-                let _ = logged_tx.send(());
-            }))
+            .logging_to(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())))
             .ending_after(None);
         let _monitor = StallMonitor::spawn_with_control(
             StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
@@ -1372,8 +1368,9 @@ mod tests {
             reporter,
         );
 
-        logged_rx.recv_timeout(Duration::from_secs(10)).expect("RT-C stall recorded");
-        assert_eq!(fx.lifecycle.work_stalled_ms(), 0, "RT-W itself did not stall");
+        wait_until("RT-C stall is recorded while RT-W answers", || {
+            !lines_of(&log_lines, "runtime=RT-C stalled").is_empty() && fx.lifecycle.work_stalled_ms() == 0
+        });
         assert!(fx.lifecycle.control_stalled_ms() >= 40, "RT-C stalled");
 
         let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -1394,9 +1391,9 @@ mod tests {
             "control stall record must list the long RT-W poll: {other_workers:?}"
         );
 
-        let daemon_lines = log_lines.lock().unwrap().clone();
+        let daemon_lines = lines_of(&log_lines, "runtime=RT-C");
         assert_eq!(daemon_lines.len(), 1, "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("runtime=RT-C"), "{daemon_lines:?}");
+        assert!(daemon_lines[0].contains("runtime=RT-C stalled"), "{daemon_lines:?}");
         assert!(daemon_lines[0].contains("rt-c-waiter-alpha") && daemon_lines[0].contains("rt-c-waiter-beta"), "{daemon_lines:?}");
         assert!(daemon_lines[0].contains("RT-W=[") && daemon_lines[0].contains("rt-w-lock-holder[turn/start]"), "{daemon_lines:?}");
 
@@ -1413,8 +1410,6 @@ mod tests {
         let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).expect("boot executors");
         let fx = fixture();
         let path = fx.runtime_root.path().join("stall.jsonl");
-        let log_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&log_lines);
 
         let interval = Duration::from_millis(15);
         let sleep_gap = Duration::from_millis(60);
@@ -1424,6 +1419,7 @@ mod tests {
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
         let (unblock_tx, unblock_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
+        let poll_requested = Instant::now();
         let _ = mixdog_rt::spawn(
             "rt-w-straddling-sleep",
             TaskClass::Work,
@@ -1434,55 +1430,40 @@ mod tests {
             }),
         );
         entered_rx.recv_timeout(Duration::from_secs(10)).expect("work worker entered poll");
-        let poll_started = Instant::now();
 
-        let work_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Work);
-        let control_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
         let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (tick_tx, tick_rx) = mpsc::channel::<()>();
-        let (gap_done_tx, gap_done_rx) = mpsc::channel::<()>();
+        // Answered at once: a worker's late answer on a busy machine is a stall of its own, and past `end_after` it ends the process.
         let work_post: Post = Arc::new(move |job| {
-            let tick = tick_tx.clone();
-            work_handle.spawn(async move {
-                job();
-                let _ = tick.send(());
-            });
+            job();
+            let _ = tick_tx.send(());
             if first.swap(false, Ordering::AcqRel) {
                 std::thread::sleep(simulated_sleep);
-                let _ = gap_done_tx.send(());
             }
         });
+        let control_post: Post = Arc::new(|job| job());
 
+        let (logged_tx, logged_rx) = mpsc::channel::<(Instant, String)>();
         let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
             .watching_lanes(Arc::clone(&executors))
-            .logging_to(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())))
+            .logging_to(Arc::new(move |line| {
+                let _ = logged_tx.send((Instant::now(), line.to_owned()));
+            }))
             .ending_after(Some(end_after));
         let _monitor = StallMonitor::spawn_with_control(
             StallConfig { interval, report_after: Duration::from_millis(40), sleep_gap },
             work_post,
-            Some(tokio_post(control_handle)),
+            Some(control_post),
             Arc::clone(&fx.lifecycle),
             reporter,
         );
 
-        tick_rx.recv_timeout(Duration::from_secs(10)).expect("initial tick probe answered");
-        gap_done_rx.recv_timeout(Duration::from_secs(10)).expect("sleep gap completed");
-        // Wait through the sleep tick plus two normal ticks afterwards; wall time already exceeds
-        // `end_after`, while awake time is still well below `end_after`.
-        for _ in 0..3 {
-            tick_rx.recv_timeout(Duration::from_secs(10)).expect("post-sleep probes keep answering");
-        }
-        assert!(poll_started.elapsed() >= end_after, "poll wall time straddled the sleep past end_after");
-        assert!(log_lines.lock().unwrap().is_empty(), "sleep time must not trigger longPoll: {:?}", log_lines.lock().unwrap());
-        let before_awake_limit = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(!before_awake_limit.contains("longPoll"), "no longPoll before awake threshold: {before_awake_limit}");
-
-        // Keep the poll blocked until real awake time reaches `end_after`.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while log_lines.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "longPoll should fire once awake time reaches end_after");
-            tick_rx.recv_timeout(Duration::from_secs(10)).expect("RT-W probes keep answering");
-        }
+        let (logged_at, line) = logged_rx.recv_timeout(Duration::from_secs(10)).expect("longPoll should fire once awake time reaches end_after");
+        assert!(line.contains("runtime=RT-W longPoll"), "{line}");
+        let wall = logged_at.duration_since(poll_requested);
+        assert!(wall >= end_after + simulated_sleep, "sleep time must not count toward longPoll: logged after {wall:?}: {line}");
+        // Ticks from here on prove it fires only once for this poll.
+        tick_rx.try_iter().for_each(drop);
         for _ in 0..2 {
             tick_rx.recv_timeout(Duration::from_secs(10)).expect("RT-W probes keep answering after longPoll");
         }

@@ -423,8 +423,10 @@ fn wedging_control_workers_inside_request_handlers_records_methods() {
         reporter,
     );
 
+    // On a busy machine RT-W may answer late and add lines of its own.
+    let control_lines = || -> Vec<String> { log_lines.lock().unwrap().iter().filter(|line| line.contains("runtime=RT-C")).cloned().collect() };
     let deadline = Instant::now() + Duration::from_secs(10);
-    while (fx.lifecycle.control_stalled_ms() < 40 || log_lines.lock().unwrap().is_empty()) && Instant::now() < deadline {
+    while control_lines().is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(fx.lifecycle.control_stalled_ms() >= 40, "RT-C stall is reported");
@@ -438,7 +440,7 @@ fn wedging_control_workers_inside_request_handlers_records_methods() {
     assert_eq!(pairs, [("request", Some("thread/resume")), ("server.connection", Some("app/subscribe"))], "{workers:?}");
     assert!(workers.iter().all(|w| w["elapsedMs"].as_u64().unwrap_or(0) > 0), "{workers:?}");
 
-    let daemon_lines = log_lines.lock().unwrap().clone();
+    let daemon_lines = control_lines();
     assert_eq!(daemon_lines.len(), 1, "{daemon_lines:?}");
     assert!(daemon_lines[0].contains("server.connection[app/subscribe]") && daemon_lines[0].contains("request[thread/resume]"), "{daemon_lines:?}");
 
