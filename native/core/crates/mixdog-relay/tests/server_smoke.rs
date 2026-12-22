@@ -241,7 +241,7 @@ async fn a_sigterm_saves_when_a_phone_was_last_seen_and_ends_the_process_in_orde
     });
     testkit::write(&devices, serde_json::json!({ device.as_str(): row }).to_string());
 
-    let mut relay = tokio::process::Command::new(env!("CARGO_BIN_EXE_mixdog-relay"))
+    let mut relay = tokio::process::Command::new(mixdog_testkit::bin_exe!("mixdog-relay"))
         .env("PORT", "0")
         .env("DATA_DIR", &data)
         .env_remove("RENDERER_DIR")
