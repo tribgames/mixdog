@@ -157,6 +157,9 @@ async function leaveRevealing(p, after, { frames = 6, back = 0 } = {}) {
   await leftStreaming(p, []);
   await p.act((after) => {
     for (const id of after) window.rig.core.seed(id, 3);
+    // The gap between `first` and `more` sets how long `more` takes to show (use-transcript-text-reveal.ts revealLag),
+    // at most 1.2 s. It is that long here on every runner: after a short one all of `more` may show before A is back.
+    window.rig.advance(1_200);
   }, after);
   return p.run(
     async (painted, more, away, key, whole, frames, back) => {
