@@ -5406,6 +5406,7 @@
     "method": "projectFs/previewFile",
     "params": {
       "accessToken": "accessToken-1",
+      "page": {},
       "rel": "rel-1",
       "root": "root-1"
     },

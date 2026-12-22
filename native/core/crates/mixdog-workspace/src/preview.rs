@@ -8,6 +8,7 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::path::Path;
+use std::path::PathBuf;
 
 use base64::Engine;
 use serde_json::Value;
@@ -61,14 +62,20 @@ pub fn preview_file(root: &Path, rel: &str) -> WsResult<Value> {
     Ok(json!({ "kind": kind, "mime": mime, "mtimeMs": mtime_ms(&meta), "size": meta.len() }))
 }
 
-/// `readPreviewRange`: up to `length` bytes of the file from `offset`, base64, with the file's size and time.
-pub fn preview_range(root: &Path, rel: &str, offset: u64, length: u64) -> WsResult<Value> {
+/// The file a preview's read of `rel` under `root` may serve, and its type, or the refusal.
+pub(crate) fn previewed(root: &Path, rel: &str) -> WsResult<(PathBuf, &'static str)> {
     let absolute = project_entry_path(root, rel)?;
     let mime = match file_preview_type(&absolute) {
         Some((_, mime)) => mime,
         // A preview's path must also start with `root` exactly as written, not only case-folded.
         None => page_asset_type(root, &absolute, None).filter(|_| absolute.strip_prefix(root).is_ok()).ok_or_else(|| WsError::plain(UNSUPPORTED))?,
     };
+    Ok((absolute, mime))
+}
+
+/// `readPreviewRange`: up to `length` bytes of the file from `offset`, base64, with the file's size and time.
+pub fn preview_range(root: &Path, rel: &str, offset: u64, length: u64) -> WsResult<Value> {
+    let (absolute, mime) = previewed(root, rel)?;
     let mut opened = open_authorized_ro(&absolute, root)?;
     read_window(&mut opened.file, &absolute, mime, offset, length)
 }

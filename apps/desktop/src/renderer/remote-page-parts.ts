@@ -1,6 +1,6 @@
 import { t } from './i18n';
 import { translateRangeError } from './page-fetch-bridge';
-import type { RemotePageCache, RemotePageText } from './remote-page-cache';
+import type { RemotePageCache, RemotePageParts } from './remote-page-cache';
 import {
   bytesFromBase64,
   type Call,
@@ -16,13 +16,82 @@ const NEIGHBOUR_GAP_BYTES = 64 * 1024;
 
 const decoder = new TextDecoder();
 
-/** The large inline data the host left out of a page's text (`RemotePageText`), read from the page's file at `rel` as long
+const changed = (): Error => new RemoteFileChangedError(t('This file changed while it was being read.'));
+
+/** Pieces of a page's file, one after another, and the version of it they are of. */
+export type AskPieces = (
+  pieces: Array<[offset: number, length: number]>
+) => Promise<{ version?: string; data?: string | Uint8Array }>;
+
+/** The text of a page's file of `size` bytes from `next` on without its large inline data, as long as the file is still the
+ *  `version` that what `utf8` decoded of it is of. */
+export async function readTextFrom(
+  next: number,
+  { size, version }: { size: number; version?: string },
+  { token, parts }: RemotePageParts,
+  utf8: TextDecoder,
+  ask: AskPieces
+): Promise<string> {
+  // What lies between the parts, `at` as if it lay end to end; a part's `mark` follows each piece but the last.
+  const pieces: Array<{ at: number; from: number; length: number; mark: string }> = [];
+  let total = 0;
+  let from = next;
+  const add = (to: number, mark: string): void => {
+    pieces.push({ at: total, from, length: to - from, mark });
+    total += to - from;
+  };
+  parts.forEach(({ offset, length }, index) => {
+    if (offset < from) return;
+    add(offset, `${token}${index}z`);
+    from = offset + length;
+  });
+  add(size, '');
+  const within = (offset: number, length: number) =>
+    pieces
+      .filter((piece) => piece.at < offset + length && piece.at + piece.length > offset)
+      .map((piece) => {
+        const start = Math.max(piece.at, offset);
+        const end = Math.min(piece.at + piece.length, offset + length);
+        const mark = end === piece.at + piece.length ? piece.mark : '';
+        return { from: piece.from + start - piece.at, length: end - start, mark };
+      });
+
+  /** Answers that came before one that goes before them. */
+  const early = new Map<number, Uint8Array>();
+  let read = '';
+  let at = 0;
+  const whole = await readRangesAhead(
+    0,
+    total,
+    REMOTE_PREVIEW_CHUNK_BYTES,
+    (offset, length) => ask(within(offset, length).map((piece) => [piece.from, piece.length])),
+    (answer, offset, length) => {
+      const data = rangeBytes(answer.data ?? '');
+      if (answer.version !== version || data.length !== length) return false;
+      early.set(offset, data);
+      for (let bytes = early.get(at); bytes; bytes = early.get(at)) {
+        early.delete(at);
+        let taken = 0;
+        for (const piece of within(at, bytes.length)) {
+          read += utf8.decode(bytes.subarray(taken, taken + piece.length), { stream: true }) + piece.mark;
+          taken += piece.length;
+        }
+        at += bytes.length;
+      }
+      return true;
+    }
+  );
+  if (!whole) throw changed();
+  return read + utf8.decode();
+}
+
+/** The large inline data the host left out of a page's text (`RemotePageParts`), read from the page's file at `rel` as long
  *  as that is still the `version` the text was made of. */
 export function createPageParts(
   paneCall: Call,
   rel: string,
   version: string | undefined,
-  { text: page, token, parts }: RemotePageText,
+  { token, parts }: RemotePageParts,
   cache: RemotePageCache | undefined
 ) {
   const texts = new Map<number, Promise<string>>();
@@ -42,7 +111,7 @@ export function createPageParts(
         return true;
       }
     ).catch(translateRangeError);
-    if (!whole) throw new RemoteFileChangedError(t('This file changed while it was being read.'));
+    if (!whole) throw changed();
     return out;
   };
   /** Reads `group`, parts that lie close together, in one piece. */
@@ -82,32 +151,37 @@ export function createPageParts(
     if (group.length) readTogether(group);
   };
 
-  /** The part that is the whole of `address`, a `data:` URL, if one is. */
-  const named = (address: string): number | null => {
-    const index = new RegExp(`^data:[^,]*;base64,${token}(\\d+)z$`).exec(address)?.[1];
-    return index !== undefined && Number(index) < parts.length ? Number(index) : null;
+  const namedIn = (text: string): number[] =>
+    [...new Set(Array.from(text.matchAll(new RegExp(`${token}(\\d+)z`, 'g')), (match) => Number(match[1])))].sort(
+      (one, other) => one - other
+    );
+  /** The part that is the whole of `address`, a `data:` URL, and its type, if one is. */
+  const named = (address: string): { index: number; mime: string } | null => {
+    const [, mime = '', index] = new RegExp(`^data:([^,]*);base64,${token}(\\d+)z$`).exec(address) ?? [];
+    return index !== undefined && Number(index) < parts.length ? { index: Number(index), mime } : null;
   };
   return {
     bytes: parts.reduce((sum, part) => sum + part.length, 0),
     named,
-    /** Starts reading every part the page cannot be built without: all but those of `late`, its pictures' addresses. */
-    wantAllBut(late: readonly string[]): void {
-      const pictures = new Set(late.map(named));
-      want(parts.map((_, index) => index).filter((index) => !pictures.has(index)));
+    /** Starts reading every part `text` of the page cannot be built without: all but those of `late`, its pictures'
+     *  addresses. */
+    wantAllBut(late: readonly string[], text: string): void {
+      const left = new Set(late.map((address) => named(address)?.index));
+      want(namedIn(text).filter((index) => !left.has(index)));
     },
-    /** The file part `index` encodes. */
-    async file(index: number): Promise<{ bytes: Uint8Array; mime: string }> {
-      const mime = new RegExp(`data:([^,"']*);base64,${token}${index}z`).exec(page)?.[1] ?? '';
-      return { bytes: bytesFromBase64(decoder.decode(await range(parts[index].offset, end(index)))), mime };
+    /** The bytes of the file part `index` encodes. */
+    async file(index: number): Promise<Uint8Array> {
+      return bytesFromBase64(decoder.decode(await range(parts[index].offset, end(index))));
     },
+    /** Lets go of the texts read so far. */
+    letGo: (): void => texts.clear(),
     /** `html` with every part still named in it (a script's, a style's, a nested page's) put back. */
     async restore(html: string): Promise<string> {
-      const names = new RegExp(`${token}(\\d+)z`, 'g');
-      const left = [...new Set(Array.from(html.matchAll(names), (match) => Number(match[1])))];
+      const left = namedIn(html);
       if (!left.length) return html;
-      want(left.sort((one, other) => one - other));
+      want(left);
       const read = new Map(await Promise.all(left.map(async (index) => [index, await texts.get(index)] as const)));
-      return html.replace(names, (_, index) => read.get(Number(index)) ?? '');
+      return html.replace(new RegExp(`${token}(\\d+)z`, 'g'), (_, index) => read.get(Number(index)) ?? '');
     },
   };
 }

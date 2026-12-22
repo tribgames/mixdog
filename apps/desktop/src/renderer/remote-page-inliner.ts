@@ -52,9 +52,13 @@ interface BuildPageSrcdocOptions {
   late?: (element: Element, pagePath: string, spend: (bytes: number) => boolean) => Promise<boolean>;
   /** The page's frame has the page fetch bridge: a picture or sound of the page itself that is not inlined is left to it. */
   bridged?: boolean;
+  /** `main` is only the beginning of the page's text: the result is as much of the built page as cannot change with the
+   *  rest, up to the last element that is whole. */
+  start?: boolean;
 }
 
 interface BuildPageSrcdocResult {
+  /** Empty for a `start` with nothing of the page's body in it yet. */
   html: string;
   /** True when at least one sibling project file was inlined into `html`. */
   inlinedSibling: boolean;
@@ -89,6 +93,7 @@ interface CssSegment {
 interface PendingCssUrls {
   segments: CssSegment[];
   escapeDepth: number;
+  context: PageContext;
   apply: (text: string) => void;
 }
 
@@ -107,6 +112,15 @@ interface PageContext {
   report: (reference: string, reason: string, isFinal?: boolean) => void;
   markInlined: () => void;
   late?: BuildPageSrcdocOptions['late'];
+  /** What `element` of the page itself is built with: one of a start shown before is given again what it was given there,
+   *  whatever stands before it in the whole page's order. */
+  of: (element: Element) => PageContext;
+}
+
+/** What the start of a page took of the limit, and its elements. */
+interface StartGrants {
+  bytes: number;
+  elements: number;
 }
 
 const isExternalReference = (reference: string): boolean => {
@@ -252,10 +266,11 @@ function loadedAsset(outcome: AssetOutcome | null, report: PageContext['report']
 }
 
 /** `style`'s `url()`s wait for the media pass, which writes the inlined text back into it. */
-function queueCssUrls(node: FrameNode, style: Element, segments: CssSegment[]): void {
+function queueCssUrls(node: FrameNode, style: Element, segments: CssSegment[], context: PageContext): void {
   node.pendingCss.push({
     segments,
     escapeDepth: node.frameDepth,
+    context,
     apply: (next) => {
       style.textContent = next;
     },
@@ -427,7 +442,7 @@ type ModuleOutcome =
 
 /** Rewrites a module's relative imports to `data:` modules within the document budget. */
 function createModuleGraph(
-  { loadFile, budget, report, markInlined }: PageContext,
+  { loadFile, report, markInlined }: PageContext,
   pagePath: string,
   imports: Record<string, unknown>,
   frameDepth: number
@@ -498,7 +513,12 @@ function createModuleGraph(
     return ok;
   };
 
-  const rewriteTopLevel = (source: string, from: string, chain: readonly string[]): Promise<string> =>
+  const rewriteTopLevel = (
+    source: string,
+    from: string,
+    chain: readonly string[],
+    budget: DocumentBudget
+  ): Promise<string> =>
     replaceAsync(source, moduleSpecifiers(source), async (match) => {
       const specifier = match[3];
       if (!RELATIVE_SPECIFIER.test(specifier)) {
@@ -527,13 +547,14 @@ function createModuleGraph(
   return { rewriteTopLevel, bare, buildModuleUrl };
 }
 
-async function inlineStylesheets(node: FrameNode, context: PageContext): Promise<void> {
-  const { load, budget, report, markInlined } = context;
+async function inlineStylesheets(node: FrameNode, page: PageContext): Promise<void> {
   const links = Array.from(node.doc.querySelectorAll('link[href]'));
   const existingStyles = Array.from(node.doc.querySelectorAll('style'));
 
   for (const link of links) {
     if (!/\bstylesheet\b/i.test(link.getAttribute('rel') || '')) continue;
+    const context = page.of(link);
+    const { load, budget, report, markInlined } = context;
     const media = link.getAttribute('media');
     const style = node.doc.createElement('style');
     if (media) style.setAttribute('media', media);
@@ -561,17 +582,18 @@ async function inlineStylesheets(node: FrameNode, context: PageContext): Promise
     if (segments.length > 1 || segments[0]?.text !== rawCss) {
       style.textContent = segments.map((segment) => segment.text).join('');
     }
-    if (segments.some((segment) => /url\(/i.test(segment.text))) queueCssUrls(node, style, segments);
+    if (segments.some((segment) => /url\(/i.test(segment.text))) queueCssUrls(node, style, segments, context);
   }
 
   for (const style of existingStyles) {
+    const context = page.of(style);
     const raw = style.textContent || '';
     if (/@import/i.test(raw)) {
       const segments = await expandCssImports(raw, node.pagePath, [node.pagePath], node.frameDepth, context);
       style.textContent = segments.map((segment) => segment.text).join('');
-      if (segments.some((segment) => /url\(/i.test(segment.text))) queueCssUrls(node, style, segments);
+      if (segments.some((segment) => /url\(/i.test(segment.text))) queueCssUrls(node, style, segments, context);
     } else if (/url\(/i.test(raw)) {
-      queueCssUrls(node, style, [{ text: raw, from: node.pagePath }]);
+      queueCssUrls(node, style, [{ text: raw, from: node.pagePath }], context);
     }
   }
 }
@@ -617,12 +639,13 @@ function refuseMappedFiles(map: Record<string, unknown>): Record<string, unknown
 }
 
 async function inlineScripts(node: FrameNode, context: PageContext): Promise<void> {
-  const { load, budget, report, markInlined } = context;
+  const { load, report, markInlined } = context;
   const importMap = readImportMap(node.doc);
   const modules = createModuleGraph(context, node.pagePath, importMap.imports, node.frameDepth);
 
   for (const script of Array.from(node.doc.querySelectorAll('script'))) {
     const isModule = isScriptType(script, 'module');
+    const { budget } = context.of(script);
     if (script.hasAttribute('src')) {
       const rawSrc = script.getAttribute('src') || '';
       if (!isModule && script.hasAttribute('defer')) {
@@ -657,17 +680,18 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
       script.removeAttribute('src');
       script.textContent = baseText;
       if (isModule) {
-        const rewritten = await modules.rewriteTopLevel(rawText, file.path, [file.path]);
+        const rewritten = await modules.rewriteTopLevel(rawText, file.path, [file.path], budget);
         script.textContent = inertScriptText(rewritten);
       }
     } else if (isModule) {
       const rawText = script.textContent || '';
-      const rewritten = await modules.rewriteTopLevel(rawText, node.pagePath, [node.pagePath]);
+      const rewritten = await modules.rewriteTopLevel(rawText, node.pagePath, [node.pagePath], budget);
       script.textContent = inertScriptText(rewritten);
     }
   }
 
   if (importMap.script) {
+    const { budget } = context;
     const currentImports: Record<string, unknown> = { ...importMap.imports };
     let currentText = importMap.script.textContent || '';
     let changed = false;
@@ -694,9 +718,10 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
   }
 }
 
-async function inlineFrames(node: FrameNode, chain: readonly string[], context: PageContext): Promise<void> {
-  const { load, budget, report, markInlined } = context;
+async function inlineFrames(node: FrameNode, chain: readonly string[], page: PageContext): Promise<void> {
   for (const frame of Array.from(node.doc.querySelectorAll('iframe[src]'))) {
+    const context = page.of(frame);
+    const { load, budget, report, markInlined } = context;
     const raw = frame.getAttribute('src') || '';
     if (isExternalReference(raw)) continue;
     const oldSrcAttrBytes = attrBytes('src', raw, node.frameDepth);
@@ -761,14 +786,14 @@ async function inlineAttrMedia(
 }
 
 async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<void> {
-  const { load, budget, report, markInlined } = context;
+  const { load, report, markInlined } = context;
 
   for (const pending of node.pendingCss) {
     const out: string[] = [];
     for (const segment of pending.segments) {
       out.push(
         /url\(/i.test(segment.text)
-          ? await inlineCssUrls(segment.text, segment.from, pending.escapeDepth, context)
+          ? await inlineCssUrls(segment.text, segment.from, pending.escapeDepth, pending.context)
           : segment.text
       );
     }
@@ -778,29 +803,31 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
   for (const element of Array.from(node.doc.querySelectorAll('[style]'))) {
     const value = element.getAttribute('style') || '';
     if (!/url\(/i.test(value)) continue;
-    const updated = await inlineCssUrls(value, node.pagePath, node.frameDepth + 1, context);
+    const updated = await inlineCssUrls(value, node.pagePath, node.frameDepth + 1, context.of(element));
     if (updated !== value) element.setAttribute('style', updated);
   }
 
   for (const element of Array.from(node.doc.querySelectorAll(MEDIA_SOURCES))) {
+    const own = context.of(element);
     const late =
       node.frameDepth === 0 &&
       loadsLate(element) &&
-      (await context.late?.(element, node.pagePath, (bytes) => budget.trySpend(bytes)));
-    if (!late) await inlineAttrMedia(element, 'src', node.pagePath, node.frameDepth, context);
+      (await context.late?.(element, node.pagePath, (bytes) => own.budget.trySpend(bytes)));
+    if (!late) await inlineAttrMedia(element, 'src', node.pagePath, node.frameDepth, own);
   }
 
   for (const image of Array.from(node.doc.querySelectorAll('svg image'))) {
     const name = image.hasAttribute('href') ? 'href' : 'xlink:href';
-    await inlineAttrMedia(image, name, node.pagePath, node.frameDepth, context);
+    await inlineAttrMedia(image, name, node.pagePath, node.frameDepth, context.of(image));
   }
 
   for (const video of Array.from(node.doc.querySelectorAll('video[poster]'))) {
-    await inlineAttrMedia(video, 'poster', node.pagePath, node.frameDepth, context);
+    await inlineAttrMedia(video, 'poster', node.pagePath, node.frameDepth, context.of(video));
   }
 
   const attrDepth = node.frameDepth + 1;
   for (const element of Array.from(node.doc.querySelectorAll('img[srcset], source[srcset]'))) {
+    const { budget } = context.of(element);
     const raw = element.getAttribute('srcset') || '';
     const candidates = parseSrcset(raw);
     const urls = candidates.map((candidate) => candidate.url);
@@ -835,9 +862,33 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
     if (changed) element.setAttribute('srcset', format());
   }
 
-  for (const { node: child } of node.children) {
-    await inlineMediaTree(child, context);
+  for (const { frame, node: child } of node.children) {
+    await inlineMediaTree(child, context.of(frame));
   }
+}
+
+/** Cuts `doc`, parsed from the beginning of a page's text, back to its last whole element, and says how many of its elements
+ *  are still open there: what follows only adds to them. Null when nothing of its body is whole yet, or when what comes later
+ *  may still change what is there (an import map names what later scripts import). */
+function cutOpenEnd(doc: Document): number | null {
+  if (Array.from(doc.querySelectorAll('script')).some((script) => isScriptType(script, 'importmap'))) return null;
+  let last: Node = doc.documentElement;
+  while (last.lastChild) last = last.lastChild;
+  // The text of a script or style is cut with its element.
+  const unread = last.parentElement?.closest('script, style, textarea, title, template, svg, math, select') ?? last;
+  let open = unread.parentNode;
+  unread.parentNode?.removeChild(unread);
+  if (!doc.body?.contains(open) || !doc.body.firstChild) return null;
+  let depth = 0;
+  for (; open && open !== doc; open = open.parentNode) depth += 1;
+  return depth;
+}
+
+/** `html` without the end tags of the `open` elements it ends in. */
+function withoutEndTags(html: string, open: number): string {
+  let end = html.length;
+  for (let index = 0; index < open; index += 1) end = html.lastIndexOf('</', end - 1);
+  return html.slice(0, end);
 }
 
 const REFUSED_CSS_URL = `url("${BROKEN_MEDIA}")`;
@@ -912,15 +963,48 @@ function commitFrames(node: FrameNode, bridged: boolean): void {
   }
 }
 
-/** Builds a self-contained HTML document for `relPath` along with cacheability
- *  metadata (whether any sibling was inlined and whether all failures are final). */
-export async function buildPageSrcdocDetailed(
+export type BuildPage = (options?: Omit<BuildPageSrcdocOptions, 'onFailure'>) => Promise<BuildPageSrcdocResult>;
+
+/** Builds the self-contained document for `relPath`, its start and the whole of it from the same files, each read once and
+ *  each failure reported once. */
+export function createPageBuilder(
   call: Call,
   projectPath: string,
   relPath: string,
   accessToken: string | null,
-  options: BuildPageSrcdocOptions = {}
+  onFailure?: BuildPageSrcdocOptions['onFailure']
+): BuildPage {
+  const loader = createAssetLoader(call, projectPath, accessToken, onFailure);
+  let start: StartGrants | null = null;
+  return async (options = {}) => {
+    const { granted, ...built } = await buildPage(call, loader, projectPath, relPath, accessToken, options, start);
+    start = granted;
+    return built;
+  };
+}
+
+/** Builds a self-contained HTML document for `relPath` along with cacheability
+ *  metadata (whether any sibling was inlined and whether all failures are final). */
+export function buildPageSrcdocDetailed(
+  call: Call,
+  projectPath: string,
+  relPath: string,
+  accessToken: string | null,
+  { onFailure, ...options }: BuildPageSrcdocOptions = {}
 ): Promise<BuildPageSrcdocResult> {
+  return createPageBuilder(call, projectPath, relPath, accessToken, onFailure)(options);
+}
+
+async function buildPage(
+  call: Call,
+  { load, loadFile, report, isAllFailuresFinal }: ReturnType<typeof createAssetLoader>,
+  projectPath: string,
+  relPath: string,
+  accessToken: string | null,
+  options: Omit<BuildPageSrcdocOptions, 'onFailure'>,
+  start: StartGrants | null
+): Promise<BuildPageSrcdocResult & { granted: StartGrants | null }> {
+  const notYet = { html: '', inlinedSibling: false, allFailuresFinal: true, granted: null };
   const text =
     options.main?.text ??
     new TextDecoder().decode(
@@ -933,25 +1017,39 @@ export async function buildPageSrcdocDetailed(
       )
     );
   const rootDoc = new DOMParser().parseFromString(text, 'text/html');
-  options.onDocument?.(rootDoc);
   const initialBytes = escapedBytes(serializeDocument(rootDoc)) + existingAttrAngleExtra(rootDoc, 0);
-  const budget = createDocumentBudget(initialBytes + (options.main?.omittedBytes ?? 0), REMOTE_PREVIEW_MAX_BYTES);
-  const { load, loadFile, report, isAllFailuresFinal } = createAssetLoader(
-    call,
-    projectPath,
-    accessToken,
-    options.onFailure
+  const open = options.start ? cutOpenEnd(rootDoc) : 0;
+  if (open === null) return notYet;
+  const all = rootDoc.getElementsByTagName('*');
+  const elements = all.length;
+  const shown = new Set(Array.from({ length: Math.min(start?.elements ?? 0, elements) }, (_, index) => all[index]));
+  options.onDocument?.(rootDoc);
+  const budget = createDocumentBudget(
+    initialBytes + (options.main?.omittedBytes ?? 0) + (start?.bytes ?? 0),
+    REMOTE_PREVIEW_MAX_BYTES
   );
+  const room = budget.remaining;
   let inlinedSibling = false;
+  let isFull = false;
   const context: PageContext = {
     load,
     loadFile,
     budget,
-    report,
+    report: (reference, reason, isFinal) => {
+      if (options.start && reason === srcdocLimitReason()) isFull = true;
+      else report(reference, reason, isFinal);
+    },
     markInlined: () => {
       inlinedSibling = true;
     },
     late: options.late,
+    of: (element) => (shown.has(element) ? granted : context),
+  };
+  // `budget` holds what the start took from the beginning.
+  const granted: PageContext = {
+    ...context,
+    budget: { remaining: REMOTE_PREVIEW_MAX_BYTES, trySpend: () => true },
+    of: () => granted,
   };
   const rootNode: FrameNode = {
     doc: rootDoc,
@@ -963,11 +1061,14 @@ export async function buildPageSrcdocDetailed(
 
   await inlineStructureAndBehaviour(rootNode, [relPath], context);
   await inlineMediaTree(rootNode, context);
+  // Which files a full page goes without shows only in the whole of it.
+  if (isFull) return notYet;
   commitFrames(rootNode, options.bridged === true);
   return {
-    html: serializeDocument(rootNode.doc),
+    html: withoutEndTags(serializeDocument(rootNode.doc), open),
     inlinedSibling,
     allFailuresFinal: isAllFailuresFinal(),
+    granted: options.start ? { bytes: room - budget.remaining, elements } : null,
   };
 }
 

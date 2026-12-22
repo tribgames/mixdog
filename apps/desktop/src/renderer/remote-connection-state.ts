@@ -152,6 +152,29 @@ export function isRemoteConnectionInterruptedError(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === REMOTE_CONNECTION_INTERRUPTED_CODE;
 }
 
+/** What `ask` answers, asked again once the connection is back each time it is lost under it; `signal` ends the wait. */
+export async function onceConnected<T>(ask: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (;;) {
+    try {
+      return await ask();
+    } catch (error) {
+      if (!isRemoteConnectionInterruptedError(error)) throw error;
+    }
+    // A newer connection may have synced before the interruption surfaced.
+    if (currentRemoteConnectionState() !== 'connected' && !signal.aborted)
+      await new Promise<void>((resolve) => {
+        const settle = (): void => {
+          window.removeEventListener(REMOTE_CONNECTION_READY_EVENT, settle);
+          signal.removeEventListener('abort', settle);
+          resolve();
+        };
+        window.addEventListener(REMOTE_CONNECTION_READY_EVENT, settle);
+        signal.addEventListener('abort', settle);
+      });
+    signal.throwIfAborted();
+  }
+}
+
 export function shouldRunRemoteHeartbeat(visibilityState: DocumentVisibilityState): boolean {
   return visibilityState === 'visible';
 }

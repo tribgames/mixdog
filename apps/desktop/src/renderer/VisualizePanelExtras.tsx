@@ -64,10 +64,13 @@ async function downloadPane(
   }
   const source = await api?.visualizePaneSource?.(sessionId, tabId, index);
   if (source?.srcdoc !== undefined) {
-    await downloadBlob(
-      new Blob([source.srcdoc], { type: 'text/html' }),
-      visualizeSourceFileName({ label: pane.label })
-    );
+    try {
+      // `srcdoc` may be the page's start alone, and without its large pictures.
+      const html = source.whole ? await source.whole() : source.srcdoc;
+      await downloadBlob(new Blob([html], { type: 'text/html' }), visualizeSourceFileName({ label: pane.label }));
+    } finally {
+      source.close?.();
+    }
     return;
   }
   if (!source?.url) throw new WordedError(t('Source unavailable'));

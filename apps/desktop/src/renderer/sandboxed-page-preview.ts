@@ -6,16 +6,24 @@
 // srcdoc document inherits the relay page's CSP (no inline script), so that is
 // only the fallback: markup, styles and images render, scripts stay inert.
 import { withHeadScript, withSandboxStorageShim } from '../shared/sandbox-storage-shim';
-import type { VisualizeResourceFailure } from '../shared/visualize';
+import type { LocalPageSource, VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import { registerMobileBack } from './mobile-back';
-import { PAGE_MEDIA_SHOWN } from './page-fetch-bridge';
+import { PAGE_MEDIA_SHOWN, resourceFailureReason, servePageFetches, withPageFetchBridge } from './page-fetch-bridge';
+import { isPreviewCancelled } from './remote-file-range';
 
 const PREVIEW_FRAME_PATH = '/preview-frame';
 const PREVIEW_READY = 'mixdog-preview-ready';
 const PREVIEW_DOCUMENT = 'mixdog-preview-document';
 export const PREVIEW_LINK = 'mixdog-preview-link';
 const PREVIEW_PAINTED = 'mixdog-preview-painted';
+/** A page given in two parts: each of them, and the frame's word that the first has painted. */
+const PREVIEW_PART = 'mixdog-preview-part';
+const PREVIEW_STARTED = 'mixdog-preview-started';
+/** How much of a long page from where its body starts is shown before the rest: some screens of dense text. */
+export const PAGE_START_CHARS = 128 * 1024;
+/** A frame out of view draws no frame that would say its page has painted. */
+const PREVIEW_STARTED_TIMEOUT_MS = 500;
 const PREVIEW_READY_TIMEOUT_MS = 3000;
 /** The longest a frame stays hidden waiting for its page to paint or load. */
 const PREVIEW_REVEAL_TIMEOUT_MS = 8000;
@@ -65,6 +73,47 @@ const PREVIEW_LINK_SCRIPT = `(function () {
   else painted();
 })();`;
 
+/** The document that writes a page given in parts (plain ES5): the page is parsed as it comes, as one read from a server is,
+ *  and is its own document from its first part on. */
+const PREVIEW_PARTS_SCRIPT = `(function () {
+  var parentWindow = window.parent;
+  var opened = false;
+  function take(event) {
+    var data = event.data;
+    if (event.source !== parentWindow || !data || data.type !== ${JSON.stringify(PREVIEW_PART)} || typeof data.html !== 'string') return;
+    if (!opened) {
+      opened = true;
+      document.open();
+      // Opening a document drops the listeners of the one before it.
+      window.addEventListener('message', take);
+      // A page that ends its own writing does not end the parts still to come.
+      document.close = function () {};
+    }
+    document.write(data.html);
+    if (data.last) {
+      window.removeEventListener('message', take);
+      delete document.close;
+      document.close();
+      return;
+    }
+    var told = false;
+    var started = function () {
+      if (told) return;
+      told = true;
+      parentWindow.postMessage({ type: ${JSON.stringify(PREVIEW_STARTED)} }, '*');
+    };
+    requestAnimationFrame(function () { requestAnimationFrame(started); });
+    setTimeout(started, ${PREVIEW_STARTED_TIMEOUT_MS});
+  }
+  window.addEventListener('message', take);
+})();`;
+
+/** Where the start of a page's `text` ends that is worth showing before the rest; 0 when the page is as well shown whole. */
+export function pageStart(text: string): number {
+  const end = Math.max(0, text.search(/<body[\s>]/i)) + PAGE_START_CHARS;
+  return text.length > end + PAGE_START_CHARS ? end : 0;
+}
+
 /** `html` as the sandboxed frame receives it: the storage shim first (the
  *  opaque origin makes localStorage/sessionStorage throw), then the link
  *  handler, then the page. */
@@ -102,20 +151,58 @@ export function warmPreviewFrame(): () => void {
  *  /preview-frame page when it answers, else as a plain srcdoc. Returns the
  *  cleanup. Shared by the full-window viewer and the visualize panel.
  *  `onShown` runs once the page has painted (never after the cleanup). `whole`: the page's pictures load once it is shown;
- *  `onShown` then waits for them too, and the scriptless fallback shows what `whole` gives, with all of them inside. */
+ *  `onShown` then waits for them too, and the scriptless fallback shows what `whole` gives, with all of them inside.
+ *  `rest`: `page` is only the start of the page this gives. A long page is shown from its start on either way. */
 export function loadSandboxedPage(
   frame: HTMLIFrameElement,
   page: string,
   onShown?: () => void,
-  whole?: () => Promise<string>
+  whole?: () => Promise<string>,
+  rest?: () => Promise<string>
 ): () => void {
-  const srcdoc = sandboxedPageDocument(page);
+  let srcdoc = sandboxedPageDocument(page);
+  /** The part of `srcdoc` given first; empty for a page given in one piece. */
+  let start = rest ? srcdoc : srcdoc.slice(0, pageStart(srcdoc));
+  /** The frame has the page: it is not held here too. */
+  const letGo = (): void => {
+    srcdoc = '';
+    start = '';
+  };
+  const post = (message: Record<string, unknown>): void => frame.contentWindow?.postMessage(message, '*');
+  let finishing = false;
+  const finish = async (): Promise<void> => {
+    if (finishing) return;
+    finishing = true;
+    // A page whose rest cannot be read ends where it is; `rest` tells why.
+    const html = rest ? await rest().then(sandboxedPageDocument, () => start) : srcdoc;
+    if (stopped) return;
+    if (html.startsWith(start)) {
+      post({ type: PREVIEW_PART, html: html.slice(start.length), last: true });
+      letGo();
+      return;
+    }
+    // Its end changed what its start is (text a table does not take is moved before it).
+    srcdoc = html;
+    start = '';
+    sent = false;
+    loads = 0;
+    loadsToReveal = 2;
+    frame.style.visibility = 'hidden';
+    frame.addEventListener('load', onLoad);
+    frame.contentWindow?.location.replace(new URL(PREVIEW_FRAME_PATH, window.location.href).href);
+  };
   const onMessage = (event: MessageEvent): void => {
     if (event.source !== frame.contentWindow) return;
     const data = event.data as { type?: unknown; href?: unknown } | null;
     if (!data) return;
     if (data.type === PREVIEW_LINK) {
       openPageLink(data.href);
+      return;
+    }
+    if (data.type === PREVIEW_STARTED) {
+      if (!sent || !start) return;
+      reveal(false);
+      void finish();
       return;
     }
     if (data.type === PREVIEW_PAINTED || data.type === PAGE_MEDIA_SHOWN) {
@@ -125,7 +212,14 @@ export function loadSandboxedPage(
     if (sent || data.type !== PREVIEW_READY) return;
     sent = true;
     clearTimeout(fallbackTimer);
-    frame.contentWindow?.postMessage({ type: PREVIEW_DOCUMENT, html: srcdoc }, '*');
+    if (!start) {
+      post({ type: PREVIEW_DOCUMENT, html: srcdoc });
+      letGo();
+      return;
+    }
+    loadsToReveal = 3;
+    post({ type: PREVIEW_DOCUMENT, html: `<script>${PREVIEW_PARTS_SCRIPT}</script>` });
+    post({ type: PREVIEW_PART, html: start });
   };
   let sent = false;
   let stopped = false;
@@ -139,13 +233,15 @@ export function loadSandboxedPage(
   const fallbackTimer = setTimeout(() => {
     if (sent) return;
     sent = true;
-    if (!whole) {
+    // `rest` first, which tells why a page is not whole.
+    const complete = rest ? rest().then((html) => (whole ? whole() : html)) : whole?.();
+    if (!complete) {
       showScriptless(srcdoc);
       return;
     }
     // The frame has nothing to show until then.
     clearTimeout(revealTimer);
-    void whole().then(
+    void complete.then(
       (html) => showScriptless(sandboxedPageDocument(html)),
       () => showScriptless(srcdoc)
     );
@@ -156,7 +252,8 @@ export function loadSandboxedPage(
   // yet painted are an opaque light canvas under the dark shell, one white
   // flash. The page's script reports its first paint; a srcdoc fallback runs
   // no script, so its load event reveals it. Load 1 is /preview-frame, load 2
-  // the document written into it (a srcdoc fallback has just the one).
+  // the document written into it (a srcdoc fallback has just the one; a page
+  // given in parts is the third, after the document that writes it).
   let loads = 0;
   let loadsToReveal = 2;
   // The srcdoc fallback (no page script): its load is the only sign it is drawn.
@@ -196,11 +293,11 @@ export function loadSandboxedPage(
   };
 }
 
-export function openSandboxedPagePreview(
-  srcdoc: string,
-  title: string,
-  resourceFailures?: readonly VisualizeResourceFailure[]
-): () => void {
+/** A page for the full-window viewer, or the source of one (`localPageSource`). */
+export function openSandboxedPagePreview(source: string | LocalPageSource, title: string): () => void {
+  const page: LocalPageSource = typeof source === 'string' ? { html: source } : source;
+  const { fetch: serve, rest } = page;
+  const bridged = (html: string): string => (serve ? withPageFetchBridge(html, page.page ?? '') : html);
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-label', title);
@@ -220,14 +317,50 @@ export function openSandboxedPagePreview(
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.style.cssText = 'flex:1;min-height:0;border:0;width:100%;background:#fff';
-  const unload = loadSandboxedPage(frame, srcdoc);
+  const { whole } = page;
+  const failures = [...(page.resourceFailures ?? [])];
+  let notice: HTMLElement | null = null;
+  const showFailures = (): void => {
+    const next = failures.length ? failureNotice(failures) : null;
+    if (next && notice) notice.replaceWith(next);
+    else if (next) bar.after(next);
+    notice = next;
+  };
+  const fail = (failure: VisualizeResourceFailure): void => {
+    failures.push(failure);
+    showFailures();
+  };
+  const unload = loadSandboxedPage(
+    frame,
+    bridged(page.html),
+    undefined,
+    whole && (async () => bridged(await whole())),
+    rest &&
+      (async () => {
+        try {
+          return bridged(await rest(fail));
+        } catch (error) {
+          if (!isPreviewCancelled(error)) fail({ reference: title, reason: resourceFailureReason(error) });
+          throw error;
+        }
+      })
+  );
+  const unserve = serve
+    ? servePageFetches(frame, serve, (failure) => {
+        // What the page asks for by its own scripts was never served here.
+        const reference = page.lateName?.(failure.reference);
+        if (reference) fail({ ...failure, reference });
+      })
+    : undefined;
   // The phone's back gesture closes the page instead of leaving the app.
   const unregisterBack = registerMobileBack(() => dismiss());
   const dismiss = (): void => {
     unregisterBack();
     unload();
+    unserve?.();
     document.removeEventListener('keydown', onKey, true);
     overlay.remove();
+    page.close?.();
   };
   const onKey = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') dismiss();
@@ -236,36 +369,38 @@ export function openSandboxedPagePreview(
   document.addEventListener('keydown', onKey, true);
   bar.append(label, close);
   overlay.append(bar);
-  if (resourceFailures?.length) {
-    const notice = document.createElement('div');
-    notice.setAttribute('role', 'status');
-    notice.style.cssText =
-      'flex:0 0 auto;max-height:35%;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid #444;background:#1c1c1e;color:#f5f5f5;font:12px/1.4 sans-serif';
-    const heading = document.createElement('div');
-    heading.style.cssText = 'flex:0 0 auto;padding:4px 10px 2px;font-weight:600;color:#ff6b6b';
-    heading.textContent =
-      resourceFailures.length === 1
-        ? t('1 resource failed to load')
-        : t('{{count}} resources failed to load', { count: resourceFailures.length });
-    const list = document.createElement('ul');
-    list.setAttribute('aria-label', t('Failed resources'));
-    list.style.cssText = 'flex:1 1 auto;min-height:0;margin:0;padding:2px 10px 6px;list-style:none;overflow-y:auto';
-    for (const failure of resourceFailures) {
-      const item = document.createElement('li');
-      item.style.cssText = 'display:flex;flex-wrap:wrap;gap:2px 8px;padding:2px 0';
-      const ref = document.createElement('code');
-      ref.style.cssText = 'color:#c8c8cc';
-      ref.textContent = failure.reference;
-      const reason = document.createElement('span');
-      reason.style.cssText = 'flex:1 1 12em;min-width:0;overflow-wrap:anywhere';
-      reason.textContent = failure.reason;
-      item.append(ref, reason);
-      list.append(item);
-    }
-    notice.append(heading, list);
-    overlay.append(notice);
-  }
+  showFailures();
   overlay.append(frame);
   document.body.append(overlay);
   return dismiss;
+}
+
+function failureNotice(failures: readonly VisualizeResourceFailure[]): HTMLElement {
+  const notice = document.createElement('div');
+  notice.setAttribute('role', 'status');
+  notice.style.cssText =
+    'flex:0 0 auto;max-height:35%;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid #444;background:#1c1c1e;color:#f5f5f5;font:12px/1.4 sans-serif';
+  const heading = document.createElement('div');
+  heading.style.cssText = 'flex:0 0 auto;padding:4px 10px 2px;font-weight:600;color:#ff6b6b';
+  heading.textContent =
+    failures.length === 1
+      ? t('1 resource failed to load')
+      : t('{{count}} resources failed to load', { count: failures.length });
+  const list = document.createElement('ul');
+  list.setAttribute('aria-label', t('Failed resources'));
+  list.style.cssText = 'flex:1 1 auto;min-height:0;margin:0;padding:2px 10px 6px;list-style:none;overflow-y:auto';
+  for (const failure of failures) {
+    const item = document.createElement('li');
+    item.style.cssText = 'display:flex;flex-wrap:wrap;gap:2px 8px;padding:2px 0';
+    const ref = document.createElement('code');
+    ref.style.cssText = 'color:#c8c8cc';
+    ref.textContent = failure.reference;
+    const reason = document.createElement('span');
+    reason.style.cssText = 'flex:1 1 12em;min-width:0;overflow-wrap:anywhere';
+    reason.textContent = failure.reason;
+    item.append(ref, reason);
+    list.append(item);
+  }
+  notice.append(heading, list);
+  return notice;
 }

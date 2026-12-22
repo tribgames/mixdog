@@ -22,6 +22,7 @@ import {
   workspaceTextWrites,
 } from '../shared/remote-files-arguments';
 import { projectSummaries } from '../main/protocol/service-route';
+import { record } from './record-utils';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 import { remoteConnectionInterruptedError } from './remote-connection-state';
 import { concat, rangeBytes, sameFileVersion, type RangeResult } from './remote-file-range';
@@ -631,6 +632,14 @@ export const adapter: PhoneProtocolAdapter = {
       const target = fileTarget(projectPath, relPath, accessToken);
       return rpc(host, 'projectFs/previewFile', target);
     },
+    // An HTML page for the phone to build: its text, and many of the files it names. An older host refuses the file's type.
+    previewProjectPage: ([projectPath, relPath, accessToken, options], host) =>
+      rpc(host, 'projectFs/previewFile', { ...fileTarget(projectPath, relPath, accessToken), page: record(options) }),
+    previewProjectPageFiles: ([projectPath, relPath, accessToken, assets, room], host) =>
+      rpc(host, 'projectFs/previewFile', {
+        ...fileTarget(projectPath, relPath, accessToken),
+        page: { assets, room },
+      }),
     previewProjectFileRange: ([projectPath, relPath, accessToken, offset, length], host) => {
       // Arguments are checked before any path work.
       if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)

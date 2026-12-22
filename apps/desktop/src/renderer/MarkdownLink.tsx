@@ -25,7 +25,7 @@ import { isRemoteHostRenderer } from './remote-ui-projection';
 import { browserPageRequestsAvailable } from './browser-page-request';
 import { useBrowserSiteFavicon } from './browser-page-identity';
 import { openConfirmedFile } from './file-launch-confirmation';
-import { openSandboxedPagePreview } from './sandboxed-page-preview';
+import { openSandboxedPagePreview, warmPreviewFrame } from './sandboxed-page-preview';
 import type { FileDownloadSource } from '../shared/file-downloads';
 import { fileDownloadReasonMessage } from './file-download-transfer';
 import { fileDownloadBlockedReason, startFileDownload, useFileDownloadSupport } from './file-download-panel';
@@ -463,9 +463,12 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       // arrives as a self-contained document for a sandboxed frame instead.
       const pageSource = window.mixdogDesktop?.localPageSource;
       if (!directory && pageLink && pageSource) {
-        const result = await pageSource(project, file, accessToken);
-        if (typeof result === 'string') openSandboxedPagePreview(result, file);
-        else openSandboxedPagePreview(result.html, file, result.resourceFailures);
+        const coolFrame = warmPreviewFrame();
+        try {
+          openSandboxedPagePreview(await pageSource(project, file, accessToken), file);
+        } finally {
+          coolFrame();
+        }
         return;
       }
       if (openFolder && !accessToken) {

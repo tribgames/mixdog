@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createRemotePreviewApi, isPreviewCancelled, readRemoteVisualizePane } from './remote-file-preview.ts';
-import { readRemoteFile, REMOTE_PREVIEW_CHUNK_BYTES } from './remote-file-range.ts';
+import { createRemotePreviewApi, readRemoteVisualizePane } from './remote-file-preview.ts';
+import { isPreviewCancelled, readRemoteFile, REMOTE_PREVIEW_CHUNK_BYTES } from './remote-file-range.ts';
 import { createRemoteCallQueue } from './remote-protocol-queue.ts';
 import { isRemoteConnectionInterruptedError, remoteConnectionInterruptedError } from './remote-connection-state.ts';
 

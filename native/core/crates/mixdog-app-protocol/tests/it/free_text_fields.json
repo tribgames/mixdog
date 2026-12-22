@@ -1448,6 +1448,16 @@
      "fields": []
     }
    },
+   "projectFs/previewFile": {
+    "/page": {
+     "source": "native/core/crates/mixdog-workspace/src/service/file_calls.rs preview_page",
+     "fields": [
+      "/known",
+      "/assets/*/rel",
+      "/assets/*/known"
+     ]
+    }
+   },
    "projectFs/writeTextBatch": {
     "/files": {
      "source": "native/core/crates/mixdog-workspace/src/service.rs batch_files",
@@ -3657,6 +3667,7 @@
     "request projectFs/move /rel",
     "request projectFs/move /root",
     "request projectFs/move /targetDirRel",
+    "request projectFs/previewFile /page/assets/*/rel",
     "request projectFs/previewFile /rel",
     "request projectFs/previewFile /root",
     "request projectFs/previewRange /rel",
@@ -4731,6 +4742,8 @@
     "request projectFs/localPage/virtual /ownerId",
     "request projectFs/localPageUrl /ownerId",
     "request projectFs/move /opId",
+    "request projectFs/previewFile /page/assets/*/known",
+    "request projectFs/previewFile /page/known",
     "request projectFs/readText /readId",
     "request projectFs/recovery /id",
     "request projectFs/recovery /opId",

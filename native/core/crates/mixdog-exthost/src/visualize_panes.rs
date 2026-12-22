@@ -60,6 +60,14 @@ pub struct AssetAsk {
     pub known: Option<String>,
 }
 
+/// What a phone asks of an HTML pane's page (`mixdog_workspace::visualize_pane::PageAsk`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageAsk {
+    pub known: Option<String>,
+    pub first: Option<u64>,
+    pub ranges: Option<Vec<(u64, u64)>>,
+}
+
 /// Reads of a pane's files for a paired phone, on the file system (the workspace owns the containment checks).
 #[async_trait]
 pub trait PaneFiles: Send + Sync {
@@ -67,8 +75,8 @@ pub trait PaneFiles: Send + Sync {
     /// `shown` names the pane and holds while it is open and shows the same file: a media lease of it is that pane's own and good
     /// for no longer.
     async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, shown: PaneShown) -> Result<Value, CoreError>;
-    /// An HTML pane's file with its page, which is left out when the phone holds the page of its identity (`known`).
-    async fn page(&self, req: &CoreRequest, scope: PaneScope, index: usize, known: Option<String>) -> Result<Value, CoreError>;
+    /// An HTML pane's file with its page as far as `ask` goes: none of it when the phone holds the page of its identity.
+    async fn page(&self, req: &CoreRequest, scope: PaneScope, index: usize, ask: PageAsk) -> Result<Value, CoreError>;
     /// Many of a page's files in one answer, with at most `room` bytes of them.
     async fn assets(&self, req: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64) -> Result<Value, CoreError>;
 }

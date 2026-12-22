@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createRemotePageCache } from './remote-file-preview.ts';
+import { PAGE_START_CHARS } from './sandboxed-page-preview.ts';
 import { withPhoneApi } from './test-support/phone-api-rig.mjs';
 
 test('a host without the visualize flag reads as having no tabs and gets no calls', async () => {
@@ -52,7 +53,10 @@ test('a media pane is read in bounded ranges into a blob URL', async () => {
     async ({ ctx, api, calls }) => {
       ctx.peerVisualize = true;
       const source = await api.visualizePaneSource('s1', 'v2', 0);
-      assert.deepEqual(calls[0], { method: 'visualizePaneFile', params: ['s1', 'v2', 0, { page: true }] });
+      assert.deepEqual(calls[0], {
+        method: 'visualizePaneFile',
+        params: ['s1', 'v2', 0, { page: true, first: PAGE_START_CHARS }],
+      });
       const range = calls[1].params;
       assert.equal(calls[1].method, 'visualizePaneRange');
       assert.deepEqual(range.slice(0, 4), ['s1', 'v2', 'out/chart.png', 0]);

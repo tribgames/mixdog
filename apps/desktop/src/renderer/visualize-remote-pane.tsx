@@ -6,10 +6,10 @@ import { withVisualizeOverlay } from '../shared/visualize-annotations';
 import { errorMessageText, errorSummary } from './ErrorNotice';
 import { t } from './i18n';
 import { loadSandboxedPage, warmPreviewFrame } from './sandboxed-page-preview';
-import { isLateReference, servePageFetches, withPageFetchBridge } from './page-fetch-bridge';
+import { isLateReference, resourceFailureReason, servePageFetches, withPageFetchBridge } from './page-fetch-bridge';
 import { serveFrameZoom, withFrameZoomBridge } from './visualize-frame-zoom';
-import { getMediaSessionEpoch, isPreviewCancelled, useMediaSessionEpoch } from './remote-file-preview';
-import { releaseRemoteFileResume } from './remote-file-range';
+import { getMediaSessionEpoch, useMediaSessionEpoch } from './remote-file-preview';
+import { isPreviewCancelled, releaseRemoteFileResume } from './remote-file-range';
 import {
   currentRemoteConnectionState,
   isRemoteConnectionInterruptedError,
@@ -170,6 +170,28 @@ function RemoteDocumentPages({
   );
 }
 
+const holders = new WeakMap<VisualizePaneSource, number>();
+
+/** Holds `source` for a pane or a frame that shows it: the last one to let it go closes it. Returns that release. */
+function holdSource(source: VisualizePaneSource): () => void {
+  holders.set(source, (holders.get(source) ?? 0) + 1);
+  return () => {
+    holders.set(source, (holders.get(source) ?? 1) - 1);
+    // An effect React runs again takes it back within the turn.
+    queueMicrotask(() => {
+      if (holders.get(source) !== 0) return;
+      holders.delete(source);
+      source.close?.();
+    });
+  };
+}
+
+/** Lets go of a loaded source nothing ever showed. */
+function discardSource(source: VisualizePaneSource | null): void {
+  if (source?.url?.startsWith('blob:')) URL.revokeObjectURL(source.url);
+  source?.close?.();
+}
+
 /** Runs a remote page in its opaque-origin frame with the bridges it needs
  *  (feedback script, annotation overlay, file fetches when `pagePath` is set,
  *  zoom, network policy). Returns the teardown. */
@@ -209,11 +231,23 @@ function mountRemotePage({
   };
   // What the page loads late belongs to the load it was built by, whatever is loaded behind it since.
   const own = sourceRef.current;
+  const release = own && holdSource(own);
+  const rest = own?.srcdoc === srcdoc ? own.rest : undefined;
   const unload = loadSandboxedPage(
     frame,
     bridged(srcdoc),
     onShown,
-    loadsLate ? async () => bridged((await own?.whole?.()) ?? srcdoc) : undefined
+    loadsLate ? async () => bridged((await own?.whole?.()) ?? srcdoc) : undefined,
+    rest &&
+      (async () => {
+        try {
+          return bridged(await rest(onResourceFailure));
+        } catch (error) {
+          if (!isPreviewCancelled(error))
+            onResourceFailure?.({ reference: pagePath ?? '', reason: resourceFailureReason(error) });
+          throw error;
+        }
+      })
   );
   const unserve = servesFetches
     ? servePageFetches(
@@ -233,6 +267,7 @@ function mountRemotePage({
     unserve?.();
     unzoom();
     unblocked();
+    release?.();
   };
 }
 
@@ -245,10 +280,19 @@ interface RemotePageSpec extends FrameBufferSpec {
   marks: Array<{ selector: string; label: string }>;
   marksKey: string;
   networkAllowed: boolean;
+  /** The page as a frame of this load shows it by now (VisualizePaneSource). */
+  drawn: VisualizePaneSource['drawn'];
 }
 
+/** Whether both show the same page by now: one still only its start is that load's alone. */
+const sameDrawn = (left: RemotePageSpec, right: RemotePageSpec): boolean => {
+  if (left.drawn === right.drawn) return left.srcdoc === right.srcdoc;
+  const page = left.drawn ? left.drawn() : left.srcdoc;
+  return page !== null && page === (right.drawn ? right.drawn() : right.srcdoc);
+};
+
 const sameRemotePage = (left: RemotePageSpec, right: RemotePageSpec): boolean =>
-  left.srcdoc === right.srcdoc &&
+  sameDrawn(left, right) &&
   left.pageId === right.pageId &&
   left.pagePath === right.pagePath &&
   left.servesFetches === right.servesFetches &&
@@ -329,13 +373,24 @@ function RemoteBufferedPage({
   report(url: string, resource: string): void;
   onResourceFailure?(failure: VisualizeResourceFailure): void;
 }) {
-  const { doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, networkAllowed } = content;
+  const { doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, networkAllowed, drawn } = content;
   // Marks change with the tab state; the page reloads to show the new set.
   const marksKey = JSON.stringify(content.marks);
   // biome-ignore lint/correctness/useExhaustiveDependencies: marksKey stands for marks
   const spec = useMemo(
-    () => ({ doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, marks: content.marks, marksKey, networkAllowed }),
-    [doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, marksKey, networkAllowed]
+    () => ({
+      doc,
+      srcdoc,
+      pageId,
+      pagePath,
+      servesFetches,
+      loadsLate,
+      marks: content.marks,
+      marksKey,
+      networkAllowed,
+      drawn,
+    }),
+    [doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, marksKey, networkAllowed, drawn]
   );
   const { front, back, frontFrame, backFrame, backLoaded } = useFrameBuffer(spec, sameRemotePage, true, revokesNetwork);
   const frameProps = { title, sourceRef, report, onResourceFailure };
@@ -438,14 +493,15 @@ export function RemotePaneContent({
     const url = source?.url ?? '';
     return url.startsWith('blob:') ? () => URL.revokeObjectURL(url) : undefined;
   }, [source]);
-  // A loaded blob: URL not yet committed as the source; the pane leaving before that commit revokes it.
-  const unshown = useRef<string | null>(null);
+  useEffect(() => (source ? holdSource(source) : undefined), [source]);
+  // A load not yet committed as the source; the pane leaving before that commit lets it go.
+  const unshown = useRef<VisualizePaneSource | null>(null);
   useLayoutEffect(() => {
-    if (source?.url === unshown.current) unshown.current = null;
+    if (source === unshown.current) unshown.current = null;
   }, [source]);
   useEffect(
     () => () => {
-      if (unshown.current) URL.revokeObjectURL(unshown.current);
+      discardSource(unshown.current);
       unshown.current = null;
     },
     []
@@ -492,7 +548,7 @@ export function RemotePaneContent({
     (inline.current ? remoteInlinePageSource(inline.current) : load(sessionId, tabId, index, progress)).then(
       (next) => {
         if (!alive) {
-          if (next.url?.startsWith('blob:')) URL.revokeObjectURL(next.url);
+          discardSource(next);
           return;
         }
         if (next.url && !next.url.startsWith('blob:') && getMediaSessionEpoch() !== session) {
@@ -500,8 +556,8 @@ export function RemotePaneContent({
           return;
         }
         // One resolved before it was ever shown is replaced by this one.
-        if (unshown.current) URL.revokeObjectURL(unshown.current);
-        unshown.current = next.url?.startsWith('blob:') ? next.url : null;
+        discardSource(unshown.current);
+        unshown.current = next;
         setDownload(null);
         setError(null);
         setSource(next);
@@ -627,6 +683,7 @@ export function RemotePaneContent({
           pagePath={source.page}
           servesFetches={!!source.fetch}
           loadsLate={!!source.whole}
+          drawn={source.drawn}
           marks={marks}
           networkAllowed={networkAllowed}
           sourceRef={sourceRef}

@@ -211,6 +211,7 @@ fn the_pc_attaches_only_the_replies_of_the_byte_range_reads() {
     for (method, params, attached) in [
         ("transfer/readRange", json!({ "transferId": "t1" }), Some("data")),
         ("projectFs/previewRange", json!({ "rel": "a.png" }), Some("data")),
+        ("projectFs/previewFile", json!({ "rel": "a.html", "page": {} }), Some("data")),
         ("visualize/command", json!({ "action": "paneRange" }), Some("data")),
         ("visualize/command", json!({ "action": "paneFile" }), Some("data")),
         ("visualize/command", json!({ "action": "paneAssets" }), Some("data")),

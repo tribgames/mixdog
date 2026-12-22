@@ -28,10 +28,11 @@ const MAX_PATH_BYTES: usize = 64;
 /// The replies whose bytes go raw on a binary-record session, by the call they answer (a `visualize/command` named with its
 /// action, as `bulk` names it), and the field of their `result` that holds those bytes as standard base64. Listing a call here
 /// also declares that its reply settles nothing but that call, so later messages may overtake it (`split::Prepared::overtakable`):
-/// each is a read of file bytes (one range, a pane's page, a page's files) that the phone hands to the call's own waiter.
-const REPLY_FIELDS: [(&str, &str); 6] = [
+/// each is a read of file bytes (one range, a page's text, a page's files) that the phone hands to the call's own waiter.
+const REPLY_FIELDS: [(&str, &str); 7] = [
     ("transfer/readRange", "data"),
     ("projectFs/previewRange", "data"),
+    ("projectFs/previewFile", "data"),
     ("visualize/command:paneRange", "data"),
     ("visualize/command:paneFile", "data"),
     ("visualize/command:paneAssets", "data"),

@@ -75,6 +75,7 @@ import type { DesktopTerminalRunRequest } from './terminal-command';
 import type {
   DesktopVisualizeEvent,
   DesktopVisualizeTabCommand,
+  LocalPageSource,
   VisualizeCommandResult,
   VisualizeInlineContent,
   VisualizePaneSource,
@@ -316,11 +317,7 @@ export interface DesktopApi {
    *  `srcdoc` frame, since a browser cannot reach the host's loopback server.
    *  May include `resourceFailures` when any relative resource could not be
    *  embedded. */
-  localPageSource?(
-    projectPath: string,
-    relPath: string,
-    accessToken?: string
-  ): Promise<string | { html: string; resourceFailures?: Array<{ reference: string; reason: string }> }>;
+  localPageSource?(projectPath: string, relPath: string, accessToken?: string): Promise<string | LocalPageSource>;
   /** Settings → About: gh-CLI star state for the mixdog repo. Desktop-only;
    *  the remote shim omits both and the Star button falls back to the repo
    *  link. */

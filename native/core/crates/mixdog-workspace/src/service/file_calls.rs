@@ -90,10 +90,69 @@ impl WorkspaceService {
         value(run_fallible(self.lanes.interactive, &cancel, move || crate::browse::browse_dirs(&path, include_hidden)).await?)
     }
 
+    /// `projectFs/previewFile` with `page`: an HTML page as a paired phone builds it, its text (`visualize_pane::project_page`) or,
+    /// with `page.assets`, many of the files it names (`visualize_pane::project_assets`), each held to what a range read of it is.
+    async fn preview_page(&self, req: &CoreRequest, page: &Value) -> WsResult<Value> {
+        let params = &req.params;
+        let Some(assets) = page.get("assets") else {
+            let (root, rel) = self.file_target(req, params).await?;
+            let shown = s(params, "rel")?.to_owned();
+            let ask = crate::visualize_pane::PageAsk {
+                known: page.get("known").and_then(Value::as_str).map(str::to_owned),
+                first: page.get("first").and_then(Value::as_u64),
+                ranges: serde_json::from_value(page["ranges"].clone()).map_err(|_| WsError::invalid("ranges is invalid."))?,
+            };
+            return self.page_turns.run(&req.ctx.cancel, ask, move |ask| crate::visualize_pane::project_page(&root, &rel, &shown, ask)).await;
+        };
+        let room = page.get("room").and_then(Value::as_u64).ok_or_else(|| WsError::invalid("room is invalid."))?;
+        let asks = assets
+            .as_array()
+            .filter(|asks| asks.len() <= crate::visualize_pane::ASSETS_MAX)
+            .ok_or_else(|| WsError::invalid("assets is invalid."))?
+            .iter()
+            .map(|ask| {
+                Ok(crate::visualize_pane::AssetAsk {
+                    rel: s(ask, "rel")?.replace('\\', "/"),
+                    most: ask.get("most").and_then(Value::as_u64).unwrap_or(0),
+                    known: ask.get("known").and_then(Value::as_str).map(str::to_owned),
+                })
+            })
+            .collect::<WsResult<Vec<_>>>()?;
+        if params.get("accessToken").is_some() {
+            // A one-file grant is redeemed for each of them, which refuses every file but its own.
+            let mut granted = std::collections::HashMap::new();
+            for ask in &asks {
+                let mut given = params.clone();
+                given["rel"] = json!(ask.rel);
+                granted.insert(ask.rel.clone(), self.file_target(req, &given).await.map_err(|error| error.message));
+            }
+            return run_fallible(self.lanes.interactive, &req.ctx.cancel, move || {
+                Ok(crate::visualize_pane::project_assets(&asks, room, |ask| granted[&ask.rel].clone().map_err(WsError::plain)))
+            })
+            .await;
+        }
+        let root = self.root(req.ctx.origin, params).await?;
+        let folders = (req.ctx.origin == mixdog_protocol::Origin::Relay).then(|| self.secret_folders());
+        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || {
+            let scopes = folders.as_deref().map(crate::sensitive::scopes);
+            Ok(crate::visualize_pane::project_assets(&asks, room, |ask| {
+                let path = root.join(&ask.rel);
+                if scopes.as_ref().is_some_and(|scopes| crate::sensitive::is_sensitive(&path, scopes)) {
+                    return Err(Self::not_there(&path));
+                }
+                Ok((root.clone(), ask.rel.clone()))
+            }))
+        })
+        .await
+    }
+
     pub(super) async fn handle_project_fs_preview_file(self: &Arc<Self>, req: &CoreRequest) -> WsResult<Reply> {
         let params = &req.params;
         let cancel = req.ctx.cancel.clone();
         let value = |v: Value| Ok(Reply::Value(v));
+        if let Some(page) = params.get("page").filter(|page| !page.is_null()) {
+            return value(self.preview_page(req, page).await?);
+        }
         let (root, rel) = self.file_target(req, params).await?;
         // A paired device's image, audio or video also gets a lease the relay media lane streams (Node's
         // `authorizedMediaFile`); a pdf, a call of a window and a connection that is no paired device get none and

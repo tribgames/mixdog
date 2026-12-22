@@ -26,6 +26,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::AssetAsk;
+use crate::PageAsk;
 use crate::PanePages;
 use crate::PaneScope;
 use crate::TabPane;
@@ -306,7 +307,12 @@ impl VisualizeService {
                         answer
                     }
                     Some(pane) if pane.kind == "html" && with_page => {
-                        files.page(req, scope, index, fields.get("known").and_then(Value::as_str).map(str::to_owned)).await?
+                        let ask = PageAsk {
+                            known: fields.get("known").and_then(Value::as_str).map(str::to_owned),
+                            first: fields.get("first").and_then(Value::as_u64),
+                            ranges: serde_json::from_value(fields.get("ranges").cloned().unwrap_or_default()).map_err(|_| invalid("ranges is invalid."))?,
+                        };
+                        files.page(req, scope, index, ask).await?
                     }
                     _ => files.file(req, scope, index, shown).await?,
                 }
@@ -701,8 +707,8 @@ mod tests {
             self.shown.lock().unwrap().push(shown);
             Ok(json!({ "kind": "pdf", "mime": "application/pdf", "rel": "converted.pdf" }))
         }
-        async fn page(&self, _: &CoreRequest, scope: PaneScope, index: usize, known: Option<String>) -> Result<Value, CoreError> {
-            self.seen.lock().unwrap().push((scope, format!("page {index} {known:?}")));
+        async fn page(&self, _: &CoreRequest, scope: PaneScope, index: usize, ask: PageAsk) -> Result<Value, CoreError> {
+            self.seen.lock().unwrap().push((scope, format!("page {index} {ask:?}")));
             Ok(json!({ "kind": "html" }))
         }
         async fn assets(&self, _: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64) -> Result<Value, CoreError> {
@@ -728,15 +734,22 @@ mod tests {
             service.call(phone(action, input))
         };
         call("paneFile", json!({})).await.unwrap();
-        call("paneFile", json!({ "page": true, "known": "live:abc" })).await.unwrap();
+        call("paneFile", json!({ "page": true, "known": "live:abc", "first": 7 })).await.unwrap();
+        call("paneFile", json!({ "page": true, "ranges": [[7, 2], [20, 1]] })).await.unwrap();
+        assert!(call("paneFile", json!({ "page": true, "ranges": [[7]] })).await.is_err());
         call("paneAssets", json!({ "assets": [{ "rel": "css\\a.css", "most": 50, "known": "v1" }, { "rel": "b.png" }], "room": 9 })).await.unwrap();
         assert!(call("paneAssets", json!({ "assets": [{ "most": 1 }], "room": 9 })).await.is_err());
         assert!(call("paneAssets", json!({ "assets": "a.css", "room": 9 })).await.is_err());
         let seen = recorder.seen.lock().unwrap();
-        assert_eq!(seen.iter().map(|(_, asked)| asked.as_str()).take(2).collect::<Vec<_>>(), ["0", "page 0 Some(\"live:abc\")"]);
+        let start = PageAsk { known: Some("live:abc".into()), first: Some(7), ranges: None };
+        let rest = PageAsk { known: None, first: None, ranges: Some(vec![(7, 2), (20, 1)]) };
+        assert_eq!(
+            seen.iter().map(|(_, asked)| asked.clone()).take(3).collect::<Vec<_>>(),
+            ["0".to_owned(), format!("page 0 {start:?}"), format!("page 0 {rest:?}")]
+        );
         let asks = [AssetAsk { rel: "css/a.css".into(), most: 50, known: Some("v1".into()) }, AssetAsk { rel: "b.png".into(), most: 0, known: None }];
-        assert_eq!((seen[2].0.root.clone(), seen[2].1.clone()), (std::path::PathBuf::from("/kept"), format!("{:?} in 9", asks)));
-        assert_eq!(seen.len(), 3, "a refused list reads nothing");
+        assert_eq!((seen[3].0.root.clone(), seen[3].1.clone()), (std::path::PathBuf::from("/kept"), format!("{:?} in 9", asks)));
+        assert_eq!(seen.len(), 4, "a refused list reads nothing");
     }
 
     /// The desktop publishes an inline pane without its source: a phone's read of it asks the desktop, piece after piece.
@@ -803,7 +816,7 @@ mod tests {
             let shown = mixdog_workspace::media_lease::PaneHold { pane: shown.pane, shown: shown.shown };
             self.0.visualize_pane_file(req, ws::PaneScope { root: scope.root, panes }, index, shown).await
         }
-        async fn page(&self, _: &CoreRequest, _: PaneScope, _: usize, _: Option<String>) -> Result<Value, CoreError> {
+        async fn page(&self, _: &CoreRequest, _: PaneScope, _: usize, _: PageAsk) -> Result<Value, CoreError> {
             unreachable!("no page read")
         }
         async fn assets(&self, _: &CoreRequest, _: PaneScope, _: Vec<AssetAsk>, _: u64) -> Result<Value, CoreError> {

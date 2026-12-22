@@ -201,11 +201,12 @@ test('revoking outside network retires the permissive page at once; allowing it 
   );
 });
 
-async function mountRevisedPage(nextContent) {
+/** `firstDrawn`: the whole page, when the first load handed over only its start. */
+async function mountRevisedPage(nextContent, firstDrawn) {
   const original = remote.source;
   const loads = [];
   const fetched = [];
-  const pageOf = (contentId, srcdoc) => async () => {
+  const pageOf = (contentId, srcdoc, drawn) => async () => {
     const load = loads.push(contentId);
     return {
       kind: 'html',
@@ -216,9 +217,10 @@ async function mountRevisedPage(nextContent) {
         fetched.push([load, reference]);
         return { bytes: new Uint8Array([1]), mime: 'text/plain' };
       },
+      ...(drawn ? { drawn: () => drawn } : {}),
     };
   };
-  remote.source = pageOf('live:aaa', '<p>same</p>');
+  remote.source = pageOf('live:aaa', '<p>same</p>', firstDrawn);
   putTab({ id: 'r6', label: 'a.html', revision: 1, panes: [page] });
   const root = await mount();
   const { frame } = await framedDocument();
@@ -254,6 +256,127 @@ test('a new revision of the same page content keeps its frame', async () => {
   } finally {
     await revised.cleanup();
   }
+});
+
+test('a page shown from its start and whole since keeps its frame when the same page is read again', async () => {
+  const drawn = '<p>same</p><p>its end</p>';
+  const revised = await mountRevisedPage(['live:aaa', drawn, drawn], drawn);
+  try {
+    assert.equal(revised.loads.length, 2, 'the new revision was read');
+    assert.deepEqual([...document.querySelectorAll('.visualize-pane-content iframe')], [revised.frame]);
+    assert.equal(revised.documents(), 0, 'the frame did not reload');
+  } finally {
+    await revised.cleanup();
+  }
+});
+
+test('a page whose rest cannot be read keeps what is shown and says why', async () => {
+  const original = remote.source;
+  remote.source = async () => ({
+    kind: 'html',
+    srcdoc: '<p>its start</p>',
+    page: 'a.html',
+    fetch: async () => ({ bytes: new Uint8Array(), mime: 'text/plain' }),
+    drawn: () => null,
+    rest: async () => {
+      throw new Error('This file changed while it was being read.');
+    },
+  });
+  putTab({ id: 'r7', label: 'a.html', revision: 1, panes: [page] });
+  const root = await mount();
+  try {
+    const { frame } = await framedDocument();
+    await fromPage(frame, { type: 'mixdog-preview-started' });
+    await settle();
+    assert.equal(document.querySelector('.visualize-pane-content iframe'), frame);
+    assert.equal(frame.style.visibility, '');
+    const notice = document.querySelector('.visualize-resource-failures')?.textContent ?? '';
+    assert.match(notice, /a\.html/);
+    assert.match(notice, /changed while it was being read/);
+  } finally {
+    remote.source = original;
+    await act(async () => root.unmount());
+  }
+});
+
+/** Page loads that say when they are let go: `next()` answers each. */
+async function countingCloses(next, run) {
+  const original = remote.source;
+  const loads = [];
+  remote.source = async (_session, _tab, _index, options) => {
+    const load = { closed: 0, signal: options.signal };
+    loads.push(load);
+    return { kind: 'html', page: 'a.html', close: () => (load.closed += 1), ...(await next(loads.length, load)) };
+  };
+  try {
+    await run(loads, () => loads.map(({ closed }) => closed));
+  } finally {
+    remote.source = original;
+  }
+}
+
+test('a page is let go once by the last that shows it: its pane, or a frame that still does after a newer load', async () => {
+  const cancelled = async () => {
+    throw new window.DOMException('Cancelled', 'AbortError');
+  };
+  const contents = ['<p>one</p>', '<p>one</p>', '<p>two</p>'];
+  await countingCloses(
+    (load) => ({ srcdoc: contents[load - 1], ...(load === 3 ? { drawn: () => null, rest: cancelled } : {}) }),
+    async (loads, closed) => {
+      const revise = async (revision) => {
+        await act(async () => putTab({ id: 'r8', label: 'a.html', revision, panes: [page] }));
+        await settle();
+      };
+      putTab({ id: 'r8', label: 'a.html', revision: 1, panes: [page] });
+      const root = await mount();
+      const { frame } = await framedDocument();
+      assert.deepEqual(closed(), [0]);
+      await revise(2);
+      assert.equal(document.querySelector('.visualize-pane-content iframe'), frame);
+      assert.deepEqual(closed(), [0, 0], 'its frame still shows the first load');
+      await revise(3);
+      const [, pending] = document.querySelectorAll('.visualize-pane-content iframe');
+      assert.deepEqual(closed(), [0, 1, 0], 'nothing shows the second');
+      pending.contentWindow.postMessage = () => {};
+      for (const type of ['mixdog-preview-ready', 'mixdog-preview-started', 'mixdog-preview-painted'])
+        await fromPage(pending, { type });
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+      assert.deepEqual([...document.querySelectorAll('.visualize-pane-content iframe')], [pending]);
+      assert.deepEqual(closed(), [1, 1, 0]);
+      assert.equal(document.querySelector('.visualize-resource-failures'), null, 'a stop is no failure');
+      await act(async () => root.unmount());
+      assert.deepEqual(closed(), [1, 1, 1]);
+      assert.equal(loads.length, 3);
+    }
+  );
+});
+
+test('a page that arrives after its pane closed, or for a load given up, is let go', async () => {
+  const arrive = [];
+  await countingCloses(
+    () => new Promise((resolve) => arrive.push(() => resolve({ srcdoc: '<p>late</p>' }))),
+    async (loads, closed) => {
+      putTab({ id: 'r9', label: 'a.html', revision: 1, panes: [page] });
+      const root = createRoot(document.getElementById('root'));
+      const pane = React.createElement(VisualizePane, { sessionId: 's1', active: true, onClose() {} });
+      await act(async () => root.render(React.createElement(React.StrictMode, null, pane)));
+      await settle();
+      assert.deepEqual(
+        loads.map(({ signal }) => signal.aborted),
+        [true, false],
+        'the replay gives the first load up'
+      );
+      for (const answer of arrive) await act(async () => answer());
+      await settle();
+      assert.deepEqual(closed(), [1, 0], 'and shows the second');
+      await act(async () => putTab({ id: 'r9', label: 'a.html', revision: 2, panes: [page] }));
+      await settle();
+      await act(async () => root.unmount());
+      assert.deepEqual([closed().slice(0, 2), loads.at(-1).signal.aborted], [[1, 1], true]);
+      await act(async () => arrive.at(-1)());
+      assert.deepEqual(closed(), [1, 1, 1]);
+    }
+  );
 });
 
 test('page fetches go to the newest load of the same page content', async () => {
@@ -1141,6 +1264,35 @@ test('Download / Share on a split tab with one file enlarged downloads that file
     await click(document.querySelector('.visualize-view-pick[data-pane="1"]'));
     assert.deepEqual(await downloadedPane(), [1], 'B alone is the file sent');
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('Download / Share of a page sends the whole of it, not the start or the picture places it is shown with', async () => {
+  const original = remote.source;
+  const create = URL.createObjectURL;
+  const saved = [];
+  let closed = 0;
+  putTab({ id: 'r4w', label: 'a.html', revision: 0, panes: [page] });
+  const root = await mount();
+  try {
+    URL.createObjectURL = (blob) => {
+      saved.push(blob);
+      return 'blob:test/download';
+    };
+    remote.source = async () => ({
+      kind: 'html',
+      srcdoc: '<p>start',
+      whole: async () => '<p>start</p><p>end</p>',
+      close: () => (closed += 1),
+    });
+    await click(document.querySelector('.visualize-pane .dock-header-external'));
+    await settle();
+    assert.deepEqual(await Promise.all(saved.map((blob) => blob.text())), ['<p>start</p><p>end</p>']);
+    assert.equal(closed, 1);
+  } finally {
+    remote.source = original;
+    URL.createObjectURL = create;
     await act(async () => root.unmount());
   }
 });

@@ -140,6 +140,8 @@ const PREVIEW_RANGE_CONCURRENCY = 4;
 // pane back. A file changed after a pane read it is announced as a new revision, which reads it again, so these and the pane's
 // ranges wait for no write.
 const PANE_READS: ReadonlySet<string> = new Set(['visualizePaneFile', 'visualizePaneAssets', 'visualizePaneInline']);
+// A project's page in the full-window viewer, in the panes' slots: nothing reads it again, so it waits for the writes before it.
+const PAGE_READS: ReadonlySet<string> = new Set(['previewProjectPage', 'previewProjectPageFiles']);
 // The panes of two split tabs.
 const PANE_CONCURRENCY = 6;
 // A PDF or Office pane's page images: the PC renders each.
@@ -358,6 +360,7 @@ export function createRemoteCallQueue(
       else if (SEARCH_READS.has(method)) lane = search;
       else if (DOWNLOAD_READS.has(method)) lane = download;
       else if (PREVIEW_RANGE_READS.has(method)) lane = previewRanges;
+      else if (PAGE_READS.has(method)) lane = paneReads;
       else if (LOCAL_FILE_READS.has(method)) lane = localFiles;
       else if (FILE_READS.has(method)) lane = fileReads;
       else if (UPLOADS.has(method)) lane = uploads;
@@ -411,6 +414,7 @@ const isRead = (method: string): boolean =>
   DOWNLOAD_READS.has(method) ||
   PREVIEW_RANGE_READS.has(method) ||
   PANE_READS.has(method) ||
+  PAGE_READS.has(method) ||
   PANE_PAGE_READS.has(method) ||
   LOCAL_FILE_READS.has(method) ||
   FILE_READS.has(method) ||

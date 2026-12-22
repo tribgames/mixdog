@@ -635,7 +635,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // Image/audio/video previews stream over the encrypted media lane when
     // the host offers it; otherwise they ride the RPC lane as ranged reads
     // into blob: URLs. Local pages become a srcdoc document.
-    ...createRemotePreviewApi(call, laneUrl),
+    ...createRemotePreviewApi(call, laneUrl, ctx.visualizePages),
     // The PC's loopback address of a local page, for the PC's own browser pane
     // (a host that predates the method answers `unknown method`).
     localPageUrl: (projectPath, relPath, accessToken) =>

@@ -22,7 +22,13 @@ const ANY = { anyConversation: true };
 const FILE = 'C:/outside/report.txt';
 
 /** Calls that carry the token as their third argument and are not reads. */
-const TOKEN_METHODS = { openFilePath: 1, revealFile: 1, serverDownloadBegin: 1 };
+const TOKEN_METHODS = {
+  openFilePath: 1,
+  revealFile: 1,
+  serverDownloadBegin: 1,
+  previewProjectPage: 1,
+  previewProjectPageFiles: 1,
+};
 
 /** A host that grants linked files like remote-methods: one live token per
  *  file, which `expire()` ends (the grant timed out or was evicted). */
@@ -220,6 +226,8 @@ test('open, reveal and server-download calls are granted again with their other 
     ['openFilePath', ['C:/outside/report.txt']],
     ['revealFile', []],
     ['serverDownloadBegin', []],
+    ['previewProjectPage', [{ first: 5 }]],
+    ['previewProjectPageFiles', [[{ rel: 'a.css', most: 9 }], 64]],
   ];
   for (const [method, rest] of cases) {
     const host = fakeHost();

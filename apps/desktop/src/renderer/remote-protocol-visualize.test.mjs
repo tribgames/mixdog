@@ -143,7 +143,7 @@ test("pane reads and commands are the core's visualize/command with the fields i
   const c = adapter.calls;
   await c.visualizePaneInline(['s1', 't1', 0], host);
   await c.visualizePaneFile(['s1', 't1', 1], host);
-  await c.visualizePaneFile(['s1', 't1', 1, { page: true, known: 'live:a' }], host);
+  await c.visualizePaneFile(['s1', 't1', 1, { page: true, known: 'live:a', first: 5 }], host);
   await c.visualizePaneAssets(['s1', 't1', 1, [{ rel: 'a.css', most: 9 }], 64], host);
   await c.visualizePaneRange(['s1', 't1', 'a.css', 0, 100], host);
   await c.visualizePaneRange(['s1', 't1', 'a.css', 5, 100, 1], host);
@@ -162,7 +162,7 @@ test("pane reads and commands are the core's visualize/command with the fields i
     ['visualize/command', { action: 'paneFile', input: { sessionId: 's1', tabId: 't1', pane: 1 } }],
     [
       'visualize/command',
-      { action: 'paneFile', input: { sessionId: 's1', tabId: 't1', pane: 1, page: true, known: 'live:a' } },
+      { action: 'paneFile', input: { sessionId: 's1', tabId: 't1', pane: 1, page: true, known: 'live:a', first: 5 } },
     ],
     [
       'visualize/command',

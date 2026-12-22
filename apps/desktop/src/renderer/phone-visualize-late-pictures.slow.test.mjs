@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openPhone, wait } from './test-support/phone-sheet-browser.mjs';
 
-// A paired PC whose picture and sound reads wait until the test lets them go.
+// A paired PC whose picture and sound reads, and the rest of a long page, wait until the test lets them go.
 const HARNESS = `
   import { createRoot } from 'react-dom/client';
   import { createRemotePageCache, readRemoteVisualizePane } from './remote-file-preview';
@@ -27,9 +27,20 @@ const HARNESS = `
   window.addEventListener('message', (event) => { if (event.data?.report) window.reports.push(event.data); });
   const call = async (method, params) => {
     const page = window.files['page.html'];
-    if (method === 'visualizePaneFile')
-      return { kind: 'html', mime: 'text/html', size: page.bytes.length, mtimeMs: 1, rel: 'page.html', contentId: page.version,
-        version: page.version, assets: true, ...(params[3].known === page.version ? {} : { page: { token: 'mxp0n', parts: page.parts }, data: page.outline }) };
+    if (method === 'visualizePaneFile') {
+      const { known, first, ranges } = params[3];
+      const meta = { kind: 'html', mime: 'text/html', size: page.bytes.length, mtimeMs: 1, rel: 'page.html', contentId: page.version,
+        version: page.version, assets: true };
+      if (ranges) {
+        const [[from, length]] = ranges;
+        await new Promise((resolve) => window.held.push({ rel: 'rest', resolve }));
+        return { ...meta, data: page.bytes.slice(from, from + length) };
+      }
+      if (known === page.version) return meta;
+      const isLong = page.outline.length > 3 * first;
+      return { ...meta, page: { token: 'mxp0n', parts: page.parts, ...(isLong ? { next: first } : {}) },
+        data: isLong ? page.outline.slice(0, first) : page.outline };
+    }
     if (method === 'visualizePaneAssets')
       return { data: new Uint8Array(), assets: params[3].map(({ rel }) => {
         if (!window.files[rel]) return { error: 'ENOENT' };
@@ -209,7 +220,11 @@ for (const networkAllowed of [false, true])
       page.evaluate(
         async (number, html, allowed) => {
           window.reads = [];
-          await window.save(number, html, [['shots/one.png', 300, 200]], allowed);
+          const pictures = [
+            ['shots/one.png', 300, 200],
+            ['shots/gone.png', 60, 40],
+          ];
+          await window.save(number, html, pictures, allowed);
         },
         revision,
         `${spreadingPage}<p>${label}</p>`,
@@ -226,6 +241,7 @@ for (const networkAllowed of [false, true])
     // Deleted, or saved again, while its reads are out.
     await page.evaluate(() => {
       delete window.files['shots/one.png'];
+      delete window.files['shots/gone.png'];
       delete window.files['tone.wav'];
       window.files['page.html'] = { ...window.files['page.html'], version: 'edited' };
       for (const { resolve } of window.held.splice(0)) resolve();
@@ -303,3 +319,46 @@ for (const networkAllowed of [false, true])
     );
     assert.equal((await reports(page)).at(-1).label, 'next.html 1', 'a link stays; a missing script says it failed');
   });
+
+const LONG_PARAGRAPHS = 4000;
+const longHtml = `<!doctype html><body style="margin:0"><h1 id="top">Long page</h1><script>
+    function report(when) {
+      parent.postMessage({ report: when, label: 'long', paragraphs: document.querySelectorAll('p').length,
+        html: when === 'load' ? document.body.innerHTML : '' }, '*');
+    }
+    requestAnimationFrame(function () { requestAnimationFrame(function () { report('painted'); }); });
+    document.addEventListener('DOMContentLoaded', function () { report('parsed'); });
+    window.addEventListener('load', function () { report('load'); });
+    document.write('<i>written</i>');
+    document.close();
+  </script>${Array.from({ length: LONG_PARAGRAPHS }, (_, index) => `<p>${index} ${'긴 글 &amp; text '.repeat(12)}</p>`).join('')}`;
+
+test('phone Visualize: a long page is read from its start while the rest is on its way, and ends up the page written at once', async (t) => {
+  const { page } = await openPhone(t, HARNESS, 'phone-visualize-late-pictures', { relay: true });
+  await page.evaluate(async (html) => {
+    window.connection('connected');
+    await window.save(0, html, []);
+    window.showPanel();
+  }, longHtml);
+  const painted = await reportOf(page, 'painted', 'long');
+  await page.waitForFunction((selector) => document.querySelector(selector)?.style.visibility === '', {}, shownFrame);
+  assert.ok(painted.paragraphs > 50 && painted.paragraphs < LONG_PARAGRAPHS / 2, `${painted.paragraphs} paragraphs`);
+  await wait(300);
+  assert.deepEqual(
+    (await reports(page)).map((item) => item.report),
+    ['painted'],
+    'the page is still loading for its script'
+  );
+  await page.evaluate(() => window.settle('rest', 'resolve'));
+  const loaded = await reportOf(page, 'load', 'long');
+  const atOnce = await page.evaluate(
+    (html) => new DOMParser().parseFromString(html, 'text/html').body.innerHTML,
+    longHtml.replace('</script>', '</script><i>written</i>')
+  );
+  assert.equal(loaded.paragraphs, LONG_PARAGRAPHS);
+  assert.ok(loaded.html === atOnce, 'nothing is missing, twice or elsewhere');
+  assert.deepEqual(
+    (await reports(page)).map((item) => item.report),
+    ['painted', 'parsed', 'load']
+  );
+});

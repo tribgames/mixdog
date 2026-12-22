@@ -876,7 +876,8 @@ of them, charged 8 MiB, however small they really are.
   The PC attaches only the replies of the file reads that
   `attach::REPLY_FIELDS` lists: `transfer/readRange`, `projectFs/previewRange`,
   `visualize/command` `paneRange`, `paneFile` (when it carries the page) and
-  `paneAssets`, and `blob/read`. Listing a read there
+  `paneAssets`, `projectFs/previewFile` (when it carries a page or its files),
+  and `blob/read`. Listing a read there
   declares that the phone hands its bytes to the call's own waiter, and that
   nothing else reads them or waits for them. Before each part of such a reply,
   or ahead of it whole (of one record or of several), the PC seals every
@@ -930,8 +931,8 @@ of them, charged 8 MiB, however small they really are.
   PC) carries every byte field as the base64 of today, byte for byte.
 - **Which fields.** The PC lifts the bytes of the replies to
   `transfer/readRange`, `projectFs/previewRange`, `visualize/command`
-  `paneRange`, `paneFile` and `paneAssets` (`result.data`) and `blob/read`
-  (`result.bytesB64`) when the
+  `paneRange`, `paneFile` and `paneAssets`, `projectFs/previewFile`
+  (`result.data`) and `blob/read` (`result.bytesB64`) when the
   field holds a non-empty string of standard base64 written without escapes
   (`attach::ByteReplies`, by the call id the reply answers); anything else goes
   as its text. The phone attaches the first field of a top-level member that

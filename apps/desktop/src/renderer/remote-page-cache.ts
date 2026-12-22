@@ -4,7 +4,6 @@ import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-ca
 const REMOTE_PAGE_CACHE_LIMIT = 6;
 /** What the pages kept with their files, and the files themselves, may hold (a file's byte counts as half a character). */
 const KEPT_PAGES_MAX_CHARS = 8 * 1024 * 1024;
-const KEPT_SRCDOC_MAX_CHARS = KEPT_PAGES_MAX_CHARS / 2;
 const KEPT_FILES_MAX_CHARS = 8 * 1024 * 1024;
 /** The largest file worth keeping. */
 export const KEPT_FILE_MAX_BYTES = KEPT_FILES_MAX_CHARS;
@@ -14,11 +13,15 @@ interface CachedRemotePage {
   resourceFailures: readonly VisualizeResourceFailure[];
 }
 
-/** A page's text as the host sent it: every large `data:` body is `token`, its index in `parts` and a `z`. */
-export interface RemotePageText {
-  text: string;
+/** The large `data:` bodies left out of a page's text: in it each is `token`, its index in `parts` and a `z`. */
+export interface RemotePageParts {
   token: string;
   parts: readonly VisualizePagePart[];
+}
+
+/** A page's text as the host sent it. */
+export interface RemotePageText extends RemotePageParts {
+  text: string;
 }
 
 /** A file a page was built from: its version (null: the host refused it) and up to how many bytes it is wanted whole. */
@@ -29,12 +32,13 @@ export interface PageFileVersion {
 }
 
 /** A picture or sound that loads once its page is shown, and how the page asks for it: the file of a version, or large inline
- *  data of the page itself (`part`). */
+ *  data of the page itself (`part`) and its type. */
 export interface LateFile {
   reference: string;
   path: string;
   version?: string;
   part?: number;
+  mime?: string;
 }
 
 /** A page with what it was built from: shown again while the host names the same content for all of it. */
@@ -47,12 +51,16 @@ export interface KeptRemotePage extends Omit<CachedRemotePage, 'srcdoc'> {
   page: RemotePageText | null;
   late: readonly LateFile[];
   files: readonly PageFileVersion[];
+  /** The files it asked for itself once it was shown. */
+  fetched: readonly PageFileVersion[];
 }
 
 export interface KeptRemoteFile {
   bytes: Uint8Array;
   mime: string;
 }
+
+const pageChars = (page: KeptRemotePage): number => (page.srcdoc?.length ?? 0) + (page.page?.text.length ?? 0);
 
 let sequence = 0;
 
@@ -112,7 +120,7 @@ export function createRemotePageCache(scope: () => string | null) {
     `remote-pages-${sequence}`,
     KEPT_PAGES_MAX_CHARS,
     REMOTE_PAGE_CACHE_LIMIT,
-    (page) => (page.srcdoc?.length ?? 0) + (page.page?.text.length ?? 0)
+    pageChars
   );
   const files = createBoundedCache<KeptRemoteFile>(
     `remote-page-files-${sequence}`,
@@ -134,14 +142,20 @@ export function createRemotePageCache(scope: () => string | null) {
     }
     return current !== null;
   };
+  const keep = (key: string, page: KeptRemotePage): void => {
+    if (!keeps()) return;
+    const long = pageChars(page) > KEPT_PAGES_MAX_CHARS;
+    kept.set(key, long ? { ...page, srcdoc: null } : page);
+  };
   return {
     clear,
     /** The last page built for the pane `key`, and its keeping. */
     kept: (key: string): KeptRemotePage | undefined => (keeps() ? kept.get(key) : undefined),
-    keep(key: string, page: KeptRemotePage): void {
-      if (!keeps()) return;
-      const long = (page.srcdoc?.length ?? 0) > KEPT_SRCDOC_MAX_CHARS;
-      kept.set(key, long ? { ...page, srcdoc: null } : page);
+    keep,
+    /** Adds to the kept page of `contentId` what is known of it only since it is shown. */
+    amend(key: string, contentId: string, change: (page: KeptRemotePage) => KeptRemotePage): void {
+      const page = keeps() ? kept.get(key) : undefined;
+      if (page?.contentId === contentId) keep(key, change(page));
     },
     /** The file of `version`, and its keeping. */
     file: (version: string): KeptRemoteFile | undefined => (keeps() ? files.get(version) : undefined),

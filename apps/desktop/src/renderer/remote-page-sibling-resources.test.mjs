@@ -583,7 +583,7 @@ test('localPageSource and openSandboxedPagePreview report undeliverable resource
   assert.equal(typeof result, 'object');
   assert.equal(result.resourceFailures?.length, 2);
 
-  const close = openSandboxedPagePreview(result.html, 'site/index.html', result.resourceFailures);
+  const close = openSandboxedPagePreview(result, 'site/index.html');
   try {
     const dialog = document.querySelector('[role="dialog"]');
     const notice = dialog?.querySelector('[role="status"]');
@@ -595,6 +595,28 @@ test('localPageSource and openSandboxedPagePreview report undeliverable resource
   } finally {
     close();
   }
+});
+
+test('the full-window viewer names what of a long page failed after its start was shown', async () => {
+  const open = async (rest) => {
+    const close = openSandboxedPagePreview({ html: '<p>its start</p>', rest }, 'site/index.html');
+    const frame = document.querySelector('[role="dialog"] iframe');
+    for (const type of ['mixdog-preview-ready', 'mixdog-preview-started'])
+      window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: frame.contentWindow }));
+    await new Promise((resolve) => setTimeout(resolve));
+    const notice = document.querySelector('[role="dialog"] [role="status"]')?.textContent ?? '';
+    close();
+    return notice;
+  };
+  const missing = await open(async (onFailure) => {
+    onFailure({ reference: 'site/end.png', reason: 'ENOENT: no such file' });
+    return '<p>its start</p><p>its end</p>';
+  });
+  assert.match(missing, /site\/end\.png.*ENOENT/);
+  const cut = await open(async () => {
+    throw new Error('This file changed while it was being read.');
+  });
+  assert.match(cut, /site\/index\.html.*changed while it was being read/);
 });
 
 /** Every way a page names a file of its own, and the same with an outside address, which stays. */

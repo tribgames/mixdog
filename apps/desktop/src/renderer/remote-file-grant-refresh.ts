@@ -221,6 +221,8 @@ const TOKEN_PARAM: Readonly<Record<string, number>> = {
   previewProjectFile: 2,
   previewDocumentFile: 2,
   previewProjectFileRange: 2,
+  previewProjectPage: 2,
+  previewProjectPageFiles: 2,
   previewDocumentPages: 2,
   captureFileSnapshot: 2,
   localPageUrl: 2,

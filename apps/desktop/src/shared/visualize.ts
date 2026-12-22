@@ -499,8 +499,10 @@ export interface VisualizeRemotePaneFile {
   version?: string;
   assets?: boolean;
   /** The page's text (`data`, UTF-8) with every large `data:` body in it replaced by `token`, its index in `parts` and a
-   *  `z`. Absent when the device holds the page already (`known`), or its text is too long for one answer. */
-  page?: { token: string; parts: VisualizePagePart[] };
+   *  `z`. Absent when the device holds the page already (`known`). Asked for its start (`first`), a long text comes to
+   *  there and goes on at `next` in the file; the rest is asked for as pieces of the file (`ranges`), which come one after
+   *  another in `data` alone. An older host sends it whole, or not at all when it is too long for one answer. */
+  page?: { token?: string; parts?: VisualizePagePart[]; next?: number };
   data?: string | Uint8Array;
 }
 
@@ -561,11 +563,25 @@ export interface VisualizePaneSource {
   /** Serves the page's own `fetch`/XHR of a project file (`reference` as the
    *  page wrote it, resolved against `page`); rejects anything else. */
   fetch?(reference: string): Promise<{ bytes: Uint8Array; mime: string }>;
+  /** `srcdoc` is only the start of a long page: the whole of it, once it is here and built. `onFailure` hears of what
+   *  fails in that. */
+  rest?(onFailure?: (failure: VisualizeResourceFailure) => void): Promise<string>;
+  /** The page as its frame shows it by now (null: only its start): what a later load of the same content gives. */
+  drawn?(): string | null;
   /** A page whose pictures and sounds load through `fetch` once it is shown: the same page with all of them inside, for a
    *  frame that runs no script. */
   whole?(): Promise<string>;
   /** The file such a picture or sound is, by the reference the page asks for it with. */
   lateName?(reference: string): string | undefined;
+  /** No one shows the page any more: ends what is still read or waited for of it, and lets go of what it holds. */
+  close?(): void;
+}
+
+/** A project's page for the full-window viewer (`localPageSource`): built like a pane's, but `fetch` serves only what
+ *  loads late of it, never a file the page asks for itself. */
+export interface LocalPageSource
+  extends Pick<VisualizePaneSource, 'page' | 'resourceFailures' | 'rest' | 'whole' | 'fetch' | 'lateName' | 'close'> {
+  html: string;
 }
 
 /** Remote PNG/PDF export (`visualizeExport`): the rendered file as a download

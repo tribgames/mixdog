@@ -593,13 +593,14 @@ for (const method of ['previewProjectFile', 'localPageUrl', 'readAttachmentThumb
   });
 }
 
-test('preview ranges, pane ranges and local file reads filling their lanes never hold an interactive call', async () => {
+test('preview ranges, pages, pane ranges and local file reads filling their lanes never hold an interactive call', async () => {
   const queue = createRemoteCallQueue();
   const held = deferred();
   // Three ranges read ahead plus another file's first range, a pane's ranges, and two attachments read whole.
   const bulk = [
     ...Array.from({ length: 4 }, () => queue.run('previewProjectFileRange', () => held.promise)),
     ...Array.from({ length: 2 }, () => queue.run('visualizePaneRange', () => held.promise)),
+    ...Array.from({ length: 6 }, () => queue.run('previewProjectPageFiles', () => held.promise)),
     ...Array.from({ length: 3 }, () => queue.run('readLocalFile', () => held.promise)),
   ];
   const seen = [];
@@ -614,7 +615,7 @@ test('preview ranges, pane ranges and local file reads filling their lanes never
   queue.close();
 });
 
-test('preview ranges and local file reads still run after the mutations queued before them', async () => {
+test('preview ranges, project pages and local file reads still run after the mutations queued before them', async () => {
   const queue = createRemoteCallQueue();
   const writing = deferred();
   const seen = [];
@@ -622,14 +623,13 @@ test('preview ranges and local file reads still run after the mutations queued b
     await writing.promise;
     seen.push('write');
   });
-  const reads = ['previewProjectFileRange', 'readLocalFile'].map((method) =>
-    queue.run(method, async () => void seen.push(method))
-  );
+  const methods = ['previewProjectFileRange', 'previewProjectPage', 'previewProjectPageFiles', 'readLocalFile'];
+  const reads = methods.map((method) => queue.run(method, async () => void seen.push(method)));
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(seen, []);
   writing.resolve();
   await Promise.all([write, ...reads]);
-  assert.deepEqual(seen, ['write', 'previewProjectFileRange', 'readLocalFile']);
+  assert.deepEqual([seen[0], seen.slice(1).sort()], ['write', methods]);
   queue.close();
 });
 

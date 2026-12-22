@@ -54,8 +54,9 @@ export function createPaneFiles(
     if (/css|javascript|html/i.test(mime)) want(fileReferences(new TextDecoder().decode(bytes), path, mime));
   };
 
-  /** One answer for `asks`; whole files it had no room for are asked again, as many as fit together. */
-  const askTogether = async (asks: VisualizePaneAssetAsk[], again = false): Promise<void> => {
+  /** One answer for `asks`; whole files it had no room for are asked again, as many as fit together. `isAhead`: the
+   *  builder takes them later, so they are read only as far as those may hold. */
+  const askTogether = async (asks: VisualizePaneAssetAsk[], again = false, isAhead = true): Promise<void> => {
     const answer = await (assets as AssetsCall)(asks, ANSWER_BYTES).catch(() => null);
     const data = rangeBytes(answer?.data ?? '');
     const left: Array<{ ask: VisualizePaneAssetAsk; size: number }> = [];
@@ -78,13 +79,13 @@ export function createPaneFiles(
       const { mime, size, mtimeMs, version } = file;
       const sent = file.at === undefined ? undefined : data.slice(file.at, file.at + size);
       const bytes = size ? (sent ?? cache?.file(version)?.bytes) : new Uint8Array();
-      if (!bytes && size <= ask.most && !again && ahead + size <= AHEAD_MAX_BYTES) {
-        ahead += size;
+      if (!bytes && size <= ask.most && !again && (!isAhead || ahead + size <= AHEAD_MAX_BYTES)) {
+        if (isAhead) ahead += size;
         left.push({ ask, size });
         return;
       }
       if (sent) cache?.keepFile(version, { bytes: sent, mime });
-      if (bytes) follow(ask.rel, bytes, mime);
+      if (bytes && isAhead) follow(ask.rel, bytes, mime);
       settle({ ...file, ...(bytes ? { first: { data: bytes, mime, offset: 0, size, mtimeMs, version } } : {}) });
     });
     let group: VisualizePaneAssetAsk[] = [];
@@ -128,6 +129,7 @@ export function createPaneFiles(
 
   /** Starts reading the files of `references` not asked for yet; `held` names the versions a kept page was built from. */
   function want(references: readonly PageReference[], held?: ReadonlyMap<string, PageFileVersion>): void {
+    for (const { path } of references) fetched.delete(path);
     const fresh = references.filter(({ path }) => !named.has(path) && !taken.has(path) && named.add(path));
     if (!assets) {
       waiting.push(...fresh.map(({ path }) => path));
@@ -152,8 +154,37 @@ export function createPaneFiles(
 
   const describe = (path: string): Promise<FoundFile | null> => found.get(path)?.file ?? Promise.resolve(null);
 
+  /** Files the shown page asks for, until the turn they are asked in ends: it asks for many at once. */
+  const due: VisualizePaneAssetAsk[] = [];
+  const asking = new Map<string, Promise<FoundFile | null>>();
+  /** Files only the shown page asked for: it was not built from them. */
+  const fetched = new Set<string>();
+  /** The file at `path` as it is now, with its bytes when one answer holds them (`first`). */
+  const current = (path: string): Promise<FoundFile | null> => {
+    const running = asking.get(path);
+    if (running) return running;
+    const version = versions.get(path)?.version;
+    if (!versions.has(path)) fetched.add(path);
+    expect(path);
+    due.push({ rel: path, most: ANSWER_BYTES, ...(version && cache?.file(version) ? { known: version } : {}) });
+    if (due.length === 1) {
+      setTimeout(() => {
+        while (due.length) void askTogether(due.splice(0, ANSWER_FILES), false, false);
+      });
+    }
+    const file = describe(path).then((answer) => {
+      asking.delete(path);
+      // Its bytes go to those who wait for them here, and are not held for later.
+      if (answer) found.set(path, { file: Promise.resolve({ ...answer, first: undefined }), settle: () => {} });
+      return answer;
+    });
+    asking.set(path, file);
+    return file;
+  };
+
   const read: Call = async <T>(method: string, params: unknown[] = [], signal?: AbortSignal): Promise<T> => {
     const [, path, , offset] = params as [string, string, string | null, number];
+    fetched.delete(path);
     if (offset === 0 && !taken.has(path)) {
       const queued = waiting.indexOf(path);
       if (queued >= 0) waiting.splice(queued, 1);
@@ -185,20 +216,46 @@ export function createPaneFiles(
     want,
     read,
     describe,
+    /** Asks again for the files a kept page was built from, and after them for those it asked for itself. */
+    again(files: readonly PageFileVersion[], own: readonly PageFileVersion[]): void {
+      want(...keptReferences(files));
+      want(...keptReferences(own));
+      for (const { path } of own) fetched.add(path);
+    },
+    /** The file at `path` for the shown page, as the host has it now or has named it to this load once; null when it is too
+     *  large for an answer. */
+    async whole(path: string): Promise<{ bytes: Uint8Array; mime: string; version?: string } | null> {
+      if (!assets) return null;
+      let file = taken.has(path) ? null : await describe(path);
+      taken.add(path);
+      if (file && !file.first && file.error === undefined) {
+        const held = file.version ? cache?.file(file.version) : undefined;
+        if (held) return { bytes: held.bytes.slice(), mime: held.mime, version: file.version };
+        if (file.size <= ANSWER_BYTES) file = null;
+      }
+      file ??= await current(path);
+      if (file?.error !== undefined) throw new Error(file.error);
+      if (!file?.first) return null;
+      const { data, mime, version } = file.first;
+      return { bytes: rangeBytes(data).slice(), mime, version };
+    },
+    /** The files the shown page asked for itself. */
+    fetched: (): PageFileVersion[] => [...versions.values()].filter(({ path }) => fetched.has(path)),
     /** Asks for the files of a kept page again: whether the host answers the versions it was built from. */
     async unchanged(files: readonly PageFileVersion[]): Promise<boolean> {
       const now = await Promise.all(files.map(({ path }) => describe(path)));
       return files.every(({ path, version }, index) => now[index] !== null && versions.get(path)?.version === version);
     },
     /** What the page was built from, or null when a file of it was not answered. */
-    built: (): PageFileVersion[] | null => (complete ? [...versions.values()] : null),
+    built: (): PageFileVersion[] | null =>
+      complete ? [...versions.values()].filter(({ path }) => !fetched.has(path)) : null,
   };
 }
 
 export type PaneFiles = ReturnType<typeof createPaneFiles>;
 
 /** The references a kept page's files are asked for again with, and their versions. */
-export function keptReferences(
+function keptReferences(
   files: readonly PageFileVersion[]
 ): [references: PageReference[], held: Map<string, PageFileVersion>] {
   return [

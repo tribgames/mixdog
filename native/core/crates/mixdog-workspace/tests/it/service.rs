@@ -392,6 +392,7 @@ async fn a_paired_device_reaches_no_secret_file_by_any_route() {
         ("projectFs/stat", json!({ "root": root, "rel": rel })),
         ("projectFs/entryPath", json!({ "root": root, "rel": rel })),
         ("projectFs/previewFile", json!({ "root": root, "rel": ".ssh/pic.png" })),
+        ("projectFs/previewFile", json!({ "root": root, "rel": ".ssh/pic.png", "page": {} })),
         ("projectFs/previewRange", json!({ "root": root, "rel": ".ssh/pic.png", "offset": 0, "length": 4 })),
         ("projectFs/backup/read", json!({ "sourcePath": config_path })),
         ("transfer/beginRead", json!({ "source": { "kind": "file", "root": root, "rel": rel } })),
@@ -407,6 +408,10 @@ async fn a_paired_device_reaches_no_secret_file_by_any_route() {
         let answer = call(&env, method, params.clone()).await;
         assert!(not_there(&answer), "{method} {params}: {answer:?}");
     }
+    let files = json!({ "root": root, "rel": "index.html", "page": { "assets": [{ "rel": ".ssh/pic.png", "most": 1000 }], "room": 1000 } });
+    let files = call(&env, "projectFs/previewFile", files).await.unwrap();
+    assert_eq!(files["data"], "");
+    assert!(files["assets"][0]["error"].as_str().is_some_and(|text| text.starts_with("ENOENT: no such file or directory, stat '")), "{files}");
     let stat = call(&env, "projectFs/statLocal", json!({ "paths": [config_path] })).await.unwrap();
     assert_eq!(stat, json!([{ "error": format!("ENOENT: no such file or directory, stat '{}'", config.display()) }]));
     let found = call(&env, "projectFs/searchText", json!({ "root": root, "options": { "query": "SECRET-KEY" } })).await.unwrap();
@@ -709,6 +714,65 @@ async fn a_preview_range_over_a_grant_names_the_granted_file_alone() {
     range["length"] = json!(2);
     let part = call(&env, "projectFs/previewRange", range).await.unwrap();
     assert_eq!((part["data"].clone(), part["offset"].clone(), part["size"].clone()), (json!("AQI="), json!(4), json!(8)));
+}
+
+/// An HTML page and the files it names come as a visualize pane's do, each served or refused as a range read of it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_page_and_its_files_are_answered_as_a_range_read_serves_them() {
+    let env = env();
+    let root = env.root.to_string_lossy().into_owned();
+    std::fs::create_dir_all(env.root.join("site/.git")).unwrap();
+    std::fs::write(env.root.join("site/index.html"), "<p>hi</p>").unwrap();
+    std::fs::write(env.root.join("site/app.css"), "p{}").unwrap();
+    std::fs::write(env.root.join("site/.git/x.css"), "p{}").unwrap();
+    std::fs::write(env.root.parent().unwrap().join("outside.css"), "p{}").unwrap();
+    let page = |rel: &str, page: Value| call(&env, "projectFs/previewFile", json!({ "root": root, "rel": rel, "page": page }));
+    let range = |rel: &str| call(&env, "projectFs/previewRange", json!({ "root": root, "rel": rel, "offset": 0, "length": 100 }));
+
+    let first = page("site/index.html", json!({ "first": 100 })).await.unwrap();
+    let read = range("site/index.html").await.unwrap();
+    assert_eq!((&first["data"], &first["version"], &first["rel"]), (&read["data"], &read["version"], &json!("site/index.html")));
+    let known = page("site/index.html", json!({ "known": first["contentId"] })).await.unwrap();
+    assert!(known.get("data").is_none() && known["contentId"] == first["contentId"], "{known}");
+    let pieces = page("site/index.html", json!({ "ranges": [[0, 1], [3, 2]] })).await.unwrap();
+    assert_eq!((&pieces["data"], &pieces["version"]), (&json!("PGhp"), &first["version"]));
+    assert!(page("site/index.html", json!({ "ranges": [[0]] })).await.is_err());
+    assert!(page("site/app.css", json!({})).await.is_err(), "only a page has a page's text");
+
+    let names = ["site/app.css", "site/.git/x.css", "../outside.css", "src/main.rs"];
+    let asks: Vec<Value> = names.iter().map(|rel| json!({ "rel": rel, "most": 100 })).collect();
+    let files = page("site/index.html", json!({ "assets": asks, "room": 1000 })).await.unwrap();
+    for (at, rel) in names.iter().enumerate() {
+        let error = files["assets"][at].get("error").cloned().unwrap_or_default();
+        match range(rel).await {
+            Ok(_) => assert_eq!(error, Value::Null, "{rel}"),
+            Err(CoreError::DomainError { message, .. }) => assert_eq!(error, json!(message.as_deref()), "{rel}"),
+            // A path out of the project is refused ahead of the call, with no message to compare.
+            Err(CoreError::PermissionDenied { .. }) => assert!(error.is_string(), "{rel}: {files}"),
+            Err(other) => panic!("{rel}: {other:?}"),
+        }
+    }
+    assert_eq!((files["data"].clone(), files["assets"][0]["at"].clone()), (json!("cHt9"), json!(0)), "{files}");
+    let many = vec![json!({ "rel": "site/app.css" }); mixdog_workspace::visualize_pane::ASSETS_MAX + 1];
+    assert!(page("site/index.html", json!({ "assets": many, "room": 1000 })).await.is_err());
+}
+
+/// A one-file permission of a page opens the page alone: a file it names is refused, whatever is asked beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_over_a_grant_comes_without_the_files_beside_it() {
+    let (env, outside) = granted_env("granted-calls");
+    std::fs::write(outside.join("page.html"), "<p>hi</p>").unwrap();
+    std::fs::write(outside.join("app.css"), "p{}").unwrap();
+    let token = mint_token(&env, &outside, "page.html").await;
+    let ask = |page: Value| {
+        let mut params = granted_target(&outside, "page.html", &token);
+        params["page"] = page;
+        call(&env, "projectFs/previewFile", params)
+    };
+    assert_eq!(ask(json!({ "first": 100 })).await.unwrap()["data"], "PHA+aGk8L3A+");
+    let files = ask(json!({ "assets": [{ "rel": "app.css", "most": 100 }, { "rel": "page.html", "most": 100 }], "room": 1000 })).await.unwrap();
+    assert!(files["assets"][0]["error"].is_string() && files["assets"][1].get("error").is_none(), "{files}");
+    assert_eq!(files["data"], "PHA+aGk8L3A+");
 }
 
 #[tokio::test(flavor = "multi_thread")]

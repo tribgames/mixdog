@@ -4582,6 +4582,9 @@ pub struct ProjectFsPreviewFileParams {
     /// A paired device's one-file grant, as on `projectFs/readText`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_token: Option<String>,
+    /// An HTML page as a paired phone builds it, instead of what the file is: `{known?, first?}` answers its text, `{ranges}` pieces of its file, `{assets, room}` many of the files it names (`visualize_pane::project_page`, `project_assets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<JsonValue>,
 }
 
 /// Params of `projectFs/previewRange`: one bounded window of a previewable file (Node's `previewProjectFileRange`).

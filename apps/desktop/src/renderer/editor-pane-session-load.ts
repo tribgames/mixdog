@@ -16,10 +16,10 @@ import {
   isOfficePreviewUnavailable,
 } from './editor-pane-session-errors';
 import type { DocumentPasswordPrompt } from './use-editor-document-pages';
-import { isPreviewCancelled, useBlobPreviewLease, useMediaSessionEpoch } from './remote-file-preview';
+import { useBlobPreviewLease, useMediaSessionEpoch } from './remote-file-preview';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { previewDownloadProgress, previewDownloadRestarted, type PreviewDownload } from './preview-download-status';
-import { releaseRemoteFileResume } from './remote-file-range';
+import { isPreviewCancelled, releaseRemoteFileResume } from './remote-file-range';
 import { reportEditorLoadStage } from './renderer-load-metrics';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
