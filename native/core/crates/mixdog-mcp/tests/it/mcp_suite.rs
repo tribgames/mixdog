@@ -128,17 +128,46 @@ async fn oversize_output_keeps_head_and_tail_and_names_the_artifact() {
     assert_eq!(std::fs::read_to_string(artifact).unwrap(), full);
     server.close().await;
 }
-#[tokio::test(flavor = "multi_thread")]
+/// The clock moves only where this test advances it, and the server reports a progress only when asked for one, so how fast either
+/// side runs decides nothing.
+#[tokio::test(start_paused = true)]
 async fn progress_resets_the_idle_timeout_and_silence_cancels_the_request() {
+    // tokio moves a paused clock by itself when it has nothing to poll, but not while a blocking task runs.
+    let (still, held) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || held.recv());
     let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({"timeoutMs": 300}), dir.path()).await;
-    // 500 ms in total but never 300 ms without progress.
-    assert_eq!(call(&server, "slow", json!({})).await.unwrap(), "slow done");
-    match call(&server, "hang", json!({})).await {
-        Err(CallError::TimedOut(text)) => assert_eq!(text, "MCP tool call timed out after 300ms without progress (server=\"mock\", tool=\"hang\")"),
+    let server = ready(json!({"timeoutMs": 300, "env": {"MOCK_TOOLS": "[\"paced\", \"hang\", \"cancels\"]"}}), dir.path()).await;
+
+    let paced = {
+        let server = Arc::clone(&server);
+        tokio::spawn(async move { call(&server, "paced", json!({"steps": 3})).await })
+    };
+    while server.gate().active() < 1 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..3 {
+        tokio::time::advance(Duration::from_millis(200)).await;
+        assert_eq!(unlisted(&server, "step").await, "stepped");
+    }
+    assert_eq!(paced.await.unwrap().unwrap(), "paced done", "600 ms in total, never 300 ms without progress");
+
+    let mut hung = std::pin::pin!(call(&server, "hang", json!({})));
+    assert!(futures::poll!(hung.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_millis(299)).await;
+    let early = futures::poll!(hung.as_mut());
+    assert!(early.is_pending(), "ended after 299 ms of silence: {early:?}");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    match futures::poll!(hung.as_mut()) {
+        std::task::Poll::Ready(Err(CallError::TimedOut(text))) => {
+            assert_eq!(text, "MCP tool call timed out after 300ms without progress (server=\"mock\", tool=\"hang\")");
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(call(&server, "cancels", json!({})).await.unwrap(), "1", "server saw notifications/cancelled");
+
+    // The close waits on real time.
+    tokio::time::resume();
+    drop(still);
     server.close().await;
 }
 /// A call that keeps reporting progress past `maxTotalTimeoutMs` ends with the text of an idle timeout (`mcpCallTimeout` fires at the cap).

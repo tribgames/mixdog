@@ -1,8 +1,8 @@
 //! A stdio MCP server for the integration suite. Behaviour is chosen by the tool called:
 //! `echo`, `fail` (isError), `big` (3000 lines), `slow` (progress ticks, then a result), `hang`
 //! (never answers), `crash` (exits), `elicit` (asks the client to elicit, reports the answer),
-//! `grow` (adds the tool `extra` and announces `list_changed`) and `cancels` (how many
-//! `notifications/cancelled` arrived).
+//! `grow` (adds the tool `extra` and announces `list_changed`), `cancels` (how many
+//! `notifications/cancelled` arrived) and `paced` (one progress for each `step` call, then a result).
 #![allow(clippy::disallowed_methods, reason = "a plain blocking test process, not a runtime thread")]
 
 use std::collections::HashMap;
@@ -41,6 +41,8 @@ struct Shared {
     client_capabilities: Mutex<Value>,
     /// How many `notifications/roots/list_changed` arrived.
     roots_changes: AtomicUsize,
+    /// The `step` calls (their request ids) for the `paced` call to answer.
+    steps: (std::sync::mpsc::Sender<Value>, Mutex<std::sync::mpsc::Receiver<Value>>),
 }
 
 fn send(shared: &Shared, message: Value) {
@@ -75,6 +77,25 @@ fn call(shared: &Arc<Shared>, id: Value, params: &Value) {
                 );
             }
             text("slow done")
+        }
+        // Each `step` is answered after the progress it asked for: whoever reads the answer has read the progress.
+        "paced" => {
+            let steps = shared.steps.1.lock().unwrap();
+            for step in 1..=params["arguments"]["steps"].as_u64().unwrap() {
+                let asked = steps.recv().unwrap();
+                send(
+                    shared,
+                    json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                                    "params": {"progressToken": token, "progress": step}}),
+                );
+                send(shared, json!({"jsonrpc": "2.0", "id": asked, "result": text("stepped")}));
+            }
+            text("paced done")
+        }
+        // Never listed.
+        "step" => {
+            shared.steps.0.send(id).unwrap();
+            return;
         }
         "progress" => {
             let key = id.to_string();
@@ -199,6 +220,10 @@ fn main() {
         fixture_args: Mutex::new(Vec::new()),
         client_capabilities: Mutex::new(Value::Null),
         roots_changes: AtomicUsize::new(0),
+        steps: {
+            let (asked, steps) = std::sync::mpsc::channel();
+            (asked, Mutex::new(steps))
+        },
     });
     // `MOCK_SCENARIO`: `{tools, results}` — lists `tools` and answers `tools/call {name, {i}}`
     // with `results[name][i]` (a recorded case of `record-mcp-output-schema.mjs`). `MOCK_SCENARIO_FILE`: the same, in a

@@ -348,20 +348,23 @@ impl RpcClient {
         tokio::pin!(send);
         let mut sent = false;
         loop {
+            // In this order: a progress or an answer that already arrived counts, although the idle limit passed before this call was
+            // looked at; the total limit holds whatever the progress.
             tokio::select! {
+                biased;
+                result = &mut *rx => {
+                    return result.unwrap_or_else(|_| Err(RpcError::Closed(String::new())));
+                }
+                () = cancelled(options.cancel) => return Err(RpcError::Cancelled),
                 result = &mut send, if !sent => {
                     sent = true;
                     if let Err(error) = result {
                         return Err(RpcError::Transport(error.to_string(), error.os_code()));
                     }
                 }
-                result = &mut *rx => {
-                    return result.unwrap_or_else(|_| Err(RpcError::Closed(String::new())));
-                }
-                () = cancelled(options.cancel) => return Err(RpcError::Cancelled),
+                () = &mut total => return Err(RpcError::TotalTimeout),
                 () = progress.notified() => idle.as_mut().reset(Instant::now() + idle_for),
                 () = &mut idle => return Err(RpcError::IdleTimeout),
-                () = &mut total => return Err(RpcError::TotalTimeout),
             }
         }
     }
@@ -450,6 +453,29 @@ mod tests {
         // Nothing drains while the caller runs, so the bounded queue fills.
         let refused = (0..NOTICE_QUEUE + 2).map(|_| client.notify("notifications/cancelled", json!({"requestId": 1}))).filter(Result::is_err).count();
         assert_eq!(refused, 2, "the queue holds NOTICE_QUEUE and refuses the rest");
+    }
+
+    /// Each round, the call finds its idle limit passed and a progress beside it. An unordered choice between the two would end the
+    /// call in one of the rounds.
+    #[tokio::test(start_paused = true)]
+    async fn what_reached_a_call_counts_although_its_idle_limit_passed_before_it_looked() {
+        let _runtime = mixdog_rt::testing::tokens();
+        let (incoming_tx, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let client = RpcClient::start(Unresponsive::new(), incoming);
+        let limit = Duration::from_millis(300);
+        let options = RequestOptions { idle_timeout: Some(limit), ..RequestOptions::default() };
+        let mut call = std::pin::pin!(client.request("tools/call", json!({}), options));
+        assert!(futures::poll!(call.as_mut()).is_pending());
+        for round in 1..=64 {
+            let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 1, "progress": round}});
+            incoming_tx.send(Incoming::Message(progress)).unwrap();
+            tokio::time::advance(limit).await;
+            let looked = futures::poll!(call.as_mut());
+            assert!(looked.is_pending(), "round {round}: {looked:?}");
+        }
+        incoming_tx.send(Incoming::Message(json!({"jsonrpc": "2.0", "id": 1, "result": "done"}))).unwrap();
+        tokio::time::advance(limit).await;
+        assert_eq!(futures::poll!(call.as_mut()), std::task::Poll::Ready(Ok(json!("done"))));
     }
 
     struct Recording {
