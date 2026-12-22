@@ -323,12 +323,10 @@ mod tests {
 
     use super::*;
 
-    fn folder(test: &str) -> PathBuf {
-        static NUMBER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir =
-            std::env::temp_dir().join(format!("office-pdf-cache-{test}-{}-{}", std::process::id(), NUMBER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-        mixdog_testkit::create_dir_all(&dir);
-        dir
+    /// A new folder, removed when dropped. Never one named by the process id: ids come round again, and what an earlier run left
+    /// there is older than anything a test ages.
+    fn folder(test: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(&format!("office-pdf-cache-{test}-")).tempdir().expect("a folder")
     }
 
     /// Sets a directory's modification time `seconds` into the past.
@@ -387,15 +385,16 @@ mod tests {
 
     #[test]
     fn staging_is_reclaimed_only_once_its_owner_is_gone() {
-        let root = folder("staging");
-        let live = StagingOwner::claim(&Unlaned, &root, "live").expect("claim");
-        let dead = StagingOwner::claim(&Unlaned, &root, "dead").expect("claim");
+        let folder = folder("staging");
+        let root = folder.path();
+        let live = StagingOwner::claim(&Unlaned, root, "live").expect("claim");
+        let dead = StagingOwner::claim(&Unlaned, root, "dead").expect("claim");
         mixdog_testkit::write(live.directory().join("preview.pdf"), "live");
         mixdog_testkit::write(dead.directory().join("preview.pdf"), "dead");
         // The owner of `dead` ends without cleaning up (its handle is released as a killed process's is); `live` still holds its lock.
         let dead_directory = dead.directory().to_path_buf();
         drop(dead.lock);
-        reclaim_staging(&Unlaned, &root);
+        reclaim_staging(&Unlaned, root);
         assert!(!mixdog_testkit::exists(&dead_directory), "no owner: reclaimed");
         assert!(mixdog_testkit::exists(live.directory().join("preview.pdf")), "an owner holds its lock: left alone");
         live.release(&Unlaned);
@@ -404,7 +403,8 @@ mod tests {
 
     #[test]
     fn eviction_skips_a_key_whose_lock_is_held_and_a_publish_after_it_leaves_the_pdf() {
-        let root = folder("interleave");
+        let folder = folder("interleave");
+        let root = folder.path();
         let documents = root.join(DOCUMENT_CACHE_DIRECTORY);
         for index in 0..MAX_CACHED_DOCUMENTS + 1 {
             mixdog_testkit::create_dir_all(documents.join(format!("a{index:02}")));
@@ -429,7 +429,8 @@ mod tests {
     fn eviction_past_the_count_takes_the_least_recently_used() {
         // The key directories sit in the cache's documents folder: eviction takes its locks beside the cache root, which the
         // system temp folder's parent is not (on Linux, `/`).
-        let documents = folder("prune").join(DOCUMENT_CACHE_DIRECTORY);
+        let folder = folder("prune");
+        let documents = folder.path().join(DOCUMENT_CACHE_DIRECTORY);
         for index in 0..MAX_CACHED_DOCUMENTS + 2 {
             mixdog_testkit::create_dir_all(documents.join(format!("d{index}")));
         }

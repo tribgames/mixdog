@@ -1809,7 +1809,8 @@ mod tests {
     impl ScratchDir {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!("mixdog-raster-svg-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let path = std::env::temp_dir().join(format!("mixdog-raster-svg-{}-{nanos}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             mixdog_fsio::create_dir(&Unlaned, &path).expect("unique scratch dir");
             Self(path)
         }

@@ -120,7 +120,7 @@ fn service(log: Log) -> ScmHandle {
 
 /// The service with `processes` as the only way it can start a program.
 pub(crate) fn service_over(processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager>, log: Log) -> ScmHandle {
-    let scm = Scm::new(processes, mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir().join(format!("mixdog-scm-review-{}", std::process::id())));
+    let scm = Scm::new(processes, mixdog_rt::testing::tokens().maintenance_io, crate::golden_tests::engine_scratch());
     ScmHandle(ScmService::new(
         scm,
         Arc::new(MockScopedFeeds::new(MockLimits::default())),

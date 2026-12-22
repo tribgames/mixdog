@@ -6,15 +6,19 @@ use super::*;
 use std::os::unix::fs::symlink;
 use std::sync::atomic::AtomicUsize;
 
-/// A unique scratch directory (pid + counter) removed on drop, so a failing
-/// assertion cannot leave it behind.
+/// A unique scratch directory (pid, time and counter) removed on drop, so a
+/// failing assertion cannot leave it behind.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir =
-            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("mg-{label}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!(
+            "mg-{label}-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
     }

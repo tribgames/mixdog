@@ -298,8 +298,11 @@ async fn helper_is_gone(pid_file: &Path) {
     })
     .await;
 }
+/// Where a scripted process writes its pid; nothing is there yet, so a pid read from it is this run's.
 fn pid_file(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("exthost-helper-{label}-{}.pid", std::process::id()))
+    let path = std::env::temp_dir().join(format!("exthost-helper-{label}-{}.pid", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_crashed_worker_takes_its_helper_processes_with_it() {

@@ -752,15 +752,14 @@ mod tests {
 
     #[test]
     fn reports_are_appended_to_both_files_and_a_missing_folder_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("alloc-profile-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
         let (live, made) = (dir.join("r.txt"), dir.join("r.txt.made"));
         append_reports(&live, "a\n", &made, "b\n").unwrap();
         append_reports(&live, "c\n", &made, "d\n").unwrap();
         assert_eq!(std::fs::read_to_string(&live).unwrap(), "a\nc\n");
         assert_eq!(std::fs::read_to_string(&made).unwrap(), "b\nd\n");
         assert!(append_reports(&dir.join("absent").join("r.txt"), "x", &made, "y").is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

@@ -275,7 +275,8 @@ mod tests {
 
     #[test]
     fn the_print_pages_land_in_the_callers_folder_not_beside_the_document() {
-        let root = std::env::temp_dir().join(format!("mixdog-docx-print-pages-{}", std::process::id()));
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
         let (document, pages) = (root.join("work"), root.join("pages"));
         mixdog_testkit::create_dir_all(&document);
         mixdog_testkit::create_dir_all(&pages);
@@ -288,7 +289,6 @@ mod tests {
         assert_eq!(listed, vec![json!({ "page": 2, "path": written.display().to_string() })]);
         assert_eq!(mixdog_testkit::read(&written), b"png");
         assert!(std::fs::read_dir(&document).expect("listed").next().is_none(), "nothing lands beside the document");
-        mixdog_testkit::remove_dir_all(&root);
     }
 
     #[test]

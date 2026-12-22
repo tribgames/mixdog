@@ -21,6 +21,7 @@ const CLEANUP_FAILURE: &str = r#"MIXDOG_OFFICE_CLEANUP {"ok":false,"errors":["do
 fn scratch() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!("mixdog-office-com-transport-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = mixdog_fsio::remove_dir_all(&mixdog_fsio::Unlaned, &dir);
     mixdog_testkit::create_dir_all(&dir);
     dir
 }

@@ -59,9 +59,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let base = std::env::temp_dir().join(format!("g8-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
-        Self(base)
+        Self(tempfile::Builder::new().prefix("g8-").tempdir().unwrap().keep())
     }
 }
 

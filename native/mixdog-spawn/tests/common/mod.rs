@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 //! Helpers shared by the library's integration tests. They start real processes.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use mixdog_core_api::domain::common::AbsPath;
@@ -39,8 +41,14 @@ pub fn temp_dir() -> AbsPath {
     AbsPath::new(std::env::temp_dir()).expect("the temp dir is absolute")
 }
 
+/// The folder `name` of this process, the same one at every call; the first call clears what an earlier process of the same id left.
 pub fn scratch_dir(name: &str) -> PathBuf {
+    static CLEARED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let dir = std::env::temp_dir().join(format!("mixdog-spawn-{name}-{}", std::process::id()));
+    let mut cleared = CLEARED.lock().unwrap_or_else(|e| e.into_inner());
+    if cleared.insert(name.to_owned()) {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

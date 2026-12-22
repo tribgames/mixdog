@@ -57,6 +57,7 @@ async fn lines_until(child: &mut Child, stop: &str) -> Vec<String> {
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mixdog-office-platform-{name}-{}", std::process::id()));
+    let _ = mixdog_fsio::remove_dir_all(&mixdog_fsio::Unlaned, &dir);
     mixdog_testkit::create_dir_all(&dir);
     dir
 }

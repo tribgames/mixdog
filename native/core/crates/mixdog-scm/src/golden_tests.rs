@@ -191,8 +191,15 @@ fn build_fixture_repo(repo: &std::path::Path) {
     std::fs::write(repo.join("new.txt"), "untracked\n").unwrap();
 }
 
+/// A review scratch folder no other process used: a Git process killed there leaves its index lock behind, and process ids come
+/// round again.
+pub(crate) fn engine_scratch() -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!("mixdog-scm-test-{}-{nanos}", std::process::id()))
+}
+
 fn scm() -> std::sync::Arc<Scm> {
-    Scm::new(TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir().join(format!("mixdog-scm-test-{}", std::process::id())))
+    Scm::new(TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, engine_scratch())
 }
 
 /// Drops what depends on the clock or the recorded paths.
@@ -384,7 +391,7 @@ async fn g9_a_slow_inspection_delays_neither_a_review_page_nor_a_merge() {
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let slow_pm: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager> =
         std::sync::Arc::new(SlowStatus { inner: TestProcesses::shared(), gate: gate.clone() });
-    let scm = Scm::new(slow_pm, mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir().join("mixdog-scm-g9"));
+    let scm = Scm::new(slow_pm, mixdog_rt::testing::tokens().maintenance_io, engine_scratch());
     let cancel = CancellationToken::new();
     let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
     // The review summary of an earlier key is cached; the slow status scan starts now.
@@ -1554,16 +1561,11 @@ fn an_ownerless_directory_ages_out_after_an_hour() {
 /// A commit sweeps before it builds its own scratch, in the OS temp folder.
 #[tokio::test]
 async fn a_commit_sweeps_the_temp_folder_it_builds_in() {
-    let scm = Scm::new(
-        TestProcesses::shared(),
-        mixdog_rt::testing::tokens().maintenance_io,
-        std::env::temp_dir().join(format!("mixdog-scm-review-{}", std::process::id())),
-    );
+    let scm = scm();
     assert_eq!(scm.commit_scratch_root(), std::env::temp_dir());
-    let orphan = scm.commit_scratch_root().join(format!("mixdog-commit-2147483646-{}", std::process::id()));
-    std::fs::create_dir(&orphan).unwrap();
+    let orphan = tempfile::Builder::new().prefix("mixdog-commit-2147483646-").tempdir_in(scm.commit_scratch_root()).unwrap();
     assert!(scm.sweep_commit_scratch(&CancellationToken::new()).await.unwrap() >= 1);
-    assert!(!orphan.exists());
+    assert!(!orphan.path().exists());
 }
 struct Recording {
     seen: std::sync::Mutex<Vec<crate::gh::commands::GhCommand>>,
@@ -1851,7 +1853,7 @@ async fn taken_folder_outcome(clashes: usize, branch: Option<&str>) -> Value {
     let data = real_tempdir();
     let cancel = CancellationToken::new();
     let processes = std::sync::Arc::new(TakesTheFolder { inner: TestProcesses::shared(), left: clashes.into() });
-    let scm = Scm::new(processes, mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir().join(format!("mixdog-scm-test-{}", std::process::id())));
+    let scm = Scm::new(processes, mixdog_rt::testing::tokens().maintenance_io, engine_scratch());
     let worktrees = Worktrees::new(scm, data.path().to_path_buf()).with_settings(std::sync::Arc::new(MixdogPrefix));
     let request = CreateRequest {
         project_path: repo.clone(),
@@ -2065,8 +2067,7 @@ async fn a_creation_that_dies_midway_leaves_a_ledger_and_the_sessions_next_creat
     let data = real_tempdir();
     let cancel = CancellationToken::new();
     let processes = std::sync::Arc::new(HangsOnLock { inner: TestProcesses::shared(), hang: true.into(), reached: tokio::sync::Notify::new() });
-    let scm =
-        Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir().join(format!("mixdog-scm-test-{}", std::process::id())));
+    let scm = Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, engine_scratch());
     let worktrees = std::sync::Arc::new(Worktrees::new(scm, data.path().to_path_buf()));
     let request =
         CreateRequest { project_path: repo.clone(), session_id: "s1".into(), tx_id: "t1".into(), name_hint: "doomed".into(), ..CreateRequest::default() };

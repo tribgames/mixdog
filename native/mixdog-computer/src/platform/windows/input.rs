@@ -578,6 +578,7 @@ mod tests {
     #[test]
     fn a_file_backed_section_survives_its_last_handle() {
         let path = std::env::temp_dir().join(format!("mixdog-receipt-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
         let name = test_name("backed");
         let created = Section::map_backed(0, &name, true, backing_open(&path)).expect("the section is created");
         let pressed = created.receipt().deliver_tracked(&[key_event(0x41, true)], &mut |events| Ok(events.len() as u32), &|_| false);

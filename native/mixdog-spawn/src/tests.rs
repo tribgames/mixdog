@@ -546,6 +546,8 @@ mod contained {
         let dir = std::env::temp_dir();
         let first = dir.join(format!("mixdog-spawn-id62a-{}", std::process::id()));
         let second = dir.join(format!("mixdog-spawn-id62b-{}", std::process::id()));
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
         run_spawn(marker_spawn(62, &first), Arc::clone(&manager));
         assert!(first.exists(), "the first spawn ran");
         assert!(manager.entry(62).is_none(), "and was let go");

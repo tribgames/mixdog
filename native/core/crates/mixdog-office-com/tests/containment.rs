@@ -61,7 +61,9 @@ fn the_record_of_this_process_is_named_for_its_pid_and_start_time() {
 
 fn scratch() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!("mixdog-office-com-containment-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+    let data = std::env::temp_dir().join(format!("mixdog-office-com-containment-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    forget(&data);
+    data
 }
 #[test]
 fn the_record_is_written_on_every_identity_change_and_removed_after_a_cleanup_that_succeeded() {

@@ -2357,7 +2357,7 @@ async fn watch_refuses_every_input_the_path_rule_refuses_with_its_message() {
 #[cfg(windows)]
 impl WatchFolder {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("mixdog-folder-watch-{}", std::process::id()));
+        let root = tempfile::Builder::new().prefix("mixdog-folder-watch-").tempdir().unwrap().keep();
         std::fs::create_dir_all(root.join("actual")).unwrap();
         std::fs::create_dir(root.join("locked")).unwrap();
         std::fs::write(root.join("afile.txt"), "a").unwrap();
