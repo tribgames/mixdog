@@ -737,6 +737,19 @@ impl TransportSession {
         }
     }
 
+    /// Resolves once the phone acknowledged everything in the stream now, or the session ended ([`Coord::delivered`]). A send is
+    /// done once it is in the stream; ending the session then still discards it unsent or unread.
+    pub async fn delivered(self: &Arc<Self>) {
+        let (waiter, result) = oneshot::channel();
+        self.run(|c| match c.delivered() {
+            Sent::Settled(result) => {
+                let _ = waiter.send(result);
+            }
+            Sent::Queued(ticket) => c.host_mut().wait_for(ticket, waiter),
+        });
+        let _ = result.await;
+    }
+
     /// The phone's permission to view ended: a live-view message half in the stream ends the session
     /// ([`Coord::view_revoked`]).
     pub fn view_revoked(self: &Arc<Self>) {

@@ -749,6 +749,8 @@ pub struct Coordinator<C: StreamChannel, H: Host> {
     draining: bool,
     drain_again: bool,
     next_ticket: u64,
+    /// Who waits for the phone to have acknowledged a record, as (its sequence, their ticket) ([`Self::delivered`]).
+    awaited: Vec<(u64, u64)>,
 }
 
 /// The records of one message to send, or why it cannot be sent: [`prepare`] with the send's errors.
@@ -840,6 +842,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             draining: false,
             drain_again: false,
             next_ticket: 0,
+            awaited: Vec::new(),
         }
     }
 
@@ -1777,6 +1780,14 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             let through = self.sender.stats().acked_through;
             self.call_ids.retain(|sequence, _| *sequence > through);
             self.relay_writers.retain(|sequence, _| *sequence > through);
+            let Self { awaited, host, .. } = self;
+            awaited.retain(|(sequence, ticket)| {
+                let waits = *sequence > through;
+                if !waits {
+                    host.send_settled(*ticket, Ok(Some(0)));
+                }
+                waits
+            });
         }
         self.note_outstanding(at);
         self.wake();
@@ -2309,6 +2320,21 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         Sent::Queued(ticket)
     }
 
+    /// A wait for the phone to have acknowledged everything in the stream now, whichever carrier took it: settled once it has, or
+    /// with the session's end. What is sent later is not waited for.
+    pub fn delivered(&mut self) -> Sent {
+        if self.closed {
+            return self.ended_send();
+        }
+        let last = self.sender.next_sequence() - 1;
+        if self.sender.stats().acked_through >= last {
+            return Sent::Settled(Ok(Some(0)));
+        }
+        self.next_ticket += 1;
+        self.awaited.push((last, self.next_ticket));
+        Sent::Queued(self.next_ticket)
+    }
+
     fn ended_send(&self) -> Sent {
         Sent::Settled(Err(SendError::Ended(self.ended.as_ref().map_or(EndReason::SessionEnded, |ended| ended.reason))))
     }
@@ -2472,6 +2498,9 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.ended = Some(ended.clone());
         for item in std::mem::take(&mut self.queue) {
             self.host.send_settled(item.ticket, Err(SendError::Ended(end_reason)));
+        }
+        for (_, ticket) in std::mem::take(&mut self.awaited) {
+            self.host.send_settled(ticket, Err(SendError::Ended(end_reason)));
         }
         // Every media pump stops; nothing more is sent.
         if let Some(media) = self.media.as_mut() {

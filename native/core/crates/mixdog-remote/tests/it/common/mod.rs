@@ -12,11 +12,14 @@ use mixdog_protocol::SectionName;
 use mixdog_remote::access::runtime::{LegLink, RemoteEvents, RemoteRuntime, RuntimeConfig};
 use mixdog_remote::access::settings::AccessSettings;
 use mixdog_remote::bridge::{DialError, Dialer, Upstream};
-use mixdog_remote::e2ee::{Challenge, Channel, ClientHandshakeOptions, Sealed, ServerIdentity, Wire, create_client_handshake};
-use mixdog_remote::leg::frame::json_frame;
+use mixdog_remote::e2ee::{Challenge, Channel, ClientHandshakeOptions, ControlLane, Sealed, ServerIdentity, Wire, create_client_handshake};
+use mixdog_remote::leg::frame::{decode_binary_frame, encode_binary_frame, json_frame};
 use mixdog_remote::pair_code::{PairCodeEffects, PairCodeView};
 use mixdog_remote::registry::DeviceRegistry;
 use mixdog_remote::section::{RemoteSection, RemoteSectionValue};
+use mixdog_remote::transport::control::ack_json;
+use mixdog_remote::transport::frame::{Message as TransportMessage, decode_message, encode_control, encode_record};
+use mixdog_remote::transport::receiver::Receiver;
 use mixdog_rt::{CancellationToken, InLane, LaneToken};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -189,6 +192,64 @@ impl Phone {
     }
 }
 
+/// A paired phone on a transport session: its records cross the relay as binary frames, which the relay hands on as
+/// `{"type":"binary","clientId","data":[bytes]}`.
+pub struct TransportPhone {
+    peer: Peer,
+    channel: Channel,
+    receiver: Receiver,
+}
+
+impl TransportPhone {
+    fn send_binary(&self, message: &[u8]) {
+        self.peer.out.send(json!({ "type": "binary", "clientId": self.peer.id, "data": message })).unwrap();
+    }
+
+    /// One application message, sealed.
+    pub fn send(&mut self, text: &str) {
+        let Sealed::Binary(boxed) = self.channel.seal(text.as_bytes(), true).unwrap() else { panic!("binary carrier") };
+        for message in encode_record(&boxed).unwrap() {
+            self.send_binary(&message);
+        }
+    }
+
+    /// The next application message the PC sent, not acknowledged, or the reason the PC closed the phone.
+    pub async fn recv(&mut self) -> Result<Value, String> {
+        loop {
+            if let Some((sequence, boxed)) = self.receiver.next().map(|(sequence, boxed)| (sequence, boxed.to_vec())) {
+                let plain = self.channel.open(Wire::Binary(&boxed)).unwrap();
+                self.receiver.commit(sequence, 0).unwrap();
+                return Ok(serde_json::from_slice(&plain).unwrap());
+            }
+            let id = self.peer.id.clone();
+            let ours = move |f: &Value| matches!(f["type"].as_str(), Some("binary" | "close-client")) && f["clientId"] == id.as_str();
+            let frame = self.peer.inbox.lock().await.take(ours).await;
+            if frame["type"] == "close-client" {
+                return Err(frame["reason"].as_str().unwrap_or_default().to_owned());
+            }
+            let raw: Vec<u8> = serde_json::from_value(frame["data"].clone()).unwrap();
+            if let TransportMessage::Record(record) = decode_message(&raw).unwrap() {
+                self.receiver.accept(&record, 0);
+            }
+        }
+    }
+
+    /// Acknowledges everything received so far.
+    pub fn ack(&mut self) {
+        self.receiver.carrier_changed(0);
+        let due = self.receiver.ack_due(0).expect("an ack is due at a carrier change");
+        self.receiver.ack_sent(due.through);
+        let boxed = self.channel.seal_control(ack_json(due.through, &due.ranges).as_bytes(), &ControlLane::Relay).unwrap();
+        self.send_binary(&encode_control(&boxed).unwrap());
+    }
+
+    /// Whether the PC closed this phone by now.
+    pub async fn is_closed(&self) -> bool {
+        let id = self.peer.id.clone();
+        !self.peer.inbox.lock().await.arrived(move |f| f["type"] == "close-client" && f["clientId"] == id.as_str()).is_empty()
+    }
+}
+
 /// Runs `job` on the durability lane and returns its result.
 pub fn on_lane<R: Send + 'static>(job: impl FnOnce(&InLane<mixdog_rt::DurabilityIo>) -> R + Send + 'static) -> R {
     let out = Arc::new(Mutex::new(None));
@@ -268,11 +329,20 @@ pub async fn driven_relay_with(clients: Value, revoke_ok: bool) -> Relay {
                                 let _ = seen_tx.send(frame);
                             }
                         }
+                        Some(Ok(Message::Binary(raw))) => {
+                            let Some(frame) = decode_binary_frame(&raw) else { continue };
+                            let _ = seen_tx.send(json!({ "type": "binary", "clientId": frame.client_id, "data": frame.payload.as_bytes() }));
+                        }
                         Some(Ok(_)) => {}
                         // The desktop ended this leg: the next one is accepted.
                         _ => break,
                     },
                     send = out_rx.recv() => match send {
+                        Some(frame) if frame["type"] == "binary" => {
+                            let data: Vec<u8> = serde_json::from_value(frame["data"].clone()).unwrap();
+                            let raw = encode_binary_frame(frame["clientId"].as_str().unwrap(), &data, false, false).unwrap();
+                            ws.send(Message::Binary(raw.into())).await.unwrap();
+                        }
                         Some(frame) => ws.send(Message::Text(frame.to_string().into())).await.unwrap(),
                         None => return,
                     },
@@ -310,6 +380,20 @@ impl Relay {
         let mut phone = Phone { peer, channel };
         let ready: Value = serde_json::from_str(&phone.recv().await).unwrap();
         assert_eq!(ready["type"], "e2ee-ready");
+        phone
+    }
+
+    /// The phone `id` (a routing id, `^[0-9a-f-]{8,64}$`) opens as [`Self::pair_phone`]'s does, with a transport session.
+    pub async fn pair_transport_phone(&self, identity: &ServerIdentity, id: &str, credential: &str) -> TransportPhone {
+        let peer = self.open_peer(id, credential);
+        let challenge = peer.challenge().await;
+        let options = ClientHandshakeOptions { transport: true, ..Default::default() };
+        let (hello, channel) = create_client_handshake(&identity.pairing(), &challenge, options).unwrap();
+        peer.send_frame(&hello.to_string());
+        let mut phone = TransportPhone { peer, channel, receiver: Receiver::new() };
+        let ready = phone.recv().await.expect("ready, not a close");
+        assert_eq!(ready["type"], "e2ee-ready");
+        phone.channel.confirm_handshake(&ready).unwrap();
         phone
     }
 

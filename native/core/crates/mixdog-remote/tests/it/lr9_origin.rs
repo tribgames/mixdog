@@ -228,3 +228,47 @@ async fn a_phone_is_a_relay_connection_and_methods_outside_that_origin_are_refus
     let listed: Value = serde_json::from_str(&phone.recv().await).unwrap();
     assert!(listed.get("result").is_some(), "{listed}");
 }
+
+/// A core of another version answers a phone's `initialize` with which side is behind and its own version, and closes at once. The
+/// phone has that answer before the relay is told to close it: the close waits for the phone's acknowledgement of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_the_core_refuses_for_its_version_reads_why_before_the_close() {
+    for (order, reason) in [(VersionOrder::ClientOlder, "clientOutdated"), (VersionOrder::ClientNewer, "serverOutdated")] {
+        mixdog_rt::testing::tokens();
+        let core = Arc::new(MockCore::new(&[], MockLimits::default()));
+        let hub = ConnectionHub::new(Limits::default()).unwrap();
+        let origins = hub.clone();
+        let config = ServerConfig { version_gate: Arc::new(move |_| order), ..server_config() };
+        let server = AppServer::new(core, Outgoing::new(), Arc::new(move |id| origins.origin_of(id)), config).unwrap();
+        let accept: Accept = Arc::new(move |accepted| {
+            tokio::spawn(drive(server.clone(), accepted));
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let identity = {
+            let path = path.clone();
+            on_lane(move |lane| load_or_create_e2ee_identity(lane, &path).unwrap())
+        };
+        let relay = driven_relay(json!([])).await;
+        let devices = Arc::new(DeviceRegistry::default());
+        let runtime = runtime_with(path, relay.port, Arc::new(LocalDialer::new(hub, accept, devices.clone())), devices);
+        runtime.start(true).await.unwrap();
+        runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
+        let mut phone = relay.pair_transport_phone(&identity, "0a0a0a0a", CRED).await;
+
+        phone.send(
+            &json!({
+                "id": 0, "method": "initialize",
+                "params": { "clientInfo": { "name": "phone", "version": "9.9.9", "kind": "phone" }, "capabilities": {} },
+            })
+            .to_string(),
+        );
+        let refusal = phone.recv().await.expect("the refusal, not the close");
+        assert_eq!((&refusal["id"], &refusal["error"]["code"]), (&json!(0), &json!(-32600)), "{refusal}");
+        assert_eq!(refusal["error"]["data"], json!({ "reason": reason, "clientVersion": "9.9.9", "serverVersion": VERSION }));
+        assert!(!phone.is_closed().await, "closed before the phone said it has the refusal");
+        phone.ack();
+        assert_eq!(phone.recv().await, Err("versionRefused".to_owned()));
+    }
+}

@@ -150,6 +150,10 @@ pub trait PhoneSink: Send + Sync {
         rest
     }
 
+    /// Waits until the phone itself has everything handed over for its open `generation`: what is in its stream is discarded by the
+    /// stream's end. A sink with no stream of its own has delivered it.
+    async fn delivered(&self, _peer_id: &str, _generation: u64) {}
+
     /// The core connection of the peer's open `generation` stopped counting as live ([`Bridge::core_live`]), told at once: it ended
     /// (the close that says so to the phone waits in the peer's queue behind the frames before it, which a phone that is away does
     /// not take), its bridge was stopped apart from its client (a new target), or it is no longer read and has no end signal of its
@@ -624,8 +628,10 @@ async fn ended(signal: Option<&CancellationToken>) {
 /// Delivers one peer's queue in order: a message is handed over once the one before it has its place in the phone's stream, and
 /// what is left of its delivery runs beside the next, keeping its frame's place in the room until it is done. A frame handed to
 /// the session of an away phone gives its place back at once: that session holds it, counted against what kept sessions may hold
-/// together, and the core is read on. A close is handed over only once every frame before it is done, since it ends the stream. A
-/// stopped peer drops all of it at once. A frame counts as queued here until its session took it.
+/// together, and the core is read on. A close ends the stream, and what the core wrote last is often why it closed (an `initialize`
+/// refusal): it is handed over once the phone has every frame before it ([`PhoneSink::delivered`]), or a heartbeat tick later, the
+/// time the core too gives a peer to complete a close. A stopped peer drops all of it at once. A frame counts as queued here until
+/// its session took it.
 async fn write_to_phone(
     sink: Arc<dyn PhoneSink>,
     mut queued: mpsc::UnboundedReceiver<Queued>,
@@ -645,11 +651,20 @@ async fn write_to_phone(
                     ToPhone::Close { .. } => 0,
                 };
                 let counted = Counted { held: Some(held.clone()), bytes };
-                let closing = matches!(message, ToPhone::Close { .. });
+                let ends = match &message {
+                    ToPhone::Close { peer_id, generation, .. } => Some((peer_id.clone(), *generation)),
+                    ToPhone::Frame { .. } => None,
+                };
                 let rest = tokio::select! {
                     () = stop.cancelled() => return,
                     rest = async {
-                        while closing && settling.next().await.is_some() {}
+                        if let Some((peer_id, generation)) = ends {
+                            let taken = async {
+                                while settling.next().await.is_some() {}
+                                sink.delivered(&peer_id, generation).await;
+                            };
+                            let _ = mixdog_rt::time::timeout(Duration::from_millis(Limits::default().heartbeat_tick_ms), taken).await;
+                        }
                         sink.hand_over_counted(message, counted).await
                     } => rest,
                 };

@@ -667,6 +667,12 @@ impl PhoneSink for WeakSink {
         RuntimeSink { inner: self.inner.upgrade()? }.hand_over_counted(message, counted).await
     }
 
+    async fn delivered(&self, peer_id: &str, generation: u64) {
+        if let Some(inner) = self.inner.upgrade() {
+            RuntimeSink { inner }.delivered(peer_id, generation).await;
+        }
+    }
+
     fn core_not_live(&self, peer_id: &str, generation: u64) {
         if let Some(inner) = self.inner.upgrade() {
             RuntimeSink { inner }.core_not_live(peer_id, generation);
@@ -747,6 +753,15 @@ impl PhoneSink for RuntimeSink {
                 RemoteRuntime { inner: self.inner.clone() }.close_client(&peer_id, generation, &reason);
                 None
             }
+        }
+    }
+
+    /// A relay-path frame is on the leg, ahead of the leg's own `close-client`, once it was handed over; a transport session holds its
+    /// records until the phone acknowledged them.
+    async fn delivered(&self, peer_id: &str, generation: u64) {
+        let session = self.inner.state().table.transport(peer_id, generation);
+        if let Some(session) = session {
+            session.delivered().await;
         }
     }
 
