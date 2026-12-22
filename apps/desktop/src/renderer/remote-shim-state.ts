@@ -12,6 +12,7 @@ import type {
   SessionSnapshot,
 } from '../shared/contract';
 import type { BrowserApprovalAnswer } from './browser-approval-protocol';
+import type { ReleaseOffer } from './remote-pairing-screen';
 import type { RelayE2EEChannel, RelayE2EEDeviceKey, RelayE2EEPairingMaterial } from '../shared/remote-e2ee';
 import type { RemoteWebrtcDesktopSignal } from '../shared/remote-webrtc';
 import type { ActivityRailPinsState } from '../shared/activity-rail-pins';
@@ -249,12 +250,6 @@ export interface RemoteShimCollaborators {
   // an answer, so the redial that follows must not raise the disconnect
   // surface. A close with calls in flight keeps the normal, visible path.
   quietRecycledSockets: WeakSet<WebSocket>;
-}
-
-/** The PC's newer release, on offer until the user opens it. `open` answers false when it cannot be had. */
-export interface ReleaseOffer {
-  version: string;
-  open: () => Promise<boolean>;
 }
 
 /** What the phone's pieces publish for one another: pairing (remote-shim-pairing.ts) and the protocol link

@@ -14,7 +14,12 @@ import { nativeAppInfo } from '../shared/native-app';
 import { isInstalledMobileWebAppSurface, isIOSWebSurface, markDirectBrowserSurface } from './mobile-surface';
 import { browserProfile } from './remote-browser-identity';
 import { isRemoteClientCredential } from './remote-pairing-recovery';
-import type { ReleaseOffer } from './remote-shim-state';
+
+/** The PC's newer release, on offer until the user opens it. `open` answers false when it cannot be had. */
+export interface ReleaseOffer {
+  version: string;
+  open: () => Promise<boolean>;
+}
 
 let pairTicket = '';
 // This pairing began from a 6-digit code, so a claim sent without its (spent)
