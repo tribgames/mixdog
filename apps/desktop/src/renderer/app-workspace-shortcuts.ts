@@ -347,6 +347,13 @@ export function useWorkspaceShortcuts(actions: WorkspaceShortcutActions) {
   actionsRef.current = actions;
 
   useEffect(() => {
+    // A side button steps back or forward only when it was pressed in this window and no key went down before its release: one
+    // squeezed while typing must not take away the conversation being written in. Heard before the shortcuts, which stop theirs.
+    let pressed = -1;
+    const dropPress = () => {
+      pressed = -1;
+    };
+    window.addEventListener('keydown', dropPress, true);
     const onShortcutCapture = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
       // An IME composition owns its own keystrokes until it commits.
@@ -387,15 +394,28 @@ export function useWorkspaceShortcuts(actions: WorkspaceShortcutActions) {
     };
     window.addEventListener('mixdog:navigate-history', onNavigateHistory);
     // Electron's `app-command` misses presses over page content and cannot be cancelled.
+    const onMousePress = (event: globalThis.MouseEvent) => {
+      const target = event.target as Partial<Element> | null;
+      pressed = target?.closest?.(OWN_HISTORY_SURFACES) ? -1 : event.button;
+    };
     const onMouseNavigate = (event: globalThis.MouseEvent) => {
       if (event.button !== 3 && event.button !== 4) return;
+      const armed = pressed === event.button;
+      dropPress();
       const target = event.target as Partial<Element> | null;
       if (target?.closest?.(OWN_HISTORY_SURFACES) || modalDialogPresented()) return;
+      // Cancelled either way: Chromium's own history step comes on the release.
       event.preventDefault();
+      if (!armed) return;
       window.dispatchEvent(new window.CustomEvent('mixdog:navigate-history', { detail: event.button === 3 ? -1 : 1 }));
     };
+    window.addEventListener('mousedown', onMousePress, true);
+    window.addEventListener('blur', dropPress);
     window.addEventListener('mouseup', onMouseNavigate, true);
     return () => {
+      window.removeEventListener('mousedown', onMousePress, true);
+      window.removeEventListener('keydown', dropPress, true);
+      window.removeEventListener('blur', dropPress);
       window.removeEventListener('mouseup', onMouseNavigate, true);
       window.removeEventListener('keydown', onShortcutCapture, true);
       window.removeEventListener('mixdog:cycle-tab', onCycle);
