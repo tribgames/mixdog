@@ -56,6 +56,7 @@ Esta versão mantém os chats e painéis estáveis enquanto o conteúdo chega, a
 - O Antigravity enchia o disco com um novo arquivo de sessão cada vez que sua lista de modelos era lida; os arquivos restantes são limpos em segundo plano (#682).
 - Modelos comuns como GPT-6-Luna e GPT-6.1-Terra ficavam ausentes da lista de modelos da OpenAI API assim que suas versões Healthcare eram lançadas (#683).
 - O processo em segundo plano encerrava e interrompia todas as tarefas em execução quando o disco ficava cheio.
+- A janela “Recuperação necessária” aparecia enquanto o aplicativo estava funcionando quando uma página em Visualizar ficava lenta.
 - Os botões Cancelar e Enviar agora sob mensagens em espera ficavam desalinhados. A barra lateral no celular também engasgava ao fechar.
 
 ## v1.5.8 - 2026-12-20

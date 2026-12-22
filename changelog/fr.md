@@ -57,6 +57,7 @@ Cette version garde les discussions et les panneaux stables à l’arrivée du c
 - Antigravity remplissait le disque avec un nouveau fichier de session à chaque lecture de sa liste de modèles ; les fichiers restants sont nettoyés en arrière-plan (#682).
 - Des modèles courants tels que GPT-6-Luna et GPT-6.1-Terra manquaient dans la liste de modèles OpenAI API une fois leurs versions Healthcare publiées (#683).
 - Le processus en arrière-plan s’arrêtait et interrompait toutes les tâches en cours lorsque le disque était plein.
+- La fenêtre « Récupération nécessaire » apparaissait alors que l’application fonctionnait normalement lorsqu’une page dans « Visualiser » était lente.
 - Les boutons « Annuler » et « Envoyer maintenant » étaient mal alignés sous les messages en attente. La barre latérale sur téléphone saccadait également à la fermeture.
 
 ## v1.5.8 - 2026-12-20

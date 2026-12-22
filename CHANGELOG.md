@@ -57,6 +57,7 @@ This release keeps chats and panels steady as content arrives, opens large pages
 - Fixed Antigravity filling the disk with a new session file each time its model list was read; leftovers are cleared in the background (#682).
 - Fixed ordinary models such as GPT-6-Luna and GPT-6.1-Terra missing from the OpenAI API model list once their Healthcare versions were released (#683).
 - Fixed the background process shutting down and interrupting every running task when the disk was full.
+- Fixed the “Mixdog needs to recover” window appearing while the app was working, when a page in Visualize was slow.
 - Fixed misaligned Cancel and Send now buttons under waiting messages. Also fixed the phone sidebar stuttering while closing.
 
 ## v1.5.8 - 2026-12-20
