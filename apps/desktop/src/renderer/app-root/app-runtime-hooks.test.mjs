@@ -3,9 +3,6 @@ import test, { mock } from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
-mock.module('../use-shell-update-reload.ts', {
-  namedExports: { useShellUpdateReload() {} },
-});
 mock.module('./app-conversation-pane-renderer.tsx', {
   namedExports: {
     createPaneConversationRenderer: (options) => () => ({

@@ -1,13 +1,17 @@
-// What the user has put in on this page and neither sent nor saved. The page never reloads itself onto a new release over
-// it: it waits. Fields, open dialogs and an open file chooser are read from the document; a part that keeps input anywhere
-// else registers a check.
+// What the user has put in on this page and neither sent nor saved. A page that failed to start never reloads itself over
+// it, and an update is not offered while its reload would lose some of it: all but composer text the reload shows again.
+// Fields, open dialogs and an open file chooser are read from the document; a part that keeps input anywhere else
+// registers a check.
 type TextField = HTMLInputElement | HTMLTextAreaElement;
 
 /** Values that are picked, not typed: the control's owner takes them at once. */
 const PICKED_TYPES = new Set(['checkbox', 'color', 'file', 'radio', 'range']);
 const DIALOGS = '[role="dialog"], [role="alertdialog"], dialog[open]';
+/** Marks a field whose owner stores its text as the page goes. */
+const KEPT_FIELD = 'data-text-kept';
 
 const checks = new Set<() => boolean>();
+const keptChecks = new Set<() => boolean>();
 const typedFields = new Set<TextField>();
 let choosing: HTMLInputElement | undefined;
 let watched: Document | undefined;
@@ -18,6 +22,11 @@ export function holdsUnsentInput(holds: () => boolean): () => void {
   return () => {
     checks.delete(holds);
   };
+}
+
+/** The same for input that comes back after a reload. */
+export function holdsKeptInput(holds: () => boolean): void {
+  keptChecks.add(holds);
 }
 
 /** Counts what `work` is still taking in (a picked file being read) as unsent until it ends. */
@@ -41,14 +50,25 @@ function holdsTypedText(field: TextField): boolean {
   return !PICKED_TYPES.has(field.type) && !field.closest('.monaco-editor') && field.value.trim().length > 0;
 }
 
+/** Whether a reload now would lose input. */
+export function reloadLosesInput(): boolean {
+  return holdsInput(false);
+}
+
 export function hasUnsentInput(): boolean {
+  return holdsInput(true);
+}
+
+function holdsInput(keptToo: boolean): boolean {
   if (typeof document === 'undefined') return false;
   // A chooser answers its own field: one that is gone takes no file.
   if (choosing?.isConnected) return true;
+  const counts = (field: TextField): boolean => (keptToo || !field.hasAttribute(KEPT_FIELD)) && holdsTypedText(field);
   const active = document.activeElement;
-  if (isTextField(active) && holdsTypedText(active)) return true;
-  for (const field of typedFields) if (field.isConnected && holdsTypedText(field)) return true;
+  if (isTextField(active) && counts(active)) return true;
+  for (const field of typedFields) if (field.isConnected && counts(field)) return true;
   for (const holds of checks) if (holds()) return true;
+  if (keptToo) for (const holds of keptChecks) if (holds()) return true;
   // Kept-mounted dialogs (model picker, settings) stay in the document hidden.
   for (const dialog of document.querySelectorAll(DIALOGS)) if (dialog.getClientRects().length > 0) return true;
   return false;

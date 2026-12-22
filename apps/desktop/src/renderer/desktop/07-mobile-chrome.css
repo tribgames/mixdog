@@ -2100,13 +2100,23 @@ html[data-mixdog-mobile-tabs] :is(.studio-detail-stage-close, .studio-detail-nav
   max-width: none;
   border-radius: var(--mx-radius-xl);
 }
+/* A version to take: its title, the button and the close on one line. */
+.mx-toast.app-update-banner.is-row {
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 8px 16px;
+}
 .app-update-copy {
   min-width: 0;
   flex: 1;
   display: grid;
   gap: 4px;
 }
-.app-update-copy > b {
+.app-update-banner.is-row > b {
+  min-width: 0;
+  flex: 1;
+}
+:is(.app-update-copy, .app-update-banner.is-row) > b {
   font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-semibold);
   line-height: var(--mx-line-ui);
@@ -2130,20 +2140,17 @@ html[data-mixdog-mobile-tabs] :is(.studio-detail-stage-close, .studio-detail-nav
   border-radius: inherit;
   background: var(--mx-text-accent);
 }
-.app-update-meter[data-done] > i {
-  background: var(--mx-success);
-}
 .app-update-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
 }
-.app-update-actions .mx-button {
+:is(.app-update-actions, .app-update-banner.is-row) > .mx-button {
   min-height: 36px;
 }
 /* Phone-only banner: the close keeps its 16px mark in the row-tier box,
-   pulled back into the toast's padding. */
+   pulled back into the toast's padding beside a text of several lines. */
 .app-update-close {
   flex: none;
   width: var(--mx-touch-row, 36px);
@@ -2157,6 +2164,9 @@ html[data-mixdog-mobile-tabs] :is(.studio-detail-stage-close, .studio-detail-nav
   color: var(--mx-icon-muted);
   background: transparent;
   cursor: pointer;
+}
+.is-row > .app-update-close {
+  margin: 0;
 }
 
 /* Download / save controls share ONE phone spec with the header icon buttons:

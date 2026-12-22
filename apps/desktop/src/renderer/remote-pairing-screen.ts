@@ -14,6 +14,7 @@ import { nativeAppInfo } from '../shared/native-app';
 import { isInstalledMobileWebAppSurface, isIOSWebSurface, markDirectBrowserSurface } from './mobile-surface';
 import { browserProfile } from './remote-browser-identity';
 import { isRemoteClientCredential } from './remote-pairing-recovery';
+import type { ReleaseOffer } from './remote-shim-state';
 
 let pairTicket = '';
 // This pairing began from a 6-digit code, so a claim sent without its (spent)
@@ -93,17 +94,21 @@ export const pairingPreviewState = (): (typeof PAIRING_PREVIEW_STATES)[number] |
 // flowing right under it. Identical rule text in all three surfaces.
 const PAIRING_CSS =
   '.mxp-screen{--mxp-band:#181818;--mxp-text:#e9e9e9;--mxp-muted:#a8a8a8;--mxp-faint:#7a7a80;--mxp-radius:12px;--mxp-btn-h:48px;--mxp-btn-ink:#111114;--mxp-font:"Pretendard Variable",Pretendard,"Malgun Gothic","Segoe UI",-apple-system,"Apple SD Gothic Neo",sans-serif;--mxp-mono:"JetBrains Mono Variable","JetBrains Mono",Consolas,"SF Mono",Menlo,monospace;position:fixed;inset:0;height:100vh;max-height:100dvh;box-sizing:border-box;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);justify-items:center;padding:env(safe-area-inset-top) env(safe-area-inset-right) calc(env(safe-area-inset-bottom) + var(--mxp-kb,0px)) env(safe-area-inset-left);background:var(--mxp-band);color:var(--mxp-text);font-family:var(--mxp-font);font-size:15px;line-height:22px;font-weight:400}.mxp-screen{height:100dvh}.mxp-screen *{box-sizing:border-box;margin:0}.mxp-screen [hidden]{display:none!important}.mxp-col{width:calc(100% - 40px);max-width:340px;height:100%;min-height:0;overflow:auto;padding:max(16px,calc(45vh - 190px)) 0 16px;padding-top:max(16px,calc(45dvh - 190px))}.mxp-main{text-align:center}.mxp-block{width:100%;display:flex;flex-direction:column;align-items:center}.mxp-vis{flex:none;width:48px;height:48px}.mxp-logo{display:block;width:48px;height:48px}.mxp-title{flex:none;width:100%;min-height:28px;margin-top:20px;overflow-wrap:anywhere;font-size:20px;line-height:28px;font-weight:700}.mxp-sub{flex:none;width:100%;min-height:44px;margin-top:8px;color:var(--mxp-muted);font-size:15px;line-height:22px;word-break:keep-all;overflow-wrap:normal;text-wrap:balance}.mxp-extra{flex:none;width:100%;height:80px;margin-top:24px;display:flex;flex-direction:column;align-items:center;gap:8px}.mxp-block.steps .mxp-extra{height:auto;gap:12px}.mxp-actions{width:100%;margin-top:24px;display:grid;gap:8px;align-content:start}.mxp-actions .mxp-fine{text-align:center}.mxp-btn{width:100%;min-height:var(--mxp-btn-h);padding:0 16px;display:flex;align-items:center;justify-content:center;border:0;border-radius:var(--mxp-radius);background:var(--mxp-text);color:var(--mxp-btn-ink);font-family:inherit;font-size:15px;line-height:20px;font-weight:700;cursor:pointer}.mxp-btn.sec{min-height:44px;background:transparent;color:var(--mxp-muted)}.mxp-btn:disabled{opacity:.45;cursor:default}.mxp-otp{position:relative;flex:none;width:100%;height:52px;display:flex;justify-content:center;gap:8px}.mxp-digit{flex:1 1 0;min-width:0;max-width:44px;height:52px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.2);border-radius:10px;font:700 22px/1 var(--mxp-mono)}.mxp-digit:nth-child(3){margin-right:8px}.mxp-digit.on{border-color:var(--mxp-text);box-shadow:0 0 0 1px var(--mxp-text)}.mxp-code{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;opacity:0;background:transparent;color:transparent;caret-color:transparent;font-size:16px}.mxp-error{min-height:20px;color:#ff8b8f;font-size:13px;line-height:20px}@media (max-width:599px){.mxp-code-step .mxp-col{display:flex;flex-direction:column;align-items:center;padding-top:max(24px,7dvh)}.mxp-code-step .mxp-main,.mxp-code-step .mxp-block{display:contents}.mxp-code-step .mxp-title{white-space:normal}.mxp-code-step .mxp-sub{height:auto;display:block;overflow:visible}.mxp-code-step .mxp-extra{height:auto;margin-top:auto;padding-top:24px}.mxp-code-step .mxp-actions{margin-top:16px}}@media (orientation:landscape) and (max-height:500px){.mxp-col{width:100%;max-width:none;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-auto-rows:minmax(min-content,1fr);align-items:center;column-gap:40px;padding:16px 24px}.mxp-main{text-align:left}.mxp-block{align-items:flex-start}.mxp-actions{margin-top:0}}.mxp-wait{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--mxp-muted);font-size:14px;line-height:20px}.mxp-spinner{flex:none;width:16px;height:16px;border:2px solid rgba(255,255,255,.18);border-top-color:var(--mxp-muted);border-radius:50%;animation:mxp-spin 1.1s linear infinite}@keyframes mxp-spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.mxp-spinner{animation:none;border:0;width:6px;height:6px;margin:5px;background:var(--mxp-muted)}}.mxp-fine{color:var(--mxp-faint);font-size:12px;line-height:16px}.mxp-step{width:100%;padding:10px 14px;border-radius:var(--mxp-radius);background:rgba(255,255,255,.06);font-size:14px;line-height:20px;text-align:left}.mxp-step b{margin-right:10px;color:#8a8a92}.mxp-btn{text-decoration:none}.mxp-opt{display:grid;gap:8px}';
-const PAIRING_OVERLAY_CSS = '#mixdog-remote-pairing{z-index:9999}';
+const PAIRING_OVERLAY_CSS =
+  '#mixdog-remote-pairing{z-index:9999}#mixdog-remote-pairing .mxp-btn[aria-busy]{opacity:1}#mixdog-remote-pairing .mxp-btn>.mxp-spinner{--mxp-muted:var(--mxp-btn-ink)}';
 
 interface PairingAction {
-  role: 'ask' | 'cancel' | 'back' | 'reload';
+  role: 'ask' | 'cancel' | 'back' | 'reload' | 'update';
   label: string;
   primary: boolean;
   hidden?: boolean;
+  /** Pressed and still at work: a spinner in the label's place. */
+  busy?: boolean;
 }
 interface PairingView {
   title: string;
-  sub: string;
+  /** Absent: the title stands alone. */
+  sub?: string;
   /** The part of `sub` shown bold (the PC name). */
   subBold?: string;
   /** The "Waiting…" row in the middle slot. */
@@ -434,11 +439,14 @@ const paintPairingView = (
   logo.alt = '';
   logo.draggable = false;
   vis.append(logo);
-  const sub = el('p', 'mxp-sub');
-  const at = view.subBold ? view.sub.indexOf(view.subBold) : -1;
-  if (at < 0) sub.textContent = view.sub;
-  else sub.append(view.sub.slice(0, at), el('b', '', view.subBold), view.sub.slice(at + (view.subBold?.length ?? 0)));
-  block.append(vis, el('h1', 'mxp-title', view.title), sub);
+  block.append(vis, el('h1', 'mxp-title', view.title));
+  if (view.sub !== undefined) {
+    const sub = el('p', 'mxp-sub');
+    const at = view.subBold ? view.sub.indexOf(view.subBold) : -1;
+    if (at < 0) sub.textContent = view.sub;
+    else sub.append(view.sub.slice(0, at), el('b', '', view.subBold), view.sub.slice(at + (view.subBold?.length ?? 0)));
+    block.append(sub);
+  }
   const extra = el('div', 'mxp-extra');
   view.steps.forEach((text, index) => {
     const step = el('div', 'mxp-step');
@@ -455,10 +463,16 @@ const paintPairingView = (
   main.append(block);
   const actions = el('footer', 'mxp-actions');
   for (const action of view.actions) {
-    const button = el('button', `mxp-btn${action.primary ? '' : ' sec'}`, action.label);
+    const button = el('button', `mxp-btn${action.primary ? '' : ' sec'}`, action.busy ? '' : action.label);
     button.type = 'button';
     button.dataset.role = action.role;
     if (action.hidden) button.hidden = true;
+    if (action.busy) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.setAttribute('aria-label', action.label);
+      button.append(el('i', 'mxp-spinner'));
+    }
     button.addEventListener('click', () => onAction(action.role));
     actions.append(button);
   }
@@ -470,9 +484,10 @@ const paintPairingView = (
  *  socket at all. A browser tab that knows no desktop goes to the code entry page. */
 export const createRemotePairingScreen = (
   deps: RemotePairingScreenDeps
-): ((message: string, autoAsk?: boolean, title?: string, recovery?: 'reload') => void) => {
+): ((message: string, autoAsk?: boolean, title?: string, recovery?: 'reload' | ReleaseOffer) => void) => {
   takeTicketFromAddress();
-  return (message: string, autoAsk = true, title?: string, recovery?: 'reload'): void => {
+  return (message: string, autoAsk = true, title?: string, recovery?: 'reload' | ReleaseOffer): void => {
+    const offer = typeof recovery === 'object' ? recovery : null;
     const existing = document.getElementById('mixdog-remote-pairing');
     if (existing) {
       if (!recovery) return;
@@ -513,7 +528,7 @@ export const createRemotePairingScreen = (
         sub,
         steps: [],
         actions: [
-          recovery === 'reload'
+          recovery
             ? { role: 'reload', label: earlyUiT('Reload page'), primary: true }
             : { role: 'ask', label: earlyUiT('Connect again'), primary: true },
           ...(canGoBack ? [{ role: 'back' as const, label: earlyUiT('Cancel'), primary: false }] : []),
@@ -544,6 +559,11 @@ export const createRemotePairingScreen = (
       };
       const endedView = (): PairingView =>
         retryView(title || earlyUiT('You were disconnected'), message || earlyUiT('Your PC disconnected this device.'));
+      const offerView = ({ version }: ReleaseOffer, busy = false): PairingView => ({
+        title: earlyUiT('New version v{{version}}', { version }),
+        steps: [],
+        actions: [{ role: 'update', label: earlyUiT('Update'), primary: true, busy }],
+      });
       const paint = (view: PairingView): void => paintPairingView(layer, style, view, onAction);
       const report: PairingReport = (event) => paint(eventView(event));
       // Superseding the run stops its polling; a retry starts a fresh one.
@@ -564,7 +584,12 @@ export const createRemotePairingScreen = (
       function onAction(role: PairingAction['role']): void {
         if (preview) return;
         if (role === 'ask') start();
-        else if (role === 'reload') {
+        else if (role === 'update' && offer) {
+          paint(offerView(offer, true));
+          void offer.open().then((opening) => {
+            if (!opening) paint(endedView());
+          });
+        } else if (role === 'reload') {
           // Shipped workers cache the route root, even on reload, but never its explicit index URL.
           const url = new URL(location.href);
           const route = /^\/d\/[^/]+(?:\/|$)/.exec(url.pathname)?.[0].replace(/\/?$/, '/') ?? '/';
@@ -608,7 +633,7 @@ export const createRemotePairingScreen = (
         return;
       }
       if (autoAsk) start();
-      else paint(endedView());
+      else paint(offer ? offerView(offer) : endedView());
     };
     if (document.body) mount();
     else window.addEventListener('DOMContentLoaded', mount, { once: true });

@@ -4,7 +4,9 @@
 import type React from 'react';
 import { useRef } from 'react';
 import { PanelTop } from 'lucide-react';
+import { composerScopeHasContent } from './composer-draft';
 import { t } from './i18n';
+import { useUnsentInput } from './use-unsent-input';
 import { sessionTabGlyph } from './WorkspaceTabStrip';
 import { DockHeaderRow } from './pane-dock-chrome';
 import { DesktopLoadingSurface } from './RendererRecovery';
@@ -55,6 +57,8 @@ export function AgentSessionPanel({
   onClose(): void;
 }) {
   const held = useHeldSessionLane(target.sessionId, defaultSessionLaneStore, heldLanes);
+  // No reload opens the panel again: what its composer holds would be out of sight.
+  useUnsentInput(() => !held && composerScopeHasContent(target.sessionId));
   const title = target.title || t('Agent session');
   const shown = useSurfaceActive() && active;
   // Covered by another dock child, folded, or switched to another sub-agent, the conversation prepares anew.

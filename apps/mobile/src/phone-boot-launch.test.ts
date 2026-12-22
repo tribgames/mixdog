@@ -225,7 +225,7 @@ test("a send's link taken before the first connection ends when the PC refuses t
     suspendApplies: () => false,
     visualizePanels: () => [],
     random: () => 0.5,
-    updateRequired: (reason) => refusals.push(reason),
+    updateRequired: (...refusal) => refusals.push(refusal),
   });
   const link = boot.sendLink();
   let told = 0;
@@ -233,7 +233,7 @@ test("a send's link taken before the first connection ends when the PC refuses t
   try {
     assert.equal(link.ended(), false, 'no connection yet: it may still become live');
     await assert.rejects(boot.start());
-    assert.equal(refusals.length, 1, 'the PC refused this version');
+    assert.deepEqual(refusals, [['clientOutdated', '99.0.0']], 'the PC refused this version and named its own');
     assert.equal(link.ended(), true, 'the link can never become live');
     assert.equal(link.live(), false);
     assert.ok(told > 0, 'and its send was told');

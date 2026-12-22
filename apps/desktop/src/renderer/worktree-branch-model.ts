@@ -16,7 +16,9 @@ import { DESKTOP_WORKTREE_ERROR_CODES } from '../shared/contract';
 import { splitErrorTrailer } from '../shared/error-trailer';
 import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds, rectFrom } from './anchored-panel';
 import { confirmAction } from './app-confirm';
+import { composerScopeHasContent } from './composer-draft';
 import { t, uiFormatLocale } from './i18n';
+import { holdsUnsentInput } from './unsent-input';
 
 export interface WorktreeFailure {
   code: DesktopWorktreeErrorCode | null;
@@ -478,6 +480,8 @@ const defaultIntents = new Set<string>();
  *  that answers later never overrides that choice. */
 const chosenIntents = new Set<string>();
 const listeners = new Set<() => void>();
+// A choice is in memory alone: after a reload its draft's text would start in the project's own checkout.
+holdsUnsentInput(() => [...chosenIntents].some((key) => composerScopeHasContent(`draft:${key}`)));
 
 function emitIntent() {
   for (const listener of listeners) listener();

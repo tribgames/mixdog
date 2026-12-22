@@ -16,9 +16,10 @@ test('state → view mapping', () => {
   assert.equal(appUpdateView({ ...base, status: 'available', dismissed: true }), null);
 
   const available = appUpdateView({ ...base, status: 'available' });
-  assert.equal(available.title, 'Mixdog app v1.4.0 is available');
-  assert.equal(available.sub, 'Currently installed: v1.3.2');
-  assert.deepEqual(labels(available), ['Update', 'Later']);
+  assert.equal(available.title, 'New version v1.4.0');
+  assert.equal(available.sub, undefined);
+  assert.deepEqual(labels(available), ['Update']);
+  assert.ok(available.closable);
 
   const downloading = appUpdateView({
     ...base,
@@ -33,9 +34,10 @@ test('state → view mapping', () => {
 
   for (const status of ['ready', 'needs-permission']) {
     const ready = appUpdateView({ ...base, status });
-    assert.equal(ready.title, 'Phone app v1.4.0 is ready to install');
-    assert.equal(ready.sub, 'Currently installed: v1.3.2');
-    assert.deepEqual(labels(ready), ['Install', 'Later']);
+    assert.equal(ready.title, 'New version v1.4.0');
+    assert.equal(ready.sub, undefined);
+    assert.deepEqual(labels(ready), ['Install']);
+    assert.ok(ready.closable);
     assert.ok(ready.actions.every((a) => !a.disabled));
   }
   assert.ok(appUpdateView({ ...base, status: 'installing' }).actions.every((a) => a.disabled));
@@ -49,7 +51,10 @@ test('state → view mapping', () => {
 });
 
 function mount(t, native) {
-  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['Event'] });
+  const { root, document, window } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['Event', 'HTMLInputElement', 'HTMLTextAreaElement'],
+  });
   if (native) window.mixdogNative = native;
   return { root, document, window };
 }
@@ -84,7 +89,7 @@ test('android banner follows the native event and drives the bridge', async (t) 
   await act(async () => root.render(React.createElement(AppUpdateBanner)));
   const banner = document.querySelector('.app-update-banner');
   assert.ok(banner);
-  assert.equal(banner.querySelectorAll('.mx-button').length, 2);
+  assert.equal(banner.querySelectorAll('.mx-button').length, 1);
   assert.equal(banner.querySelector('.mx-button.is-primary').textContent, 'Update');
   await act(async () => banner.querySelector('.mx-button.is-primary').click());
   assert.ok(calls.includes('startAppUpdate'));
@@ -94,7 +99,7 @@ test('android banner follows the native event and drives the bridge', async (t) 
   assert.equal(document.querySelector('.app-update-banner'), null);
 });
 
-test('"Later" hides the toast for this page session only and never dismisses', async (t) => {
+test('the close hides the app file’s row for this page session only and never dismisses', async (t) => {
   const calls = [];
   let state = { ...base, status: 'available' };
   const native = {
@@ -107,8 +112,7 @@ test('"Later" hides the toast for this page session only and never dismisses', a
   };
   const { root, document, window } = mount(t, native);
   await act(async () => root.render(React.createElement(AppUpdateBanner)));
-  const later = [...document.querySelectorAll('.app-update-banner .mx-button')].find((b) => b.textContent === 'Later');
-  await act(async () => later.click());
+  await act(async () => document.querySelector('.app-update-close').click());
   assert.equal(document.querySelector('.app-update-banner'), null);
   assert.ok(!calls.includes('dismissAppUpdate'));
   await act(async () => window.dispatchEvent(new window.Event('mixdognativeupdate')));

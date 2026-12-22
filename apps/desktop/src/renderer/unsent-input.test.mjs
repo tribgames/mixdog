@@ -1,6 +1,7 @@
-// What the phone holds its own reload back for, one kind of input per test. Input kept by a mounted composer, card, form
-// or editor is covered beside each of them: composer-attachment-lifecycle, use-composer-dictation, QuestionCard,
-// agent-profile and use-app-editor-state.
+// What the phone holds its own reload back for, one kind of input per test; an update's reload is offered over none of it but
+// what comes back. Input kept by a mounted composer, card, form or editor is covered beside each of them:
+// composer-text-kept, composer-attachment-lifecycle, use-composer-dictation, QuestionCard, agent-profile and
+// use-app-editor-state.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -14,7 +15,7 @@ test.after(() => restore());
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { hasUnsentInput, installUnsentInputWatch, takingInput } = await import('./unsent-input.ts');
+const { hasUnsentInput, installUnsentInputWatch, reloadLosesInput, takingInput } = await import('./unsent-input.ts');
 installUnsentInputWatch();
 
 test.beforeEach(() => assert.equal(hasUnsentInput(), false, 'nothing is held at the start'));
@@ -59,6 +60,7 @@ test('text typed in a field left for another is held until it is cleared or its 
   type(first, '');
   assert.equal(hasUnsentInput(), false);
   type(second, 'a note');
+  assert.equal(reloadLosesInput(), true, 'an update’s reload would lose it too');
   second.blur();
   assert.equal(hasUnsentInput(), true);
   form.remove();
@@ -120,6 +122,7 @@ test('a quote chosen from a reply is held until it is sent or removed', async ()
   const { addReplyQuote, removeReplyQuote } = await import('./reply-quotes.ts');
   addReplyQuote('s1', 'the passage');
   assert.equal(hasUnsentInput(), true);
+  assert.equal(reloadLosesInput(), true);
   removeReplyQuote('s1', 0);
   assert.equal(hasUnsentInput(), false);
 });

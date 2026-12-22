@@ -1,4 +1,5 @@
-// A page its PC refuses as another version: it moves to the release the worker stored, or says so as it always did.
+// A page its PC refuses as another version: it says so and moves to the PC's release when its button is pressed. A page that
+// could not start moves there by itself.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { VirtualConsole } from 'jsdom';
@@ -42,94 +43,98 @@ async function loadPage(t, { version = 'a', controlled = true, storage = {} } = 
   };
 }
 
-test('a refused page asks for its PC’s release and reloads once it is stored', async (t) => {
+const stored = { type: 'mixdog:shell-updated', version: 'b', appVersion: '1.5.9' };
+
+test('the release a refused page asks for opens once it is stored', async (t) => {
   const page = await loadPage(t);
-  const adopted = page.adoptServedRelease();
+  const opened = page.openServedRelease('1.5.9');
   assert.ok(page.posted.includes('mixdog:shell-refresh'));
   assert.deepEqual(page.reloads, [], 'nothing happens before the files are here');
-  page.tell({ type: 'mixdog:shell-updated', version: 'b' });
-  assert.equal(await adopted, true);
+  page.tell(stored);
+  assert.equal(await opened, true);
   assert.equal(page.reloads.length, 1);
+});
+
+test('a release already on the device opens at once; another one than the PC runs does not', async (t) => {
+  const page = await loadPage(t);
+  page.installShellUpdateState();
+  page.tell(stored);
+  assert.deepEqual(page.reloads, [], 'storing it opens nothing');
+  assert.equal(await page.openServedRelease('1.5.9'), true);
+  assert.equal(page.posted.includes('mixdog:shell-refresh'), false);
+  assert.equal(page.reloads.length, 1);
+
+  const behind = await loadPage(t);
+  behind.installShellUpdateState();
+  behind.tell(stored);
+  const opened = behind.openServedRelease('1.6.0');
+  assert.ok(behind.posted.includes('mixdog:shell-refresh'));
+  assert.deepEqual(behind.reloads, []);
+  behind.tell({ ...stored, version: 'c', appVersion: '1.6.0' });
+  assert.equal(await opened, true);
 });
 
 test('a refused page stays when nothing newer can be stored, and when no answer comes', async (t) => {
   for (const answer of [{ type: 'mixdog:shell-unavailable' }, { type: 'mixdog:shell-updated', version: 'a' }]) {
     const page = await loadPage(t);
-    const adopted = page.adoptServedRelease();
+    const opened = page.openServedRelease('1.5.9');
     page.tell(answer);
-    assert.equal(await adopted, false);
+    assert.equal(await opened, false);
     assert.deepEqual(page.reloads, []);
   }
   const page = await loadPage(t);
-  const adopted = page.adoptServedRelease();
+  const opened = page.openServedRelease('1.5.9');
   assert.equal(page.timers.length, 1);
   page.timers[0].callback();
-  assert.equal(await adopted, false);
+  assert.equal(await opened, false);
 });
 
-test('a page no worker controls is answered at once', async (t) => {
+test('a page no worker controls loads anew, which asks the relay', async (t) => {
   const page = await loadPage(t, { controlled: false });
-  assert.equal(await page.adoptServedRelease(), false);
+  assert.equal(await page.openServedRelease('1.5.9'), true);
+  assert.equal(page.reloads.length, 1);
   assert.deepEqual(page.timers, []);
 });
 
-test('typed text is never cut off by the reload', async (t) => {
-  const page = await loadPage(t);
-  const field = page.window.document.querySelector('textarea');
-  const adopted = page.adoptServedRelease();
-  field.value = 'half a sentence';
-  field.focus();
-  page.tell({ type: 'mixdog:shell-updated', version: 'b' });
-  assert.equal(await adopted, false);
-  assert.equal(await page.adoptServedRelease(), false, 'and a page already typed in does not wait');
-  assert.deepEqual(page.reloads, []);
-});
-
-test('input that is no focused text holds the reload too, and it runs once that input is gone', async (t) => {
-  const page = await loadPage(t);
-  const adopted = page.adoptServedRelease();
+test('a page that could not start moves to the stored release by itself, once, and never over unsent input', async (t) => {
   const release = holdsUnsentInput(() => true);
   t.after(release);
-  page.tell({ type: 'mixdog:shell-updated', version: 'b' });
-  assert.equal(await adopted, false);
-  assert.equal(await page.adoptServedRelease(), false);
-  assert.equal(page.reloadForShellUpdate(), false);
-  assert.deepEqual(page.reloads, []);
-  release();
-  assert.equal(page.reloadForShellUpdate(), true, 'the wait did not count as the one try');
-  assert.equal(page.reloads.length, 1);
-});
-
-test('a reload that comes back as the same page is not tried again; the next release is', async (t) => {
   const first = await loadPage(t);
-  const adopted = first.adoptServedRelease();
-  first.tell({ type: 'mixdog:shell-updated', version: 'b' });
-  assert.equal(await adopted, true);
+  first.recoverShellBootstrap();
+  first.tell(stored);
+  assert.deepEqual(first.reloads, []);
+  release();
+  first.tell(stored);
+  assert.equal(first.reloads.length, 1, 'the wait did not count as the one try');
 
   const again = await loadPage(t, { storage: first.storage() });
-  const refused = again.adoptServedRelease();
-  again.tell({ type: 'mixdog:shell-updated', version: 'b' });
-  assert.equal(await refused, false);
-  assert.deepEqual(again.reloads, []);
-  const later = again.adoptServedRelease();
-  again.tell({ type: 'mixdog:shell-updated', version: 'c' });
-  assert.equal(await later, true);
-  assert.equal(again.reloads.length, 1);
+  again.recoverShellBootstrap();
+  again.tell(stored);
+  assert.deepEqual(again.reloads, [], 'it came back as the same page');
+  again.tell({ ...stored, version: 'c' });
+  assert.equal(again.reloads.length, 1, 'the next release is another try');
 });
 
-test('the version screen comes up only when the page is not moving to the new release', async (t) => {
-  installTestDom(t, {
+/** The page's own answer to a refusal, on the real screen; `asked` are the versions it asked for. */
+async function refusedPage(t) {
+  const { document } = installTestDom(t, {
     jsdom: { url: 'https://relay.test/d/device/' },
     expose: ['navigator', 'localStorage', 'location'],
     globals: { WebSocket: class {} },
     actEnvironment: false,
   });
-  const screens = [];
+  localStorage.setItem('mixdog.directBrowser', '1');
+  const asked = [];
   let env;
   let answer;
+  const { createRemotePairingScreen } = await import('./remote-pairing-screen.ts');
   const context = {
+    // A paired page in the background: it is installed, and dials nothing.
+    token: 'token',
+    e2eePairing: {},
     pairingKeys: { claim: 'claim' },
-    showPairingScreen: (_message, _ask, title, recovery) => screens.push([title, recovery]),
+    backgroundSuspended: true,
+    showPairingScreen: createRemotePairingScreen({ deviceId: 'device', claimStorageKey: 'claim' }),
   };
   t.mock.module('./remote-shim-state.ts', {
     namedExports: { REMOTE_CONNECTION_READY_EVENT: 'ready', createRemoteShimContext: () => context },
@@ -148,21 +153,65 @@ test('the version screen comes up only when the page is not moving to the new re
     },
   });
   t.mock.module('./shell-update-state.ts', {
-    namedExports: { adoptServedRelease: () => new Promise((resolve) => (answer = resolve)) },
+    namedExports: {
+      openServedRelease: (version) => {
+        asked.push(version);
+        return new Promise((resolve) => (answer = resolve));
+      },
+    },
   });
-  const { installPhoneShim } = await import('./remote-shim-boot.ts?refused');
+  pages += 1;
+  const { installPhoneShim } = await import(`./remote-shim-boot.ts?refused=${pages}`);
   installPhoneShim([]);
-  screens.length = 0;
+  const layer = () => document.getElementById('mixdog-remote-pairing');
+  return {
+    asked,
+    refuse: (...refusal) => env.updateRequired(...refusal),
+    answer: async (opening) => {
+      answer(opening);
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    button: () => layer().querySelector('button'),
+    roles: () => [...layer().querySelectorAll('button')].map((button) => button.dataset.role),
+    text: (part) => layer().querySelector(`.mxp-${part}`)?.textContent,
+  };
+}
 
-  env.updateRequired('clientOutdated');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(screens, [], 'the release is on its way');
-  answer(true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(screens, []);
+test('a newer PC is named by its version over one button, which alone fetches and opens it', async (t) => {
+  const page = await refusedPage(t);
+  page.refuse('clientOutdated', '1.5.9');
+  assert.equal(page.text('title'), 'New version v1.5.9');
+  assert.equal(page.text('sub'), undefined, 'no other text');
+  assert.equal(page.text('extra'), '');
+  assert.deepEqual(page.roles(), ['update']);
+  assert.equal(page.button().textContent, 'Update');
+  assert.deepEqual(page.asked, [], 'nothing before the press');
 
-  env.updateRequired('clientOutdated');
-  answer(false);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(screens, [['Version mismatch', 'reload']]);
+  page.button().click();
+  assert.deepEqual(page.asked, ['1.5.9']);
+  assert.equal(page.button().getAttribute('aria-busy'), 'true');
+  assert.equal(page.button().getAttribute('aria-label'), 'Update');
+  assert.equal(page.button().disabled, true);
+  assert.ok(page.button().querySelector('.mxp-spinner'));
+  await page.answer(true);
+  assert.equal(page.button().disabled, true, 'busy until the page is gone');
+});
+
+test('a release that cannot be had is told as before, with the reload', async (t) => {
+  const page = await refusedPage(t);
+  page.refuse('clientOutdated', '1.5.9');
+  page.button().click();
+  await page.answer(false);
+  assert.equal(page.text('title'), 'Version mismatch');
+  assert.match(page.text('sub'), /newer version of Mixdog/);
+  assert.deepEqual(page.roles(), ['reload']);
+});
+
+test('an older PC keeps its notice', async (t) => {
+  const page = await refusedPage(t);
+  page.refuse('serverOutdated', '1.5.7');
+  assert.equal(page.text('title'), 'Version mismatch');
+  assert.match(page.text('sub'), /older version of Mixdog/);
+  assert.deepEqual(page.roles(), ['reload']);
+  assert.deepEqual(page.asked, []);
 });

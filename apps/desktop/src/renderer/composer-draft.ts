@@ -6,7 +6,7 @@ import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-ca
 import { forgetReplyQuotes } from './reply-quotes';
 import { sha256Hex } from './sha256';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { holdsUnsentInput } from './unsent-input';
+import { holdsKeptInput, holdsUnsentInput } from './unsent-input';
 
 let submissionSequence = 0;
 let recoverySequence = 0;
@@ -233,16 +233,18 @@ function loadPersistedDrafts(): void {
   }
 }
 
-/** Writes every parked draft to storage, newest last, bounded. */
-export function persistComposerDrafts(): void {
+/** Writes every parked draft to storage, newest last, bounded. False when some text could not be stored. */
+export function persistComposerDrafts(): boolean {
   loadPersistedDrafts();
   try {
-    globalThis.localStorage?.setItem(
+    globalThis.localStorage.setItem(
       PERSISTED_DRAFTS_KEY,
       JSON.stringify([...composerDraftsByScope].slice(-PERSISTED_DRAFTS_LIMIT))
     );
+    return true;
   } catch {
     /* storage full or blocked: the in-memory stash still serves tab switches */
+    return composerDraftsByScope.size === 0;
   }
 }
 
@@ -480,15 +482,14 @@ export function composerScopeHasContent(scope: string): boolean {
   );
 }
 
-// Parked text is not among them: it is stored as the page goes. The rest is in memory alone on the remote surface, and
-// a mounted composer's text shares its entry with its attachments.
+// The rest of a draft is in memory alone on the remote surface.
 holdsUnsentInput(
-  () =>
-    composerScopesWithContent.size > 0 ||
-    composerAttachmentsByScope.size > 0 ||
-    composerTagsByScope.size > 0 ||
-    composerSubmissionRecoveries.size > 0
+  () => composerAttachmentsByScope.size > 0 || composerTagsByScope.size > 0 || composerSubmissionRecoveries.size > 0
 );
+// Text is stored as the page goes, unless storage refuses it. A mounted composer's own is asked of that composer, as are
+// the attachments that share its entry.
+holdsUnsentInput(() => !persistComposerDrafts());
+holdsKeptInput(() => composerScopesWithContent.size > 0);
 
 export function composerDraftAfterScopeChange({
   currentDraft,

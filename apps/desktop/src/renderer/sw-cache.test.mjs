@@ -416,6 +416,7 @@ test('a late-starting page recovers a missed release notification by querying it
   await done;
   assert.equal(messages[0]?.type, worker.SHELL_UPDATE_MESSAGE);
   assert.equal(messages[0]?.version, 'new');
+  assert.equal(messages[0]?.appVersion, '', 'a document of no known version names none');
   messages.length = 0;
   worker.listeners.get('message')({
     data: { type: 'mixdog:shell-check', version: 'new' },

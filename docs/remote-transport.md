@@ -1183,6 +1183,9 @@ the PC's 30 ms saved per 2 MiB stands either way.
    - A revoked device, a new handshake on the leg, `client-left`, or record
      expiry closes the peer and drops both stream cores.
    - Unacked RPCs fail as ambiguous.
+   - A connection the core closes (an `initialize` refusal) ends once the phone
+     has acknowledged what the core wrote before it, or after 15 s. A revoke, an
+     unpair and a shutdown end it at once.
 6. **Mobile suspension.**
    - When the page becomes hidden, it sends `setForeground(false)` first, then
      `close{reason:'suspended'}`. A resumable session is then kept (item 7);

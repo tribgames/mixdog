@@ -2,11 +2,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { appMetaElement } from '../../scripts/app-meta.mjs';
 import { loadWorker, memoryCacheStorage, WORKER_ORIGIN } from './sw-test-harness.mjs';
 
 const ROUTE = `${WORKER_ORIGIN}/d/device/`;
 const UPDATED = 'mixdog:shell-updated';
 const UNAVAILABLE = 'mixdog:shell-unavailable';
+
+const APP_VERSIONS = { a: '1.5.8', b: '1.5.9', c: '1.6.0' };
+const updateTo = (name) => ({ type: UPDATED, version: name, appVersion: APP_VERSIONS[name] });
 
 /** A document as the build stamps it: listed modules, linked styles, one catalog per language, desktop-only hints. */
 const release = (name) => ({
@@ -22,7 +26,8 @@ const release = (name) => ({
       .join('') +
     `<link rel="preload" data-mixdog-surface="desktop" href="./assets/${name}-seti-12345678.woff"></template>` +
     `<meta name="mixdog-shell-version" content="${name}">` +
-    `<meta name="mixdog-shell-assets" content="assets/${name}-main-12345678.js,assets/${name}-shim-12345678.js"></head>`,
+    `<meta name="mixdog-shell-assets" content="assets/${name}-main-12345678.js,assets/${name}-shim-12345678.js">` +
+    `${appMetaElement({ version: APP_VERSIONS[name], changelog: {} })}</head>`,
   files: ['main-12345678.js', 'shim-12345678.js', 'style-12345678.css', 'ko-12345678.js'].map(
     (file) => `/assets/${name}-${file}`
   ),
@@ -129,8 +134,8 @@ test('a new release is announced once every file of it is stored, and the next l
   assert.equal(opened.body, A.body, 'the stored page opens at once');
   await opened.stored;
   assert.deepEqual([...new Set(early)], [0, false], 'nothing said or stored while a file was missing');
-  assert.deepEqual(mine.messages, [{ type: UPDATED, version: 'b' }]);
-  assert.deepEqual(reloaded.messages, [{ type: UPDATED, version: 'b' }]);
+  assert.deepEqual(mine.messages, [updateTo('b')]);
+  assert.deepEqual(reloaded.messages, [updateTo('b')]);
   assert.deepEqual(other.messages, [], "another PC's page runs that PC's release");
   assert.ok(server.requests.filter(({ path }) => B.files.includes(path)).every(({ priority }) => priority === 'low'));
 
@@ -308,7 +313,7 @@ test('a page at the route’s index address gets the update it asks for', async 
   const caches = memoryCacheStorage();
   const client = page('page', `${ROUTE}index.html`);
   await refresh(load(caches, relay(B), [client]), client);
-  assert.deepEqual(client.messages, [{ type: UPDATED, version: 'b' }]);
+  assert.deepEqual(client.messages, [updateTo('b')]);
 });
 
 test('an old release’s files go only once no open page runs it', async () => {
@@ -339,7 +344,7 @@ test('a page at the route’s index address hears of a release stored before it 
   await store(caches, B);
   const client = page('page', `${ROUTE}index.html?session=1`);
   await check(load(caches, relay(B), [client]), client, 'a');
-  assert.deepEqual(client.messages, [{ type: UPDATED, version: 'b' }]);
+  assert.deepEqual(client.messages, [updateTo('b')]);
 });
 
 test('a worker the browser ended and started again still knows what the open pages run', async () => {

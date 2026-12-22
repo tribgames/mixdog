@@ -475,16 +475,17 @@ test('initialize refusal preserves which side is out of date without retrying', 
       'the phone is offered approvals of conversations it has not opened, as a desktop window is'
     );
     assert.equal(init.params.capabilities.sectionPatches, true, 'the phone folds a list told as its changed rows');
+    const serverVersion = reason === 'clientOutdated' ? '3.0.0' : '1.0.0';
     await far.send({
       id: init.id,
       error: {
         code: -32600,
         message: 'Version refused',
-        data: { reason, clientVersion: '2.0.0', serverVersion: reason === 'clientOutdated' ? '3.0.0' : '1.0.0' },
+        data: { reason, clientVersion: '2.0.0', serverVersion },
       },
     });
     await rejected;
-    assert.deepEqual(states, [{ state: 'connecting' }, { state: 'update-required', reason }]);
+    assert.deepEqual(states, [{ state: 'connecting' }, { state: 'update-required', reason, serverVersion }]);
   }
 });
 

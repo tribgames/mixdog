@@ -1,26 +1,46 @@
 import { X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
 import { type NativeAppUpdateState, NATIVE_UPDATE_EVENT, nativeAppInfo } from '../shared/native-app';
 import { t, uiFormatLocale } from './i18n';
+import { isElectronRenderer } from './remote-ui-projection';
+import { openStoredRelease, storedAppVersion, subscribeShellUpdate } from './shell-update-state';
 import { timeFormatOptions } from './time-format-preference';
+import { reloadLosesInput } from './unsent-input';
+import { useReloadLosesInput } from './use-unsent-input';
 
-// The Android phone app shell reports its own app-update state through the
-// native bridge; this banner is the whole UI for it. Old shells answer the
-// calls with null (or never answer): that reads as "feature absent".
+// Two updates a phone can have, one banner: the Android app file, which the app
+// shell reports through the native bridge (old shells answer the calls with
+// null, or never answer: that reads as "feature absent"), and the release of
+// this page that its worker stored. The app file goes first.
 
-export type AppUpdateAction = 'start' | 'cancel' | 'install' | 'hide' | 'retry' | 'browser';
+export type AppUpdateAction = 'start' | 'cancel' | 'install' | 'hide' | 'retry' | 'browser' | 'open';
 
 export interface AppUpdateView {
-  kind: 'available' | 'downloading' | 'ready' | 'failed';
+  kind: 'available' | 'downloading' | 'ready' | 'failed' | 'release';
   role: 'status' | 'alert';
   title: string;
-  sub: string;
+  /** Absent: one row of title, action and close. */
+  sub?: string;
   /** 0-100 when the banner shows a progress bar. */
   progress?: number;
   actions: Array<{ id: AppUpdateAction; label: string; primary?: boolean; disabled?: boolean }>;
   closable?: boolean;
+}
+
+function versionRow(
+  kind: AppUpdateView['kind'],
+  version: string,
+  action: AppUpdateView['actions'][number]
+): AppUpdateView {
+  return {
+    kind,
+    role: 'status',
+    title: t('New version v{{version}}', { version }),
+    actions: [{ ...action, primary: true }],
+    closable: true,
+  };
 }
 
 const MB = 1024 * 1024;
@@ -50,16 +70,7 @@ export function appUpdateView(
   switch (state.status) {
     case 'available':
       if (state.dismissed || !version) return null;
-      return {
-        kind: 'available',
-        role: 'status',
-        title: t('Mixdog app v{{version}} is available', { version }),
-        sub: t('Currently installed: v{{installed}}', { installed: state.installed }),
-        actions: [
-          { id: 'start', label: t('Update'), primary: true },
-          { id: 'hide', label: t('Later') },
-        ],
-      };
+      return versionRow('available', version, { id: 'start', label: t('Update') });
     case 'downloading': {
       // The shell downloads on its own: progress lives in Settings, not a toast.
       if (state.auto) return null;
@@ -77,20 +88,12 @@ export function appUpdateView(
     }
     case 'ready':
     case 'needs-permission':
-    case 'installing': {
-      const busy = state.status === 'installing';
-      return {
-        kind: 'ready',
-        role: 'status',
-        title: t('Phone app v{{version}} is ready to install', { version }),
-        sub: t('Currently installed: v{{installed}}', { installed: state.installed }),
-        progress: 100,
-        actions: [
-          { id: 'install', label: t('Install'), primary: true, disabled: busy },
-          { id: 'hide', label: t('Later'), disabled: busy },
-        ],
-      };
-    }
+    case 'installing':
+      return versionRow('ready', version, {
+        id: 'install',
+        label: t('Install'),
+        disabled: state.status === 'installing',
+      });
     case 'failed': {
       let sub = t('Check your network connection and try again');
       if (state.error === 'verify') sub = t('The downloaded update could not be verified');
@@ -232,20 +235,42 @@ export function useNativeAppUpdate() {
   return { bridge, state, apply };
 }
 
+/** The stored release this page offers to open: not once closed, nor while its reload would lose input. */
+function useStoredRelease() {
+  const version = useSyncExternalStore(subscribeShellUpdate, storedAppVersion);
+  const [closed, setClosed] = useState(false);
+  const offered = Boolean(version) && !closed;
+  const losesInput = useReloadLosesInput(offered);
+  return {
+    view: offered && !losesInput ? versionRow('release', version, { id: 'open', label: t('Update') }) : null,
+    run: (id: AppUpdateAction) => {
+      if (id === 'hide') setClosed(true);
+      else if (!reloadLosesInput()) openStoredRelease();
+    },
+  };
+}
+
 export function AppUpdateBanner() {
+  // The desktop window is no page a worker brings a release to, though its navigator offers one.
+  return isElectronRenderer() ? null : <PhoneUpdateBanner />;
+}
+
+function PhoneUpdateBanner() {
   const { bridge, state, apply } = useNativeAppUpdate();
   const [hidden, setHidden] = useState<string | null>(null);
+  const release = useStoredRelease();
 
   useEffect(() => {
     setHidden((current) => (state && current === sessionHideGroup(state.status) ? current : null));
   }, [state]);
 
-  const view = bridge ? appUpdateView(state, hidden) : null;
-  if (!bridge?.call || !view || !state) return null;
+  const native = bridge?.call;
+  const appFile = native ? appUpdateView(state, hidden) : null;
+  if (!native || !appFile || !state) {
+    return release.view && <UpdateNotice view={release.view} run={release.run} />;
+  }
 
   const run = (id: AppUpdateAction) => {
-    const native = bridge.call;
-    if (!native) return;
     if (id === 'hide') {
       setHidden(sessionHideGroup(state.status));
       return;
@@ -261,39 +286,48 @@ export function AppUpdateBanner() {
       .then(apply)
       .catch(() => undefined);
   };
+  return <UpdateNotice view={appFile} run={run} />;
+}
 
+function UpdateNotice({ view, run }: { view: AppUpdateView; run: (id: AppUpdateAction) => void }) {
   const strip = document.querySelector('.main-panel .workspace-tabs-shell')?.getBoundingClientRect();
+  const actions = view.actions.map((action) => (
+    <button
+      key={action.id}
+      type="button"
+      className={action.primary ? 'mx-button is-primary' : 'mx-button'}
+      disabled={action.disabled}
+      onClick={() => run(action.id)}
+    >
+      {action.label}
+    </button>
+  ));
   return createPortal(
     <div
-      className="mx-toast app-update-banner"
+      className={view.sub === undefined ? 'mx-toast app-update-banner is-row' : 'mx-toast app-update-banner'}
       data-modal-background
       data-kind={view.kind}
       role={view.role}
       aria-busy={view.kind === 'downloading' || undefined}
       style={strip?.height ? { top: Math.round(strip.bottom + 8) } : undefined}
     >
-      <div className="app-update-copy">
-        <b>{view.title}</b>
-        <span className="app-update-sub">{view.sub}</span>
-        {view.progress === undefined ? null : (
-          <div className="app-update-meter" data-done={view.kind === 'ready' || undefined}>
-            <i style={{ width: `${view.progress}%` }} />
-          </div>
-        )}
-        <div className="app-update-actions">
-          {view.actions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              className={action.primary ? 'mx-button is-primary' : 'mx-button'}
-              disabled={action.disabled}
-              onClick={() => run(action.id)}
-            >
-              {action.label}
-            </button>
-          ))}
+      {view.sub === undefined ? (
+        <>
+          <b>{view.title}</b>
+          {actions}
+        </>
+      ) : (
+        <div className="app-update-copy">
+          <b>{view.title}</b>
+          <span className="app-update-sub">{view.sub}</span>
+          {view.progress === undefined ? null : (
+            <div className="app-update-meter">
+              <i style={{ width: `${view.progress}%` }} />
+            </div>
+          )}
+          <div className="app-update-actions">{actions}</div>
         </div>
-      </div>
+      )}
       {view.closable ? (
         <button
           type="button"

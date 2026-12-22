@@ -465,7 +465,13 @@ export function useComposerAttachments({
   const unreadable = useRef(new Set<string>());
   const pendingLoads = useRef(0);
   const [pendingLoadCount, setPendingLoadCount] = useState(0);
-  useUnsentInput(() => attachmentsRef.current.length > 0 || pendingLoads.current > 0);
+  useUnsentInput(
+    () =>
+      attachmentsRef.current.length > 0 ||
+      pendingLoads.current > 0 ||
+      Boolean(historyNavigation.current.seedAttachments?.length) ||
+      (historyNavigation.current.index >= 0 && Boolean(historyNavigation.current.seed.trim()))
+  );
 
   const trackPending = useCallback(
     async (count: number, run: (abandoned: () => boolean, signal: AbortSignal) => Promise<void>) => {

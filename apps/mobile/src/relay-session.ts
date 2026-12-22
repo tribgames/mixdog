@@ -27,6 +27,7 @@ import {
   DEVICE_KEY_UNAVAILABLE,
   DEVICE_KEY_WITHHELD,
   deviceKeysOn,
+  isVersionRefusedClose,
   terminalOfClose,
 } from './phone-status.ts';
 import type { RelayConnectorDeps, RelaySocket } from './relay-connector.ts';
@@ -244,14 +245,7 @@ export class RelaySession {
       sendValue: (frame, claim, wire) => this.send(frame, claim, wire),
       link: () => this.peer?.link(),
       close: (code, reason) => this.fail(code, reason),
-      // The receive work already accepted: this session's own chain, then the transport peer's (authentication, assembly).
-      settled: async () => {
-        for (let chain = this.inbound; ; chain = this.inbound) {
-          await chain.catch(() => undefined);
-          await this.peer?.settled().catch(() => undefined);
-          if (chain === this.inbound) return;
-        }
-      },
+      settled: () => this.settled(),
     };
     // A socket silent for a while is probed; one whose probe stays unanswered is half dead and is recycled.
     this.keepalive = setInterval(() => this.keepaliveTick(), KEEPALIVE_TICK_MS);
@@ -283,6 +277,15 @@ export class RelaySession {
       .catch(() => this.fail(CLOSE_PROTOCOL_ERROR, 'frame failed', true));
   }
 
+  /** The receive work already accepted is done: this session's own chain, then the transport peer's (authentication, assembly). */
+  private async settled(): Promise<void> {
+    for (let chain = this.inbound; ; chain = this.inbound) {
+      await chain.catch(() => undefined);
+      await this.peer?.settled().catch(() => undefined);
+      if (chain === this.inbound) return;
+    }
+  }
+
   private endsWith(ws: RelaySocket): void {
     ws.onclose = (event) => {
       // The PC asked for the device key that the challenge it answered never offered: the offer was removed on the way.
@@ -297,6 +300,11 @@ export class RelaySession {
       if (keyRequired && this.keyUnavailable) {
         this.keyEnd = 'unavailable';
         this.finish(CLOSE_PROTOCOL_ERROR, DEVICE_KEY_UNAVAILABLE, true);
+        return;
+      }
+      // No leg resumes a session the PC refused this page's version on; the refusal, if it came, is handled before the close.
+      if (isVersionRefusedClose(event.code, event.reason)) {
+        void this.settled().then(() => this.finish(event.code, event.reason, true));
         return;
       }
       // The network or the relay ended a leg the PC keeps the session of: the next leg resumes it.

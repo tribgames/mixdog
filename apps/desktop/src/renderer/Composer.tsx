@@ -1249,6 +1249,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               placeholder={suggestion.text ? '' : placeholder}
               disabled={transitioning}
               readOnly={undoLocked}
+              data-text-kept=""
               aria-controls={palettes.paletteId}
               aria-expanded={slash.open || mention.open || skillMention.open}
               aria-activedescendant={palettes.activeDescendant}

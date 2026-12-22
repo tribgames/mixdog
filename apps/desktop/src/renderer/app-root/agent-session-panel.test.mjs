@@ -138,6 +138,47 @@ test('the agent session header is one row: its chip, then ⋯ holding Open in ta
   assert.deepEqual(opened, ['tab']);
 });
 
+test('text typed in the panel is a loss while it is open: no reload opens the panel again', async (t) => {
+  const { dom } = installTestDom(null, {
+    jsdom: { url: 'https://mixdog.test/' },
+    expose: [
+      'navigator',
+      'HTMLElement',
+      'HTMLInputElement',
+      'HTMLTextAreaElement',
+      'Node',
+      'Event',
+      'MutationObserver',
+      'localStorage',
+    ],
+  });
+  window.mixdogDesktop = {};
+  const { AgentSessionPanel } = await import('../AgentSessionPanel.tsx');
+  const { stashComposerDraft } = await import('../composer-draft.ts');
+  const { reloadLosesInput } = await import('../unsent-input.ts');
+  const root = createRoot(dom.window.document.getElementById('root'));
+  t.after(() => stashComposerDraft('sub-typed', ''));
+  await act(async () =>
+    root.render(
+      React.createElement(AgentSessionPanel, {
+        target: { sessionId: 'sub-typed', title: 'Worker' },
+        active: true,
+        renderConversation: () => null,
+        onOpenAsTab() {},
+        onClose() {},
+      })
+    )
+  );
+  assert.equal(reloadLosesInput(), false, 'nothing typed');
+  stashComposerDraft('sub-typed', 'half a reply');
+  assert.equal(reloadLosesInput(), true);
+  stashComposerDraft('sub-typed', '');
+  assert.equal(reloadLosesInput(), false, 'sent or emptied');
+  stashComposerDraft('sub-typed', 'half a reply');
+  await act(async () => root.unmount());
+  assert.equal(reloadLosesInput(), false, 'the panel is closed: out of sight before any reload');
+});
+
 test('a session already open in a pane is revealed there, never mounted in the panel', async (t) => {
   const { shell } = await mountShell(t, [
     { id: 'leaf-1', tabs: ['lead'], active: 'lead' },

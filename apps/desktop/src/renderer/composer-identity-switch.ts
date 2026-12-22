@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useEffect } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect } from 'react';
 import type React from 'react';
 import type { ComposerAttachment } from './composer-support';
 import {
@@ -15,6 +15,7 @@ import {
 } from './composer-draft';
 import { leavePromptHistory } from './use-composer-history';
 import type { ComposerImeNewline } from './use-composer-ime';
+import { useUnsentInput } from './use-unsent-input';
 
 export function liveDraftText(
   textarea: { current: HTMLTextAreaElement | null },
@@ -119,11 +120,15 @@ export function usePersistDraftOnHide(
   textarea: React.RefObject<HTMLTextAreaElement | null>,
   draftRef: React.RefObject<string>
 ) {
+  const store = useCallback(() => {
+    stashComposerDraft(identityScope, liveDraftText(textarea, draftRef));
+    return persistComposerDrafts();
+  }, [identityScope, textarea, draftRef]);
+  useUnsentInput(() => !store());
   useEffect(() => {
     const save = (event: Event): void => {
       if (event.type === 'visibilitychange' && document.visibilityState !== 'hidden') return;
-      stashComposerDraft(identityScope, liveDraftText(textarea, draftRef));
-      persistComposerDrafts();
+      store();
     };
     document.addEventListener('visibilitychange', save);
     window.addEventListener('pagehide', save);
@@ -131,5 +136,5 @@ export function usePersistDraftOnHide(
       document.removeEventListener('visibilitychange', save);
       window.removeEventListener('pagehide', save);
     };
-  }, [identityScope, textarea, draftRef]);
+  }, [store]);
 }

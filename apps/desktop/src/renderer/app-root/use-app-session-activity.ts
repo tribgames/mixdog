@@ -3,9 +3,6 @@ import { BOT_DELETED_EVENT } from '../agent-profile-actions';
 import { closeSessionTabsEverywhere } from '../session-tab-cleanup';
 import { sessionDisplayTitle } from '../session-display-title';
 import type { useAppSessionActions } from '../use-app-session-actions';
-import { isMobileRemoteSurface } from '../mobile-surface';
-import { useShellUpdateReload } from '../use-shell-update-reload';
-import { currentVisibleSessionIds } from '../use-visible-sessions';
 import { t } from '../i18n';
 import type { WorkspaceTab } from '../navigation';
 import type { DesktopSessionSummary } from '../../shared/contract';
@@ -43,12 +40,6 @@ export function useAppSessionActivity({
   setSessionCatalogReady,
   closePaneTab,
 }: SessionActivityOptions) {
-  // A phone holds no turn of its own: only the conversation it shows can be
-  // interrupted by adopting a deploy, not every agent working on the desktop.
-  const shown = isMobileRemoteSurface() ? new Set(currentVisibleSessionIds()) : null;
-  useShellUpdateReload({
-    busy: sessions.some((session) => session.working === true && (!shown || shown.has(String(session.id)))),
-  });
   const runningAutomationNames = useMemo(() => {
     const schedule = new Set<string>();
     const webhook = new Set<string>();

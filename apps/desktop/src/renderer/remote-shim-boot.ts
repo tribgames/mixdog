@@ -18,7 +18,7 @@ import { createPhoneApi } from './remote-shim-phone';
 import { createFirstPaintHold } from './remote-first-screen-hold';
 import { installRemotePairing } from './remote-shim-pairing';
 import { REMOTE_CONNECTION_READY_EVENT, createRemoteShimContext, type RemoteShimContext } from './remote-shim-state';
-import { adoptServedRelease } from './shell-update-state';
+import { openServedRelease } from './shell-update-state';
 
 export function installPhoneShim(adapters: readonly PhoneProtocolAdapter[]): void {
   const w = window as Window & { mixdogDesktop?: DesktopApi; mixdogDesktopHost?: unknown };
@@ -119,7 +119,7 @@ function phoneEnv(ctx: RemoteShimContext): PhoneEnv {
             log: devInfo,
           },
         }),
-    updateRequired: (reason) => {
+    updateRequired: (reason, serverVersion = '') => {
       if (reason === 'deviceKeyWithheld') {
         ctx.showPairingScreen(
           earlyUiT(
@@ -141,17 +141,15 @@ function phoneEnv(ctx: RemoteShimContext): PhoneEnv {
         );
         return;
       }
-      void adoptServedRelease().then((reloading) => {
-        if (reloading) return;
-        ctx.showPairingScreen(
-          reason === 'clientOutdated'
-            ? earlyUiT('Your PC has a newer version of Mixdog. Reload this page to get its matching web client.')
-            : earlyUiT('Your PC has an older version of Mixdog. Reload this page or update Mixdog on your PC.'),
-          false,
-          earlyUiT('Version mismatch'),
-          'reload'
-        );
-      });
+      const newer = reason === 'clientOutdated';
+      ctx.showPairingScreen(
+        newer
+          ? earlyUiT('Your PC has a newer version of Mixdog. Reload this page to get its matching web client.')
+          : earlyUiT('Your PC has an older version of Mixdog. Reload this page or update Mixdog on your PC.'),
+        false,
+        earlyUiT('Version mismatch'),
+        newer ? { version: serverVersion, open: () => openServedRelease(serverVersion) } : 'reload'
+      );
     },
   };
 }

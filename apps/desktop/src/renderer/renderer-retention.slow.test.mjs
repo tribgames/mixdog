@@ -80,7 +80,7 @@ async function measureCycles(t) {
     delete win.mixdogDesktop;
   });
   await (await import('./markdown-body-loader.ts')).preloadMarkdownBody();
-  const { useVisibleSessions, currentVisibleSessionIds } = await import('./use-visible-sessions.ts');
+  const { useVisibleSessions, isVisibleSession } = await import('./use-visible-sessions.ts');
   const { ReaderPlaceScope, readerPlaceCount } = await import('./transcript-list-reader-place.ts');
   const { sentPastedTexts } = await import('./transcript-attachments.tsx');
   const { totalBudgetedChars } = await import('./renderer-cache-budget.ts');
@@ -124,7 +124,7 @@ async function measureCycles(t) {
     laneBytes: stats.estimatedBytes,
     laneSubscribed: stats.subscribedSessions,
     laneNotificationKeys: stats.notificationKeys,
-    shownIds: currentVisibleSessionIds().length,
+    shownIds: sessions.filter(isVisibleSession).length,
     readerPlaces: readerPlaceCount(),
     storedPasteSessions: sessions.filter((sessionId) => sentPastedTexts(pasteItem(29), sessionId)[0] !== undefined)
       .length,

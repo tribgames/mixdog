@@ -6,11 +6,19 @@ import { installTestDom } from '../test-support/test-dom.mjs';
 import { useAppTaskLifecycle } from './use-app-task-lifecycle.ts';
 import { createNavigationHistory } from '../navigation-history.ts';
 
-async function mountLaunchLifecycle(tabs, prefs = new Map()) {
+async function mountLaunchLifecycle(tabs, prefs = new Map(), sessions = []) {
   const { dom } = installTestDom(null, {
     html: '<!doctype html><html><body><div id="root"></div></body></html>',
     jsdom: { url: 'http://localhost/' },
-    expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],
+    expose: [
+      'navigator',
+      'HTMLElement',
+      'HTMLInputElement',
+      'HTMLTextAreaElement',
+      'Event',
+      'CustomEvent',
+      'localStorage',
+    ],
   });
   const state = { hook: null, selectionRef: null, resets: [], opened: [] };
   const leaf = { id: 'leaf-1', tabs, activeKey: 'new:default' };
@@ -56,7 +64,7 @@ async function mountLaunchLifecycle(tabs, prefs = new Map()) {
       openProjects: () => {},
       refreshProjects: async () => {},
       stageNewTaskProject: () => {},
-      sessions: [],
+      sessions,
       refreshSessions: async () => [],
       applySnapshot: () => {},
       projects: [],
@@ -366,4 +374,39 @@ test('Ctrl+\\ does nothing while a modal dialog is open and splits the pane once
   assert.equal(mounted.splitCalls.length, 1, 'Ctrl+\\ splits the pane once no dialog is open');
   assert.equal(allowed.defaultPrevented, true);
   await mounted.unmount();
+});
+
+test('on a phone, text in a tab the reload does not open again is a loss, text it opens again is not', async () => {
+  const { stashComposerDraft } = await import('../composer-draft.ts');
+  const { reloadLosesInput } = await import('../unsent-input.ts');
+  const phone = 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36';
+  const losesWith = async (tabs, { lastSession, sessions = [{ id: 's1' }], userAgent = phone } = {}) => {
+    const mounted = await mountLaunchLifecycle(tabs, new Map(), sessions);
+    Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: userAgent });
+    if (lastSession) window.localStorage.setItem('mixdog.desktop-last-session.v1', lastSession);
+    const loses = reloadLosesInput();
+    await mounted.unmount();
+    return loses;
+  };
+  const first = { kind: 'new' };
+  const added = { kind: 'new', draftId: 'added' };
+  const session = { kind: 'session', id: 's1' };
+
+  assert.equal(await losesWith([first, added]), false, 'nothing typed');
+
+  stashComposerDraft('draft:added', 'typed after +');
+  assert.equal(await losesWith([first, added]), true);
+  assert.equal(await losesWith([first]), false, 'its tab is closed: gone before any reload');
+  assert.equal(await losesWith([first, added], { userAgent: 'Mozilla/5.0 Chrome/131' }), false, 'a PC keeps its tabs');
+  stashComposerDraft('draft:added', '');
+
+  stashComposerDraft('draft:default', 'left behind');
+  assert.equal(await losesWith([first]), false);
+  assert.equal(await losesWith([first, session], { lastSession: 's1' }), true);
+  stashComposerDraft('draft:default', '');
+
+  stashComposerDraft('s1', 'half a reply');
+  assert.equal(await losesWith([session], { lastSession: 's1' }), false);
+  assert.equal(await losesWith([session], { lastSession: 's1', sessions: [] }), true, 'no longer listed');
+  stashComposerDraft('s1', '');
 });

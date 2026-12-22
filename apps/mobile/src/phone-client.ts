@@ -15,6 +15,7 @@ import { REMOTE_TOOL_OUTPUT_DISPLAY } from '../../desktop/src/shared/remote-tool
 import {
   CLOSE_DESKTOP_OFFLINE,
   deviceKeysOn,
+  isVersionRefusedClose,
   pairingLostOf,
   phoneConnectionOf,
   terminalOfClose,
@@ -172,6 +173,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
   let spread = false;
   let quiet = false;
   let silent = false;
+  let versionRefused = false;
   const schedule = createRedialSchedule(random);
   const waiter = createRedialWaiter(options, () => {
     const silentRedial = silent;
@@ -180,6 +182,15 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
     silent = false;
     return { silent: silentRedial, ms: schedule.next(ask) };
   });
+  const sleep = (libraryMs: number): Promise<void> => {
+    // A redial after the PC closed for this page's version means its refusal never came (it would have ended the redials, naming the
+    // PC's version). A PC that loses the refusal is older than any page with this code.
+    if (versionRefused) {
+      settle({ state: 'update-required', reason: 'serverOutdated' });
+      return Promise.resolve();
+    }
+    return waiter.sleep(libraryMs);
+  };
   let last: PhoneConnection | undefined;
   const connector = createRelayConnector({
     ...options,
@@ -204,6 +215,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
       spread = info.remote && info.ready;
       quiet = info.quiet;
       silent = info.quiet;
+      versionRefused = isVersionRefusedClose(code, reason);
       // The failure is reported before a terminal state asks the user.
       options.onClose?.(code, reason, info);
       if (state) settle(pairingLostOf(code, reason, keys));
@@ -260,7 +272,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
     threadReducer: options.threadReducer ?? sessionReducer,
     // The phone holds a window of each transcript the core keeps for it, not the conversation.
     positionedTranscripts: true,
-    clock: { sleep: waiter.sleep },
+    clock: { sleep },
     random,
     ladder: DEFAULT_LADDER,
   };
@@ -273,10 +285,11 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
       if (terminal || options.signal?.aborted) throw error;
       const detail = error instanceof ClientFailure ? error.detail : undefined;
       if (detail?.kind === 'versionRefused') {
-        settle({ state: 'update-required', reason: detail.reason });
+        settle({ state: 'update-required', reason: detail.reason, serverVersion: detail.serverVersion });
         throw error;
       }
-      await waiter.sleep(0);
+      await sleep(0);
+      if (terminal) throw error;
     }
   }
   if (options.signal?.aborted) {

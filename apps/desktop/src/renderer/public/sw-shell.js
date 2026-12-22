@@ -162,10 +162,29 @@ function shellMeta(body, name) {
   return match ? match[1] : '';
 }
 
-async function announceShellUpdate(key, version) {
+/** The app version a document was released as (scripts/app-meta.mjs), '' for one that carries none. */
+function shellAppVersion(body) {
+  const meta = /<script type="application\/json" id="mixdog-app-meta">([^<]*)<\/script>/.exec(body);
+  try {
+    return String(JSON.parse(meta[1]).version || '');
+  } catch {
+    return '';
+  }
+}
+
+/** What a page is told of the release stored for it. */
+function shellUpdate(body) {
+  return {
+    type: SHELL_UPDATE_MESSAGE,
+    version: shellMeta(body, 'mixdog-shell-version'),
+    appVersion: shellAppVersion(body),
+  };
+}
+
+async function announceShellUpdate(key, body) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   for (const client of windows) {
-    if (pageShellKey(client.url) === key) client.postMessage({ type: SHELL_UPDATE_MESSAGE, version });
+    if (pageShellKey(client.url) === key) client.postMessage(shellUpdate(body));
   }
 }
 
@@ -240,7 +259,7 @@ async function storeRelease(cache, adoption) {
     await downloadRelease(assets, adoption, isCurrent);
   }
   if (!(await storeShell(cache, key, adoption, isCurrent))) return adoptions.get(key)?.done ?? '';
-  if (adoption.replaces) await announceShellUpdate(key, adoption.version);
+  if (adoption.replaces) await announceShellUpdate(key, body);
   return adoption.version;
 }
 
@@ -368,7 +387,7 @@ self.addEventListener('message', (event) => {
         stored.version !== event.data.version &&
         (await shellAssetsReady(stored.body, key))
       ) {
-        event.source.postMessage({ type: SHELL_UPDATE_MESSAGE, version: stored.version });
+        event.source.postMessage(shellUpdate(stored.body));
       }
       await noted;
       // The last page of an older release may just have gone.
@@ -378,15 +397,17 @@ self.addEventListener('message', (event) => {
 });
 
 /** A missing lazy chunk after a release is not a reusable cache entry.
- *  Store the owner's current release and let the page choose a safe reload moment. */
+ *  Store the owner's current release and let the page offer it. */
 async function recoverMissingAsset(clientId) {
   if (!clientId) return;
   const client = await self.clients.get(clientId);
   if (!client?.url) return;
   const key = new URL(client.url).origin === self.location.origin ? pageShellKey(client.url) : null;
   if (!key) return;
-  const version = await fetchShell(key)
-    .then(async (response) => (await receiveShell(await caches.open(SHELL_CACHE), key, response, 'low')).adopted)
+  const cache = await caches.open(SHELL_CACHE);
+  const adopted = await fetchShell(key)
+    .then(async (response) => (await receiveShell(cache, key, response, 'low')).adopted)
     .catch(() => '');
-  client.postMessage(version ? { type: SHELL_UPDATE_MESSAGE, version } : { type: SHELL_UNAVAILABLE_MESSAGE });
+  const stored = adopted ? await storedShell(cache, key) : null;
+  client.postMessage(stored ? shellUpdate(stored.body) : { type: SHELL_UNAVAILABLE_MESSAGE });
 }

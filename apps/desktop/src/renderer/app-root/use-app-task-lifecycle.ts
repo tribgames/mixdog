@@ -26,6 +26,10 @@ import { NEW_TASK_IN_WORKTREE_EVENT, type NewTaskInWorktreeDetail } from '../wor
 import { recordNavigationVisit, type NavigationHistory } from '../navigation-history';
 import { PANE_SPLIT_SHORTCUT } from '../app-workspace-shortcuts';
 import { modalDialogPresented } from '../surface-input-focus';
+import { isMobileRemoteSurface } from '../mobile-surface';
+import { safeLocalStorage } from '../local-storage';
+import { paneDockOwnerOf } from '../pane-side-dock-model';
+import { useUnsentInput } from '../use-unsent-input';
 
 export const LAST_SESSION_KEY = 'mixdog.desktop-last-session.v1';
 
@@ -85,6 +89,20 @@ function untouchedDraftTab(
         )
       );
     });
+}
+
+/** Whether a reload would leave behind what the composer of an open tab holds. The phone starts without its tabs, on one
+ *  conversation (use-app-startup-restore.ts): the last session while it is listed, else the default draft. */
+function reloadLeavesFilledTab(leaves: readonly PaneLeaf[], sessions: readonly { id: string }[]): boolean {
+  if (!isMobileRemoteSurface()) return false;
+  const last = safeLocalStorage()?.getItem(LAST_SESSION_KEY);
+  const reopened = last && sessions.some((session) => session.id === last) ? last : 'draft:default';
+  return leaves.some((leaf) =>
+    leaf.tabs.some((tab) => {
+      const scope = paneDockOwnerOf(tab);
+      return scope !== '' && scope !== reopened && composerScopeHasContent(scope);
+    })
+  );
 }
 
 export interface UseAppTaskLifecycleOptions {
@@ -165,6 +183,7 @@ export function useAppTaskLifecycle({
   setCommandSurfaceSessionId,
 }: UseAppTaskLifecycleOptions) {
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+  useUnsentInput(() => reloadLeavesFilledTab(paneLeavesRef.current, sessions));
 
   const {
     now: paneNow,

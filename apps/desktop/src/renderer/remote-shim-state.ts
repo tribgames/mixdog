@@ -251,6 +251,12 @@ export interface RemoteShimCollaborators {
   quietRecycledSockets: WeakSet<WebSocket>;
 }
 
+/** The PC's newer release, on offer until the user opens it. `open` answers false when it cannot be had. */
+export interface ReleaseOffer {
+  version: string;
+  open: () => Promise<boolean>;
+}
+
 /** What the phone's pieces publish for one another: pairing (remote-shim-pairing.ts) and the protocol link
  *  (remote-shim-phone.ts). */
 export interface RemoteShimServices {
@@ -260,7 +266,7 @@ export interface RemoteShimServices {
   wsUrl: () => string;
   ensureClientRegistration: () => Promise<void>;
   // Spelled out, not taken from remote-pairing-screen.ts: its surface probes import React, which the phone's own check never installs.
-  showPairingScreen: (message: string, autoAsk?: boolean, title?: string, recovery?: 'reload') => void;
+  showPairingScreen: (message: string, autoAsk?: boolean, title?: string, recovery?: 'reload' | ReleaseOffer) => void;
   adoptApproval: (credential: string, material: RelayE2EEPairingMaterial) => Promise<boolean>;
   /** Fill a credential missing from localStorage from its durable copy. */
   restoreDurablePairing: () => Promise<void>;

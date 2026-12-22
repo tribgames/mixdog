@@ -10,6 +10,7 @@ import { useComposerSubmission } from './use-composer-submission.ts';
 import { attachmentContextNotice } from './composer-attachments.ts';
 import { stashComposerAttachments, takeStashedComposerAttachments } from './composer-draft.ts';
 import { localFilesFromPaths, MIXDOG_ABSOLUTE_PATHS_MIME, MIXDOG_PROJECT_PATHS_MIME } from './file-drag.ts';
+import { reloadLosesInput } from './unsent-input.ts';
 import {
   MAX_COMPOSER_ATTACHMENTS,
   MAX_INLINE_FILE_BASE64_TOTAL,
@@ -22,16 +23,23 @@ import {
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://mixdog.test/' });
 const previous = new Map(
-  ['window', 'document', 'navigator', 'FileReader', 'IS_REACT_ACT_ENVIRONMENT'].map((key) => [
-    key,
-    Object.getOwnPropertyDescriptor(globalThis, key),
-  ])
+  [
+    'window',
+    'document',
+    'navigator',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'FileReader',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
 );
 Object.defineProperty(dom.window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 dom.window.HTMLElement.prototype.attachEvent = () => {};
 dom.window.HTMLElement.prototype.detachEvent = () => {};
 Object.defineProperties(globalThis, {
   window: { configurable: true, value: dom.window },
+  HTMLInputElement: { configurable: true, value: dom.window.HTMLInputElement },
+  HTMLTextAreaElement: { configurable: true, value: dom.window.HTMLTextAreaElement },
   document: { configurable: true, value: dom.window.document },
   navigator: { configurable: true, value: dom.window.navigator },
   IS_REACT_ACT_ENVIRONMENT: { configurable: true, value: true },
@@ -204,6 +212,14 @@ test('unsupported native selections insert their real quoted path at the selecti
     harness.current.attachmentError,
     "pelican_bicycle.svg: this file type can't be attached. Its path was added, but the AI can't read this type directly."
   );
+});
+
+test('text waiting behind a recalled prompt would be lost with the page', async (t) => {
+  const harness = await mountComposer(t, { draft: 'an earlier prompt' });
+  assert.deepEqual(harness.current.historyNavigation.current, { index: 2, seed: 'history' });
+  assert.equal(reloadLosesInput(), true);
+  harness.current.historyNavigation.current = { index: -1, seed: 'history' };
+  assert.equal(reloadLosesInput(), false, 'the walk is back on it: it is the composer’s own text again');
 });
 
 test('native file-item drops fall back without needing a Files transfer entry', async (t) => {
