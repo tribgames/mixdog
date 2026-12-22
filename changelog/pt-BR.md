@@ -4,6 +4,58 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão mantém os chats e painéis estáveis enquanto o conteúdo chega, abre páginas grandes no celular em cerca de um segundo e permite ir direto para as suas próprias mensagens.
+
+### Novos recursos
+
+- **Lista de mensagens** — Adicionada uma lista ao lado dos chats no computador com as suas mensagens. Clique em uma para ir até ela ou pressione `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` no macOS) (#600).
+- **Nomear novas tarefas** — Adicionada a opção de nomear uma “Nova tarefa” antes da primeira mensagem, pelo menu da aba ou pelo cabeçalho no computador e no celular (#671, #674, thanks @Lahai-Roi).
+- **Edições do harness pela Mixy** — Adicionado suporte para pedir à Mixy que leia e edite as instruções de Configuração do harness, além das próprias instruções e da persona da Mixy (#673).
+- **Listas de modelos ao vivo** — Adicionada a atualização automática da lista de modelos para que novos modelos apareçam nos seletores abertos sem precisar reiniciar.
+
+### Alterações
+
+- Sessões de tarefa iniciadas por um bot agora retornam o resultado apenas uma vez, depois que todos os comandos em segundo plano daquela solicitação terminam (#640, #681).
+- A criação de imagens, vídeos, fala e música continua em andamento quando você envia outra mensagem; o resultado aparece no chat assim que fica pronto.
+- Páginas grandes e visualizações no celular exibem o início primeiro enquanto o restante carrega (5 MB em 4 Mbps: ~0.5 s em vez de 9 s).
+- O aplicativo móvel abre imediatamente a página salva e carrega menos arquivos na primeira tela.
+- O aplicativo móvel muda para uma nova versão apenas quando você toca em Atualizar, em vez de recarregar sozinho.
+- A visualização da tela do PC ou do navegador integrado pelo celular se mantém atualizada em conexões lentas e para quando você sai.
+- Aprovações, digitação e Parar no celular continuam responsivos durante a transferência de arquivos grandes.
+- Respostas longas, digitação, troca de chats e arraste de divisórias redesenham menos a tela para um movimento mais fluido.
+- Execuções com vários agentes consomem menos processador quando muitos agentes trabalham ao mesmo tempo.
+- Após 30 segundos sem resposta, o status do chat passa de “Nenhuma resposta nova” para “Ainda pensando”.
+- Respostas sem ferramentas mostram apenas o horário e Copiar. Os botões de ícone nos cartões de objetivo, pareamento de celular, portas de servidor e Studio não têm mais moldura de fundo.
+
+### Correções de bugs
+
+- Chats, barra lateral, títulos de abas, prévias de arquivos, Alterações e configurações saltavam à medida que o conteúdo chegava ou os painéis eram redimensionados.
+- Desfazer e refazer no editor de arquivos corrompia o arquivo após ele ser recarregado do disco com quebras de linha diferentes.
+- O texto na caixa de mensagem tremia para cima e para baixo ao digitar em coreano (#679).
+- O uso de OAuth travava ao preencher custos ausentes e mostrava limites desatualizados do provedor. Erros agora exibem uma mensagem com Tentar novamente em vez de ficarem presos no carregamento.
+- O PC entrava em suspensão enquanto havia trabalho em andamento, e a barra de tarefas não piscava quando uma resposta em segundo plano terminava.
+- O navegador integrado congelava o aplicativo em páginas com saída contínua no console e travava ao fechar uma aba ou pop-up (#672, #676).
+- O seletor de host na barra de título do macOS ficava atrás dos botões da janela (#677).
+- Celulares dobráveis abertos continuavam no layout de celular e perdiam a barra lateral salva (#670).
+- Notificações eram duplicadas quando uma tarefa concluía uma solicitação vinda de outra sessão (#675).
+- Uma mensagem enviada enquanto o Mixdog trabalhava às vezes era respondida apenas dentro do pensamento oculto.
+- Agentes externos (ACP) travavam ao receber uma mensagem no fim de um turno e fechavam os cartões de ferramentas sem salvá-los (#670).
+- Comandos `gh` que comentam, revisam, fazem merge ou excluem no GitHub burlavam as verificações de aprovação, mesmo entre aspas ou com caracteres de escape (#670).
+- Salvar e buscar memórias atingia o tempo limite enquanto o modelo local de memória estava ocupado.
+- Um nome de chat definido durante a primeira resposta era sobrescrito pelo título automático (#670).
+- A compactação aplicava um resumo desatualizado após o início de um novo turno ou falhava em mensagens muito grandes (#670).
+- A troca para um modelo alternativo travava quando uma conta estava sem cota e outra estava desconectada (#670).
+- Cancelar um comando em segundo plano aparecia como confirmado antes de o comando realmente terminar (#670).
+- Chamadas de ferramentas MCP atingiam o tempo limite em um PC ocupado mesmo depois que a resposta já havia chegado.
+- Objetivos paravam em vez de avançar quando um comando em segundo plano terminava após um Desfazer.
+- Gráficos e diagramas ficavam em branco nas abas Visualizar no celular, e páginas incorporadas dentro de outra página exibiam “Unauthorized.”.
+- Um aplicativo móvel desatualizado ficava preso na tela de carregamento.
+- O aplicativo móvel demorava para carregar ao voltar para ele caso a conexão tivesse caído silenciosamente.
+- O aplicativo para computador congelava brevemente quando o disco estava lento.
+- “Aguardando agentes” contava mensagens de continuação como agentes extras ou permanecia após reiniciar. Também foram corrigidos a quebra de linha nos rótulos de status dos agentes e o piscar da barra de rolagem do seletor de modelos.
+- O Antigravity enchia o disco com um novo arquivo de sessão cada vez que sua lista de modelos era lida; os arquivos restantes são limpos em segundo plano (#682).
+- Os botões Cancelar e Enviar agora sob mensagens em espera ficavam desalinhados. A barra lateral no celular também engasgava ao fechar.
+
 ## v1.5.8 - 2026-12-20
 
 Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos os prompts do harness em Configurações, e o reaproveitamento de mais texto aumenta a taxa de acertos do cache de prompt.

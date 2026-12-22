@@ -5,6 +5,58 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette version garde les discussions et les panneaux stables à l’arrivée du contenu, ouvre les grandes pages sur téléphone en une seconde environ et vous permet de passer directement d’un de vos messages à l’autre.
+
+### Nouvelles fonctionnalités
+
+- **Liste des messages** — Ajout d’une liste de vos messages à côté des discussions sur ordinateur. Cliquez sur un message pour y accéder directement, ou appuyez sur `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` sur macOS) (#600).
+- **Nommer les nouvelles tâches** — Ajout de la possibilité de nommer une « Nouvelle tâche » avant son premier message, depuis le menu d’onglet ou l’en-tête sur ordinateur et téléphone (#671, #674, thanks @Lahai-Roi).
+- **Modification du harness via Mixy** — Ajout de la possibilité de demander à Mixy de lire et modifier les instructions de Configuration du harness, ainsi que les instructions et la personnalité de Mixy (#673).
+- **Listes de modèles en direct** — Ajout de l’actualisation automatique des listes de modèles afin que les nouveaux modèles apparaissent dans les sélecteurs ouverts sans redémarrer.
+
+### Modifications
+
+- Les sessions de tâches lancées par un bot ne renvoient plus leur résultat qu’une seule fois, une fois toutes les commandes en arrière-plan de cette demande terminées (#640, #681).
+- La création d’images, de vidéos, de voix et de musique continue même lorsque vous envoyez un autre message ; le résultat s’affiche dans la discussion dès qu’il est prêt.
+- Sur téléphone, les grandes pages et les visualisations affichent d’abord leur début pendant que le reste se charge (5 Mo à 4 Mbit/s : ~0.5 s au lieu de 9 s).
+- L’application téléphone ouvre immédiatement sa page enregistrée et charge moins de fichiers pour le premier écran.
+- L’application téléphone ne passe à une nouvelle version que lorsque vous appuyez sur « Mettre à jour », au lieu de se recharger toute seule.
+- L’affichage de l’écran du PC ou du navigateur intégré depuis un téléphone reste à jour sur les connexions lentes et s’arrête dès que vous quittez la vue.
+- Sur téléphone, les approbations, la saisie et « Arrêter » restent réactifs pendant le transfert de fichiers volumineux.
+- L’affichage se redessine moins souvent lors des réponses longues, de la saisie, du changement de discussion et du déplacement des séparateurs pour un rendu plus fluide.
+- Les exécutions multi-agents consomment moins de temps processeur lorsque de nombreux agents travaillent en même temps.
+- Après 30 secondes sans réponse, l’état de la discussion affiche désormais « Réflexion toujours en cours » au lieu de « Pas de nouvelle réponse ».
+- Les réponses sans outil n’affichent plus que l’heure et « Copier ». Les cadres d’arrière-plan des boutons d’icônes ont également été supprimés dans les cartes d’objectifs, l’appairage du téléphone, les ports du serveur et Studio.
+
+### Corrections de bugs
+
+- Les discussions, la barre latérale, les titres d’onglets, les aperçus de fichiers, Modifications et les réglages sautaient à l’arrivée du contenu ou au redimensionnement des panneaux.
+- Dans l’éditeur de fichiers, annuler puis rétablir corrompait un fichier après son rechargement depuis le disque avec des fins de ligne différentes.
+- Le texte tremblait verticalement dans le champ de message lors de la saisie en coréen (#679).
+- L’utilisation OAuth se bloquait en complétant des coûts manquants et affichait des limites de fournisseur obsolètes. Les erreurs affichent désormais un message avec « Réessayer » au lieu de rester bloquées sur le chargement.
+- Le PC se mettait en veille pendant une tâche en cours et la barre des tâches ne clignotait pas à la fin d’une réponse en arrière-plan.
+- Le navigateur intégré figeait l’application sur les pages produisant une sortie console sans fin et la faisait planter à la fermeture d’un onglet ou d’une fenêtre contextuelle (#672, #676).
+- Dans la barre de titre macOS, le sélecteur d’hôte passait derrière les boutons de fenêtre (#677).
+- Les téléphones pliables dépliés restaient en disposition téléphone et perdaient la barre latérale enregistrée (#670).
+- Des notifications en double apparaissaient lorsqu’une tâche terminait une demande provenant d’une autre session (#675).
+- Un message envoyé pendant que Mixdog travaillait recevait parfois sa réponse uniquement dans la réflexion masquée.
+- Les agents externes (ACP) se bloquaient sur un message envoyé en fin de tour et fermaient les cartes d’outils sans les enregistrer (#670).
+- Les commandes `gh` permettant de commenter, réviser, fusionner ou supprimer sur GitHub contournaient les contrôles d’approbation, même entourées de guillemets ou de caractères d’échappement (#670).
+- L’enregistrement et la recherche dans la mémoire expiraient lorsque le modèle de mémoire local était occupé.
+- Un nom de discussion défini pendant sa première réponse était écrasé par le titre automatique (#670).
+- Le compactage appliquait un résumé obsolète après le début d’un nouveau tour ou échouait sur un message très volumineux (#670).
+- Le passage à un modèle de secours se bloquait lorsqu’un compte n’avait plus de quota et qu’un autre était déconnecté (#670).
+- L’annulation d’une commande en arrière-plan apparaissait comme confirmée avant que la commande ne soit réellement terminée (#670).
+- Sur un PC chargé, les appels d’outils MCP expiraient même après réception de la réponse.
+- Les objectifs s’arrêtaient au lieu de progresser lorsqu’une commande en arrière-plan se terminait après une annulation.
+- Les graphiques et diagrammes apparaissaient vides dans les onglets « Visualiser » sur téléphone, et les pages intégrées dans une autre page affichaient « Unauthorized. ».
+- Une ancienne version de l’application téléphone restait bloquée sur son écran de chargement.
+- L’application téléphone mettait longtemps à charger à votre retour lorsque sa connexion avait été coupée sans prévenir.
+- L’application de bureau se figeait brièvement lorsque le disque était lent.
+- « En attente d’agents » comptait les relances comme des agents supplémentaires ou persistait après un redémarrage. Les libellés d’état d’agent qui passaient à la ligne et la barre de défilement clignotante du sélecteur de modèle ont aussi été corrigés.
+- Antigravity remplissait le disque avec un nouveau fichier de session à chaque lecture de sa liste de modèles ; les fichiers restants sont nettoyés en arrière-plan (#682).
+- Les boutons « Annuler » et « Envoyer maintenant » étaient mal alignés sous les messages en attente. La barre latérale sur téléphone saccadait également à la fermeture.
+
 ## v1.5.8 - 2026-12-20
 
 Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prompts dans Réglages et réutilise davantage de texte en cache pour augmenter le taux de succès du cache de prompt.

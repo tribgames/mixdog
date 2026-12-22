@@ -4,6 +4,58 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Bản phát hành này giữ cho cuộc trò chuyện và các bảng ổn định khi nội dung xuất hiện, mở các trang lớn trên điện thoại trong khoảng một giây và giúp bạn nhảy nhanh giữa các tin nhắn của mình.
+
+### Tính năng mới
+
+- **Danh sách tin nhắn** — Thêm danh sách bên cạnh cuộc trò chuyện trên máy tính hiển thị các tin nhắn của bạn. Nhấp vào một tin nhắn để nhảy tới đó, hoặc nhấn `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` trên macOS) (#600).
+- **Đặt tên tác vụ mới** — Thêm khả năng đặt tên cho “Tác vụ mới” trước tin nhắn đầu tiên, từ menu thẻ hoặc tiêu đề trên máy tính và điện thoại (#671, #674, thanks @Lahai-Roi).
+- **Chỉnh sửa Harness qua Mixy** — Thêm hỗ trợ nhờ Mixy đọc và chỉnh sửa hướng dẫn trong Cấu hình Harness, cùng hướng dẫn và nhân cách của chính Mixy (#673).
+- **Danh sách mô hình cập nhật trực tiếp** — Thêm tính năng tự động làm mới danh sách mô hình để các mô hình mới xuất hiện trong bộ chọn đang mở mà không cần khởi động lại.
+
+### Thay đổi
+
+- Các phiên tác vụ do bot khởi chạy nay chỉ báo cáo lại một lần, sau khi toàn bộ lệnh chạy nền cho yêu cầu đó hoàn tất (#640, #681).
+- Quá trình tạo ảnh, video, giọng nói và nhạc tiếp tục chạy khi bạn gửi tin nhắn khác; kết quả sẽ xuất hiện trong cuộc trò chuyện khi hoàn tất.
+- Các trang lớn và nội dung trực quan hóa trên điện thoại nay hiển thị phần đầu trước trong khi tải phần còn lại (5 MB trên mạng 4 Mbps: ~0.5 giây thay vì 9 giây).
+- Ứng dụng trên điện thoại mở ngay trang đã lưu và tải ít tệp hơn cho màn hình đầu tiên.
+- Ứng dụng trên điện thoại chỉ chuyển sang phiên bản mới khi bạn chạm vào “Cập nhật”, thay vì tự tải lại.
+- Xem màn hình máy tính hoặc trình duyệt tích hợp từ điện thoại nay luôn giữ hình ảnh mới nhất trên kết nối chậm và tự dừng khi bạn rời đi.
+- Thao tác phê duyệt, gõ phím và nút “Dừng” trên điện thoại nay vẫn phản hồi nhanh trong khi đang truyền tệp lớn.
+- Giảm số lần vẽ lại màn hình khi xem câu trả lời dài, gõ phím, chuyển cuộc trò chuyện và kéo thanh chia để hiển thị mượt mà hơn.
+- Giảm mức sử dụng CPU khi nhiều agent chạy cùng lúc.
+- Đổi trạng thái cuộc trò chuyện sau 30 giây im lặng từ “Không có phản hồi mới” sang “Vẫn đang suy nghĩ”.
+- Câu trả lời không dùng công cụ nay chỉ hiển thị thời gian và nút “Sao chép”. Đồng thời bỏ khung nền ở các nút biểu tượng trong thẻ mục tiêu, ghép nối điện thoại, cổng máy chủ và Studio.
+
+### Sửa lỗi
+
+- Sửa lỗi cuộc trò chuyện, thanh bên, tiêu đề thẻ, bản xem trước tệp, mục Thay đổi và cài đặt bị nhảy khi nội dung mới xuất hiện hoặc khi thay đổi kích thước bảng.
+- Sửa lỗi hoàn tác rồi làm lại trong trình chỉnh sửa tệp làm hỏng nội dung sau khi tệp được tải lại từ đĩa với kiểu xuống dòng khác.
+- Sửa lỗi chữ trong ô nhập tin nhắn rung lên xuống khi gõ tiếng Hàn (#679).
+- Sửa lỗi mục mức dùng OAuth bị treo khi điền các chi phí còn thiếu và hiển thị giới hạn cũ của nhà cung cấp. Khi gặp lỗi, ứng dụng nay hiển thị thông báo kèm nút “Thử lại” thay vì kẹt ở trạng thái đang tải.
+- Sửa lỗi máy tính tự chuyển sang chế độ ngủ khi công việc đang chạy, và thanh tác vụ không nhấp nháy khi câu trả lời chạy nền hoàn tất.
+- Sửa lỗi trình duyệt tích hợp làm đơ ứng dụng trên các trang in nhật ký console liên tục và gây sập khi đóng thẻ hoặc cửa sổ bật lên (#672, #676).
+- Sửa lỗi bộ chọn máy chủ trên thanh tiêu đề macOS bị nằm sau các nút cửa sổ (#677).
+- Sửa lỗi điện thoại gập đang mở vẫn giữ bố cục điện thoại và làm mất thanh bên đã lưu (#670).
+- Sửa lỗi thông báo bị lặp khi một tác vụ hoàn thành yêu cầu từ phiên khác (#675).
+- Sửa lỗi tin nhắn gửi trong lúc Mixdog đang làm việc đôi khi chỉ được trả lời bên trong phần suy luận ẩn.
+- Sửa lỗi agent bên ngoài (ACP) bị treo khi nhận tin nhắn gửi vào cuối lượt và đóng các thẻ công cụ mà không lưu lại (#670).
+- Sửa lỗi các lệnh `gh` dùng để bình luận, đánh giá, hợp nhất hoặc xóa trên GitHub bỏ qua bước kiểm tra phê duyệt, kể cả khi được bọc trong dấu ngoặc kép hoặc ký tự thoát (#670).
+- Sửa lỗi lưu và tìm kiếm ký ức bị hết thời gian chờ khi mô hình bộ nhớ cục bộ đang bận.
+- Sửa lỗi tên cuộc trò chuyện đặt trong lúc câu trả lời đầu tiên đang tạo bị tiêu đề tự động ghi đè (#670).
+- Sửa lỗi quá trình nén áp dụng bản tóm tắt cũ sau khi lượt mới đã bắt đầu, hoặc thất bại trên tin nhắn quá lớn (#670).
+- Sửa lỗi chuyển sang mô hình dự phòng bị treo khi một tài khoản đã hết hạn mức và tài khoản khác đã đăng xuất (#670).
+- Sửa lỗi hủy lệnh chạy nền hiển thị đã xác nhận trước khi lệnh thực sự kết thúc (#670).
+- Sửa lỗi lệnh gọi công cụ MCP bị hết thời gian chờ trên máy tính đang bận ngay cả khi phản hồi đã tới.
+- Sửa lỗi mục tiêu dừng lại thay vì chuyển bước tiếp theo khi lệnh chạy nền hoàn tất sau thao tác hoàn tác.
+- Sửa lỗi biểu đồ và sơ đồ hiện trắng trong các thẻ Trực quan hóa trên điện thoại, và các trang nhúng trong trang khác hiện “Unauthorized.”.
+- Sửa lỗi ứng dụng điện thoại phiên bản cũ bị kẹt ở màn hình tải.
+- Sửa lỗi ứng dụng điện thoại tải rất lâu khi bạn quay lại nếu kết nối đã âm thầm bị ngắt.
+- Sửa lỗi ứng dụng máy tính bị đơ nhẹ khi ổ đĩa chậm.
+- Sửa lỗi trạng thái “Đang chờ agent” đếm các yêu cầu nối tiếp như thêm agent mới hoặc vẫn còn lưu lại sau khi khởi động lại. Đồng thời sửa lỗi nhãn trạng thái agent bị xuống dòng và thanh cuộn của bộ chọn mô hình bị nhấp nháy.
+- Sửa lỗi Antigravity tạo tệp phiên mới làm đầy ổ đĩa mỗi lần đọc danh sách mô hình; các tệp tồn đọng nay được dọn trong nền (#682).
+- Sửa lỗi nút “Hủy” và “Gửi ngay” dưới các tin nhắn đang chờ bị lệch hàng. Đồng thời sửa lỗi thanh bên trên điện thoại bị khựng khi đóng.
+
 ## v1.5.8 - 2026-12-20
 
 Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi prompt của Harness trong Cài đặt và tăng tỷ lệ trúng bộ nhớ đệm prompt bằng cách tái sử dụng nhiều nội dung đã lưu hơn.

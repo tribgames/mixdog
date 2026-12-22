@@ -5,6 +5,58 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release keeps chats and panels steady as content arrives, opens large pages on phones in about a second, and lets you jump between your own messages.
+
+### New features
+
+- **Message list** — Added a list beside desktop chats showing your messages. Click one to jump, or press `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` on macOS) (#600).
+- **Name new tasks** — Added naming a New task before its first message, from the tab menu or header on desktop and phones (#671, #674, thanks @Lahai-Roi).
+- **Harness edits via Mixy** — Added support for asking Mixy to read and edit Harness configuration instructions, plus Mixy’s own instructions and persona (#673).
+- **Live model lists** — Added automatic model list refreshes so new models appear in open pickers without restarting.
+
+### Changes
+
+- Changed task sessions started by a bot to report back only once, after all background commands for that request finish (#640, #681).
+- Changed picture, video, speech, and music creation to keep running when you send another message; the result appears in the chat when it’s done.
+- Changed large pages and visualizations on phones to show their beginning first while loading the rest (5 MB on 4 Mbps: ~0.5 s instead of 9 s).
+- Changed the phone app to open its saved page immediately and load fewer files for the first screen.
+- Changed the phone app to switch to a new version only when you tap Update, instead of reloading by itself.
+- Changed viewing your PC’s screen or built-in browser from a phone to stay current on slow connections and stop when you leave.
+- Changed approvals, typing, and Stop on phones to stay responsive while large files transfer.
+- Adjusted long replies, typing, switching chats, and dragging dividers to redraw less for a smoother screen.
+- Adjusted multi-agent runs to use less processor time when many agents work at once.
+- Changed the chat status after 30 quiet seconds from “No new response” to “Still thinking”.
+- Adjusted tool-free replies to show only time and Copy. Also removed background frames from icon buttons in goal cards, phone pairing, server ports, and Studio.
+
+### Bug fixes
+
+- Fixed chats, the sidebar, tab titles, file previews, Changes, and settings jumping as content arrived or panes resized.
+- Fixed undoing and then redoing in the file editor garbling a file after it reloaded from disk with different line endings.
+- Fixed text in the message box shaking up and down while typing Korean (#679).
+- Fixed OAuth usage stalling while filling in missing costs and showing outdated provider limits. Errors now show a message with Retry instead of staying stuck loading.
+- Fixed the PC going to sleep while work ran, and the taskbar not flashing when a background reply finished.
+- Fixed the built-in browser freezing the app on pages with endless console output, and crashing when closing a tab or popup (#672, #676).
+- Fixed the macOS title bar’s host selector sitting behind the window buttons (#677).
+- Fixed unfolded foldable phones staying in phone layout and losing the saved sidebar (#670).
+- Fixed duplicate notifications when a task finished a request from another session (#675).
+- Fixed a message sent while Mixdog was working sometimes getting answered only inside hidden thinking.
+- Fixed external (ACP) agents hanging on a message sent at the end of a turn and closing tool cards without saving them (#670).
+- Fixed `gh` commands that comment, review, merge, or delete on GitHub bypassing approval checks, even when wrapped in quotes or escapes (#670).
+- Fixed saving and searching memories timing out while the local memory model was busy.
+- Fixed a chat name set during its first reply being overwritten by the automatic title (#670).
+- Fixed compaction applying an outdated summary after a new turn started, or failing on a very large message (#670).
+- Fixed switching to a fallback model stalling when one account was out of quota and another was signed out (#670).
+- Fixed cancelling a background command showing as confirmed before the command actually ended (#670).
+- Fixed MCP tool calls timing out on a busy PC even after the answer arrived.
+- Fixed goals stopping instead of advancing when a background command finished after an undo.
+- Fixed charts and diagrams appearing blank in Visualize tabs on phones, and pages embedded in a page showing “Unauthorized.”
+- Fixed an outdated phone app staying stuck on its loading screen.
+- Fixed the phone app loading for a long time after you came back to it if its connection had quietly dropped.
+- Fixed the desktop app freezing briefly when the disk was slow.
+- Fixed “Waiting on agents” counting follow-ups as extra agents or lingering after a restart. Also fixed wrapping agent status labels and a flashing model picker scrollbar.
+- Fixed Antigravity filling the disk with a new session file each time its model list was read; leftovers are cleared in the background (#682).
+- Fixed misaligned Cancel and Send now buttons under waiting messages. Also fixed the phone sidebar stuttering while closing.
+
 ## v1.5.8 - 2026-12-20
 
 Mixdog’s improved agent harness lets you customize every harness prompt in Settings and reuses more cached text for a higher prompt cache hit rate.

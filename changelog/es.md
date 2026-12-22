@@ -5,6 +5,58 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+Esta versión mantiene estables los chats y paneles a medida que llega el contenido, abre páginas grandes en teléfonos en alrededor de un segundo y te permite saltar entre tus propios mensajes.
+
+### Nuevas funciones
+
+- **Lista de mensajes** — Se añadió una lista junto a los chats de escritorio que muestra tus mensajes. Haz clic en uno para saltar hasta él, o pulsa `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` en macOS) (#600).
+- **Nombrar nuevas tareas** — Se añadió la posibilidad de poner nombre a una Nueva tarea antes de su primer mensaje, desde el menú de pestaña o el encabezado en escritorio y teléfonos (#671, #674, thanks @Lahai-Roi).
+- **Edición del harness con Mixy** — Se añadió la opción de pedir a Mixy que lea y edite las instrucciones de Configuración del harness, así como las propias instrucciones y la personalidad de Mixy (#673).
+- **Listas de modelos en vivo** — Se añadió la actualización automática de la lista de modelos para que los nuevos aparezcan en los selectores abiertos sin reiniciar.
+
+### Cambios
+
+- Las sesiones de tareas iniciadas por un bot informan una sola vez, cuando terminan todos los comandos en segundo plano de esa solicitud (#640, #681).
+- La creación de imágenes, vídeos, voz y música sigue en marcha cuando envías otro mensaje; el resultado aparece en el chat al terminar.
+- Las páginas grandes y visualizaciones en teléfonos muestran primero el inicio mientras cargan el resto (5 MB en 4 Mbps: ~0.5 s en lugar de 9 s).
+- La aplicación móvil abre de inmediato su página guardada y carga menos archivos para la primera pantalla.
+- La aplicación móvil cambia a una versión nueva solo cuando tocas Actualizar, en lugar de recargarse sola.
+- Ver la pantalla de tu PC o el navegador integrado desde un teléfono se mantiene al día en conexiones lentas y se detiene al salir.
+- Las aprobaciones, la escritura y Detener siguen respondiendo en teléfonos mientras se transfieren archivos grandes.
+- Las respuestas largas, la escritura, el cambio de chat y el arrastre de divisores redibujan menos para ofrecer una pantalla más fluida.
+- Las ejecuciones con varios agentes consumen menos tiempo de procesador cuando muchos trabajan a la vez.
+- Tras 30 segundos sin actividad, el estado del chat muestra «Sigue pensando» en lugar de «Sin respuesta nueva».
+- Las respuestas sin herramientas muestran solo la hora y Copiar. También se quitaron los marcos de fondo de los botones de icono en tarjetas de objetivos, emparejamiento móvil, puertos del servidor y Studio.
+
+### Correcciones de errores
+
+- Los chats, la barra lateral, los títulos de pestaña, las vistas previas de archivos, Cambios y la configuración saltaban al llegar contenido o al redimensionar paneles.
+- Al deshacer y volver a rehacer en el editor de archivos se corrompía un archivo tras recargarlo desde el disco con otros saltos de línea.
+- El texto del cuadro de mensaje temblaba de arriba abajo al escribir en coreano (#679).
+- El uso de OAuth se quedaba bloqueado al completar costes faltantes y mostraba límites de proveedor obsoletos. Los errores ahora muestran un mensaje con Reintentar en lugar de quedarse cargando.
+- El PC entraba en suspensión mientras había trabajo en curso y la barra de tareas no parpadeaba al terminar una respuesta en segundo plano.
+- El navegador integrado congelaba la aplicación en páginas con salida de consola sin fin y se cerraba inesperadamente al cerrar una pestaña o ventana emergente (#672, #676).
+- El selector de host de la barra de título en macOS quedaba detrás de los botones de la ventana (#677).
+- Los teléfonos plegables desplegados mantenían el diseño de teléfono y perdían la barra lateral guardada (#670).
+- Se mostraban notificaciones duplicadas cuando una tarea terminaba una solicitud procedente de otra sesión (#675).
+- Un mensaje enviado mientras Mixdog trabajaba a veces se respondía solo dentro del pensamiento oculto.
+- Los agentes externos (ACP) se quedaban bloqueados ante un mensaje enviado al final de un turno y cerraban las tarjetas de herramientas sin guardarlas (#670).
+- Los comandos `gh` que comentan, revisan, fusionan o eliminan en GitHub omitían las comprobaciones de aprobación, incluso entre comillas o caracteres de escape (#670).
+- Guardar y buscar recuerdos agotaba el tiempo de espera mientras el modelo de memoria local estaba ocupado.
+- El nombre de un chat establecido durante su primera respuesta quedaba sobrescrito por el título automático (#670).
+- La compactación aplicaba un resumen obsoleto tras iniciarse un nuevo turno o fallaba con un mensaje muy grande (#670).
+- El cambio a un modelo de respaldo se quedaba bloqueado cuando una cuenta había agotado su cuota y otra tenía la sesión cerrada (#670).
+- La cancelación de un comando en segundo plano figuraba como confirmada antes de que el comando terminara realmente (#670).
+- Las llamadas a herramientas MCP agotaban el tiempo de espera en un PC ocupado incluso después de llegar la respuesta.
+- Los objetivos se detenían en lugar de avanzar cuando terminaba un comando en segundo plano tras deshacer.
+- Los gráficos y diagramas aparecían en blanco en las pestañas Visualizar en teléfonos, y las páginas incrustadas dentro de otra mostraban «Unauthorized.».
+- Una versión antigua de la aplicación móvil se quedaba bloqueada en la pantalla de carga.
+- La aplicación móvil tardaba mucho en cargar al volver a ella si su conexión se había cortado en silencio.
+- La aplicación de escritorio se congelaba brevemente cuando el disco iba lento.
+- «Esperando a agentes» contaba las solicitudes de seguimiento como agentes adicionales o permanecía tras un reinicio. También se corrigieron las etiquetas de estado de agentes que saltaban de línea y el parpadeo de la barra de desplazamiento del selector de modelos.
+- Antigravity llenaba el disco con un nuevo archivo de sesión cada vez que se leía su lista de modelos; los archivos sobrantes se limpian en segundo plano (#682).
+- Los botones Cancelar y Enviar ahora bajo los mensajes en espera aparecían desalineados. También se corrigió el tirón de la barra lateral móvil al cerrarse.
+
 ## v1.5.8 - 2026-12-20
 
 El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts en Configuración y reutiliza más texto almacenado para aumentar la tasa de aciertos de la caché de prompts.

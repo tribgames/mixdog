@@ -4,6 +4,58 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Questa versione mantiene stabili chat e pannelli mentre arrivano i contenuti, apre le pagine grandi sul telefono in circa un secondo e ti consente di spostarti tra i tuoi messaggi.
+
+### Nuove funzionalità
+
+- **Elenco messaggi** — Aggiunto un elenco accanto alle chat su desktop che mostra i tuoi messaggi. Fai clic su uno per raggiungerlo o premi `Alt+Up`/`Alt+Down` (`Cmd+Option+Up`/`Cmd+Option+Down` su macOS) (#600).
+- **Nome per le nuove attività** — Aggiunta la possibilità di dare un nome a una Nuova attività prima del primo messaggio, dal menu della scheda o dall’intestazione su desktop e telefono (#671, #674, thanks @Lahai-Roi).
+- **Modifiche all’harness tramite Mixy** — Aggiunto il supporto per chiedere a Mixy di leggere e modificare le istruzioni in Configurazione harness, oltre alle istruzioni e alla personalità di Mixy stesso (#673).
+- **Elenchi modelli aggiornati in tempo reale** — Aggiunto l’aggiornamento automatico dell’elenco dei modelli, così i nuovi modelli compaiono nei selettori aperti senza riavviare.
+
+### Modifiche
+
+- Le sessioni di attività avviate da un bot rispondono una sola volta, dopo la conclusione di tutti i comandi in background per quella richiesta (#640, #681).
+- La creazione di immagini, video, voce e musica continua quando invii un altro messaggio; il risultato compare in chat al termine.
+- Le pagine grandi e le visualizzazioni sul telefono mostrano subito l’inizio mentre caricano il resto (5 MB su 4 Mbps: ~0.5 s anziché 9 s).
+- L’app per telefono apre subito la pagina salvata e carica meno file per la prima schermata.
+- L’app per telefono passa a una nuova versione solo quando tocchi Aggiorna, anziché ricaricarsi da sola.
+- La visualizzazione dello schermo del PC o del browser integrato dal telefono resta aggiornata sulle connessioni lente e si interrompe quando esci.
+- Approvazioni, digitazione e Ferma restano reattivi sul telefono durante il trasferimento di file grandi.
+- Risposte lunghe, digitazione, cambio di chat e trascinamento dei divisori ridisegnano meno lo schermo per una resa più fluida.
+- Le esecuzioni multi-agente usano meno tempo del processore quando molti agenti lavorano contemporaneamente.
+- Dopo 30 secondi di inattività, lo stato della chat mostra «Sta ancora pensando» anziché «Nessuna nuova risposta».
+- Le risposte senza strumenti mostrano solo l’orario e Copia. Rimosse anche le cornici di sfondo dai pulsanti icona in schede degli obiettivi, associazione telefono, porte del server e Studio.
+
+### Correzioni di bug
+
+- Chat, barra laterale, titoli delle schede, anteprime dei file, Modifiche e impostazioni saltavano all’arrivo dei contenuti o al ridimensionamento dei pannelli.
+- Annullare e poi ripetere un’azione nell’editor di file corrompeva un file ricaricato dal disco con terminatori di riga diversi.
+- Il testo nel campo del messaggio vibrava su e giù durante la digitazione in coreano (#679).
+- L’utilizzo OAuth si bloccava durante il completamento dei costi mancanti e mostrava limiti dei provider obsoleti. Gli errori ora mostrano un messaggio con Riprova anziché restare bloccati sul caricamento.
+- Il PC entrava in sospensione mentre era in corso un lavoro e la barra delle applicazioni non lampeggiava al termine di una risposta in background.
+- Il browser integrato bloccava l’app sulle pagine con output continuo in console e andava in crash alla chiusura di una scheda o di un popup (#672, #676).
+- Il selettore dell’host nella barra del titolo di macOS restava dietro ai pulsanti della finestra (#677).
+- I telefoni pieghevoli aperti restavano nel layout da telefono e perdevano la barra laterale salvata (#670).
+- Comparivano notifiche duplicate quando un’attività completava una richiesta proveniente da un’altra sessione (#675).
+- Un messaggio inviato mentre Mixdog stava lavorando a volte riceveva risposta solo nel ragionamento nascosto.
+- Gli agenti esterni (ACP) si bloccavano su un messaggio inviato a fine turno e chiudevano le schede degli strumenti senza salvarle (#670).
+- I comandi `gh` che commentano, revisionano, uniscono o eliminano su GitHub aggiravano i controlli di approvazione, anche se racchiusi tra virgolette o sequenze di escape (#670).
+- Il salvataggio e la ricerca dei ricordi scadevano mentre il modello di memoria locale era occupato.
+- Il nome di una chat impostato durante la prima risposta veniva sovrascritto dal titolo automatico (#670).
+- La compattazione applicava un riepilogo obsoleto dopo l’inizio di un nuovo turno oppure falliva su un messaggio molto grande (#670).
+- Il passaggio a un modello di riserva si bloccava quando un account aveva esaurito la quota e un altro era disconnesso (#670).
+- L’annullamento di un comando in background risultava confermato prima che il comando terminasse davvero (#670).
+- Le chiamate agli strumenti MCP scadevano su un PC occupato anche dopo l’arrivo della risposta.
+- Gli obiettivi si fermavano invece di avanzare quando un comando in background terminava dopo un annullamento.
+- Grafici e diagrammi apparivano vuoti nelle schede Visualizza sul telefono, e le pagine incorporate in un’altra pagina mostravano «Unauthorized.».
+- Un’app per telefono obsoleta restava bloccata sulla schermata di caricamento.
+- L’app per telefono impiegava molto tempo a caricare al ritorno se la connessione era caduta in silenzio.
+- L’app desktop si bloccava brevemente quando il disco era lento.
+- «In attesa di agenti» contava i messaggi successivi come agenti aggiuntivi o rimaneva dopo un riavvio. Risolti anche il ritorno a capo delle etichette di stato degli agenti e il lampeggiamento della barra di scorrimento del selettore modelli.
+- Antigravity riempiva il disco con un nuovo file di sessione a ogni lettura dell’elenco modelli; i file residui vengono rimossi in background (#682).
+- I pulsanti Annulla e Invia ora sotto i messaggi in attesa non erano allineati. Risolto anche lo scatto della barra laterale del telefono in chiusura.
+
 ## v1.5.8 - 2026-12-20
 
 Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi prompt nelle Impostazioni e riutilizza più testo per aumentare la percentuale di riscontri nella cache dei prompt.
