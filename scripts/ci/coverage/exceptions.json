@@ -3135,6 +3135,91 @@
     {
       "id": [
         "node",
+        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs",
+        "one cookie the browser refuses leaves the import successful, recorded and ready for automatic runs"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs",
+        "what an import wrote is remembered, sealed, across runs of the service and forgotten with the imported data"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs",
+        "an automatic import that left a changed site alone runs again on the same Chrome data"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs",
+        "the source names the profile Chrome was last used with"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs",
+        "a source says what may raise the prompt: all that Chrome locks, but the cookies a saved key opens"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs",
         "a manual import elevates once, keeps the key encrypted, and the next one needs no elevation"
       ],

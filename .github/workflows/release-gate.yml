@@ -327,7 +327,7 @@ jobs:
           # reads the desktop's sources, never a test file, and the Windows legs (desktop-computer, and desktop-computer-boot with
           # the Windows mixdogd it boots) run no test file but the suites listed here, their own.
           DESKTOP_TEST_FILE='^apps/desktop/.*\.test\.(mjs|cjs|js|ts|tsx)$'
-          WINDOWS_DESKTOP_TESTS='^apps/desktop/(src/main/computer/|.*\.electron\.test\.|src/renderer/(compact-chrome-layout|live-activity-layout|workspace-tab-motion)\.slow\.test\.mjs$|src/main/(crash-handler-watch|browser/profile-import-saved-key)\.slow\.test\.mjs$|scripts/(direct-e2e-isolation\.test|dev-fast-snapshot\.slow\.test|dev-isolated-lifecycle\.slow\.test)\.mjs$)'
+          WINDOWS_DESKTOP_TESTS='^apps/desktop/(src/main/computer/|.*\.electron\.test\.|src/renderer/(compact-chrome-layout|live-activity-layout|workspace-tab-motion)\.slow\.test\.mjs$|src/main/(crash-handler-watch|browser/profile-import-saved-key)\.slow\.test\.mjs$|src/main/browser/profile-import-own-cookies\.test\.mjs$|scripts/(direct-e2e-isolation\.test|dev-fast-snapshot\.slow\.test|dev-isolated-lifecycle\.slow\.test)\.mjs$)'
           desktop_sources=$desktop_tests
           if [[ "$desktop_tests" == true && "$EVENT_NAME" != workflow_dispatch ]] && ! grep -qvE "$DESKTOP_TEST_FILE" /tmp/changed; then desktop_sources=false; fi
           desktop_windows=$desktop_sources
@@ -1538,7 +1538,7 @@ jobs:
             # here; Electron needs a display, which the Linux slow leg lacks: the live status line layout regression (#326)
             # is asserted here too, beside the Windows-only slow suites.
             MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- src/renderer/compact-chrome-layout.slow.test.mjs src/renderer/live-activity-layout.slow.test.mjs src/renderer/workspace-tab-motion.slow.test.mjs src/main/crash-handler-watch.slow.test.mjs src/main/browser/profile-import-saved-key.slow.test.mjs scripts/dev-fast-snapshot.slow.test.mjs scripts/dev-isolated-lifecycle.slow.test.mjs
-            MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- scripts/direct-e2e-isolation.test.mjs
+            MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- scripts/direct-e2e-isolation.test.mjs src/main/browser/profile-import-own-cookies.test.mjs
             MIXDOG_SLOT=windows-only-root MIXDOG_RECEIPT="$RECEIPTS/windows-only-root.json" node scripts/test.mjs src/runtime/shared/file-permissions.test.mjs
           fi
       # A skipped or todo test outside scripts/ci/coverage/exceptions.json fails the job, and so does a receipt that is missing,
