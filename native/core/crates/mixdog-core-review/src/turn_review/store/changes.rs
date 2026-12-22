@@ -1595,7 +1595,7 @@ fn quarantine_uninterpretable_file(path: &Path, reason: UninterpretableReason, n
         UninterpretableReason::SessionMismatch => "sessionId mismatch".to_owned(),
         UninterpretableReason::Damaged => "unreadable/corrupt content".to_owned(),
     };
-    eprintln!("[turn-review] preserved unreadable change history ({reason_desc}): moved {} to {}", path.display(), candidate.display());
+    mixdog_rt::node_stderr!("[turn-review] preserved unreadable change history ({reason_desc}): moved {} to {}", path.display(), candidate.display());
     Ok(candidate)
 }
 
@@ -1604,7 +1604,7 @@ fn quarantine_uninterpretable_file(path: &Path, reason: UninterpretableReason, n
 fn backup_damaged_base_file(path: &Path, now_ms: f64) -> io::Result<PathBuf> {
     let candidate = quarantine_backup_path(path, UninterpretableReason::Damaged, now_ms)?;
     std::fs::copy(path, &candidate)?;
-    eprintln!("[turn-review] preserved damaged-base change history before compaction: copied {} to {}", path.display(), candidate.display());
+    mixdog_rt::node_stderr!("[turn-review] preserved damaged-base change history before compaction: copied {} to {}", path.display(), candidate.display());
     Ok(candidate)
 }
 

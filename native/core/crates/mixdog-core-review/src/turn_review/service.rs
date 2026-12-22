@@ -1243,7 +1243,7 @@ impl Inner {
         turn.insert("sealed".into(), Value::Bool(true));
         // The record adds to a review, it is never required by one.
         if !self.store.save_turn_snapshot_record(owner, &turn).await {
-            eprintln!("[turn-review] failed to persist turn snapshot record for session {owner} checkpoint {}", tracker.meta.checkpoint_id);
+            mixdog_rt::node_stderr!("[turn-review] failed to persist turn snapshot record for session {owner} checkpoint {}", tracker.meta.checkpoint_id);
         }
     }
 
@@ -1427,7 +1427,7 @@ impl Inner {
                     && let Err(err) = run_inner.publish_frozen_turn_changes(&owner, &run_tracker).await
                 {
                     let checkpoint_id = clean(&run_tracker.meta.checkpoint_id).to_owned();
-                    eprintln!("[turn-review] failed to persist change record for session {owner} checkpoint {checkpoint_id}: {err}");
+                    mixdog_rt::node_stderr!("[turn-review] failed to persist change record for session {owner} checkpoint {checkpoint_id}: {err}");
                     run_inner.mark_checkpoint_unknown(&owner, &checkpoint_id);
                 }
             }

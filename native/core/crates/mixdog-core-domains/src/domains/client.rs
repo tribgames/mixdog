@@ -62,7 +62,7 @@ impl StderrPerf {
 impl PerfSink for StderrPerf {
     fn line(&self, line: &str) {
         if self.enabled {
-            eprintln!("[mixdog-service] {line}");
+            mixdog_rt::node_console_error!("[mixdog-service] {line}");
         }
     }
 }
