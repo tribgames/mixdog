@@ -237,20 +237,18 @@ fn qualifier<'a>(rows: &'a [FamilyRow<'_>], (_, id, family): &'a FamilyRow<'_>) 
         .min_by_key(|word| word.len())
 }
 
-/// Each catalog model's staleness family, by catalog key. A qualifier that two or more models of a family carry is a
-/// line of its own (`gpt-6-astra-healthcare`, `gpt-6.2-astra-healthcare`): its models supersede each other, not the
-/// models they are configurations of.
+/// Each catalog model's staleness family, by catalog key. A qualifier that two or more models of the provider carry, in one
+/// family or in several, is a line of its own in each family (`gpt-6-astra-healthcare` and `gpt-6.2-astra-healthcare`, or
+/// `gpt-6-luna-healthcare` alone): its models supersede each other, not the models they are configurations of.
 fn staleness_families(catalog: &serde_json::Map<String, Value>) -> BTreeMap<&str, String> {
     let rows: Vec<FamilyRow<'_>> = catalog.iter().filter_map(|(id, row)| Some((id.as_str(), lower(js_trim(id)), staleness_family(row, id)?))).collect();
-    let mut carriers: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for row in &rows {
-        if let Some(word) = qualifier(&rows, row) {
-            *carriers.entry((&row.2, word)).or_default() += 1;
-        }
+    let mut carriers: BTreeMap<&str, usize> = BTreeMap::new();
+    for word in rows.iter().filter_map(|row| qualifier(&rows, row)) {
+        *carriers.entry(word).or_default() += 1;
     }
     rows.iter()
         .map(|row| match qualifier(&rows, row) {
-            Some(word) if carriers[&(row.2.as_str(), word)] > 1 => (row.0, format!("{}-{word}", row.2)),
+            Some(word) if carriers[word] > 1 => (row.0, format!("{}-{word}", row.2)),
             _ => (row.0, row.2.clone()),
         })
         .collect()
@@ -354,6 +352,8 @@ mod tests {
                 "delta-2-clinic": release("2026-11-20", "delta"),
                 "epsilon-1": release("2026-09-01", "epsilon"),
                 "epsilon-1-v2": release("2026-10-01", "epsilon"),
+                "zeta-1": release("2026-09-01", "zeta"),
+                "zeta-1-clinic": release("2026-11-20", "zeta"),
             } }
         }));
         let ctx = Context { models_dev: Some(&catalog), now_ms, stale_months: 9.0 };
@@ -368,9 +368,10 @@ mod tests {
     }
 
     #[test]
-    fn a_qualifier_shared_across_a_family_is_its_own_line() {
+    fn a_qualifier_shared_across_a_provider_is_its_own_line() {
         let kept = kept_ids(&["delta-1", "delta-1-clinic", "delta-2", "delta-2-clinic"], date_utc(2026, 11, 1));
         assert_eq!(kept, ["delta-2", "delta-2-clinic"], "a later clinic model supersedes the older clinic model, not delta-2");
+        assert_eq!(kept_ids(&["zeta-1", "zeta-1-clinic"], date_utc(2026, 11, 1)), ["zeta-1", "zeta-1-clinic"], "the only clinic model of its family too");
         assert_eq!(kept_ids(&["epsilon-1", "epsilon-1-v2"], date_utc(2026, 11, 1)), ["epsilon-1-v2"], "a qualifier one model carries is a successor");
     }
 
