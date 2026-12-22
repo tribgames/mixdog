@@ -311,9 +311,10 @@ impl RunProgress {
     }
 
     /// `_evictTerminalSessionRuntime`: askSession drops a settled (`done` / `error`) entry once its turn has unwound, so a
-    /// finished turn leaves no entry for status surfaces to read.
+    /// finished turn leaves no entry for status surfaces to read. A cancelled turn ends on `cancelling`: unwound, it is
+    /// settled too.
     pub fn evict_terminal(&mut self) {
-        if self.entry.as_ref().is_some_and(|e| terminal(&e.stage)) {
+        if self.entry.as_ref().is_some_and(|e| terminal(&e.stage) || e.stage == "cancelling") {
             self.entry = None;
         }
     }
@@ -1720,6 +1721,19 @@ mod tests {
         set(111_000);
         publisher.stage("requesting");
         assert_eq!(at(111_000), ra("waiting", 111_000, 0));
+    }
+
+    #[test]
+    fn a_cancelled_turn_reads_cancelling_until_it_has_unwound() {
+        let mut p = RunProgress::default();
+        p.ask_start(1_000);
+        p.stage_change("streaming", 1_100);
+        p.evict_terminal();
+        assert_eq!(p.stage().as_deref(), Some("streaming"));
+        p.cancelling();
+        assert_eq!(p.stage().as_deref(), Some("cancelling"));
+        p.evict_terminal();
+        assert_eq!(p.stage(), None);
     }
 
     #[test]
