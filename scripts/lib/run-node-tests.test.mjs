@@ -53,18 +53,20 @@ test('a slot takes the next file as soon as its last one ends, and no more files
   const dir = await mkdtemp(join(tmpdir(), 'mixdog-dynamic-queue-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const events = join(dir, 'events.log');
-  const actual = { 'a.test.mjs': 1500, 'b.test.mjs': 50, 'c.test.mjs': 50, 'd.test.mjs': 50 };
+  const names = ['a.test.mjs', 'b.test.mjs', 'c.test.mjs', 'd.test.mjs'];
+  // a, the longest file, ends once c and d have started beside it; the limit ends it only when they wait for a.
+  const untilOthersStarted = `const limit = Date.now() + 60_000; while (Date.now() < limit && !['c', 'd'].every((name) => readFileSync(${JSON.stringify(events)}, 'utf8').includes('start ' + name))) await sleep(20);`;
   // The records call b the long file: a split made ahead of time would queue c and d behind a.
   const hints = { 'a.test.mjs': 10, 'b.test.mjs': 1000, 'c.test.mjs': 10, 'd.test.mjs': 10 };
   const files = [];
-  for (const [name, ms] of Object.entries(actual)) {
+  for (const name of names) {
     const file = join(dir, name);
     files.push(file);
     hints[file] = hints[name];
     await writeFile(
       file,
-      `import { appendFileSync } from 'node:fs';\nimport { setTimeout as sleep } from 'node:timers/promises';\nimport test from 'node:test';\n` +
-        `test('${name}', async () => { appendFileSync(${JSON.stringify(events)}, 'start ${name}\\n'); await sleep(${ms}); appendFileSync(${JSON.stringify(events)}, 'end ${name}\\n'); });\n`
+      `import { appendFileSync, readFileSync } from 'node:fs';\nimport { setTimeout as sleep } from 'node:timers/promises';\nimport test from 'node:test';\n` +
+        `test('${name}', async () => { appendFileSync(${JSON.stringify(events)}, 'start ${name}\\n'); ${name === 'a.test.mjs' ? untilOthersStarted : ''} appendFileSync(${JSON.stringify(events)}, 'end ${name}\\n'); });\n`
     );
   }
   const tempDir = await mkdtemp(join(dir, 'tmp-'));
