@@ -628,6 +628,10 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
     /electron\/install\.js|electron-key|Restore the Electron download|Save the Electron download/,
     'desktop-tests runs no Electron test and installs no Electron binary'
   );
+  // Without the binary, importing `electron` downloads it, and two test processes at once break each other's download.
+  const slowLaneEnv = slowSteps.find((step) => /npm run test:slow .*--test-shard/.test(step.run ?? ''))?.env;
+  assert.equal(gate.jobs['desktop-tests'].env.ELECTRON_OVERRIDE_DIST_PATH, '/electron-not-installed');
+  assert.match(slowLaneEnv?.ELECTRON_OVERRIDE_DIST_PATH ?? '', /matrix\.shard != 1 && '\/electron-not-installed' \|\| ''/);
   const eventLoopRun = fastSteps.find((step) => step.name === 'Run the main-loop bound by itself');
   const eventLoopCheck = fastSteps.find(
     (step) =>

@@ -1261,6 +1261,9 @@ jobs:
     env:
       MIXDOG_LEG: linux/desktop-fast/${{ matrix.shard }}of4
       MIXDOG_LEG_OS: linux
+      # Modules that import `electron` are loaded here and none launches it. Without its binary the package fetches one on first
+      # import, and two test processes doing so at once fail on each other's files: a named folder is taken as it is.
+      ELECTRON_OVERRIDE_DIST_PATH: /electron-not-installed
     strategy:
       fail-fast: false
       matrix:
@@ -1764,6 +1767,8 @@ jobs:
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-slow.json
+          # Shard 1 alone installs the binary; on the others an import must not fetch it (see desktop-tests).
+          ELECTRON_OVERRIDE_DIST_PATH: ${{ matrix.shard != 1 && '/electron-not-installed' || '' }}
         # Cap worker processes on 4-vCPU runners so concurrent cold Chrome + esbuild launches do not contend with heavy bundling tests.
         run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/7 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
       # web-push-electron-runtime.slow.test.mjs runs apps/relay/lib/web-push.test.mjs under Electron, whose receipt is a child slot of
