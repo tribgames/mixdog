@@ -176,6 +176,41 @@ test('deliveries a round trip apart (a relayed stream) each reveal over the gap 
   }
 });
 
+test('a reply sent to a phone in batches of 90 ms reveals as evenly as one delivered every 30 ms', async (t) => {
+  /** The frames of a steady reply of `rate` words every 30 ms, delivered every `period` ms, once its pace settled. */
+  const pace = async (rate, period) => {
+    const view = await mount(t);
+    let text = 'Hi ';
+    await view.render({ text });
+    const grew = [];
+    let before = view.shown();
+    for (let at = 1; at <= 2_880; at += 1) {
+      await view.advance(1);
+      if (at % period === 0) {
+        text += words((rate * period) / 30, text.length / 5);
+        await view.render({ text });
+      }
+      if (at % FRAME_MS === 0) {
+        grew.push(view.shown() - before);
+        before = view.shown();
+      }
+    }
+    const settled = grew.slice(60);
+    const still = Math.max(
+      ...settled.map((chars, at) => (chars > 0 ? 0 : settled.slice(at).findIndex((next) => next > 0)))
+    );
+    return { most: Math.max(...settled), still, settled, waiting: text.length - view.shown() };
+  };
+  for (const rate of [1, 2, 6]) {
+    const steady = await pace(rate, 30);
+    const batched = await pace(rate, 90);
+    const frames = `${rate}: ${batched.settled} against ${steady.settled}`;
+    assert.ok(batched.still <= steady.still, `no longer pause between two frames that reveal: ${frames}`);
+    assert.ok(batched.most <= steady.most + 5, `no frame takes more than a word over the steady pace: ${frames}`);
+    assert.ok(batched.waiting <= steady.waiting + rate * 3 * 5, `no more than a batch further behind: ${frames}`);
+  }
+});
+
 test('deliveries speeding up after a slow stretch: the lag shrinks gradually, no frame catches up in one jump', async (t) => {
   const view = await mount(t);
   let text = 'Hi ';
