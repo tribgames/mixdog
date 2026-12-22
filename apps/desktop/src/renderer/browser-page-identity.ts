@@ -14,6 +14,8 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
+/** The entries something on screen listens to. */
+const watched = new Set<Entry>();
 let unsubscribeChanges: (() => void) | null = null;
 let unsubscribeReturn: (() => void) | null = null;
 
@@ -57,12 +59,17 @@ function watchChanges(): void {
 }
 
 /** On a paired device a read is lost with the link, and before the first connection there is nothing to ask: both are asked once
- *  the PC can be reached. */
+ *  the PC can be reached. Held only while something listens: what missed a return is asked by its next listener. */
 function watchReturn(): void {
   unsubscribeReturn ??= subscribeRemoteReturn(() => {
     watchChanges();
     for (const [url, entry] of entries) if (!entry.requested && entry.listeners.size) request(url, entry);
   });
+}
+
+function stopWatchingReturn(): void {
+  unsubscribeReturn?.();
+  unsubscribeReturn = null;
 }
 
 function entryFor(url: string): Entry {
@@ -82,6 +89,7 @@ function subscribe(url: string, listener: () => void, preview: boolean): () => v
   if (!url) return () => undefined;
   const entry = entryFor(url);
   entry.listeners.add(listener);
+  watched.add(entry);
   watchChanges();
   watchReturn();
   if (preview && !entry.preview) {
@@ -89,7 +97,12 @@ function subscribe(url: string, listener: () => void, preview: boolean): () => v
     entry.requested = false;
   }
   if (!entry.requested) request(url, entry);
-  return () => entry.listeners.delete(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size) return;
+    watched.delete(entry);
+    if (!watched.size) stopWatchingReturn();
+  };
 }
 
 /** What the in-app browser recorded for `url`; null until (and unless) known.
@@ -117,7 +130,7 @@ export function useBrowserSiteFavicon(url: string | undefined): string | undefin
 export function resetBrowserPageIdentityCache(): void {
   unsubscribeChanges?.();
   unsubscribeChanges = null;
-  unsubscribeReturn?.();
-  unsubscribeReturn = null;
+  stopWatchingReturn();
+  watched.clear();
   entries.clear();
 }
