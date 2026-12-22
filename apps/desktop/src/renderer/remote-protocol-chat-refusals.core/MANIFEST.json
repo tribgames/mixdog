@@ -3,12 +3,12 @@
   "recordings": [
     {
       "file": "01.json",
-      "sha256": "ffaf9e6d84b723d7fd5d111a6ebf10fb5d63e4367ad6d9dcff3f444186156ac9"
+      "sha256": "d7a8eccfb624aa42fefb991468666b465c96c6d673a96d66fcb5f589d41f3185"
     }
   ],
   "recorder": {
     "remote-protocol-chat-refusals.record.mjs": "8de931c0ec88db4d93efacf2c65465143f9e12e2c10639a4fe0937c5300b9b0e",
-    "../../../../packages/protocol-client/src/client.ts": "ac2d764d090bf2ad88373e643c6d7f8ea1d678530f3b0d4feec4060cb88bbcee",
+    "../../../../packages/protocol-client/src/client.ts": "dd1ae8b023b876e8667a22911c3ebe8f898791625d23898a14c7ca3ae409e2b0",
     "../main/protocol/service-route.ts": "690a6ca7093920aba55215e7739abc3413870b250c2a1a91a5e1007e88facaf5",
     "../shared/core-lanes/service-route.ts": "ad8cdcb31ae799f752eeac9230be383ed085696c8f63e1009c45fb6b423bd5e4",
     "remote-protocol-chat-abort-live.mjs": "ab8a94b2f2ec6617be3b96fda8102176b67c1d4ab4345e1a0063517fc1728b7b",
