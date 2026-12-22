@@ -1188,7 +1188,10 @@
       "name": "windows-only",
       "family": "node",
       "owner": "release-engineering",
-      "include": ["apps/desktop/scripts/direct-e2e-isolation.test.mjs"],
+      "include": [
+        "apps/desktop/scripts/direct-e2e-isolation.test.mjs",
+        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs"
+      ],
       "requires": [
         {
           "anyOf": ["windows/desktop-computer/2of2#windows-only"]
