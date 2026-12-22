@@ -654,13 +654,14 @@ html[data-pet-keys] .skin-companion-reply-tool:focus {
   height: 5px;
   border-radius: 50%;
   background: currentColor;
-  animation: skin-companion-dot 1.2s ease-in-out infinite;
+  animation: skin-companion-dot 1.2s steps(3, end) infinite;
 }
+/* Whole steps (0.04s) apart: the three dots move on the same frames. */
 .skin-companion-dots i:nth-child(2) {
-  animation-delay: 0.15s;
+  animation-delay: 0.16s;
 }
 .skin-companion-dots i:nth-child(3) {
-  animation-delay: 0.3s;
+  animation-delay: 0.32s;
 }
 /* The quick message unfolds from the pet's feet in the same beat as the hop. */
 /* Centred under the pet (its centre is 228px + half the box from the
@@ -835,12 +836,23 @@ html[data-pet-keys] .desktop-pet-menu-step:focus {
   height: 16px;
   stroke-width: 1.75px;
 }
+/* An ease-in-out hop, sampled at its thirds (steps() replaces the easing). */
 @keyframes skin-companion-dot {
   0%,
   60%,
   100% {
     opacity: 0.45;
     transform: translateY(0);
+  }
+  10%,
+  50% {
+    opacity: 0.577;
+    transform: translateY(-0.927px);
+  }
+  20%,
+  40% {
+    opacity: 0.873;
+    transform: translateY(-3.073px);
   }
   30% {
     opacity: 1;

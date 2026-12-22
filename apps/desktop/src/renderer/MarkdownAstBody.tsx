@@ -17,6 +17,7 @@ import { type HeldElements, markdownElements } from './markdown-held-elements';
 import { highlightMentions, MarkdownMentionNamesContext } from './markdown-mentions';
 import { markdownComponents, type MarkdownCopyControl } from './markdown-components';
 import { applyStreamFade, STREAM_FADE_BOX_TAGS, type StreamFadeTimeline } from './markdown-stream-fade';
+import { streamClock } from './stream-clock';
 
 interface FadeProps {
   'data-fade-at'?: number;
@@ -34,7 +35,9 @@ function useFadePlacement(at: number | undefined, ms: number | undefined) {
     (node: HTMLElement | null) => {
       if (!node || !Number.isFinite(start) || placed.has(node)) return;
       placed.add(node);
-      node.style.setProperty('--mx-fade-delay', `${Math.round(start - performance.now())}ms`);
+      const stepped = streamClock.fade(performance.now() - start, duration);
+      node.style.setProperty('--mx-fade-delay', `${stepped?.delayMs ?? Math.round(start - performance.now())}ms`);
+      if (stepped) node.style.setProperty('--mx-fade-ease', stepped.easing);
       node.style.setProperty('--mx-fade-ms', `${Math.round(duration)}ms`);
     },
     [start, duration]

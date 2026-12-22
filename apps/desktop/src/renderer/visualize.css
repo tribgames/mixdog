@@ -58,7 +58,10 @@
 /* The shown tab's body and, under it, the recently viewed tabs kept mounted
    (VisualizePane keptTabs). A kept body stays laid out at the same size but
    transparent: hidden with display:none, a page frame (its own renderer)
-   dropped its picture and came back as one blank frame when shown again. */
+   dropped its picture and came back as one blank frame when shown again.
+   Transparent alone, its page still ran every frame unseen: at rest
+   (VisualizePane useBodyRest) it lies out of the clip, where it gets none, and
+   it wakes under the shown body before it is shown (useShownTab). */
 .visualize-bodies {
   position: relative;
   isolation: isolate;
@@ -73,6 +76,9 @@
   z-index: -1;
   opacity: 0;
   pointer-events: none;
+}
+.visualize-bodies > .visualize-body[data-kept="resting"] {
+  transform: translateX(-200%);
 }
 /* Too narrow for side by side: panes stack and split the height. */
 .visualize-body.is-stacked {

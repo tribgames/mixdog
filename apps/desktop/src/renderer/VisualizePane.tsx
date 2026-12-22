@@ -1,5 +1,14 @@
 import { Columns3, ListTree, Maximize2, MessageSquarePlus, SlidersHorizontal, X } from 'lucide-react';
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import type { DesktopApi } from '../shared/contract';
 import { type VisualizePaneView, visualizeProblemLocation } from '../shared/visualize';
@@ -75,6 +84,9 @@ export function visualizeKeptTabs(shown: string, recent: readonly string[]): str
   const ids = shown ? [shown, ...recent.filter((id) => id !== shown)] : [...recent];
   return ids.slice(0, VISUALIZE_KEPT_TABS);
 }
+
+/** How long a kept body's pages go on, loaded and on screen, before it rests: time to paint once, so they come back whole. */
+export const VISUALIZE_REST_MS = 1000;
 
 /** A split-view cell's tooltip: its file name, behind "vN" for a kept version
  *  (and "Live" beside one when comparing), then the full target. */
@@ -714,12 +726,61 @@ function useVisualizeSoloKeys({
   }, [active, solo, sessionId, tabId, paneCount]);
 }
 
+/** Whether a kept body (`kept`) rests: out of the pane's clip its pages get no frames, so what they animate unseen costs
+ *  nothing. It rests once every frame mounted in it now has loaded and had its time to paint, and each later load starts
+ *  that over. `restingTabs` tells the pane which do (useShownTab). */
+function useBodyRest(id: string, kept: boolean, revision: number, restingTabs: Set<string>) {
+  const body = useRef<HTMLDivElement | null>(null);
+  const [loadedFrames] = useState(() => new WeakSet<Element>());
+  const [loads, setLoads] = useState(0);
+  const [rested, setRested] = useState(false);
+  const onScreen = useSurfaceActive();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a load or a new revision paints before it rests again
+  useEffect(() => {
+    if (!kept || !onScreen) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      timer = setTimeout(() => {
+        const frames = [...(body.current?.querySelectorAll('iframe') ?? [])];
+        if (frames.every((frame) => loadedFrames.has(frame))) setRested(true);
+      }, VISUALIZE_REST_MS);
+    };
+    wait();
+    document.addEventListener('visibilitychange', wait);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', wait);
+      setRested(false);
+    };
+  }, [kept, onScreen, revision, loads]);
+  const onLoadCapture = useCallback(
+    (event: SyntheticEvent) => {
+      const frame = event.target as Element;
+      if (frame.tagName !== 'IFRAME') return;
+      loadedFrames.add(frame);
+      setLoads((count) => count + 1);
+    },
+    [loadedFrames]
+  );
+  const resting = kept && rested;
+  useLayoutEffect(() => {
+    if (!resting) return undefined;
+    restingTabs.add(id);
+    return () => void restingTabs.delete(id);
+  }, [id, resting, restingTabs]);
+  return { body, resting, onLoadCapture };
+}
+
 /** One kept tab body: reports `action: 'ready'` over IPC once every desktop
  *  buffered pane frame has loaded or swapped to `shown.revision`. */
 function VisualizeTabBody({
   sessionId,
   shown,
   live,
+  waking,
+  restingTabs,
   panelActive,
   solo,
   stacked,
@@ -736,6 +797,9 @@ function VisualizeTabBody({
   sessionId: string;
   shown: VisualizeTab;
   live: boolean;
+  /** About to be shown: still under the shown body, drawing again. */
+  waking: boolean;
+  restingTabs: Set<string>;
   panelActive: boolean;
   solo: number | null;
   stacked: boolean;
@@ -817,12 +881,23 @@ function VisualizeTabBody({
   useEffect(() => {
     maybeReportReady();
   }, [live, shown.id, shown.revision, bufferedKey, maybeReportReady]);
+  // A paired device's frame loads before its page is read, and only its own pane learns when that page has painted.
+  const kept = !live && !waking && !remoteSource;
+  const { body, resting, onLoadCapture } = useBodyRest(shown.id, kept, shown.revision, restingTabs);
+  const attach = useCallback(
+    (element: HTMLDivElement | null) => {
+      body.current = element;
+      if (live) setBody(element);
+    },
+    [body, live, setBody]
+  );
 
   return (
     <div
-      ref={live ? setBody : undefined}
+      ref={attach}
+      onLoadCapture={onLoadCapture}
       className={`visualize-body${shownStacked ? ' is-stacked' : ''}${shown.compare && shownCount > 2 && !shownStacked && shownSolo === null ? ' is-compare-grid' : ''}${shownSolo === null ? '' : ' is-solo'}`}
-      data-kept={live ? undefined : ''}
+      data-kept={live ? undefined : resting ? 'resting' : ''}
       aria-hidden={live ? undefined : true}
       inert={live ? undefined : true}
       data-visualize-body={live ? '' : undefined}
@@ -861,6 +936,8 @@ function VisualizeBodies({
   sessionId,
   keptTabs,
   activeId,
+  wakingId,
+  restingTabs,
   panelActive,
   solo,
   stacked,
@@ -879,6 +956,9 @@ function VisualizeBodies({
   keptTabs: VisualizeTab[];
   /** '' while `notice` stands in for the active tab (its body then stays mounted, kept). */
   activeId: string;
+  /** The tab about to be shown (useShownTab), or the shown one. */
+  wakingId: string;
+  restingTabs: Set<string>;
   panelActive: boolean;
   solo: number | null;
   stacked: boolean;
@@ -902,6 +982,8 @@ function VisualizeBodies({
           sessionId={sessionId}
           shown={shown}
           live={shown.id === activeId}
+          waking={shown.id === wakingId}
+          restingTabs={restingTabs}
           panelActive={panelActive}
           solo={solo}
           stacked={stacked}
@@ -918,6 +1000,36 @@ function VisualizeBodies({
       ))}
     </div>
   );
+}
+
+/** The tab to show: `wanted`, or, while its resting body wakes, the one shown before it. A page that rested draws its first frame
+ *  one after its body is back in the clip; shown at once, the pane would be blank for it. */
+function useShownTab(
+  sessionId: string,
+  tabs: VisualizeTab[],
+  wanted: VisualizeTab | null,
+  restingTabs: Set<string>
+): VisualizeTab | null {
+  const keyOf = (tab: VisualizeTab | null) => (tab ? `${sessionId}\0${tab.id}` : '');
+  const wantedKey = keyOf(wanted);
+  const [state, setState] = useState({ shown: wantedKey, waking: '' });
+  const before = tabs.find((tab) => keyOf(tab) === state.shown);
+  let next = state;
+  if (state.shown !== wantedKey && state.waking !== wantedKey) {
+    // A hidden window runs no animation frames to wake it in, and shows no blank one.
+    const wakes = before && wanted && restingTabs.has(wanted.id) && !document.hidden;
+    next = wakes ? { shown: state.shown, waking: wantedKey } : { shown: wantedKey, waking: '' };
+  } else if (state.shown === wantedKey && state.waking) next = { shown: wantedKey, waking: '' };
+  if (next !== state) setState(next);
+  const { waking } = next;
+  useEffect(() => {
+    if (!waking) return undefined;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setState({ shown: waking, waking: '' }));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [waking]);
+  return waking && before ? before : wanted;
 }
 
 /** The shown tab and the last ones viewed before it, which stay mounted (hidden). */
@@ -977,7 +1089,9 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   const state = useVisualizeState(sessionId);
   // Present only on a paired remote client.
   const remoteSource = window.mixdogDesktop?.visualizePaneSource;
-  const tab = state.tabs.find((candidate) => candidate.id === state.active) ?? state.tabs.at(-1) ?? null;
+  const wanted = state.tabs.find((candidate) => candidate.id === state.active) ?? state.tabs.at(-1) ?? null;
+  const [restingTabs] = useState(() => new Set<string>());
+  const tab = useShownTab(sessionId, state.tabs, wanted, restingTabs);
   const tabId = tab?.id ?? '';
   // A chat card's file that is gone: said in place of the active tab, named in full by the tooltip.
   const missing = useVisualizeMissingTarget(sessionId);
@@ -1121,6 +1235,8 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             sessionId={sessionId}
             keptTabs={keptTabs}
             activeId={missing ? '' : tab.id}
+            wakingId={wanted?.id ?? ''}
+            restingTabs={restingTabs}
             panelActive={active}
             solo={solo}
             stacked={stacked}

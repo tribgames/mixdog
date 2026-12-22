@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useSyncExternalStore } from 'react';
+import { createContext, use, useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { textPaints } from '../../../../packages/protocol-client/src/rows.ts';
 import { useConversationCovered } from './conversation-cover';
 import { onSessionPreviewsDeleted } from './image-preview-store';
 import { dropStreamFadeTimelines, reducedMotion } from './markdown-stream-fade';
+import { streamClock } from './stream-clock';
 import {
   createRevealHoldScan,
   pacedRevealCeiling,
@@ -11,8 +12,10 @@ import {
   type RevealHoldScan,
   revealHold,
 } from './stream-reveal-hold';
+import { PaneHandOverContext } from './session-rail-layout';
+import { SurfaceActiveContext } from './surface-activity';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { useEntryOnScreen } from './use-session-entry-trace';
+import { EntryOnScreenContext } from './use-session-entry-trace';
 
 /** Unpaced: least time between two paints of a growing part. */
 export const REVEAL_INTERVAL_MS = 33;
@@ -41,7 +44,7 @@ const REVEAL_FRAME_MS = 1000 / 60;
 /** Paced: an ended part shows what still waits within this long, at an even rate (a 200 characters/s stream leaves
  *  about 110 waiting, some 15 frames at 60 Hz). */
 export const REVEAL_END_MS = 250;
-/** Paced: a row in a pane out of view reveals this often, not every frame. */
+/** Paced: a part with no row in view reveals this often, not every frame. */
 const REVEAL_OFFSCREEN_MS = 100;
 const REGISTRY_LIMIT = 64;
 
@@ -85,7 +88,9 @@ interface RevealEntry {
   timer: ReturnType<typeof setTimeout> | null;
   /** Paced: the animation frame that reveals next. */
   frame: ReturnType<typeof requestAnimationFrame> | null;
-  /** Paced, its row in a pane out of view or covered: the tick that reveals next, whether it is, and whether by a cover. */
+  /** Paced: its rows in view. */
+  viewers: Set<object>;
+  /** Paced, none of its rows in view, or covered: the tick that reveals next, whether it is, and whether by a cover. */
   slow: ReturnType<typeof setTimeout> | null;
   offscreen: boolean;
   covered: boolean;
@@ -199,9 +204,9 @@ function pause(entry: RevealEntry): void {
   entry.slow = null;
 }
 
-/** Paced: `entry` reveals on the coming animation frames, or, its row in a pane out of view, every
+/** Paced: `entry` reveals on the coming animation frames (stream-clock), or, none of its rows in view, every
  *  REVEAL_OFFSCREEN_MS. A hidden document has none: what may show shows at once. */
-function animate(entry: RevealEntry): void {
+function animate(entry: RevealEntry, unseen = entry.offscreen): void {
   if (documentHidden()) {
     showUnpaced(entry);
     notify(entry);
@@ -211,24 +216,32 @@ function animate(entry: RevealEntry): void {
   const next = () => {
     entry.frame = null;
     entry.slow = null;
-    if (reveal(entry, performance.now())) animate(entry);
+    const now = performance.now();
+    if (unseen ? revealUnseen(entry, now) : reveal(entry, now)) animate(entry);
+  };
+  const look = (at: number) => {
+    if (streamClock.due(at)) next();
+    else entry.frame = requestAnimationFrame(look);
   };
   if (entry.offscreen) entry.slow = setTimeout(next, REVEAL_OFFSCREEN_MS);
-  else entry.frame = requestAnimationFrame(next);
+  else entry.frame = requestAnimationFrame(look);
 }
 
-/** Paced: whether `entry`'s row is in a pane out of view or `covered` by a phone sheet. Back in view it reveals on the next
- *  frame; uncovered at once, so the frame that shows it again is not a tick behind. */
-function placeReveal(entry: RevealEntry, outOfView: boolean, covered: boolean): void {
+/** Paced: whether `row` of `entry` is `inView` (not in a pane out of view, nor on a surface kept behind another), or
+ *  `covered` by a phone sheet. The reveal runs for the rows in view, whichever others show the part. Back in view it
+ *  reveals on the next frame; uncovered at once, so the frame that shows it again is not a tick behind. */
+function placeReveal(entry: RevealEntry, row: object, inView: boolean, covered: boolean): void {
+  if (inView) entry.viewers.add(row);
+  else entry.viewers.delete(row);
   const uncovered = entry.covered && !covered;
   entry.covered = covered;
-  const offscreen = outOfView || covered;
+  const offscreen = entry.viewers.size === 0 || covered;
   if (entry.offscreen === offscreen) return;
   entry.offscreen = offscreen;
   if (offscreen || entry.slow === null) return;
   clearTimeout(entry.slow);
   entry.slow = null;
-  if (!uncovered || reveal(entry, performance.now())) animate(entry);
+  if (!uncovered || revealUnseen(entry, performance.now())) animate(entry, true);
 }
 
 /** A row of `key` mounts: its reveal runs while any is mounted. */
@@ -380,6 +393,15 @@ function reveal(entry: RevealEntry, now: number): boolean {
   }
   notify(entry);
   return !entry.idle;
+}
+
+/** Paced: `entry`, which nobody saw since its last reveal, shows what the frames up to `now` would have shown: seen
+ *  again it goes on from there, no tick's worth of text at once. */
+function revealUnseen(entry: RevealEntry, now: number): boolean {
+  while (now - entry.frameAt >= 2 * REVEAL_FRAME_MS) {
+    if (!reveal(entry, entry.frameAt + REVEAL_FRAME_MS)) return false;
+  }
+  return reveal(entry, now);
 }
 
 if (typeof document !== 'undefined') {
@@ -548,6 +570,7 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
       nextAt: now,
       timer: null,
       frame: null,
+      viewers: new Set(),
       slow: null,
       offscreen: false,
       covered: false,
@@ -643,10 +666,14 @@ export function useTranscriptTextReveal({
   paced?: boolean;
   source?: unknown;
 }): { text: string; revision: number; rewrites: number; draining: boolean; joined: boolean } {
-  const entering = useContext(TranscriptEnteringContext);
-  const onScreen = useEntryOnScreen();
-  const mode = paced && !reducedMotion() && entering !== true;
   const entry = key ? registry.get(key) : undefined;
+  // Read only by a row that streams or still reveals: a settled one is not rendered again as its pane enters, hands over
+  // or is kept behind another.
+  const revealing = Boolean(key) && (streaming || entry !== undefined);
+  const entering = revealing ? use(TranscriptEnteringContext) : false;
+  const inView =
+    revealing && use(EntryOnScreenContext) && use(PaneHandOverContext) !== 'outgoing' && use(SurfaceActiveContext);
+  const mode = paced && !reducedMotion() && entering !== true;
   const view =
     key && (streaming || entry)
       ? revealView(key, entry, text, performance.now(), mode, streaming, entering, source)
@@ -666,11 +693,13 @@ export function useTranscriptTextReveal({
     committed !== entry && key && (streaming || committed)
       ? revealView(key, committed, text, performance.now(), mode, streaming, entering, source)
       : view;
+  const row = useRef(null);
   useLayoutEffect(() => {
     if (latest) recordReveal(key, text, latest, mode, streaming, performance.now());
     const recorded = key ? registry.get(key) : undefined;
-    if (recorded) placeReveal(recorded, !onScreen, covered);
+    if (recorded) placeReveal(recorded, row, inView, covered);
   });
+  useLayoutEffect(() => () => void registry.get(key)?.viewers.delete(row), [key]);
   let shown = text.length;
   if (latest) shown = Math.min(latest.shown, text.length);
   else if (streaming) shown = revealHold(text, text.length, true);

@@ -19,7 +19,6 @@ const CONTINUOUS_LOOPS = {
   'conn-spin': 'the connection banner: runs only while the app reconnects',
   'starter-tour-pulse': "the first-run tour's highlight: gone with the tour",
   'window-loading-mark-wave': 'the loading cover: gone once the window or the conversation shows',
-  'skin-companion-dot': "the desktop pet's own small window, not the app window",
 };
 
 const stepped = (timing) => /\bstep(?:s\(|-end\b|-start\b)/.test(timing);

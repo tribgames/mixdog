@@ -496,14 +496,15 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
    created. A list item fades only its marker (its words fade themselves);
    table rows, quotes, rules and inline code fade whole with their first word.
    Once its fade ended a phrase is unwrapped, unless a press or the selection
-   stands in its reply. */
+   stands in its reply. On a fast screen --mx-fade-ease holds each value of
+   ease-out for a step of the stream clock (stream-clock.ts). */
 [data-stream-fade],
 [data-stream-fade-box="box"] {
-  animation: markdown-stream-fade var(--mx-fade-ms, 280ms) ease-out backwards;
+  animation: markdown-stream-fade var(--mx-fade-ms, 280ms) var(--mx-fade-ease, ease-out) backwards;
   animation-delay: var(--mx-fade-delay, 0ms);
 }
 [data-stream-fade-box="marker"]::marker {
-  animation: markdown-stream-fade-marker var(--mx-fade-ms, 280ms) ease-out backwards;
+  animation: markdown-stream-fade-marker var(--mx-fade-ms, 280ms) var(--mx-fade-ease, ease-out) backwards;
   animation-delay: var(--mx-fade-delay, 0ms);
 }
 @keyframes markdown-stream-fade {
