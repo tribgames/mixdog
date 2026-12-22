@@ -66,8 +66,7 @@ async fn capture(
         time_limit: Some(PROBE_TIMEOUT),
         no_child_processes: false,
     };
-    processes.spawn(request).await.ok()?;
-    let mut events = processes.subscribe_holding(&handle, None).ok()?;
+    let (_, mut events) = processes.spawn_subscribed(request).await.ok()?;
     if let Some(bytes) = stdin {
         processes.write_stdin(&handle, bytes).await.ok()?;
         processes.close_stdin(&handle).ok()?;
@@ -382,7 +381,11 @@ pub async fn compose<R: Send + 'static>(
 mod tests {
     use std::process::Command;
 
+    use async_trait::async_trait;
     use mixdog_agent::env::Clock;
+    use mixdog_core_api::domain::common::EventSource;
+    use mixdog_core_api::domain::process::{ProcessError, ProcessInfo, PtySize, SpawnedProcess};
+    use mixdog_spawn::LocalProcessManager;
 
     use super::*;
     use crate::run_host::prompt_session::SessionPrompt;
@@ -402,7 +405,7 @@ mod tests {
 
     fn probes_for(tokens: &mixdog_rt::LaneTokens) -> (ToolIo, Arc<StartupProbes>) {
         let io = ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io };
-        let processes: Arc<dyn ProcessManager> = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+        let processes: Arc<dyn ProcessManager> = Arc::new(LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
         (io, Arc::new(StartupProbes::new(io, tokens.cpu_interactive, processes)))
     }
 
@@ -630,8 +633,49 @@ mod tests {
         assert!(tail.contains("- Shell: "), "{tail}");
     }
 
+    /// Real processes, the slowest caller there is: a spawn answers only once the program has ended (one that reads its input is
+    /// answered at once, it ends after it). Without the probes' time limit, which a busy machine can use up.
+    struct AnsweredAfterTheEnd(LocalProcessManager);
+
+    #[async_trait]
+    impl ProcessManager for AnsweredAfterTheEnd {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            Ok(self.spawn_subscribed(request).await?.0)
+        }
+        async fn spawn_subscribed(&self, request: SpawnRequest) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+            let reads_input = request.stdin_piped;
+            let started = self.0.spawn_subscribed(SpawnRequest { time_limit: None, ..request }).await?;
+            if !reads_input {
+                let mut until_the_end = self.0.subscribe(&started.0.handle, None)?;
+                while until_the_end.next().await.is_some() {}
+            }
+            Ok(started)
+        }
+        fn subscribe(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.0.subscribe(handle, from_seq)
+        }
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.0.subscribe_holding(handle, from_seq)
+        }
+        async fn write_stdin(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+            self.0.write_stdin(handle, bytes).await
+        }
+        fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.0.close_stdin(handle)
+        }
+        fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError> {
+            self.0.resize_pty(handle, size)
+        }
+        fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.0.kill(handle)
+        }
+        fn list(&self) -> Vec<ProcessInfo> {
+            self.0.list()
+        }
+    }
+
     /// A session in a repository the process never saw gets the repository's real git line on its
-    /// first composition, not the failed-probe rendering.
+    /// first composition, not the failed-probe rendering nor "clean", however late the probe reads what git wrote.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::disallowed_methods, reason = "a test builds a real repository")]
     async fn a_first_session_in_a_new_repository_gets_the_git_lines() {
@@ -639,7 +683,10 @@ mod tests {
         let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(repo.path()).output().unwrap().status.success(), "git {args:?}");
         git(&["init", "-q"]);
         std::fs::write(repo.path().join("note.txt"), "x").unwrap();
-        let (io, probes, observed, facts, _data) = composition_parts();
+        let (io, _, observed, facts, _data) = composition_parts();
+        let tokens = mixdog_rt::testing::tokens();
+        let processes = LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default());
+        let probes = Arc::new(StartupProbes::new(io, tokens.cpu_interactive, Arc::new(AnsweredAfterTheEnd(processes))));
         let cwd = repo.path().to_string_lossy().into_owned();
         let tail = compose(&io, &probes, &observed, facts, &CancellationToken::new(), tail_job(Some(cwd), true)).await.unwrap();
         assert!(tail.contains("Git startup state:"), "{tail}");
