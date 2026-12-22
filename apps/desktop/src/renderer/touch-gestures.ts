@@ -279,12 +279,16 @@ export function sheetWentBack(sheet: Element | null): boolean {
   return Boolean(view && sheet && !sheet.dispatchEvent(new view.CustomEvent(SHEET_BACK_EVENT, { cancelable: true })));
 }
 
+function hasTextSelection(win: Window): boolean {
+  const selection = win.getSelection?.();
+  return Boolean(selection && !selection.isCollapsed && selection.toString() !== '');
+}
+
 /** True where a horizontal drag belongs to the content, not the drawers. */
 function ownsHorizontalDrag(win: Window, start: Element): boolean {
   if (start.closest(SWIPE_GRIP_SELECTOR)) return false;
   if (start.closest(OWN_DRAG_SELECTOR) || start.closest(EDITABLE_SELECTOR)) return true;
-  const selection = win.getSelection?.();
-  if (selection && !selection.isCollapsed && selection.toString() !== '') return true;
+  if (hasTextSelection(win)) return true;
   const root = win.document.documentElement;
   for (let node: Element | null = start; node && node !== root; node = node.parentElement) {
     if (scrollsHorizontally(win, node)) return true;
@@ -365,6 +369,105 @@ export interface EdgeSwipeOptions {
    *  tab owns the very edge for its back/forward swipe, so the band starts
    *  just inside it; an installed app has no such gesture and uses 0. */
   edgeInset?: number;
+  /** False on an engine that runs no fling for a drag of ours (WebKit): every
+   *  tap is then its own. */
+  releaseTap?: boolean;
+}
+
+/** The longest a fling runs. Chromium's mobile curve lasts 2,567 ms at Android's
+ *  top fling speed (8,000 dp/s); its desktop curve ends by 1,300 ms. */
+const FLING_MAX_MS = 2600;
+const PRESSED_SELECTOR = `${CONTROL_SELECTOR}, ${EDITABLE_SELECTOR}`;
+/** What only the browser can finish: a caret, a picker, a slider. */
+const FIELD_SELECTOR = `:is(${EDITABLE_SELECTOR}, select):not(${[
+  'checkbox',
+  'radio',
+  'file',
+  'button',
+  'submit',
+  'reset',
+]
+  .map((type) => `[type="${type}"]`)
+  .join(', ')})`;
+/** On a control that acts only on a trusted click, which nothing here can make. */
+const TRUSTED_CLICK_SELECTOR = '[data-trusted-click]';
+
+/** The tap after a drag of ours. A sideways drag inside `touch-action: pan-y`
+ *  scrolls nothing, yet Chromium runs a fling for its release and spends the
+ *  next tap on stopping it: the touch arrives, its click never does. `arm`
+ *  gives the one touch after `release` that click, on the control the finger
+ *  went down on; a touch that is anything but a plain tap stays the browser's. */
+function createReleaseTap(win: Window & typeof globalThis): { arm(release: TouchEvent): void; disarm(): void } {
+  const doc = win.document;
+  let disarm = (): void => {};
+  const arm = (release: TouchEvent): void => {
+    disarm();
+    if (!release.isTrusted) return;
+    const wait = new win.AbortController();
+    const { signal } = wait;
+    const stop = (): void => wait.abort();
+    disarm = stop;
+    const strayed = (down: PointerEvent, { clientX, clientY }: Touch): boolean =>
+      Math.hypot(clientX - down.clientX, clientY - down.clientY) > TOUCH_SLOP_PX;
+
+    let down: PointerEvent | null = null;
+    let control: Element | null = null;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!event.isTrusted || event.pointerType !== 'touch') return;
+      const late = event.timeStamp - release.timeStamp > FLING_MAX_MS;
+      if (down || late || !event.isPrimary || !(event.target instanceof win.Element)) {
+        stop();
+        return;
+      }
+      down = event;
+      control = event.target.closest(PRESSED_SELECTOR) ?? event.target;
+    };
+    const onTouchMove = (event: TouchEvent): void => {
+      const from = down;
+      if (!from || Array.from(event.changedTouches).some((touch) => strayed(from, touch))) stop();
+    };
+    const onTouchEnd = (event: TouchEvent): void => {
+      stop();
+      const touch = event.changedTouches[0];
+      if (!down || !control || !touch || event.touches.length > 0 || strayed(down, touch)) return;
+      if (!event.isTrusted || !event.cancelable || event.defaultPrevented || hasTextSelection(win)) return;
+      if (event.timeStamp - down.timeStamp >= TOUCH_LONG_PRESS_MS) return;
+      if (control.matches(`:disabled, ${TRUSTED_CLICK_SELECTOR}`)) return;
+      const under = doc.elementFromPoint(touch.clientX, touch.clientY);
+      const label = under?.closest('label');
+      if (!control.contains(under) && !(label && label.control === control)) {
+        // Whatever is there now was not pressed.
+        event.preventDefault();
+        return;
+      }
+      const field = control instanceof win.HTMLLabelElement ? control.control : control;
+      if (field?.matches(FIELD_SELECTOR)) {
+        (field as HTMLElement).focus();
+        return;
+      }
+      event.preventDefault();
+      const { clientX, clientY } = touch;
+      const init = { bubbles: true, cancelable: true, composed: true, clientX, clientY, detail: 1, view: win };
+      control.dispatchEvent(new win.MouseEvent('click', init));
+    };
+    // Bubbling to the window: a surface that handles its own touches has cancelled them by then.
+    const onTouchStart = (event: TouchEvent): void => {
+      const { target } = event;
+      if (!down || down.defaultPrevented || !event.isTrusted || event.defaultPrevented || event.touches.length > 1) {
+        stop();
+        return;
+      }
+      win.addEventListener('touchend', onTouchEnd, { passive: false, signal });
+      // The touchend of an element taken out of the document never reaches the window.
+      target?.addEventListener('touchend', () => (target as Node).isConnected || stop(), { passive: true, signal });
+    };
+    win.addEventListener('pointerdown', onPointerDown, { capture: true, signal });
+    win.addEventListener('touchstart', onTouchStart, { passive: true, signal });
+    win.addEventListener('touchmove', onTouchMove, { capture: true, passive: true, signal });
+    for (const type of ['pointercancel', 'touchcancel', 'contextmenu'])
+      win.addEventListener(type, stop, { capture: true, signal });
+  };
+  return { arm, disarm: () => disarm() };
 }
 
 export function installEdgeSwipe(
@@ -379,6 +482,7 @@ export function installEdgeSwipe(
   let settleTimer = 0;
   /** The sheet and scrim carrying inline paint: dragged or still settling. */
   let painted: PaintedDrawer | null = null;
+  const releaseTap = options.releaseTap === false ? null : createReleaseTap(win);
 
   const paint = (current: BoundDrag, position: number, animate: boolean): void => {
     painted = paintDrawer(current, position, animate);
@@ -522,6 +626,7 @@ export function installEdgeSwipe(
     if (!current || !touch) return;
     release();
     if (!current.locked || !isBound(current)) return;
+    releaseTap?.arm(event);
     // The release is a sample too: a finger held still has no speed left.
     pushSample(current.samples, touch.clientX, now());
     const speed = velocityOf(current.samples) * sign(current.drawer);
@@ -534,7 +639,9 @@ export function installEdgeSwipe(
   };
   // Locked or backgrounded mid-drag, a page may get no touch end at all.
   const onVisibility = (): void => {
-    if (doc.visibilityState === 'hidden') abandon();
+    if (doc.visibilityState !== 'hidden') return;
+    abandon();
+    releaseTap?.disarm();
   };
 
   // WebKit may send a detached node's touch events to the document element
@@ -561,6 +668,7 @@ export function installEdgeSwipe(
     doc.removeEventListener('visibilitychange', onVisibility);
     win.clearTimeout(settleTimer);
     release();
+    releaseTap?.disarm();
     clearLivePaint();
     doc.removeEventListener('touchstart', onDown as EventListener, DRAG_OPTIONS);
     for (const [type, listener] of dragListeners) doc.removeEventListener(type, listener, DRAG_OPTIONS);

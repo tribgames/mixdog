@@ -40,9 +40,10 @@ export function useEdgeSwipeDrawers(state: SidebarSwipeState): void {
         element: dock,
       },
     ];
+    const ios = isIOSWebSurface();
     // A Safari tab swipes back/forward from the screen edge itself; an installed
     // app has no such gesture.
-    const edgeInset = isIOSWebSurface() && !isInstalledWebAppSurface() ? IOS_TAB_EDGE_INSET_PX : 0;
-    return installEdgeSwipe(window, drawers, { edgeInset });
+    const edgeInset = ios && !isInstalledWebAppSurface() ? IOS_TAB_EDGE_INSET_PX : 0;
+    return installEdgeSwipe(window, drawers, { edgeInset, releaseTap: !ios });
   }, []);
 }

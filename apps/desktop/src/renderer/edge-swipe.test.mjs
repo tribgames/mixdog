@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { installEdgeSwipe, installKeyboardFlick, SHEET_BACK_EVENT } from './touch-gestures.ts';
 
-function setup(edgeInset = 0) {
+function setup(edgeInset = 0, options = {}) {
   const dom = new JSDOM(
     '<div id="page"><pre id="code" style="overflow-x:auto">code</pre><div class="xterm" id="term">t</div><p id="text">hi</p></div>' +
       '<div id="frame"></div><div id="scrim"></div><div id="dock"></div>',
@@ -42,7 +43,7 @@ function setup(edgeInset = 0) {
     },
   ];
   let clock = 0;
-  const dispose = installEdgeSwipe(win, drawers, { now: () => clock, edgeInset });
+  const dispose = installEdgeSwipe(win, drawers, { now: () => clock, edgeInset, ...options });
   const tick = (ms) => {
     clock += ms;
   };
@@ -428,6 +429,243 @@ test('a fast drag held still before release does not fling the drawer open', () 
   pointer(env.win, text, 'pointerup', 65);
   assert.deepEqual(env.calls, []);
   env.dispose();
+});
+
+// The tap after a released drag counts only the user's own events; a script cannot make one, so the browser's are
+// stood in for by dispatching through jsdom's internals with the flag set.
+const jsdomUtils = createRequire(import.meta.url)('jsdom/lib/jsdom/living/generated/utils.js');
+
+/** The drag surface, plus a button the finger is over and a clock the events carry. */
+function tapSetup(options) {
+  const env = setup(0, options);
+  const { win, doc } = env;
+  const button = doc.body.appendChild(doc.createElement('button'));
+  const clicks = [];
+  doc.addEventListener('click', (event) => clicks.push(event.target));
+  doc.elementFromPoint = () => button;
+  let at = 1000;
+  const blocking = [];
+  const add = win.addEventListener;
+  win.addEventListener = function (type, listener, options) {
+    if (type === 'touchend' && options?.passive === false) blocking.push(options.signal);
+    return add.call(this, type, listener, options);
+  };
+  /** Sends one finger event; `prevent` runs as a handler on the target. */
+  const send = (
+    target,
+    type,
+    { x = 250, y = 100, trusted = true, prevented = false, fingers = 1, primary = true } = {}
+  ) => {
+    const event = new win.Event(type, { bubbles: true, cancelable: true });
+    const lifted = type === 'touchend' || type === 'touchcancel';
+    const touch = { identifier: 1, clientX: x, clientY: y };
+    const touches = lifted
+      ? []
+      : Array.from({ length: fingers }, (_, identifier) => ({ ...touch, identifier: identifier + 1 }));
+    const values = {
+      timeStamp: at,
+      clientX: x,
+      clientY: y,
+      pointerType: 'touch',
+      isPrimary: primary,
+      touches,
+      changedTouches: [touch],
+    };
+    for (const [name, value] of Object.entries(values)) Object.defineProperty(event, name, { value });
+    if (prevented) target.addEventListener(type, (sent) => sent.preventDefault(), { once: true });
+    const impl = jsdomUtils.implForWrapper(event);
+    if (!trusted) target.dispatchEvent(event);
+    else {
+      impl.isTrusted = true;
+      jsdomUtils.implForWrapper(target)._dispatch(impl);
+    }
+    return event;
+  };
+  const swipe = (target, from, to, trusted = true) => {
+    send(target, 'touchstart', { x: from, trusted });
+    for (let step = 1; step <= 4; step += 1) {
+      env.tick(20);
+      send(target, 'touchmove', { x: from + ((to - from) * step) / 4, trusted });
+    }
+    send(target, 'touchend', { x: to, trusted });
+  };
+  /** A whole touch on `target`; `during` runs while the finger rests. Returns its touchend. */
+  const tap = (target = button, { down, start, end, held = 60, during } = {}) => {
+    send(target, 'pointerdown', down);
+    send(target, 'touchstart', start);
+    during?.();
+    at += held;
+    return send(target, 'touchend', end);
+  };
+  return {
+    ...env,
+    button,
+    clicks,
+    send,
+    swipe,
+    tap,
+    pass: (ms) => {
+      at += ms;
+    },
+    blocking: () => blocking.filter((signal) => !signal?.aborted).length,
+    text: doc.getElementById('text'),
+  };
+}
+
+test('the one tap after a released drag, on either side, is clicked on its control; the next is the browser’s', () => {
+  for (const [name, from, to, open] of [
+    ['left opened', 5, 205, {}],
+    ['left closed', 250, 50, { left: true }],
+    ['right opened', 700, 300, {}],
+    ['right closed', 300, 700, { right: true }],
+  ]) {
+    const env = tapSetup();
+    Object.assign(env.state, open);
+    env.swipe(env.text, from, to);
+    assert.equal(env.calls.length, 1, name);
+    assert.deepEqual(env.clicks, [], `${name}: the drag clicks nothing`);
+    assert.equal(env.tap().defaultPrevented, true, `${name}: the browser cannot click too`);
+    assert.deepEqual(env.clicks, [env.button], name);
+    assert.equal(env.tap().defaultPrevented, false, `${name}: a double tap's second`);
+    assert.equal(env.clicks.length, 1, name);
+    assert.equal(env.blocking(), 0, name);
+    env.dispose();
+  }
+});
+
+test('a touch that is anything but a plain tap is left alone, and ends the wait', () => {
+  const cases = {
+    'a script’s press': (env) => env.tap(env.button, { down: { trusted: false } }),
+    'a script’s touchstart': (env) => env.tap(env.button, { start: { trusted: false } }),
+    'a script’s touchend': (env) => env.tap(env.button, { end: { trusted: false } }),
+    'a handled pointerdown': (env) => env.tap(env.button, { down: { prevented: true } }),
+    'a handled touchstart': (env) => env.tap(env.button, { start: { prevented: true } }),
+    'a handled touchend': (env) => env.tap(env.button, { end: { prevented: true } }),
+    'a drag': (env) => env.tap(env.button, { during: () => env.send(env.button, 'touchmove', { y: 140 }) }),
+    'a flick seen only at its end': (env) => env.tap(env.button, { end: { y: 140 } }),
+    'a cancelled pointer': (env) => env.tap(env.button, { during: () => env.send(env.button, 'pointercancel') }),
+    'a cancelled touch': (env) => env.tap(env.button, { during: () => env.send(env.button, 'touchcancel') }),
+    'a second finger': (env) =>
+      env.tap(env.button, { during: () => env.send(env.button, 'pointerdown', { primary: false }) }),
+    'two fingers at once': (env) => env.tap(env.button, { start: { fingers: 2 } }),
+    'a long press': (env) => env.tap(env.button, { held: 500 }),
+    'a context menu': (env) =>
+      env.tap(env.button, {
+        during: () => env.button.dispatchEvent(new env.win.Event('contextmenu', { bubbles: true })),
+      }),
+    'a text selection': (env) =>
+      env.tap(env.button, { during: () => env.win.getSelection().selectAllChildren(env.text) }),
+    'a disabled control': (env) => {
+      env.button.disabled = true;
+      const end = env.tap();
+      env.button.disabled = false;
+      return end;
+    },
+    'a control that needs a trusted click': (env) => {
+      env.button.setAttribute('data-trusted-click', '');
+      const end = env.tap();
+      env.button.removeAttribute('data-trusted-click');
+      return end;
+    },
+    'a tap once no fling can run': (env) => {
+      env.pass(2601);
+      return env.tap();
+    },
+  };
+  for (const [name, touch] of Object.entries(cases)) {
+    const env = tapSetup();
+    env.swipe(env.text, 5, 205);
+    const end = touch(env);
+    assert.equal(end.defaultPrevented, name === 'a handled touchend', `${name}: not cancelled here`);
+    env.win.getSelection().removeAllRanges();
+    assert.equal(env.blocking(), 0, `${name}: no blocking listener stays`);
+    assert.equal(env.tap().defaultPrevented, false, `${name}: the next tap is the browser’s`);
+    assert.deepEqual(env.clicks, [], name);
+    env.dispose();
+  }
+});
+
+test('an engine that runs no fling keeps the tap after our drag', () => {
+  const env = tapSetup({ releaseTap: false });
+  env.swipe(env.text, 5, 205);
+  assert.deepEqual(env.calls, ['left:true']);
+  assert.equal(env.tap(env.button, { during: () => assert.equal(env.blocking(), 0) }).defaultPrevented, false);
+  assert.deepEqual(env.clicks, []);
+  env.dispose();
+});
+
+test('only the pressed control is clicked, never what is under the finger instead of it', () => {
+  const cases = {
+    'moved away, or something slid or mounted over it': (env, other) => (env.doc.elementFromPoint = () => other),
+    'taken out of the document': (env) => env.button.remove(),
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const env = tapSetup();
+    const other = env.doc.body.appendChild(env.doc.createElement('button'));
+    env.swipe(env.text, 5, 205);
+    env.tap(env.button, { during: () => change(env, other) });
+    assert.deepEqual(env.clicks, [], name);
+    assert.equal(env.blocking(), 0, name);
+    env.dispose();
+  }
+});
+
+test('a drag that is not ours, or a script’s, leaves the tap after it alone', () => {
+  for (const [name, drag] of Object.entries({
+    'in a code block': (env) => env.swipe(env.doc.getElementById('code'), 5, 205),
+    'against the open sheet': (env) => {
+      env.state.right = true;
+      env.swipe(env.text, 700, 300);
+    },
+    vertical: (env) => {
+      env.send(env.text, 'touchstart', { x: 5 });
+      env.send(env.text, 'touchmove', { x: 8, y: 300 });
+      env.send(env.text, 'touchend', { x: 8, y: 300 });
+    },
+    'a script’s': (env) => env.swipe(env.text, 5, 205, false),
+  })) {
+    const env = tapSetup();
+    drag(env);
+    assert.equal(env.tap().defaultPrevented, false, name);
+    assert.deepEqual(env.clicks, [], name);
+    env.dispose();
+  }
+});
+
+test('the tap toggles a checkbox or its label once, and only focuses a field the browser must finish', () => {
+  const tapped = (html, press = (root) => root.firstElementChild) => {
+    const env = tapSetup();
+    const root = env.doc.body.appendChild(env.doc.createElement('div'));
+    root.innerHTML = html;
+    const target = press(root);
+    env.doc.elementFromPoint = () => target;
+    env.swipe(env.text, 5, 205);
+    const end = env.tap(target);
+    const result = {
+      cancelled: end.defaultPrevented,
+      field: root.querySelector('input, select, textarea'),
+      doc: env.doc,
+    };
+    env.dispose();
+    return result;
+  };
+  for (const html of [
+    '<input type="checkbox">',
+    '<label>Name <input type="checkbox"></label>',
+    '<input type="radio">',
+  ]) {
+    const { cancelled, field } = tapped(html);
+    assert.deepEqual([cancelled, field.checked], [true, true], html);
+  }
+  for (const html of [
+    '<select><option>a</option></select>',
+    '<input>',
+    '<textarea></textarea>',
+    '<label>Name <input></label>',
+  ]) {
+    const { cancelled, field, doc } = tapped(html);
+    assert.deepEqual([cancelled, doc.activeElement === field], [false, true], html);
+  }
 });
 
 // Source-text on purpose: jsdom's getComputedStyle does not expose `touch-action` at all (even a rule that sets it
