@@ -1786,7 +1786,11 @@ impl AnthropicAdapter {
         if self.engine.is_some() {
             return false;
         }
-        let Some(feature) = claude_floors::rejection(status, text) else { return false };
+        let Some(mut feature) = claude_floors::rejection(status, text) else { return false };
+        // The refusal names the display alike whatever was asked of it: one that asked for no updates was refused the display.
+        if feature == Feature::ProgressUpdates && !super::betas::sent_display_updates(&super::codec::beta_names(wire)) {
+            feature = Feature::ThinkingDisplay;
+        }
         // A 400 can name `output_config` or the beta for another reason: only a request that carried an effort update
         // was refused one. Any other surfaces as it is, and the model keeps its updates.
         if feature == Feature::EffortUpdates
@@ -1881,7 +1885,8 @@ impl AnthropicAdapter {
         })?;
         // The turn's replay is owned as the streamed turn's is (the wire's owner, `createProviderReplay('anthropic', …)`,
         // anthropic-request-utils.mjs:552), so the next request of the same route reads it back.
-        Ok(Box::new(AnthropicStream::ready(super::nonstream::events(self.codec.owner(), &request.model, &message)).with_tail(tail)))
+        let relays_updates = super::betas::sent_display_updates(&super::codec::beta_names(&wire));
+        Ok(Box::new(AnthropicStream::ready(super::nonstream::events(self.codec.owner(), &request.model, &message, relays_updates)).with_tail(tail)))
     }
 
     /// Asks the session's cache owner to admit one write of `admit.request`, whose body has the cache layout

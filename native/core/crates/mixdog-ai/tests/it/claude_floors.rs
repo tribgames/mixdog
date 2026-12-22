@@ -70,11 +70,17 @@ fn progress_updates_start_at_five_five_for_opus_and_sonnet_and_earlier_for_the_n
     for (id, on) in [
         ("claude-opus-5-4", false),
         ("claude-opus-5-5", true),
+        ("claude-opus-5-6", true),
         ("claude-sonnet-6", true),
         ("claude-sonnet-5", false),
+        ("claude-sonnet-5-5", true),
+        ("claude-sonnet-5-6", true),
         ("claude-fable-5", true),
+        ("claude-fable-5-1", true),
+        ("claude-fable-5-2", true),
         ("claude-mythos-5", false),
         ("claude-mythos-5-1", true),
+        ("claude-mythos-5-2", true),
         ("claude-haiku-9", false),
     ] {
         assert_eq!(emits_progress_updates(id), on, "{id}");

@@ -1,4 +1,4 @@
-use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
+use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor, ModelCaps};
 use mixdog_core_api::domain::provider::{Exposure, ProviderReplay, TransportFault};
 
 use super::*;
@@ -170,6 +170,7 @@ async fn start_cut_turn_with_policy(
     let workspace = tempfile::tempdir().unwrap();
     let rig = Rig::new();
     let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(mixdog_core_session::session::testing::RecordTranscript::new());
     deps.runs = Arc::new(RunHostFactory::new(
         mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
         mixdog_tools::web::NativeSearchUsageSinks::new(),
@@ -193,14 +194,45 @@ async fn run_cut_turn(script: Vec<(Vec<StreamEvent>, Option<CutFault>)>) -> CutO
     settle_cut_turn(start_cut_turn(script, Vec::new()).await).await
 }
 
+/// Waits for the turn's end.
+async fn until_settled(handle: &mixdog_core_session::session::SessionHandle) {
+    eventually_on_awaiting(|| "the turn's result on the record".to_owned(), &[handle.stepped()], || handle.header_snapshot().get("lastHandoff").cloned()).await;
+    eventually_on_awaiting(|| "the turn settled".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+}
+
+/// The reply rows, cards and thinking rows among `items`, in order.
+fn shown_rows(items: &[Arc<ThreadItem>]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item.as_ref() {
+            ThreadItem::AgentMessage { text: MaybeBlob::Inline(text), .. } => Some(text.clone()),
+            ThreadItem::ToolCall { run, .. } => Some(format!("card {}", run.call_id.as_deref().unwrap_or_default())),
+            ThreadItem::Reasoning { content, .. } => Some(format!("thinking {content:?}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The rows of `turn`'s thread as a process that opens it anew shows them.
+async fn reopened_rows(turn: CutTurn) -> Vec<String> {
+    let CutTurn { rig, directory, id, .. } = turn;
+    directory.shutdown().await;
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(mixdog_core_session::session::testing::RecordTranscript::new());
+    let reopened = SessionDirectory::new(Arc::new(deps));
+    let handle = reopened.open_handle(&id, &CallContext::internal("test")).await.expect("reopen");
+    eventually_on_awaiting(|| "the reopen".to_owned(), &[handle.stepped()], || handle.recovered().then_some(())).await;
+    let rows = shown_rows(&handle.view_items());
+    reopened.shutdown().await;
+    rows
+}
+
 /// Waits for the turn's end and reads what it left.
 async fn settle_cut_turn(turn: CutTurn) -> CutOutcome {
     let CutTurn { directory, handle, provider, .. } = turn;
     let codec = anthropic_codec();
-    let handoff =
-        eventually_on_awaiting(|| "the turn's result on the record".to_owned(), &[handle.stepped()], || handle.header_snapshot().get("lastHandoff").cloned())
-            .await;
-    eventually_on_awaiting(|| "the turn settled".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+    until_settled(&handle).await;
+    let handoff = handle.header_snapshot()["lastHandoff"].clone();
     let items = handle.view_items();
     let rows = items
         .iter()
@@ -219,6 +251,127 @@ async fn settle_cut_turn(turn: CutTurn) -> CutOutcome {
     let requests = lock(&provider.requests).clone();
     directory.shutdown().await;
     CutOutcome { rows, reasoning, handoff, requests, codec }
+}
+
+/// A response whose first thinking block is reasoning (no text) and whose second is the note Claude wrote for the user before
+/// two calls, decoded as the codec decodes the answer to its own request: the note is the reply's row ahead of the cards,
+/// live and on reload, no thinking row shows, and the next request carries both blocks back as they came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_written_before_parallel_calls_is_shown_live_and_on_reload_and_goes_back_as_it_came() {
+    let note = "Reading both files.\n\n";
+    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], thinking_display_updates: true, ..ModelCaps::default() };
+    let codec = AnthropicCodec::new(Flavor::OAuth, AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))));
+    let asked = ModelRequest { model: "claude-opus-5-6".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
+    let mut decoder = codec.decoder(&asked);
+    let block = |index: u64, block: Value, deltas: &[Value]| {
+        let mut frames = vec![json!({ "type": "content_block_start", "index": index, "content_block": block })];
+        frames.extend(deltas.iter().map(|delta| json!({ "type": "content_block_delta", "index": index, "delta": delta })));
+        frames.push(json!({ "type": "content_block_stop", "index": index }));
+        frames
+    };
+    let thinking = |index: u64, text: &str, signature: &str| {
+        block(
+            index,
+            json!({ "type": "thinking", "thinking": "", "signature": "" }),
+            &[json!({ "type": "thinking_delta", "thinking": text }), json!({ "type": "signature_delta", "signature": signature })],
+        )
+    };
+    let echo = |index: u64, id: &str| {
+        let input = json!({ "type": "input_json_delta", "partial_json": format!("{{\"a\":\"{id}\"}}") });
+        block(index, json!({ "type": "tool_use", "id": id, "name": "echo", "input": {} }), &[input])
+    };
+    let frames = [
+        vec![json!({ "type": "message_start", "message": { "model": "claude-opus-5-6", "usage": { "input_tokens": 1 } } })],
+        thinking(0, "", "sig-reasoning"),
+        thinking(1, note, "sig-note"),
+        echo(2, "c1"),
+        echo(3, "c2"),
+        vec![json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }), json!({ "type": "message_stop" })],
+    ]
+    .concat();
+    let mut first: Vec<StreamEvent> =
+        frames.iter().flat_map(|frame| decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("a decodable frame")).collect();
+    first.extend(decoder.finish().expect("a whole response"));
+
+    let turn = start_cut_turn(vec![(first, None), (vec![StreamEvent::TextDelta("all done".into()), done()], None)], Vec::new()).await;
+    until_settled(&turn.handle).await;
+    let streamed = turn.rig.feeds.frames(turn.id.as_str()).iter().any(|(_, method, params)| method == "item/agentMessage/delta" && params["delta"] == note);
+    assert!(streamed, "the note streams to the clients as the reply's text does");
+    let expected = ["Reading both files.", "card c1", "card c2", "all done"];
+    assert_eq!(shown_rows(&turn.handle.view_items()), expected);
+    let requests = lock(&turn.provider.requests).clone();
+    let sent = encode_messages(&anthropic_codec(), &requests[1]);
+    let reply = sent.iter().find(|message| message["role"] == "assistant").expect("the reply goes back");
+    assert_eq!(
+        reply["content"].as_array().expect("blocks")[..2],
+        [json!({ "type": "thinking", "thinking": "", "signature": "sig-reasoning" }), json!({ "type": "thinking", "thinking": note, "signature": "sig-note" })]
+    );
+    assert_eq!(reopened_rows(turn).await, expected, "the reopened rows are the rows shown");
+}
+
+/// Waits for the turn's end: the text of the row it names as its answer.
+async fn named_answer(handle: &mixdog_core_session::session::SessionHandle) -> Option<String> {
+    let named = eventually_on_awaiting(
+        || "the turn's end".to_owned(),
+        &[handle.stepped()],
+        || {
+            handle.view_items().iter().find_map(|item| match item.as_ref() {
+                ThreadItem::TurnEnd { final_assistant_id, .. } => Some(final_assistant_id.clone()),
+                _ => None,
+            })
+        },
+    )
+    .await?;
+    handle.view_items().iter().find_map(|item| match item.as_ref() {
+        ThreadItem::AgentMessage { id, text: MaybeBlob::Inline(text), .. } if *id == named => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// The answer a room reads from the stored turn, once every save has ended; blank when the member said nothing.
+async fn room_answer(CutTurn { directory, id, .. }: &CutTurn) -> String {
+    use mixdog_core_rooms::rooms::turn_answer::{empty_finished_turn, session_final_answer};
+    directory.shutdown().await;
+    let snapshot = directory.member_snapshot(id).await.expect("the stored turn");
+    let started = json!(0);
+    let read = session_final_answer(&snapshot, &started).or_else(|| empty_finished_turn(&snapshot, &started));
+    read.unwrap_or_else(|| panic!("the turn answers the room: {snapshot}")).text
+}
+
+/// A note of a response that calls no tool stays where it was shown once the turn ends, live and on reload, as a row of its own
+/// beside the answer's, and the turn's end names the answer: the one the same response goes on to (its search ran at the
+/// provider) or gave before the note, and the next response's, streamed or read whole, when this one was cut at its token limit
+/// right after the note. A turn that only wrote notes names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_of_a_response_with_no_tool_call_stays_shown_and_is_not_the_answer() {
+    use mixdog_core_api::domain::provider::ProgressKind;
+    let note = |text: &str| StreamEvent::ProgressDelta(text.into());
+    let text = |text: &str| StreamEvent::TextDelta(text.into());
+    let searched = || StreamEvent::Progress(ProgressKind::Tool);
+    let cut_after = |text: &str| (vec![note(text), StreamEvent::Completed { stop: Some(StopReason::MaxTokens), pricing_model: None, request_ms: None }], None);
+    let cases = [
+        (
+            vec![(vec![note("Searching the docs.\n\n"), searched(), text("the answer"), done()], None)],
+            vec!["Searching the docs.", "the answer"],
+            Some("the answer"),
+        ),
+        (vec![(vec![text("the answer"), searched(), note("One more look."), done()], None)], vec!["the answer", "One more look."], Some("the answer")),
+        (vec![(vec![text("Let me look."), searched(), text("the answer"), done()], None)], vec!["Let me look.", "the answer"], Some("the answer")),
+        (vec![cut_after("Reading both files."), (vec![text("the answer"), done()], None)], vec!["Reading both files.", "the answer"], Some("the answer")),
+        (
+            vec![cut_after("Reading both files."), (vec![StreamEvent::FinalContent("the answer".into()), done()], None)],
+            vec!["Reading both files.", "the answer"],
+            Some("the answer"),
+        ),
+        (["One.", "Two.", "Three.", "Four."].map(|only| (vec![note(only), done()], None)).into(), vec!["One.", "Two.", "Three.", "Four."], None),
+    ];
+    for (script, expected, answer) in cases {
+        let turn = start_cut_turn(script, Vec::new()).await;
+        assert_eq!(named_answer(&turn.handle).await.as_deref(), answer, "the row the end names: {expected:?}");
+        assert_eq!(shown_rows(&turn.handle.view_items()), expected);
+        assert_eq!(room_answer(&turn).await, answer.unwrap_or_default(), "what a room reads: {expected:?}");
+        assert_eq!(reopened_rows(turn).await, expected, "the reopened rows are the rows shown");
+    }
 }
 
 /// A progress update shown with a signed thinking block, then a cut inside a tool call's input: the progress settles

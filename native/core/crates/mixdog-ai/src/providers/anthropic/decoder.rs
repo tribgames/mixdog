@@ -40,6 +40,13 @@ pub(super) const NATIVE_RESULT_TYPES: [&str; 7] = [
     "mcp_tool_result",
     "tool_search_tool_result",
 ];
+/// The whole text of the progress update that can end a response cut short: the API's own notice, not the model's words.
+const INTERRUPTED_UPDATE: &str = "This part of the response was interrupted before it finished.";
+
+/// Whether a progress update whose whole text is `text` is shown.
+pub(super) fn update_shows(text: &str) -> bool {
+    !matches!(text.trim_end(), "" | INTERRUPTED_UPDATE)
+}
 
 // Framing
 
@@ -306,6 +313,8 @@ pub(crate) struct AnthropicDecoder {
     text_relayed: bool,
     /// The last thing relayed was a progress update.
     update_shown_last: bool,
+    /// The open update's text while all of it so far may be [`INTERRUPTED_UPDATE`].
+    held_update: String,
     /// Metadata for message-thread confirmation over the single copy of `blocks`.
     receipt: ReceiptMeta,
 }
@@ -440,6 +449,7 @@ impl AnthropicDecoder {
             progress_index: None,
             text_relayed: false,
             update_shown_last: false,
+            held_update: String::new(),
             receipt: ReceiptMeta::default(),
         }
     }
@@ -769,6 +779,29 @@ impl AnthropicDecoder {
         self.text_relayed = true;
     }
 
+    /// `relayProgressUpdate`, the start of a block's text held back while it may still be [`INTERRUPTED_UPDATE`].
+    fn relay_update(&mut self, index: u64, piece: &str, out: &mut Vec<StreamEvent>) {
+        if self.progress_index == Some(index) {
+            return self.show_update(index, piece, out);
+        }
+        self.held_update.push_str(piece);
+        // Updates arrive with trailing line breaks.
+        if !INTERRUPTED_UPDATE.starts_with(self.held_update.trim_end()) {
+            let text = std::mem::take(&mut self.held_update);
+            self.show_update(index, &text, out);
+        }
+    }
+
+    /// An update of another block starts a paragraph of its own after what was shown.
+    fn show_update(&mut self, index: u64, text: &str, out: &mut Vec<StreamEvent>) {
+        let apart = self.progress_index != Some(index) && (self.progress_index.is_some() || self.text_relayed);
+        self.exposure.text_emitted = true;
+        self.progress_index = Some(index);
+        self.update_shown_last = true;
+        out.push(StreamEvent::ProgressDelta(format!("{}{text}", if apart { "\n\n" } else { "" })));
+        out.push(StreamEvent::Progress(ProgressKind::Text));
+    }
+
     /// `turn.contentBlockTypes.add(kind)`: first-seen order, each once.
     fn note_block_type(&mut self, kind: &str) {
         if !self.block_types.iter().any(|k| k == kind) {
@@ -814,17 +847,12 @@ impl AnthropicDecoder {
                     );
                 }
                 if !piece.is_empty() {
-                    // Emitted thinking is an exposure boundary like text: the
-                    // consumer has seen output a replay would repeat.
-                    self.exposure.text_emitted = true;
                     if self.relays_updates {
-                        // `relayProgressUpdate`: an update of another block starts a paragraph of its own after what was shown.
-                        let apart = self.progress_index != Some(index) && (self.progress_index.is_some() || self.text_relayed);
-                        self.progress_index = Some(index);
-                        self.update_shown_last = true;
-                        out.push(StreamEvent::ProgressDelta(format!("{}{piece}", if apart { "\n\n" } else { "" })));
-                        out.push(StreamEvent::Progress(ProgressKind::Text));
+                        self.relay_update(index, piece, out);
                     } else {
+                        // Emitted thinking is an exposure boundary like text: the
+                        // consumer has seen output a replay would repeat.
+                        self.exposure.text_emitted = true;
                         out.push(StreamEvent::ReasoningDelta(piece.to_owned()));
                     }
                 }
@@ -943,6 +971,12 @@ impl AnthropicDecoder {
                 out.push(StreamEvent::ServerToolBlock(block.clone()));
             }
             Some(Block::NativeResult(block)) => out.push(StreamEvent::ServerToolBlock(block.clone())),
+            Some(Block::Thinking { .. }) => {
+                let held = std::mem::take(&mut self.held_update);
+                if update_shows(&held) {
+                    self.show_update(index, &held, out);
+                }
+            }
             _ => {}
         }
     }
@@ -1201,8 +1235,9 @@ mod tests {
     }
 
     /// A request sent asking for progress updates relays its thinking text as progress updates, each block's a paragraph of
-    /// its own after what was shown, and the turn's blocks stay what the model wrote; a request that did not ask streams
-    /// the same text as reasoning.
+    /// its own after what was shown, and the turn's blocks stay what the model wrote; a reasoning block, which has no text
+    /// there, shows nothing, says the model thinks and keeps its signature. A request that did not ask streams the same text
+    /// as reasoning.
     #[test]
     fn thinking_text_of_a_request_for_progress_updates_is_relayed_as_progress_updates() {
         let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
@@ -1210,15 +1245,18 @@ mod tests {
         let frames = [
             message_start(),
             start(0, json!({ "type": "thinking", "thinking": "" })),
-            delta(0, json!({ "type": "thinking_delta", "thinking": "Reading " })),
-            delta(0, json!({ "type": "thinking_delta", "thinking": "the file." })),
-            delta(0, json!({ "type": "signature_delta", "signature": "sig-a" })),
+            delta(0, json!({ "type": "thinking_delta", "thinking": "" })),
+            delta(0, json!({ "type": "signature_delta", "signature": "sig-reasoning" })),
             start(1, json!({ "type": "thinking", "thinking": "" })),
-            delta(1, json!({ "type": "thinking_delta", "thinking": "Now the tests." })),
-            delta(1, json!({ "type": "signature_delta", "signature": "sig-b" })),
-            start(2, json!({ "type": "tool_use", "id": "t1", "name": "shell", "input": {} })),
-            delta(2, json!({ "type": "input_json_delta", "partial_json": "{}" })),
-            json!({ "type": "content_block_stop", "index": 2 }),
+            delta(1, json!({ "type": "thinking_delta", "thinking": "Reading " })),
+            delta(1, json!({ "type": "thinking_delta", "thinking": "the file." })),
+            delta(1, json!({ "type": "signature_delta", "signature": "sig-a" })),
+            start(2, json!({ "type": "thinking", "thinking": "" })),
+            delta(2, json!({ "type": "thinking_delta", "thinking": "Now the tests." })),
+            delta(2, json!({ "type": "signature_delta", "signature": "sig-b" })),
+            start(3, json!({ "type": "tool_use", "id": "t1", "name": "shell", "input": {} })),
+            delta(3, json!({ "type": "input_json_delta", "partial_json": "{}" })),
+            json!({ "type": "content_block_stop", "index": 3 }),
             json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }),
             json!({ "type": "message_stop" }),
         ];
@@ -1238,13 +1276,56 @@ mod tests {
             !relayed.iter().any(|e| matches!(e, StreamEvent::ReasoningDelta(_) | StreamEvent::TextDelta(_))),
             "an update is neither reasoning nor the reply's text"
         );
+        let first = |wanted: fn(&StreamEvent) -> bool| relayed.iter().position(wanted).expect("the event");
+        assert!(
+            first(|e| matches!(e, StreamEvent::Progress(ProgressKind::Reasoning))) < first(|e| matches!(e, StreamEvent::ProgressDelta(_))),
+            "the silent reasoning block says the model thinks"
+        );
         let replay =
             relayed.iter().find_map(|e| if let StreamEvent::ReasoningReplay(replay) = e { Some(replay.items.clone()) } else { None }).expect("the blocks");
-        assert_eq!(replay[0], json!({ "type": "thinking", "thinking": "Reading the file.", "signature": "sig-a" }));
+        assert_eq!(replay[0], json!({ "type": "thinking", "thinking": "", "signature": "sig-reasoning" }));
+        assert_eq!(replay[1], json!({ "type": "thinking", "thinking": "Reading the file.", "signature": "sig-a" }));
         let plain = run(false);
         let reasoning: Vec<&str> = plain.iter().filter_map(|e| if let StreamEvent::ReasoningDelta(text) = e { Some(text.as_str()) } else { None }).collect();
         assert_eq!(reasoning, ["Reading ", "the file.", "Now the tests."]);
         assert!(!plain.iter().any(|e| matches!(e, StreamEvent::ProgressDelta(_))));
+    }
+
+    /// A response cut short can end with an update holding the API's own notice: it is not shown as the model's words, and
+    /// goes back unchanged with the turn. An update that only starts like it is shown whole.
+    #[test]
+    fn the_notice_of_an_interrupted_response_is_replayed_but_not_shown() {
+        let run = |pieces: &[&str]| {
+            let mut frames = vec![message_start()];
+            for (index, pieces) in [(0, &["Reading the file."][..]), (1, pieces)] {
+                frames.push(json!({ "type": "content_block_start", "index": index, "content_block": { "type": "thinking", "thinking": "" } }));
+                for piece in pieces {
+                    frames.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "thinking_delta", "thinking": piece } }));
+                }
+                frames.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "signature_delta", "signature": "sig" } }));
+                frames.push(json!({ "type": "content_block_stop", "index": index }));
+            }
+            frames.push(json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" }, "usage": { "output_tokens": 1 } }));
+            frames.push(json!({ "type": "message_stop" }));
+            let mut decoder = AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-x").relaying_updates(true);
+            let (mut shown, mut replayed) = (String::new(), Value::Null);
+            for frame in &frames {
+                for event in decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("decoded") {
+                    match event {
+                        StreamEvent::ProgressDelta(text) => shown.push_str(&text),
+                        StreamEvent::ReasoningReplay(replay) => replayed = replay.items[1]["thinking"].clone(),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(replayed, pieces.concat());
+            shown
+        };
+        assert_eq!(run(&["This part of the response was interrupted before it finished."]), "Reading the file.");
+        assert_eq!(run(&["This part of the ", "response was interrupted", " before it finished.", "\n\n"]), "Reading the file.");
+        assert_eq!(run(&["\n\n"]), "Reading the file.", "an update with no words shows nothing");
+        assert_eq!(run(&["This part of the ", "code is ", "next."]), "Reading the file.\n\nThis part of the code is next.");
+        assert_eq!(run(&["This"]), "Reading the file.\n\nThis");
     }
 
     #[test]

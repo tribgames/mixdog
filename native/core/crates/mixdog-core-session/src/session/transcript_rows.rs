@@ -605,6 +605,13 @@ fn text_segments<'t>(message: &Value, content: &'t str) -> Option<Vec<(String, &
     (at == content.len() && !parts.is_empty()).then_some(parts)
 }
 
+/// The id of the row that shows the answer of the assistant record `iid`: the segment its row names (`meta.answerId`), else the
+/// record's own. `None` for a reply that showed only progress updates.
+pub(crate) fn answer_id<'m>(iid: &'m str, message: &'m Value) -> Option<&'m str> {
+    let named = message.pointer("/meta/answerId").and_then(Value::as_str);
+    named.or_else(|| message.pointer("/meta/shownText").is_none().then_some(iid))
+}
+
 /// `importedToolRuns` without the line check, which the client keeps (`ImportedToolRun`): the
 /// runs of an imported assistant message whose shape is a well-formed run list.
 fn imported_tool_runs(message: &Value) -> Option<Value> {

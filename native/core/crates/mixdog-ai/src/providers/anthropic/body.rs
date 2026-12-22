@@ -715,19 +715,15 @@ fn manual_budget(request: &ModelRequest) -> Option<u64> {
 }
 
 fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCaps) -> Option<&'static str> {
-    if !cfg.first_party || cfg.custom_endpoint || !claude_floors::enabled(claude_floors::Feature::ProgressUpdates, cfg.floors, &request.model) {
+    let takes = |feature| claude_floors::enabled(feature, cfg.floors, &request.model);
+    if !cfg.first_party || cfg.custom_endpoint || !takes(claude_floors::Feature::ThinkingDisplay) {
         return None;
     }
-    let wants_updates = request
-        .options
-        .model_parameters
-        .as_ref()
-        .and_then(|p| p.get("thinkingDisplay"))
-        .and_then(Value::as_str)
-        .is_some_and(|v| v.eq_ignore_ascii_case("updates"));
-    if wants_updates && (cfg.flavor == Flavor::OAuth || cfg.beta_headers) && caps.thinking_display_updates {
+    // Such a model writes its notes to the user as thinking blocks, which only this display tells from its reasoning.
+    if caps.thinking_display_updates && (cfg.flavor == Flavor::OAuth || cfg.beta_headers) && takes(claude_floors::Feature::ProgressUpdates) {
         return Some("updates");
     }
+    // Left out, the display means no reasoning text at all on these models.
     let supports_display = caps.thinking_display_updates || claude_floors::claude_generation(&request.model).is_some_and(|g| g >= claude_floors::DISPLAY_FLOOR);
     supports_display.then_some("summarized")
 }

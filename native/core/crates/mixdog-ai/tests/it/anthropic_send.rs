@@ -390,26 +390,64 @@ fn thinking(request: &WireRequest) -> Value {
     plain_body(request)["thinking"].clone()
 }
 
+/// A refused request for progress updates, its beta or the display's value, is asked again for the reasoning's summary, and so
+/// is every later one of that model on that route: left out, the display means no reasoning text at all.
 #[tokio::test]
-async fn a_refused_thinking_display_is_switched_off_for_the_model_and_the_request_replayed_once_without_it() {
-    let model = "claude-sonnet-5-8";
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), reply(200, OK)]);
+async fn refused_progress_updates_fall_back_to_the_reasoning_summary_for_the_model() {
+    let beta_refusal = "Unexpected value(s) `thinking-display-updates-2026-08-18` for the `anthropic-beta` header";
+    for (model, refused) in [("claude-sonnet-5-8", DISPLAY_REFUSAL), ("claude-sonnet-5-10", beta_refusal)] {
+        let endpoint = Endpoint::new([refusal(400, "invalid_request_error", refused), reply(200, OK), reply(200, OK)]);
+        let adapter = adapter(config(display_caps()), &endpoint);
+        assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
+        send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
+        let sent = endpoint.sent();
+        assert_eq!(sent.len(), 3, "{refused}");
+        assert_eq!(thinking(&sent[0]), json!({ "type": "adaptive", "display": "updates" }));
+        assert!(header(&sent[0], "anthropic-beta").unwrap().contains("thinking-display-updates"));
+        for later in &sent[1..] {
+            assert_eq!(thinking(later), json!({ "type": "adaptive", "display": "summarized" }), "{refused}");
+            assert!(!header(later, "anthropic-beta").unwrap().contains("thinking-display-updates"));
+        }
+        assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
+        assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic-oauth", model), "the other route is its own record");
+    }
+}
+
+/// A model that refuses the summary too takes no display at all: the request goes without one, and so does every later one.
+#[tokio::test]
+async fn a_refused_display_is_left_out_for_the_model() {
+    let model = "claude-sonnet-5-11";
+    let refused = || refusal(400, "invalid_request_error", DISPLAY_REFUSAL);
+    let endpoint = Endpoint::new([refused(), refused(), reply(200, OK), reply(200, OK)]);
     let adapter = adapter(config(display_caps()), &endpoint);
-    assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
-    assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
-    let sent = endpoint.sent();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(thinking(&sent[0]), json!({ "type": "adaptive", "display": "summarized" }));
-    assert!(!header(&sent[0], "anthropic-beta").unwrap().contains("thinking-display-updates"));
-    assert_eq!(thinking(&sent[1]), json!({ "type": "adaptive" }));
-    assert!(!header(&sent[1], "anthropic-beta").unwrap().contains("thinking-display-updates"));
-    assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
-    assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic-oauth", model), "the other route is its own record");
-    // The next send of the model does not offer it again.
-    endpoint.push(reply(200, OK));
+    assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect("the turn is served"), "fine");
     send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
+    let displays: Vec<Value> = endpoint.sent().iter().map(|request| thinking(request)["display"].clone()).collect();
+    assert_eq!(displays, [json!("updates"), json!("summarized"), Value::Null, Value::Null]);
+}
+
+/// Thinking text is a note only in the answer to a request that asked for progress updates: the answer to the replay a
+/// refusal leaves, and to every later request of that model, streams it as reasoning.
+#[tokio::test]
+async fn the_answers_after_a_refused_thinking_display_show_no_reasoning_as_a_note() {
+    let model = "claude-sonnet-5-9";
+    let answer = sse(&[
+        json!({"type": "message_start", "message": {"model": model, "usage": {"input_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "weighing it"}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), reply(200, &answer), reply(200, &answer)]);
+    let adapter = adapter(config(display_caps()), &endpoint);
+    for ask_again in [false, true] {
+        let events = events_of(&adapter, ask(model, "hi", RequestOptions::default())).await;
+        assert!(events.contains(&StreamEvent::ReasoningDelta("weighing it".into())), "again {ask_again}: {events:?}");
+        assert!(!events.iter().any(|e| matches!(e, StreamEvent::ProgressDelta(_))), "again {ask_again}: {events:?}");
+    }
     assert_eq!(endpoint.sent().len(), 3);
-    assert_eq!(thinking(&endpoint.sent()[2]), json!({ "type": "adaptive" }));
 }
 
 #[tokio::test]
@@ -430,14 +468,15 @@ async fn a_refused_context_management_is_replayed_once_without_it_and_without_it
 }
 
 #[tokio::test]
-async fn a_floor_refusal_is_replayed_once_per_feature_and_a_second_refusal_surfaces() {
+async fn a_floor_refusal_is_replayed_once_per_feature_and_the_next_refusal_surfaces() {
     let model = "claude-sonnet-5-7";
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), refusal(400, "invalid_request_error", DISPLAY_REFUSAL)]);
+    let refused = || refusal(400, "invalid_request_error", DISPLAY_REFUSAL);
+    let endpoint = Endpoint::new([refused(), refused(), refused()]);
     let adapter = adapter(config(display_caps()), &endpoint);
-    let err = send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect_err("the replay is refused too");
+    let err = send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect_err("the request without a display is refused too");
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
     assert_eq!(err.status, Some(400));
-    assert_eq!(endpoint.sent().len(), 2);
+    assert_eq!(endpoint.sent().len(), 3, "the updates, the summary and no display, once each");
 }
 
 #[tokio::test]
@@ -692,6 +731,73 @@ async fn a_streaming_404_is_reissued_without_streaming_and_its_fallback_block_is
             json!({"anthropicFallbacks": [{"trigger": "refusal", "originalModel": "claude-opus-5", "fallbackModel": "claude-opus-4-8", "category": "cyber"}]})
         )
     );
+}
+
+/// What a turn shows and runs, in order: its notes, its text and its calls' ids, the deltas of one run of text joined.
+fn shown(events: &[StreamEvent]) -> Vec<(&'static str, String)> {
+    let mut shown: Vec<(&str, String)> = Vec::new();
+    for event in events {
+        let (kind, text) = match event {
+            StreamEvent::ProgressDelta(text) => ("note", text),
+            StreamEvent::TextDelta(text) | StreamEvent::FinalContent(text) => ("text", text),
+            StreamEvent::ToolCallDone(call) => ("call", &call.id),
+            _ => continue,
+        };
+        match shown.last_mut().filter(|(last, _)| *last == kind && kind != "call") {
+            Some((_, run)) => run.push_str(text),
+            None => shown.push((kind, text.clone())),
+        }
+    }
+    shown
+}
+
+/// A response read whole shows its notes as the streamed one does: each block with text in its place, a paragraph of its own;
+/// an empty block and the API's notice of an interrupted response show nothing. The answer to a request that asked for no
+/// updates, a refusal's replay among them, shows none.
+#[tokio::test]
+async fn a_response_read_without_streaming_shows_the_notes_the_stream_would() {
+    let call = |id: &str| json!({"type": "tool_use", "id": id, "name": "read", "input": {}});
+    let content = [
+        think(""),
+        think("Reading both files.\n\n"),
+        call("c1"),
+        think("Then the tests."),
+        text("Both next."),
+        call("c2"),
+        think("This part of the response was interrupted before it finished.\n\n"),
+    ];
+    let whole = json!({"model": "m", "content": content, "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 1}}).to_string();
+    let mut frames = vec![json!({"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 1}}})];
+    for (index, block) in content.iter().enumerate() {
+        let (open, delta) = match block["type"].as_str().unwrap() {
+            "thinking" => {
+                (json!({"type": "thinking", "thinking": "", "signature": block["signature"]}), json!({"type": "thinking_delta", "thinking": block["thinking"]}))
+            }
+            "text" => (json!({"type": "text", "text": ""}), json!({"type": "text_delta", "text": block["text"]})),
+            _ => (block.clone(), json!({"type": "input_json_delta", "partial_json": ""})),
+        };
+        frames.push(json!({"type": "content_block_start", "index": index, "content_block": open}));
+        frames.push(json!({"type": "content_block_delta", "index": index, "delta": delta}));
+        frames.push(json!({"type": "content_block_stop", "index": index}));
+    }
+    frames.push(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}}));
+    frames.push(json!({"type": "message_stop"}));
+    let no_streaming = || refusal(404, "not_found_error", "no streaming here");
+
+    let endpoint = Endpoint::new([reply(200, &sse(&frames)), no_streaming(), reply(200, &whole)]);
+    let adapter_updates = adapter(config(display_caps()), &endpoint);
+    let streamed = events_of(&adapter_updates, ask("claude-opus-5-7", "hi", RequestOptions::default())).await;
+    let read = events_of(&adapter_updates, ask("claude-opus-5-7", "hi", RequestOptions::default())).await;
+    let expected = [("note", "Reading both files.\n\n"), ("call", "c1"), ("note", "\n\nThen the tests.\n\n"), ("text", "Both next."), ("call", "c2")];
+    let expected = expected.map(|(kind, text)| (kind, text.to_owned()));
+    assert_eq!(shown(&streamed), expected);
+    assert_eq!(shown(&read), expected);
+    let replayed = |events: &[StreamEvent]| events.iter().find_map(|e| if let StreamEvent::ReasoningReplay(r) = e { Some(r.items.clone()) } else { None });
+    assert_eq!(replayed(&read), replayed(&streamed), "the blocks go back as they came");
+
+    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), no_streaming(), reply(200, &whole)]);
+    let read = events_of(&adapter(config(display_caps()), &endpoint), ask("claude-opus-5-8", "hi", RequestOptions::default())).await;
+    assert!(!shown(&read).iter().any(|(kind, _)| *kind == "note"), "{read:?}");
 }
 
 // Replay blocks (Node `lib/anthropic-replay-blocks.mjs`)

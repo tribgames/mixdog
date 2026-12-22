@@ -525,7 +525,8 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
         &request("claude-sonnet-4-6", vec![text(Role::User, "hi")], Vec::new(), compact_opts),
     );
     assert!(compact.get("context_management").is_none());
-    // Adaptive 4.7+ defaults to summarized display; explicit thinkingDisplay="updates" opts into progress updates when supported.
+    // Adaptive 4.7+ asks for summaries; a model that writes its notes to the user as thinking blocks is asked for those, on
+    // both routes.
     let opus47 = wire(
         &codec(Flavor::ApiKey, Some(adaptive(&["low", "high", "xhigh"]))),
         &request("claude-opus-4-7", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default()),
@@ -534,10 +535,19 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
     assert!(!beta(&opus47).contains("thinking-display-updates"));
     let mut updates_caps = adaptive(&["low", "high"]);
     updates_caps.thinking_display_updates = true;
-    let updates_opts = RequestOptions { model_parameters: Some(json!({ "thinkingDisplay": "updates" })), ..RequestOptions::default() };
-    let updates = wire(&codec(Flavor::ApiKey, Some(updates_caps)), &request("claude-sonnet-5-5", vec![text(Role::User, "hi")], Vec::new(), updates_opts));
-    assert_eq!(body_of(&updates)["thinking"], json!({ "type": "adaptive", "display": "updates" }));
-    assert!(beta(&updates).contains("thinking-display-updates-2026-08-18"));
+    for flavor in [Flavor::ApiKey, Flavor::OAuth] {
+        let asked = request("claude-opus-5-6", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default());
+        let updates = wire(&codec(flavor, Some(updates_caps.clone())), &asked);
+        assert_eq!(body_of(&updates)["thinking"], json!({ "type": "adaptive", "display": "updates" }), "{flavor:?}");
+        assert!(beta(&updates).contains("thinking-display-updates-2026-08-18"), "{flavor:?}");
+    }
+    // The API refuses that display without its beta: a route that sends none does not ask for it.
+    let mut betas_off = caps_for(Some(updates_caps));
+    betas_off.disable_beta_headers = true;
+    let asked = request("claude-opus-5-6", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default());
+    let plain = wire(&AnthropicCodec::new(Flavor::ApiKey, betas_off), &asked);
+    assert_eq!(beta(&plain), "");
+    assert_ne!(body_of(&plain)["thinking"]["display"], "updates");
 }
 
 #[test]

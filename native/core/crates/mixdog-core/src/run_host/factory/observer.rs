@@ -256,12 +256,13 @@ impl PortObserver {
             let _ = self.out.send(Shown::ReasoningDone(id, text));
         }
     }
-    pub(super) fn text(&self, text: String) {
+    /// `text` is shown: the reply's own, or an `update`.
+    pub(super) fn text(&self, text: String, update: bool) {
         // An empty delta opens no segment: a segment is text shown.
         if text.is_empty() {
             return;
         }
-        let (id, opened) = lock(&self.streaming).extend(&text);
+        let (id, opened) = lock(&self.streaming).extend(&text, update);
         if opened {
             let item =
                 ThreadItem::AgentMessage { id: id.clone(), text: MaybeBlob::Inline(String::new()), imported_tool_runs: Vec::new(), meta: ItemMeta::default() };
@@ -315,6 +316,11 @@ impl RunObserver for PortObserver {
             }
             RunEvent::ProviderSendStarted => {
                 self.end_reasoning();
+                // Updates still open are of a response that left no message (cut at its token limit): the next one's text is a
+                // row of its own after them.
+                if lock(&self.streaming).updates {
+                    self.settle_text();
+                }
                 lock(&self.observed).tools = false;
                 self.sink.draft(true);
                 let index = self.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -376,6 +382,8 @@ impl RunObserver for PortObserver {
                 self.end_reasoning();
                 if self.thinking_updates.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingUpdates(false)));
+                    // The reply's own text is a row of its own after its updates: the last row of a turn is its answer.
+                    self.settle_text();
                 }
                 self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Text);
                 if !text.is_empty() {
@@ -384,7 +392,7 @@ impl RunObserver for PortObserver {
                     observed.text.push_str(&text);
                 }
                 self.sink.draft(false);
-                self.text(text);
+                self.text(text, false);
             }
             // `relayProgressUpdate`: shown as the reply's text is, in the same segment; the reply's own text does not hold it.
             // An interrupted request keeps it as text it had shown (Node relays it through the callback its interruption
@@ -400,11 +408,9 @@ impl RunObserver for PortObserver {
                     let mut observed = lock(&self.observed);
                     observed.started = true;
                     observed.text.push_str(&text);
-                    drop(observed);
-                    lock(&self.streaming).update();
                 }
                 self.sink.draft(false);
-                self.text(text);
+                self.text(text, true);
             }
             RunEvent::ReasoningDelta(text) => {
                 self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Reasoning);

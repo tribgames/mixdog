@@ -674,16 +674,17 @@ impl TranscriptSink for PortSink {
         // and the row that counts for prompt history carries its display text.
         let (row, visible, prompt) = if message.role() == Role::User { self.classify_user_row(row).await? } else { (row, true, None) };
         // The segments the reply was shown as: its row names them, so the transcript shows the same rows, live and on reload.
-        let shown = if message.role() == Role::Assistant { lock(&self.streaming).take() } else { None };
-        let (shown, mut named) = match shown {
+        let shown = if message.role() == Role::Assistant {
+            let mut streaming = lock(&self.streaming);
+            streaming.answered(&message.text());
+            streaming.take()
+        } else {
+            None
+        };
+        let (shown, named) = match shown {
             Some((iid, named)) => (Some(iid), named),
             None => (None, serde_json::Map::new()),
         };
-        // A reply that ends the turn is its own text (Node's final row is `content`): the updates shown ahead of a tool call
-        // stay with that call's row, the ones ahead of the answer go as the answer lands.
-        if message.message.tool_calls.is_empty() {
-            named.swap_remove("shownText");
-        }
         let mut row = row;
         with_shown(&mut row, named);
         let held = Arc::new(message.clone());

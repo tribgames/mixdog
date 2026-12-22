@@ -223,31 +223,35 @@ fn display_caps() -> ModelCaps {
 }
 
 #[tokio::test]
-async fn a_refused_thinking_display_is_replayed_once_without_it_and_remembered_for_this_route_only() {
+async fn refused_progress_updates_fall_back_to_the_reasoning_summary_for_this_route_only() {
     let model = "claude-sonnet-5-6";
     let refused = refusal_body("invalid_request_error", "thinking.adaptive.display: Extra inputs are not permitted");
     let (adapter, http, _store) =
         subscription(caps_config(display_caps()), vec![Scripted::body(400, &refused), Scripted::body(200, OK), Scripted::body(200, OK)]);
     assert_eq!(text_of(&adapter, ask(model, RequestOptions::default())).await.unwrap(), "fine");
+    text_of(&adapter, ask(model, RequestOptions::default())).await.unwrap();
     let sent = http.sent();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(body_of(&sent[0])["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
-    assert!(!find(&sent[0].headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
-    assert_eq!(body_of(&sent[1])["thinking"], json!({ "type": "adaptive" }));
-    assert!(!find(&sent[1].headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
+    assert_eq!(sent.len(), 3, "the next send does not offer them again");
+    assert_eq!(body_of(&sent[0])["thinking"], json!({ "type": "adaptive", "display": "updates" }));
+    assert!(find(&sent[0].headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
+    for later in &sent[1..] {
+        assert_eq!(body_of(later)["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+        assert!(!find(&later.headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
+    }
     assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic-oauth", model));
     assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
-    text_of(&adapter, ask(model, RequestOptions::default())).await.unwrap();
-    assert_eq!(body_of(&http.sent()[2])["thinking"], json!({ "type": "adaptive" }), "the next send does not offer it again");
 }
 
+/// The updates, the summary and no display are each asked for once; the refusal of the last one surfaces.
 #[tokio::test]
-async fn a_second_floor_refusal_of_the_same_feature_surfaces_on_the_subscription_route() {
+async fn a_floor_refusal_after_its_replays_surfaces_on_the_subscription_route() {
     let refused = refusal_body("invalid_request_error", "thinking.adaptive.display: Extra inputs are not permitted");
-    let (adapter, http, _store) = subscription(caps_config(display_caps()), vec![Scripted::body(400, &refused), Scripted::body(400, &refused)]);
-    let err = adapter.attempt(ask("claude-sonnet-5-7", RequestOptions::default())).await.err().expect("refused twice");
+    let (adapter, http, _store) =
+        subscription(caps_config(display_caps()), vec![Scripted::body(400, &refused), Scripted::body(400, &refused), Scripted::body(400, &refused)]);
+    let err = adapter.attempt(ask("claude-sonnet-5-7", RequestOptions::default())).await.err().expect("refused each time");
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
-    assert_eq!(http.sent().len(), 2);
+    let displays: Vec<Value> = http.sent().iter().map(|request| body_of(request)["thinking"]["display"].clone()).collect();
+    assert_eq!(displays, [json!("updates"), json!("summarized"), Value::Null]);
 }
 
 #[tokio::test]

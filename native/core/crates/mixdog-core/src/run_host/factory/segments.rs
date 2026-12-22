@@ -17,18 +17,16 @@ pub(crate) struct Segments {
     pub(super) shown: String,
     /// A progress update is part of what was shown: the response's own text is then not what its segments cut.
     pub(super) updates: bool,
+    /// The segment that last took text of the response's own: the answer's row, when the response is the turn's last.
+    pub(super) answer: Option<ItemId>,
 }
 
 impl Segments {
-    /// What streams next is a progress update: shown where the text is, no part of the response's text.
-    pub(super) fn update(&mut self) {
-        self.updates = true;
-    }
-
-    /// `text` streams: into the open segment, else a new one. The segment's id, and whether it opened now.
-    pub(super) fn extend(&mut self, text: &str) -> (ItemId, bool) {
+    /// `text` streams: into the open segment, else a new one. The segment's id, and whether it opened now. An `update` is a
+    /// progress update: shown where the text is, no part of the response's text.
+    pub(super) fn extend(&mut self, text: &str, update: bool) -> (ItemId, bool) {
         self.shown.push_str(text);
-        match &mut self.open {
+        let (id, opened) = match &mut self.open {
             Some((id, len, _)) => {
                 *len += text.len();
                 (id.clone(), false)
@@ -38,6 +36,24 @@ impl Segments {
                 self.open = Some((id.clone(), text.len(), self.calls));
                 (id, true)
             }
+        };
+        if update {
+            self.updates = true;
+        } else if !text.trim().is_empty() {
+            self.answer = Some(id.clone());
+        }
+        (id, opened)
+    }
+
+    /// The response's message holds `content`. One read whole streamed none of it: after updates it is a segment of its own,
+    /// ahead of the calls as a whole text's row is.
+    pub(super) fn answered(&mut self, content: &str) {
+        if self.updates && self.answer.is_none() && !content.trim().is_empty() {
+            self.close();
+            let id = new_item_id();
+            self.shown.push_str(content);
+            self.closed.push((id.clone(), content.len(), 0));
+            self.answer = Some(id);
         }
     }
 
@@ -62,6 +78,7 @@ impl Segments {
         self.calls = 0;
         let shown = std::mem::take(&mut self.shown);
         self.updates = false;
+        self.answer = None;
         let mut offset: usize = 0;
         all.into_iter()
             .map(|(id, len, _)| {
@@ -77,17 +94,21 @@ impl Segments {
     /// `meta` names of the showing, which the transcript reads back to show the same rows. `segments` when the text was not
     /// shown whole before the calls, as more than one or after a call (`[{id, len, after}]`, `len` in bytes of the shown
     /// text, `after` the tool calls before it), and `shownText` when progress updates were shown among it: the text shown,
-    /// which the message's own text then is not.
+    /// which the message's own text then is not. `answerId`, when that row is not just the response's own text: the segment
+    /// its answer is (none: only updates were shown).
     pub(super) fn take(&mut self) -> Option<(ItemId, serde_json::Map<String, Value>)> {
         let mut all = std::mem::take(&mut self.closed);
         all.extend(self.open.take());
         self.calls = 0;
-        let (shown, updates) = (std::mem::take(&mut self.shown), std::mem::take(&mut self.updates));
+        let (shown, updates, answer) = (std::mem::take(&mut self.shown), std::mem::take(&mut self.updates), self.answer.take());
         let first = all.first()?.0.clone();
         let mut named = serde_json::Map::new();
         if all.len() > 1 || all[0].2 > 0 {
             named
                 .insert("segments".into(), Value::Array(all.iter().map(|(id, len, after)| json!({ "id": id.as_str(), "len": len, "after": after })).collect()));
+        }
+        if let Some(answer) = answer.filter(|answer| updates || *answer != first) {
+            named.insert("answerId".into(), json!(answer.as_str()));
         }
         if updates {
             named.insert("shownText".into(), Value::String(shown));

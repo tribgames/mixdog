@@ -111,6 +111,9 @@ pub fn threads_support_model(model: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     ProgressUpdates,
+    /// `thinking.display` itself: switched off when a request for the summary is refused the field, never by [`rejection`],
+    /// which names the updates for it.
+    ThinkingDisplay,
     TurnScopedSystem,
     /// Switched off by the threads' own rejection classifier (`anthropic-message-threads.mjs` `disableModel`), never
     /// by [`rejection`].
@@ -126,6 +129,7 @@ impl Feature {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ProgressUpdates => "progressUpdates",
+            Self::ThinkingDisplay => "thinkingDisplay",
             Self::TurnScopedSystem => "turnScopedSystem",
             Self::MessageThreads => "messageThreads",
             Self::EffortUpdates => "effortUpdates",
