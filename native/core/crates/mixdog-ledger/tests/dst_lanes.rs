@@ -41,7 +41,7 @@ async fn lane_jobs_read_the_pinned_zone() {
     ] {
         writer.record_queued(record(id, ts, day)).await.unwrap();
     }
-    writer.settle_writes().await.unwrap();
+    writer.settle_writes().await;
 
     let reader = UsageReader::new(&path, tokens.interactive_io, tokens.maintenance_io);
     let mut query = RollupQuery::days("2026-03-08", "2026-03-08");

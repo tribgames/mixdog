@@ -278,7 +278,7 @@ async fn deliver_queues_the_report_the_payload_names_and_surfaces_a_failure() {
     let (h, ..) = host(Arc::clone(&home), Sessions::default(), Arc::default());
     let payload = json!({
         "runId": "task-1_a1_end", "taskSessionId": "task-1", "title": "T", "status": "completed", "text": "answer", "target": "session",
-        "hop": 2, "watchId": "w1", "progressRunId": "task-1_progress_a1", "from": "room:x", "files": [{"path": "a"}], "omitted": 3,
+        "hop": 2, "watchId": "w1", "from": "room:x", "files": [{"path": "a"}], "omitted": 3,
     });
     assert!(h.deliver("agent-1", payload.clone()).await.unwrap());
     assert!(!h.deliver("agent-1", payload).await.unwrap(), "the report consumed its watch");
@@ -289,7 +289,7 @@ async fn deliver_queues_the_report_the_payload_names_and_surfaces_a_failure() {
         ("task-1_a1_end", "task-1", "completed", "answer")
     );
     assert_eq!((report.target.as_deref(), report.hop, report.omitted, report.watch_id.as_str()), (Some("session"), 2.0, 3.0, "w1"));
-    assert_eq!((report.files.len(), report.progress_run_id.as_str(), report.from.as_str()), (1, "task-1_progress_a1", "room:x"));
+    assert_eq!((report.files.len(), report.from.as_str()), (1, "room:x"));
 
     let (h, ..) = host(Arc::new(Home { fail: true, ..Home::default() }), Sessions::default(), Arc::default());
     assert_eq!(h.deliver("agent-1", json!({"runId": "r"})).await.unwrap_err(), "home unavailable");
@@ -468,16 +468,8 @@ async fn a_runtime_notification_that_finishes_a_send_delivers_with_retries_and_r
         assert_eq!(reports.len(), 1);
         let (agent, report) = &reports[0];
         assert_eq!(
-            (
-                agent.as_str(),
-                report.run_id.as_str(),
-                report.task_session_id.as_str(),
-                report.status.as_str(),
-                report.text.as_str(),
-                report.watch_id.as_str(),
-                report.progress_run_id.as_str(),
-            ),
-            ("mixy", "known_r1_end", "known", "completed", "all done", "r1", "known_progress_r1")
+            (agent.as_str(), report.run_id.as_str(), report.task_session_id.as_str(), report.status.as_str(), report.text.as_str(), report.watch_id.as_str()),
+            ("mixy", "known_r1_end", "known", "completed", "all done", "r1")
         );
     }
     assert!(runtime.is_closed(), "unwatched once the report is had");

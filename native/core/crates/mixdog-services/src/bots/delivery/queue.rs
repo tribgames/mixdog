@@ -338,56 +338,6 @@ fn with_dequeued(doc: &mut Doc, home: &str, run_ids: &[String], omitted: Option<
     }
 }
 
-/// The answer a progress row `run_id` carries (`_progress_<turn id>`), `""` for any other row.
-pub fn answer_key(run_id: &str) -> String {
-    run_id.find("_progress_").map_or_else(String::new, |at| run_id[at..].to_string())
-}
-
-fn answer_key_of(value: Option<&Value>) -> String {
-    match value {
-        Some(found) if truthy(found) => answer_key(&mixdog_js::value_to_string(found)),
-        _ => String::new(),
-    }
-}
-
-/// Task report `item` for `home` and the `doc` it joins, so that a final report never repeats
-/// progress update `progressRunId` that carried the same answer.
-fn without_repeated_progress(doc: &Doc, home: &str, item: &Value, posted: bool) -> (Option<Doc>, Value) {
-    let Some(progress_run_id) = item.get("progressRunId").filter(|v| truthy(v)) else { return (None, item.clone()) };
-    let mut report = item.clone();
-    if let Some(map) = report.as_object_mut() {
-        map.shift_remove("progressRunId");
-    }
-    let key = answer_key_of(Some(progress_run_id));
-    let delivered = list_of(&doc.delivered, home);
-    if posted || delivered.iter().any(|run_id| answer_key_of(Some(run_id)) == key) {
-        if let Some(map) = report.as_object_mut() {
-            map.shift_remove("text");
-            map.shift_remove("textChars");
-            map.insert("text".into(), json!(""));
-            map.insert("answerAbove".into(), json!(true));
-        }
-        return (None, report);
-    }
-    let queued = list_of(&doc.homes, home);
-    if !queued.iter().any(|row| answer_key_of(row.get("runId")) == key) {
-        return (None, report);
-    }
-    let mut out = doc.clone();
-    out.homes.insert(home.into(), Value::Array(queued.into_iter().filter(|row| answer_key_of(row.get("runId")) != key).collect()));
-    (Some(out), report)
-}
-
-/// Whether progress row `item` carries an answer `home` already holds or posted.
-fn repeats_progress(doc: &Doc, home: &str, item: &Value) -> bool {
-    let key = if str_of(item.get("status")) == "working" { answer_key_of(item.get("runId")) } else { String::new() };
-    if key.is_empty() {
-        return false;
-    }
-    let queued = list_of(&doc.homes, home);
-    queued.iter().map(|row| row.get("runId")).chain(list_of(&doc.delivered, home).iter().map(Some).collect::<Vec<_>>()).any(|id| answer_key_of(id) == key)
-}
-
 fn sends_of(value: &Value) -> Vec<Value> {
     let mut sends: Vec<Value> = Vec::new();
     if let Some(id) = value.get("sendId").filter(|v| truthy(v)) {
@@ -508,8 +458,6 @@ pub struct AddOptions {
     /// Run ids of the watches the item's report ends, dropped in the same write. The item is queued only while one of them
     /// is still stored, so it goes out once however many deliveries race for it.
     pub unwatch: Vec<String>,
-    /// The thread holds the progress update a final report names.
-    pub progress_posted: bool,
 }
 
 /// The persisted queue at one file.
@@ -754,23 +702,17 @@ impl RoutineResultQueue {
             if !options.unwatch.is_empty() && !options.unwatch.iter().any(|run_id| stored.watches.get(run_id).is_some_and(truthy)) {
                 return Ok((None, false));
             }
-            let (replaced, item) = without_repeated_progress(&stored, &home, &item, options.progress_posted);
-            let doc_changed = replaced.is_some();
-            let doc = replaced.unwrap_or_else(|| stored.clone());
-            // An answer's update or end that open sends converging on it each report: queued once
-            // (folded into the queued end), never reposted.
-            let folded = with_folded_report(&doc, &home, &item);
-            let next: Option<Doc> = if repeats_progress(&doc, &home, &item) {
-                None
-            } else if let Some(folded) = folded {
+            // An answer's end that open sends converging on it each report: queued once (folded into the queued end),
+            // never reposted.
+            let next: Option<Doc> = if let Some(folded) = with_folded_report(&stored, &home, &item) {
                 Some(folded)
             } else if item.get("roundTrip") != Some(&Value::Bool(true)) {
-                appended_items(&doc, &home, std::slice::from_ref(&item), limit, 0.0)?
+                appended_items(&stored, &home, std::slice::from_ref(&item), limit, 0.0)?
             } else {
-                counted_round_trip(&doc, &home, &item, limit, round_targets, now)?
+                counted_round_trip(&stored, &home, &item, limit, round_targets, now)?
             };
-            let base_changed = next.is_some() || doc_changed;
-            let mut base = next.unwrap_or(doc);
+            let base_changed = next.is_some();
+            let mut base = next.unwrap_or(stored);
             let watches_changed = drop_watches(&mut base, &options.unwatch);
             Ok(if base_changed || watches_changed { (Some(base), true) } else { (None, true) })
         })

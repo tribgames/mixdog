@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 use super::follow::{FINAL_POLL, FINAL_SETTLE, FinishFn, Follow, FollowArgs, FollowHost, RuntimeView};
 use super::host::{LiveWatch, TaskReportHost};
 use super::rearm::{REPORT_RETRY_DELAYS, RearmHost, deliver_with_retries};
-use super::{progress_run_id, turn_report_run_id};
+use super::turn_report_run_id;
 use crate::bots::delivery::queue::WatchError;
 use crate::memory::cycles::requests::{spawn_work, wait};
 
@@ -535,9 +535,6 @@ impl SendTurn {
         }
         if status != "blocked" {
             payload.insert("watchId".into(), json!(self.id));
-            if !answer_id.is_empty() {
-                payload.insert("progressRunId".into(), json!(progress_run_id(session, answer_id)));
-            }
             if !origin.text_only {
                 payload.extend(self.host().artifact_fields(session, &self.turn_id()).await);
             }

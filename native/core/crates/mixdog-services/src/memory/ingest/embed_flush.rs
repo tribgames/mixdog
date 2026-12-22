@@ -466,12 +466,9 @@ impl RawEmbedFlush {
                 }
                 Err(RowFailure::Text(error)) => {
                     mixdog_rt::memory_stderr!("[embed] raw row {id} failed: {error}");
-                    if self.failed_once.lock().expect("failed rows").contains(id) {
+                    self.probe_model().await?;
+                    if !self.failed_once.lock().expect("failed rows").insert(*id) {
                         done.refused.push(*id);
-                    }
-                    if !last {
-                        self.probe_model().await?;
-                        self.failed_once.lock().expect("failed rows").insert(*id);
                     }
                 }
             }

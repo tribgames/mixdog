@@ -320,7 +320,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         Arc::new(mixdog_core_session::session::delivered::DeliveredCompletions::new(rig.clock.clone())),
     ));
     let shells = Arc::new(Shells::default());
-    let host = TaskReportHost::new(
+    let host = TaskReportHost::with_live(
         homes.clone(),
         Arc::new(mixdog_core::run_host::task_report_store::DirectoryReportSessions {
             directory: directory.clone(),
@@ -333,6 +333,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         shells.clone(),
         Arc::new(mixdog_services::task_reports::host::BotWork::new(Arc::new(|_: &str| {}))),
         Arc::new(mixdog_services::bots::delivery::env::SleepRetry),
+        Arc::default(),
     );
     let turns = Arc::new(Turns::default());
     let reports = host.clone();

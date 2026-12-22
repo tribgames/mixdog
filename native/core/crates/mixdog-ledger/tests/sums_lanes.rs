@@ -110,7 +110,7 @@ async fn queued_writes_commit_while_a_large_session_is_summed() {
     writer.record_queued(record(10_000, "big")).await.unwrap();
     writer.record_queued(record(10_001, "empty")).await.unwrap();
     writer.record_queued(record(10_002, "tail")).await.unwrap();
-    writer.settle_writes().await.unwrap();
+    writer.settle_writes().await;
     let check = Connection::open(&path).unwrap();
     assert!(!sums_complete(&check).unwrap(), "the batch is still being summed");
     let events: i64 = check.query_row("SELECT COUNT(*) FROM usage_events", [], |r| r.get(0)).unwrap();

@@ -94,7 +94,7 @@ async fn the_statistics_entry_is_published_when_the_ledger_opens_and_again_with_
         .into_iter()
         .map(|record| ledger.writer.record_queued(serde_json::from_value(record).expect("a usage record")))
         .collect();
-    ledger.writer.settle_writes().await.expect("settled");
+    ledger.writer.settle_writes().await;
     for outcome in queued {
         outcome.await.expect("recorded");
     }

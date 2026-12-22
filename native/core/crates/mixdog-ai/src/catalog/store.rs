@@ -761,6 +761,28 @@ mod tests {
         assert_eq!(listed_ids(&catalog), ["claude-opus-5-5", "claude-opus-5-6"]);
     }
 
+    /// The age a claim waits out is the previous account's: the new account's aged roster is asked again by its first read. A
+    /// provider that fails then is asked no sooner than any other.
+    #[tokio::test(start_paused = true)]
+    async fn an_account_change_revalidates_the_new_accounts_aged_roster_at_once() {
+        let r = listed_once().await;
+        r.clock.fetch_add(REVALIDATE_AFTER_MS, Ordering::SeqCst);
+        assert_eq!(r.catalog.claim_revalidation(&r.sources).len(), 1);
+
+        r.catalog.invalidate_accounts();
+        let aged = r.clock.load(Ordering::SeqCst) - REVALIDATE_AFTER_MS;
+        let sources = [r.sources[0].clone().with_saved_roster(vec![ModelRecord::new("anthropic".into(), "claude-opus-5-6")], aged)];
+        r.catalog.refresh(&sources).await;
+        assert_eq!(r.calls.load(Ordering::SeqCst), 1, "the new account's saved roster answered");
+        r.fail.store(true, Ordering::SeqCst);
+        let claimed = r.catalog.claim_revalidation(&sources);
+        assert_eq!(claimed.len(), 1, "the previous account's claim does not put it off");
+        assert!(!r.catalog.revalidate(&claimed).await);
+        assert_eq!(r.calls.load(Ordering::SeqCst), 2);
+        r.clock.fetch_add(REVALIDATE_AFTER_MS - 1, Ordering::SeqCst);
+        assert!(r.catalog.claim_revalidation(&sources).is_empty(), "the failed provider waits out the age");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_aged_catalog_is_revalidated_once_in_the_background_and_the_new_model_lands() {
         let r = listed_once().await;
@@ -1181,6 +1203,8 @@ impl ProviderCatalog {
         // The statuses, and the reasons they carry, belonged to the previous account too (`clearProviderCatalogFailures`).
         let generation = self.current.load().generation + 1;
         self.current.store(Arc::new(CatalogSnapshot { generation, models: CatalogModels::default(), status: BTreeMap::new() }));
+        // After the statuses are gone: a claim still reading the previous account's sets this before it is cleared.
+        *self.revalidated.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// One bounded, single-flight listing (`boundedProviderCatalogOp`). The
@@ -1322,8 +1346,8 @@ impl ProviderCatalog {
 
     /// Claims the providers of `sources` that answered and whose rows were fetched [`REVALIDATE_AFTER_MS`] ago or longer (a
     /// roster read from disk keeps the time it was fetched), to be asked again in the background; a claim is followed by no
-    /// other for that long. A provider revalidated on open, or one still failing (its retry is [`Self::claim_overdue`]'s),
-    /// is not claimed.
+    /// other for that long, unless the account changed. A provider revalidated on open, or one still failing (its retry is
+    /// [`Self::claim_overdue`]'s), is not claimed.
     pub fn claim_revalidation(&self, sources: &[ModelSource]) -> Vec<ModelSource> {
         let now = (self.now_ms)();
         let aged = |at: u64| now.saturating_sub(at) >= REVALIDATE_AFTER_MS;

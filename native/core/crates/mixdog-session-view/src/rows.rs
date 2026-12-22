@@ -19,6 +19,7 @@ use mixdog_js::slice_utf16;
 use mixdog_js::to_number;
 use mixdog_js::utf16_len;
 use mixdog_js::value_to_string;
+use mixdog_protocol::text_class::parse_task_notification;
 use mixdog_view_model::errors::err_text::PresentOptions;
 use mixdog_view_model::errors::err_text::present_error_text;
 use mixdog_view_model::results::status::aggregate_bucket_for_category;
@@ -1304,6 +1305,27 @@ fn user_message_row(item: &Value, meta: Opt) -> Option<Map<String, Value>> {
 /// The user-row sources whose text is a person's (or a routine's marker), shown as a prompt.
 const PERSON_SOURCES: [&str; 2] = ["import", "routine-trigger"];
 
+/// The card args (its tool among them) and result of the tool call a completion reports, as the card of a session that was loaded
+/// when the call ended has them: the call's own result, not the envelope around it.
+fn reported_call(envelope: &str) -> Option<(Map<String, Value>, String)> {
+    let told = parse_task_notification(envelope)?;
+    let (tool, rest) = told.summary.strip_prefix("Tool call \"")?.split_once('"')?;
+    if tool.is_empty() || !rest.starts_with(' ') {
+        return None;
+    }
+    let mut args = Map::new();
+    if !told.tag.is_empty() {
+        args.insert("tag".to_owned(), json!(told.tag));
+        args.insert("label".to_owned(), json!(told.tag));
+    }
+    if !told.error.is_empty() {
+        args.insert("error".to_owned(), json!(told.error));
+    }
+    args.insert("tool".to_owned(), json!(tool));
+    let result = [told.result, told.error].into_iter().find(|own| !own.is_empty()).unwrap_or(told.summary);
+    Some((args, result))
+}
+
 /// `completionCardFromExecution` (agent-envelope.mjs), from the typed execution record.
 fn completion_card_row(id: Opt, message_id: Opt, meta: Opt, exec: Opt, result: &str) -> Map<String, Value> {
     let surface = if text(fld(exec, "surface")).is_empty() { "task".to_owned() } else { js_to_lowercase(text(fld(exec, "surface"))) };
@@ -1315,14 +1337,19 @@ fn completion_card_row(id: Opt, message_id: Opt, meta: Opt, exec: Opt, result: &
     }
     put(&mut args, "task_id", fld(exec, "id"));
     args.insert("surface".to_owned(), json!(surface));
+    let call = (surface == "tool").then(|| reported_call(result)).flatten();
+    let (call_args, shown) = call.unwrap_or_else(|| (Map::new(), result.to_owned()));
+    args.extend(call_args);
+    let name = [surface.as_str(), text(args.get("tool"))].into_iter().find(|name| ["agent", "shell", "web_search"].contains(name)).unwrap_or("task");
+    let name = json!(name);
     let failed_status = matches!(status.as_str(), "failed" | "error" | "timeout" | "cancelled" | "canceled" | "killed");
     let mut row = Map::new();
     row.insert("kind".to_owned(), json!("tool"));
     put(&mut row, "id", id);
     put_text(&mut row, "messageId", message_id);
-    row.insert("name".to_owned(), json!(if ["agent", "shell", "web_search"].contains(&surface.as_str()) { surface.as_str() } else { "task" }));
+    row.insert("name".to_owned(), name);
     row.insert("args".to_owned(), Value::Object(args));
-    row.insert("result".to_owned(), json!(result));
+    row.insert("result".to_owned(), json!(shown));
     row.insert("rawResult".to_owned(), json!(result));
     row.insert("isError".to_owned(), json!(failed_status || js_to_lowercase(result).starts_with("error:")));
     row.insert("expanded".to_owned(), json!(false));
@@ -1734,6 +1761,40 @@ mod tests {
         let card = &rows[1].value;
         assert_eq!((&card["name"], &card["args"]["status"], &card["args"]["surface"]), (&json!("shell"), &json!("check-in"), &json!("shell")));
     }
+
+    /// The row an unloaded session keeps of a background tool call's end: the notification as it was queued.
+    fn call_ended(status: &str, text: &str) -> Value {
+        json!({
+            "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": text }],
+            "details": { "source": "task-notification", "consumedExecutionIds": ["task_call_1"] },
+            "meta": { "at": 5, "ext": { "execution": { "id": "task_call_1", "surface": "tool", "status": status } } }
+        })
+    }
+
+    #[test]
+    fn a_tool_call_that_ended_while_its_session_was_unloaded_shows_the_card_one_that_ended_while_loaded_shows() {
+        let picture = r#"{"ok":true,"status":"done","kind":"image","output":"C:/work/a.png","assetId":"a"}"#;
+        let text = envelope("task_call_1", "completed", "Tool call \"media\" completed", picture);
+        let row = &rows_of(&call_ended("completed", &text))[0].value;
+        assert_eq!(
+            json!([row["name"], row["args"], row["result"], row["rawResult"], row["isError"]]),
+            json!(["task", { "type": "result", "status": "completed", "task_id": "task_call_1", "surface": "tool", "tool": "media" }, picture, text, false])
+        );
+
+        let failure = r#"Error: {"ok":false,"error":"no"}"#;
+        let failed_text = envelope("task_call_1", "failed", "Tool call \"media\" failed", "")
+            .replace("\n</task-notification>", &format!("\n<error>{failure}</error>\n</task-notification>"));
+        let failed = &rows_of(&call_ended("failed", &failed_text))[0].value;
+        assert_eq!(
+            json!([failed["name"], failed["args"], failed["result"], failed["isError"]]),
+            json!(["task", { "type": "result", "status": "failed", "task_id": "task_call_1", "surface": "tool", "error": failure, "tool": "media" }, failure, true])
+        );
+
+        let search_text = envelope("task_call_1", "completed", "Tool call \"web_search\" completed", "hits");
+        let search = &rows_of(&call_ended("completed", &search_text))[0].value;
+        assert_eq!((&search["name"], &search["result"]), (&json!("web_search"), &json!("hits")));
+    }
+
     #[test]
     fn a_tool_call_still_running_is_its_own_card_and_reasoning_has_no_row() {
         let rows = merged(&[

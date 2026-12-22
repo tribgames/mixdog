@@ -153,7 +153,6 @@ pub fn report_of(payload: &Value) -> TaskReport {
         hop: finite(number("hop")),
         watch_id: text("watchId"),
         watch_ids: payload.get("watchIds").and_then(Value::as_array).map(|ids| ids.iter().map(mixdog_js::value_to_string).collect()).unwrap_or_default(),
-        progress_run_id: text("progressRunId"),
         from: text("from"),
     }
 }
@@ -317,17 +316,7 @@ pub struct TaskReportHost {
 }
 
 impl TaskReportHost {
-    pub fn new(
-        home: Arc<dyn HomeQueue>,
-        sessions: Arc<dyn SessionStore>,
-        agents: Arc<dyn AgentRegistry>,
-        bot_work: Arc<BotWork>,
-        timer: Arc<dyn RetryTimer>,
-    ) -> Arc<Self> {
-        Self::with_live(home, sessions, agents, bot_work, timer, Arc::default())
-    }
-
-    /// [`Self::new`] over the follows the watch store ends ([`WatchEnds`]).
+    /// `live`: the follows the watch store ends ([`WatchEnds`]).
     pub fn with_live(
         home: Arc<dyn HomeQueue>,
         sessions: Arc<dyn SessionStore>,

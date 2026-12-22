@@ -601,15 +601,13 @@ impl UsageWriter {
     }
 
     /// Resolves once every record and quota reading queued before this call is committed or
-    /// has failed (`settleWrites`). Statistics requested after a send include it. With nothing
+    /// has failed (`settleWrites`); a failure, the writer's end included, is told to the caller that
+    /// queued the write. Statistics requested after a send include it. With nothing
     /// accepted and unwritten it resolves at once, whatever the thread is doing.
-    pub fn settle_writes(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+    pub fn settle_writes(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let marks = self.inner.marks.clone();
         let mark = marks.accepted();
-        async move {
-            marks.settled(mark).await;
-            Ok(())
-        }
+        async move { marks.settled(mark).await }
     }
 
     /// `liveSince` and `importedThrough`, read behind every write queued before.

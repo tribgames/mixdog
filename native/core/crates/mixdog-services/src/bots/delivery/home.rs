@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, watch};
 
 use super::env::{DeliveryConfig, HomeAgent, HomeDirectory, HomeThreads, LiveSlot, Presence, RetryTimer, RoomRelay, ThreadSnapshot};
-use super::queue::{AddOptions, RoutineResultQueue, WatchError, answer_key};
+use super::queue::{AddOptions, RoutineResultQueue, WatchError};
 use super::rows::{
     QueuedRow, bounded_reply, delivered_row, js_str, message_id_of, posted_message, routine_omitted_message, routine_result_notice, routine_run_notice,
     routine_summary, str_of, truthy, wakes_agent,
@@ -29,7 +29,7 @@ use crate::bots::routine::RoutineKind;
 use crate::scheduler::Clock;
 
 /// Task report statuses that post a row and wake nobody.
-const QUIET_TASK_STATUSES: [&str; 3] = ["started", "blocked", "working"];
+const QUIET_TASK_STATUSES: [&str; 2] = ["started", "blocked"];
 
 /// A coding task session's report into the home of the agent that created it (`report` of
 /// `enqueueTask`).
@@ -49,8 +49,6 @@ pub struct TaskReport {
     pub watch_id: String,
     /// Every send this one turn answered; `watch_id` is the first of them.
     pub watch_ids: Vec<String>,
-    /// The progress update that carried this final report's answer, if one did.
-    pub progress_run_id: String,
     /// The session the work was sent from (a room member's own work reports to its member session).
     pub from: String,
 }
@@ -84,9 +82,6 @@ fn task_report_item(report: &TaskReport, now: i64) -> Value {
         if report.omitted > 0.0 {
             item.insert("omitted".into(), mixdog_js::json_number(report.omitted));
         }
-    }
-    if !report.progress_run_id.is_empty() {
-        item.insert("progressRunId".into(), json!(report.progress_run_id));
     }
     item.insert("roundTrip".into(), json!(!QUIET_TASK_STATUSES.contains(&report.status.as_str())));
     if report.hop > 0.0 {
@@ -253,9 +248,8 @@ impl AgentHomeDelivery {
         );
     }
 
-    /// Runs `work` as the thread's posting turn: push queued rows, save the thread, dequeue them,
-    /// and a final report's check whether its answer already went out as a progress update. No
-    /// pass ever dequeues rows another pushed but has not saved yet.
+    /// Runs `work` as the thread's posting turn: push queued rows, save the thread, dequeue them.
+    /// No pass ever dequeues rows another pushed but has not saved yet.
     pub(super) async fn posting_for<T>(&self, home: &str, work: impl Future<Output = T>) -> T {
         let gate = Arc::clone(lock(&self.posting).entry(home.to_string()).or_insert_with(|| Arc::new(Semaphore::new(1))));
         // The gate is never closed, so a refusal cannot happen; the work runs either way.
@@ -268,17 +262,6 @@ impl AgentHomeDelivery {
             gates.remove(home);
         }
         out
-    }
-
-    /// Whether progress row `run_id`, or another carrying the same answer, is in thread `home`.
-    async fn posted_in(&self, home: &str, run_id: &str) -> Result<bool, String> {
-        let Some(thread) = self.threads.load(home).await? else { return Ok(false) };
-        let key = answer_key(run_id);
-        let own = message_id_of(run_id);
-        Ok(thread.messages.iter().any(|message| {
-            let id = str_of(message.pointer("/meta/transcript/messageId"));
-            id == own || (!key.is_empty() && answer_key(id) == key)
-        }))
     }
 
     // --- intake ---
@@ -346,18 +329,7 @@ impl AgentHomeDelivery {
         }
         // A room member's own work reports to its member session, never its home.
         let target = if room_member_of_session(&report.from).is_some_and(|member| member.agent_id == agent_id) { report.from.clone() } else { home };
-        let queued = if report.progress_run_id.is_empty() {
-            self.queue.add(&target, item, AddOptions { unwatch, progress_posted: false }).await?
-        } else {
-            // Whether its answer already went out as that progress update is decided in the
-            // thread's posting turn, against the thread itself: a row being posted (or posted
-            // before a crash, not dequeued yet) counts as posted, never as still queued.
-            let add = async {
-                let posted = self.posted_in(&target, &report.progress_run_id).await?;
-                self.queue.add(&target, item, AddOptions { unwatch, progress_posted: posted }).await
-            };
-            self.posting_for(&target, add).await?
-        };
+        let queued = self.queue.add(&target, item, AddOptions { unwatch }).await?;
         if queued {
             drop(self.drain(&target));
         }

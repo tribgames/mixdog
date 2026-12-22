@@ -16,7 +16,7 @@ use super::chain::Outcome;
 use super::follow::{DAMAGED_TEXT, FINAL_POLL, FINAL_SETTLE, Follow, FollowArgs, FollowHost, GONE_TEXT, RESUME_FAILED_TEXT, RuntimeView, SessionRecord};
 use super::host::{LiveWatch, LiveWatches};
 use super::rows::ChainRows;
-use super::{progress_run_id, turn_report_run_id};
+use super::turn_report_run_id;
 use crate::bots::delivery::env::RetryTimer;
 use crate::memory::cycles::requests::spawn_work;
 use crate::memory::cycles::requests::wait;
@@ -161,9 +161,6 @@ impl Rearm {
         }
         payload.extend(self.sender_field());
         payload.insert("watchId".into(), json!(watch.run_id));
-        if !answer_id.is_empty() {
-            payload.insert("progressRunId".into(), json!(progress_run_id(session, answer_id)));
-        }
         if !(watch.text_only || text == GONE_TEXT || text == LOST_TEXT) {
             payload.extend(self.host.artifact_fields(session, &self.turn_id).await);
         }

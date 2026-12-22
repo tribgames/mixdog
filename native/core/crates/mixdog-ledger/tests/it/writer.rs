@@ -53,7 +53,7 @@ async fn queued_records_settle_in_order_once_each_and_a_bad_one_fails_alone() {
     let bad = writer.record_queued(bad);
     // A repeat of a stored id is not an error and is not counted twice.
     let repeat = writer.record_queued(record("r3", 1997, "catalog", Some(0.1)));
-    writer.settle_writes().await.unwrap();
+    writer.settle_writes().await;
 
     // Everything queued before the barrier is committed before it resolves.
     assert_eq!(query::<i64>(&path, "SELECT COUNT(*) FROM usage_events"), 20);
@@ -98,7 +98,7 @@ async fn the_refresh_reprices_only_what_changed() {
     for i in 0..3_i64 {
         writer.record_queued(record(&format!("u{i}"), 100 + i, "unpriced", None)).await.unwrap();
     }
-    ledger.writer.settle_writes().await.unwrap();
+    ledger.writer.settle_writes().await;
     let Refresh::Repaired(first) = refresher.refresh(&writer, &reader, now).await.unwrap() else {
         panic!("three unpriced records are examined");
     };
@@ -131,11 +131,11 @@ async fn a_record_written_with_an_earlier_time_after_a_check_is_repriced_by_the_
     let refresher = UsageRefresher::new(table, tokens.cpu_bulk);
 
     writer.record_queued(record("new", 500, "unpriced", None)).await.unwrap();
-    writer.settle_writes().await.unwrap();
+    writer.settle_writes().await;
     assert!(matches!(refresher.refresh(&writer, &reader, 10_000).await.unwrap(), Refresh::Repaired(_)));
 
     writer.record_queued(record("older", 50, "unpriced", None)).await.unwrap();
-    writer.settle_writes().await.unwrap();
+    writer.settle_writes().await;
     let Refresh::Repaired(report) = refresher.refresh(&writer, &reader, 10_000).await.unwrap() else {
         panic!("the older record is examined");
     };
@@ -202,7 +202,7 @@ async fn the_writer_signals_a_change_once_idle_after_a_commit() {
     writer.record_queued(first.clone()).await.unwrap();
     told.recv().await.unwrap();
     writer.record_queued(first).await.unwrap();
-    writer.settle_writes().await.unwrap();
+    writer.settle_writes().await;
     assert!(told.try_recv().is_err(), "a repeated id changes nothing");
     // A new record is.
     writer.record_queued(record("p1", 1_001, "catalog", Some(0.1))).await.unwrap();
@@ -482,7 +482,7 @@ async fn two_concurrent_refreshes_are_serialized() {
     for i in 0..3_i64 {
         rig.writer.record_queued(record(&format!("u{i}"), TS + i, "unpriced", None)).await.unwrap();
     }
-    rig.writer.settle_writes().await.unwrap();
+    rig.writer.settle_writes().await;
     let reader = rig.ledger.reader.clone();
     let (first, second) = tokio::join!(rig.refresher.refresh(&rig.writer, &reader, TS + 10_000), rig.refresher.refresh(&rig.writer, &reader, TS + 10_000),);
     let outcomes = [first.unwrap(), second.unwrap()];

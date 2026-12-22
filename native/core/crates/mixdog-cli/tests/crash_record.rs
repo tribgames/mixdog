@@ -46,12 +46,11 @@ fn terminate(pid: u32) {
     }
 }
 
-/// The binary under test, hard-linked into a folder of its own with no `js-runtime.json` beside it. The folder is removed
+/// The binary under test, laid out in a folder of its own with no `js-runtime.json` beside it. The folder is removed
 /// with the guard: a link left behind keeps every later build's old binary on disk.
 fn binary() -> (ProgramFolder, PathBuf) {
     let dir = ProgramFolder::new(&mixdog_testkit::target_tmpdir!(), "crash-record-");
-    let exe = dir.path().join("mixdogd.exe");
-    std::fs::hard_link(mixdog_testkit::bin_exe!("mixdogd"), &exe).unwrap();
+    let exe = dir.place(Path::new(&mixdog_testkit::bin_exe!("mixdogd")), "mixdogd.exe");
     (dir, exe)
 }
 

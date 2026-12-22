@@ -376,7 +376,7 @@ mod tests {
         sink.record_queued(row.clone()).await.unwrap();
         // A repeated id is not an error.
         sink.record_queued(row).await.unwrap();
-        writer.settle_writes().await.unwrap();
+        writer.settle_writes().await;
         let usage = reader.session_usage(vec!["s1".into()], vec![]).await.unwrap().to_string();
         assert!(usage.contains("\"turns\":1"), "{usage}");
     }

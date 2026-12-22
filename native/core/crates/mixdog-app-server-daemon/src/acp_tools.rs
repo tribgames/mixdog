@@ -2076,7 +2076,7 @@ mod tests {
         surface.usage(usage).await.expect("the port takes it");
         surface.closing().usage(TurnUsage { model: model(), ..TurnUsage::default() }).await.expect("the closing port takes it");
 
-        writer.settle_writes().await.expect("the rows are stored");
+        writer.settle_writes().await;
 
         assert_eq!(port.0.lock().unwrap().len(), 2, "the port is told every report");
         type Stored = (String, String, String, String, f64, f64, f64, Option<f64>, f64);
@@ -2161,7 +2161,7 @@ mod tests {
         assert_eq!(settled_cost, port.0.lock().unwrap()[0].cost);
         assert!(settled_cost.is_some(), "the priced turn's settled usage carries its cost");
         surface.usage(usage("gpt-oss-120b")).await.expect("the port takes it");
-        writer.settle_writes().await.expect("the rows are stored");
+        writer.settle_writes().await;
 
         let own = LedgerRoute { provider: quota, ..route.clone() }.row(&usage("gemini-4-neon"), at + 1, &pricing).expect("tokens").expect("a row");
         assert!(own.cost_usd.is_some(), "the provider whose quota the agent shares prices the model: {own:?}");

@@ -22,7 +22,7 @@ impl UsageLedger {
     /// `getUsageStats`: settle the queued writes, import the legacy history that is not in the
     /// ledger yet, then read; unpriced records are refreshed behind the read ([`Self::refresh_behind`]).
     pub async fn get_usage_stats(&self, options: UsageStatsOptions, clock: impl Fn() -> i64) -> Result<Value> {
-        self.writer.settle_writes().await?;
+        self.writer.settle_writes().await;
         self.refresher.import_history(&self.writer, clock()).await?;
         self.refresh_behind(clock());
         let stamp = self.writer.commit_stamp().await?;
@@ -43,19 +43,19 @@ impl UsageLedger {
 
     /// `getUsageRequests`: settle, then read one page.
     pub async fn get_usage_requests(&self, options: UsageRequestsOptions, real_now: i64) -> Result<Value> {
-        self.writer.settle_writes().await?;
+        self.writer.settle_writes().await;
         self.reader.usage_requests(options, real_now).await
     }
 
     /// `getQuotaHistory` (before the account service adds its labels): settle, then read.
     pub async fn get_quota_history(&self, options: QuotaHistoryOptions, in_use: BTreeMap<String, String>, now: i64) -> Result<Value> {
-        self.writer.settle_writes().await?;
+        self.writer.settle_writes().await;
         self.reader.quota_history(options, in_use, now).await
     }
 
     /// The totals of the sessions named, after the queued writes settle (`readSessionUsage`).
     pub async fn session_usage(&self, session_ids: Vec<String>, owner_ids: Vec<String>) -> Result<Value> {
-        self.writer.settle_writes().await?;
+        self.writer.settle_writes().await;
         self.reader.session_usage(session_ids, owner_ids).await
     }
 }

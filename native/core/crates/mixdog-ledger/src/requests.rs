@@ -173,7 +173,7 @@ pub const ROUTE_INFO_SQL: &str = "SELECT json_extract(signature,'$[0]'),json_ext
 pub const SESSION_SQL: &str = "SELECT value FROM usage_sessions WHERE id=?";
 pub const OWNER_SQL: &str = "SELECT s.value FROM usage_session_owners o JOIN usage_sessions s ON s.id=o.owner WHERE o.session=?";
 /// Every route: the models list visits all of them, so it is not a bounded read.
-pub const MODELS_ROUTES_SQL: &str = "SELECT id,json_extract(signature,'$[1]') FROM usage_routes";
+const MODELS_ROUTES_SQL: &str = "SELECT id,json_extract(signature,'$[1]') FROM usage_routes";
 
 /// One indexed probe per route: does any request of it fall in the period?
 pub fn models_probe_sql() -> String {

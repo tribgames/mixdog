@@ -891,6 +891,32 @@ async fn a_text_the_model_fails_at_costs_only_its_own_row() {
     assert_eq!(f.loads.load(Ordering::SeqCst), 2);
 }
 
+/// A text the model fails at twice is refused also where it is the last row of its flush, or the only one: no cycle waits for its vector any longer.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_text_the_model_fails_at_twice_is_refused_as_the_last_and_as_the_only_row() {
+    if !crate::tool_state::onnx_runtime_supported() {
+        return;
+    }
+    let model_id = "acme/last-text";
+    let f = fixture_for(model_id, Limits::NODE, None).await;
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 4).await;
+    db.execute("UPDATE entries SET content = 'crash' WHERE id IN (1, 4)", &[]).await.unwrap();
+    let _host = f.provider.document_demand();
+    for (ids, waiting) in [(vec![1, 2, 3], vec![1]), (vec![4], vec![4]), (vec![1, 2, 3], vec![]), (vec![4], vec![])] {
+        // The backoff grows with each crash and counts from the launch: here it is a first one's, over at once.
+        f.provider.set_restart_count(0);
+        f.provider.warmup().await.unwrap().unwrap();
+        f.provider.backdate_launch(Duration::from_secs(60));
+        assert_eq!(flush.embed_rows(&ids).await.unwrap(), waiting, "{ids:?}");
+    }
+    assert_eq!(rows_with_a_vector(&db).await, [2, 3]);
+    // Without a model nothing is said of a text, whatever it did before.
+    f.provider.set_restart_count(0);
+    f.provider.hold_launch_in_backoff();
+    assert_eq!(flush.embed_rows(&[1, 4]).await.unwrap(), [4, 1]);
+}
+
 /// A session holds one row since before the flush claims, and another from between its claim and its write: both vectors are written once it lets go.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]

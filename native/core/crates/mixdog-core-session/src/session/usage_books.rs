@@ -55,7 +55,7 @@ fn change(patch: Option<HeaderPatch>) -> Option<HeaderChange> {
 
 /// The header members the usage reports, the checks before a send and the stream's heartbeat write, with those named
 /// `contextPressure…`: what a session used and how full its window is.
-const FIGURES: [&str; 31] = [
+const FIGURES: [&str; 33] = [
     "autoCompactTokenLimit",
     "cacheTailBook",
     "compactBoundaryTokens",
@@ -86,6 +86,8 @@ const FIGURES: [&str; 31] = [
     "totalToolCalls",
     "totalUncachedInputTokens",
     "updatedAt",
+    "usageMetricsEpoch",
+    "usageMetricsTurnId",
     "usageReadout",
 ];
 
@@ -252,6 +254,17 @@ mod tests {
             assert_eq!(call(first), 1205.0, "the first adapter's usage, excludes={first}");
             assert_eq!(call(second), 1205.0, "the fallback adapter's usage, excludes={second}");
         }
+    }
+
+    /// The turn and epoch that scope a session's usage counters move with its figures.
+    #[test]
+    fn a_new_usage_turn_or_epoch_is_figures_alone() {
+        let header = Header::new();
+        let turn = turn_started(&header).expect("a change");
+        assert!(turn.set.contains_key("usageMetricsTurnId") && figures_alone(&turn), "{:?}", turn.set);
+        let delta = json!({ "usageMetricsEpoch": 1, "iterationIndex": 1, "deltaInput": 5 });
+        let epoch = change(Some(pressure::iteration_metrics(&header, &delta, false, 1.0))).expect("a change");
+        assert!(epoch.set.contains_key("usageMetricsEpoch") && figures_alone(&epoch), "{:?}", epoch.set);
     }
 
     /// The owner's book is written as it was settled, and nothing is inferred from the usage itself.

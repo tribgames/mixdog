@@ -14,11 +14,10 @@ use super::host::LiveWatches;
 use super::rearm::*;
 use super::rows::ChainRows;
 use super::rows_tests::{Log, answer, background_result};
-use super::{progress_run_id, turn_report_run_id};
+use super::turn_report_run_id;
 
 #[test]
 fn queue_row_names_follow_the_task_sessions() {
-    assert_eq!(progress_run_id("s1", "a1"), "s1_progress_a1");
     assert_eq!(turn_report_run_id("s1", "send", "blocked", "ap1", ""), "s1_ap1_blocked");
     assert_eq!(turn_report_run_id("s1", "send", "completed", "", "a1"), "s1_a1_end");
     assert_eq!(turn_report_run_id("s1", "send", "completed", "", ""), "send_end");

@@ -1619,14 +1619,12 @@ impl Real {
     /// (`disconnectAll` has no caller on that path); they end with the process.
     pub fn runtime_stop_steps(&self, reason: Arc<crate::compose::StopReasonCell>) -> Vec<StopStep> {
         let agent_index = workers_step(self.workers.clone(), self.log.clone());
-        let (ledgers, log) = (self.ledgers.clone(), self.log.clone());
+        let ledgers = self.ledgers.clone();
         let drain: StopStep = (
             "usage ledger",
             Box::pin(async move {
-                if let Some(open) = ledgers.if_open()
-                    && let Err(error) = open.writer.settle_writes().await
-                {
-                    log.log(&format!("durable write drain failed: {error}"));
+                if let Some(open) = ledgers.if_open() {
+                    open.writer.settle_writes().await;
                 }
                 ledgers.close_all();
             }),
