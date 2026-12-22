@@ -278,6 +278,19 @@ mod tests {
 
     use super::*;
 
+    /// The runner's own limit ends a wait whose condition never comes.
+    fn wait_until(condition: impl Fn() -> bool) {
+        while !condition() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// How many have joined the running work of `key`, its leader included.
+    fn callers<V: Clone>(coalescer: &Coalescer<String, V>, key: &str) -> u32 {
+        let flights = coalescer.flights.lock().unwrap();
+        flights.get(key).map_or(0, |flight| flight.callers.lock().unwrap().0)
+    }
+
     #[test]
     fn fifty_concurrent_near_limit_operations_run_one_at_a_time_within_the_budget() {
         let admission = Arc::new(Admission::with_total(TOTAL_BYTES));
@@ -345,7 +358,7 @@ mod tests {
                 std::thread::spawn(move || admission.acquire(1, &cancel).map(drop))
             })
             .collect();
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until(|| admission.lock().queue.len() == QUEUE_LIMIT);
         assert_eq!(admission.acquire(1, &Cancel::default()).err(), Some(AdmitError::Busy));
         cancel.cancel();
         for waiter in waiters {
@@ -374,7 +387,7 @@ mod tests {
                     coalescer
                         .run("digest/v1/png".to_owned(), &Cancel::default(), |_: &dyn Fn() -> bool| {
                             runs.fetch_add(1, Ordering::SeqCst);
-                            std::thread::sleep(Duration::from_millis(100));
+                            wait_until(|| callers(&coalescer, "digest/v1/png") == 50);
                             7
                         })
                         .unwrap()
@@ -384,37 +397,31 @@ mod tests {
         for thread in threads {
             assert_eq!(thread.join().unwrap(), 7);
         }
-        // Threads that arrive after the flight ended start a new one, so the bound is by overlap, not by thread count.
-        assert!(runs.load(Ordering::SeqCst) < 10, "runs: {}", runs.load(Ordering::SeqCst));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn when_every_waiter_cancels_the_running_work_is_told_to_stop() {
-        let coalescer: Arc<Coalescer<u8, u8>> = Arc::new(Coalescer::default());
+        let coalescer: Arc<Coalescer<String, u8>> = Arc::new(Coalescer::default());
         let stopped = Arc::new(AtomicBool::new(false));
         let leader_cancel = Cancel::default();
         let own = Cancel::default();
         let leader = {
             let (coalescer, stopped, own) = (Arc::clone(&coalescer), Arc::clone(&stopped), own.clone());
             std::thread::spawn(move || {
-                coalescer.run(1, &own, |stop| {
-                    for _ in 0..200 {
-                        if stop() {
-                            stopped.store(true, Ordering::SeqCst);
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                coalescer.run("key".to_owned(), &own, |stop| {
+                    wait_until(stop);
+                    stopped.store(true, Ordering::SeqCst);
                     0
                 })
             })
         };
-        std::thread::sleep(Duration::from_millis(50));
+        wait_until(|| callers(&coalescer, "key") == 1);
         let waiter = {
             let (coalescer, cancel) = (Arc::clone(&coalescer), leader_cancel.clone());
-            std::thread::spawn(move || coalescer.run(1, &cancel, |_| 9))
+            std::thread::spawn(move || coalescer.run("key".to_owned(), &cancel, |_| 9))
         };
-        std::thread::sleep(Duration::from_millis(50));
+        wait_until(|| callers(&coalescer, "key") == 2);
         leader_cancel.cancel();
         own.cancel();
         assert_eq!(waiter.join().unwrap(), Err(AdmitError::Cancelled));

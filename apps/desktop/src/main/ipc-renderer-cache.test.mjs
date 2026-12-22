@@ -262,8 +262,9 @@ test('late in-flight async write cannot leave stale data over a newer sync save'
     },
   });
 
-  // Start async write for T1 and hold it in flight.
+  // Start async write for T1 and hold it in flight. The interval's timer keeps no process alive, so the flush starts it.
   cache.write('T1');
+  void cache.flush();
   await firstStarted;
 
   // Queue newer T2 and flush synchronously on shutdown/close.
