@@ -726,6 +726,10 @@ test('an icon that starts turning from rest starts at its resting pose, and noth
     const stop = window.motionSync.installDecorativeMotionSync();
     const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Read in a frame: between two the browser only estimates its timeline, and the next frame can be stamped before that.
+    const frameTime = () => new Promise((resolve) => requestAnimationFrame(() => resolve(document.timeline.currentTime)));
+    // A page reads its timeline in steps of 0.1 ms, a loop's own time exactly.
+    const CLOCK_STEP_MS = 0.1;
     const jumps = [];
     /** Five frames: the turn never gets further than the time since `from`, on top of the `turned` it had. */
     const watch = async (name, from, turned = 0) => {
@@ -734,12 +738,13 @@ test('an icon that starts turning from rest starts at its resting pose, and noth
         const [loop] = icon.getAnimations();
         const most = turned + document.timeline.currentTime - from;
         if (loop?.playState !== 'running') jumps.push(`${name}, frame ${shown}: does not turn`);
-        else if (loop.currentTime > most) jumps.push(`${name}, frame ${shown}: at ${loop.currentTime}ms, not ${most}ms`);
+        else if (loop.currentTime > most + CLOCK_STEP_MS)
+          jumps.push(`${name}, frame ${shown}: at ${loop.currentTime}ms, not ${most}ms`);
       }
     };
     for (const round of ['first turn', 'next turn', 'turn that starts with a root mode change']) {
       await pause(300);
-      const from = document.timeline.currentTime;
+      const from = await frameTime();
       icon.classList.add('spin');
       if (round.includes('root')) root.dataset.visibility = 'visible';
       await watch(round, from);
@@ -755,7 +760,7 @@ test('an icon that starts turning from rest starts at its resting pose, and noth
       await pause(60);
       const [loop] = icon.getAnimations();
       if (loop.playState !== 'paused') jumps.push(`${name}: not held`);
-      const from = document.timeline.currentTime;
+      const from = await frameTime();
       const turned = loop.currentTime;
       release();
       await watch(`resumed after a ${name}`, from, turned);
