@@ -14,7 +14,7 @@ import { MarkdownOpenFileContext } from './MarkdownLink';
 import { healStreamingMarkdownTail } from './streaming-markdown';
 
 const raw = String.raw;
-const NOTES = raw`C:\Users\tempe\.mixdog\data\scratch\s.055cd88ce96a937c\visual-check\notes.txt`;
+const NOTES = raw`C:\Users\me\.mixdog\data\scratch\s.055cd88ce96a937c\visual-check\notes.txt`;
 
 function elements(root, tagName) {
   const found = [];
