@@ -19,7 +19,7 @@ const decoder = new TextDecoder();
 const changed = (): Error => new RemoteFileChangedError(t('This file changed while it was being read.'));
 
 /** Pieces of a page's file, one after another, and the version of it they are of. */
-export type AskPieces = (
+type AskPieces = (
   pieces: Array<[offset: number, length: number]>
 ) => Promise<{ version?: string; data?: string | Uint8Array }>;
 

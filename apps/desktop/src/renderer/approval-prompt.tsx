@@ -160,7 +160,6 @@ export interface ApprovalSiteHead {
 export interface ApprovalPromptProps {
   /** The question ("이 메일을 보낼까요?"). */
   title: string;
-  tone?: 'need' | 'done';
   /** "사무관 › Worker", the bot's name, or Lead. */
   requester: string;
   /** A session this chat handed work to whose request this is: the amber
@@ -455,7 +454,6 @@ function useApprovalKeys(
 export function ApprovalPrompt(props: ApprovalPromptProps) {
   const {
     title,
-    tone = 'need',
     requester,
     target,
     sessionLink,
@@ -522,7 +520,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
       className="approval-prompt"
       role="alertdialog"
       aria-labelledby={titleId}
-      data-tone={decided ? 'done' : tone}
+      data-tone={decided ? 'done' : 'need'}
       data-approval={kind}
       data-agent-mode={agentMode || undefined}
       data-settled={decided || undefined}

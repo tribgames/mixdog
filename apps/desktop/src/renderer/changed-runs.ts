@@ -1,5 +1,5 @@
 /** A stretch of a list, [from, to), that a newer version of it has as [start, end). */
-export interface ChangedRun {
+interface ChangedRun {
   from: number;
   to: number;
   start: number;

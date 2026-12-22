@@ -117,26 +117,23 @@ impl WriteMarks {
 
     /// Resolves as [`Self::check`] once it is `Some`.
     pub async fn reached(&self, mark: u64) -> Result<(), String> {
-        loop {
-            let notified = self.moved.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(answer) = self.check(mark) {
-                return answer;
-            }
-            notified.await;
-        }
+        self.once(|| self.check(mark)).await
     }
 
     /// Resolves once every write numbered up to `mark` is written or failed: a failure is its own caller's to hear, and does
     /// not keep a read of what is stored waiting.
     pub async fn settled(&self, mark: u64) {
+        self.once(|| (self.committed() >= mark).then_some(())).await;
+    }
+
+    /// Resolves as `answer` once it is `Some`, asked again after each write that ended.
+    async fn once<T>(&self, answer: impl Fn() -> Option<T>) -> T {
         loop {
             let notified = self.moved.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.committed() >= mark {
-                return;
+            if let Some(answer) = answer() {
+                return answer;
             }
             notified.await;
         }

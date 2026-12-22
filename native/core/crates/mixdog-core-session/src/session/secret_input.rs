@@ -254,10 +254,6 @@ impl SecretSlots {
         Self::with_timeouts(timeout, SECRET_BINDING_TIMEOUT, BROWSER_BINDING_TIMEOUT)
     }
 
-    pub fn with_binding_timeout(timeout: Duration, binding_timeout: Duration) -> Self {
-        Self::with_timeouts(timeout, binding_timeout, binding_timeout)
-    }
-
     fn with_timeouts(timeout: Duration, binding_timeout: Duration, browser_binding_timeout: Duration) -> Self {
         Self { inner: Arc::new(Inner { timeout, binding_timeout, browser_binding_timeout, state: Mutex::new(State::default()) }) }
     }

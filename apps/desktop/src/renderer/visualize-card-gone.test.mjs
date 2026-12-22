@@ -51,11 +51,15 @@ const openItem = (id, tab, target, at, label) => ({
   completedAt: at + 1,
 });
 
-/** Mounts the cards of each `{ sessionId, items }` side by side. */
-async function mountCards(t, sessions) {
+const resetStores = () => {
   resetVisualizeCardMemory();
   resyncVisualizeStates([]);
   resetVisualizePanelMemory();
+};
+
+/** Mounts the cards of each `{ sessionId, items }` side by side. */
+async function mountCards(t, sessions) {
+  resetStores();
   const { dom, document, root } = installTestDom(t, {
     expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
     rootId: 'root',
@@ -89,8 +93,10 @@ async function mountCards(t, sessions) {
       tile.dataset.visualizeCard,
     ]);
   const card = (sessionId) => document.querySelector(`[data-session="${sessionId}"] .transcript-visualize-turn`);
+  const thumbnail = (sessionId) =>
+    card(sessionId)?.querySelector('.transcript-visualize-thumb img')?.getAttribute('src');
   const unmount = () => act(async () => root.render(null));
-  return { send, tiles, card, mount, unmount };
+  return { send, tiles, card, thumbnail, mount, unmount };
 }
 
 const state = (sessionId, tabs, extra = {}) => ({ sessionId, tabs, active: tabs[0]?.id ?? null, ...extra });
@@ -146,9 +152,7 @@ test('the record outlives the card: a remount, and a fresh renderer that never s
   // A restarted window, or a phone connecting after the turn: nothing was seen
   // running; the state read from the host carries the record.
   await view.unmount();
-  resetVisualizeCardMemory();
-  resyncVisualizeStates([]);
-  resetVisualizePanelMemory();
+  resetStores();
   hydrateVisualizeStates([final]);
   await view.mount();
   assert.deepEqual(view.tiles('gone-fresh'), closed, 'a fresh renderer');
@@ -985,8 +989,8 @@ test('a picture drawn without its network is shown but not remembered: a card mo
   const image = (text) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
   const sessionId = 'offline-picture';
   const items = [openItem('o-offline', 'v1', TARGET, 100, 'Page')];
-  const { card, send, mount, unmount } = await mountCards(t, [{ sessionId, items }]);
-  const shown = () => card(sessionId)?.querySelector('.transcript-visualize-thumb img')?.getAttribute('src');
+  const { thumbnail, send, mount, unmount } = await mountCards(t, [{ sessionId, items }]);
+  const shown = () => thumbnail(sessionId);
   const tab = (extra) =>
     state(sessionId, [tabView('v1', 'Page', TARGET, { version: null, versions: [{ n: 1, at: 1 }], ...extra })]);
   let answer = { thumbnail: image('asked'), thumbnailOffline: true };
@@ -1025,22 +1029,19 @@ test('after a restart a card keeps no picture drawn without its network', async 
   const picture = `data:image/png;base64,${Buffer.from('bare').toString('base64')}`;
   const sessionId = 'offline-restart';
   const items = [openItem('o-offline-restart', 'v1', TARGET, 100, 'Page')];
-  const { card, send, mount, unmount } = await mountCards(t, [{ sessionId, items }]);
-  const shown = () => card(sessionId)?.querySelector('.transcript-visualize-thumb img')?.getAttribute('src');
+  const { thumbnail, send, mount, unmount } = await mountCards(t, [{ sessionId, items }]);
   const versions = [
     { n: 1, at: 1 },
     { n: 2, at: 2 },
   ];
   const drawn = { version: null, versions, thumbnail: picture, thumbnailVersion: 2, thumbnailOffline: true };
   await send(sessionId, { state: state(sessionId, [tabView('v1', 'Page', TARGET, drawn)]) });
-  assert.equal(shown(), picture);
+  assert.equal(thumbnail(sessionId), picture);
   await unmount();
-  resetVisualizeCardMemory();
-  resyncVisualizeStates([]);
-  resetVisualizePanelMemory();
+  resetStores();
   hydrateVisualizeStates([state(sessionId, [])]);
   await mount();
-  assert.equal(shown(), undefined);
+  assert.equal(thumbnail(sessionId), undefined);
 });
 
 test('after a restart a card keeps the picture it last showed, whatever version its turn ended on', async (t) => {
@@ -1049,8 +1050,7 @@ test('after a restart a card keeps the picture it last showed, whatever version 
   const sessionId = 'restart-picture';
   // The turn edited the page after opening it: the open names no version, the turn ended on version 2.
   const sessions = [{ sessionId, items: [openItem('o-restart', 'v1', TARGET, 100, 'Page')] }];
-  const { card, send, mount, unmount } = await mountCards(t, sessions);
-  const shown = () => card(sessionId)?.querySelector('.transcript-visualize-thumb img')?.getAttribute('src');
+  const { thumbnail, send, mount, unmount } = await mountCards(t, sessions);
   await send(sessionId, {
     state: state(sessionId, [
       tabView('v1', 'Page', TARGET, {
@@ -1064,12 +1064,10 @@ test('after a restart a card keeps the picture it last showed, whatever version 
       }),
     ]),
   });
-  assert.equal(shown(), picture);
+  assert.equal(thumbnail(sessionId), picture);
   await unmount();
-  resetVisualizeCardMemory();
-  resyncVisualizeStates([]);
-  resetVisualizePanelMemory();
+  resetStores();
   hydrateVisualizeStates([state(sessionId, [])]);
   await mount();
-  assert.equal(shown(), picture);
+  assert.equal(thumbnail(sessionId), picture);
 });

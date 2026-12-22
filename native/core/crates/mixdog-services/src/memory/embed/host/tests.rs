@@ -439,17 +439,18 @@ async fn loading(f: &Fixture) {
 /// More chunks than the pool has connections.
 const CHUNKS: usize = 8;
 
-struct OneChunkPerRow;
+/// Answers each call with these chunks.
+struct Chunks(String);
 
 #[async_trait::async_trait]
-impl crate::memory::cycles::Cycle1Llm for OneChunkPerRow {
+impl crate::memory::cycles::Cycle1Llm for Chunks {
     async fn call(
         &self,
         _request: &crate::memory::cycles::Cycle1Request,
         _cancel: &tokio_util::sync::CancellationToken,
         _prompt: &str,
     ) -> std::result::Result<String, String> {
-        Ok((1..=CHUNKS).map(|n| format!("{n}|topic {n}|fact|short {n}\n")).collect())
+        Ok(self.0.clone())
     }
 }
 
@@ -461,10 +462,6 @@ async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
     use crate::memory::cycles::embeddings::FlushEmbeddings;
     use crate::memory::cycles::rows::{PlanOptions, resolve_cycle1_plan, row_of};
     use crate::memory::cycles::window::{WindowEnv, process_cycle1_window};
-    use crate::memory::ingest::embed_flush::RawEmbedFlush;
-    use crate::memory::pg::db::Schema;
-    use crate::memory::schema::ensure_memory_schema_with_dims;
-    use crate::memory::tests::support::TestPg;
 
     if !crate::tool_state::onnx_runtime_supported() {
         return;
@@ -472,9 +469,7 @@ async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
     let model_id = "acme/busy-cycle";
     let gate = Arc::new(tokio::sync::Notify::new());
     let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
-    let pg = TestPg::start().await;
-    let db = pg.db(Schema::Memory).await;
-    ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
+    let (_pg, db, flush, _recall) = waiting_rows(&f, model_id, 0).await;
     let mut rows = Vec::new();
     for n in 0..CHUNKS {
         let content = format!("row {n}: {}", "alpha-bravo-charlie ".repeat(20));
@@ -488,11 +483,11 @@ async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
             .unwrap();
         rows.push(row_of(&stored[0]));
     }
-    let flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
     let cancel = tokio_util::sync::CancellationToken::new();
     // With nothing to embed yet, this only makes the vector cache's table.
     assert_eq!(flush.flush_roots(&cancel).await.unwrap().attempted, 0);
-    let env = WindowEnv { db: db.clone(), llm: Arc::new(OneChunkPerRow), embeddings: Arc::new(FlushEmbeddings(flush.clone())), now: Arc::new(|| 0) };
+    let chunks = Chunks((1..=CHUNKS).map(|n| format!("{n}|topic {n}|fact|short {n}\n")).collect());
+    let env = WindowEnv { db: db.clone(), llm: Arc::new(chunks), embeddings: Arc::new(FlushEmbeddings(flush.clone())), now: Arc::new(|| 0) };
     let plan = resolve_cycle1_plan(&serde_json::json!({}), &PlanOptions::default(), None);
     // Keeps the one host up, so every inference is counted on it.
     let demand = f.provider.document_demand();
@@ -523,10 +518,8 @@ async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn a_raw_flush_in_the_model_holds_no_connection_or_row_and_shares_its_vectors() {
-    use crate::memory::ingest::embed_flush::{ClaimSeam, RawEmbedFlush};
+    use crate::memory::ingest::embed_flush::ClaimSeam;
     use crate::memory::pg::db::Schema;
-    use crate::memory::schema::ensure_memory_schema_with_dims;
-    use crate::memory::tests::support::TestPg;
 
     if !crate::tool_state::onnx_runtime_supported() {
         return;
@@ -534,17 +527,7 @@ async fn a_raw_flush_in_the_model_holds_no_connection_or_row_and_shares_its_vect
     let model_id = "acme/raw-flush";
     let gate = Arc::new(tokio::sync::Notify::new());
     let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
-    let pg = TestPg::start().await;
-    let db = pg.db(Schema::Memory).await;
-    ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
-    db.execute(
-        "INSERT INTO entries(ts, role, content, source_ref, session_id)
-         SELECT n, 'user', 'an actual record ' || n, 'raw-' || n, 'session' FROM generate_series(1, 3) AS n",
-        &[],
-    )
-    .await
-    .unwrap();
-    let flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
+    let (pg, db, flush, _recall) = waiting_rows(&f, model_id, 3).await;
     let demand = f.provider.document_demand();
     let start = || {
         let flush = flush.clone();
@@ -730,20 +713,6 @@ async fn a_text_that_ends_the_host_costs_another_flush_no_vector() {
     assert_eq!(rows_with_a_vector(&db).await, [1]);
 }
 
-struct OneChunk;
-
-#[async_trait::async_trait]
-impl crate::memory::cycles::Cycle1Llm for OneChunk {
-    async fn call(
-        &self,
-        _request: &crate::memory::cycles::Cycle1Request,
-        _cancel: &tokio_util::sync::CancellationToken,
-        _prompt: &str,
-    ) -> std::result::Result<String, String> {
-        Ok("1-3|Topic|decision|Short summary".to_owned())
-    }
-}
-
 struct CyclesOn;
 
 impl crate::memory::cycles::CycleConfig for CyclesOn {
@@ -773,7 +742,7 @@ impl Cycles {
         let now = clock.clone();
         let runner = crate::memory::cycles::run::Cycle1Runner::new(
             db.clone(),
-            Arc::new(OneChunk),
+            Arc::new(Chunks("1-3|Topic|decision|Short summary".to_owned())),
             Arc::new(crate::memory::cycles::embeddings::FlushEmbeddings(flush)),
             Arc::new(CyclesOn),
             Arc::new(move || now.load(Ordering::SeqCst)),
@@ -999,10 +968,8 @@ async fn a_root_settled_while_the_model_works_is_no_failure_of_the_flush() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn a_sweep_step_in_the_model_holds_no_connection_and_yields_to_a_moved_cursor() {
-    use crate::memory::ingest::embed_flush::{ROOT_EMBED_SWEEP_META_KEY, RawEmbedFlush, SweepStep, start_root_embed_sweep};
+    use crate::memory::ingest::embed_flush::{ROOT_EMBED_SWEEP_META_KEY, SweepStep, start_root_embed_sweep};
     use crate::memory::pg::db::Schema;
-    use crate::memory::schema::ensure_memory_schema_with_dims;
-    use crate::memory::tests::support::TestPg;
 
     if !crate::tool_state::onnx_runtime_supported() {
         return;
@@ -1010,9 +977,7 @@ async fn a_sweep_step_in_the_model_holds_no_connection_and_yields_to_a_moved_cur
     let model_id = "acme/sweep";
     let gate = Arc::new(tokio::sync::Notify::new());
     let f = fixture_for(model_id, Limits::NODE, Some((0, gate.clone()))).await;
-    let pg = TestPg::start().await;
-    let db = pg.db(Schema::Memory).await;
-    ensure_memory_schema_with_dims(&db, None, &config::identity(None, model_id, None)).await.unwrap();
+    let (pg, db, flush, _recall) = waiting_rows(&f, model_id, 0).await;
     db.execute(
         "INSERT INTO entries(ts, role, content, source_ref, session_id, is_root, summary, embedding)
          SELECT n, 'user', '', 'root-' || n, 'roots', 1, 'root summary ' || n, '[9,9,9]'::halfvec FROM generate_series(1, 2) AS n",
@@ -1021,7 +986,6 @@ async fn a_sweep_step_in_the_model_holds_no_connection_and_yields_to_a_moved_cur
     .await
     .unwrap();
     start_root_embed_sweep(&db).await.unwrap();
-    let flush = Arc::new(RawEmbedFlush::new(db.clone(), Some(f.provider.clone())));
     let cancel = tokio_util::sync::CancellationToken::new();
     let stepping = {
         let (flush, cancel) = (flush.clone(), cancel.clone());

@@ -245,7 +245,7 @@ test('the edge of a dock below the chat drags its height without a render', asyn
   await page.move(edge, { y: 500 });
   await page.frame();
   assert.equal(dock.style.height, '400px');
-  await act(async () => window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
+  await page.givenUp.Escape();
   await page.frame();
   assert.equal(dock.style.height, '360px');
 });

@@ -396,30 +396,28 @@ impl Form {
     /// A continue leaves the fields its thread fixed at create time (`system`, `tools`) out and names `messages` last; a
     /// replay keeps that key order, with `messages` whole and `system` and `tools` back after them.
     fn apply(&self, wire: &mut Map<String, Value>) {
-        let previous = match self {
-            Self::Whole => return,
+        match self {
+            Self::Whole => {}
             Self::Create => {
                 wire.insert("thread".into(), json!({ "type": "create" }));
-                return;
             }
-            Self::Replay => None,
-            Self::Continue { from, previous } => Some((*from, previous)),
-        };
-        let [messages, system, tools] = ["messages", "system", "tools"].map(|key| wire.shift_remove(key));
-        let mut messages = messages.unwrap_or_else(|| Value::Array(Vec::new()));
-        let Some((from, previous)) = previous else {
-            wire.insert("messages".into(), messages);
-            wire.insert("thread".into(), json!({ "type": "create" }));
-            for (key, value) in [("system", system), ("tools", tools)] {
-                if let Some(value) = value {
-                    wire.insert(key.into(), value);
+            Self::Replay => {
+                let [messages, system, tools] = ["messages", "system", "tools"].map(|key| wire.shift_remove(key));
+                wire.insert("messages".into(), messages.unwrap_or_else(|| Value::Array(Vec::new())));
+                wire.insert("thread".into(), json!({ "type": "create" }));
+                for (key, value) in [("system", system), ("tools", tools)] {
+                    if let Some(value) = value {
+                        wire.insert(key.into(), value);
+                    }
                 }
             }
-            return;
-        };
-        let delta = messages.as_array_mut().map_or_else(Vec::new, |all| all.split_off(from));
-        wire.insert("messages".into(), Value::Array(delta));
-        wire.insert("thread".into(), json!({ "type": "continue", "previous_message_id": previous }));
+            Self::Continue { from, previous } => {
+                let [messages, ..] = ["messages", "system", "tools"].map(|key| wire.shift_remove(key));
+                let delta = if let Some(Value::Array(mut all)) = messages { all.split_off(*from) } else { Vec::new() };
+                wire.insert("messages".into(), Value::Array(delta));
+                wire.insert("thread".into(), json!({ "type": "continue", "previous_message_id": previous }));
+            }
+        }
     }
 }
 
@@ -429,14 +427,10 @@ fn fixed_breakpoint_count(body: &Map<String, Value>) -> usize {
     usize::from(body.get("cache_control").is_some_and(truthy)) + body.get("system").map_or(0, count_controls) + body.get("tools").map_or(0, count_controls)
 }
 
-fn map_breakpoint_count(body: &Map<String, Value>) -> usize {
-    fixed_breakpoint_count(body) + body.get("messages").map_or(0, count_controls)
-}
-
 /// Applies the create form directly to an already-built JSON body map, returning the updated beta names, or `None`
 /// when the request carries more breakpoints than a thread allows (leaving `body` unchanged).
 pub fn create_form_map(body: &mut Map<String, Value>, betas: &[String]) -> Option<Vec<String>> {
-    if map_breakpoint_count(body) > MAX_BREAKPOINTS {
+    if fixed_breakpoint_count(body) + body.get("messages").map_or(0, count_controls) > MAX_BREAKPOINTS {
         return None;
     }
     body.insert("thread".into(), json!({ "type": "create" }));

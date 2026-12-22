@@ -452,14 +452,6 @@ fn counted_round_trip(doc: &Doc, home: &str, item: &Value, limit: usize, round_t
     Ok(next)
 }
 
-/// Options of one `add`.
-#[derive(Clone, Default)]
-pub struct AddOptions {
-    /// Run ids of the watches the item's report ends, dropped in the same write. The item is queued only while one of them
-    /// is still stored, so it goes out once however many deliveries race for it.
-    pub unwatch: Vec<String>,
-}
-
 /// The persisted queue at one file.
 pub struct RoutineResultQueue {
     state: StateJson,
@@ -692,14 +684,15 @@ impl RoutineResultQueue {
         Ok(self.read().await?.omitted.get(home).filter(|o| truthy(o)).cloned())
     }
 
-    /// Queues `item` for `home`; `options.unwatch` drops those watches in the same write, also
+    /// Queues `item` for `home` and drops the watches `unwatch`, which its report ends, in the same write, also
     /// when the item was queued or posted before (a task report of a row still queued folds into
-    /// it). Nothing is written when it names watches and none is still stored; whether it was queued.
-    pub async fn add(&self, home: &str, item: Value, options: AddOptions) -> Result<bool, String> {
+    /// it). Nothing is written when it names watches and none is still stored, so it goes out once however
+    /// many deliveries race for it; whether it was queued.
+    pub async fn add(&self, home: &str, item: Value, unwatch: Vec<String>) -> Result<bool, String> {
         let home = home.to_string();
         let (limit, round_targets) = (self.limit, self.caps.round_targets);
         self.update(move |stored, now| {
-            if !options.unwatch.is_empty() && !options.unwatch.iter().any(|run_id| stored.watches.get(run_id).is_some_and(truthy)) {
+            if !unwatch.is_empty() && !unwatch.iter().any(|run_id| stored.watches.get(run_id).is_some_and(truthy)) {
                 return Ok((None, false));
             }
             // An answer's end that open sends converging on it each report: queued once (folded into the queued end),
@@ -713,7 +706,7 @@ impl RoutineResultQueue {
             };
             let base_changed = next.is_some();
             let mut base = next.unwrap_or(stored);
-            let watches_changed = drop_watches(&mut base, &options.unwatch);
+            let watches_changed = drop_watches(&mut base, &unwatch);
             Ok(if base_changed || watches_changed { (Some(base), true) } else { (None, true) })
         })
         .await

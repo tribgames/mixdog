@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import test from 'node:test';
 
-import electron from 'electron';
 import { build } from 'esbuild';
 
-const PRELOADS = ['browser-page', 'browser-site'];
+import { withTempWorkspace } from '../../../scripts/electron-harness.mjs';
+import { runElectronFixture } from './electron-fixture.test-helper.mjs';
 
 /** Built with the app's own options: they rename and wrap functions, which code sent to a page must survive. */
 const bundled = (relativePath) =>
@@ -28,39 +24,23 @@ const bundled = (relativePath) =>
   }).then(({ outputFiles }) => outputFiles[0].contents);
 
 /** Runs the fixture as the built app lays itself out: main/ beside preload/. */
-async function runFixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'mixdog-site-identity-'));
-  try {
-    await Promise.all([mkdir(join(directory, 'main')), mkdir(join(directory, 'preload'))]);
-    await writeFile(
-      join(directory, 'package.json'),
-      JSON.stringify({ name: 'mixdog-desktop', version: '1.2.3', main: 'main/index.js' })
-    );
-    await writeFile(join(directory, 'main/index.js'), await bundled('./test-fixtures/site-identity.ts'));
-    for (const name of PRELOADS) {
-      const source = `../../preload/${name}.ts`;
-      if (existsSync(new URL(source, import.meta.url))) {
-        await writeFile(join(directory, `preload/${name}.js`), await bundled(source));
+const runFixture = () =>
+  withTempWorkspace(
+    'mixdog-site-identity-',
+    async (directory) => {
+      await Promise.all([mkdir(join(directory, 'main')), mkdir(join(directory, 'preload'))]);
+      await writeFile(
+        join(directory, 'package.json'),
+        JSON.stringify({ name: 'mixdog-desktop', version: '1.2.3', main: 'main/index.js' })
+      );
+      await writeFile(join(directory, 'main/index.js'), await bundled('./test-fixtures/site-identity.ts'));
+      for (const name of ['browser-page', 'browser-site']) {
+        await writeFile(join(directory, `preload/${name}.js`), await bundled(`../../preload/${name}.ts`));
       }
-    }
-    const env = { ...process.env, SITE_IDENTITY_DIRECTORY: directory };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const run = await promisify(execFile)(electron, [directory], {
-      env,
-      windowsHide: true,
-      timeout: 60_000,
-      maxBuffer: 8 * 1024 * 1024,
-    }).catch((error) => error);
-    const stdout = String(run.stdout ?? '');
-    const evidence = `\n--- stdout ---\n${stdout.slice(-4000)}\n--- stderr ---\n${String(run.stderr ?? '').slice(-8000)}`;
-    assert.ok(!(run instanceof Error), `fixture failed: ${String(run.message).split('\n')[0]}${evidence}`);
-    const marker = stdout.split('SITE_IDENTITY_RESULT ')[1];
-    assert.ok(marker, `fixture exited without a SITE_IDENTITY_RESULT marker${evidence}`);
-    return JSON.parse(marker.split('\n')[0]);
-  } finally {
-    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
-  }
-}
+      return runElectronFixture(directory, 'SITE_IDENTITY', { SITE_IDENTITY_DIRECTORY: directory });
+    },
+    { maxRetries: 10, retryDelay: 150 }
+  );
 
 const APP_AGENT =
   /^(Mozilla\/5\.0 \([^)]+\) AppleWebKit\/537\.36 \(KHTML, like Gecko\)) mixdog-desktop\/1\.2\.3 (Chrome\/(\d+)[\d.]+ Electron\/[\d.]+) (Safari\/537\.36)$/;

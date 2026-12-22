@@ -144,10 +144,10 @@ const fromRest = new WeakSet<Element>();
 
 /** Whether a signal's current value holds the loops below it (the CSS pause
  *  rules): a pause needs no lock, only the resume does. */
-function signalHolds(target: Element, attribute: string | null): boolean {
+function signalHolds(target: Element, attribute: string): boolean {
   if (attribute === 'data-retained') return target.hasAttribute(attribute);
   if (attribute === 'data-surface-active') return target.getAttribute(attribute) === 'false';
-  return attribute !== null && target.getAttribute(attribute) === 'true';
+  return target.getAttribute(attribute) === 'true';
 }
 
 /** Phase-locks the running decorative loops on `hosts` to the timeline origin. A held loop is left alone: a start time would play

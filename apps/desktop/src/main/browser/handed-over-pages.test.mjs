@@ -135,8 +135,13 @@ const UNUSED = [
   'webContents',
   'net',
   'safeStorage',
+  'nativeTheme',
+  'powerMonitor',
+  'desktopCapturer',
+  'sharedTexture',
+  'MessageChannelMain',
+  'Menu',
 ];
-const MORE_UNUSED = ['nativeTheme', 'powerMonitor', 'desktopCapturer', 'sharedTexture', 'MessageChannelMain', 'Menu'];
 globalThis.__handedOverUnused = unused;
 registerHooks({
   resolve: (specifier, context, next) =>
@@ -146,7 +151,7 @@ registerHooks({
             'data:text/javascript,' +
             Object.keys(globalThis.__handedOverElectron)
               .map((name) => `export const ${name}=globalThis.__handedOverElectron.${name};`)
-              .concat([...UNUSED, ...MORE_UNUSED].map((name) => `export const ${name}=globalThis.__handedOverUnused;`))
+              .concat(UNUSED.map((name) => `export const ${name}=globalThis.__handedOverUnused;`))
               .join(''),
           shortCircuit: true,
         }
@@ -157,14 +162,13 @@ const { createHostHandedOverPages } = await import('./host.ts');
 const { createBrowserGuestLifecycle } = await import('./guest-lifecycle.ts');
 const { createBrowserGuestCdp } = await import('./cdp.ts');
 const { createBrowserDisplayTracking } = await import('./display-tracking.ts');
-const { BrowserGuestStateStore } = await import('./host-state.ts');
+const { BrowserGuestStateStore, browserDocumentId, browserLoadId } = await import('./host-state.ts');
 const { createBrowserPageIdentityStore } = await import('./page-identity.ts');
 const { reclaimIdleUserSessions } = await import('./page-power.ts');
 const { BrowserSessionRegistry } = await import('./session-registry.ts');
 const { createTabTargeting } = await import('./tabs-target.ts');
 const { BACKGROUND_PAGE_IDLE_MS } = await import('./tab-policy.ts');
 const { DESKTOP_IPC } = await import('../../shared/contract.ts');
-const { browserDocumentId, browserLoadId } = await import('./host-state.ts');
 const { createBrowserHostPages } = await import('./host-pages.ts');
 const { createBrowserHostPresentation } = await import('./host-presentation.ts');
 const { createBrowserLocalPageControl } = await import('./local-page-control.ts');
@@ -264,24 +268,21 @@ async function rig(onChanged) {
   const takeover = { id: 't1', tab: state.pageId(page), url: LOGIN, login: true };
   const fenced = (guest) => cdp.isWebAuthnSuppressed(guest);
   return {
-    ...{
-      state,
-      sessions,
-      cdp,
-      display,
-      lifecycle,
-      handedOver,
-      unpictured,
-      reclaim,
-      page,
-      popup,
-      takeover,
-      changed,
-      fenced,
-      settled,
-      shellSent,
-      store,
-    },
+    state,
+    sessions,
+    cdp,
+    display,
+    lifecycle,
+    handedOver,
+    unpictured,
+    reclaim,
+    page,
+    popup,
+    takeover,
+    fenced,
+    settled,
+    shellSent,
+    store,
     last: () => changed.at(-1)?.[1],
   };
 }

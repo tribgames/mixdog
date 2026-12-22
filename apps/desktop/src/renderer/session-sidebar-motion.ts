@@ -80,30 +80,29 @@ function sectionKeyOf(section: Element | null): string {
   return 'recent';
 }
 
-function motionKeyOf(
-  element: HTMLElement
-): { key: string; sectionKey: string; sessionId: string; isSessionRow: boolean } | null {
+/** `sessionId`: '' for anything but a session's row. */
+function motionKeyOf(element: HTMLElement): { key: string; sectionKey: string; sessionId: string } | null {
   const sectionKey = sectionKeyOf(element.closest('section.sidebar-recent'));
   if (element.classList.contains('sidebar-category-header')) {
-    return sectionKey ? { key: `hdr:${sectionKey}`, sectionKey, sessionId: '', isSessionRow: false } : null;
+    return sectionKey ? { key: `hdr:${sectionKey}`, sectionKey, sessionId: '' } : null;
   }
   if (element.classList.contains('session-subheading')) {
     const label = element.querySelector('.session-subheading-name')?.textContent?.trim() ?? '';
-    return sectionKey ? { key: `sub:${sectionKey}:${label}`, sectionKey, sessionId: '', isSessionRow: false } : null;
+    return sectionKey ? { key: `sub:${sectionKey}:${label}`, sectionKey, sessionId: '' } : null;
   }
   if (element.classList.contains('session-row')) {
     const sessionId = element.dataset.sessionId;
-    if (sessionId) return { key: `row:${sessionId}`, sectionKey, sessionId, isSessionRow: true };
+    if (sessionId) return { key: `row:${sessionId}`, sectionKey, sessionId };
     const agentId = element.dataset.agentContact;
-    if (agentId) return { key: `agent:${agentId}`, sectionKey, sessionId: '', isSessionRow: false };
+    if (agentId) return { key: `agent:${agentId}`, sectionKey, sessionId: '' };
     const roomId = element.dataset.agentRoom;
-    if (roomId) return { key: `room:${roomId}`, sectionKey, sessionId: '', isSessionRow: false };
+    if (roomId) return { key: `room:${roomId}`, sectionKey, sessionId: '' };
     if (element.classList.contains('project-group-more')) {
-      return sectionKey ? { key: `more:${sectionKey}`, sectionKey, sessionId: '', isSessionRow: false } : null;
+      return sectionKey ? { key: `more:${sectionKey}`, sectionKey, sessionId: '' } : null;
     }
   }
   if (element.classList.contains('sidebar-section-empty')) {
-    return sectionKey ? { key: `empty:${sectionKey}`, sectionKey, sessionId: '', isSessionRow: false } : null;
+    return sectionKey ? { key: `empty:${sectionKey}`, sectionKey, sessionId: '' } : null;
   }
   return null;
 }
@@ -122,7 +121,6 @@ function collectVisibleItems(scroller: HTMLElement) {
     key: string;
     sectionKey: string;
     sessionId: string;
-    isSessionRow: boolean;
     top: number;
   }> = [];
   for (const element of scroller.querySelectorAll<HTMLElement>(MOTION_SELECTOR)) {
@@ -291,7 +289,7 @@ export function useSidebarCategoryMotionCapture({
         matchedBefore.add(sameElement);
         matchedTarget.set(item.element, {
           before: sameElement,
-          crossCategory: item.isSessionRow && sameElement.sectionKey !== item.sectionKey,
+          crossCategory: item.sessionId !== '' && sameElement.sectionKey !== item.sectionKey,
         });
         continue;
       }

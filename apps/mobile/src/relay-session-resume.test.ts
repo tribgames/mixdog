@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
-import type { TransportSink, TransportWriter } from '../../../packages/protocol-client/src/index.ts';
+import type { TransportWriter } from '../../../packages/protocol-client/src/index.ts';
 import { relayE2EEPairingMaterial } from '../../desktop/src/shared/remote-e2ee.ts';
 import {
   decodeRemoteTransportMessage,
@@ -87,6 +87,43 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[], now?: () 
     resumedAt: () => resumes.items[0] ?? 0,
     dials: () => dials,
   };
+}
+
+/** A connector whose session is open on the first of `sockets`, which it dials in turn; the page is in front while `page.visible`. */
+async function connected(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[], now?: () => number) {
+  const page = { visible: true, dials: 0 };
+  const resumes = counted<number>();
+  const messages = counted<unknown>();
+  const closes: Array<{ code: number; reason: string }> = [];
+  const connector = createRelayConnector({
+    pairing: () => relayE2EEPairingMaterial(far.identity),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => {
+      const next = sockets[page.dials++];
+      if (!next) throw new Error('no socket');
+      return next;
+    },
+    resumed: () => resumes.push(1),
+    visible: () => page.visible,
+    ...(now ? { now } : {}),
+    webrtc: {
+      createPeer: () => {
+        throw new Error('no direct path in this test');
+      },
+      visible: () => page.visible,
+      log: () => {},
+    },
+  });
+  const opening = connector.open({} as never, {
+    frame: () => assert.fail('a parsed value is handed over as it is'),
+    message: (value) => messages.push(value),
+    closed: (code, reason) => closes.push({ code, reason }),
+  });
+  await settle();
+  far.challenge(sockets[0]!);
+  const writer = await opening;
+  /** `taken`, `received`: settle once the session was taken up `n` times, or `n` messages reached the client. */
+  return { page, connector, writer, closes, taken: resumes.reach, received: messages.reach };
 }
 
 const request = (id: number) => JSON.stringify({ id, method: 'thread/list', params: {} });
@@ -526,34 +563,7 @@ test('a leg is timed only while a call waits on a visible page: not idle, hidden
   const far = await pc({ resume: true, binaryRecords: true });
   const sockets = [far.socket(), far.socket(), far.socket()];
   const [first, second, third] = sockets as [Socket, Socket, Socket];
-  let visible = true;
-  let dials = 0;
-  const resumes = counted<number>();
-  const messages = counted<unknown>();
-  const closes: string[] = [];
-  const connector = createRelayConnector({
-    pairing: () => relayE2EEPairingMaterial(far.identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => sockets[dials++]!,
-    resumed: () => resumes.push(1),
-    visible: () => visible,
-    now: clock.now,
-    webrtc: {
-      createPeer: () => {
-        throw new Error('no direct path in this test');
-      },
-      visible: () => visible,
-      log: () => {},
-    },
-  });
-  const opening = connector.open({} as never, {
-    frame: () => assert.fail('a parsed value is handed over as it is'),
-    message: (value) => messages.push(value),
-    closed: (code, reason) => closes.push(`${code} ${reason}`),
-  });
-  await settle();
-  far.challenge(first);
-  const writer = await opening;
+  const { page, connector, writer, closes, taken, received } = await connected(far, sockets, clock.now);
   t.after(() => writer.close(1000, 'done'));
   await clock.pass(500);
   // The transport's own look at its queues.
@@ -564,36 +574,36 @@ test('a leg is timed only while a call waits on a visible page: not idle, hidden
   await clock.pass(500);
   assert.equal(held.size, idle + 1, 'a call waits');
   await far.send(first, { id: 1, result: {} });
-  await messages.reach(1);
+  await received(1);
   await clock.pass(500);
   assert.equal(held.size, idle, 'nothing waits');
 
   writer.send(request(2));
   await far.received(2);
-  visible = false;
+  page.visible = false;
   connector.hidden();
   assert.equal(held.size, 0, 'hidden');
   writer.send(request(3));
   await far.received(3);
   await clock.pass(500);
   assert.equal(held.size, 0, 'a call sent while hidden is not timed either');
-  visible = true;
+  page.visible = true;
   connector.wake();
   first.onmessage?.({ data: '{"pong":1}' });
   await clock.pass(500);
   assert.equal(held.size, idle + 1, 'the calls wait in front again');
 
-  visible = false;
+  page.visible = false;
   connector.hidden();
   connector.suspend();
   await first.closing;
   await settle();
   assert.equal(held.size, 0, 'suspended');
-  visible = true;
+  page.visible = true;
   connector.wake();
   assert.equal(held.size, 1, 'kept: only the dial of the next leg is timed');
   far.challenge(second);
-  await resumes.reach(1);
+  await taken(1);
   await clock.pass(500);
   assert.equal(held.size, idle + 1, 'the calls wait on the new leg');
 
@@ -602,9 +612,9 @@ test('a leg is timed only while a call waits on a visible page: not idle, hidden
   await settle();
   assert.equal(held.size, 1, 'kept in front: the dial again');
   far.challenge(third);
-  await resumes.reach(2);
+  await taken(2);
   for (const id of [2, 3, 4]) await far.send(third, { id, result: {} });
-  await messages.reach(4);
+  await received(4);
   await clock.pass(500);
   assert.equal(held.size, idle, 'all are answered');
   assert.deepEqual(closes, [], 'the client saw no close');
@@ -614,38 +624,12 @@ test('back in front, a dead leg is replaced in the pong’s time, whatever came 
   const clock = clockOf(t);
   const far = await pc({ resume: true, binaryRecords: true });
   const sockets = [far.socket(), far.socket(), far.socket(), far.socket()];
-  let visible = true;
-  let dials = 0;
-  const resumes = counted<number>();
-  const connector = createRelayConnector({
-    pairing: () => relayE2EEPairingMaterial(far.identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => sockets[dials++]!,
-    resumed: () => resumes.push(1),
-    visible: () => visible,
-    now: clock.now,
-    webrtc: {
-      createPeer: () => {
-        throw new Error('no direct path in this test');
-      },
-      visible: () => visible,
-      log: () => {},
-    },
-  });
-  const closes: string[] = [];
-  const opening = connector.open({} as never, {
-    frame: () => assert.fail('a parsed value is handed over as it is'),
-    message: () => {},
-    closed: (code, reason) => closes.push(`${code} ${reason}`),
-  });
-  await settle();
-  far.challenge(sockets[0]!);
-  const writer = await opening;
+  const { page, connector, writer, closes, taken } = await connected(far, sockets, clock.now);
   t.after(() => writer.close(1000, 'done'));
   const leave = (): void => {
-    visible = false;
+    page.visible = false;
     connector.hidden();
-    visible = true;
+    page.visible = true;
     connector.wake();
   };
 
@@ -654,21 +638,22 @@ test('back in front, a dead leg is replaced in the pong’s time, whatever came 
   await far.send(sockets[0]!, { method: 'item/completed', params: {} });
   leave();
   await clock.pass(2_500);
-  assert.equal(dials, 2, 'replaced, though a frame came the moment before');
+  assert.equal(page.dials, 2, 'replaced, though a frame came the moment before');
 
   // The next leg dies while the call waits in front: the one after it is given longer, until the page leaves again.
   far.challenge(sockets[1]!);
-  await resumes.reach(1);
+  await taken(1);
   await clock.pass(8_000);
-  assert.equal(dials, 3);
+  assert.equal(page.dials, 3);
   far.challenge(sockets[2]!);
-  await resumes.reach(2);
+  await taken(2);
   leave();
   sockets[2]!.onmessage?.({ data: '{"pong":1}' });
   await clock.pass(8_000);
-  assert.equal(dials, 4, 'silence after a return is judged as the first was');
+  assert.equal(page.dials, 4, 'silence after a return is judged as the first was');
   assert.deepEqual(closes, [], 'the client saw no close');
 });
+
 test('a probe an overdue call sent gives a living line the same allowance', async (t) => {
   const clock = clockOf(t);
   const far = await pc({ resume: true, binaryRecords: true });
@@ -772,52 +757,22 @@ test('a wake that comes while the suspension is still completing ends with the k
   const far = await pc({ resume: true, binaryRecords: true });
   const sockets = [far.socket(), far.socket()];
   const [first, second] = sockets as [Socket, Socket];
-  let visible = true;
-  let dials = 0;
-  const resumes = counted<number>();
-  const sinkClosed: Array<{ code: number; reason: string }> = [];
-  const connector = createRelayConnector({
-    pairing: () => relayE2EEPairingMaterial(far.identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      const next = sockets[dials++];
-      if (!next) throw new Error('no socket');
-      return next;
-    },
-    resumed: () => resumes.push(1),
-    visible: () => visible,
-    webrtc: {
-      createPeer: () => {
-        throw new Error('no direct path in this test');
-      },
-      visible: () => visible,
-      log: () => {},
-    },
-  });
-  const sink: TransportSink = {
-    frame: () => assert.fail('a parsed value is handed over as it is'),
-    message: () => {},
-    closed: (code, reason) => sinkClosed.push({ code, reason }),
-  };
-  const opening = connector.open({} as never, sink);
-  await settle();
-  far.challenge(first);
-  const writer = await opening;
+  const { page, connector, writer, closes, taken } = await connected(far, sockets);
 
   // The page goes to the background with a send still sealing, and comes back before the suspension that waits for it ends.
   writer.send(request(1));
-  visible = false;
+  page.visible = false;
   connector.hidden();
   connector.suspend();
-  visible = true;
+  page.visible = true;
   connector.wake();
   assert.equal(first.closes.length, 0, 'the suspension was still completing');
   // The suspension ends by keeping the session and closing its leg.
   await first.closing;
-  assert.equal(dials, 2, 'the kept session dialed its next leg');
+  assert.equal(page.dials, 2, 'the kept session dialed its next leg');
   far.challenge(second);
-  await resumes.reach(1);
-  assert.deepEqual(sinkClosed, [], 'the client saw no close');
+  await taken(1);
+  assert.deepEqual(closes, [], 'the client saw no close');
   writer.send(request(2));
   await far.received(2);
   await handled(far);
@@ -829,54 +784,24 @@ test('a leg the network drops while the suspension is still completing keeps the
   const far = await pc({ resume: true, binaryRecords: true });
   const sockets = [far.socket(), far.socket()];
   const [first, second] = sockets as [Socket, Socket];
-  let visible = true;
-  let dials = 0;
-  const resumes = counted<number>();
-  const sinkClosed: Array<{ code: number; reason: string }> = [];
-  const connector = createRelayConnector({
-    pairing: () => relayE2EEPairingMaterial(far.identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      const next = sockets[dials++];
-      if (!next) throw new Error('no socket');
-      return next;
-    },
-    resumed: () => resumes.push(1),
-    visible: () => visible,
-    webrtc: {
-      createPeer: () => {
-        throw new Error('no direct path in this test');
-      },
-      visible: () => visible,
-      log: () => {},
-    },
-  });
-  const sink: TransportSink = {
-    frame: () => assert.fail('a parsed value is handed over as it is'),
-    message: () => {},
-    closed: (code, reason) => sinkClosed.push({ code, reason }),
-  };
-  const opening = connector.open({} as never, sink);
-  await settle();
-  far.challenge(first);
-  const writer = await opening;
+  const { page, connector, writer, closes, taken } = await connected(far, sockets);
 
   // The page goes to the background with a send still sealing, and the network drops the leg before the suspension ends.
   writer.send(request(1));
-  visible = false;
+  page.visible = false;
   connector.hidden();
   connector.suspend();
   first.onclose?.({ code: 1006, reason: '' });
   await settle();
-  assert.deepEqual(sinkClosed, [], 'the suspension left the kept session alone');
-  assert.equal(dials, 1, 'a hidden page dials no leg');
-  visible = true;
+  assert.deepEqual(closes, [], 'the suspension left the kept session alone');
+  assert.equal(page.dials, 1, 'a hidden page dials no leg');
+  page.visible = true;
   connector.wake();
   await settle();
-  assert.equal(dials, 2, 'the wake dialed the kept session its next leg');
+  assert.equal(page.dials, 2, 'the wake dialed the kept session its next leg');
   far.challenge(second);
-  await resumes.reach(1);
-  assert.deepEqual(sinkClosed, [], 'the client saw no close');
+  await taken(1);
+  assert.deepEqual(closes, [], 'the client saw no close');
   writer.send(request(2));
   await far.received(2);
   await handled(far);
@@ -888,46 +813,17 @@ test('a network change during a resume dial drops that dial and resumes on the n
   const far = await pc({ resume: true, binaryRecords: true });
   const sockets = [far.socket(), far.socket(), far.socket()];
   const [first, wifi, cellular] = sockets as [Socket, Socket, Socket];
-  let dials = 0;
-  const resumes = counted<number>();
-  const sinkClosed: Array<{ code: number; reason: string }> = [];
-  const connector = createRelayConnector({
-    pairing: () => relayE2EEPairingMaterial(far.identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      const next = sockets[dials++];
-      if (!next) throw new Error('no socket');
-      return next;
-    },
-    resumed: () => resumes.push(1),
-    visible: () => true,
-    webrtc: {
-      createPeer: () => {
-        throw new Error('no direct path in this test');
-      },
-      visible: () => true,
-      log: () => {},
-    },
-  });
-  const sink: TransportSink = {
-    frame: () => assert.fail('a parsed value is handed over as it is'),
-    message: () => {},
-    closed: (code, reason) => sinkClosed.push({ code, reason }),
-  };
-  const opening = connector.open({} as never, sink);
-  await settle();
-  far.challenge(first);
-  const writer = await opening;
+  const { page, connector, writer, closes, taken } = await connected(far, sockets);
 
   first.onclose?.({ code: 1006, reason: '' });
   await settle();
-  assert.equal(dials, 2, 'the kept session is resuming on the old network');
+  assert.equal(page.dials, 2, 'the kept session is resuming on the old network');
   assert.equal(connector.wake({ force: true, recycle: 'network changed' }), false);
   assert.equal(wifi.closes.length, 1, 'the dial on the old network was dropped');
-  assert.equal(dials, 3, 'the next leg was dialed at once, once');
+  assert.equal(page.dials, 3, 'the next leg was dialed at once, once');
   far.challenge(cellular);
-  await resumes.reach(1);
-  assert.deepEqual(sinkClosed, [], 'the client saw no close');
+  await taken(1);
+  assert.deepEqual(closes, [], 'the client saw no close');
   writer.send(request(1));
   await far.received(1);
   await handled(far);

@@ -546,12 +546,15 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
     async resolveToolApproval(sessionId, id, decision) {
       // The card shows the core's card id (room_approval.rs `card_id`, derived from the request id), not the request's own.
       const asked = pendingApprovals().find((candidate) => {
-        const { id: requestId, params } = candidate as { id: string | number; params?: { card?: { id?: unknown } } };
+        const { id: requestId, params } = candidate as {
+          id: string | number;
+          params?: { threadId?: unknown; card?: { id?: unknown } };
+        };
         const named = String(requestId) === id || params?.card?.id === id;
         // A sub-agent's or room member's request is answered from the chat that shows it or from the thread that asked.
         return (
           named &&
-          ((params as { threadId?: unknown } | undefined)?.threadId === sessionId ||
+          (params?.threadId === sessionId ||
             approvalSurface(candidate as Parameters<typeof approvalSurface>[0]) === sessionId)
         );
       }) as { id: string | number; params: { threadId: string } } | undefined;

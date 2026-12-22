@@ -38,6 +38,11 @@ function fakeFrame() {
   };
 }
 
+/** The page in `contentWindow` says `type`. */
+const say = (contentWindow, type) =>
+  window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: contentWindow }));
+const turn = () => new Promise((resolve) => setTimeout(resolve));
+
 test('a frame that shows a page reloads by replacing its entry, never by a pushed navigation', () => {
   const frame = fakeFrame();
   const first = loadSandboxedPage(frame, '<p>a</p>');
@@ -67,8 +72,7 @@ test("the frame stays hidden (the panel's background shows) until the page itsel
   // blank /preview-frame's own messages do not.
   const slow = fakeFrame();
   const unloadSlow = loadSandboxedPage(slow, '<img src="https://slow.test/x.png">');
-  const fromFrame = (type) =>
-    window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: slow.contentWindow }));
+  const fromFrame = (type) => say(slow.contentWindow, type);
   fromFrame('mixdog-preview-painted');
   assert.equal(slow.style.visibility, 'hidden', 'nothing is posted into the frame yet');
   fromFrame('mixdog-preview-ready');
@@ -87,8 +91,7 @@ test('onShown waits for the page’s paint report; only a scriptless srcdoc fall
   const frame = fakeFrame();
   let shown = 0;
   const unload = loadSandboxedPage(frame, '<p>a</p>', () => (shown += 1));
-  const fromFrame = (type) =>
-    window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: frame.contentWindow }));
+  const fromFrame = (type) => say(frame.contentWindow, type);
   fromFrame('mixdog-preview-ready');
   frame.fireLoad(); // /preview-frame itself
   frame.fireLoad(); // the document written into it
@@ -124,8 +127,7 @@ test('a page whose pictures load late is shown at its first paint, reported with
   let shown = 0;
   const whole = async () => '<p>whole</p>';
   const unload = loadSandboxedPage(frame, '<p>a</p>', () => (shown += 1), whole);
-  const fromFrame = (type) =>
-    window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: frame.contentWindow }));
+  const fromFrame = (type) => say(frame.contentWindow, type);
   fromFrame('mixdog-preview-ready');
   fromFrame('mixdog-preview-painted');
   assert.deepEqual([frame.style.visibility, shown], ['', 0]);
@@ -148,7 +150,7 @@ test('a page whose pictures load late is shown at its first paint, reported with
   mock.timers.reset();
   assert.equal(fallback.srcdoc, undefined);
   arrive('<p>whole</p>');
-  await new Promise((resolve) => setTimeout(resolve));
+  await turn();
   assert.match(fallback.srcdoc, /whole/);
   assert.equal(fallback.style.visibility, 'hidden');
   fallback.fireLoad(); // the srcdoc document
@@ -162,8 +164,8 @@ function talkingFrame() {
   const sent = [];
   frame.contentWindow.postMessage = (message) => sent.push(message);
   const fromFrame = async (type) => {
-    window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: frame.contentWindow }));
-    await new Promise((resolve) => setTimeout(resolve));
+    say(frame.contentWindow, type);
+    await turn();
   };
   const parts = () => sent.filter(({ type }) => type === 'mixdog-preview-part');
   return { frame, sent, fromFrame, parts };
@@ -250,7 +252,7 @@ test('a page whose rest is on its way is continued with it, or written again whe
   const unloadFallback = loadSandboxedPage(fallback, start, undefined, async () => whole, fail);
   mock.timers.tick(3100);
   mock.timers.reset();
-  await new Promise((resolve) => setTimeout(resolve));
+  await turn();
   assert.deepEqual([asked, fallback.srcdoc], [1, sandboxedPageDocument(start)]);
   unloadFallback();
 
@@ -259,7 +261,7 @@ test('a page whose rest is on its way is continued with it, or written again whe
   const closed = await load(() => new Promise((resolve) => (arrive = resolve)));
   closed.unload();
   arrive(whole);
-  await new Promise((resolve) => setTimeout(resolve));
+  await turn();
   assert.equal(closed.parts().length, 1);
 });
 
@@ -271,12 +273,11 @@ test('closing the full-window viewer lets its page go, whose stopped rest is no 
   const overlay = document.querySelector('[role="dialog"]');
   const { contentWindow } = overlay.querySelector('iframe');
   contentWindow.postMessage = () => {};
-  for (const type of ['mixdog-preview-ready', 'mixdog-preview-started'])
-    window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: contentWindow }));
+  for (const type of ['mixdog-preview-ready', 'mixdog-preview-started']) say(contentWindow, type);
   overlay.querySelector('button').click();
   assert.deepEqual([overlay.isConnected, closed], [false, 1]);
   stop(new DOMException('Cancelled', 'AbortError'));
-  await new Promise((resolve) => setTimeout(resolve));
+  await turn();
   assert.equal(overlay.querySelector('[role="status"]'), null);
 });
 

@@ -15,7 +15,7 @@ import { useReloadLosesInput } from './use-unsent-input';
 // null, or never answer: that reads as "feature absent"), and the release of
 // this page that its worker stored. The app file goes first.
 
-export type AppUpdateAction = 'start' | 'cancel' | 'install' | 'hide' | 'retry' | 'browser' | 'open';
+type AppUpdateAction = 'start' | 'cancel' | 'install' | 'hide' | 'retry' | 'browser' | 'open';
 
 export interface AppUpdateView {
   kind: 'available' | 'downloading' | 'ready' | 'failed' | 'release';

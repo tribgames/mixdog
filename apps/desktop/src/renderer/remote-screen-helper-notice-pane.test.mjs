@@ -34,7 +34,6 @@ const geometry = {
   pixelWidth: 1280,
   pixelHeight: 720,
 };
-const PC_A = 'a'.repeat(32);
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 const flush = () => act(async () => wait(10));
 
@@ -153,10 +152,10 @@ const pushStatus = (patch, offer) =>
     })
   );
 
-/** Opens the pane at PC `deviceId` (a `/d/<id>/` route) and brings the picture up. */
-async function openPane(deviceId) {
+/** Opens the pane at a PC's `/d/<id>/` route and brings the picture up. */
+async function openPane() {
   setRemoteConnectionState('connected');
-  window.history.pushState({}, '', `/d/${deviceId}/`);
+  window.history.pushState({}, '', `/d/${'a'.repeat(32)}/`);
   const host = shimApi();
   const element = document.createElement('main');
   document.body.append(element);
@@ -181,7 +180,7 @@ const BLOCKED = { state: 'secure-desktop', reason: 'uac', control: false, secure
 
 test('a PC without PC access: no notice, button or sheet, and the blocked view says it is not available', async () => {
   window.localStorage.clear();
-  const pane = await openPane(PC_A);
+  const pane = await openPane();
   try {
     const sentBefore = peers.at(-1).channel.sent.length;
     await pushStatus({}, 'install');
@@ -206,7 +205,7 @@ test('a PC without PC access: no notice, button or sheet, and the blocked view s
 
 test('an existing installation keeps its button and password sheet, and never gets the notice', async () => {
   window.localStorage.clear();
-  const pane = await openPane(PC_A);
+  const pane = await openPane();
   try {
     await pushStatus({ helper: 'active' }, 'none');
     assert.equal(notice(pane.element), null);

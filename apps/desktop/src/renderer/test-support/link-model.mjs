@@ -9,6 +9,8 @@ const BULK_OUTSTANDING_BYTES = 4 * 1024 * 1024;
 const RECORD_BYTES = 1024 * 1024;
 const PART_BYTES = 256 * 1024;
 const RECORD_OVERHEAD_BYTES = 70;
+/** How long the modelled core takes to answer. */
+const SERVICE_MS = 2;
 
 const deflated = (bytes, level = 6) => Math.min(bytes.length, deflateRawSync(bytes, { level }).length + 1);
 
@@ -20,18 +22,10 @@ function attachedCost(bytes, compressText) {
 }
 
 /** A phone's connection to its PC in virtual time: one shared pipe each way of `mbps`, `rttMs` there and back, the PC's rule that a
- *  small message overtakes byte ranges not sealed yet, and a core that answers `handlers[method](params)` after `serviceMs`.
+ *  small message overtakes byte ranges not sealed yet, and a core that answers `handlers[method](params)`.
  *  The client is the real one; only the socket, the clock and the core are modelled. `busy` says the client has off-thread work out,
  *  which takes no virtual time. */
-export async function linkModel({
-  mbps,
-  upMbps = mbps,
-  rttMs,
-  serviceMs = 2,
-  compressText = false,
-  handlers,
-  busy = () => false,
-}) {
+export async function linkModel({ mbps, rttMs, compressText = false, handlers, busy = () => false }) {
   let now = 0;
   let order = 0;
   const due = [];
@@ -39,7 +33,6 @@ export async function linkModel({
     due.push({ time, order: order++, run });
     due.sort((a, b) => a.time - b.time || a.order - b.order);
   };
-  const stats = { requests: [], downBytes: 0, upBytes: 0 };
 
   /** One direction: what it is given leaves in order, at a speed that may change under way. */
   const pipe = (speed) => {
@@ -71,7 +64,7 @@ export async function linkModel({
     };
   };
   const down = pipe(mbps);
-  const up = pipe(upMbps);
+  const up = pipe(mbps);
 
   let sink;
   let leg = 0;
@@ -91,7 +84,6 @@ export async function linkModel({
       const size = message.records.shift();
       if (!message.records.length) queue.splice(index, 1);
       outstanding += size;
-      stats.downBytes += size;
       const last = !message.records.length;
       down.carry(size, () =>
         at(now + rttMs / 2, () => {
@@ -129,16 +121,13 @@ export async function linkModel({
     if (frame.method === 'initialize') return push({ id: frame.id, result: protocolOptions.initializeResult });
     const field = BYTE_FIELDS[frame.method];
     try {
-      const { result, afterMs = serviceMs } = await handlers[frame.method](frame.params);
-      at(now + afterMs, () => push({ id: frame.id, result }, field));
+      const { result } = await handlers[frame.method](frame.params);
+      at(now + SERVICE_MS, () => push({ id: frame.id, result }, field));
     } catch (error) {
       push({ id: frame.id, error: { code: -32000, message: String(error), data: error.data } });
     }
   };
   const take = (frame, size, sent) => {
-    stats.upBytes += size + RECORD_OVERHEAD_BYTES;
-    const { offset, length } = frame.params ?? {};
-    if (frame.method) stats.requests.push({ at: now, method: frame.method, offset, length });
     const { promise: left, resolve: leave } = Promise.withResolvers();
     sent?.(left);
     up.carry(size + RECORD_OVERHEAD_BYTES, () => {
@@ -204,7 +193,6 @@ export async function linkModel({
   );
   return {
     client,
-    stats,
     run,
     now: () => now,
     at,
@@ -222,8 +210,5 @@ export async function linkModel({
         queue.push({ bulk: false, records: [400], deliver: () => resolve(now - made) });
         pumpDown();
       }),
-    reset() {
-      Object.assign(stats, { requests: [], downBytes: 0, upBytes: 0 });
-    },
   };
 }

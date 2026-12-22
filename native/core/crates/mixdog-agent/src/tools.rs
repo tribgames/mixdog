@@ -126,10 +126,10 @@ pub struct ToolBackground {
     pub calls: crate::agent_tool::board::JobBoard,
 }
 
-/// The calls new user input moves to the background: long reads and generations, whose result can arrive later as a task
-/// notification.
-fn detaches_on_input(name: &str, args: &JsonValue) -> bool {
-    matches!(name, "explore" | "web_search" | "web_fetch") || generates_media(name, args)
+/// The calls new user input moves to the background beside generations ([`generates_media`]): long reads, whose result can
+/// arrive later as a task notification.
+fn detaches_on_input(name: &str) -> bool {
+    matches!(name, "explore" | "web_search" | "web_fetch")
 }
 
 /// A media generation. It may cost credits, so it also goes on past its own wait and past a turn a new message takes over.
@@ -1527,7 +1527,7 @@ async fn execute_gated(
     ctx.progress = execution.reports();
     let generates = generates_media(&spec.name, &target.args);
     let heeds_input = !env.ignore_user_input_wake && env.tool_env.background.as_ref().is_some_and(|background| background.wake.is_some());
-    let background = env.tool_env.background.clone().filter(|_| generates || (heeds_input && detaches_on_input(&spec.name, &target.args)));
+    let background = env.tool_env.background.clone().filter(|_| generates || (heeds_input && detaches_on_input(&spec.name)));
     // A call that may go on in the background holds a token of its own: the turn's stop reaches it only while it is in the
     // foreground, and once it is handed on only its task's cancel, its session's close or the turn's undo ends it.
     let going_on = env.background.clone().unwrap_or_default();

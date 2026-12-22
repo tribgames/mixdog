@@ -788,7 +788,7 @@ mod saved_login_backend {
 
 #[tokio::test(start_paused = true)]
 async fn an_expired_value_leaves_memory_without_any_later_operation() {
-    let slots = SecretSlots::with_binding_timeout(Duration::from_millis(100), Duration::from_millis(200));
+    let slots = SecretSlots::with_timeouts(Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(200));
     assert!(slots.provide(ID, "plaintext") && slots.bind(ID, "S1", claim()));
     mixdog_rt::time::sleep(Duration::from_millis(150)).await;
     // Inspected beneath the operations, which would otherwise sweep it themselves.

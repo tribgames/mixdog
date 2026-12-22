@@ -60,6 +60,10 @@ function stubApi({ failures = 0 } = {}) {
   };
 }
 
+const settle = async () => {
+  for (let round = 0; round < 10; round += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
 test.beforeEach(() => {
   storage.clear();
   invalidateSharedModelCatalogRequest();
@@ -242,9 +246,6 @@ test('a catalog read again behind the held one keeps it when the read fails', as
 
 for (const during of ['the first read', 'a read behind the held catalog']) {
   test(`rows pushed during ${during} are read once more when it settles`, async (t) => {
-    const settle = async () => {
-      for (let round = 0; round < 10; round += 1) await new Promise((resolve) => setImmediate(resolve));
-    };
     const api = stubApi();
     let rows = CATALOG;
     let open;
@@ -441,9 +442,6 @@ test('a partial full catalog expires at its retry time, wakes consumers, and ref
 
 test('a partial catalog taken behind the held one expires at its retry time, whatever reads behind it are not taken', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000_000 });
-  const settle = async () => {
-    for (let round = 0; round < 10; round += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
   const partialRows = () =>
     CATALOG.map((row) => ({ ...row, catalogPartial: true, catalogRetryAt: Date.now() + 30_000 }));
   let rows = CATALOG;

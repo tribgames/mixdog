@@ -161,7 +161,8 @@ export async function pc(
   let through = 0;
   let answer: Answer = 'resumed';
   let inbound: Promise<void> = Promise.resolve();
-  const challenges = new Map<Socket, string>();
+  /** The challenge each socket's leg was handed. */
+  const challenges = new Map<Socket, ReturnType<typeof createRelayE2EEChallenge> & typeof flags>();
   /** Sockets whose writes the relay no longer forwards (the leg is dying). */
   const lost = new Set<Socket>();
   /** Bytes the PC wrote to each socket. */
@@ -194,14 +195,14 @@ export async function pc(
       const word = JSON.parse(data);
       if (word.ping === 1 && lines.has(socket)) put(socket, '{"pong":1}');
       if (word.type === 'e2ee-hello') {
-        server = await acceptRelayE2EEClientHello(identity, { ...createChallengeOf(socket), ...flags }, word);
+        server = await acceptRelayE2EEClientHello(identity, challenges.get(socket)!, word);
         assert.equal(server.binaryRecords, offer.binaryRecords, 'binary records are settled exactly when offered');
         carrying = { socket, resumed: true };
         await toPhone(socket, { type: 'e2ee-ready', version: 1, ...server.handshakeConfirmation() });
         return;
       }
       if (word.type === 'e2ee-resume') {
-        const challenge = challenges.get(socket) ?? '';
+        const { challenge } = challenges.get(socket)!;
         const reply =
           answer === 'refused' || !server
             ? { type: 'e2ee-resume-refused', version: 1 }
@@ -260,8 +261,6 @@ export async function pc(
     if (!lost.has(socket)) put(socket, control.slice().buffer);
   };
   const acknowledge = (socket: Socket): Promise<void> => say(socket, remoteTransportAck(through));
-  const issued = new Map<Socket, ReturnType<typeof createRelayE2EEChallenge>>();
-  const createChallengeOf = (socket: Socket) => issued.get(socket)!;
 
   /** Sends one message as this session's records; only its first `reach` carrier messages (or the carrier messages of its first
    *  `reach.records` records) reach `socket` (the rest are lost). */
@@ -312,8 +311,7 @@ export async function pc(
     /** The relay hands the phone this leg's challenge. */
     challenge(socket: Socket): void {
       const challenge = { ...createRelayE2EEChallenge(), ...flags };
-      issued.set(socket, challenge);
-      challenges.set(socket, challenge.challenge);
+      challenges.set(socket, challenge);
       if (!session) session = challenge.challenge;
       socket.onopen?.();
       put(socket, JSON.stringify(challenge));

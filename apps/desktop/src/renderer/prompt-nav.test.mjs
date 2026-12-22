@@ -51,7 +51,7 @@ function turns(count, text = (n) => `Prompt number ${n}`, positionOf = (i) => `p
 const rect = (top, height = 0, left = 0) => ({ top, height, left, width: 0, right: left, bottom: top + height });
 
 /** A conversation pane: the transcript's viewport, a composer field and the navigator, in one `.conversation`. */
-async function mount(rows, { sessionId = '', liveEnd = true, before } = {}) {
+async function mount(rows, { sessionId = '', before } = {}) {
   const pane = document.createElement('section');
   pane.className = 'conversation';
   const view = document.createElement('div');
@@ -82,7 +82,7 @@ async function mount(rows, { sessionId = '', liveEnd = true, before } = {}) {
           viewport,
           sessionKey: shownKey,
           sessionId,
-          liveEnd,
+          liveEnd: true,
           pauseFollow: () => calls.paused++,
           toEnd: () => calls.toEnd++,
         })
@@ -94,7 +94,6 @@ async function mount(rows, { sessionId = '', liveEnd = true, before } = {}) {
     view,
     space,
     field,
-    shell,
     calls,
     hit,
     nav: () => shell.querySelector('.prompt-nav'),
@@ -152,6 +151,33 @@ function drawnRow(index, tag = 'UserMessage') {
   node.dataset.index = String(index);
   node.dataset.tag = tag;
   return node;
+}
+
+/** The callback of every ResizeObserver made from now to the end of the test. */
+function resizeCallbacks(t) {
+  const callbacks = [];
+  const Observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class extends Observer {
+    constructor(callback) {
+      super(callback);
+      callbacks.push(callback);
+    }
+  };
+  t.after(() => {
+    globalThis.ResizeObserver = Observer;
+  });
+  return callbacks;
+}
+
+function installPointer(t, { touch }) {
+  window.matchMedia = (query) => ({
+    matches: touch && query === 'not all and (pointer: fine)',
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  t.after(() => {
+    delete window.matchMedia;
+  });
 }
 
 const wheel = (node, deltaY, deltaMode = 0) => {
@@ -475,17 +501,8 @@ test('the rail fits the gutter it measures: a narrow one collapses it to an edge
   }
 });
 
-test('a pane growing wider writes nothing to a rail that already fits its gutter', async () => {
-  const observers = [];
-  const Stub = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class {
-    constructor(callback) {
-      observers.push(callback);
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
+test('a pane growing wider writes nothing to a rail that already fits its gutter', async (t) => {
+  const resized = resizeCallbacks(t);
   const reply = drawnRow(1, 'AssistantPart');
   reply.style.paddingLeft = '60px';
   const nav = await mount(turns(5), {
@@ -501,7 +518,7 @@ test('a pane growing wider writes nothing to a rail that already fits its gutter
     for (const gutter of [64, 68, 72]) {
       reply.style.paddingLeft = `${gutter}px`;
       await act(async () => {
-        for (const resized of observers) resized([]);
+        for (const callback of resized) callback([]);
       });
     }
     assert.deepEqual(
@@ -511,7 +528,6 @@ test('a pane growing wider writes nothing to a rail that already fits its gutter
     assert.equal(nav.nav().dataset.gutter, 'wide');
   } finally {
     await nav.unmount();
-    globalThis.ResizeObserver = Stub;
   }
 });
 
@@ -569,17 +585,7 @@ test('only the root attributes that move the gutter measure it again', async () 
 });
 
 test('a layout switched to before any of its rows is drawn is measured on the first one drawn', async (t) => {
-  const resized = [];
-  const Observer = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class extends Observer {
-    constructor(callback) {
-      super(callback);
-      resized.push(callback);
-    }
-  };
-  t.after(() => {
-    globalThis.ResizeObserver = Observer;
-  });
+  const resized = resizeCallbacks(t);
   const reply = (pad) => {
     const node = drawnRow(1, 'AssistantPart');
     node.style.paddingLeft = `${pad}px`;
@@ -656,8 +662,8 @@ test('the whole conversation is listed from the stored prompts, and one not held
   }
 });
 
-/** A scrolling viewport: content `height` tall in a view `client` tall, its rows placed at content offsets. */
-function scroller({ view, space }, rowsAt, { height = 5000, client = 500 } = {}) {
+/** A scrolling viewport: content 5000px tall in a view 500px tall, its rows placed at content offsets. */
+function scroller({ view, space }, rowsAt) {
   let scrollTop = 0;
   Object.defineProperty(view, 'scrollTop', {
     configurable: true,
@@ -666,8 +672,8 @@ function scroller({ view, space }, rowsAt, { height = 5000, client = 500 } = {})
       scrollTop = value;
     },
   });
-  Object.defineProperty(view, 'scrollHeight', { configurable: true, value: height });
-  Object.defineProperty(view, 'clientHeight', { configurable: true, value: client });
+  Object.defineProperty(view, 'scrollHeight', { configurable: true, value: 5000 });
+  Object.defineProperty(view, 'clientHeight', { configurable: true, value: 500 });
   view.getBoundingClientRect = () => rect(0);
   space.getBoundingClientRect = () => rect(-scrollTop);
   for (const [index, top] of rowsAt) {
@@ -838,9 +844,11 @@ test('a held prompt the store does not list keeps its place beside the held prom
   );
 });
 
-/** Counts, until `stop`, the layout reads, the observers made and the prompt pages asked for. */
+const NOTHING = { reads: 0, observers: 0, requests: 0 };
+
+/** Counts the layout reads, the observers made and the prompt pages asked for. */
 function countPageWork(t) {
-  const counts = { reads: 0, observers: 0, requests: 0 };
+  const counts = { ...NOTHING };
   const undo = [];
   const replace = (target, name, descriptor) => {
     const own = Object.getOwnPropertyDescriptor(target, name);
@@ -886,18 +894,13 @@ function countPageWork(t) {
       return { data: newestFirst };
     },
   };
-  let stopped = false;
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
+  t.after(() => {
     for (const back of undo.reverse()) back();
     window.mixdogDesktop = undefined;
-  };
-  t.after(stop);
-  return { counts, reset: () => Object.assign(counts, { reads: 0, observers: 0, requests: 0 }), stop };
+  });
+  return { counts, reset: () => Object.assign(counts, NOTHING) };
 }
 
-const NOTHING = { reads: 0, observers: 0, requests: 0 };
 /** The rows as a streamed delta leaves them: the reply being written is another row, the rest stay. */
 const streamed = (rows, text) => [...rows.slice(0, -1), { ...rows.at(-1), item: { kind: 'assistant', text } }];
 
@@ -939,11 +942,7 @@ test('the prompts are read on from the rows a list left in place, and stay the s
 for (const layout of ['the rail', 'a touch layout'])
   test(`${layout}: a prompt stored while its row stays as drawn is jumped to at once and listed once`, async (t) => {
     const touch = layout === 'a touch layout';
-    window.matchMedia = (query) => ({
-      matches: touch && query === 'not all and (pointer: fine)',
-      addEventListener() {},
-      removeEventListener() {},
-    });
+    installPointer(t, { touch });
     const data = ['p3', 'p2', 'p1', 'p0'].map((position) => ({ position, text: `stored ${position}` }));
     let asked = 0;
     // The rail lists the prompt once without waiting for the next read.
@@ -951,7 +950,6 @@ for (const layout of ['the rail', 'a touch layout'])
       listRewindTargets: () => (asked++ && !touch ? new Promise(() => {}) : Promise.resolve({ data })),
     };
     t.after(() => {
-      delete window.matchMedia;
       window.mixdogDesktop = undefined;
     });
     const sent = { kind: 'user', typed: true, text: 'Prompt number 4' };
@@ -984,17 +982,7 @@ for (const layout of ['the rail', 'a touch layout'])
 
 test('a streamed delta reads no layout and keeps the observers; a new prompt, a scroll and a resize read again', async (t) => {
   const work = countPageWork(t);
-  const resized = [];
-  const Observer = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class extends Observer {
-    constructor(callback) {
-      super(callback);
-      resized.push(callback);
-    }
-  };
-  t.after(() => {
-    globalThis.ResizeObserver = Observer;
-  });
+  const resized = resizeCallbacks(t);
   let rows = turns(5);
   const nav = await mount(rows, {
     before: ({ space }) => {
@@ -1031,14 +1019,7 @@ test('a streamed delta reads no layout and keeps the observers; a new prompt, a 
 });
 
 test('a touch layout mounts no rail: nothing is read, observed or asked for until Alt+Up/Down is pressed, which still jumps', async (t) => {
-  window.matchMedia = (query) => ({
-    matches: query === 'not all and (pointer: fine)',
-    addEventListener() {},
-    removeEventListener() {},
-  });
-  t.after(() => {
-    delete window.matchMedia;
-  });
+  installPointer(t, { touch: true });
   const work = countPageWork(t);
   // The rows held are the last three turns; the conversation has two prompts before them.
   const tail = (text) => streamed(turns(5).slice(4), text);

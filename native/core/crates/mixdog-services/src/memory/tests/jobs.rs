@@ -149,10 +149,37 @@ async fn seed_session(db: &Db, session: &str, rows: usize, age_ms: i64) {
     }
 }
 
+fn scripted(replies: &[&str], gate: Option<Arc<tokio::sync::Notify>>) -> Arc<Llm> {
+    Arc::new(Llm { replies: Mutex::new(replies.iter().map(|s| (*s).to_owned()).collect()), gate, entered: Default::default(), calls: Mutex::new(0) })
+}
+
 fn runner(db: &Db, replies: &[&str], gate: Option<Arc<tokio::sync::Notify>>, embeddings: Arc<Embeddings>) -> (Arc<Cycle1Runner>, Arc<Llm>) {
-    let llm = Arc::new(Llm { replies: Mutex::new(replies.iter().map(|s| (*s).to_owned()).collect()), gate, entered: Default::default(), calls: Mutex::new(0) });
+    let llm = scripted(replies, gate);
     let config = Arc::new(Config { section: Mutex::new(json!({})), enabled: AtomicBool::new(true) });
     (Cycle1Runner::new(db.clone(), llm.clone(), embeddings, config, Arc::new(now_ms), Arc::new(SleepRetry)), llm)
+}
+
+/// A scheduler over `db` that reads `clock` and waits on `timer`.
+fn scheduler(
+    pg: &TestPg,
+    db: &Db,
+    llm: Arc<Llm>,
+    embeddings: Arc<Embeddings>,
+    config: Arc<Config>,
+    clock: &Arc<std::sync::atomic::AtomicI64>,
+    timer: Arc<ManualTimer>,
+) -> CycleScheduler {
+    let clock = Arc::clone(clock);
+    CycleScheduler::new(SchedulerDeps {
+        db: db.clone(),
+        llm,
+        embeddings,
+        config,
+        state_file: pg.dir.path().join("memory-cycle-state.json"),
+        lane: mixdog_rt::testing::tokens().maintenance_io,
+        now: Arc::new(move || clock.load(Ordering::SeqCst)),
+        timer,
+    })
 }
 
 const THREE_HOURS: i64 = 3 * 60 * 60 * 1000;
@@ -231,19 +258,7 @@ async fn raw_rows_are_flushed_once_an_interval_and_a_full_flush_goes_on_at_the_n
     let embeddings = Arc::new(Embeddings { raw_answers: Mutex::new(VecDeque::from([(200, 0)])), ..Embeddings::default() });
     let clock = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
     let config = Arc::new(Config { section: Mutex::new(json!({})), enabled: AtomicBool::new(false) });
-    let scheduler = CycleScheduler::new(SchedulerDeps {
-        db: db.clone(),
-        llm: Arc::new(Llm { replies: Mutex::default(), gate: None, entered: Default::default(), calls: Mutex::new(0) }),
-        embeddings: embeddings.clone(),
-        config: config.clone(),
-        state_file: pg.dir.path().join("memory-cycle-state.json"),
-        lane: mixdog_rt::testing::tokens().maintenance_io,
-        now: {
-            let clock = Arc::clone(&clock);
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        timer: Arc::new(ManualTimer::default()),
-    });
+    let scheduler = scheduler(&pg, &db, scripted(&[], None), embeddings.clone(), config.clone(), &clock, Arc::default());
     let mut flushed_at = Vec::new();
     for minute in 0..=21 {
         if minute == 12 {
@@ -292,29 +307,12 @@ async fn a_cycle1_somebody_asks_for_waits_for_no_vector_as_the_scheduled_one_doe
     let db = memory_db(&pg).await;
     seed_session(&db, "sess-m", 3, THREE_HOURS / 6).await;
     let embeddings = Arc::new(Embeddings { failing: true, ..Embeddings::default() });
-    let llm = Arc::new(Llm {
-        replies: Mutex::new(VecDeque::from(["1-3|Topic|task|Short summary".to_owned()])),
-        gate: None,
-        entered: Default::default(),
-        calls: Mutex::new(0),
-    });
+    let llm = scripted(&["1-3|Topic|task|Short summary"], None);
     let timer = Arc::new(ManualTimer::default());
     let clock = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
     let tick = Duration::from_millis(150);
-    let scheduler = CycleScheduler::new(SchedulerDeps {
-        db: db.clone(),
-        llm: llm.clone(),
-        embeddings: embeddings.clone(),
-        config: Arc::new(Config { section: Mutex::new(json!({"cycle1": {"interval": "50ms", "min_batch": 1}})), enabled: AtomicBool::new(true) }),
-        state_file: pg.dir.path().join("memory-cycle-state.json"),
-        lane: mixdog_rt::testing::tokens().maintenance_io,
-        now: {
-            let clock = Arc::clone(&clock);
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        timer: timer.clone(),
-    })
-    .with_tick(tick);
+    let config = Arc::new(Config { section: Mutex::new(json!({"cycle1": {"interval": "50ms", "min_batch": 1}})), enabled: AtomicBool::new(true) });
+    let scheduler = scheduler(&pg, &db, llm.clone(), embeddings.clone(), config, &clock, timer.clone()).with_tick(tick);
     scheduler.start_cycles().await;
     timer.armed_at(tick).await;
     clock.fetch_add(50, Ordering::SeqCst);
@@ -343,30 +341,12 @@ async fn the_tick_runs_the_scheduled_cycle_and_shutdown_stops_it() {
     seed_session(&db, "sess-b", 3, THREE_HOURS).await;
     let state = pg.dir.path().join("memory-cycle-state.json");
     let config = Arc::new(Config { section: Mutex::new(json!({"cycle1": {"interval": "50ms", "min_batch": 1}})), enabled: AtomicBool::new(true) });
-    let llm = Arc::new(Llm {
-        replies: Mutex::new(VecDeque::from(["1-3|Topic|task|Short summary".to_owned()])),
-        gate: None,
-        entered: Default::default(),
-        calls: Mutex::new(0),
-    });
+    let llm = scripted(&["1-3|Topic|task|Short summary"], None);
     let timer = Arc::new(ManualTimer::default());
     // The scheduler reads the injected clock, as `periodicCycleDue` reads `Date.now()` in Node: the
     // first check is due only once the cycle interval has passed since `start_cycles`.
     let clock = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
-    let scheduler = CycleScheduler::new(SchedulerDeps {
-        db: db.clone(),
-        llm: llm.clone(),
-        embeddings: Arc::new(Embeddings::default()),
-        config: config.clone(),
-        state_file: state.clone(),
-        lane: mixdog_rt::testing::tokens().maintenance_io,
-        now: {
-            let clock = Arc::clone(&clock);
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        timer: timer.clone(),
-    })
-    .with_tick(Duration::from_millis(150));
+    let scheduler = scheduler(&pg, &db, llm.clone(), Arc::default(), config, &clock, timer.clone()).with_tick(Duration::from_millis(150));
     scheduler.start_cycles().await;
     let tick = Duration::from_millis(150);
     timer.armed_at(tick).await;

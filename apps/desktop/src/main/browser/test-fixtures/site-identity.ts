@@ -26,8 +26,6 @@ app.on('web-contents-created', (_event, contents) =>
   contents.on('preload-error', (_failure, path, error) => console.error('preload failed:', path, error))
 );
 
-// The session trusts this certificate for every name below.
-
 const GOOGLE = 'https://accounts.google.com';
 const SITE = 'https://site.test';
 const LOOK_ALIKE = 'https://accounts.google.com.evil.test';

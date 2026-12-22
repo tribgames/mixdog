@@ -4,7 +4,7 @@ import type { DesktopSessionSummary } from '../shared/contract';
 import type { DesktopShellJobsState } from '../shared/contract-session';
 import type { ProtocolConnection } from './protocol/connection';
 
-export interface CoreWorkOptions {
+interface CoreWorkOptions {
   connection: Pick<ProtocolConnection, 'onEvent' | 'onStoreChange' | 'snapshot' | 'watchSection'>;
   /** The whole roster, after each change of it and after each list read. */
   subscribeSessions(listener: (sessions: DesktopSessionSummary[]) => void): () => void;

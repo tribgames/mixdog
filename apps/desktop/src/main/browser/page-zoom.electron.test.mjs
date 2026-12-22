@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import test from 'node:test';
 
-import electron from 'electron';
 import { build } from 'esbuild';
+
+import { withTempWorkspace } from '../../../scripts/electron-harness.mjs';
+import { runElectronFixture } from './electron-fixture.test-helper.mjs';
 
 const bundled = (relativePath) =>
   build({
@@ -21,9 +20,8 @@ const bundled = (relativePath) =>
   }).then(({ outputFiles }) => outputFiles[0].contents);
 
 /** Runs the fixture as the built app lays itself out: main/ beside preload/. */
-async function runFixture(softwareRendering) {
-  const directory = await mkdtemp(join(tmpdir(), 'mixdog-page-zoom-'));
-  try {
+const runFixture = (softwareRendering) =>
+  withTempWorkspace('mixdog-page-zoom-', async (directory) => {
     const [main, preload, sitePreload] = await Promise.all([
       bundled('./test-fixtures/page-zoom.ts'),
       bundled('../../preload/browser-page.ts'),
@@ -35,24 +33,11 @@ async function runFixture(softwareRendering) {
       writeFile(join(directory, 'preload/browser-page.js'), preload),
       writeFile(join(directory, 'preload/browser-site.js'), sitePreload),
     ]);
-    const env = { ...process.env, PAGE_ZOOM_DIRECTORY: directory, PAGE_ZOOM_SOFTWARE: softwareRendering ? '1' : '0' };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const run = await promisify(execFile)(electron, [join(directory, 'main/index.js')], {
-      env,
-      windowsHide: true,
-      timeout: 60_000,
-      maxBuffer: 8 * 1024 * 1024,
-    }).catch((error) => error);
-    const stdout = String(run.stdout ?? '');
-    const evidence = `\n--- stdout ---\n${stdout.slice(-4000)}\n--- stderr ---\n${String(run.stderr ?? '').slice(-8000)}`;
-    assert.ok(!(run instanceof Error), `fixture failed: ${String(run.message).split('\n')[0]}${evidence}`);
-    const marker = stdout.split('PAGE_ZOOM_RESULT ')[1];
-    assert.ok(marker, `fixture exited without a PAGE_ZOOM_RESULT marker${evidence}`);
-    return JSON.parse(marker.split('\n')[0]);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-}
+    return runElectronFixture(join(directory, 'main/index.js'), 'PAGE_ZOOM', {
+      PAGE_ZOOM_DIRECTORY: directory,
+      PAGE_ZOOM_SOFTWARE: softwareRendering ? '1' : '0',
+    });
+  });
 
 const FIT = 0.3944;
 const close = (actual, expected, label) =>

@@ -993,63 +993,7 @@ test('switching tabs keeps recent pages mounted (hidden), so switching back does
   assert.deepEqual(visualizeKeptTabs('b', ['a', 'b', 'c', 'd', 'e']), ['b', 'a', 'c', 'd']);
 });
 
-test('a kept page rests once it had time to paint, and wakes under the shown one before it is shown', async (t) => {
-  const page = (id) => ({
-    id,
-    label: `${id}.html`,
-    revision: 0,
-    panes: [{ kind: 'html', label: `${id}.html`, target: `${id}.html`, url: `http://127.0.0.1:1/tok/${id}.html` }],
-  });
-  const publish = (active) =>
-    act(async () =>
-      applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [page('r1'), page('r2')], active } })
-    );
-  await publish('r1');
-  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-  t.after(() => delete document.hidden);
-  const root = await mount();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const tick = (ms) => act(async () => t.mock.timers.tick(ms));
-  const frames = [];
-  t.mock.method(globalThis, 'requestAnimationFrame', (callback) => frames.push(callback));
-  const frame = () =>
-    act(async () => {
-      for (const callback of frames.splice(0)) callback();
-    });
-  try {
-    const bodyOf = (id) => document.querySelector(`iframe[src$="/${id}.html"]`).closest('.visualize-body');
-    const kept = (id) => bodyOf(id).getAttribute('data-kept');
-    const load = (id) =>
-      act(async () => {
-        const loading = [...document.querySelectorAll(`iframe[src$="/${id}.html"]`)].at(-1);
-        loading.dispatchEvent(new window.Event('load'));
-      });
-    await publish('r2');
-    await load('r2');
-    assert.equal(kept('r2'), null, 'a page opened for the first time shows at once');
-    await tick(VISUALIZE_REST_MS);
-    assert.equal(kept('r1'), '', 'a page that has not loaded goes on');
-    await load('r1');
-    await tick(VISUALIZE_REST_MS - 1);
-    assert.equal(kept('r1'), '', 'it has time to paint');
-    await tick(1);
-    assert.equal(kept('r1'), 'resting');
-
-    await publish('r1');
-    assert.deepEqual([kept('r1'), kept('r2')], ['', null], 'it wakes under the shown page');
-    await frame();
-    assert.deepEqual([kept('r1'), kept('r2')], ['', null], 'its first frame comes one after the wake');
-    await frame();
-    assert.deepEqual([kept('r1'), kept('r2')], [null, ''], 'then it is shown');
-
-    await publish('r2');
-    assert.deepEqual([kept('r1'), kept('r2')], ['', null], 'a page not yet at rest shows at once');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-/** Two page tabs with the first kept behind the second, on a mocked clock. */
+/** Two page tabs, `q1` and `q2`, the first shown, on a mocked clock. `kept` and `load` are of the first unless told. */
 async function keptPage(t) {
   const page = (id, revision = 0) => ({
     id,
@@ -1073,14 +1017,14 @@ async function keptPage(t) {
   const render = (shown) =>
     act(async () => root.render(React.createElement(VisualizePane, { sessionId: 's1', active: shown, onClose() {} })));
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frames = (id) => [...document.querySelectorAll(`iframe[src$="/${id}.html"]`)];
   return {
     publish,
     render,
     tick: (ms = VISUALIZE_REST_MS) => act(async () => t.mock.timers.tick(ms)),
-    frames: (id) => [...document.querySelectorAll(`iframe[src$="/${id}.html"]`)],
-    kept: () => document.querySelectorAll('.visualize-body')[0].getAttribute('data-kept'),
-    load: () =>
-      act(async () => document.querySelector('iframe[src$="/q1.html"]').dispatchEvent(new window.Event('load'))),
+    frames,
+    kept: (tab = 0) => document.querySelectorAll('.visualize-body')[tab].getAttribute('data-kept'),
+    load: (id = 'q1') => act(async () => frames(id).at(-1).dispatchEvent(new window.Event('load'))),
     hide: (next) =>
       act(async () => {
         hidden = next;
@@ -1088,6 +1032,36 @@ async function keptPage(t) {
       }),
   };
 }
+
+test('a kept page rests once it had time to paint, and wakes under the shown one before it is shown', async (t) => {
+  const { publish, tick, kept, load } = await keptPage(t);
+  const frames = [];
+  t.mock.method(globalThis, 'requestAnimationFrame', (callback) => frames.push(callback));
+  const frame = () =>
+    act(async () => {
+      for (const callback of frames.splice(0)) callback();
+    });
+  await publish('q2');
+  await load('q2');
+  assert.equal(kept(1), null, 'a page opened for the first time shows at once');
+  await tick();
+  assert.equal(kept(), '', 'a page that has not loaded goes on');
+  await load();
+  await tick(VISUALIZE_REST_MS - 1);
+  assert.equal(kept(), '', 'it has time to paint');
+  await tick(1);
+  assert.equal(kept(), 'resting');
+
+  await publish('q1');
+  assert.deepEqual([kept(), kept(1)], ['', null], 'it wakes under the shown page');
+  await frame();
+  assert.deepEqual([kept(), kept(1)], ['', null], 'its first frame comes one after the wake');
+  await frame();
+  assert.deepEqual([kept(), kept(1)], [null, ''], 'then it is shown');
+
+  await publish('q2');
+  assert.deepEqual([kept(), kept(1)], ['', null], 'a page not yet at rest shows at once');
+});
 
 test('a page mounted again after its source was shown does not rest before it has loaded again', async (t) => {
   const pane = await keptPage(t);

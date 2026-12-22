@@ -1,52 +1,29 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import test from 'node:test';
 
-import electron from 'electron';
+import { bundleElectronEntry, withTempWorkspace } from '../../../scripts/electron-harness.mjs';
+import { placeSharp, runElectronFixture } from './electron-fixture.test-helper.mjs';
 
-import { bundleElectronEntry, electronProcessEnv } from '../../../scripts/electron-harness.mjs';
-
-/** `sharp`: whether the image worker finds it from the bundle's own folder. */
-async function runFixture({ native, software, sharp }) {
-  const directory = await mkdtemp(join(tmpdir(), 'mixdog-page-picture-'));
-  try {
-    await mkdir(join(directory, 'node_modules/sharp'), { recursive: true });
-    const real = JSON.stringify(createRequire(import.meta.url).resolve('sharp'));
-    await writeFile(
-      join(directory, 'node_modules/sharp/index.js'),
-      sharp ? `module.exports = require(${real});` : "throw new Error('no sharp here');"
-    );
-    const entry = join(directory, 'page-picture.mjs');
-    await bundleElectronEntry({
-      entry: new URL('./test-fixtures/page-picture.ts', import.meta.url),
-      outfile: entry,
-      external: ['electron', 'ws'],
-    });
-    const run = await promisify(execFile)(electron, [entry], {
-      env: electronProcessEnv({
+const runFixture = ({ native, software, sharp }) =>
+  withTempWorkspace(
+    'mixdog-page-picture-',
+    async (directory) => {
+      await placeSharp(directory, sharp);
+      const outfile = join(directory, 'page-picture.mjs');
+      await bundleElectronEntry({
+        entry: new URL('./test-fixtures/page-picture.ts', import.meta.url),
+        outfile,
+        external: ['electron', 'ws'],
+      });
+      return runElectronFixture(outfile, 'PAGE_PICTURE', {
         PAGE_PICTURE_DIRECTORY: directory,
         PAGE_PICTURE_NATIVE: native ? '1' : '0',
         PAGE_PICTURE_SOFTWARE: software ? '1' : '0',
-      }),
-      windowsHide: true,
-      timeout: 60_000,
-      maxBuffer: 8 * 1024 * 1024,
-    }).catch((error) => error);
-    const stdout = String(run.stdout ?? '');
-    const evidence = `\n--- stdout ---\n${stdout.slice(-4000)}\n--- stderr ---\n${String(run.stderr ?? '').slice(-8000)}`;
-    assert.ok(!(run instanceof Error), `fixture failed: ${String(run.message).split('\n')[0]}${evidence}`);
-    const marker = stdout.split('PAGE_PICTURE_RESULT ')[1];
-    assert.ok(marker, `fixture exited without a PAGE_PICTURE_RESULT marker${evidence}`);
-    return JSON.parse(marker.split('\n')[0]);
-  } finally {
-    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
-  }
-}
+      });
+    },
+    { maxRetries: 10, retryDelay: 150 }
+  );
 
 /** The page's own green, as the JPEG keeps it. */
 const green = (pixel, label) => {

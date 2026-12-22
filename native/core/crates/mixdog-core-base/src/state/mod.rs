@@ -188,26 +188,17 @@ impl SectionFeedState {
     pub fn notify<P: Serialize>(&self, method: &str, params: &P) {
         let mut inner = lock(&self.inner);
         let seq = inner.seq + 1;
-        let mut bytes = Vec::with_capacity(160);
-        bytes.extend_from_slice(br#"{"method":"#);
-        bytes.extend_from_slice(method.to_json_string().as_bytes());
-        bytes.extend_from_slice(br#","params":"#);
-        bytes.extend_from_slice(params.to_json_string().as_bytes());
-        bytes.push(b',');
-        self.stamp.close(&mut bytes, seq);
-        let frame = FeedFrame::new(seq, Bytes::from(bytes));
+        let frame = FeedFrame::new(seq, self.frame(method, seq, |out| out.extend_from_slice(params.to_json_string().as_bytes())));
         if self.feed.publish(&[frame], None).is_ok() {
             inner.seq = seq;
         }
     }
-}
 
-impl SectionFeedState {
-    /// The section notification `params` as the feed's frame `seq`.
-    fn frame(&self, section: SectionName, seq: u64, params: impl FnOnce(&mut Vec<u8>)) -> Bytes {
+    /// The notification `method` with its `params` as the feed's frame `seq`.
+    fn frame(&self, method: &str, seq: u64, params: impl FnOnce(&mut Vec<u8>)) -> Bytes {
         let mut bytes = Vec::with_capacity(160);
         bytes.extend_from_slice(br#"{"method":"#);
-        bytes.extend_from_slice(section.notification_method().to_json_string().as_bytes());
+        bytes.extend_from_slice(method.to_json_string().as_bytes());
         bytes.extend_from_slice(br#","params":"#);
         params(&mut bytes);
         bytes.push(b',');
@@ -225,12 +216,12 @@ impl SectionFeedState {
         let patch = rows.filter(|rows| matches!(held, Some(Entry { change: SectionChange::Set(value), .. }) if *value == rows.from)).map(|rows| {
             let patch = Some(SectionPatch { base: prev, ..rows.patch });
             let update = SectionUpdate { section, key: slot.1.clone(), revision, value: None, removed: None, stub: None, patch };
-            self.frame(section, seq, |out| out.extend_from_slice(update.to_json_string().as_bytes()))
+            self.frame(section.notification_method(), seq, |out| out.extend_from_slice(update.to_json_string().as_bytes()))
         });
         let removed = change == SectionChange::Removed;
         let settled = self.scoped && self.feed.feed_id().as_str() == "media:jobs" && section == SectionName::MediaJobs && is_terminal_media_job(&change);
         let entry = Entry { revision, change, seq, settled };
-        let bytes = self.frame(section, seq, |out| update_json(out, section, &slot.1, &entry));
+        let bytes = self.frame(section.notification_method(), seq, |out| update_json(out, section, &slot.1, &entry));
         let mut entries = (*inner.entries).clone();
         if removed {
             entries.remove(&slot);
@@ -374,9 +365,7 @@ impl StateHub {
     pub fn app(&self) -> &Arc<SectionFeedState> {
         &self.app
     }
-}
 
-impl StateHub {
     /// The publisher of a section's feed; `None` for a scoped one nobody follows.
     fn target(&self, section: SectionName, key: Option<&str>) -> Option<Arc<dyn StatePublisher>> {
         match section.feed() {

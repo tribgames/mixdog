@@ -20,19 +20,19 @@ const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve
 /** A window on a core whose link and folder watch the test drives. `replays`: a new listener is told the link's state at
  *  once, as on a paired device. */
 function host(t, api, { replays = false } = {}) {
-  const view = installTestDom(t, { rootId: 'root', expose: ['navigator'] });
-  // jsdom decodes nothing; a picture asked for here is one that decodes.
-  const image = class {
-    naturalWidth = 10;
-    naturalHeight = 10;
-    set src(_) {
-      queueMicrotask(() => this.onload());
-    }
-  };
-  const previous = globalThis.Image;
-  globalThis.Image = image;
-  t.after(() => {
-    globalThis.Image = previous;
+  const view = installTestDom(t, {
+    rootId: 'root',
+    expose: ['navigator'],
+    globals: {
+      // jsdom decodes nothing; a picture asked for here is one that decodes.
+      Image: class {
+        naturalWidth = 10;
+        naturalHeight = 10;
+        set src(_) {
+          queueMicrotask(() => this.onload());
+        }
+      },
+    },
   });
   const pushes = new Set();
   let status = 'ready';
@@ -208,11 +208,16 @@ test('a generated picture the core could not serve is asked for again when the c
   assert.equal(f.src(frame), 'mixdog-media://asset/pic-1?variant=display');
 });
 
-test('a generated clip shown before its poster was made gets the poster once the core has made it', async (t) => {
+/** Every object URL made in this test is `url`. */
+function stubObjectUrl(t, url) {
   const { createObjectURL, revokeObjectURL } = URL;
-  URL.createObjectURL = () => 'blob:poster';
+  URL.createObjectURL = () => url;
   URL.revokeObjectURL = () => undefined;
   t.after(() => Object.assign(URL, { createObjectURL, revokeObjectURL }));
+}
+
+test('a generated clip shown before its poster was made gets the poster once the core has made it', async (t) => {
+  stubObjectUrl(t, 'blob:poster');
   const made = Promise.withResolvers();
   const asked = [];
   const f = host(t, {
@@ -241,10 +246,7 @@ const written = (path) => ({
 const page = '.transcript-artifact-thumb img';
 
 test("a document's first page is asked for again after a reconnect, a change of that file and a return to the conversation", async (t) => {
-  const { createObjectURL, revokeObjectURL } = URL;
-  URL.createObjectURL = () => 'blob:page';
-  URL.revokeObjectURL = () => undefined;
-  t.after(() => Object.assign(URL, { createObjectURL, revokeObjectURL }));
+  stubObjectUrl(t, 'blob:page');
   let fails = true;
   let asks = 0;
   const f = host(t, {

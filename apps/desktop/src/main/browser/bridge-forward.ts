@@ -71,25 +71,15 @@ function turnParams(command: BrowserCommand & Record<string, unknown>): Record<s
 }
 
 /** One command through the core; `signal` ending it (the runtime's connection dropped) stops the core's work too. */
-export function forwardBrowserCommand(
+export async function forwardBrowserCommand(
   request: CoreRequest,
   command: BrowserCommand,
   signal: AbortSignal
 ): Promise<unknown> {
   const fields = command as BrowserCommand & Record<string, unknown>;
   const isTurn = fields.action === 'begin_turn' || fields.action === 'finish_turn';
-  if (isTurn) {
-    try {
-      return request(TURN, turnParams(fields)).then(answer);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-  try {
-    assertLoopbackAction(fields);
-  } catch (error) {
-    return Promise.reject(error);
-  }
+  if (isTurn) return answer(await request(TURN, turnParams(fields)));
+  assertLoopbackAction(fields);
   const signalId = `browser-bridge-${++nextSignal}`;
   const running = request(RUN, { command, signalId });
   const stopped = new Promise<never>((_, reject) => {

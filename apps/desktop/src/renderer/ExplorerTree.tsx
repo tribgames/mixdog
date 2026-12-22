@@ -130,12 +130,7 @@ function ExplorerHeaderActions({
       <button type="button" aria-label={t('New folder')} data-tooltip={t('New Folder…')} onClick={onNewFolder}>
         <FolderPlus size={16} aria-hidden="true" />
       </button>
-      <button
-        type="button"
-        aria-label={t('Refresh files')}
-        data-tooltip={t('Refresh Explorer')}
-        onClick={onRefresh}
-      >
+      <button type="button" aria-label={t('Refresh files')} data-tooltip={t('Refresh Explorer')} onClick={onRefresh}>
         <RefreshCw size={16} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
       </button>
       <button

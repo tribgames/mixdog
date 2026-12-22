@@ -395,18 +395,15 @@ fn exec_blocks_a_daemons_reconcile_until_it_ends_and_the_idle_sweep_or_the_next_
         seed_sign_in_and_staging(&host_acp_data);
         seed_agent_session(&host_acp_data, id_exec);
 
-        // 1. Exec mode borrows `host_acp_data` via `acp_data_dir: Some(...)`: it must never reconcile.
         let exec_core = compose_core(&tokens, &exec_data, &dir.path().join("exec-run"), Some(host_acp_data.clone())).await;
         wait_acp_reconcile(&exec_core).await;
         assert_agent_session_exists(&host_acp_data, id_exec, true);
         assert!(host_acp_data.join("homes/antigravity.login-99999/pending.json").exists());
 
-        // 2. While exec holds its shared OS storage lock, a host daemon starting up skips reconciling this preset.
         let daemon_while_exec = compose_core(&tokens, &host_data, &dir.path().join("daemon-1"), None).await;
         wait_acp_reconcile(&daemon_while_exec).await;
         assert_agent_session_exists(&host_acp_data, id_exec, true);
 
-        // 3. Once exec shuts down and releases its shared OS lock, that daemon's idle sweep reconciles what its start owed.
         stop_core(exec_core).await;
         let sweep = daemon_while_exec.real.sweep_store(&host_data, mixdog_rt::CancellationToken::new());
         // A pass the catalog cannot answer whole (a loaded session's row is incomplete) leaves the reconcile owed too.
@@ -425,7 +422,6 @@ fn exec_blocks_a_daemons_reconcile_until_it_ends_and_the_idle_sweep_or_the_next_
         assert_agent_session_exists(&host_acp_data, id_exec, false);
         stop_core(daemon_while_exec).await;
 
-        // 4. With no exec left, the next host daemon cleans up at its start, and keeps the sign-in.
         seed_agent_session(&host_acp_data, id_exec);
         let daemon_after_exec = compose_core(&tokens, &host_data, &dir.path().join("daemon-2"), None).await;
         wait_acp_reconcile(&daemon_after_exec).await;

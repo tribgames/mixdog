@@ -42,7 +42,7 @@ export interface ExplorerDirState {
 /** The tree: directory rel path ("" is the project root) → its listed level. */
 export type ExplorerDirs = ReadonlyMap<string, ExplorerDirState>;
 
-export interface ExplorerDirListing {
+interface ExplorerDirListing {
   rel: string;
   entries: DesktopDirEntry[];
 }

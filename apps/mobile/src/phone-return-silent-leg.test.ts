@@ -15,6 +15,7 @@ import {
   page,
   resetPage,
 } from './phone-boot-fixtures.ts';
+import type { PhoneEnv } from './phone-boot.ts';
 import { pc, settle, type Socket } from './relay-pc-fixtures.ts';
 
 const PC_KEEPS_MS = 600_000;
@@ -35,6 +36,24 @@ class UnconnectedPeer {
   async addIceCandidate(): Promise<void> {}
   close(): void {}
 }
+
+const connection = (): string | undefined => doc.documentElement.dataset.mixdogRemoteConnection;
+
+/** The page's environment over the sockets it dials, on the test's clock. */
+const envOf = (createSocket: () => Socket, now: () => number): PhoneEnv => ({
+  version: conformanceOptions.clientInfo.version,
+  createSocket,
+  suspendApplies: () => true,
+  visualizePanels: () => [],
+  webrtc: {
+    createPeer: () => new UnconnectedPeer() as unknown as RTCPeerConnection,
+    visible: () => doc.visibilityState === 'visible',
+    log: () => {},
+  },
+  random: () => 0.5,
+  now,
+  updateRequired() {},
+});
 
 type Asked = { id?: number; method: string };
 const row = (id: string) => ({
@@ -141,22 +160,14 @@ test('back after the PC let its session go, on a leg that dies under the restore
   };
   const asked = (method: string): number =>
     (made.delivered as Asked[]).filter((message) => message.method === method).length;
-  const connection = (): string | undefined => doc.documentElement.dataset.mixdogRemoteConnection;
 
-  const boot = bootPhone(makeCtx(identity), {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => sockets[dials++]!,
-    suspendApplies: () => true,
-    visualizePanels: () => [],
-    webrtc: {
-      createPeer: () => new UnconnectedPeer() as unknown as RTCPeerConnection,
-      visible: () => doc.visibilityState === 'visible',
-      log: () => {},
-    },
-    random: () => 0.5,
-    now: () => mono,
-    updateRequired() {},
-  });
+  const boot = bootPhone(
+    makeCtx(identity),
+    envOf(
+      () => sockets[dials++]!,
+      () => mono
+    )
+  );
   try {
     void boot.setVisibleSessions(['t1']).catch(() => undefined);
     await until(() => dials === 1, 'the first dial');
@@ -272,29 +283,19 @@ async function pacedPage(t: test.TestContext) {
     rate = bytesPerSecond;
     far.pace(sockets.at(-1)!, rate, () => mono);
   };
-  const connection = (): string | undefined => doc.documentElement.dataset.mixdogRemoteConnection;
 
   const ctx = makeCtx(far.identity);
-  const boot = bootPhone(ctx, {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => {
-      const socket = far.socket();
-      sockets.push(socket);
-      far.pace(socket, rate, () => mono);
-      queueMicrotask(() => far.challenge(socket));
-      return socket;
-    },
-    suspendApplies: () => true,
-    visualizePanels: () => [],
-    webrtc: {
-      createPeer: () => new UnconnectedPeer() as unknown as RTCPeerConnection,
-      visible: () => doc.visibilityState === 'visible',
-      log: () => {},
-    },
-    random: () => 0.5,
-    now: () => mono,
-    updateRequired() {},
-  });
+  const dial = (): Socket => {
+    const socket = far.socket();
+    sockets.push(socket);
+    far.pace(socket, rate, () => mono);
+    queueMicrotask(() => far.challenge(socket));
+    return socket;
+  };
+  const boot = bootPhone(
+    ctx,
+    envOf(dial, () => mono)
+  );
   const router = createProtocolRouter(
     [
       {

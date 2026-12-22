@@ -71,7 +71,7 @@ export class DocumentConverting extends Error {
   }
 }
 
-export interface ThumbnailRenderOptions {
+interface ThumbnailRenderOptions {
   /** Nothing waits on the picture, so a page that shows nothing yet is waited on. */
   late?: boolean;
   documentLimitMs?: number;

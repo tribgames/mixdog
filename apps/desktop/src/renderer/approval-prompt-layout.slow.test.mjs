@@ -82,7 +82,6 @@ const PAGE = `
       key: name,
       title: 'Upload these files to the receiving site of this extremely long page title?',
       faceAgentId: 'marketer-with-a-very-long-identifier',
-      tone: 'need',
       requester: '사무관의 아주 긴 이름을 가진 봇 › Worker › Reviewer › Another very long sub-agent name',
       service: 'Gmail · ' + 'connector-tool-with-a-long-name'.repeat(2),
       sessionLink: { sessionId: 's', label: 'Open session' },
@@ -134,7 +133,6 @@ const PAGE = `
   const paymentCard = () => h(ApprovalPrompt, {
     title: 'Make this payment?',
     faceAgentId: 'clerk',
-    tone: 'need',
     requester: '사무관',
     service: 'shop',
     corner: '2:00 left',

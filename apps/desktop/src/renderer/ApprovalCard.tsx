@@ -1412,7 +1412,6 @@ function ToolApprovalCard({
   return (
     <ApprovalPrompt
       title={title}
-      tone="need"
       requester={requester}
       target={handsOver ? owner : handoffChip}
       deadline={model.kind === 'secret' ? approvalDeadline(approval) : undefined}

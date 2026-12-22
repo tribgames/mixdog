@@ -324,10 +324,8 @@ impl Follow {
                                 Ok(()) => this.stop(),
                                 Err(error) => {
                                     mixdog_rt::node_stderr!("mixdog task sessions: following {} to its final answer failed: {error}", this.args.session_id);
-                                    if !this.lock().done {
-                                        this.lock().candidate.clear();
-                                        this.arm(this.poll);
-                                    }
+                                    this.lock().candidate.clear();
+                                    this.arm(this.poll);
                                 }
                             }
                         }

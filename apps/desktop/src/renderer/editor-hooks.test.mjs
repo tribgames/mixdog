@@ -954,15 +954,8 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
     assert.equal(model.getValue(), 'backup line 1\nbackup line 2');
     assert.equal(setValueCalls, setValuesBeforeRestore, 'restoreConflictingBackup must not call setValue');
     assert.deepEqual(
-      editor.selections.map(
-        ({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
-          selectionStartLineNumber,
-          selectionStartColumn,
-          positionLineNumber,
-          positionColumn,
-        })
-      ),
-      [{ selectionStartLineNumber: 2, selectionStartColumn: 8, positionLineNumber: 2, positionColumn: 5 }],
+      editor.selections.map(String),
+      ['[2,8 -> 2,5]'],
       'each end keeps its column on the last line left'
     );
     assert.deepEqual(editor.scroll, { scrollTop: 220, scrollLeft: 16 });
@@ -979,15 +972,8 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
     assert.equal(model.getValue(), 'only one');
     assert.equal(setValueCalls, setValuesBeforeRevert, 'revertFromDisk must not call setValue');
     assert.deepEqual(
-      editor.selections.map(
-        ({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
-          selectionStartLineNumber,
-          selectionStartColumn,
-          positionLineNumber,
-          positionColumn,
-        })
-      ),
-      [{ selectionStartLineNumber: 1, selectionStartColumn: 4, positionLineNumber: 1, positionColumn: 6 }],
+      editor.selections.map(String),
+      ['[1,4 -> 1,6]'],
       'a selection below the shortened text keeps its columns instead of collapsing to the end of the file'
     );
     assert.deepEqual(editor.scroll, { scrollTop: 95, scrollLeft: 12 });

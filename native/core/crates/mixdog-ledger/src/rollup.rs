@@ -869,14 +869,10 @@ mod tests {
     fn steps(conn: &Connection, sql: &str) -> i32 {
         let mut stmt = conn.prepare(sql).unwrap();
         let params: &[&dyn rusqlite::ToSql] = &[&0_i64, &i64::MAX, &FIRST_DAY, &LAST_DAY];
-        let mut rows = stmt.query(&params[..stmt_parameters(sql)]).unwrap();
+        let mut rows = stmt.query(&params[..stmt.parameter_count()]).unwrap();
         while rows.next().unwrap().is_some() {}
         drop(rows);
         stmt.get_status(StatementStatus::VmStep)
-    }
-
-    fn stmt_parameters(sql: &str) -> usize {
-        sql.matches('?').count()
     }
 
     /// One request more costs a window's sums what adding it to its route costs, and no reading of the route's text.

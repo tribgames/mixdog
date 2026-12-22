@@ -152,7 +152,6 @@ pub fn report_of(payload: &Value) -> TaskReport {
         omitted: finite(number("omitted")),
         hop: finite(number("hop")),
         watch_id: text("watchId"),
-        watch_ids: payload.get("watchIds").and_then(Value::as_array).map(|ids| ids.iter().map(mixdog_js::value_to_string).collect()).unwrap_or_default(),
         from: text("from"),
     }
 }

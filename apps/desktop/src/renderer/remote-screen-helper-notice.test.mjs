@@ -27,13 +27,12 @@ test('a PC without the helper makes no notice due: its install offer has no acti
 
 test('the notice is due once on a live view when the panel offers an install', () => {
   const storage = memory();
-  const panel = INSTALL;
-  assert.equal(screenHelperNoticeDue(live, panel, storage, PC_A), true);
+  assert.equal(screenHelperNoticeDue(live, INSTALL, storage, PC_A), true);
   markScreenHelperNoticeShown(storage, PC_A);
   assert.equal(storage.map.get(`${SCREEN_HELPER_NOTICE_KEY}@${PC_A}`), '1');
-  assert.equal(screenHelperNoticeDue(live, panel, storage, PC_A), false);
+  assert.equal(screenHelperNoticeDue(live, INSTALL, storage, PC_A), false);
   // Another PC on the same origin's storage is a first open of its own.
-  assert.equal(screenHelperNoticeDue(live, panel, storage, PC_B), true);
+  assert.equal(screenHelperNoticeDue(live, INSTALL, storage, PC_B), true);
 });
 
 test('the notice is not due when installed, unsupported, updating or already blocked', () => {

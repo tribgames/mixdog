@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mixdog_js::{JsRegex, js_trim, slice_utf16, string_to_number, utf16_len};
+use mixdog_js::{JsRegex, hex_encode, js_trim, slice_utf16, string_to_number, utf16_len};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
@@ -569,8 +569,7 @@ impl RawEmbedFlush {
         let hashes: std::collections::BTreeSet<&Vec<u8>> = entries.iter().map(|(_, hash)| hash).collect();
         let mut turns = Vec::with_capacity(hashes.len());
         for hash in &hashes {
-            let key: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-            turns.push((*hash, self.making.enter(&key, cancel).await.map_err(|_| MemoryError::Cancelled)?));
+            turns.push((*hash, self.making.enter(&hex_encode(hash), cancel).await.map_err(|_| MemoryError::Cancelled)?));
         }
         let hashes: Vec<&[u8]> = hashes.into_iter().map(Vec::as_slice).collect();
         let mut found: std::collections::HashMap<Vec<u8>, Vec<f32>> = self

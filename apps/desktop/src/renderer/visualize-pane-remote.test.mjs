@@ -1121,22 +1121,24 @@ test('a remote PDF pane shows page images; without them it falls back to the blo
   }
 });
 
+/** The answer that carries page `number` of a remote PDF of five. */
+const pdfPage = (number) => ({
+  format: 'pdf',
+  mtimeMs: 1,
+  size: 9,
+  pageCount: 5,
+  pages: [{ page: number, width: 10, height: 14, mime: 'image/png', base64: `UE5H${number}` }],
+});
+
 test("a remote PDF pane shows each page as it comes, in order, without waiting for the batch's last", async () => {
   const waiting = new Map();
-  const answer = (number) => ({
-    format: 'pdf',
-    mtimeMs: 1,
-    size: 9,
-    pageCount: 5,
-    pages: [{ page: number, width: 10, height: 14, mime: 'image/png', base64: `UE5H${number}` }],
-  });
   remote.pages = (_session, _tab, _index, { pages }) =>
-    pages[0] === 1 ? Promise.resolve(answer(1)) : new Promise((resolve) => waiting.set(pages.join(), resolve));
+    pages[0] === 1 ? Promise.resolve(pdfPage(1)) : new Promise((resolve) => waiting.set(pages.join(), resolve));
   putTab({ id: 'r5', label: 'r.pdf', revision: 0, panes: [{ kind: 'pdf', label: 'r.pdf', target: 'r.pdf', url: '' }] });
   const root = await mount();
   const shown = () => [...document.querySelectorAll('.visualize-document-pages img')].map((image) => image.alt);
   const arrive = async (number) => {
-    waiting.get(String(number))(answer(number));
+    waiting.get(String(number))(pdfPage(number));
     await settle();
   };
   try {
@@ -1158,15 +1160,8 @@ test("a remote PDF pane shows each page as it comes, in order, without waiting f
 test('a page of a remote PDF that cannot be read says so, whatever the others of its batch answer', async () => {
   const waiting = new Map();
   remote.pages = (_session, _tab, _index, { pages: [number] }) => {
-    const answer = {
-      format: 'pdf',
-      mtimeMs: 1,
-      size: 9,
-      pageCount: 5,
-      pages: [{ page: number, width: 10, height: 14, mime: 'image/png', base64: `UE5H${number}` }],
-    };
-    if (number === 1) return Promise.resolve(answer);
-    return new Promise((resolve, reject) => waiting.set(number, { resolve: () => resolve(answer), reject }));
+    if (number === 1) return Promise.resolve(pdfPage(number));
+    return new Promise((resolve, reject) => waiting.set(number, { resolve: () => resolve(pdfPage(number)), reject }));
   };
   putTab({ id: 'r6', label: 'r.pdf', revision: 0, panes: [{ kind: 'pdf', label: 'r.pdf', target: 'r.pdf', url: '' }] });
   const root = await mount();

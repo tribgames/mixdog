@@ -473,6 +473,27 @@ fn sign_in_secret() -> ApprovalAsk {
     handoff_ask(json!({ "kind": "secret", "secret": { "surface": "browser", "form": "login", "origin": "https://a.com", "url": "https://a.com/in" } }))
 }
 
+fn sign_in_takeover() -> ApprovalAsk {
+    handoff_ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "purpose": "login", "url": "https://a.com/in" } }))
+}
+
+/// Each run asks for a sign-in, then for its page's takeover, and ends once the returned notify fires.
+fn asks_secret_then_takeover(rig: &Rig) -> Arc<tokio::sync::Notify> {
+    let end = Arc::new(tokio::sync::Notify::new());
+    let ends = end.clone();
+    rig.set_script(Arc::new(move |run| {
+        let ends = ends.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let _ = run.port.request(sign_in_secret()).await;
+            let _ = run.port.request(sign_in_takeover()).await;
+            ends.notified().await;
+            RunOutcome::Interrupted
+        })
+    }));
+    end
+}
+
 /// A paired device takes the page over, finishes and cancels; the answers are refused nowhere on the way.
 #[test]
 fn a_paired_device_may_take_a_sign_in_over_finish_it_and_cancel_it() {
@@ -483,10 +504,9 @@ fn a_paired_device_may_take_a_sign_in_over_finish_it_and_cancel_it() {
         let request = mixdog_core_base::approvals::ApprovalBook::request(mixdog_core_api::domain::approval::ApprovalId(1), &thread, &lineage, ask, 0);
         crate::session::approval_notification::refuses_remote_allow(mixdog_protocol::Origin::Relay, Some(&request), &rid, &answer)
     };
-    let takeover = || handoff_ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "purpose": "login", "url": "https://a.com/in" } }));
     assert!(!refused(sign_in_secret(), json!({ "approved": false, "response": "skip", "reason": "self" })));
-    assert!(!refused(takeover(), json!({ "approved": true, "response": "done" })));
-    assert!(!refused(takeover(), json!({ "approved": false })));
+    assert!(!refused(sign_in_takeover(), json!({ "approved": true, "response": "done" })));
+    assert!(!refused(sign_in_takeover(), json!({ "approved": false })));
 }
 
 /// Counts the approvals; the second one's id waits for `go`.
@@ -515,32 +535,14 @@ impl mixdog_core_base::approvals::ApprovalIds for SecondIdHeld {
 async fn a_stop_beside_the_take_over_answer_holds_nothing_and_shows_no_takeover() {
     for stop_with_the_answer in [true, false] {
         let rig = Rig::new();
-        let end = Arc::new(tokio::sync::Notify::new());
-        let ends = end.clone();
-        rig.set_script(Arc::new(move |run| {
-            let ends = ends.clone();
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                let _ = run.port.request(sign_in_secret()).await;
-                let takeover = json!({ "surface": "browser", "purpose": "login", "url": "https://a.com/in" });
-                let _ = run.port.request(handoff_ask(json!({ "kind": "takeover", "takeover": takeover }))).await;
-                ends.notified().await;
-                RunOutcome::Interrupted
-            })
-        }));
+        let end = asks_secret_then_takeover(&rig);
         let ids = Arc::new(SecondIdHeld::default());
         let mut deps = rig.deps_parts(rig.store.clone());
         deps.approval_ids = ids.clone();
         let directory = SessionDirectory::new(Arc::new(deps));
         let handle = start_thread(&directory).await;
         turn(&handle, "sign in", "op-1").await;
-        let secret = eventually_on!(&[&handle.cell.stepped], || {
-            rig.sink.events().into_iter().find_map(|event| match event {
-                mixdog_core_api::mock::ServerRequestEvent::Published(request) => Some(request.id),
-                _ => None,
-            })
-        })
-        .await;
+        let secret = eventually_on!(&[&handle.cell.stepped], || cards(&rig).0.first().cloned()).await;
         handle.decide(take_over(&secret)).expect("routed");
         if !stop_with_the_answer {
             ids.arrived.notified().await;
@@ -548,17 +550,13 @@ async fn a_stop_beside_the_take_over_answer_holds_nothing_and_shows_no_takeover(
         }
         assert!(directory.abort_session_turn(&handle.id, "stop"));
         ids.go.notify_one();
-        eventually_on!(&[&handle.cell.stepped], || {
-            rig.sink.events().into_iter().any(|event| matches!(event, mixdog_core_api::mock::ServerRequestEvent::Resolved(id, _) if id == secret)).then_some(())
-        })
-        .await;
+        eventually_on!(&[&handle.cell.stepped], || cards(&rig).1.contains(&secret).then_some(())).await;
         // The paused clock moves only once nothing is left to run.
         mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
         assert!(handle.cell.run.load().is_some(), "the run has not ended");
         assert!(!handle.cell.takeover.load().held, "with the answer: {stop_with_the_answer}");
         assert_eq!(directory.member_approval(&handle.id), None);
-        let shown = rig.sink.events().into_iter().filter(|event| matches!(event, mixdog_core_api::mock::ServerRequestEvent::Published(_))).count();
-        assert_eq!(shown, 1, "only the secret card was shown");
+        assert_eq!(cards(&rig).0, [secret], "only the secret card was shown");
         end.notify_one();
         eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_none().then_some(())).await;
         assert!(!handle.cell.takeover.load().held);
@@ -596,19 +594,7 @@ async fn a_stop_while_the_takeover_card_is_saved_shows_no_card_and_frees_the_bro
     use mixdog_store::schema::record::ApprovalPhase;
     use mixdog_store::schema::record::Record;
     let rig = Rig::new();
-    let end = Arc::new(tokio::sync::Notify::new());
-    let ends = end.clone();
-    rig.set_script(Arc::new(move |run| {
-        let ends = ends.clone();
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let _ = run.port.request(sign_in_secret()).await;
-            let takeover = json!({ "surface": "browser", "purpose": "login", "url": "https://a.com/in" });
-            let _ = run.port.request(handoff_ask(json!({ "kind": "takeover", "takeover": takeover }))).await;
-            ends.notified().await;
-            RunOutcome::Interrupted
-        })
-    }));
+    let end = asks_secret_then_takeover(&rig);
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
     turn(&handle, "sign in", "op-1").await;
@@ -688,8 +674,7 @@ async fn taking_a_secrets_page_over_holds_the_browser_without_a_gap_and_a_stop_f
                 assert!(matches!(&answered, ApprovalResolution::Decided { decision, .. } if decision.reason.as_deref() == Some("self")), "{answered:?}");
                 next.notified().await;
                 if !stop_in_between {
-                    let takeover = json!({ "surface": "browser", "purpose": "login", "url": "https://a.com/in" });
-                    let _ = run.port.request(handoff_ask(json!({ "kind": "takeover", "takeover": takeover }))).await;
+                    let _ = run.port.request(sign_in_takeover()).await;
                 }
                 RunOutcome::Interrupted
             })

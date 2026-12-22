@@ -110,10 +110,7 @@ export function createSendBar(target: SendBarTarget, options: { enterAfterText?:
   const bare = (field: SendBarField): void => {
     const text = textOf(field);
     if (field.type !== 'password' || !text || field.value === text) return;
-    const caret = field.value
-      .slice(0, field.selectionStart ?? undefined)
-      .split(SEND_BAR_SENTINEL)
-      .join('').length;
+    const caret = sendBarText(field.value.slice(0, field.selectionStart ?? undefined)).length;
     field.value = text;
     field.setSelectionRange?.(caret, caret);
   };

@@ -615,6 +615,16 @@ async fn a_fresh_session_takes_its_own_geometry_not_the_size_of_the_session_befo
 
 const PEER: &str = "p";
 const OTHER_PHONE: &str = "8";
+/// The connection of the peer [`Viewing::start`] opens.
+const FIRST: &str = "connection-id-0001";
+
+fn fingerprint() -> String {
+    vec!["AB"; 32].join(":")
+}
+
+fn sdp() -> String {
+    format!("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=fingerprint:sha-256 {}\r\n", fingerprint())
+}
 
 /// The signals pushed to the phone. Those of a parked connection wait in its session and reach the phone on its return.
 #[derive(Default)]
@@ -687,20 +697,17 @@ impl Viewing {
 
     /// The peer of [`start`](Self::start) comes up and is promoted: the phone watches.
     async fn watches(&self) {
-        const ID: &str = "connection-id-0001";
-        let value = vec!["AB"; 32].join(":");
-        let sdp = format!("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=fingerprint:sha-256 {value}\r\n");
         let of_peer = |mut body: Value| {
-            body["connectionId"] = json!(ID);
+            body["connectionId"] = json!(FIRST);
             body["generation"] = json!(1);
             self.signal(body)
         };
-        self.peers.tell(ID, SenderEvent::Offer { connection_id: ID.into(), sdp: sdp.clone() });
+        self.peers.tell(FIRST, SenderEvent::Offer { connection_id: FIRST.into(), sdp: sdp() });
         let geometry = self.sent("offer").await["geometry"].clone();
-        of_peer(json!({ "type": "answer", "sdp": sdp, "fingerprints": [{ "algorithm": "sha-256", "value": value }] })).await;
-        let certificate = json!({ "fingerprintAlgorithm": "sha-256", "fingerprint": value });
-        self.peers.tell(ID, SenderEvent::Connected { connection_id: ID.into(), certificate: Some(certificate) });
-        self.peers.tell(ID, SenderEvent::CaptureOk { source_key: KEY.into() });
+        of_peer(json!({ "type": "answer", "sdp": sdp(), "fingerprints": [{ "algorithm": "sha-256", "value": fingerprint() }] })).await;
+        let certificate = json!({ "fingerprintAlgorithm": "sha-256", "fingerprint": fingerprint() });
+        self.peers.tell(FIRST, SenderEvent::Connected { connection_id: FIRST.into(), certificate: Some(certificate) });
+        self.peers.tell(FIRST, SenderEvent::CaptureOk { source_key: KEY.into() });
         self.signal(json!({ "type": "geometry-ack", "geometryGeneration": geometry["generation"] })).await;
         of_peer(json!({
             "type": "media-ready",
@@ -728,14 +735,12 @@ impl Viewing {
     async fn has_a_new_view(&self) {
         assert!(self.holds_the_display(), "the phone asked for its screen");
         const ID: &str = "connection-id-0002";
-        let sdp = format!("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=fingerprint:sha-256 {}\r\n", vec!["AB"; 32].join(":"));
-        self.peers.tell(ID, SenderEvent::Offer { connection_id: ID.into(), sdp });
+        self.peers.tell(ID, SenderEvent::Offer { connection_id: ID.into(), sdp: sdp() });
         until(|| lock(&self.inbox.0).iter().any(|signal| signal["type"] == "offer" && signal["connectionId"] == ID).then_some(())).await;
     }
 
     fn peer_fails(&self) {
-        let failed = SenderEvent::Failed { connection_id: "connection-id-0001".into(), reason: CloseReason::IceFailed, detail: None };
-        self.peers.tell("connection-id-0001", failed);
+        self.peers.tell(FIRST, SenderEvent::Failed { connection_id: FIRST.into(), reason: CloseReason::IceFailed, detail: None });
     }
 
     /// The phone's relay leg ends and its session is kept for its return.

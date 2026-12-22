@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import test from 'node:test';
-import { promisify } from 'node:util';
 
-import electron from 'electron';
-import { bundleElectronEntry, electronProcessEnv, withTempWorkspace } from '../../../scripts/electron-harness.mjs';
+import { bundleElectronEntry, withTempWorkspace } from '../../../scripts/electron-harness.mjs';
+import { runElectronFixture } from './electron-fixture.test-helper.mjs';
 
 const runFixture = () =>
   withTempWorkspace(
@@ -17,15 +15,7 @@ const runFixture = () =>
         outfile,
         external: ['electron', 'ws'],
       });
-      const env = electronProcessEnv({ REMOTE_FIELD_DIRECTORY: directory });
-      const run = await promisify(execFile)(electron, [outfile], { env, windowsHide: true, timeout: 60_000 }).catch(
-        (error) => error
-      );
-      const stdout = String(run.stdout ?? '');
-      const marker = stdout.split('REMOTE_FIELD_RESULT ')[1];
-      const evidence = `${run.message ?? ''}\n${stdout.slice(-2000)}\n${String(run.stderr ?? '').slice(-6000)}`;
-      assert.ok(marker, `no result\n${evidence}`);
-      return JSON.parse(marker.split('\n')[0]);
+      return runElectronFixture(outfile, 'REMOTE_FIELD', { REMOTE_FIELD_DIRECTORY: directory });
     },
     { maxRetries: 5, retryDelay: 200 }
   );

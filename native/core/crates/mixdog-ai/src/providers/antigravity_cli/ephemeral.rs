@@ -216,7 +216,6 @@ struct EphemeralFiles {
 struct SessionFiles {
     gemini_dir: PathBuf,
     session_id: String,
-    brain_dir: PathBuf,
 }
 
 impl EphemeralFiles {
@@ -265,10 +264,6 @@ impl TempDirGuard {
         self.files.sandbox_dir.as_deref()
     }
 
-    pub fn brain_dir(&self) -> Option<&Path> {
-        Some(&self.files.session.as_ref()?.brain_dir)
-    }
-
     pub fn session_id(&self) -> Option<&str> {
         Some(&self.files.session.as_ref()?.session_id)
     }
@@ -276,8 +271,9 @@ impl TempDirGuard {
     /// Registers the ephemeral ACP session so its brain directory (and conversation store
     /// files, if present) will be deleted on cleanup/drop. Ignores unsafe session IDs.
     pub fn set_session(&mut self, gemini_dir: &Path, session_id: &str) {
-        if let Some(brain_dir) = session_brain_dir(gemini_dir, session_id) {
-            self.files.session = Some(SessionFiles { gemini_dir: gemini_dir.to_path_buf(), session_id: session_id.trim().to_owned(), brain_dir });
+        let session_id = session_id.trim();
+        if is_single_normal_component(session_id) {
+            self.files.session = Some(SessionFiles { gemini_dir: gemini_dir.to_path_buf(), session_id: session_id.to_owned() });
         }
     }
 

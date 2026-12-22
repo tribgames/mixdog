@@ -9,7 +9,7 @@ import type { ManualChunkMeta } from 'rollup';
  *
  * Together means the same on every page: no page, no step of a start and no pane loads a module it did not load before.
  */
-export type BootPlan = {
+type BootPlan = {
   /** The folder every path of the plan is relative to. */
   root: string;
   /**

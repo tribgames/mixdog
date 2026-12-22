@@ -25,21 +25,16 @@ use serde_json::Value;
 use crate::browser_validate::validate_ui_action;
 use crate::host_forward::forward;
 
-/// The host actions Node's phone table forwarded to (`browserRemote`'s `control`, the host's `input`, and the
-/// seven parity actions) and the read of what the browser saw of a page (`pageIdentity`); their arguments are checked by
-/// `browser_validate` (Node's own functions, `host/browser-command.ts`).
-const PHONE_ACTIONS: [&str; 9] = browser_action::CLIENT;
-
 /// Node's refusal as the phone read it: an `Error` with no code.
 fn refused(message: String) -> CoreError {
     CoreError::DomainError { domain: "browser".into(), code: None, message: Some(message.into()), detail: None }
 }
 
-/// A relay call: an action outside the phone's set is the name Node's table had no entry for (`executeRemoteFrame`:
+/// A relay call: an action outside the phone's set ([`browser_action::CLIENT`]) is the name Node's table had no entry for (`executeRemoteFrame`:
 /// `unknown method: <name>`, `(none)` for an empty one); a gesture's session is `requiredSessionId`, forwarded trimmed as
 /// Node forwarded it (`browserRemoteControl`).
 fn relay_admit(action: &str, input: &mut Option<Value>) -> Result<(), CoreError> {
-    if !PHONE_ACTIONS.contains(&action) {
+    if !browser_action::CLIENT.contains(&action) {
         return Err(refused(format!("unknown method: {}", if action.is_empty() { "(none)" } else { action })));
     }
     if action == "input" {

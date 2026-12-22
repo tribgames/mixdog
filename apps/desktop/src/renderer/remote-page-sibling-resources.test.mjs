@@ -811,18 +811,11 @@ test('CSS left open anywhere is read in time that grows with its length', async 
     for (let run = 0; run < 3; run += 1) {
       const start = performance.now();
       fileReferences(css, 'a.css', 'text/css');
-      const host = fakePreviewHost({ 'a.css': { bytes: Buffer.from(css), mime: 'text/css' } });
-      const call = (method, params) =>
-        params[1] === 'index.html'
-          ? {
-              data: Buffer.from('<link rel="stylesheet" href="a.css">').toString('base64'),
-              mime: 'text/html',
-              offset: 0,
-              size: 36,
-              mtimeMs: 1,
-            }
-          : host.call(method, params);
-      await buildPageSrcdoc(async (...args) => call(...args), 'p', 'index.html', null);
+      const host = fakePreviewHost({
+        'index.html': { bytes: Buffer.from('<link rel="stylesheet" href="a.css">'), mime: 'text/html' },
+        'a.css': { bytes: Buffer.from(css), mime: 'text/css' },
+      });
+      await buildPageSrcdoc(host.call, 'p', 'index.html', null);
       best = Math.min(best, performance.now() - start);
     }
     return best;

@@ -143,19 +143,6 @@ export interface DesktopBrowserSignedInSite {
   cookies: number;
 }
 
-/** What a browser sign-in secret card (`toolApproval.secret`) says of its page: the agent's page id and its address. */
-export interface DesktopBrowserSecretPage {
-  tab?: string;
-  url?: string;
-}
-
-/** What a browser sign-in takeover card (`toolApproval.takeover`) adds: `opened`, the user already chose to open the page. */
-export interface DesktopBrowserTakeoverPage {
-  tab?: string;
-  url?: string;
-  opened?: boolean;
-}
-
 /** The answer that turns a browser sign-in secret card into a takeover of its page, inside the same tool call. */
 export const BROWSER_SECRET_SELF_DECISION = { approved: false, response: 'skip', reason: 'self' } as const;
 

@@ -38,6 +38,7 @@ const handlers = {
   'thread/approval/answer': async () => ({ result: { accepted: true } }),
 };
 
+const hostOf = (model) => ({ ctx: {}, client: () => model.client, declareLane() {} });
 const ranges = (count, read) => Promise.all(Array.from({ length: count }, (_, index) => read(index)));
 /** Each answers the content as one buffer. */
 const READS = {
@@ -112,7 +113,7 @@ for (const { mbps, rttMs } of LINKS) {
   for (const [name, read] of Object.entries(READS)) {
     test(`${mbps} Mbit/s, ${rttMs} ms: ${name} fills the link and holds nothing live`, async () => {
       const model = await linkModel({ mbps, rttMs, handlers });
-      const host = { ctx: {}, client: () => model.client, declareLane() {} };
+      const host = hostOf(model);
       const { value, ms, waits } = await beside(model, () => read({ client: model.client, host }));
       assert.ok(value.equals(CONTENT), 'the bytes, in order');
       assert.ok(ms <= bare * 1.1 + 5 * rttMs, `${Math.round(ms)} ms for ${Math.round(bare)} ms of bytes`);
@@ -123,7 +124,7 @@ for (const { mbps, rttMs } of LINKS) {
 
   test(`${mbps} Mbit/s, ${rttMs} ms: an open text file comes whole and holds nothing live`, async () => {
     const model = await linkModel({ mbps, rttMs, handlers });
-    const host = { ctx: {}, client: () => model.client, declareLane() {} };
+    const host = hostOf(model);
     const { value, waits } = await beside(model, () => files.calls.readProjectFile(['C:/p', 'a.txt', null], host));
     assert.equal(value.content, TEXT);
     // The first window is 400 000 characters whatever the link, a round trip for most files: 300 KB of this text.
@@ -173,7 +174,7 @@ test('a photo on its way when the phone goes from 20 Mbit/s to 2 over another le
 test('a preview that replaces a cancelled one does not wait for what the other had not sent', async () => {
   const model = await linkModel({ mbps: 4, rttMs: 150, handlers });
   const cancel = new AbortController();
-  const host = { ctx: {}, client: () => model.client, declareLane() {} };
+  const host = hostOf(model);
   const read = (rel, index, signal) =>
     files.calls.previewProjectFileRange(['C:/p', rel, null, index * MiB, MiB], { ...host, signal });
   const old = ranges(3, (index) => read('a.mp4', index, cancel.signal)).catch((error) => error.name);

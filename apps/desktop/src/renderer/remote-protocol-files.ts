@@ -306,7 +306,7 @@ async function readDownloadRange(
 }
 
 /** Pages that all came as base64 join as base64 (each but the last is a multiple of three bytes); raw pages join as bytes. */
-const joinPages = (pages: Array<string | Uint8Array>): string | Uint8Array =>
+export const joinPages = (pages: Array<string | Uint8Array>): string | Uint8Array =>
   pages.every((page) => typeof page === 'string') ? pages.join('') : concat(pages.map(rangeBytes));
 
 const dataBytes = (data: string | Uint8Array): number =>

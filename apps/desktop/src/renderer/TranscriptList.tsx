@@ -577,7 +577,11 @@ export function TranscriptList({
         if (el.querySelector('[data-transcript-pending], .response-footer')) continue;
         const { height } = el.getBoundingClientRect();
         const streams = (row._tag === 'AssistantPart' && row.live) || streamingPeaksRef.current.has(row.key);
-        changed.set(el, { key: row.key, height, grew: streams && height > (Number.parseFloat(el.style.minHeight) || 0) });
+        changed.set(el, {
+          key: row.key,
+          height,
+          grew: streams && height > (Number.parseFloat(el.style.minHeight) || 0),
+        });
       }
       let resized = false;
       for (const [el, { key, height, grew }] of changed) {

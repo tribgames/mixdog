@@ -870,7 +870,7 @@ export default function RemoteBrowserPane({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page having told its field is a trigger; the client reads the field itself.
   useEffect(() => settle(active ? documentId : ''), [settle, active, documentId, fieldPending]);
   const signIn = useSyncExternalStore(onBrowserTakeoverChange, () =>
-    browserTakeoverRequest(ownerSessionId, frame?.documentId ?? '', frame?.tabs)
+    browserTakeoverRequest(ownerSessionId, documentId, frame?.tabs)
   );
   // A PC that says nothing of its sign-in pages keeps the view it always had, and there is nothing to be done with on a
   // page whose provider refused the sign-in: its card offers what else there is.

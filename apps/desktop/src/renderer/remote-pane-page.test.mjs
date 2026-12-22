@@ -425,8 +425,8 @@ test('the rest of a long page is asked for again once the connection is back', a
   };
   const source = await open({ call });
   const rest = source.rest();
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  window.dispatchEvent(new window.CustomEvent('mixdog:remote-connection-ready'));
+  await later(5);
+  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
   assert.match(await rest, /399 긴 글/);
   assert.equal(lost, 2);
 });
@@ -493,7 +493,7 @@ test('a page closed while the connection is away does not wait for it', async ()
   assert.equal(asked, 1);
   source.close();
   await assert.rejects(rest, { name: 'AbortError' });
-  window.dispatchEvent(new window.CustomEvent('mixdog:remote-connection-ready'));
+  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
   await later();
   assert.equal(asked, 1);
 });
@@ -683,6 +683,7 @@ test('near what a page may hold, a file its start was given is not given to a la
   assert.ok(html.startsWith(source.srcdoc), 'what was shown is what the page begins with');
   assert.deepEqual(failures, ['site/b.css']);
 });
+
 test('what later text may change is not shown before it: an import map, a page still in its head', async () => {
   const filler = `<p>${'text '.repeat(200)}</p>`.repeat(350);
   for (const start of [

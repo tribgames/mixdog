@@ -18,21 +18,13 @@ export function loginNavigationUrl(raw: string, policy: BrowserUrlPolicy): strin
   return href;
 }
 
-function parseUrl(raw: string): URL | null {
-  try {
-    return new URL(raw);
-  } catch {
-    return null;
-  }
-}
-
 /** Providers that refuse sign-in inside an embedded browser, by the page they
  *  send it to (Google: "This browser or app may not be secure"). */
 const LOGIN_REFUSALS = [{ host: 'accounts.google.com', path: /\/signin\/(?:v\d\/)?rejected\b/, provider: 'Google' }];
 
 /** The provider refusing embedded sign-in at `rawUrl`, else ''. */
 export function loginRefusal(rawUrl: string): string {
-  const url = parseUrl(rawUrl);
+  const url = URL.parse(rawUrl);
   return LOGIN_REFUSALS.find((rule) => url?.hostname === rule.host && rule.path.test(url.pathname))?.provider ?? '';
 }
 

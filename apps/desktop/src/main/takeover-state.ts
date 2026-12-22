@@ -16,12 +16,12 @@ export interface TakeoverStateUpdate {
 }
 
 /** The in-app browser's part in a takeover (browser/user-takes-page.ts). */
-export interface TakeoverBrowser {
+interface TakeoverBrowser {
   openTakeoverPage(sessionId: string, takeover: TakeoverPage): Promise<DesktopBrowserTakeoverOpenResult>;
   endTakeoverPage(sessionId: string, id: string, done: boolean): void;
 }
 
-export interface TakeoverStateDeps {
+interface TakeoverStateDeps {
   gate: { onSessionState(update: { sessionId: string; snapshot: unknown }): string };
   /** The sign-in a snapshot's takeover asks for, else null. */
   loginOf(snapshot: unknown): { url: string } | null;

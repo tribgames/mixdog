@@ -732,20 +732,6 @@ async fn workflow_definitions_are_created_saved_and_deleted_through_the_setup_to
     assert!(!remaining_ids.contains(&"release-flow"), "release-flow should be deleted: {remaining_ids:?}");
 }
 
-/// The turn's approval gate: keeps each request and answers it as scripted.
-struct SavedLoginGate {
-    asks: Mutex<Vec<mixdog_core_api::domain::approval::ApprovalAsk>>,
-    answer: mixdog_protocol::ApprovalResolution,
-}
-
-#[async_trait]
-impl mixdog_core_api::domain::approval::ApprovalGate for SavedLoginGate {
-    async fn request(&self, ask: mixdog_core_api::domain::approval::ApprovalAsk) -> mixdog_protocol::ApprovalResolution {
-        self.asks.lock().unwrap().push(ask);
-        self.answer.clone()
-    }
-}
-
 fn answered(approved: bool) -> mixdog_protocol::ApprovalResolution {
     mixdog_protocol::ApprovalResolution::Decided {
         decision: mixdog_protocol::ToolApprovalDecision {
@@ -777,7 +763,7 @@ async fn set_desktop(
     let world = Arc::new(World::default());
     as_caller(&world, "agent");
     let (service, ..) = settings_service(dir.path(), json!({ "agent": {}, "desktop": stored }), &world, false).await;
-    let gate = Arc::new(SavedLoginGate { asks: Mutex::default(), answer });
+    let gate = Arc::new(mixdog_core_api::domain::mock::MockApprovalGate { script: Mutex::new([answer].into()), asks: Mutex::default() });
     let approvals = CallApprovals { gate: gate.clone(), call_id: mixdog_protocol::ToolCallId::from("call-1") };
     let args = json!({ "action": "set_desktop_settings", "desktop": patch });
     let result = with_call_approvals(approvals, settings_call(&service, &args)).await;

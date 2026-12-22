@@ -77,8 +77,7 @@ impl Pending {
 /// The unpriced records timed after `after`, or all of them. The unpriced routes first (`CROSS JOIN` keeps that order),
 /// then their records through `usage_events_route_time`: only the unpriced records asked for are read. Driven from the
 /// records, the read scanned the covering time index whole, every record of the ledger (1.08M records, 64 unpriced routes
-/// and 9,274 unpriced records on one ledger: a cold start read most of the file for it). Before v4 merged the routes (72k
-/// of them) the scan was the cheaper plan.
+/// and 9,274 unpriced records on one ledger: a cold start read most of the file for it).
 pub(crate) fn unpriced_records(conn: &Connection, now: i64, after: Option<i64>) -> Result<Pending> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FILTER (WHERE e.ts<=?1),MAX(e.ts) FILTER (WHERE e.ts<=?1),COUNT(*) FILTER (WHERE e.ts>?1),

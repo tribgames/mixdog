@@ -208,14 +208,20 @@ const spreadingPage = `<!doctype html><body><img id="one" src="shots/one.png"><i
     scripted.src = 'shots/gone.png';
   </script>`;
 
+/** The addresses `page` asks a server for from now on, its frame's document aside. */
+function serverRequests(page) {
+  const requested = new Set();
+  page.on('request', (request) => {
+    const url = request.url();
+    if (/^https?:/.test(url) && new URL(url).pathname !== '/preview-frame') requested.add(url);
+  });
+  return requested;
+}
+
 for (const networkAllowed of [false, true])
   test(`phone Visualize: a picture or sound that cannot be read shows broken and asks no server, outside network ${networkAllowed ? 'allowed' : 'refused'}`, async (t) => {
     const { page } = await openPhone(t, HARNESS, 'phone-visualize-late-pictures', { relay: true });
-    const requested = [];
-    page.on('request', (request) => {
-      const url = request.url();
-      if (/^https?:/.test(url) && new URL(url).pathname !== '/preview-frame') requested.push(url);
-    });
+    const requested = serverRequests(page);
     const save = (revision, label) =>
       page.evaluate(
         async (number, html, allowed) => {
@@ -249,7 +255,7 @@ for (const networkAllowed of [false, true])
     for (const label of ['one', 'part', 'tone', 'scripted'])
       assert.ok(!(await reportOf(page, 'error', label)).width, `${label} is a broken picture`);
     await wait(300);
-    assert.deepEqual(requested, []);
+    assert.deepEqual([...requested], []);
     await page.waitForFunction(() => document.querySelectorAll('.visualize-resource-failures li').length === 4);
     assert.deepEqual(
       (await page.$$eval('.visualize-resource-failures code', (names) => names.map((name) => name.textContent))).sort(),
@@ -267,7 +273,7 @@ for (const networkAllowed of [false, true])
     await wait(300);
     await page.evaluate(() => window.root.unmount());
     await wait(300);
-    assert.deepEqual(requested, []);
+    assert.deepEqual([...requested], []);
     assert.deepEqual(await page.evaluate(() => window.commands.filter((action) => action === 'blocked')), []);
   });
 
@@ -295,11 +301,7 @@ const missingPage = `<!doctype html><head>
 for (const networkAllowed of [false, true])
   test(`phone Visualize: a file missing from a page is asked of no server in any form, outside network ${networkAllowed ? 'allowed' : 'refused'}`, async (t) => {
     const { page } = await openPhone(t, HARNESS, 'phone-visualize-late-pictures', { relay: true });
-    const requested = new Set();
-    page.on('request', (request) => {
-      const url = request.url();
-      if (/^https?:/.test(url) && new URL(url).pathname !== '/preview-frame') requested.add(url);
-    });
+    const requested = serverRequests(page);
     await page.evaluate(
       async (html, allowed) => {
         window.connection('connected');

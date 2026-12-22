@@ -31,6 +31,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use super::SessionDeps;
 use super::SessionDirectory;
 use super::SessionHandle;
 use super::run::ItemCommit;
@@ -147,6 +148,25 @@ impl FeedFactory for NotedFeeds {
     }
 }
 
+/// A thread over `parts`, and its noted feed.
+async fn noted_thread(mut parts: SessionDeps) -> (SessionDirectory, Arc<SessionHandle>, Arc<NotedFeed>) {
+    let feeds = NotedFeeds::new();
+    parts.feeds = feeds.clone();
+    let directory = SessionDirectory::new(Arc::new(parts));
+    let handle = start_thread(&directory).await;
+    let feed = lock(&feeds.made)[&FeedId::from(handle.id.as_str())].clone();
+    (directory, handle, feed)
+}
+
+fn empty_reply(id: &ItemId) -> ThreadItem {
+    ThreadItem::AgentMessage {
+        id: id.clone(),
+        text: mixdog_protocol::MaybeBlob::Inline(String::new()),
+        imported_tool_runs: Vec::new(),
+        meta: Default::default(),
+    }
+}
+
 /// The reply as the thread's published view holds it.
 fn held(handle: &SessionHandle) -> String {
     let view = handle.cell.view.load_full();
@@ -195,13 +215,7 @@ async fn a_streaming_reply_rebuilds_the_view_at_its_pace_and_every_reader_sees_a
             run.port.input_durable().await.expect("input durable");
             let Some(mut texts) = lock(&sent_texts).take() else { return RunOutcome::Completed(Default::default()) };
             let id = ItemId::from("reply");
-            let started = ThreadItem::AgentMessage {
-                id: id.clone(),
-                text: mixdog_protocol::MaybeBlob::Inline(String::new()),
-                imported_tool_runs: Vec::new(),
-                meta: Default::default(),
-            };
-            run.port.item_started(started).await.expect("the reply starts");
+            run.port.item_started(empty_reply(&id)).await.expect("the reply starts");
             let mut reply = String::new();
             while let Some(text) = texts.recv().await {
                 reply.push_str(text);
@@ -212,12 +226,7 @@ async fn a_streaming_reply_rebuilds_the_view_at_its_pace_and_every_reader_sees_a
             RunOutcome::Completed(Default::default())
         })
     }));
-    let feeds = NotedFeeds::new();
-    let mut parts = rig.deps_parts(rig.store.clone());
-    parts.feeds = feeds.clone();
-    let directory = SessionDirectory::new(Arc::new(parts));
-    let handle = start_thread(&directory).await;
-    let feed = lock(&feeds.made)[&FeedId::from(handle.id.as_str())].clone();
+    let (_directory, handle, feed) = noted_thread(rig.deps_parts(rig.store.clone())).await;
     tokio::time::advance(super::actor::STATUS_SETTLE).await;
     caught_up(&handle).await;
     turn(&handle, "go", "op-1").await;
@@ -303,13 +312,7 @@ async fn a_header_released_with_streaming_text_is_shown_with_it() {
             run.port.input_durable().await.expect("input durable");
             let Some((sent, mut go)) = lock(&steps).take() else { return RunOutcome::Completed(Default::default()) };
             let id = ItemId::from("reply");
-            let started = ThreadItem::AgentMessage {
-                id: id.clone(),
-                text: mixdog_protocol::MaybeBlob::Inline(String::new()),
-                imported_tool_runs: Vec::new(),
-                meta: Default::default(),
-            };
-            run.port.item_started(started).await.expect("the reply starts");
+            run.port.item_started(empty_reply(&id)).await.expect("the reply starts");
             // A turn's first text writes the heartbeat header record, which would go between the header record and the text.
             run.port.delta(id.clone(), "one ".into()).await.expect("the reply streams");
             go.recv().await;
@@ -323,13 +326,9 @@ async fn a_header_released_with_streaming_text_is_shown_with_it() {
             std::future::pending::<RunOutcome>().await
         })
     }));
-    let feeds = NotedFeeds::new();
     let mut parts = rig.deps_parts(rig.store.clone());
-    parts.feeds = feeds.clone();
     parts.transcript = Arc::new(super::transcript::RecordTranscript);
-    let directory = SessionDirectory::new(Arc::new(parts));
-    let handle = start_thread(&directory).await;
-    let feed = lock(&feeds.made)[&FeedId::from(handle.id.as_str())].clone();
+    let (_directory, handle, feed) = noted_thread(parts).await;
     turn(&handle, "go", "op-1").await;
     feed.streamed(1).await;
     eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;

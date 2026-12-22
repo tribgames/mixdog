@@ -243,7 +243,7 @@ async function reencodedImage(
 async function browserResizedImage(
   file: File,
   displayName: string,
-  onResize?: () => void
+  onResize: () => void
 ): Promise<{
   data: string;
   mimeType: string;
@@ -261,7 +261,7 @@ async function browserResizedImage(
     const displayHeight = Math.max(1, Math.floor(originalHeight * scale));
     const oversizedLossless = /^image\/png$/i.test(file.type) && file.size > WEB_IMAGE_PNG_REENCODE_BYTES;
     const needsResize = scale < 1 || file.size > WEB_IMAGE_TARGET_BYTES || oversizedLossless;
-    if (needsResize) onResize?.();
+    if (needsResize) onResize();
     const payload: Blob = needsResize
       ? await reencodedImage(image, file, displayName, displayWidth, displayHeight)
       : file;

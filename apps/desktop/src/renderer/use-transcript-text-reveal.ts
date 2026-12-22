@@ -674,10 +674,7 @@ export function useTranscriptTextReveal({
   const inView =
     revealing && use(EntryOnScreenContext) && use(PaneHandOverContext) !== 'outgoing' && use(SurfaceActiveContext);
   const mode = paced && !reducedMotion() && entering !== true;
-  const view =
-    key && (streaming || entry)
-      ? revealView(key, entry, text, performance.now(), mode, streaming, entering, source)
-      : null;
+  const view = revealing ? revealView(key, entry, text, performance.now(), mode, streaming, entering, source) : null;
   const active = Boolean(key) && (streaming || Boolean(view?.draining));
   const covered = useConversationCovered(active);
   const subscribeRow = useCallback(

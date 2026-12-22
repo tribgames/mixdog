@@ -1,7 +1,6 @@
 import { requiredProjectRecoveryRequest } from '../shared/project-recovery';
 import { requiredString } from '../shared/remote-arguments';
-import { concat, rangeBytes } from './remote-file-range';
-import { rpc } from './remote-protocol-files';
+import { joinPages, rpc } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 
 /** `LOCAL_PATH_CONCURRENCY` and `LOCAL_PATH_TIMEOUT_MS` (remote-methods.ts:646-647): paths are described a few at a time, each with its
@@ -145,12 +144,7 @@ async function readLocalFile(host: PhoneProtocolHost, path: unknown): Promise<un
           { signal: host.signal }
         )
       : [];
-    const parts = pages.map((page) => page.data);
-    // Base64 pages join as base64; raw pages (a binary-record session) join as bytes.
-    return {
-      ...file,
-      data: parts.every((part) => typeof part === 'string') ? parts.join('') : concat(parts.map(rangeBytes)),
-    };
+    return { ...file, data: joinPages(pages.map((page) => page.data)) };
   } finally {
     await rpc(host, 'transfer/endRead', { transferId }).catch(() => undefined);
   }

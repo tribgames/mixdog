@@ -388,11 +388,6 @@ async fn an_exited_shared_server_fails_its_turns_and_the_next_ones_resume_their_
 /// (ten seconds of silence, before the open waited for its answer however long it took).
 const SILENCE: Duration = Duration::from_secs(15);
 
-/// [`SILENCE`] passes ([`pass`]), as the user who waits on the agent lives it.
-async fn beyond_any_bound() {
-    pass(SILENCE).await;
-}
-
 /// A session opened by `opener` on the shared server while another session's turn works, its open answered only after the
 /// agent was silent past [`SILENCE`] (and, with `traffic`, served a third session's turn meanwhile), is opened once its
 /// answer comes: the working turn ends once, on the server it began on, and nothing is opened, started or asked twice.
@@ -413,11 +408,11 @@ async fn an_open_held_back_beside_a_working_turn(opener: Opener, traffic: bool) 
         }
         let wait = async {
             let (_, open) = world.events.after("held session/new ").await;
-            beyond_any_bound().await;
+            pass(SILENCE).await;
             if traffic {
                 let served = within("c's turn", Box::pin(world.prompt_in(&c, &in_c, &Surface::default(), "whoami", None, CancellationToken::new()))).await;
                 assert!(completed_text(&served).starts_with("session=sess-2 "), "{served:?}");
-                beyond_any_bound().await;
+                pass(SILENCE).await;
             }
             let kept = world.agents.running(&a).is_some_and(|session| !session.gone().is_cancelled() && session.connection.handle() == server.handle());
             let still = (kept, server.exited().is_cancelled(), world.logged("start acp"));

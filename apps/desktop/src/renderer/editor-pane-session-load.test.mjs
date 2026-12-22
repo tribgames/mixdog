@@ -490,13 +490,8 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   assert.equal(model.getValue(), 'short1\nhi');
   assert.equal(setValueCalls, setValueAfterInitial, 'clean-buffer reload must not call setValue');
   assert.deepEqual(
-    editor.selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
-      selectionStartLineNumber,
-      selectionStartColumn,
-      positionLineNumber,
-      positionColumn,
-    })),
-    [{ selectionStartLineNumber: 2, selectionStartColumn: 3, positionLineNumber: 2, positionColumn: 3 }],
+    editor.selections.map(String),
+    ['[2,3 -> 2,3]'],
     'cursor and selection stay clamped to the shorter reloaded text'
   );
   assert.deepEqual(editor.scroll, { scrollTop: 180, scrollLeft: 24 }, 'scroll position is preserved');

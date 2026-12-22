@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { desktopSessionState } from '../../../../packages/protocol-client/src/index.ts';
 import {
   act,
   card,
@@ -724,7 +725,6 @@ test('a client that cannot show the page says where to sign in and can only canc
 });
 
 test("a core sign-in's card asks for its page by the session and card id the core's request carries", async () => {
-  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/index.ts');
   const desktop = loginDesktop();
   const takeover = { ...loginTakeover('').takeover, tab: 'oci' };
   // The Lead's own takeover as the core sends it (actor.rs `approval_id`): its card's id is not the request's.
@@ -894,7 +894,6 @@ const signInRequest = (id, tab, extra = {}) => {
 };
 
 test('over the PC’s own hand-over: opened, refused, reloaded, imported, its tab closed and opened again, done; then the sign-in that waited', async () => {
-  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/index.ts');
   const desktop = await hostedDesktop();
   const asks = [signInRequest(4, 'p3'), signInRequest(9, 'p4')];
   const page = desktop.addPage('sess-login', 'p3', 'https://accounts.example.com/login');
@@ -950,7 +949,6 @@ test('over the PC’s own hand-over: opened, refused, reloaded, imported, its ta
 });
 
 test('over the PC’s own hand-over: 페이지 열기 on a secret card opens the page of the takeover that follows, once', async () => {
-  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/index.ts');
   const desktop = await hostedDesktop();
   desktop.api.provideSecretInput = async () => true;
   desktop.addPage('sess-login', 'p3', 'https://accounts.example.com/login');
@@ -971,7 +969,6 @@ test('over the PC’s own hand-over: 페이지 열기 on a secret card opens the
 });
 
 test('over the PC’s own hand-over: a page merely in view leaves the saved accounts, with 완료 for 페이지 열기; an input in it or opening it is the open state', async () => {
-  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/index.ts');
   const saved = { fillId: 'secret_f1-0123456789', accounts: [{ id: 'c1', label: 'd•••m' }] };
   const ask = signInRequest(4, 'p3', saved);
   const snapshot = { ...desktopSessionState(coreFold, [ask]), sessionId: 'sess-login' };
@@ -1075,23 +1072,21 @@ test('another window neither opens the page nor calls the hand-over denied; a si
 });
 
 test('two sign-ins: the first is shown and counted, the second waits behind it', async () => {
-  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/index.ts');
   const ask = (id, order) => {
     const approval = loginTakeover(id);
     const { takeover } = approval;
     const params = { kind: 'takeover', takeover, threadId: 'sess-login', turnId: 'r1', order, card: approval };
     return { id: order, method: 'item/tool/requestApproval', params };
   };
-  const fold = { sessionId: 'sess-login', items: [], fields: {}, live: null, structureRevision: 0 };
   const desktop = loginDesktop();
-  const both = desktopSessionState(fold, [ask('second', 9), ask('first', 4)]);
+  const both = desktopSessionState(coreFold, [ask('second', 9), ask('first', 4)]);
   const ui = await mountDock(desktop, { ...both, sessionId: 'sess-login' });
   try {
     assert.equal(ui.doc.querySelectorAll('.approval-prompt').length, 1);
     assert.equal(ui.doc.querySelector('.approval-queue').textContent, '1/2');
     await ui.click(ui.button('Open sign-in'));
     assert.deepEqual(desktop.calls, [['sess-login', 'first']]);
-    await ui.show({ ...desktopSessionState(fold, [ask('second', 9)]), sessionId: 'sess-login' });
+    await ui.show({ ...desktopSessionState(coreFold, [ask('second', 9)]), sessionId: 'sess-login' });
     assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in'], 'the next starts from its own state');
     assert.equal(ui.doc.querySelector('.approval-queue').textContent, '');
   } finally {

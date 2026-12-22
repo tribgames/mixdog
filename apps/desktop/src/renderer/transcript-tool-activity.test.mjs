@@ -2152,7 +2152,12 @@ test('a background tool call report card reads as the tool it ran, else as a tas
 
 test("a background generation's report card reads as the generation, done or failed", async () => {
   const card = (result, extra = {}) =>
-    desktopToolActivityItemPresentation({ ...reportCard('media'), result, rawResult: '<task-notification/>', ...extra });
+    desktopToolActivityItemPresentation({
+      ...reportCard('media'),
+      result,
+      rawResult: '<task-notification/>',
+      ...extra,
+    });
   const done = { ok: true, status: 'done', kind: 'video', output: 'C:/work/a.mp4', assetId: 'a' };
   const call = { kind: 'tool', name: 'media', args: { action: 'generate', kind: 'video', path: 'C:/work/a.mp4' } };
   const own = desktopToolActivityItemPresentation({ ...call, result: JSON.stringify(done), completedAt: 1 });

@@ -876,6 +876,9 @@ const typingLine = () => {
   );
   return secret && !secret.hidden ? secret : plain;
 };
+/** What each line of the keyboard bar holds, the hidden one too. */
+const lineTexts = () => [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')].map(bare);
+const notice = () => document.querySelector('.browser-remote-status')?.textContent ?? '';
 let fieldSeq = 100;
 /** The PC tells which field of the page has the focus. */
 const focusField = async (state, focusedField, overrides = {}) => {
@@ -976,8 +979,7 @@ test('phone: an unsent secret is forgotten with its field, its page, the view an
         try {
           await leave(view);
           await flush();
-          const lines = [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')];
-          assert.deepEqual(lines.map(bare).join(''), '', name);
+          assert.equal(lineTexts().join(''), '', name);
           assert.deepEqual(bar.sent(), [], `${name}: nothing goes to the page`);
           if (name !== 'the view closed') assert.equal(notice(), 'Input was not sent.', name);
         } finally {
@@ -1034,9 +1036,8 @@ test('a secret the PC refused, for its field lost the focus, is kept nowhere and
         await typeInLine('hunter2');
         if (phone) await act(async () => bar.send.click());
         await flush();
-        assert.equal(document.querySelector('.browser-remote-status')?.textContent, 'Input was not sent.');
-        const lines = [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')];
-        assert.deepEqual(lines.map(bare), ['', '']);
+        assert.equal(notice(), 'Input was not sent.');
+        assert.deepEqual(lineTexts(), ['', '']);
       },
       { phone }
     );
@@ -1046,7 +1047,6 @@ test('a secret the PC refused, for its field lost the focus, is kept nowhere and
 const UNKNOWN = { id: '', secret: true };
 /** The document's first read of its focus has not answered. */
 const PENDING = { ...UNKNOWN, pending: true };
-const notice = () => document.querySelector('.browser-remote-status')?.textContent ?? '';
 
 test('phone: while the PC cannot tell the field the line is masked, and what was typed then is never shown', async () => {
   const plain = { id: '3', secret: false };
@@ -1145,8 +1145,7 @@ test('phone: what was typed for a page that never told its field does not pass t
           await typeInLine('hunter2');
           assert.equal(notice(), '');
           await focusField(state, answer, { documentId: 'd2' });
-          const lines = [...document.querySelectorAll('.browser-remote-keyboard :is(textarea, input)')];
-          assert.equal(lines.map(bare).join(''), draft, name);
+          assert.equal(lineTexts().join(''), draft, name);
           assert.equal(typingLine().type === 'password', answer.secret, name);
           assert.equal(notice(), 'Input was not sent.', name);
           assert.deepEqual(bar.sent(), [], name);

@@ -120,8 +120,6 @@ test('a burst of loop starts locks in one pass', async (t) => {
   assert.equal(page.writtenBeforeRead, false);
 });
 
-// getAnimations collects every animation of the document. Asked of every row
-// whose offscreen mark a scroll changed, it ran though no row held a loop.
 test('offscreen marks only lock the loop hosts below a resumed row', async (t) => {
   const page = await syncedPage(
     t,

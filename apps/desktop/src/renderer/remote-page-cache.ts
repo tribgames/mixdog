@@ -20,7 +20,7 @@ export interface RemotePageParts {
 }
 
 /** A page's text as the host sent it. */
-export interface RemotePageText extends RemotePageParts {
+interface RemotePageText extends RemotePageParts {
   text: string;
 }
 
@@ -42,7 +42,7 @@ export interface LateFile {
 }
 
 /** A page with what it was built from: shown again while the host names the same content for all of it. */
-export interface KeptRemotePage extends Omit<CachedRemotePage, 'srcdoc'> {
+interface KeptRemotePage extends Omit<CachedRemotePage, 'srcdoc'> {
   /** Null when it is too long to keep: it is built again from the kept files. */
   srcdoc: string | null;
   /** The page's own path: a pane may come to show the same content of another folder. */
@@ -55,7 +55,7 @@ export interface KeptRemotePage extends Omit<CachedRemotePage, 'srcdoc'> {
   fetched: readonly PageFileVersion[];
 }
 
-export interface KeptRemoteFile {
+interface KeptRemoteFile {
   bytes: Uint8Array;
   mime: string;
 }

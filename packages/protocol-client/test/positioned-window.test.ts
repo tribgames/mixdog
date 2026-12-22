@@ -776,7 +776,8 @@ test('a phone back from an absence folds the snapshot sent for what it missed, a
     params: { threadId: 't', turnId: 'x', itemId: 'cmd', command: 'ls' },
   });
   await settle();
-  const store = [...client.pendingServerRequests()].map((request) => request.id);
+  const pending = () => [...client.pendingServerRequests()].map((request) => request.id);
+  const asked = pending();
   // The phone was away: the core sends one snapshot at the head on the same subscription, and the frames after it.
   const recovery = {
     thread: { id: 't' },
@@ -798,11 +799,7 @@ test('a phone back from an absence folds the snapshot sent for what it missed, a
   assert.deepEqual(ids(state.items), ['r9', 'r10']);
   assert.equal(state.streamingPartial?.text, 'Before and after more', 'the state now, then what follows');
   assert.equal(state.transcriptHasOlder, true, 'the conversation above is still to be read');
-  assert.deepEqual(
-    [...client.pendingServerRequests()].map((request) => request.id),
-    store,
-    'an open approval stays open'
-  );
+  assert.deepEqual(pending(), asked, 'an open approval stays open');
 
   conn1.serverClose(1006, 'drop');
   const conn = await handshake();

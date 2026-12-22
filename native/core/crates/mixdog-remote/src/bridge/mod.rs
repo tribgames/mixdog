@@ -251,9 +251,7 @@ impl CoreLink {
             None => !stalled,
         }
     }
-}
 
-impl CoreLink {
     fn set_away(&self, away: bool) {
         let core = lock(&self.away_core);
         self.away.store(away, Ordering::SeqCst);

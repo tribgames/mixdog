@@ -113,8 +113,14 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
     remote,
     sessions: { currentGuest: () => current.guest },
     state,
-    queue: { executeLocal: run, executeSerialized: (command, _signal, operation) => run(command, operation), interruptForLocal() {} },
-    host: () => ({ browserPageControl: async (_sessionId, input) => void dispatched.push([current.guest.id, input.type]) }),
+    queue: {
+      executeLocal: run,
+      executeSerialized: (command, _signal, operation) => run(command, operation),
+      interruptForLocal() {},
+    },
+    host: () => ({
+      browserPageControl: async (_sessionId, input) => void dispatched.push([current.guest.id, input.type]),
+    }),
   });
   const screencastFrame = (guest, ackId = 1, viewport = { deviceWidth: 400, deviceHeight: 300 }, data = 'AAAA') =>
     ports.get(guest).emit('message', {}, 'Page.screencastFrame', {
@@ -493,7 +499,10 @@ test('while a WebRTC viewer takes every picture beside a JPEG one, each frame is
 });
 
 test('from the viewer’s own input on, each frame is acknowledged at once for as long as the page reacts to it', async (t) => {
-  const f = fixture(t, { leave: { request: () => {} }, tabs: { list: () => [], create() {}, select() {}, close() {} } });
+  const f = fixture(t, {
+    leave: { request: () => {} },
+    tabs: { list: () => [], create() {}, select() {}, close() {} },
+  });
   const page = chromium(f, f.a);
   const documentId = browserDocumentId(f.state, f.a);
   const animated = async () => {

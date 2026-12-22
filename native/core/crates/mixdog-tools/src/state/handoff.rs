@@ -602,15 +602,15 @@ impl HandoffUserTool {
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     async fn takeover(&self, ctx: &ToolContext, h: &Handoff, gate: &GateRecord) -> Result<String, ToolError> {
         let thread = &ctx.thread_id;
-        let tab_input = |mut base: Value| {
-            if !h.identity.tab.is_empty() {
-                base["tab"] = json!(h.identity.tab);
-            }
-            base
-        };
         let fill_id = h.login.as_ref().map(|_| (self.ids)()).unwrap_or_default();
         let login_reply = match &h.login {
-            Some(login) => self.page(thread, "login_accounts", tab_input(json!({"url": login.url, "request_id": fill_id})), &ctx.cancel).await,
+            Some(login) => {
+                let mut input = json!({"url": login.url, "request_id": fill_id});
+                if !h.identity.tab.is_empty() {
+                    input["tab"] = json!(h.identity.tab);
+                }
+                self.page(thread, "login_accounts", input, &ctx.cancel).await
+            }
             None => None,
         };
         let accounts = login_reply.as_ref().and_then(|v| v.get("accounts").cloned()).filter(|a| a.as_array().is_some_and(|a| !a.is_empty()));
