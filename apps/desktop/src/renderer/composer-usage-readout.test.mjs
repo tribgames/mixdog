@@ -454,6 +454,28 @@ test('the composer readout holds a calm live tok/s through a turn and returns to
   assert.match(css, /\.composer-readout-steady::after \{[^}]*content: attr\(data-fit\);[^}]*visibility: hidden;/);
 });
 
+// 25.9k → 40k → 65.3k: the figure that lost its ".0" once pulled tok/s and the cache hit a digit to the left and back.
+test('a total without its decimal keeps the room of one, so the items after it stay put', () => {
+  const shown = (input) => {
+    const variants = readoutVariants(
+      composerReadoutParts(sessionUsageTotals({ usageReadout: { ...totals, input, cacheRead: 0, cacheWrite: 0 } }))
+    );
+    return variants.slice(0, 2).map((items) => {
+      const html = renderToStaticMarkup(React.createElement(FittedReadout, { variants: [items], title: 'Usage' }));
+      const total = html.slice(0, html.indexOf('tok/s') > 0 ? html.indexOf('Output speed') : undefined);
+      const held = total.match(/data-fit="([^"]+)">([^<]+)</);
+      return held ? { room: held[1], text: held[2] } : { text: items[0].text };
+    });
+  };
+  assert.deepEqual(shown(25_100), [{ text: '25.9k tokens' }, { text: '25.9k' }]);
+  assert.deepEqual(shown(39_200), [
+    { room: '40.0k tokens', text: '40k tokens' },
+    { room: '40.0k', text: '40k' },
+  ]);
+  assert.deepEqual(shown(999_200)[1], { room: '1.0M', text: '1M' });
+  assert.deepEqual(shown(42)[1], { text: '842' }, 'no unit, no decimal to keep');
+});
+
 test('the readout hides until the session reported usage, then is one button with no hover card', () => {
   const render = (stats) =>
     renderToStaticMarkup(

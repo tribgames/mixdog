@@ -8,7 +8,7 @@ import { t } from './i18n';
 import { cancelEditorPanePrefetch, prefetchSurfaceForSelection } from './lazy-widgets';
 import { type SetTabMenu, tabMenuAnchorAt } from './workspace-tab-layout';
 import type { TabRename } from './workspace-tab-strip-state';
-import { TabStatusMark } from './workspace-tab-glyphs';
+import { isBotTab, TabStatusMark } from './workspace-tab-glyphs';
 
 export function prefetchTabSurface(tab: WorkspaceTab, hover = false): void {
   // Shared with the phone tab overview, which warms the same chunks from
@@ -214,6 +214,7 @@ function workspaceTabNode(
       <button
         type="button"
         className="workspace-tab-main"
+        data-glyph={isBotTab(tab) ? 'face' : undefined}
         tabIndex={closing ? -1 : undefined}
         onClick={() => {
           if (closing) return;

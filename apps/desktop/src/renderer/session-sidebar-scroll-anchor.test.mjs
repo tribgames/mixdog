@@ -6,6 +6,14 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const ROW_PX = 40;
 const VIEWPORT_PX = 300;
 const NO_HIDDEN = new Set();
+// The same objects every render, as the sidebar's memos keep them: only what a test changes re-anchors the list.
+const UNCHANGED = {
+  archivedRows: [],
+  projectOpen: {},
+  projectGroups: [],
+  projectRowLimits: new Map(),
+  sectionOrder: { orderedIds: [] },
+};
 
 const session = (id) => ({
   id,
@@ -44,6 +52,7 @@ async function mountList(t) {
     needsOpen = true,
     favoritesOpen = true,
     hiddenSections = NO_HIDDEN,
+    rowOrder,
   }) {
     const scrollerRef = React.useRef(null);
     const { recentScrollerRef, handleRecentScroll } = useSidebarListScroll({
@@ -61,14 +70,11 @@ async function mountList(t) {
       workingOpen: true,
       hiddenSections,
       archivedOpen: false,
-      archivedRows: [],
       archivedRowLimit: 0,
       setArchivedRowLimit() {},
       allRows: rows,
-      projectOpen: {},
-      projectGroups: [],
-      projectRowLimits: new Map(),
-      sectionOrder: { orderedIds: [] },
+      ...UNCHANGED,
+      rowOrder,
     });
     const attach = (element) => {
       recentScrollerRef.current = element;
@@ -184,6 +190,16 @@ test('folding 즐겨찾기 or hiding a section above the reader keeps the reader
   assert.equal(list.scrollTop(), 400, 'unfolded');
   await list.render(rows, [], { hiddenSections: new Set(['favorites']) });
   assert.equal(list.scrollTop(), 400 - 3 * ROW_PX, 'hidden from the ⋯ menu');
+});
+
+test('a bot row arriving above the reader keeps the reader’s rows in place', async (t) => {
+  const list = await mountList(t);
+  const rows = ids(0, 40);
+  await list.render(rows, [], { rowOrder: ['s0'] });
+  await list.scrollTo(400, true);
+  // The sessions are the same: only the bot list grew.
+  await list.render(rows, [session('mia')], { rowOrder: ['s0', 'mia'] });
+  assert.equal(list.scrollTop(), 400 + ROW_PX);
 });
 
 test('the reader’s top row re-sorted by activity does not carry the list along', async (t) => {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import { setSharedSidebarOrder, shareSidebarOrderIfNone, sharedSidebarOrder, useBotOrder } from './bot-order-store';
+import { useKeptOrder } from './session-sidebar-motion';
 import { mergeNewAtDefault, usePersistedListOrder } from './use-persisted-list-order';
 
 /** A Sessions sidebar order (`prefix`: its sections or its project folders)
@@ -21,15 +22,18 @@ export function useSharedSidebarOrder(
   const { dropAnchor, placeNewAtDefault, accepts } = options;
   const stored = useBotOrder();
   const own = usePersistedListOrder(storageKey, ids, { placeNewAtDefault });
-  const shown = useMemo(() => {
-    const shared = sharedSidebarOrder(prefix, own.orderedIds, stored);
-    if (!shared) return own.orderedIds;
-    // An id the shared order does not name (a new project, a section another
-    // device never showed) takes the place this device gives it.
-    if (placeNewAtDefault) return mergeNewAtDefault(shared, own.orderedIds);
-    const named = new Set(shared);
-    return [...shared, ...own.orderedIds.filter((id) => !named.has(id))];
-  }, [prefix, own.orderedIds, stored, placeNewAtDefault]);
+  // `stored` holds every shared order in one list, so it is new for a bot's move too.
+  const shown = useKeptOrder(
+    useMemo(() => {
+      const shared = sharedSidebarOrder(prefix, own.orderedIds, stored);
+      if (!shared) return own.orderedIds;
+      // An id the shared order does not name (a new project, a section another
+      // device never showed) takes the place this device gives it.
+      if (placeNewAtDefault) return mergeNewAtDefault(shared, own.orderedIds);
+      const named = new Set(shared);
+      return [...shared, ...own.orderedIds.filter((id) => !named.has(id))];
+    }, [prefix, own.orderedIds, stored, placeNewAtDefault])
+  );
   // A device brings the order it kept before orders were shared to a host that
   // holds none; once the host holds one, every device follows it.
   useEffect(() => {

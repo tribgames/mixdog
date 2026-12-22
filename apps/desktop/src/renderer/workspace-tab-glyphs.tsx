@@ -32,6 +32,11 @@ export function TabStatusMark({
   return tabGlyph(tab);
 }
 
+/** A bot chat's tab: its glyph is the bot's face. */
+export function isBotTab(tab: WorkspaceTab): boolean {
+  return tab.selection.kind === 'session' && isAgentChatSession(tab.selection.id);
+}
+
 /** A session tab's glyph, also on the side panel's sub-agent chip: a bot
  *  chat carries the bot's face, every other chat the bubble. */
 export function sessionTabGlyph(sessionId: string, size = 14) {

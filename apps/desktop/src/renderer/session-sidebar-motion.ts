@@ -42,7 +42,7 @@ interface MotionGate {
   panelActive: boolean;
   sessionsReady: boolean;
   statusPlacement: SidebarStatusPlacement;
-  /** The sessions in activity order: a re-sort moves rows like a category change. */
+  /** The rows that change lists or places on their own (sessions, bots, rooms): any change glides the list. */
   rowOrder: readonly string[];
 }
 
@@ -52,6 +52,16 @@ function motionLive(gate: Pick<MotionGate, 'open' | 'panelActive' | 'sessionsRea
 
 function sameOrder(left: readonly string[], right: readonly string[]): boolean {
   return left === right || (left.length === right.length && left.every((id, index) => id === right[index]));
+}
+
+/** `order` as one array for as long as its ids stand: the list re-anchors and ends its motion on a new one. */
+export function useKeptOrder(order: readonly string[]): readonly string[] {
+  const committed = useRef(order);
+  const kept = sameOrder(committed.current, order) ? committed.current : order;
+  useLayoutEffect(() => {
+    committed.current = kept;
+  }, [kept]);
+  return kept;
 }
 
 function snapshotOf(snapshot: MotionSnapshot, gate: Pick<MotionGate, 'statusPlacement' | 'rowOrder'>): boolean {
@@ -84,7 +94,7 @@ function motionKeyOf(
   if (element.classList.contains('session-row')) {
     const sessionId = element.dataset.sessionId;
     if (sessionId) return { key: `row:${sessionId}`, sectionKey, sessionId, isSessionRow: true };
-    const agentId = element.dataset.agentId;
+    const agentId = element.dataset.agentContact;
     if (agentId) return { key: `agent:${agentId}`, sectionKey, sessionId: '', isSessionRow: false };
     const roomId = element.dataset.agentRoom;
     if (roomId) return { key: `room:${roomId}`, sectionKey, sessionId: '', isSessionRow: false };
@@ -308,7 +318,7 @@ export function useSidebarCategoryMotionCapture({
     }
 
     for (const item of elements) {
-      const { element, key, sectionKey, isSessionRow, top } = item;
+      const { element, key, top } = item;
       if (typeof element.animate !== 'function') continue;
       let match = matchedTarget.get(element);
       if (!match && !item.sessionId) {
@@ -329,8 +339,9 @@ export function useSidebarCategoryMotionCapture({
           keyframes = [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0px)' }];
           crossCategory = match.crossCategory;
         }
-      } else if (sectionKey.startsWith('status:')) {
-        const offset = isSessionRow ? ENTER_OFFSET_PX : -ENTER_OFFSET_PX;
+      } else {
+        // A row at full ink at once would print over the row still gliding out of its place.
+        const offset = element.classList.contains('session-row') ? ENTER_OFFSET_PX : -ENTER_OFFSET_PX;
         keyframes = [
           { opacity: 0, transform: `translateY(${offset}px)` },
           { opacity: 1, transform: 'translateY(0px)' },

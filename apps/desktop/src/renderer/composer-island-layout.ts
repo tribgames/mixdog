@@ -507,24 +507,33 @@ function measureApprovalRoom(slot: HTMLElement, island: HTMLElement, stage: HTML
   slot.removeAttribute('data-measuring');
 }
 
-/** Calls `sync` on height changes without a DOM change (wrapping, the pane's
- *  height bound); returns the teardown. */
-function observeIslandSizes(slot: HTMLElement, island: HTMLElement, pane: Element | null, sync: () => void) {
+/** Calls `sync` on height changes of the island or the pane without a DOM change (wrapping, the pane's height bound),
+ *  and `dockMoved` when only the dock around an unchanged island did; returns the teardown. */
+function observeIslandSizes(
+  slot: HTMLElement,
+  island: HTMLElement,
+  pane: Element | null,
+  sync: (paneMoved: boolean) => void,
+  dockMoved: (regionHeight: number, slotHeight: number) => void
+) {
   // Only a HEIGHT change can move the slot's target: a width-only change
   // (every step of a window drag) must not toggle data-measuring and force
-  // two style passes for a target that cannot have changed.
+  // two style passes for a target that cannot have changed. Neither can the
+  // dock's own height, which a tray's or the slot's easing moves every frame.
   const observedHeights = new WeakMap<Element, number>();
   const region = slot.closest('.composer-region');
   const resizeObserver = new ResizeObserver((entries) => {
-    let heightChanged = false;
-    for (const entry of entries) {
-      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-      if (observedHeights.get(entry.target) !== height) {
-        observedHeights.set(entry.target, height);
-        if (entry.target !== slot) heightChanged = true;
-      }
+    const changed = new Set<Element>();
+    for (const { target, borderBoxSize, contentRect } of entries) {
+      const height = borderBoxSize?.[0]?.blockSize ?? contentRect.height;
+      if (observedHeights.get(target) === height) continue;
+      observedHeights.set(target, height);
+      changed.add(target);
     }
-    if (heightChanged) sync();
+    const dockChanged = changed.delete(slot) || (region !== null && changed.has(region));
+    if (region) changed.delete(region);
+    if (changed.size > 0) sync(pane !== null && changed.has(pane));
+    else if (dockChanged && region) dockMoved(observedHeights.get(region) ?? 0, observedHeights.get(slot) ?? 0);
   });
   resizeObserver.observe(slot);
   resizeObserver.observe(island);
@@ -586,6 +595,8 @@ export function useIslandSlotPresence(
     let grace = 0;
     let height = -1;
     let motion: Animation | null = null;
+    // The island changed height while the slot eased: the easing's own doing, unless a sync at its end reads otherwise.
+    let resizedInMotion = false;
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const presence = (value: SlotPresence) => slot.setAttribute('data-presence', value);
     const stopMotion = () => {
@@ -638,6 +649,7 @@ export function useIslandSlotPresence(
         slot.removeAttribute('data-motion');
         slot.removeAttribute('data-overdrawn');
         done?.();
+        if (resizedInMotion) sync();
       };
     };
     // The slot's share of the dock's height as painted: its box, less what it overdraws.
@@ -693,6 +705,7 @@ export function useIslandSlotPresence(
     // `mutated`: the island's content changed in the commit not yet laid out, with the composer hidden or shown by it.
     // A size change seen by the observers is already laid out, and the transcript already rides on it.
     const sync = (mutated = false, snapClose = false) => {
+      resizedInMotion = false;
       const mode = island.getAttribute('data-mode');
       if (pane && (mode === 'pill' || mode === 'panel')) measurePanelRoom(slot, stage, pane);
       const painted = share();
@@ -804,7 +817,23 @@ export function useIslandSlotPresence(
     });
     const mutation = new MutationObserver(() => sync(true));
     mutation.observe(island, { subtree: true, childList: true, characterData: true, attributes: true });
-    const stopObserving = observeIslandSizes(slot, island, pane, sync);
+    const stopObserving = observeIslandSizes(
+      slot,
+      island,
+      pane,
+      (paneMoved) => {
+        if (motion && !paneMoved) resizedInMotion = true;
+        else sync();
+      },
+      (regionHeight, slotHeight) => {
+        const before = othersHeight;
+        othersHeight = slot.hasAttribute('data-overdrawn') ? others() : regionHeight - slotHeight;
+        const mode = island.getAttribute('data-mode');
+        // A docked approval's room ends where the other members begin.
+        if (mode === 'approval' && Math.abs(othersHeight - before) >= 1) sync();
+        else if (pane && mode === 'panel') measurePanelRoom(slot, stage, pane);
+      }
+    );
     return () => {
       syncRef.current = null;
       closeSnapRef.current = null;

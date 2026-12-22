@@ -159,14 +159,16 @@ export function usePersistedListOrder(
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
   const draggingIdRef = useRef('');
   const { startEdgeScroll, stopEdgeScroll } = useDragEdgeScroll();
+  // Whether the caller owns the order, not its callback: that one is made anew each render.
+  const owned = onCommit !== undefined;
   const orderedIds = useMemo(() => {
-    if (onCommit) return [...ids];
+    if (owned) return [...ids];
     const available = new Set(ids);
     const known = storedOrder.filter((id) => available.has(id));
     const knownSet = new Set(known);
     if (!placeNewAtDefault) return [...known, ...ids.filter((id) => !knownSet.has(id))];
     return mergeNewAtDefault(known, ids);
-  }, [ids, storedOrder, onCommit, placeNewAtDefault]);
+  }, [ids, storedOrder, owned, placeNewAtDefault]);
 
   const finishDrag = () => {
     stopEdgeScroll();

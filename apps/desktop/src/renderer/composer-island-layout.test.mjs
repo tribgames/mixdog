@@ -196,6 +196,48 @@ test('island slot snaps height immediately on content height changes at steady w
   assert.equal(slot.hasAttribute('data-motion'), false, 'content change at steady width snaps without easing');
 });
 
+test('while the dock or the slot eases, each frame leaves the island unmeasured; its size is read once at the end', async (t) => {
+  const view = mountSlotFixture(t);
+  await view.mount();
+  const slot = view.slot();
+  const island = view.island();
+  const region = slot.closest('.composer-region');
+  const animations = [];
+  slot.animate = () => {
+    const animation = { cancel() {}, pause() {}, onfinish: null };
+    animations.push(animation);
+    return animation;
+  };
+  let measured = 0;
+  const setAttribute = slot.setAttribute.bind(slot);
+  slot.setAttribute = (name, value) => {
+    if (name === 'data-measuring') measured += 1;
+    setAttribute(name, value);
+  };
+  const resized = (target, height) => ({ target, contentRect: { width: 600, height } });
+
+  // A tray over the composer opens: only the dock grows.
+  for (const height of [140, 150, 160]) await act(async () => fireResize([resized(region, height)]));
+  assert.equal(measured, 0, 'a dock growing around the island');
+
+  // A second line of segments: the slot eases to it, and the island is laid out in the height it has so far.
+  view.setGeometry({ height: 72 });
+  await act(async () => {
+    island.querySelector('.composer-island-pill').append(document.createElement('button'));
+  });
+  assert.equal(animations.length, 1);
+  measured = 0;
+  for (const height of [50, 60, 70])
+    await act(async () => fireResize([resized(slot, height), resized(island, height), resized(region, 114 + height)]));
+  assert.equal(measured, 0, 'the easing of the slot itself');
+
+  // The pill wrapped again on the way: the slot lands on what the island ended at.
+  view.setGeometry({ height: 96 });
+  await act(async () => animations[0].onfinish());
+  assert.equal(measured, 1);
+  assert.equal(slot.style.getPropertyValue('--island-slot-height'), '96px');
+});
+
 test('continuous A -> B drag and post-drag content changes all snap without motion easing', async (t) => {
   const view = mountSlotFixture(t, { initialWidth: 600, initialHeight: 46 });
   await view.mount();

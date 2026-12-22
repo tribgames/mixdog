@@ -138,8 +138,8 @@ export interface ReadoutItem {
   /** The widest `text` / `word` a changing value takes: the line's form is
    *  chosen against these, so a value ticking by never flips it. */
   fit?: { text: string; word: string };
-  /** The value is drawn in the room of `fit`, so its changing never moves the items beside it. */
-  steady?: boolean;
+  /** The text whose room the value is drawn in, so its changing never moves the items beside it. */
+  room?: { text: string; word: string };
 }
 
 interface ReadoutParts {
@@ -175,6 +175,14 @@ export function tokensReadoutItem(tokens: string): ReadoutItem {
   };
 }
 
+/** The usage readout's total: a figure without its decimal (`40k`) keeps the room of `40.0k`. */
+function totalReadoutItem(total: number): ReadoutItem {
+  const tokens = formatCompactTokens(total);
+  const item = tokensReadoutItem(tokens);
+  const decimal = tokens.replace(/^(\d+)(?=[kMBT])/, '$1.0');
+  return decimal === tokens ? item : { ...item, room: { text: decimal, word: tokensReadoutItem(decimal).word } };
+}
+
 /** The cache-hit item (`Cache hit 97.8%`) for an already formatted value. */
 export function cacheHitReadoutItem(percent: string): ReadoutItem {
   return {
@@ -206,16 +214,17 @@ export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: n
   const speedValue = speed === null ? '' : String(Math.round(speed));
   // Reserve three digits so switching between live and average rates keeps the line's form.
   const widestSpeed = '0'.repeat(Math.max(3, speedValue.length));
+  const speedRoom = { text: `${widestSpeed}/s`, word: `${widestSpeed} tok/s` };
   return {
-    total: total === null ? null : tokensReadoutItem(formatCompactTokens(total)),
+    total: total === null ? null : totalReadoutItem(total),
     speed: speedValue
       ? {
           icon: Gauge,
           text: `${speedValue}/s`,
           label: t('Output speed {{speed}}', { speed: `${speedValue} tok/s` }),
           word: `${speedValue} tok/s`,
-          fit: { text: `${widestSpeed}/s`, word: `${widestSpeed} tok/s` },
-          steady: true,
+          fit: speedRoom,
+          room: speedRoom,
         }
       : null,
     hit: hit === null ? null : cacheHitReadoutItem(formatHitPercent(hit)),
@@ -304,6 +313,7 @@ export function readoutVariants(
     icon: null,
     text: item.word,
     fit: item.fit && { text: item.fit.word, word: item.fit.word },
+    room: item.room && { text: item.room.word, word: item.room.word },
     separator: index < full.length - 1,
   }));
   return [worded, ...variants];
@@ -352,7 +362,7 @@ export function textWidths(): (font: string, text: string) => number {
   };
 }
 
-const fitText = (item: ReadoutItem) => item.fit?.text ?? item.text;
+const fitText = (item: ReadoutItem) => item.fit?.text ?? item.room?.text ?? item.text;
 
 function ReadoutMark({ icon: Icon }: { icon: ReadoutItem['icon'] }) {
   if (Icon === 'dot') return <span className="composer-readout-dot" aria-hidden="true" />;
@@ -363,8 +373,8 @@ function ReadoutItems({ items }: { items: ReadoutItem[] }): ReactNode {
   return items.map((item) => (
     <span key={item.label} className="composer-readout-item" role="img" title={item.label} aria-label={item.label}>
       <ReadoutMark icon={item.icon} />
-      {item.steady && item.fit ? (
-        <span className="composer-readout-steady" data-fit={item.fit.text}>
+      {item.room ? (
+        <span className="composer-readout-steady" data-fit={item.room.text}>
           {item.text}
         </span>
       ) : (

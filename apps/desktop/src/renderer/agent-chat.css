@@ -245,22 +245,23 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-copy {
   margin-right: 0;
 }
 .mx-chat-row[data-side="user"][data-last] .mx-chat-time {
-  transition: margin-right var(--mx-motion-ink);
+  transition: transform var(--mx-motion-ink);
 }
 /* The room follows the actions shown: two 24px icons on hover, or resting shown under a touch pointer, on a phone two
-   compact-tier boxes (07-mobile-chrome.css), whatever its pointer. A tap leaves the touch room as it is. */
+   compact-tier boxes (07-mobile-chrome.css), whatever its pointer. A tap leaves the touch room as it is. The hover's room
+   eases, so it is a transform: the row is not laid out again on every frame of it. */
 @media (hover: hover) and (pointer: fine) {
   html:not([data-mixdog-mobile-tabs])
     .mx-chat-row[data-side="user"][data-last]:has(.message.user:is(:hover, :focus-within) .message-user-actions)
     .mx-chat-time {
-    margin-right: 30px;
+    transform: translateX(-28px);
   }
   html:not([data-mixdog-mobile-tabs])
     .mx-chat-row[data-side="user"][data-last]:has(
       .message.user:is(:hover, :focus-within) .message-actions ~ .message-actions
     )
     .mx-chat-time {
-    margin-right: 56px;
+    transform: translateX(-54px);
   }
 }
 @media (hover: none), (pointer: coarse) {

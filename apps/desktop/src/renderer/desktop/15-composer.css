@@ -2642,9 +2642,9 @@ html:not([data-mixdog-mobile-tabs])
 .composer-readout-item > svg {
   flex: none;
 }
-/* A changing value (ReadoutItem.steady, the tok/s) in the room of the widest it
-   reserves: its hidden copy of that widest sets the box, the value keeps to its
-   end, so a digit more or less never moves the items beside it. */
+/* A changing value in the room of a wider text (ReadoutItem.room): the hidden
+   copy of that text sets the box, the value keeps to its end, so a digit more
+   or less never moves the items beside it. */
 .composer-readout-steady {
   display: inline-block;
   text-align: end;

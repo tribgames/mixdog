@@ -234,6 +234,8 @@ interface SidebarListScrollInput {
   sectionOrder: { orderedIds: readonly string[] };
   /** The status groups' sessions: a session moving between groups keeps the reader's row in place. */
   statusPlacement?: SidebarStatusPlacement;
+  /** Every row that comes, goes or moves on its own, bots and rooms included: one arriving above keeps the reader's row in place. */
+  rowOrder?: readonly string[];
   /** Cancels any active category FLIP transforms before measuring layout geometry. */
   cancelMotion?: () => void;
 }
@@ -265,6 +267,7 @@ export function useSidebarListScroll({
   projectRowLimits,
   sectionOrder,
   statusPlacement,
+  rowOrder,
   cancelMotion,
 }: SidebarListScrollInput) {
   const recentSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -420,6 +423,7 @@ export function useSidebarListScroll({
     recentOpen,
     rows,
     statusPlacement,
+    rowOrder,
     visibleRecentRowCount,
   ]);
   return {

@@ -15,6 +15,7 @@ import {
 } from './session-sidebar-scroll';
 import {
   SidebarMotionCapture,
+  useKeptOrder,
   useSidebarCategoryMotionCapture,
   useSidebarCategoryMotionPlay,
 } from './session-sidebar-motion';
@@ -761,6 +762,25 @@ function useSessionFolderDrop(
   };
 }
 
+/** Every row that comes, goes or moves on its own, in order. Bots go in by id: their order changes only where the user
+ *  drops one. */
+function useRowOrder(
+  activityOrder: readonly string[],
+  contacts: readonly AgentContact[],
+  rooms: readonly SidebarRoomRow[]
+): readonly string[] {
+  return useKeptOrder(
+    useMemo(
+      () => [
+        ...activityOrder,
+        ...contacts.map((contact) => contact.agentId).sort(),
+        ...rooms.map((row) => row.sessionId),
+      ],
+      [activityOrder, contacts, rooms]
+    )
+  );
+}
+
 /** Where the sessions needing the user and the working ones sit: placed from the live rows, held like the catalog while
  *  the reader scrolls. */
 function useSidebarStatusPlacement({
@@ -969,8 +989,9 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const phone = usePhoneSurfaceMarked();
   useScrollProgress(panelsScrollerRef, ':scope > .session-panel-header');
   useScrollProgress(recentScrollerRef, ':scope > .session-sidebar-top-fade', hasSessionSurface);
-  // The catalog and status placement share one scroll hold so no re-sort or
-  // category move lands mid-scroll, and both release together in one commit.
+  // The catalog, the bots and the status placement share one scroll hold so no
+  // re-sort, arrival or category move lands mid-scroll, and all release
+  // together in one commit.
   const scrollHold = useUserScrollHold(recentScrollerRef);
   const sessions = scrollHold.hold('sessions', liveSessions);
   const editor = useSessionEditor(sessions, onRenameSession);
@@ -987,7 +1008,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const { sidebarWidth, resizeStart, updateSidebarWidth, finishSidebarResize } = useSidebarWidth();
   const { showAgents, updateShowAgents } = useSidebarSessionFilter();
   const { hiddenSections, toggleSectionHidden } = useSidebarHiddenSections();
-  const agents = useSidebarAgents(
+  const liveAgents = useSidebarAgents(
     sessions,
     unreadSessionIds,
     open && hasSessionSurface,
@@ -995,6 +1016,12 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     attentionIndex.needsUser,
     attentionIndex.asking
   );
+  const agents = {
+    ...liveAgents,
+    contacts: scrollHold.hold('contacts', liveAgents.contacts),
+    rooms: scrollHold.hold('rooms', liveAgents.rooms),
+    contactHomeIds: scrollHold.hold('contactHomeIds', liveAgents.contactHomeIds),
+  };
   const {
     allRows,
     activityOrder,
@@ -1104,13 +1131,14 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     updateOrderPrefs,
     updateCustomOrders,
   });
+  const rowOrder = useRowOrder(activityOrder, agents.contacts, agents.rooms);
   const categoryMotion = useSidebarCategoryMotionCapture({
     scrollerRef: recentScrollerRef,
     open,
     panelActive,
     sessionsReady,
     statusPlacement,
-    rowOrder: activityOrder,
+    rowOrder,
   });
   const {
     recentSentinelRef,
@@ -1143,6 +1171,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     projectRowLimits: folders.projectRowLimits,
     sectionOrder,
     statusPlacement,
+    rowOrder,
     cancelMotion: categoryMotion.cancel,
   });
   useSidebarCategoryMotionPlay(categoryMotion);
@@ -1300,7 +1329,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
             panelActive={panelActive}
             sessionsReady={sessionsReady}
             statusPlacement={statusPlacement}
-            rowOrder={activityOrder}
+            rowOrder={rowOrder}
           />
           {sessionsSurface({
             panelActive,

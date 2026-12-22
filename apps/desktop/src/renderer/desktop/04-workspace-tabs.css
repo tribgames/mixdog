@@ -450,6 +450,14 @@
 .workspace-tab-main > svg.lucide {
   stroke-width: 1.5px;
 }
+/* A status mark is 14px where the tab's own glyph is 15px, a bot's face 16px:
+   the title makes up the difference, so it stays put as a turn starts and ends. */
+.workspace-tab-main > :is(.progress-spinner-turn, .workspace-tab-attention) + .workspace-tab-title {
+  margin-left: 1px;
+}
+.workspace-tab-main[data-glyph="face"] > :is(.progress-spinner-turn, .workspace-tab-attention) + .workspace-tab-title {
+  margin-left: 2px;
+}
 /* Tab labels share the 14px item tier with the sidebar's session rows — at
    13px the label read cramped in its plate.
    Selection adds the 500 label weight; inactive tabs rest at 400 and remain
