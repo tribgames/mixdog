@@ -66,6 +66,8 @@ export interface UndrawnPicture {
   version?: number;
   /** When another try is worth it; absent: never. */
   retryAt?: number;
+  /** It was drawn, without the outside network it may use. */
+  offline?: true;
 }
 
 export interface TabState {

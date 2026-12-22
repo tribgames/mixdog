@@ -25,12 +25,13 @@ export function shownVersionOf(tab: PicturedTab): number {
   return tab.versions?.at(-1)?.n ?? 0;
 }
 
-/** Whether version `n` could not be drawn, and is not to be tried again yet. */
-export function isUndrawn(tab: PicturedTab, n: number): boolean {
+/** Whether version `n` could not be drawn, and is not to be tried again yet; `offline`: or was drawn without its network. */
+export function isUndrawn(tab: PicturedTab, n: number, { offline = true } = {}): boolean {
   const shown = !tab.compare && shownVersionOf(tab) === n;
   return (tab.undrawn ?? []).some(
     (one) =>
       (shown ? one.revision === tab.revision : n > 0 && one.version === n) &&
+      (offline || !one.offline) &&
       (one.retryAt === undefined || Date.now() < one.retryAt)
   );
 }
@@ -38,7 +39,7 @@ export function isUndrawn(tab: PicturedTab, n: number): boolean {
 /** Remember what got no picture; unless `lasting`, another try is worth it later. */
 export function rememberUndrawn(
   tab: TabState,
-  { revision, version }: Pick<UndrawnPicture, 'revision' | 'version'>,
+  { revision, version, offline }: Omit<UndrawnPicture, 'retryAt'>,
   lasting: boolean
 ): void {
   const others = (tab.undrawn ?? []).filter(
@@ -49,6 +50,7 @@ export function rememberUndrawn(
     {
       ...(revision === undefined ? {} : { revision }),
       ...(version ? { version } : {}),
+      ...(offline ? { offline } : {}),
       ...(lasting ? {} : { retryAt: Date.now() + UNDRAWN_RETRY_MS }),
     },
   ];

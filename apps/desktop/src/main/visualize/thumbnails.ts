@@ -174,7 +174,7 @@ export function createThumbnails(
   ): void => {
     if (provisional || offline) provisionalRevisions.set(tab, revision);
     else provisionalRevisions.delete(tab);
-    if (offline) rememberUndrawn(tab, { revision }, false);
+    if (offline) rememberUndrawn(tab, { revision, offline }, false);
     const n = shownVersionOf(tab);
     if (thumbnail === tab.thumbnail && tab.thumbnailVersion === n && (offline || !tab.thumbnailOffline)) {
       thumbnailRevisions.set(tab, revision);
@@ -365,7 +365,7 @@ export function createThumbnails(
 
   const whenMissingOffscreen = (sessionId: string, tab: TabState, slot?: HeldSlot): Promise<void> | undefined => {
     // (A picture drawn without its network is shown meanwhile, and due.)
-    if (!tab.thumbnailOffline && isUndrawn(tab, shownVersionOf(tab))) return undefined;
+    if (isUndrawn(tab, shownVersionOf(tab), { offline: false })) return undefined;
     return pictureDue(tab, slot !== undefined) ? refreshOffscreen(sessionId, tab, slot) : undefined;
   };
 

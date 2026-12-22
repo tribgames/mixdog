@@ -1097,6 +1097,42 @@ test('a page first pictured without its network and then not drawable is not dra
   }
 });
 
+test('a page that cannot be drawn is not drawn over and over once it, or its version before, was pictured without its network', async (context) => {
+  context.mock.method(console, 'warn', () => {});
+  let drawn = [];
+  const t = setup({
+    thumbnail: async () => null,
+    async thumbnailOffscreen(_sessionId, _tab, files) {
+      drawn.push(readFileSync(files[0], 'utf8'));
+      return drawn.length === 1 ? { png: png('BARE'), provisional: true, offline: true } : null;
+    },
+  });
+  const bare = dataUrl('BARE');
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.service.settled();
+    for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v1', 1), bare);
+    assert.equal(drawn.length, 2, 'tried once more for the first card that asks');
+    const now = Date.now();
+    context.mock.method(Date, 'now', () => now + 3_600_000);
+    assert.equal(await t.thumbnailOf('v1', 1), bare);
+    assert.equal(drawn.length, 3, 'and again later');
+
+    drawn = [];
+    writeFileSync(join(t.cwd, 'site', 'b.html'), 'one');
+    await t.run('open', { targets: ['site/b.html'] });
+    await t.service.settled();
+    assert.equal(await t.thumbnailOf('v2', 1), bare);
+    writeFileSync(join(t.cwd, 'site', 'b.html'), 'two');
+    await t.run('open', { targets: ['site/b.html'] });
+    await t.service.settled();
+    for (let i = 0; i < 3; i += 1) assert.equal(await t.thumbnailOf('v2', 2), undefined);
+    assert.deepEqual(drawn, ['one', 'two']);
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('a card that asks while its picture is being taken waits for that one; the tab closing ends the wait', async () => {
   let asked = 0;
   let arrive;
