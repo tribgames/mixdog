@@ -167,6 +167,27 @@ const oauthDashboard = (id, usedPct) => ({
   rows: [{ id, group: 'oauth', authenticated: true, windows: [{ label: '7D', usedPct }] }],
 });
 
+test('expanded: the account in use comes first, the others keep their order (#686)', async (t) => {
+  const accounts = ['a', 'b', 'c'].map((id) => ({ id, label: id, usage: { windows: [{ label: '7D', usedPct: 5 }] } }));
+  let selectedId = 'b';
+  const api = { invokeCapability: async () => ({ value: { selectedId, auto: true, accounts } }) };
+  const names = () =>
+    [...document.querySelectorAll('.sidebar-usage-account')].map(
+      (row) =>
+        `${text(row.querySelector('.sidebar-usage-account-name'))}${row.querySelector('.sidebar-usage-account-inuse') ? '*' : ''}`
+    );
+  const root = await mountPanel(t, { accountsExpanded: true, api });
+  await act(async () => publishUsageDashboard(oauthDashboard('acp-antigravity', 5)));
+  await waitFor(() => names().length === 3);
+  assert.deepEqual(names(), ['b*', 'a', 'c']);
+
+  selectedId = 'c';
+  await act(async () => window.dispatchEvent(new window.Event('mixdog:provider-accounts-changed')));
+  await waitFor(() => names()[0] === 'c*');
+  assert.deepEqual(names(), ['c*', 'a', 'b']);
+  await act(async () => root.unmount());
+});
+
 // An account the runtime does not hold under a limit (credit-enabled, `limit: null`)
 // is not red at 100%; one whose block and reset have both passed shows no reset.
 test('expanded: only the runtime limit state turns an account red, and only with a pending reset', async (t) => {

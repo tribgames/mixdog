@@ -542,7 +542,8 @@ export function SidebarUsage({
               const credits = creditsOf(row);
               const checking = row.status === 'checking';
               const pool = accountPools.get(subscription.provider);
-              const listedAccounts = expandableAccounts(pool);
+              const inUse = (account: { id: string }) => Number(account.id === pool?.selectedId);
+              const listedAccounts = [...expandableAccounts(pool)].sort((a, b) => inUse(b) - inUse(a));
               const emptyUsageLabel = checking ? t('Loading usage…') : t('No usage limits to show');
               // Only connected providers are listed, so a row here always
               // reads as connected and never as a first-load placeholder.
