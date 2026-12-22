@@ -196,23 +196,29 @@ export async function openSwitchPage(
       arrived();
       cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
     });
-    /** A frame composited from now on: asked for by a pixel in the window's corner, outside every pane, that comes and
-     *  goes (a page at rest composites nothing new). The first frame a screencast sends may be one composited before. */
+    /** A frame that shows the page as it is now: one with a mark in the window's corner, outside every pane, which goes
+     *  up after all that is drawn already. A frame merely later in time may still be composited from the drawing before,
+     *  its successor not yet rastered. The mark alternates: a page at rest composites nothing new. */
     const fresh = async () => {
-      const after = await run(() => window.rig.wallNow());
-      const landed = new Promise((resolve) => {
-        arrived = () => {
-          if (shots.at(-1).at >= after) resolve();
-        };
-      });
+      const area = { left: 0, top: page.viewport().height - 2, width: 2, height: 2 };
+      let next = shots.length;
       await run(() => {
-        const dot = document.createElement('div');
-        dot.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;background:rgb(0 0 0 / 2%);z-index:99';
-        document.body.append(dot);
-        requestAnimationFrame(() => requestAnimationFrame(() => dot.remove()));
+        const mark = document.createElement('div');
+        mark.id = 'cast-mark';
+        mark.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;z-index:99';
+        document.body.append(mark);
+        const tick = (at) => {
+          mark.style.background = at % 2 ? 'rgb(0 255 0)' : 'rgb(0 254 0)';
+          if (mark.isConnected) requestAnimationFrame(() => tick(at + 1));
+        };
+        tick(0);
       });
-      await landed;
-      arrived = () => {};
+      for (; ; next += 1) {
+        while (shots.length <= next) await new Promise((resolve) => (arrived = resolve));
+        const [{ mark }] = await pixels([shots[next]], { area, colours: { mark: [0, 255, 0] } });
+        if (mark > 0) break;
+      }
+      await run(() => document.getElementById('cast-mark').remove());
     };
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     try {
