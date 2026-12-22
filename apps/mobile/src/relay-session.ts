@@ -241,7 +241,8 @@ export class RelaySession {
     this.writer = {
       send: (text, claim) => this.send(JSON.parse(text) as Frame, claim),
       // A Uint8Array field goes raw on a binary-record session, as standard base64 on any other.
-      sendValue: (frame, claim) => this.send(frame, claim),
+      sendValue: (frame, claim, wire) => this.send(frame, claim, wire),
+      link: () => this.peer?.link(),
       close: (code, reason) => this.fail(code, reason),
       // The receive work already accepted: this session's own chain, then the transport peer's (authentication, assembly).
       settled: async () => {
@@ -771,7 +772,10 @@ export class RelaySession {
     }
     if (!this.channel) throw new Error('relay data before the encryption handshake');
     if (this.peer) throw new Error('relay sent a plain frame on a transport session');
-    this.deliver(await this.channel.decryptJson(sealed));
+    this.deliver(
+      await this.channel.decryptJson(sealed),
+      typeof data === 'string' ? data.length : (data as ArrayBuffer).byteLength
+    );
   }
 
   private async answerChallenge(challenge: RelayE2EEChallenge): Promise<void> {
@@ -833,8 +837,8 @@ export class RelaySession {
       sessionId,
       relay: { send: (bytes) => this.ws.send(bytes), bufferedAmount: () => this.ws.bufferedAmount },
       // The media lane's windows travel on this stream (`transport-media`); everything else is the client's.
-      deliver: (message) => {
-        if (!this.media?.receive(message)) this.deliver(message);
+      deliver: (message, bytes) => {
+        if (!this.media?.receive(message)) this.deliver(message, bytes);
       },
       deliverMedia: (id, frame) => this.media?.receiveFrame(id, frame),
       // Each newly authenticated record of a message still arriving is the core's progress (the peer reports it once, before
@@ -857,7 +861,7 @@ export class RelaySession {
   }
 
   /** One authenticated application message, whichever lane carried it. */
-  private deliver(message: unknown): void {
+  private deliver(message: unknown, bytes?: number): void {
     if (this.finished) return;
     if (!this.ready) {
       this.confirmReady(message);
@@ -866,7 +870,7 @@ export class RelaySession {
     const answered = message as { id?: unknown; method?: unknown } | null;
     if (answered && answered.id !== undefined && answered.method === undefined) this.inflight.delete(answered.id);
     // The value is already parsed (the channel or the transport did): it is handed over as it is.
-    if (this.sink.message) this.sink.message(message);
+    if (this.sink.message) this.sink.message(message, bytes);
     else this.sink.frame(JSON.stringify(remoteTransportWithBase64(message)));
   }
 
@@ -897,7 +901,7 @@ export class RelaySession {
     this.wsDeparture.enqueue(typeof data === 'string' ? textEncoder.encode(data).byteLength : data.byteLength);
   }
 
-  private send(request: Frame, claim?: SentClaim): void {
+  private send(request: Frame, claim?: SentClaim, wire?: (bytes: number) => void): void {
     // The call that wrote this request frame handed its own claim down with it; that call alone learns when the frame left.
     // "Left" is local departure: the frame handed to the carrier and the carrier's own buffer empty again (the socket's
     // `bufferedAmount`, or the peer's carrier), never the admission of the frame to a queue and never the core's answer.
@@ -920,7 +924,8 @@ export class RelaySession {
         if (isRequest) this.inflight.add(request?.id);
         if (this.peer) {
           // Admission resolves here, so later frames keep their order; the departure follows on its own.
-          const { departed } = await this.peer.sendDeparting(request);
+          const { departed, bytes } = await this.peer.sendDeparting(request);
+          wire?.(bytes);
           if (left) departed.then(left, notLeft);
         } else {
           const plain = remoteTransportWithBase64(request);
@@ -928,6 +933,7 @@ export class RelaySession {
           // The leg may have ended while the frame was sealing: it never reaches the relay, and its call is not told it left.
           if (this.finished) return notLeft?.(new Error(FRAME_NOT_SENT_MESSAGE));
           this.sendPlain(sealed);
+          wire?.(sealed.length);
           if (left) this.wsDeparture.since(this.wsDeparture.position()).then(left, notLeft);
         }
       })

@@ -264,6 +264,8 @@ function counted<T>() {
 function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
   const state: ConnectorState = { active: null, current: null, parked: null };
   const messages = counted<unknown>();
+  /** What the session said each message took on the wire. */
+  const sizes: Array<number | undefined> = [];
   const closed: Array<{ code: number; reason: string }> = [];
   const sinkClosed = counted<{ code: number; reason: string }>();
   const resumes = counted<number>();
@@ -302,7 +304,10 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
       reuse: null,
       sink: {
         frame: () => assert.fail('a parsed value is handed over as it is'),
-        message: (value) => messages.push(value),
+        message: (value, bytes) => {
+          sizes.push(bytes);
+          messages.push(value);
+        },
         closed: (code, reason) => sinkClosed.push({ code, reason }),
       },
       resolve,
@@ -314,6 +319,7 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
     ready,
     legs,
     messages: messages.items,
+    sizes,
     /** Settles once `n` messages reached the client. */
     received: messages.reach,
     closed,
@@ -329,6 +335,58 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
 }
 
 const request = (id: number) => JSON.stringify({ id, method: 'thread/list', params: {} });
+
+/** The bytes of the records among what the phone `sent`, the transport's framing included. */
+const boxes = (sent: ReadonlyArray<string | Uint8Array>): number =>
+  sent.reduce((sum, data) => {
+    const message = typeof data === 'string' ? null : decodeRemoteTransportMessage(data);
+    return sum + (message && message.kind !== 'control' ? (data as Uint8Array).byteLength : 0);
+  }, 0);
+
+test('the session tells the client what each message took on the wire, and names each leg that carries it', async (t) => {
+  for (const binaryRecords of [true, false]) {
+    const far = await pc({ resume: binaryRecords, binaryRecords });
+    const first = far.socket();
+    const second = far.socket();
+    const me = phone(far, [first, second]);
+    far.challenge(first);
+    const writer = await me.ready;
+    t.after(() => writer.close(1000, 'done'));
+
+    // A message of one record and one of several.
+    const text = 'request served in 12 ms\n'.repeat(60_000);
+    const small = { id: 1, result: { text: 'x' } };
+    const before = far.written(first);
+    await far.send(first, small);
+    await far.send(first, { id: 2, result: { text } });
+    await me.received(2);
+    const carried = far.written(first) - before;
+    const [one, many] = me.sizes as [number, number];
+    assert.ok(one > 0 && one < 200, `${one}`);
+    assert.ok(many > text.length);
+    assert.ok(Math.abs(one + many - carried) < carried * 0.05, `${one} + ${many} of ${carried}`);
+
+    const up = first.sent.length;
+    const wire: number[] = [];
+    writer.sendValue?.(
+      { id: 3, method: 'blob/put', params: { bytesB64: crypto.getRandomValues(new Uint8Array(60_000)) } },
+      undefined,
+      (bytes) => wire.push(bytes)
+    );
+    await far.received(1);
+    const sent = boxes(first.sent.slice(up));
+    assert.equal(wire.length, 1);
+    assert.ok(wire[0]! >= 60_000 && Math.abs(wire[0]! - sent) < 400, `${wire[0]} of ${sent}`);
+
+    if (!binaryRecords) continue;
+    const leg = writer.link?.();
+    assert.equal(writer.link?.(), leg, 'one leg, one name');
+    first.onclose?.({ code: 1006, reason: '' });
+    far.challenge(second);
+    await me.taken();
+    assert.notEqual(writer.link?.(), leg, 'the kept session goes on over another leg');
+  }
+});
 
 test('each foreground leg loss holds the session again before the next resume', async (t) => {
   const far = await pc({ resume: true, binaryRecords: true });

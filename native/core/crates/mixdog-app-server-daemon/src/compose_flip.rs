@@ -283,12 +283,12 @@ struct PoolTap {
     input: Arc<std::sync::OnceLock<crate::domain_seams::notify_producer::NotifierInput>>,
 }
 
-impl mixdog_core_api::state::StatePublisher for PoolTap {
-    fn publish(&self, section: mixdog_protocol::SectionName, key: Option<String>, change: mixdog_core_api::state::SectionChange) {
+impl PoolTap {
+    fn tell(&self, section: mixdog_protocol::SectionName, change: &mixdog_core_api::state::SectionChange) {
         if section == mixdog_protocol::SectionName::AgentPool
             && let Some(input) = self.input.get().cloned()
         {
-            match &change {
+            match change {
                 mixdog_core_api::state::SectionChange::Set(bytes) => {
                     if let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) {
                         input.agent_pool(rows);
@@ -305,7 +305,18 @@ impl mixdog_core_api::state::StatePublisher for PoolTap {
                 mixdog_core_api::state::SectionChange::Removed => {}
             }
         }
+    }
+}
+
+impl mixdog_core_api::state::StatePublisher for PoolTap {
+    fn publish(&self, section: mixdog_protocol::SectionName, key: Option<String>, change: mixdog_core_api::state::SectionChange) {
+        self.tell(section, &change);
         self.inner.publish(section, key, change);
+    }
+
+    fn publish_rows(&self, section: mixdog_protocol::SectionName, key: Option<String>, value: bytes::Bytes, rows: mixdog_core_api::state::RowsChange) {
+        self.tell(section, &mixdog_core_api::state::SectionChange::Set(value.clone()));
+        self.inner.publish_rows(section, key, value, rows);
     }
 }
 
@@ -6373,6 +6384,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     visualize_panes
         .bind_push(Arc::new(crate::domain_seams::remote::VisualizeNotifications { notifier: b.notifier.clone(), registry: built_remote.registry.clone() }));
     builder.register(live_view.clone())?;
+    live_view.follow_presence(built_remote.registry.clone());
     // The phone's whole-PC screen control (compose_screen): its access, displays, input, pill and quit step; the live view asks it for the picker's displays and grants it each paired connection.
     let screens = crate::compose_screen::compose_screen(crate::compose_screen::ScreenInputs {
         host: b.host.clone(),
@@ -6394,7 +6406,6 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let browser_engine = crate::browser_engine_service::BrowserEngineService::new(
         engine_sink.clone(),
         Arc::new(crate::compose_browser_engine::OutgoingClaimants(b.outgoing.clone())),
-    live_view.follow_presence(built_remote.registry.clone());
     );
     #[cfg(feature = "test-hooks")]
     let browser_engine = browser_engine.with_test_hook(&*b.env, Arc::new(crate::compose_browser_engine::EngineToolRunner(engine_tool_host.clone())));

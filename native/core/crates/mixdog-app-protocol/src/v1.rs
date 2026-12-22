@@ -84,6 +84,10 @@ pub struct InitializeCapabilities {
     /// connection (Node's phone mailbox, `remote-streaming-mailbox.ts`). A client without it gets every frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed_ranges: Option<bool>,
+    /// Folds a section update that tells a list's changed rows (`patch`) on the value it holds. A client without it gets every
+    /// value whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_patches: Option<bool>,
     /// What this connection shows of a tool's output (a phone). The core sends the rows of `thread/snapshot`, `thread/window/changed`,
     /// `thread/transcript/changed` and the feed's item events with each tool output already cut to it, and says on the row how long
     /// the output was (`meta.ext.remoteOutputTruncated`); `thread/items/read` answers the item whole. Absent: every row whole.

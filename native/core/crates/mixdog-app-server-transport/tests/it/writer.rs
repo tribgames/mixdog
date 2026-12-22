@@ -4,6 +4,10 @@
 use crate::common;
 
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use bytes::Bytes;
 use common::Peer;
@@ -31,6 +35,7 @@ use mixdog_core_api::mock::MockFeed;
 use mixdog_core_api::mock::epoch;
 use mixdog_core_api::mock::event;
 use mixdog_core_api::sink::ConnectionSink;
+use mixdog_core_api::sink::Lane;
 use mixdog_core_api::sink::LaneRecovery;
 use mixdog_core_api::sink::Reservation;
 use tokio::task::yield_now;
@@ -680,6 +685,256 @@ async fn only_a_feed_ranges_client_gets_a_window_of_appends_as_one_ranged_frame(
     let every: Vec<serde_json::Value> = older.take_text(4).await.iter().map(|text| parsed(text)).collect();
     assert_eq!(every.iter().map(|frame| frame["feed"]["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3, 4]);
     assert!(every.iter().all(|frame| frame["feed"].get("from").is_none()), "a client without `feedRanges` never sees a range");
+}
+
+/// A thread's `thread/frame` mark at `seq`, as the core publishes it behind each text.
+fn mark(seq: u64) -> FeedFrame {
+    let frame = serde_json::json!({
+        "method": "thread/frame",
+        "params": { "threadId": "t", "structureChanged": false },
+        "feed": { "id": "thread:t", "epoch": epoch(9), "seq": seq },
+    });
+    FeedFrame::new(seq, Bytes::from(frame.to_string()))
+}
+
+/// The positions of each frame, `from..=seq` as one item, and what it is.
+fn told(texts: Vec<String>) -> Vec<String> {
+    texts
+        .iter()
+        .map(|text| {
+            let frame = parsed(text);
+            let what = frame["params"]["delta"].as_str().or(frame["method"].as_str()).unwrap_or("response");
+            let from = frame["feed"]["from"].as_u64().map_or(String::new(), |from| format!("{from}-"));
+            format!("{from}{} {what}", frame["feed"]["seq"])
+        })
+        .collect()
+}
+
+/// A reply as the core streams it (a text and its mark every 30 ms) to a phone and to a desktop window: the phone is written the first
+/// text and its mark at once, then one text and one mark a window; the desktop every frame. An approval and the reply's end leave the
+/// phone's writer the moment they come, behind the text held.
+#[tokio::test(start_paused = true)]
+async fn a_reply_reaches_a_phone_as_one_text_and_one_mark_a_window_and_nothing_else_waits() {
+    install_rt();
+    let limits = small_limits();
+    let hub = ConnectionHub::new(limits.clone()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, true);
+    let mut desktop = connect(&hub, ConnectionOrigin::Loopback, true);
+    phone.connection.sink.coalesce_appends();
+    let feed = new_feed("thread:t", &limits);
+    for (peer, name) in [(&phone, "p"), (&desktop, "d")] {
+        let start = ResumeFrom { position: FeedPosition { epoch: epoch(9), seq: 0 }, window: Window::LastItems(50), positioned: None };
+        let attached = subscribe_to(&feed, peer, name, Window::LastItems(50), Some(start));
+        respond(peer, attached, "{}");
+    }
+    phone.take_text(1).await;
+    desktop.take_text(1).await;
+
+    let start = tokio::time::Instant::now();
+    for n in 0..5u64 {
+        feed.publish(&[append(2 * n + 1, &n.to_string()), mark(2 * n + 2)], view()).expect("contiguous frames");
+        if n == 0 {
+            assert_eq!(told(phone.take_text(2).await), ["1 0", "2 thread/frame"]);
+            assert_eq!(start.elapsed(), Duration::ZERO, "the first text is never held");
+        }
+        settle().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(told(phone.take_text(2).await), ["3-5 12", "6 thread/frame"]);
+
+    // Two texts are held when an approval comes, and one when the reply ends.
+    phone.connection.sink.send_control(Bytes::from_static(br#"{"id":7,"method":"approval/request","params":{}}"#)).unwrap();
+    let asked = tokio::time::Instant::now();
+    assert_eq!(told(phone.take_text(3).await), ["7-9 34", "10 thread/frame", "null approval/request"]);
+    feed.publish(&[append(11, "5"), mark(12), frame_of("item/completed", serde_json::json!({}), 13)], view()).expect("contiguous frames");
+    assert_eq!(told(phone.take_text(3).await), ["11 5", "12 thread/frame", "13 item/completed"]);
+    assert_eq!(asked.elapsed(), Duration::ZERO, "neither waits for the window");
+    assert_eq!(told(desktop.take_text(13).await).len(), 13, "the desktop window is written every frame");
+}
+
+/// Recovers its lane by one snapshot, as a feed does, and counts them.
+#[derive(Default)]
+struct Snapshots {
+    lane: OnceLock<Arc<dyn Lane>>,
+    taken: AtomicUsize,
+}
+
+impl LaneRecovery for Snapshots {
+    fn recover(&self, _: SubscriptionId, reservation: Reservation) {
+        self.taken.fetch_add(1, Ordering::SeqCst);
+        self.lane.get().expect("a lane").push_slot(reservation).fill(said("the state now"));
+    }
+}
+
+/// A frame that says `text`, 10 bytes longer than it.
+fn said(text: &str) -> Bytes {
+    Bytes::from(serde_json::json!({ "say": text }).to_string())
+}
+
+fn push(lane: &dyn Lane, text: &str) {
+    if !lane.is_lagged() {
+        let frame = said(text);
+        lane.push(lane.try_reserve(frame.len()).expect("room"), frame);
+    }
+}
+
+/// Everything the peer was told by now.
+async fn so_far(peer: &mut Peer) -> Vec<String> {
+    settle().await;
+    let mut texts = Vec::new();
+    while let Ok(Wire::Text(text)) = peer.wire.try_recv() {
+        texts.push(parsed(&text)["say"].as_str().expect("a frame of `said`").to_owned());
+    }
+    texts
+}
+
+/// A lane of the peer whose response was queued, recovered by [`Snapshots`].
+fn recovering_lane(peer: &Peer, name: &str) -> (Arc<dyn Lane>, Arc<Snapshots>) {
+    let recovery = Arc::new(Snapshots::default());
+    let (lane, release) = peer.connection.sink.open_lane(SubscriptionId::from(name), recovery.clone()).expect("open");
+    assert!(recovery.lane.set(lane.clone()).is_ok());
+    peer.connection.sink.send_control_release(said(name), release).expect("open");
+    (lane, recovery)
+}
+
+/// While a phone is away its thread waits in the writer, and answers, approvals and the feeds that are never dropped are written on.
+/// Back after a short interruption it is written every frame it missed, in order; once it missed more bytes than the thread's
+/// snapshot, the writer holds none of them and it is written one snapshot, taken only then, and what follows it.
+#[tokio::test]
+async fn a_phone_that_returns_is_written_what_it_missed_or_one_snapshot_whichever_is_less() {
+    install_rt();
+    let limits = small_limits();
+    let hub = ConnectionHub::new(limits.clone()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, true);
+    let sink = phone.connection.sink.clone();
+    let (thread, recovery) = recovering_lane(&phone, "thread");
+    let (app, app_release) = sink.open_ordered_lane(SubscriptionId::from("app"), Arc::new(NoRecovery)).unwrap();
+    // A scoped feed's lane: no snapshot size is told of it.
+    let (login, login_release) = sink.open_lane(SubscriptionId::from("login"), Arc::new(NoRecovery)).unwrap();
+    for (release, name) in [(app_release, "app"), (login_release, "login")] {
+        sink.send_control_release(said(name), release).unwrap();
+    }
+    assert!(thread.prefers_snapshot());
+    // Room for two missed frames of 18 bytes.
+    thread.snapshot_is(40);
+    app.snapshot_is(1);
+    assert_eq!(so_far(&mut phone).await, ["thread", "app", "login"]);
+
+    sink.set_away(true);
+    for text in ["missed 1", "missed 2"] {
+        push(thread.as_ref(), text);
+    }
+    push(app.as_ref(), "turn ended");
+    push(login.as_ref(), "signed in");
+    sink.send_control(said("approval")).unwrap();
+    assert_eq!(so_far(&mut phone).await, ["turn ended", "signed in", "approval"], "only the thread waits");
+    assert_eq!(sink.waiting_bytes(), 36, "and what waits is told");
+    sink.set_away(false);
+    assert_eq!(so_far(&mut phone).await, ["missed 1", "missed 2"], "a short interruption drops nothing");
+    assert_eq!((recovery.taken.load(Ordering::SeqCst), sink.waiting_bytes()), (0, 0));
+
+    sink.set_away(true);
+    for n in 1..=50 {
+        push(thread.as_ref(), &format!("missed {n}"));
+    }
+    push(app.as_ref(), "unread 1");
+    assert_eq!(so_far(&mut phone).await, ["unread 1"]);
+    assert!(thread.is_lagged());
+    assert_eq!(recovery.taken.load(Ordering::SeqCst), 0, "no snapshot is made for a phone that is not there");
+    assert_eq!((sink.waiting_bytes(), sink.event_budget_free()), (0, limits.event_budget_bytes as usize), "nothing missed is held on");
+    sink.set_away(false);
+    assert_eq!(so_far(&mut phone).await, ["the state now"]);
+    push(thread.as_ref(), "after");
+    assert_eq!(so_far(&mut phone).await, ["after"]);
+    assert_eq!(recovery.taken.load(Ordering::SeqCst), 1);
+}
+
+/// What the phone had not taken of a thread when it left waits for its return while that is no more bytes than the thread's snapshot;
+/// a lane that held more lags the moment the phone leaves, though nothing follows on it.
+#[tokio::test]
+async fn a_thread_far_behind_when_its_phone_leaves_holds_nothing_from_then_on() {
+    for (unread, waiting, returned) in [(3, 36, ["missed 1", "missed 2", "missed 3"].as_slice()), (4, 0, ["missed 1", "the state now"].as_slice())] {
+        install_rt();
+        let hub = ConnectionHub::new(small_limits()).unwrap();
+        let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, false);
+        let sink = phone.connection.sink.clone();
+        let (thread, _recovery) = recovering_lane(&phone, "thread");
+        thread.snapshot_is(40);
+        phone.allow(1);
+        assert_eq!(so_far(&mut phone).await, ["thread"]);
+        for n in 1..=unread {
+            // The first is at the socket, which takes nothing; the others are the lane's.
+            push(thread.as_ref(), &format!("missed {n}"));
+            settle().await;
+        }
+        assert!(!thread.is_lagged() && sink.waiting_bytes() == 0, "a phone on its leg is only slow");
+        sink.set_away(true);
+        assert_eq!((thread.is_lagged(), sink.waiting_bytes()), (waiting == 0, waiting), "{unread} unread");
+        sink.set_away(false);
+        phone.allow(8);
+        assert_eq!(so_far(&mut phone).await, returned);
+    }
+}
+
+/// A phone that leaves with a thread's recovery snapshot still queued takes the snapshot at its return; meanwhile that lane does not
+/// keep the connection's one recovery turn from a lane that is written on.
+#[tokio::test]
+async fn a_recovery_that_waits_for_the_phones_return_holds_up_no_other_lanes() {
+    install_rt();
+    let hub = ConnectionHub::new(small_limits()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, false);
+    let sink = phone.connection.sink.clone();
+    let (thread, thread_recovery) = recovering_lane(&phone, "thread");
+    let (login, login_recovery) = recovering_lane(&phone, "login");
+    thread.snapshot_is(said("the state now").len());
+    phone.allow(2);
+    assert_eq!(so_far(&mut phone).await, ["thread", "login"]);
+
+    sink.send_control(said("answer")).unwrap();
+    thread.lag();
+    settle().await;
+    assert_eq!(thread_recovery.taken.load(Ordering::SeqCst), 1, "its snapshot is queued behind the answer, which the socket does not take");
+    sink.set_away(true);
+    login.lag();
+    phone.allow(8);
+    assert_eq!(so_far(&mut phone).await, ["answer", "the state now"], "the login's");
+    assert_eq!((login_recovery.taken.load(Ordering::SeqCst), login.is_lagged()), (1, false));
+    assert_eq!(sink.waiting_bytes(), said("the state now").len());
+    sink.set_away(false);
+    assert_eq!(so_far(&mut phone).await, ["the state now"], "the thread's, taken once");
+    assert_eq!(thread_recovery.taken.load(Ordering::SeqCst), 1);
+}
+
+/// Two clients on one feed: the one that announced `sectionPatches` is written a list's change as its rows, live and on a replay,
+/// and its budget comes back whole; the other is written every value.
+#[tokio::test]
+async fn only_a_section_patches_client_is_written_the_patch_form() {
+    install_rt();
+    let limits = small_limits();
+    let hub = ConnectionHub::new(limits.clone()).unwrap();
+    let mut folding = connect(&hub, ConnectionOrigin::Loopback, true);
+    let mut older = connect(&hub, ConnectionOrigin::Loopback, true);
+    folding.connection.sink.patch_sections();
+    let feed = new_feed("app", &limits);
+    for (peer, name) in [(&folding, "f"), (&older, "o")] {
+        let attached = subscribe_to(&feed, peer, name, Window::Fixed, None);
+        respond(peer, attached, "resp");
+    }
+    assert_eq!((folding.take_text(2).await[0].as_str(), older.take_text(2).await[0].as_str()), ("resp", "resp"));
+
+    let told = |seq: u64| FeedFrame::patched(seq, Bytes::from(format!("the whole value of {seq}")), Some(Bytes::from(format!("rows of {seq}"))));
+    feed.publish(&[told(1), event(2)], view()).expect("contiguous frames");
+    assert_eq!(folding.take_text(2).await, ["rows of 1", "evt@2"]);
+    assert_eq!(older.take_text(2).await, ["the whole value of 1", "evt@2"]);
+    settle().await;
+    assert_eq!(folding.connection.sink.event_budget_free(), limits.event_budget_bytes as usize);
+
+    let mut back = connect(&hub, ConnectionOrigin::Loopback, true);
+    back.connection.sink.patch_sections();
+    let resume = ResumeFrom { position: FeedPosition { epoch: epoch(9), seq: 0 }, window: Window::Fixed, positioned: None };
+    let attached = subscribe_to(&feed, &back, "b", Window::Fixed, Some(resume));
+    respond(&back, attached, "resp");
+    assert_eq!(back.take_text(3).await, ["resp", "rows of 1", "evt@2"]);
 }
 
 /// Two clients, one notification carrying a tool row with a long output: the one that announced `toolOutput` is written the row cut

@@ -34,6 +34,8 @@ pub const PART_TAG: u8 = 0x02;
 /// First byte of a binary media record.
 pub const MEDIA_TAG: u8 = 0x03;
 const PART_HEADER_BYTES: usize = 1 + 4 + 4;
+/// How much of an attached message is deflated to see whether the rest is worth it.
+const SAMPLE_BYTES: usize = 16 * 1024;
 /// Longest media stream id.
 const MAX_MEDIA_ID_BYTES: usize = 64;
 
@@ -119,18 +121,32 @@ pub fn packs_off_runtime(len: usize, format: RecordFormat) -> bool {
     len > MAX_RECORD_PLAINTEXT_BYTES || deflates(len, format.deflate)
 }
 
+/// Whether an attached message is worth deflating: a sample from its middle loses a tenth. Text does; a picture, a video or an
+/// archive loses next to nothing, and deflating all of it would only take time.
+fn attachment_shrinks(message: &[u8]) -> bool {
+    let from = message.len().saturating_sub(SAMPLE_BYTES) / 2;
+    let sample = &message[from..message.len().min(from + SAMPLE_BYTES)];
+    pack_plaintext_fast(sample, true).is_ok_and(|packed| packed.len() <= sample.len() / 10 * 9)
+}
+
 /// The records of an attached message (`attach::lift`) on a binary-record session: the message itself when it fits one record,
-/// otherwise its parts, as [`prepare`] makes them of a message's text, but never deflated: its bytes are carried as they are, and
-/// its head is small. Its call id is its head's, and it may be overtaken when its head is a reply ([`Prepared::overtakable`]).
-pub fn prepare_attached(message: Vec<u8>) -> Result<Prepared, TransportError> {
+/// otherwise its parts, as [`prepare`] makes them of a message's text. With `deflate` they are deflated when the message shrinks
+/// ([`attachment_shrinks`]): work for the bulk CPU lane, the look included. Its call id is its head's, and it may be overtaken when its head is a reply ([`Prepared::overtakable`]).
+pub fn prepare_attached(message: Vec<u8>, deflate: bool) -> Result<Prepared, TransportError> {
     let (call_id, overtakable) = read_head(attach::head(&message)?);
-    if message.len() <= MAX_RECORD_PLAINTEXT_BYTES {
-        return Ok(Prepared { records: vec![message], call_id, overtakable });
-    }
     if message.len() > MAX_APPLICATION_MESSAGE_BYTES {
         return Err(TransportError::invalid("message size"));
     }
-    let records = (0..message.len().div_ceil(PART_BYTES)).map(|index| part(&message, index)).collect();
+    let deflate = deflate && attachment_shrinks(&message);
+    let records = if message.len() <= MAX_RECORD_PLAINTEXT_BYTES {
+        vec![message]
+    } else {
+        (0..message.len().div_ceil(PART_BYTES)).map(|index| part(&message, index)).collect()
+    };
+    if !deflate {
+        return Ok(Prepared { records, call_id, overtakable });
+    }
+    let records = records.iter().map(|record| pack_plaintext_fast(record, true)).collect::<Result<_, _>>().map_err(|_| TransportError::invalid("payload"))?;
     Ok(Prepared { records, call_id, overtakable })
 }
 

@@ -2,9 +2,12 @@
 //! section, carried as the params of the section's `<domain>/updated`
 //! notification on the app feed or on the scoped feed named by its scope.
 
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::JsonObject;
 use crate::JsonValue;
 
 /// Where a section is delivered (SPEC R14).
@@ -168,7 +171,7 @@ pub struct SectionStub {
 
 /// Params of every section notification:
 /// `{"section", "key", "revision", "value"}` or `{…, "removed": true}` or
-/// `{…, "stub": {count, stub:true}}`. Exactly one of `value`, `removed`, `stub`.
+/// `{…, "stub": {count, stub:true}}` or `{…, "patch": {base, …}}`. Exactly one of `value`, `removed`, `stub`, `patch`.
 /// The client keeps `(section,key)` iff `revision` is greater than the stored one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -186,6 +189,77 @@ pub struct SectionUpdate {
     pub removed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stub: Option<SectionStub>,
+    /// Only to a connection that announced `sectionPatches` at initialize, and never in a snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<SectionPatch>,
+}
+
+/// The change of a section whose value is a list of objects, told as its rows. It applies to the value of revision `base` alone:
+/// a client that holds another one takes nothing of it and attaches the feed again for the whole value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct SectionPatch {
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub base: u64,
+    /// The new list, each row as its index in the base list, `null` for a new one. Absent: the base list's rows in their order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<Option<u32>>>,
+    /// The rows that changed, and every new one.
+    pub rows: Vec<SectionRowPatch>,
+}
+
+/// One row of a [`SectionPatch`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct SectionRowPatch {
+    /// Its index in the new list.
+    pub at: u32,
+    /// The members that changed, each whole; a new row's every member.
+    pub set: JsonObject,
+    /// The members the row no longer has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unset: Option<Vec<String>>,
+}
+
+impl SectionPatch {
+    /// What makes `after` of `before`. Rows are matched by their string member `id`; one matched by nothing is told whole.
+    /// `None` when a row of `after` is not an object. `base` is 0: whoever numbers the section's values sets it.
+    pub fn between(before: &[JsonValue], after: &[JsonValue], id: &str) -> Option<Self> {
+        fn id_of<'a>(row: &'a JsonObject, id: &str) -> Option<&'a str> {
+            row.get(id)?.as_str()
+        }
+        let mut held: HashMap<&str, (u32, &JsonObject)> = HashMap::with_capacity(before.len());
+        for (at, row) in (0u32..).zip(before) {
+            if let Some(row) = row.as_object()
+                && let Some(id) = id_of(row, id)
+            {
+                held.insert(id, (at, row));
+            }
+        }
+        let mut order = Vec::with_capacity(after.len());
+        let mut rows = Vec::new();
+        for (at, row) in (0u32..).zip(after) {
+            let row = row.as_object()?;
+            let Some((from, prev)) = id_of(row, id).and_then(|id| held.remove(id)) else {
+                order.push(None);
+                rows.push(SectionRowPatch { at, set: row.clone(), unset: None });
+                continue;
+            };
+            order.push(Some(from));
+            let set: JsonObject =
+                row.iter().filter(|(name, value)| prev.get(*name) != Some(*value)).map(|(name, value)| (name.clone(), value.clone())).collect();
+            let unset: Vec<String> = prev.keys().filter(|name| !row.contains_key(*name)).cloned().collect();
+            if !set.is_empty() || !unset.is_empty() {
+                rows.push(SectionRowPatch { at, set, unset: (!unset.is_empty()).then_some(unset) });
+            }
+        }
+        let same = order.len() == before.len() && (0u32..).zip(&order).all(|(at, from)| *from == Some(at));
+        Some(Self { base: 0, order: (!same).then_some(order), rows })
+    }
 }
 
 /// A typed section published through `StatePublisher` (SPEC §3.2).
@@ -327,4 +401,30 @@ pub struct ComputerLaneSection {
 impl Section for ComputerSection {
     const NAME: SectionName = SectionName::Computer;
     type Value = ComputerSection;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    /// The cases the protocol client folds back (`packages/protocol-client/test/section-patches.test.ts`).
+    const CASES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../packages/protocol-client/conformance/section-patches.json"));
+
+    #[test]
+    fn a_list_change_is_told_as_the_shared_cases_have_it() {
+        let shared: Value = serde_json::from_str(CASES).unwrap();
+        let rows = |case: &Value, side: &str| case[side].as_array().unwrap().clone();
+        for case in shared["cases"].as_array().unwrap() {
+            let patch = SectionPatch::between(&rows(case, "before"), &rows(case, "after"), shared["id"].as_str().unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(&patch).unwrap(), case["patch"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_list_of_anything_but_objects_has_no_patch() {
+        let rows = [Value::from("a")];
+        assert_eq!(SectionPatch::between(&[], &rows, "id"), None);
+    }
 }

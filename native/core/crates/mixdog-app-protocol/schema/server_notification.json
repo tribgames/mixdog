@@ -4037,6 +4037,74 @@
         }
       ]
     },
+    "SectionPatch": {
+      "description": "The change of a section whose value is a list of objects, told as its rows. It applies to the value of revision `base` alone: a client that holds another one takes nothing of it and attaches the feed again for the whole value.",
+      "properties": {
+        "base": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "order": {
+          "description": "The new list, each row as its index in the base list, `null` for a new one. Absent: the base list's rows in their order.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "The rows that changed, and every new one.",
+          "items": {
+            "$ref": "#/definitions/SectionRowPatch"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "base",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "SectionRowPatch": {
+      "description": "One row of a [`SectionPatch`].",
+      "properties": {
+        "at": {
+          "description": "Its index in the new list.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "set": {
+          "additionalProperties": true,
+          "description": "The members that changed, each whole; a new row's every member.",
+          "type": "object"
+        },
+        "unset": {
+          "description": "The members the row no longer has.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "set"
+      ],
+      "type": "object"
+    },
     "SectionStub": {
       "description": "Value above `INLINE_MAX` is replaced by a stub; the client pages the detail with the section's list method.",
       "properties": {
@@ -4057,13 +4125,24 @@
       "type": "object"
     },
     "SectionUpdate": {
-      "description": "Params of every section notification: `{\"section\", \"key\", \"revision\", \"value\"}` or `{…, \"removed\": true}` or `{…, \"stub\": {count, stub:true}}`. Exactly one of `value`, `removed`, `stub`. The client keeps `(section,key)` iff `revision` is greater than the stored one.",
+      "description": "Params of every section notification: `{\"section\", \"key\", \"revision\", \"value\"}` or `{…, \"removed\": true}` or `{…, \"stub\": {count, stub:true}}` or `{…, \"patch\": {base, …}}`. Exactly one of `value`, `removed`, `stub`, `patch`. The client keeps `(section,key)` iff `revision` is greater than the stored one.",
       "properties": {
         "key": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SectionPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only to a connection that announced `sectionPatches` at initialize, and never in a snapshot."
         },
         "removed": {
           "type": [

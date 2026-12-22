@@ -474,6 +474,7 @@ test('initialize refusal preserves which side is out of date without retrying', 
       true,
       'the phone is offered approvals of conversations it has not opened, as a desktop window is'
     );
+    assert.equal(init.params.capabilities.sectionPatches, true, 'the phone folds a list told as its changed rows');
     await far.send({
       id: init.id,
       error: {

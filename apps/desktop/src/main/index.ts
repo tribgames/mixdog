@@ -587,7 +587,7 @@ const connectionDependencies: DesktopConnectionDependencies = {
         log: linkLog,
         resolve,
         version: app.getVersion(),
-        capabilities: { approvalsInbox: true, host: HOST_CAPABILITIES },
+        capabilities: { approvalsInbox: true, sectionPatches: true, host: HOST_CAPABILITIES },
         onInitialized: (reply) => {
           coreInitialized.set(connection.id, reply);
           if (reportsDefaults) reportDefaultsSeparation(reply, bootTimeline.defaultsSeparationFailed);

@@ -444,6 +444,13 @@ impl Receiver {
         self.force_ack = false;
     }
 
+    /// Whether an ack, a repair or an eviction may come due by time alone.
+    pub fn timing(&self) -> bool {
+        self.delivered != self.acked_through
+            || self.force_ack
+            || !(self.slots.is_empty() && self.gaps.is_empty() && self.lost.is_empty() && self.repairs.is_empty())
+    }
+
     pub fn stats(&self) -> ReceiverStats {
         ReceiverStats {
             delivered_through: self.delivered,

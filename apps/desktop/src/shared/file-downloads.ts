@@ -282,7 +282,13 @@ export interface FileDownloadApi {
   available(): boolean;
   authorize(request: FileDownloadRequest): Promise<FileDownloadGrant>;
   begin(grantId: string): Promise<FileDownloadTransfer>;
-  readRange(transferId: string, offset: number, length: number, version: string): Promise<FileDownloadChunk>;
+  readRange(
+    transferId: string,
+    offset: number,
+    length: number,
+    version: string,
+    signal?: AbortSignal
+  ): Promise<FileDownloadChunk>;
   finish(transferId: string): Promise<FileDownloadFinished>;
   abort(transferOrGrantId: string): Promise<boolean>;
 }

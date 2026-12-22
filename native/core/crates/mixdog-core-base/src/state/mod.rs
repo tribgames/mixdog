@@ -31,11 +31,14 @@ use mixdog_core_api::feed::FeedView;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::FeedEpoch;
 use mixdog_core_api::ids::FeedId;
+use mixdog_core_api::state::RowsChange;
 use mixdog_core_api::state::SectionChange;
 use mixdog_core_api::state::StatePublisher;
 use mixdog_protocol::INLINE_MAX;
 use mixdog_protocol::SectionFeed;
 use mixdog_protocol::SectionName;
+use mixdog_protocol::SectionPatch;
+use mixdog_protocol::SectionUpdate;
 use mixdog_rt::CpuInteractive;
 use mixdog_rt::InLane;
 use serde::Serialize;
@@ -199,24 +202,35 @@ impl SectionFeedState {
     }
 }
 
-impl StatePublisher for SectionFeedState {
-    fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
-        let mut inner = lock(&self.inner);
-        let slot = (section, key);
-        let prev = inner.entries.get(&slot).map(|e| e.revision).or_else(|| inner.removed.get(&slot).copied()).unwrap_or(inner.removed_floor);
-        let revision = prev + 1;
-        let removed = change == SectionChange::Removed;
-        let settled = self.scoped && self.feed.feed_id().as_str() == "media:jobs" && section == SectionName::MediaJobs && is_terminal_media_job(&change);
-        let seq = inner.seq + 1;
-        let entry = Entry { revision, change, seq, settled };
+impl SectionFeedState {
+    /// The section notification `params` as the feed's frame `seq`.
+    fn frame(&self, section: SectionName, seq: u64, params: impl FnOnce(&mut Vec<u8>)) -> Bytes {
         let mut bytes = Vec::with_capacity(160);
         bytes.extend_from_slice(br#"{"method":"#);
         bytes.extend_from_slice(section.notification_method().to_json_string().as_bytes());
         bytes.extend_from_slice(br#","params":"#);
-        update_json(&mut bytes, section, &slot.1, &entry);
+        params(&mut bytes);
         bytes.push(b',');
         self.stamp.close(&mut bytes, seq);
+        Bytes::from(bytes)
+    }
 
+    fn put(&self, section: SectionName, key: Option<String>, change: SectionChange, rows: Option<RowsChange>) {
+        let mut inner = lock(&self.inner);
+        let slot = (section, key);
+        let held = inner.entries.get(&slot);
+        let prev = held.map(|e| e.revision).or_else(|| inner.removed.get(&slot).copied()).unwrap_or(inner.removed_floor);
+        let revision = prev + 1;
+        let seq = inner.seq + 1;
+        let patch = rows.filter(|rows| matches!(held, Some(Entry { change: SectionChange::Set(value), .. }) if *value == rows.from)).map(|rows| {
+            let patch = Some(SectionPatch { base: prev, ..rows.patch });
+            let update = SectionUpdate { section, key: slot.1.clone(), revision, value: None, removed: None, stub: None, patch };
+            self.frame(section, seq, |out| out.extend_from_slice(update.to_json_string().as_bytes()))
+        });
+        let removed = change == SectionChange::Removed;
+        let settled = self.scoped && self.feed.feed_id().as_str() == "media:jobs" && section == SectionName::MediaJobs && is_terminal_media_job(&change);
+        let entry = Entry { revision, change, seq, settled };
+        let bytes = self.frame(section, seq, |out| update_json(out, section, &slot.1, &entry));
         let mut entries = (*inner.entries).clone();
         if removed {
             entries.remove(&slot);
@@ -230,7 +244,7 @@ impl StatePublisher for SectionFeedState {
         } else {
             Arc::new(SectionsView { stamp: self.stamp.clone(), entries: entries.clone() })
         };
-        let frame = FeedFrame::new(seq, Bytes::from(bytes));
+        let frame = FeedFrame::patched(seq, bytes, patch);
         // This state is the feed's only producer, so the seq cannot gap.
         if self.feed.publish(&[frame], Some(view)).is_ok() {
             inner.seq = seq;
@@ -245,6 +259,16 @@ impl StatePublisher for SectionFeedState {
                 inner.removed.remove(&slot);
             }
         }
+    }
+}
+
+impl StatePublisher for SectionFeedState {
+    fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
+        self.put(section, key, change, None);
+    }
+
+    fn publish_rows(&self, section: SectionName, key: Option<String>, value: Bytes, rows: RowsChange) {
+        self.put(section, key, SectionChange::Set(value), Some(rows));
     }
 }
 
@@ -352,15 +376,26 @@ impl StateHub {
     }
 }
 
+impl StateHub {
+    /// The publisher of a section's feed; `None` for a scoped one nobody follows.
+    fn target(&self, section: SectionName, key: Option<&str>) -> Option<Arc<dyn StatePublisher>> {
+        match section.feed() {
+            SectionFeed::App => Some(self.app.clone()),
+            _ => self.scoped.route(section, key),
+        }
+    }
+}
+
 impl StatePublisher for StateHub {
     fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
-        match section.feed() {
-            SectionFeed::App => self.app.publish(section, key, change),
-            _ => {
-                if let Some(target) = self.scoped.route(section, key.as_deref()) {
-                    target.publish(section, key, change);
-                }
-            }
+        if let Some(target) = self.target(section, key.as_deref()) {
+            target.publish(section, key, change);
+        }
+    }
+
+    fn publish_rows(&self, section: SectionName, key: Option<String>, value: Bytes, rows: RowsChange) {
+        if let Some(target) = self.target(section, key.as_deref()) {
+            target.publish_rows(section, key, value, rows);
         }
     }
 }

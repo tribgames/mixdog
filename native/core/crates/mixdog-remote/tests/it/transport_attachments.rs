@@ -242,15 +242,15 @@ fn pairs() -> [(&'static str, Vec<&'static str>, bool); 3] {
     ]
 }
 
-/// Each converted reply crosses raw on a binary-record session: an attached message, never deflated, whose bytes are the range's
-/// own and whose head is the reply with the field emptied; on a mixed pair it is the reply of today, base64 and all, deflated. Either
-/// way the phone reads the same reply, and the session's `bulk-reads` line counts the bytes that crossed. The bytes deflate well, and
-/// whether a record was deflated is read from the size it was sealed at, which the phone's opening (it inflates) hides.
+/// Each converted reply crosses raw on a binary-record session: an attached message whose bytes are the range's own and whose head is
+/// the reply with the field emptied, deflated only when those bytes shrink; on a mixed pair it is the reply of today, base64 and all,
+/// deflated. Either way the phone reads the same reply, and the session's `bulk-reads` line counts the bytes it carried. Whether a
+/// record was deflated is read from the size it was sealed at, which the phone's opening (it inflates) hides.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_reply_that_carries_bytes_crosses_raw_on_a_binary_record_session_and_as_today_on_a_mixed_pair() {
     for (name, flags, binary_phone) in pairs() {
-        for size in [5, CHUNK] {
-            let bytes = compressible_bytes(size);
+        for (bytes, shrinks) in [(compressible_bytes(5), false), (compressible_bytes(CHUNK), true), (random_bytes(CHUNK), false)] {
+            let size = bytes.len();
             let mut pair = Pair::open(&flags, binary_phone).await;
             assert_eq!(pair.binary, name == "the new pair", "{name}");
             let mut counted = 0;
@@ -269,7 +269,12 @@ async fn each_reply_that_carries_bytes_crosses_raw_on_a_binary_record_session_an
                         "{name}: every record is the attached message or a part of it"
                     );
                     let opened: Vec<usize> = records.iter().map(Vec::len).collect();
-                    assert_eq!(packed, opened, "{name}, {size} B: sealed as they are, never deflated");
+                    if shrinks {
+                        // In all: a last part under 512 bytes stays as it is.
+                        assert!(packed.iter().sum::<usize>() * 10 < opened.iter().sum::<usize>(), "{name}: sealed deflated: {packed:?}");
+                    } else {
+                        assert_eq!(packed, opened, "{name}, {size} B: sealed as they are");
+                    }
                     assert_eq!(message[0], ATTACHED_TAG, "{name}: an attached message");
                     assert_eq!(&message[message.len() - size..], &bytes[..], "{name}: the bytes cross as they are");
                     let head = attach::head(&message).expect("a head");
@@ -531,6 +536,25 @@ fn a_large_reply_is_packed_on_the_blocking_pool_and_keeps_its_place() {
     });
 }
 
+/// An attached reply is sampled and deflated on the bulk CPU lane, and no message sent after it waits for that: with the lane held
+/// full the delta sent behind a range of text reaches the phone, and the reply once the lane is free.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_after_an_attached_reply_does_not_wait_for_its_packing() {
+    let mut pair = Pair::open(&challenge_flags(true, true, true), true).await;
+    let (call, reply) = calls(&compressible_bytes(CHUNK)).swap_remove(0);
+    let delta = r#"{"method":"thread/delta","params":{}}"#;
+    pair.phone_sends(call.to_string().as_bytes(), false);
+    pair.delivered(1).await;
+    let held = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuBulk);
+    let sent = pair.session.send(&reply, false);
+    pair.session.send(delta, false).await.expect("the delta is sealed");
+    assert_eq!(pair.next_message().await.1, delta.as_bytes());
+    drop(held);
+    assert_eq!(pair.next_message().await.1, reply.as_bytes());
+    sent.await.expect("the reply is sealed");
+    pair.session.close(EndReason::SessionEnded);
+}
+
 /// The PC assembles nothing of a phone's messages: the largest a conforming phone sends is what its core takes (a `blob/put` of
 /// `maxBlobPutChunkBytes`, inside `maxInboundFrameBytes`), and that fits one record. So the first part of a 64 MiB message
 /// (`0x02 | u32 0 | u32 256 | 256 KiB`) ends its session at once with nothing reserved, and so does the same from a second
@@ -622,7 +646,7 @@ fn what_a_two_mebibyte_range_costs_as_base64_parts_and_as_an_attached_message() 
     };
     for (name, text, member, field) in [("PC -> phone (reply)", &reply, "result", "data"), ("phone -> PC (upload)", &upload, "params", "bytesB64")] {
         let (base64_ms, base64_records) = timed(|| prepare(text, format, 1).expect("prepared").records);
-        let (attached_ms, attached_records) = timed(|| prepare_attached(attach::lift(text, member, field).expect("lifted")).expect("prepared").records);
+        let (attached_ms, attached_records) = timed(|| prepare_attached(attach::lift(text, member, field).expect("lifted"), false).expect("prepared").records);
         let (base64_read_ms, base64_text) = timed(|| read(&base64_records));
         let (attached_read_ms, attached_text) = timed(|| read(&attached_records));
         assert_eq!((base64_text.as_slice(), attached_text.as_slice()), (text.as_bytes(), text.as_bytes()));

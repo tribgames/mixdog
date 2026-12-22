@@ -55,7 +55,7 @@ test('pc_client_main_window_is_primary', async (t) => {
     version: '1.2.3',
     kind: 'desktop',
   });
-  assert.deepEqual(w.infos[0].capabilities, { approvalsInbox: true });
+  assert.deepEqual(w.infos[0].capabilities, { approvalsInbox: true, sectionPatches: true });
   await client.close();
 });
 

@@ -153,8 +153,9 @@ impl FeedSource for MockFeed {
                     let total = frames.iter().map(|f| f.bytes.len()).sum();
                     if let Ok(mut reservation) = lane.try_reserve(total) {
                         for frame in frames {
-                            let part = reservation.split(frame.bytes.len()).expect("reserved the sum");
-                            lane.push(part, frame.bytes.clone());
+                            let bytes = frame.for_lane(lane.as_ref(), None);
+                            let part = reservation.split(bytes.len()).expect("reserved the sum");
+                            lane.push(part, bytes.clone());
                         }
                         decision.mode = AttachMode::Replay;
                         decision.start_seq = resume.position.seq + 1;
@@ -236,8 +237,9 @@ impl Feed for MockFeed {
                 if lane.is_lagged() {
                     continue;
                 }
-                match lane.try_reserve(frame.bytes.len()) {
-                    Ok(reservation) => lane.push(reservation, frame.bytes.clone()),
+                let bytes = frame.for_lane(lane.as_ref(), None);
+                match lane.try_reserve(bytes.len()) {
+                    Ok(reservation) => lane.push(reservation, bytes.clone()),
                     Err(_) => {
                         lane.lag();
                     }

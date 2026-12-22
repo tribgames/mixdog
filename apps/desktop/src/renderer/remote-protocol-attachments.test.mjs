@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { LinkWindow } from '../../../../packages/protocol-client/src/index.ts';
 import { adapter } from './remote-protocol-attachments.ts';
 import { REMOTE_RANGES_IN_FLIGHT_BYTES } from './remote-file-range.ts';
 
@@ -8,6 +9,7 @@ const PNG = Buffer.from('\x89PNG\r\n\x1a\n', 'binary');
 const hostOf = (call) => {
   const sent = [];
   const client = {
+    bulkReads: new LinkWindow(REMOTE_RANGES_IN_FLIGHT_BYTES),
     call: async (method, params) => {
       sent.push(method);
       return call(method, params);

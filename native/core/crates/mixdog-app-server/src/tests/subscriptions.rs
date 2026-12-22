@@ -3,11 +3,13 @@
 
 use std::sync::Arc;
 
+use bytes::Bytes;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::Feed;
 use mixdog_core_api::FeedSource;
 use mixdog_core_api::Reply;
 use mixdog_core_api::Subscribe;
+use mixdog_core_api::feed::FeedFrame;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::mock::epoch;
@@ -177,6 +179,27 @@ async fn asking_again_for_a_followed_feed_keeps_its_subscription_and_sends_nothi
     let anew = client.drain();
     assert_eq!(lanes(&anew), ["response", "evt@2", "evt@3", "evt@4"]);
     assert_ne!(anew[0].body["result"]["subscription"]["id"], held);
+}
+
+/// A list section told as its changed rows reaches only the client that announced `sectionPatches`, live and on a resume; the
+/// others on the same feed are sent each value whole.
+#[tokio::test]
+async fn only_a_section_patches_client_is_sent_a_frame_in_its_patch_form() {
+    let rig = Rig::new();
+    let app = rig.core.mock.app();
+    let clients = [json!({ "sectionPatches": true }), json!({}), json!({ "sectionPatches": false })];
+    let clients: Vec<_> = clients.into_iter().zip(1..).map(|(capabilities, n)| rig.ready(n, capabilities)).collect();
+    for client in &clients {
+        client.request(1, "app/subscribe", json!({}));
+        client.drain();
+    }
+    app.publish(&[FeedFrame::patched(1, Bytes::from_static(b"the whole value"), Some(Bytes::from_static(b"its rows")))], None).unwrap();
+    let live: Vec<_> = clients.iter().map(|client| lanes(&client.drain())).collect();
+    assert_eq!(live, [["its rows"], ["the whole value"], ["the whole value"]]);
+
+    let back = rig.ready(4, json!({ "sectionPatches": true }));
+    back.request(1, "app/subscribe", json!({ "resumeFrom": { "epoch": app_epoch(), "seq": 0 } }));
+    assert_eq!(lanes(&back.drain()), ["response", "its rows"]);
 }
 
 #[tokio::test]

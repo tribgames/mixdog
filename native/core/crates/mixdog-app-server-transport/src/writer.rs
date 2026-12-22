@@ -31,6 +31,13 @@
 //! session rather than drop one (`coordinator.ts:1181`, `remote-relay-delivery.ts:208`). An
 //! ordered lane may lag only before anything of it was written (its first snapshot is then taken
 //! again); after that a lag closes the connection.
+//!
+//! **An absent peer.** A phone that leaves keeps its session for its return ([`ConnectionWriter::set_away`]), and what is written
+//! meanwhile waits there, to be replayed frame by frame. So the lanes whose feed told the size of their snapshot
+//! ([`Lane::snapshot_is`]: the threads) wait here instead, while everything else is written on. Such a lane holds what the phone
+//! misses until that is more bytes than its last snapshot (at once, when it held more as the phone left); from there it lags. On the
+//! phone's return a lane that still holds its frames writes them all, in order, and a lagged one recovers by one snapshot: whichever
+//! is fewer bytes.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -369,9 +376,18 @@ struct LaneQueue {
     ordered: bool,
     /// Something of this lane reached the writer; an ordered lane may no longer lag.
     written: bool,
+    /// The bytes of its last snapshot, for a lane that waits while the peer is away (module docs).
+    snapshot: Option<usize>,
     queue: VecDeque<Entry>,
     recovery: Arc<dyn LaneRecovery>,
     budget: Arc<LaneBudget>,
+}
+
+impl LaneQueue {
+    /// It holds more bytes than its last snapshot.
+    fn outgrown(&self) -> bool {
+        self.snapshot.is_some_and(|snapshot| self.budget.held() > snapshot)
+    }
 }
 
 enum Entry {
@@ -435,6 +451,8 @@ struct State {
     /// Lagged lanes, oldest lag first.
     lagged: VecDeque<u64>,
     recovering: Option<u64>,
+    /// The peer is away, its session kept for its return (module docs).
+    away: bool,
     next_slot: u64,
     /// A `feedRanges` peer's text appends being coalesced ([`crate::append_batch`]).
     appends: Appends<Reservation>,
@@ -497,13 +515,13 @@ impl State {
 
     /// The lowest-numbered text frame that can be written now, unless a frame queued before it
     /// cannot be written yet (an unfilled snapshot): then nothing. Lanes waiting for their
-    /// response and lagged lanes take no part; a lagged lane's recovery snapshot holds nothing
-    /// back, the frames behind it do.
+    /// response, lagged lanes and lanes that wait for the peer take no part; a lagged lane's
+    /// recovery snapshot holds nothing back, the frames behind it do.
     fn next_in_order(&self) -> Option<Pick> {
         let mut best = self.control.front().map(|queued| (queued.number, Pick::Control));
         let mut barrier = u64::MAX;
         for (serial, lane) in &self.lanes {
-            if !lane.released || lane.lagged {
+            if !lane.released || lane.lagged || self.waits(lane) {
                 continue;
             }
             let mut entries = lane.queue.iter();
@@ -525,8 +543,19 @@ impl State {
         best.filter(|(number, _)| *number < barrier).map(|(_, pick)| pick)
     }
 
-    fn lag_waiting(&self) -> bool {
-        self.recovering.is_none() && !self.lagged.is_empty()
+    /// The lane waits for the peer's return (module docs).
+    fn waits(&self, lane: &LaneQueue) -> bool {
+        self.away && lane.snapshot.is_some()
+    }
+
+    /// The oldest lagged lane that may recover now, one at a time. A lane that waits for the peer neither takes the turn nor keeps it:
+    /// its snapshot is written only at the return.
+    fn recoverable(&self) -> Option<u64> {
+        let waits = |serial: &u64| self.lanes.get(serial).is_some_and(|lane| self.waits(lane));
+        if self.recovering.is_some_and(|serial| !waits(&serial)) {
+            return None;
+        }
+        self.lagged.iter().copied().find(|serial| !waits(serial))
     }
 }
 
@@ -560,6 +589,8 @@ pub(crate) struct Shared {
     media: OnceLock<Arc<dyn HostMediaSink>>,
     /// The peer announced `feedRanges`: text appends are coalesced ([`crate::append_batch`]).
     appends_on: AtomicBool,
+    /// The peer announced `sectionPatches`: its lanes take section frames in their patch form.
+    patches_on: AtomicBool,
     /// The peer announced `toolOutput`: the size its notification frames' tool outputs are cut to ([crate::tool_output_cut]).
     tool_output: OnceLock<crate::tool_output_cut::Display>,
     /// The daemon log's line sink (the hub's, set once after connections may exist): where the close of a slow consumer says
@@ -649,10 +680,24 @@ impl ConnectionWriter {
         self.shared.media.set(sink).is_ok()
     }
 
-    /// A coalescing window is open (a replay compares it with Node's pending batch timer).
-    #[doc(hidden)]
-    pub fn appends_window_open(&self) -> bool {
-        self.shared.appends_due().is_some()
+    /// The peer went away, its session kept for its return, or came back (module docs).
+    pub fn set_away(&self, away: bool) {
+        {
+            let mut state = self.shared.lock();
+            state.away = away;
+            let outgrown: Vec<u64> = state.lanes.iter().filter(|(_, lane)| state.waits(lane) && lane.outgrown()).map(|(serial, _)| *serial).collect();
+            for serial in outgrown {
+                state.lag(serial);
+            }
+            self.shared.sync_lag_flag(&state);
+        }
+        self.shared.wake();
+    }
+
+    /// The bytes held back for the return of a peer that is away (module docs).
+    pub fn waiting_bytes(&self) -> usize {
+        let state = self.shared.lock();
+        state.lanes.values().filter(|lane| state.waits(lane)).map(|lane| lane.budget.held()).sum()
     }
 }
 
@@ -675,6 +720,10 @@ impl ConnectionSink for ConnectionWriter {
 
     fn coalesce_appends(&self) {
         self.shared.appends_on.store(true, Ordering::Release);
+    }
+
+    fn patch_sections(&self) {
+        self.shared.patches_on.store(true, Ordering::Release);
     }
 
     fn cut_tool_output(&self, chars: usize, lines: usize) {
@@ -715,6 +764,7 @@ impl ConnectionWriter {
                     lagged: false,
                     ordered,
                     written: false,
+                    snapshot: None,
                     queue: VecDeque::new(),
                     recovery,
                     budget: LaneBudget::new(Arc::clone(&shared.budget)),
@@ -772,6 +822,23 @@ impl Lane for WriterLane {
         Some(self.shared.id)
     }
 
+    fn folds_patches(&self) -> bool {
+        self.shared.patches_on.load(Ordering::Acquire)
+    }
+
+    fn prefers_snapshot(&self) -> bool {
+        matches!(self.shared.origin(), ConnectionOrigin::Relay { .. })
+    }
+
+    fn snapshot_is(&self, bytes: usize) {
+        // An ordered lane never lags once written, so it cannot wait for a snapshot.
+        if !self.ordered
+            && let Some(lane) = self.shared.lock().lanes.get_mut(&self.serial)
+        {
+            lane.snapshot = Some(bytes);
+        }
+    }
+
     /// Takes from the connection's event budget (see [`Shared::take_for`] for what is owed), or
     /// for an ordered lane from the ordered event room.
     fn try_reserve(&self, bytes: usize) -> Result<Reservation, BudgetFull> {
@@ -802,8 +869,10 @@ impl Lane for WriterLane {
             let mut guard = self.shared.lock();
             let state = &mut *guard;
             let mut revoked = false;
+            let mut outgrown = false;
             let share = self.shared.share(state);
             let number = state.next_number;
+            let away = state.away;
             let wake = match state.lanes.get_mut(&self.serial) {
                 Some(lane) if !lane.lagged => {
                     let len = frame.len();
@@ -811,7 +880,9 @@ impl Lane for WriterLane {
                         Some(reservation) => {
                             lane.queue.push_back(Entry::Frame { number, frame, reservation });
                             state.next_number += 1;
-                            lane.released
+                            let waits = away && lane.snapshot.is_some();
+                            outgrown = waits && lane.outgrown();
+                            lane.released && !waits
                         }
                         None => {
                             revoked = true;
@@ -822,8 +893,8 @@ impl Lane for WriterLane {
                 // Lagged or closed lane: the frame is discarded and the bytes return at once.
                 _ => false,
             };
-            if revoked {
-                // The frame is lost, so the lane must recover through a snapshot.
+            if revoked || outgrown {
+                // The frame is lost, or what the peer misses is more than a snapshot: the lane recovers through one.
                 state.lag(self.serial);
                 self.shared.sync_lag_flag(state);
             }
@@ -1053,6 +1124,7 @@ impl Shared {
             abort: CancellationToken::new(),
             media: OnceLock::new(),
             appends_on: AtomicBool::new(false),
+            patches_on: AtomicBool::new(false),
             tool_output: OnceLock::new(),
             log,
         }
@@ -1079,7 +1151,7 @@ impl Shared {
         }
     }
 
-    /// When the coalescing's window ends, if one is open.
+    /// When what the coalescing holds leaves, if it holds anything.
     fn appends_due(&self) -> Option<tokio::time::Instant> {
         self.lock().appends.due()
     }
@@ -1138,7 +1210,7 @@ impl Shared {
     }
 
     fn sync_lag_flag(&self, state: &State) {
-        self.budget.lag_waiting.store(state.lag_waiting(), Ordering::Release);
+        self.budget.lag_waiting.store(state.recoverable().is_some(), Ordering::Release);
     }
 
     pub(crate) fn mark_upgraded(&self) {
@@ -1382,18 +1454,16 @@ impl Shared {
         }
         // What the coalescing let go goes before anything picked after it; a window that ended lets its appends go.
         if self.appends_on.load(Ordering::Acquire) {
-            if let Some(out) = state.appends.fire(tokio::time::Instant::now()) {
-                state.ready.push_back(out);
-            }
+            let out = state.appends.fire(tokio::time::Instant::now());
+            state.ready.extend(out);
             if let Some((frame, holds)) = state.ready.pop_front() {
                 return Work::Batch(frame, holds);
             }
         }
-        if state.recovering.is_none()
-            && let Some(&serial) = state.lagged.front()
+        if let Some(serial) = state.recoverable()
             && let Some(reservation) = self.take_for(state, serial, self.limits.max_snapshot)
         {
-            state.lagged.pop_front();
+            state.lagged.retain(|lagged| *lagged != serial);
             state.recovering = Some(serial);
             self.sync_lag_flag(state);
             if let Some(lane) = state.lanes.get(&serial) {

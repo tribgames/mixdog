@@ -11,7 +11,7 @@
 //!
 //! The attach algorithm is the one of `mixdog_core_api::feed` (open and recovery share it):
 //! under the lock read `(view, S, ring)`; replay `(resumeFrom.seq, S]` when P §6.3 conditions
-//! 1–4 hold, else push a snapshot slot holding the recovery reservation or `maxSnapshotBytes`
+//! 1–4 hold (and, for a phone's lane, the frames are no more bytes than the window's last snapshot), else push a snapshot slot holding the recovery reservation or `maxSnapshotBytes`
 //! reserved now, or lag the lane when the budget lacks it; register the lane at `S`. So the
 //! wire order per lane is response → replay frames or snapshot at `S` → frames from `S + 1`.
 
@@ -170,6 +170,8 @@ struct PendingSnapshot {
 /// what depends on delivery time is set on the copy each lane gets, not on the shared encoding.
 struct Delivered {
     slot: SnapshotSlot,
+    /// The lane, when it is told the snapshot's size ([`Lane::snapshot_is`]).
+    lane: Option<Arc<dyn Lane>>,
     view: Arc<dyn FeedView>,
     /// The version the grant this snapshot installs took, for a positioned subscription.
     version: Option<u64>,
@@ -177,12 +179,16 @@ struct Delivered {
 
 impl SlotFill for Delivered {
     fn fill(self: Box<Self>, frame: Bytes) {
-        let Delivered { slot, view, version } = *self;
+        let Delivered { slot, lane, view, version } = *self;
         let frame = view.at_delivery(frame);
-        slot.fill(match version {
+        let frame = match version {
             Some(version) => view.at_window_version(frame, version),
             None => frame,
-        });
+        };
+        if let Some(lane) = lane {
+            lane.snapshot_is(frame.len());
+        }
+        slot.fill(frame);
     }
 }
 
@@ -295,12 +301,16 @@ impl Shared {
         let Some(replay) = state.ring.after(resume.position.seq, state.seq) else {
             return false;
         };
+        if outgrown(state, lane, window, replay.bytes) {
+            return false;
+        }
         let Ok(mut reservation) = lane.try_reserve(replay.bytes) else {
             return false;
         };
         for frame in replay {
-            let part = reservation.split(frame.bytes.len()).expect("the reservation holds the replay's byte sum");
-            lane.push(part, frame.bytes.clone());
+            let bytes = frame.for_lane(lane, None);
+            let part = reservation.split(bytes.len()).expect("the reservation holds the replay's byte sum");
+            lane.push(part, bytes.clone());
         }
         true
     }
@@ -351,7 +361,7 @@ impl Shared {
                 PositionedEntry::Deliver(_) => {}
             }
         }
-        if !push_all(lane, frames) {
+        if outgrown(state, lane, window, frames.iter().map(Bytes::len).sum()) || !push_all(lane, frames) {
             return None;
         }
         Some((PositionedGrant { grant, floor_deliver_id: retained.floor_deliver_id, history: new_history }, tail))
@@ -442,6 +452,11 @@ impl FeedSource for CoreFeed {
             })
         };
         let version = positioned.as_ref().map(|p| p.grant.version);
+        if decision.mode == AttachMode::Replay
+            && let Some(size) = state.snapshots.size(&window)
+        {
+            lane.snapshot_is(size);
+        }
         if decision.mode == AttachMode::Snapshot {
             decision.replay_tail = version.map(|_| 0);
             // The view may lag the frames (`publish_deferred`): the snapshot is the view's, at its seq, and the frames after it
@@ -454,10 +469,11 @@ impl FeedSource for CoreFeed {
                 if at < seq && catch_up.is_none() { None } else { reservation.or_else(|| lane.try_reserve_snapshot(shared.max_snapshot_bytes).ok()) };
             match reservation {
                 Some(reservation) => {
-                    let slot = SnapshotSlot::new(Box::new(Delivered { slot: lane.push_slot(reservation), view: state.view.clone(), version }));
+                    let told = (window != Window::Fixed).then(|| lane.clone());
+                    let slot = SnapshotSlot::new(Box::new(Delivered { slot: lane.push_slot(reservation), lane: told, view: state.view.clone(), version }));
                     if let Some(frames) = catch_up {
                         let grant = positioned.as_ref().map(|p| &p.grant);
-                        if !push_all(lane.as_ref(), frames.map(|frame| frame.for_grant(grant).clone()).collect()) {
+                        if !push_all(lane.as_ref(), frames.map(|frame| frame.for_lane(lane.as_ref(), grant).clone()).collect()) {
                             lane.lag();
                         }
                     }
@@ -716,11 +732,17 @@ impl Shared {
             state.ring.push(frame.clone());
             state.seq = frame.seq;
             for subscriber in state.subs.values() {
-                offer(subscriber.lane.as_ref(), frame.for_grant(subscriber.positioned.as_ref().map(|p| &p.grant)).clone());
+                let lane = subscriber.lane.as_ref();
+                offer(lane, frame.for_lane(lane, subscriber.positioned.as_ref().map(|p| &p.grant)).clone());
             }
         }
         Ok(())
     }
+}
+
+/// Whether `missed` bytes are more than the last snapshot of `window`, on a lane that is then sent a snapshot.
+fn outgrown(state: &State, lane: &dyn Lane, window: &Window, missed: usize) -> bool {
+    lane.prefers_snapshot() && state.snapshots.size(window).is_some_and(|snapshot| missed > snapshot)
 }
 
 /// Pushes `bytes` to `lane`; a lagged lane is told by its recovery's snapshot, and one whose budget lacks them lags.

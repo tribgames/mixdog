@@ -445,6 +445,45 @@ async fn a_deferred_view_serves_an_attach_its_snapshot_and_the_frames_after_it()
     assert_eq!(decision.start_seq, 22);
 }
 
+/// A returning phone is replayed what it missed while that is no more bytes than the window's last snapshot, and sent one snapshot
+/// from there on; either way it folds to the actor's state. A desktop window, and a phone on a feed whose window is fixed (it may
+/// end with its scope), are replayed as before.
+#[test]
+fn a_returning_phone_is_sent_a_snapshot_once_it_missed_more_bytes_than_one() {
+    let limits = MockLimits::default();
+    let encodes = Arc::new(Encodes::default());
+    let mut actor = Actor::new("t", KEYS, feed_limits(limits), &encodes);
+    actor.run_to(20);
+    let thread = Window::LastItems(50);
+    for (id, window) in [(1, thread.clone()), (2, Window::Fixed)] {
+        let left = MockConnection::phone(ConnectionId(id), limits);
+        attach(&actor.feed, &left, "left", window.clone(), None);
+        assert_eq!(fold(&left, &mut one("left", Client::default())), 1);
+        let size = "s 20 0=20,1=17,2=18,3=19".len();
+        assert_eq!(left.snapshot_told("left"), (window != Window::Fixed).then_some(size), "the lane learns what a snapshot costs");
+        actor.feed.detach(SubscriptionId::from("left"));
+    }
+
+    // A frame is nine bytes: two of them are less than the snapshot's 24, three are more.
+    actor.run_to(40);
+    let phone = |id| MockConnection::phone(ConnectionId(id), limits);
+    let cases = [
+        (phone(3), &thread, 38, AttachMode::Replay),
+        (phone(4), &thread, 37, AttachMode::Snapshot),
+        (MockConnection::new(ConnectionId(5), limits), &thread, 37, AttachMode::Replay),
+        (phone(6), &Window::Fixed, 37, AttachMode::Replay),
+    ];
+    for (at, (conn, window, seq, mode)) in cases.into_iter().enumerate() {
+        let sub = format!("back-{at}");
+        let resume = ResumeFrom { position: FeedPosition { epoch: actor.feed.position().epoch, seq }, window: window.clone(), positioned: None };
+        assert_eq!(attach(&actor.feed, &conn, &sub, window.clone(), Some(resume)).mode, mode, "{sub}");
+        let mut clients = one(&sub, Client::at(seq, KEYS));
+        fold(&conn, &mut clients);
+        assert_eq!(clients[&SubscriptionId::from(sub.as_str())].state, actor.state(), "{sub}");
+        assert_eq!(conn.snapshot_told(&sub).is_some(), *window != Window::Fixed, "{sub}: told on a replay as well");
+    }
+}
+
 /// A feed no client has attached to keeps none of the frames its view already describes: no client holds a position to
 /// resume from, and an attach is served the view. From the first attach on, the ring keeps them for a resume.
 #[test]
@@ -782,6 +821,37 @@ fn ring_memory_stays_within_ring_bytes() {
         assert!((1..=ring_bytes).contains(&held), "held {held} bytes after seq {seq}");
     }
 }
+
+/// A lane that folds patches gets a frame's patch form, live and replayed; any other lane gets the frame whole.
+#[test]
+fn a_lane_that_folds_patches_gets_the_patch_form_live_and_on_replay() {
+    let limits = MockLimits::default();
+    let feed = Arc::new(CoreFeed::new(FeedId::from("app"), epoch(3), Arc::new(EchoView), feed_limits(limits), cpu()));
+    let frame = |seq: u64| FeedFrame::patched(seq, Bytes::from(format!("whole value@{seq}")), Some(Bytes::from(format!("patch@{seq}"))));
+    let told = |conn: &MockConnection| conn.drain_text().into_iter().filter(|text| !text.starts_with("control:")).collect::<Vec<_>>();
+    let (older, folding) = (MockConnection::new(ConnectionId(1), limits), MockConnection::new(ConnectionId(2), limits));
+    folding.patch_sections();
+    attach(&feed, &older, "o", Window::Fixed, None);
+    attach(&feed, &folding, "f", Window::Fixed, None);
+    assert_eq!((told(&older).len(), told(&folding).len()), (1, 1), "a snapshot each");
+
+    feed.publish(&[frame(1), FeedFrame::new(2, Bytes::from_static(b"evt@2"))], None).unwrap();
+    assert_eq!(told(&older), ["o:whole value@1", "o:evt@2"]);
+    assert_eq!(told(&folding), ["f:patch@1", "f:evt@2"]);
+
+    let resume = ResumeFrom { position: FeedPosition { epoch: epoch(3), seq: 0 }, window: Window::Fixed, positioned: None };
+    for (id, folds, first) in [(3, false, "whole value@1"), (4, true, "patch@1")] {
+        let conn = MockConnection::new(ConnectionId(id), limits);
+        if folds {
+            conn.patch_sections();
+        }
+        assert_eq!(attach(&feed, &conn, "r", Window::Fixed, Some(resume.clone())).mode, AttachMode::Replay);
+        assert_eq!(told(&conn), [format!("r:{first}"), "r:evt@2".to_owned()]);
+        assert_eq!(conn.event_free(), limits.event_budget_bytes(), "what the shorter form did not take is given back");
+        feed.detach(SubscriptionId::from("r"));
+    }
+    assert_eq!(FeedFrame::patched(3, Bytes::from_static(b"same"), Some(Bytes::from_static(b"size"))).patch, None, "never the longer form");
+}
 #[tokio::test]
 async fn window_churn_evicts_completed_encodings_without_changing_the_snapshot() {
     let limits = MockLimits { max_snapshot_bytes: 32, ..MockLimits::default() };
@@ -803,6 +873,19 @@ async fn window_churn_evicts_completed_encodings_without_changing_the_snapshot()
 
     let first = (actor.feed.feed_id(), 4, Window::LastItems(1));
     assert_eq!(encodes.0.lock().unwrap()[&first], 2, "the first window re-encoded");
+}
+
+/// A client asks for ever other windows of a thread: the snapshot sizes kept are of the last ones only.
+#[test]
+fn the_snapshot_sizes_kept_are_of_the_last_windows() {
+    let mut cache = super::snapshot::SnapshotCache::new(1 << 20);
+    for items in (1..=100).chain([90]) {
+        let window = Window::LastItems(items);
+        let (flight, _) = cache.flight(1, &window);
+        cache.retain_completed(&window, &flight, items as usize);
+    }
+    let kept = (1..=100).filter(|items| cache.size(&Window::LastItems(*items)) == Some(*items as usize)).collect::<Vec<_>>();
+    assert_eq!(kept, (85..=100).collect::<Vec<_>>());
 }
 
 #[test]
@@ -856,7 +939,7 @@ mod positioned {
 
     /// A frame that tells a record's rows: a positioned subscription gets it with no row.
     fn row(seq: u64) -> FeedFrame {
-        FeedFrame { seq, bytes: Bytes::from(format!("legacy@{seq}")), positioned: Some(Bytes::from(format!("progress@{seq}"))) }
+        FeedFrame { positioned: Some(Bytes::from(format!("progress@{seq}"))), ..FeedFrame::new(seq, Bytes::from(format!("legacy@{seq}"))) }
     }
 
     /// The stored record `ordinal` of `lineage`, delivered as it reads.
@@ -1103,6 +1186,37 @@ mod positioned {
         unit(&feed, 14);
         unit(&feed, 4);
         assert_eq!(lanes(&b), ["b:moved@3", "b:insert#14@3", "b:replace#4@3"]);
+    }
+
+    /// The rule of the byte counts holds for a positioned phone: past a snapshot's bytes it is sent the snapshot with its first grant,
+    /// at a version it never held.
+    #[test]
+    fn a_returning_positioned_phone_is_sent_a_snapshot_once_it_missed_more_bytes_than_one() {
+        let limits = MockLimits::default();
+        let feed = feed(limits);
+        let phone = |id| MockConnection::phone(ConnectionId(id), limits);
+        let a = phone(1);
+        attach(&feed, &a, "a", Window::Positioned(3), None);
+        let v1 = regrant(&feed, "a", 0, ask(&[(4, 5), (8, 10)], Some(11)), "paged");
+        lanes(&a);
+        feed.detach(sub("a"));
+
+        // `evt@1` is less than the encoded `snap@0`; with `progress@2` it is more.
+        feed.publish(&[FeedFrame::new(1, Bytes::from_static(b"evt@1"))], None).unwrap();
+        let b = phone(2);
+        let decision = attach(&feed, &b, "b", Window::Positioned(3), Some(positioned_resume(&feed, 0, Window::Positioned(3), "a", v1)));
+        assert_eq!(decision.mode, AttachMode::Replay);
+        assert_eq!(lanes(&b), ["b:evt@1"]);
+        feed.publish(&[row(2)], None).unwrap();
+        for (conn, mode) in [(MockConnection::new(ConnectionId(3), limits), AttachMode::Replay), (phone(4), AttachMode::Snapshot)] {
+            let decision = attach(&feed, &conn, "c", Window::Positioned(3), Some(positioned_resume(&feed, 0, Window::Positioned(3), "a", v1)));
+            assert_eq!(decision.mode, mode);
+            if mode == AttachMode::Snapshot {
+                assert_eq!(lanes(&conn), ["c:snap@2v2"]);
+                assert_eq!(feed.grant(&sub("c")).expect("the first grant").spans(), [(8, 10)]);
+            }
+            feed.detach(sub("c"));
+        }
     }
 
     #[test]

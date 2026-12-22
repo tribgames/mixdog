@@ -6,6 +6,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use mixdog_core_api::feed::AttachMode;
 use mixdog_core_api::feed::FeedSource;
+use mixdog_core_api::feed::ResumeFrom;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::feed::subscribe;
 use mixdog_core_api::ids::ConnectionId;
@@ -38,13 +39,42 @@ impl Rig {
     }
 
     fn attach(&self, n: u64) -> MockConnection {
+        self.attach_on(MockConnection::new(ConnectionId(n), self.limits), None)
+    }
+
+    /// [`Self::attach`] of a client that folds patches, from the position it kept.
+    fn attach_folding(&self, n: u64, from: Option<FeedPosition>) -> MockConnection {
         let conn = MockConnection::new(ConnectionId(n), self.limits);
+        conn.patch_sections();
+        self.attach_on(conn, from)
+    }
+
+    fn attach_on(&self, conn: MockConnection, from: Option<FeedPosition>) -> MockConnection {
         let source: Arc<dyn FeedSource> = self.feed.clone();
-        let attached = subscribe(&source, SubscriptionId::from("app"), Window::Fixed, None, &conn).unwrap();
-        assert_eq!(attached.decision.mode, AttachMode::Snapshot);
+        let mode = if from.is_some() { AttachMode::Replay } else { AttachMode::Snapshot };
+        let resume = from.map(|position| ResumeFrom { position, window: Window::Fixed, positioned: None });
+        let sub = SubscriptionId::from(format!("app-{}", conn.id().0));
+        let attached = subscribe(&source, sub, Window::Fixed, resume, &conn).unwrap();
+        assert_eq!(attached.decision.mode, mode);
         conn.send_control_release(Bytes::from_static(b"{}"), attached.release).unwrap();
         conn
     }
+}
+
+/// The list `patch` makes of `before`.
+fn patched(before: &[Value], patch: &Value) -> Value {
+    let mut rows: Vec<Value> = match patch.get("order") {
+        Some(order) => order.as_array().unwrap().iter().map(|at| at.as_u64().map_or(json!({}), |at| before[at as usize].clone())).collect(),
+        None => before.to_vec(),
+    };
+    for change in patch["rows"].as_array().unwrap() {
+        let row = rows[change["at"].as_u64().unwrap() as usize].as_object_mut().unwrap();
+        row.extend(change["set"].as_object().unwrap().clone());
+        for name in change["unset"].as_array().into_iter().flatten() {
+            row.remove(name.as_str().unwrap());
+        }
+    }
+    Value::Array(rows)
 }
 
 fn fold(store: &mut Store, frame: &str) {
@@ -57,6 +87,11 @@ fn fold(store: &mut Store, frame: &str) {
         if store.get(&slot).is_none_or(|(r, _)| revision > *r) {
             if u.get("removed").is_some() {
                 store.remove(&slot);
+            } else if let Some(patch) = u.get("patch") {
+                let (held, rows) = &store[&slot];
+                assert_eq!(patch["base"], *held, "a patch of the value held");
+                let rows = patched(rows.as_array().unwrap(), patch);
+                store.insert(slot, (revision, rows));
             } else {
                 let value = u.get("value").cloned().unwrap_or_else(|| u["stub"].clone());
                 store.insert(slot, (revision, value));
@@ -182,6 +217,146 @@ fn stalled_client_resnapshots_and_converges() {
     }
     let store = converge(&conn, |s| s.len() == 20 && s.values().all(|(_, v)| v["round"] == 11));
     assert_eq!(store.len(), 20);
+}
+
+/// A list section published as the pool's is: beside each value, the rows that changed since the one before.
+struct List {
+    state: Arc<SectionFeedState>,
+    last: Option<(Value, Bytes)>,
+}
+
+impl List {
+    fn new(rig: &Rig) -> Self {
+        Self { state: rig.state.clone(), last: None }
+    }
+
+    fn put(&mut self, rows: &Value) {
+        let SectionChange::Set(value) = change_of(rows) else { panic!("a small list is inline") };
+        match self.last.replace((rows.clone(), value.clone())) {
+            Some((before, from)) => {
+                let patch = SectionPatch::between(before.as_array().unwrap(), rows.as_array().unwrap(), "id").unwrap();
+                self.state.publish_rows(SectionName::AgentPool, None, value, RowsChange { from, patch });
+            }
+            None => self.state.publish(SectionName::AgentPool, None, SectionChange::Set(value)),
+        }
+    }
+}
+
+fn row(id: &str, progress: u64) -> Value {
+    json!({ "id": id, "progress": progress, "title": format!("the agent {id} and what it was asked to do") })
+}
+
+/// A change of every kind: of a member, of the order, a row gone, one new, one that loses a member, and nothing left.
+fn lists() -> Vec<Value> {
+    vec![
+        json!([row("a", 1), row("b", 1), row("c", 1)]),
+        json!([row("a", 2), row("b", 1), row("c", 2)]),
+        json!([row("c", 2), row("a", 2), row("b", 1)]),
+        json!([row("c", 2), row("b", 3)]),
+        json!([row("d", 1), row("c", 2), row("b", 3)]),
+        json!([row("d", 1), { "id": "c", "title": "the agent c and what it was asked to do" }, row("b", 3)]),
+        json!([]),
+    ]
+}
+
+/// The next `count` frames of the app feed `conn` is sent.
+fn app_frames(conn: &MockConnection, count: usize) -> Vec<Value> {
+    let mut frames = Vec::new();
+    while frames.len() < count {
+        let app = conn.drain().into_iter().filter(|written| written.lane.is_some());
+        frames.extend(app.map(|written| serde_json::from_slice::<Value>(&written.frame).unwrap()));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(frames.len(), count);
+    frames
+}
+
+fn held(store: &Store) -> &Value {
+    &store[&("agentPool".into(), None)].1
+}
+
+/// Two clients of one list, one of which folds patches: after every change both hold the core's list, the older one from whole
+/// values alone. Values published before anyone followed, and a client that comes later, change nothing of it.
+#[test]
+fn a_client_that_folds_patches_and_one_that_does_not_hold_the_same_list() {
+    let rig = Rig::new(MockLimits::default());
+    let mut list = List::new(&rig);
+    let lists = lists();
+    list.put(&json!([row("b", 0)]));
+    list.put(&lists[0]);
+    let (older, folding) = (rig.attach(1), rig.attach_folding(2, None));
+    for rows in &lists[1..] {
+        list.put(rows);
+    }
+    let late = rig.attach_folding(3, None);
+    list.put(&lists[0]);
+    list.put(&lists[1]);
+
+    let all: Vec<&Value> = lists.iter().chain(&lists[..2]).collect();
+    let (whole, patched) = (app_frames(&older, all.len()), app_frames(&folding, all.len()));
+    let (mut a, mut b) = (Store::new(), Store::new());
+    for ((rows, whole), patched) in all.iter().zip(&whole).zip(&patched) {
+        fold(&mut a, &whole.to_string());
+        fold(&mut b, &patched.to_string());
+        assert_eq!((held(&a), held(&b)), (*rows, *rows));
+        assert_eq!(a, b, "at the same revision");
+        assert!(whole["params"].get("patch").is_none(), "the older client is never sent a patch");
+        assert!(patched["params"].get("patch").is_none() || patched["params"].get("value").is_none(), "a patch comes alone");
+    }
+    let whole_to_it: Vec<usize> = (0..all.len()).filter(|at| patched[*at]["params"].get("patch").is_none()).collect();
+    assert_eq!(whole_to_it, [0, 6, 7], "the snapshot, and the emptied and the refilled list, whose rows are no shorter");
+
+    let mut c = Store::new();
+    for frame in app_frames(&late, 3) {
+        fold(&mut c, &frame.to_string());
+    }
+    assert_eq!(c, b);
+}
+
+/// A client that comes back at its position is replayed the patches after it, on the list it kept.
+#[test]
+fn a_reconnect_replays_the_patches_on_the_list_the_client_kept() {
+    let rig = Rig::new(MockLimits::default());
+    let mut list = List::new(&rig);
+    let lists = lists();
+    list.put(&lists[0]);
+    let first = rig.attach_folding(1, None);
+    list.put(&lists[1]);
+    let mut store = Store::new();
+    for frame in app_frames(&first, 2) {
+        fold(&mut store, &frame.to_string());
+    }
+    let position = rig.feed.position();
+    rig.feed.detach(SubscriptionId::from("app-1"));
+    let missed = &lists[2..6];
+    for rows in missed {
+        list.put(rows);
+    }
+    let again = rig.attach_folding(2, Some(position));
+    for (rows, frame) in missed.iter().zip(app_frames(&again, missed.len())) {
+        assert!(frame["params"].get("patch").is_some());
+        fold(&mut store, &frame.to_string());
+        assert_eq!(held(&store), rows);
+    }
+}
+
+/// Rows made of a value the section does not hold (another one was published meanwhile, or a stub, or it was removed) are left
+/// out: every client is told the value whole.
+#[test]
+fn rows_made_of_another_value_are_left_out() {
+    let rig = Rig::new(MockLimits::default());
+    let mut list = List::new(&rig);
+    let lists = lists();
+    list.put(&lists[2]);
+    let folding = rig.attach_folding(1, None);
+    app_frames(&folding, 1);
+    for between in [change_of(&lists[3]), SectionChange::Stub { count: 9 }, SectionChange::Removed] {
+        list.put(&lists[0]);
+        rig.state.publish(SectionName::AgentPool, None, between.clone());
+        list.put(&lists[1]);
+        let last = app_frames(&folding, 3).pop().unwrap();
+        assert_eq!(last["params"]["value"], lists[1], "after {between:?}");
+    }
 }
 
 #[test]

@@ -9,7 +9,8 @@
 //! phone-bound queue, and a writer that delivers that queue in order. A reply waiting for the phone's stream holds only the
 //! writer, so the phone's requests, cancels and input keep reaching the core; a stalled phone stops only its own tasks (DS-REM-5).
 //! While the phone is away (its session kept for its return) the core connection is read on, so the core never waits on that
-//! phone: what it sends is held by the kept session, counted against what kept sessions hold together ([`Bridge::set_away`]).
+//! phone: what it sends is held by the kept session, counted against what kept sessions hold together ([`Bridge::set_away`]). The
+//! connection is told too ([`Upstream::away_core`]), so that its core holds the threads back until the phone returns.
 
 pub mod local;
 pub mod ws;
@@ -64,6 +65,14 @@ pub enum UpEvent {
 #[error("the target core could not be reached")]
 pub struct DialError;
 
+/// The core's end of a connection whose phone may be away.
+pub trait AwayCore: Send + Sync {
+    /// Its phone is away, or back.
+    fn set_away(&self, away: bool);
+    /// The bytes it holds back for the phone's return; none while the phone is here.
+    fn waiting_bytes(&self) -> u64;
+}
+
 /// One bridged socket to a core.
 #[async_trait]
 pub trait Upstream: Send {
@@ -83,6 +92,12 @@ pub trait Upstream: Send {
     /// socket whose end arrives only behind its frames (a WebSocket: its TCP stream has no other signal, and a write that succeeds
     /// proves nothing); while the bridge reads nothing of such a socket its end cannot be seen ([`Bridge::core_live`]).
     fn end_signal(&self) -> Option<CancellationToken> {
+        None
+    }
+
+    /// The core's end, to be told that the phone is away or back ([`Bridge::set_away`]). `None` for a socket that cannot say so (a
+    /// WebSocket): its core sends on, and the kept session holds all of it.
+    fn away_core(&self) -> Option<Arc<dyn AwayCore>> {
         None
     }
 }
@@ -212,6 +227,8 @@ struct CoreLink {
     stalled: AtomicBool,
     /// Its phone is away, its session kept for its return ([`Bridge::set_away`]).
     away: AtomicBool,
+    /// Told of `away`, once dialed. The lock holds a change and its telling together, so the last one told is the last one made.
+    away_core: Mutex<Option<Arc<dyn AwayCore>>>,
 }
 
 impl CoreLink {
@@ -229,6 +246,29 @@ impl CoreLink {
             Some(signal) => !signal.is_cancelled(),
             None => !stalled,
         }
+    }
+}
+
+impl CoreLink {
+    fn set_away(&self, away: bool) {
+        let core = lock(&self.away_core);
+        self.away.store(away, Ordering::SeqCst);
+        if let Some(core) = &*core {
+            core.set_away(away);
+        }
+    }
+
+    fn waiting_bytes(&self) -> u64 {
+        lock(&self.away_core).as_ref().map_or(0, |core| core.waiting_bytes())
+    }
+
+    /// The connection is dialed: it is told now when its phone left while the dial was out.
+    fn on_away(&self, dialed: Option<Arc<dyn AwayCore>>) {
+        let mut core = lock(&self.away_core);
+        if let Some(dialed) = dialed.as_ref().filter(|_| self.away.load(Ordering::SeqCst)) {
+            dialed.set_away(true);
+        }
+        *core = dialed;
     }
 }
 
@@ -378,7 +418,7 @@ impl Bridge {
         let held = {
             let peers = lock(&self.peers);
             let Some(peer) = peers.get(peer_id).filter(|peer| peer.generation == generation) else { return };
-            peer.core.away.store(away, Ordering::SeqCst);
+            peer.core.set_away(away);
             away && peer.core.stalled.load(Ordering::SeqCst) && !peer.core.ended.load(Ordering::SeqCst)
         };
         if held {
@@ -389,6 +429,13 @@ impl Bridge {
     /// Bytes of the core's frames read for the peer's open `generation` and not yet handed to its phone's stream.
     pub fn queued_bytes(&self, peer_id: &str, generation: u64) -> u64 {
         lock(&self.peers).get(peer_id).filter(|peer| peer.generation == generation).map_or(0, |peer| peer.queued.load(Ordering::SeqCst))
+    }
+
+    /// Bytes held for the phone of the peer's open `generation` that its session does not hold: read and not yet handed over
+    /// ([`queued_bytes`](Self::queued_bytes)), and held back in the core while the phone is away.
+    pub fn held_bytes(&self, peer_id: &str, generation: u64) -> u64 {
+        let peers = lock(&self.peers);
+        peers.get(peer_id).filter(|peer| peer.generation == generation).map_or(0, |peer| peer.queued.load(Ordering::SeqCst) + peer.core.waiting_bytes())
     }
 
     /// `client-close` or a revoke: the bridged socket is closed at once.
@@ -490,6 +537,7 @@ async fn pump(
     if let Some(signal) = &signal {
         let _ = outbox.core.signal.set(signal.clone());
     }
+    outbox.core.on_away(upstream.away_core());
     outbox.core.established.store(true, Ordering::SeqCst);
     // A frame read from the core that waits for its place in the room; the core's socket is not read again until it has one, and
     // meanwhile is kept alive once a heartbeat tick.

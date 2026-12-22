@@ -3,6 +3,7 @@
 
 use bytes::Bytes;
 use mixdog_protocol::SectionName;
+use mixdog_protocol::SectionPatch;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectionChange {
@@ -26,4 +27,20 @@ pub trait StatePublisher: Send + Sync {
     /// named by `section.feed()` (the app feed, or the thread/scoped feed of `key`). Called by
     /// the owning actor after the state is durable; never waits.
     fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange);
+
+    /// [`Self::publish`] of the whole inline `value` of a list, with the same change as rows for the subscribers that fold them.
+    /// The rows are told only while the section still holds `rows.from`. A publisher that tells no rows publishes the value.
+    fn publish_rows(&self, section: SectionName, key: Option<String>, value: Bytes, rows: RowsChange) {
+        let _ = rows;
+        self.publish(section, key, SectionChange::Set(value));
+    }
+}
+
+/// A list section's change as its rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowsChange {
+    /// The encoded value the patch was made of.
+    pub from: Bytes,
+    /// Its `base` is set by the section's state, which numbers the values.
+    pub patch: SectionPatch,
 }

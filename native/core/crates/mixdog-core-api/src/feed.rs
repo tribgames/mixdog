@@ -352,17 +352,26 @@ pub struct FeedFrame {
     /// The frame as a positioned subscription gets it, when that differs: the same event with no row when it tells a
     /// record's rows, or a row no record holds with where it stands. `bytes` is then what every other subscription gets.
     pub positioned: Option<Bytes>,
+    /// The frame as a lane that folds patches gets it ([`Lane::folds_patches`]), when that differs: the same section update told
+    /// as its changed rows. Always shorter than `bytes`, so what is reserved for `bytes` holds it.
+    pub patch: Option<Bytes>,
 }
 
 impl FeedFrame {
     /// A frame every subscription gets as it is.
     pub fn new(seq: u64, bytes: Bytes) -> Self {
-        Self { seq, bytes, positioned: None }
+        Self { seq, bytes, positioned: None, patch: None }
+    }
+
+    /// [`Self::new`] with the frame's patch form, kept only when it is the shorter one.
+    pub fn patched(seq: u64, bytes: Bytes, patch: Option<Bytes>) -> Self {
+        let patch = patch.filter(|patch| patch.len() < bytes.len());
+        Self { patch, ..Self::new(seq, bytes) }
     }
 
     /// The encoded bytes the frame holds in all its forms: what a ring that keeps it accounts for.
     pub fn held_bytes(&self) -> usize {
-        self.bytes.len() + self.positioned.as_ref().map_or(0, Bytes::len)
+        self.bytes.len() + [&self.positioned, &self.patch].into_iter().flatten().map(Bytes::len).sum::<usize>()
     }
 
     /// The frame as a subscription holding `grant` gets it (`None`: one that is not positioned). Always a frame of
@@ -371,6 +380,14 @@ impl FeedFrame {
         match (&self.positioned, grant) {
             (Some(positioned), Some(_)) => positioned,
             _ => &self.bytes,
+        }
+    }
+
+    /// The frame as the subscription on `lane` holding `grant` gets it.
+    pub fn for_lane(&self, lane: &dyn Lane, grant: Option<&Grant>) -> &Bytes {
+        match &self.patch {
+            Some(patch) if lane.folds_patches() => patch,
+            _ => self.for_grant(grant),
         }
     }
 }

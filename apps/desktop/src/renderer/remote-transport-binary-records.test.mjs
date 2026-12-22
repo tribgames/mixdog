@@ -404,7 +404,7 @@ const VECTOR = Buffer.concat([
 test('the attached message is the same bytes the PC writes and reads', () => {
   const { records, deflate } = remoteTransportRecords({ id: 1, result: { data: new Uint8Array([1, 2, 3]) } });
   assert.deepEqual(Buffer.from(records[0]), VECTOR);
-  assert.equal(deflate, false, 'never deflated');
+  assert.equal(deflate, false, 'the sender sees whether its bytes shrink');
   const read = readRemoteTransportMessage(new Uint8Array(VECTOR));
   assert.ok(read.result.data instanceof Uint8Array);
   assert.deepEqual({ ...read, result: { data: [...read.result.data] } }, { id: 1, result: { data: [1, 2, 3] } });
@@ -510,6 +510,35 @@ test("the phone's upload crosses raw on a binary-record session and as the base6
       );
     }
     assert.deepEqual(s.fatal, [], name);
+  }
+});
+
+test('attached text crosses deflated both ways and is read as its bytes; a picture is sent as it is', async () => {
+  const text = Buffer.from(
+    Array.from({ length: 6_000 }, (_, line) => `line ${line}: const value = ${line * 7};\n`).join('')
+  );
+  for (const [bytes, shrinks] of [
+    [text, true],
+    [randomBytes(text.length), false],
+  ]) {
+    const s = await session(NEW_PC);
+    const params = { digest: `sha256:${'b'.repeat(64)}`, offset: 0, bytesB64: new Uint8Array(bytes) };
+    const sent = s.peer.send({ id: 41, method: 'blob/put', params });
+    await until(async () => {
+      await s.desk.drain(s.relay.sent);
+      return s.desk.apps.length === 1;
+    }, 'the upload');
+    await sent;
+    assert.ok(Buffer.from(s.desk.apps[0].params.bytesB64).equals(bytes));
+    if (shrinks) assert.ok(s.desk.recordBytes < bytes.length / 2, `${s.desk.recordBytes} bytes for ${bytes.length}`);
+    else assert.ok(s.desk.recordBytes >= bytes.length, 'never deflated for nothing');
+    // The PC deflates the reply's one record (split.rs `prepare_attached`).
+    const { records } = remoteTransportRecords({ id: 42, result: { bytesB64: new Uint8Array(bytes) } });
+    for (const record of await s.desk.seal(await packRelayE2EEPlaintext(records[0], shrinks)))
+      s.peer.receiveRelay(record);
+    await until(() => s.delivered.length === 2 || s.fatal.length > 0, 'the reply');
+    assert.deepEqual(s.fatal, []);
+    assert.ok(Buffer.from(s.delivered.at(-1).result.bytesB64).equals(bytes));
   }
 });
 

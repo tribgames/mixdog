@@ -818,8 +818,10 @@ of them, charged 8 MiB, however small they really are.
   carry their own Huffman codes. Level 1 writes every block with deflate's
   fixed codes, which spend 8 bits on each base64 character, so it does not
   shrink base64 at all (§4). A media record is never deflated: the frame is
-  ciphertext. Nor is an attached message or any of its parts: its bytes are a
-  file's, and its head is small. Every compression runs **before** the sealing
+  ciphertext. An attached message is deflated, whole or part by part at level
+  2, only when 16 KiB from its middle lose a tenth
+  (`split::attachment_shrinks`, `plaintextShrinks`): text does, a picture, a
+  video or an archive does not. Every compression runs **before** the sealing
   step — on the PC outside the coordinator's lock (`TransportSession::prepare`),
   on the phone outside the channel's sealing turn (`packRelayE2EEPlaintext`,
   then `encryptPacked`). Each record is compressed on its own, so any record
@@ -871,14 +873,16 @@ of them, charged 8 MiB, however small they really are.
 - **Interleave rule (the PC's replies only).** The invariant: a message keeps
   its place unless it declares that it settles nothing but its own call. The
   only such message is a reply the PC attached (`split::Prepared::overtakable`).
-  The PC attaches only the replies of the byte-range reads that
+  The PC attaches only the replies of the file reads that
   `attach::REPLY_FIELDS` lists: `transfer/readRange`, `projectFs/previewRange`,
-  `visualize/command` `paneRange` and `blob/read`. Listing a read there
+  `visualize/command` `paneRange`, `paneFile` (when it carries the page) and
+  `paneAssets`, and `blob/read`. Listing a read there
   declares that the phone hands its bytes to the call's own waiter, and that
   nothing else reads them or waits for them. Before each part of such a reply,
   or ahead of it whole (of one record or of several), the PC seals every
   one-record message queued behind it that keeps its place, in their order;
-  attached replies keep their order among themselves.
+  attached replies keep their order among themselves. They wait to be packed in
+  a queue of their own, so no message behind one waits for its deflate either.
 
   Everything else keeps its place, whatever its size, and so does a reply of
   any other method. The transport cannot see what a later message builds on.
@@ -926,7 +930,8 @@ of them, charged 8 MiB, however small they really are.
   PC) carries every byte field as the base64 of today, byte for byte.
 - **Which fields.** The PC lifts the bytes of the replies to
   `transfer/readRange`, `projectFs/previewRange`, `visualize/command`
-  `paneRange` (`result.data`) and `blob/read` (`result.bytesB64`) when the
+  `paneRange`, `paneFile` and `paneAssets` (`result.data`) and `blob/read`
+  (`result.bytesB64`) when the
   field holds a non-empty string of standard base64 written without escapes
   (`attach::ByteReplies`, by the call id the reply answers); anything else goes
   as its text. The phone attaches the first field of a top-level member that
@@ -1101,8 +1106,9 @@ The byte-carrying RPCs (`transfer/readRange`, `projectFs/previewRange`,
 `visualize/command` `paneRange`, `blob/read`, `blob/put`) keep their bytes as
 base64 inside JSON in their own format, which the core and the desktop window
 speak. On a binary-record session the transport carries those bytes raw as an
-attached message (§3) instead: no base64 on the wire, no deflate, no JSON
-escaping. Measured for a 2 MiB range in a reply and in an upload, both on a
+attached message (§3) instead: no base64 on the wire, no JSON escaping,
+and deflate only for bytes that shrink. Measured for a 2 MiB range of
+incompressible bytes in a reply and in an upload, both on a
 binary-record session with deflate negotiated. The upload rows are the cost
 per byte at the reply's size; a phone's real upload is one `blob/put` chunk of
 at most 193,536 bytes, one record the PC takes whole (§3). PC: `tests/it/transport_attachments.rs`
@@ -1207,7 +1213,7 @@ the PC's 30 ms saved per 2 MiB stands either way.
      would be a hole it cannot see.
    - **The core is never left waiting.** The bridge goes on reading the kept
      session's core connection for the whole stay (`Bridge::set_away`), so no
-     reply, server request or event waits in the core for a phone that is
+     reply, server request or app event waits in the core for a phone that is
      away, and no other client's request queued behind one waits either. What
      it reads goes to the kept session, which holds it unsealed, and each
      frame's place in the bridge's room is given back once the session has it.
@@ -1221,6 +1227,22 @@ the PC's 30 ms saved per 2 MiB stands either way.
      If a frame still finds no room in the bridge, the kept session is closed
      at once rather than leave the core waiting until the phone's return. The
      bridge answers the core's pings by reading.
+   - **Threads wait in the core's writer.** The in-process core connection is
+     told that its phone is away (`Upstream::away_core`,
+     `ConnectionWriter::set_away`), and holds back the frames of the threads
+     the phone follows; everything else is written on. A thread's lane holds
+     what the phone misses until that is more bytes than the thread's last
+     snapshot (`Lane::snapshot_is`), at once when it already held more as the
+     phone left, and from there nothing (it lags). What the lanes hold counts
+     toward the budget of all kept sessions together (below), weighed at the
+     same steps (`Bridge::held_bytes`). On the
+     phone's return a lane that still holds its frames writes them all, in
+     order, and a lagged one is written one snapshot taken then: the current
+     state, whichever is fewer bytes. A phone that comes back on a new
+     connection is answered by the same rule (`CoreFeed::attach`: a replay
+     from the ring, or a snapshot once the missed frames are more bytes than
+     the last one). A WebSocket to a server core has no such signal: its
+     kept session holds every frame.
    - **What a kept session keeps.** Its identity (credential, session id,
      resume key, open generation), its channel's keys and every sequence and
      control-lane high-water mark, the records retained unacknowledged, the
@@ -1300,7 +1322,8 @@ the PC's 30 ms saved per 2 MiB stands either way.
      table step that keeps it, so a resume of one comes wholly before (it is on
      its new leg, and stays) or finds it gone. That bounds what a kept session
      holds on the PC: its stream state, at most the retained window of
-     unacknowledged records and what the bridge took from the core for it. All
+     unacknowledged records, what the bridge took from the core for it and what
+     the core's writer holds back for it. All
      kept sessions together hold at most `PARKED_BYTES` (32 MiB, four replay
      windows, `clients/table.rs`): the step that keeps a session, and each
      frame's hand-over to a kept session, close the sessions kept longest ago

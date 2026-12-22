@@ -1,6 +1,7 @@
 export * from './api.ts';
 export { ClientFailure, connect, ladderDelay, uuidv7 } from './client.ts';
 export { setClientFailureText } from './failure-text.ts';
+export { LinkWindow, type PageOptions } from './link-window.ts';
 export { MockConn, MockNetwork } from './mock.ts';
 export {
   DEFAULT_FIRST_CONNECT_DEADLINE_MS,

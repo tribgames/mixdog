@@ -1,0 +1,82 @@
+{
+  "about": "A list section's change as rows. The core makes `patch` of `before` and `after` (mixdog-protocol section.rs), the client makes `after` of `before` and `patch` (test/section-patches.test.ts).",
+  "id": "sessionId",
+  "cases": [
+    {
+      "name": "a member that moves is told alone",
+      "before": [
+        { "sessionId": "a", "status": "running", "progressAt": 1, "usage": { "in": 5, "out": 1 } },
+        { "sessionId": "b", "status": "running", "progressAt": 1 }
+      ],
+      "after": [
+        { "sessionId": "a", "status": "running", "progressAt": 2, "usage": { "in": 9, "out": 1 } },
+        { "sessionId": "b", "status": "running", "progressAt": 1 }
+      ],
+      "patch": { "base": 0, "rows": [{ "at": 0, "set": { "progressAt": 2, "usage": { "in": 9, "out": 1 } } }] }
+    },
+    {
+      "name": "a member that goes is named, one that turns null is set",
+      "before": [{ "sessionId": "a", "progressAt": 1, "progressTool": "shell", "idleSince": 4 }],
+      "after": [{ "sessionId": "a", "idleSince": null }],
+      "patch": {
+        "base": 0,
+        "rows": [{ "at": 0, "set": { "idleSince": null }, "unset": ["progressAt", "progressTool"] }]
+      }
+    },
+    {
+      "name": "a reorder alone is the order",
+      "before": [{ "sessionId": "a" }, { "sessionId": "b" }, { "sessionId": "c" }],
+      "after": [{ "sessionId": "c" }, { "sessionId": "a" }, { "sessionId": "b" }],
+      "patch": { "base": 0, "order": [2, 0, 1], "rows": [] }
+    },
+    {
+      "name": "removed from the middle",
+      "before": [{ "sessionId": "a" }, { "sessionId": "b" }, { "sessionId": "c" }],
+      "after": [{ "sessionId": "a" }, { "sessionId": "c" }],
+      "patch": { "base": 0, "order": [0, 2], "rows": [] }
+    },
+    {
+      "name": "removed from the end",
+      "before": [{ "sessionId": "a" }, { "sessionId": "b" }],
+      "after": [{ "sessionId": "a" }],
+      "patch": { "base": 0, "order": [0], "rows": [] }
+    },
+    {
+      "name": "one new, one gone, one moved and changed",
+      "before": [{ "sessionId": "a", "n": 1 }, { "sessionId": "b", "n": 1 }, { "sessionId": "c", "n": 1 }],
+      "after": [{ "sessionId": "c", "n": 2 }, { "sessionId": "d", "n": 1, "tag": "new" }, { "sessionId": "a", "n": 1 }],
+      "patch": {
+        "base": 0,
+        "order": [2, null, 0],
+        "rows": [
+          { "at": 0, "set": { "n": 2 } },
+          { "at": 1, "set": { "sessionId": "d", "n": 1, "tag": "new" } }
+        ]
+      }
+    },
+    {
+      "name": "emptied",
+      "before": [{ "sessionId": "a" }],
+      "after": [],
+      "patch": { "base": 0, "order": [], "rows": [] }
+    },
+    {
+      "name": "filled from empty",
+      "before": [],
+      "after": [{ "sessionId": "a" }],
+      "patch": { "base": 0, "order": [null], "rows": [{ "at": 0, "set": { "sessionId": "a" } }] }
+    },
+    {
+      "name": "a row without an id is told whole",
+      "before": [{ "tag": "x", "n": 1 }, { "sessionId": "a" }],
+      "after": [{ "tag": "x", "n": 1 }, { "sessionId": "a" }],
+      "patch": { "base": 0, "order": [null, 1], "rows": [{ "at": 0, "set": { "tag": "x", "n": 1 } }] }
+    },
+    {
+      "name": "two rows of one id stay two rows",
+      "before": [{ "sessionId": "a", "n": 1 }],
+      "after": [{ "sessionId": "a", "n": 1 }, { "sessionId": "a", "n": 2 }],
+      "patch": { "base": 0, "order": [0, null], "rows": [{ "at": 1, "set": { "sessionId": "a", "n": 2 } }] }
+    }
+  ]
+}

@@ -16,6 +16,7 @@ import {
 } from './composer-support';
 import { t } from './i18n';
 import { uiNumber } from './ui-format';
+import { createRemoteByteBudget } from './remote-file-range';
 import { isRemoteBrowserRenderer, isRemoteHostRenderer } from './remote-ui-projection';
 import { learnedRelayUplinkBinaryBytes } from './remote-shim-payload-limit';
 import {
@@ -238,9 +239,11 @@ async function reencodedImage(
   return payload;
 }
 
+/** `onResize` runs once the picture is known to need a smaller copy, before that copy is encoded. */
 async function browserResizedImage(
   file: File,
-  displayName: string
+  displayName: string,
+  onResize?: () => void
 ): Promise<{
   data: string;
   mimeType: string;
@@ -258,6 +261,7 @@ async function browserResizedImage(
     const displayHeight = Math.max(1, Math.floor(originalHeight * scale));
     const oversizedLossless = /^image\/png$/i.test(file.type) && file.size > WEB_IMAGE_PNG_REENCODE_BYTES;
     const needsResize = scale < 1 || file.size > WEB_IMAGE_TARGET_BYTES || oversizedLossless;
+    if (needsResize) onResize?.();
     const payload: Blob = needsResize
       ? await reencodedImage(image, file, displayName, displayWidth, displayHeight)
       : file;
@@ -338,29 +342,36 @@ export function awaitWhileAttached<T>(
   });
 }
 
+/** The originals in memory at once: one of the largest size. A file waits on the device's own storage until its turn, since on
+ *  its way it takes several times its size (base64, the call's copy, the bytes). */
+const originalsHeld = createRemoteByteBudget(MAX_IMAGE_FILE_BYTES);
+
 /** Hands the picked file's own bytes to the engine once, so the PC copy of a
  *  resized attachment is the original. An original past the relay's learned
  *  ceiling is skipped silently (the resized chip stays); an upload failure
  *  returns its message instead of being dropped silently. */
-async function stageOriginalImage(raw: string, file: File, displayName: string): Promise<PendingOriginalResult> {
+async function stageOriginalImage(file: File, displayName: string): Promise<PendingOriginalResult> {
   if (remoteAttachmentSizeError(displayName, file.size)) return {};
   const invoke = window.mixdogDesktop?.invokeCapability;
   if (typeof invoke !== 'function') return {};
+  const unreadable = t('{{name}}: could not read image.', { name: displayName });
+  const release = await originalsHeld.acquire(file.size);
   try {
     const result = await invoke<RecordValue>({
       capability: 'stageAttachmentOriginal',
-      args: [{ data: raw, mimeType: file.type }],
+      args: [{ data: await base64Payload(file, unreadable), mimeType: file.type }],
     });
     const ref = asRecord(result?.value)?.originalRef;
     return isStoredRef(ref) ? { originalRef: ref, originalMimeType: file.type } : {};
   } catch (reason) {
     const message = reason instanceof Error ? reason.message : String(reason);
-    return { error: `${displayName}: ${message}` };
+    return { error: message === unreadable ? message : `${displayName}: ${message}` };
+  } finally {
+    release();
   }
 }
 
 async function resizedImage(
-  file: File,
   data: string,
   mimeType: string,
   displayName: string
@@ -370,10 +381,6 @@ async function resizedImage(
   metadataText: string;
   originalRef?: string;
 }> {
-  // Browser-selected files and keyboard/clipboard screenshots already live in
-  // this process. Resize them here, so the model's copy is the small one; the
-  // original uploads beside this resize and settles into the chip (or before send).
-  if (isRemoteBrowserRenderer()) return browserResizedImage(file, displayName);
   const invokeResize = window.mixdogDesktop?.invokeCapability;
   if (typeof invokeResize !== 'function') return { data, mimeType, metadataText: '' };
   try {
@@ -416,28 +423,36 @@ async function imageAttachment({
   const unsupported = t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: displayName });
   if (!SUPPORTED_IMAGE_TYPES.test(file.type)) throw new UnsupportedComposerFileError(unsupported);
   if (file.size > MAX_IMAGE_FILE_BYTES) throw new OversizedComposerFileError(unsupported);
-  // A remote browser re-encodes below the ceiling, so only the final payload
-  // is judged (attachmentPolicyError); a local raw attach is judged here.
-  const raw = await base64Payload(file, t('{{name}}: could not read image.', { name: displayName }));
-  if (cancelled()) return null;
-  // A browser resizes the image itself, so its original goes up beside that resize.
   let settledStaging: PendingOriginalResult | undefined;
-  const staging = isRemoteBrowserRenderer()
-    ? stageOriginalImage(raw, file, displayName).then((result) => {
+  let staging: Promise<PendingOriginalResult> | undefined;
+  let image: Awaited<ReturnType<typeof resizedImage>>;
+  if (isRemoteBrowserRenderer()) {
+    // Browser-selected files and keyboard/clipboard screenshots already live in
+    // this process. Resize them here, so the model's copy is the small one (only
+    // that payload is judged, attachmentPolicyError); the original uploads beside
+    // this resize and settles into the chip (or before send). A picture sent as
+    // it is has no other original.
+    image = await browserResizedImage(file, displayName, () => {
+      staging = stageOriginalImage(file, displayName).then((result) => {
         settledStaging = result;
         return result;
-      })
-    : null;
-  const image = await resizedImage(file, raw, file.type, displayName);
+      });
+    });
+  } else {
+    const raw = await base64Payload(file, t('{{name}}: could not read image.', { name: displayName }));
+    if (cancelled()) return null;
+    image = await resizedImage(raw, file.type, displayName);
+    if (!cancelled() && !image.originalRef && image.data !== raw) staging = stageOriginalImage(file, displayName);
+  }
   if (cancelled()) return null;
   // A resized copy goes to the model; the picked bytes are kept for the PC file
   // (the desktop engine already did that while resizing). A payload that is the
-  // file itself needs no second copy, so an upload started for it is unused.
+  // file itself needs no second copy.
   // A still-pending upload rides on the chip instead of blocking it.
   let originalFields: Pick<ComposerAttachment, 'originalRef' | 'originalMimeType' | 'pendingOriginal'> = {};
   if (image.originalRef) {
     originalFields = { originalRef: image.originalRef, originalMimeType: file.type };
-  } else if (image.data !== raw) {
+  } else if (staging) {
     if (settledStaging) {
       if (settledStaging.originalRef) {
         originalFields = {
@@ -448,7 +463,7 @@ async function imageAttachment({
         originalFields = { pendingOriginal: Promise.resolve(settledStaging) };
       }
     } else {
-      originalFields = { pendingOriginal: staging ?? stageOriginalImage(raw, file, displayName) };
+      originalFields = { pendingOriginal: staging };
     }
   }
   return {

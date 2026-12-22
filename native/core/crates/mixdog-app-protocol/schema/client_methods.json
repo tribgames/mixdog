@@ -7147,6 +7147,13 @@
             "null"
           ]
         },
+        "sectionPatches": {
+          "description": "Folds a section update that tells a list's changed rows (`patch`) on the value it holds. A client without it gets every value whole.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "toolOutput": {
           "anyOf": [
             {

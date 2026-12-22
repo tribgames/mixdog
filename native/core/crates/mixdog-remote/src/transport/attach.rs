@@ -6,7 +6,7 @@
 //! non-empty names. `head` is the message's JSON text, an object whose member holds the field as the empty string. `bytes` is the
 //! rest, at least one byte. The JSON text the message stands for is the head with the standard base64 of the bytes in that empty
 //! string, which is exactly what a session without binary records carries. Such a message travels in one record or in parts like
-//! any other, never deflated.
+//! any other, deflated only when its bytes shrink (`split::attachment_shrinks`).
 //!
 //! The PC lifts the bytes of the replies named in [`REPLY_FIELDS`]; the phone attaches what its client hands over as a
 //! `Uint8Array`. Whatever the PC receives attached is handed to the core as the JSON text it stands for, so the core and the local
@@ -28,9 +28,15 @@ const MAX_PATH_BYTES: usize = 64;
 /// The replies whose bytes go raw on a binary-record session, by the call they answer (a `visualize/command` named with its
 /// action, as `bulk` names it), and the field of their `result` that holds those bytes as standard base64. Listing a call here
 /// also declares that its reply settles nothing but that call, so later messages may overtake it (`split::Prepared::overtakable`):
-/// each is a read of one byte range whose bytes the phone hands to the call's own waiter.
-const REPLY_FIELDS: [(&str, &str); 4] =
-    [("transfer/readRange", "data"), ("projectFs/previewRange", "data"), ("visualize/command:paneRange", "data"), ("blob/read", "bytesB64")];
+/// each is a read of file bytes (one range, a pane's page, a page's files) that the phone hands to the call's own waiter.
+const REPLY_FIELDS: [(&str, &str); 6] = [
+    ("transfer/readRange", "data"),
+    ("projectFs/previewRange", "data"),
+    ("visualize/command:paneRange", "data"),
+    ("visualize/command:paneFile", "data"),
+    ("visualize/command:paneAssets", "data"),
+    ("blob/read", "bytesB64"),
+];
 
 /// The calls of the phone whose replies carry bytes, until they are answered.
 #[derive(Default)]

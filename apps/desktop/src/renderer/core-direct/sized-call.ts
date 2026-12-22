@@ -1,6 +1,7 @@
 // A request whose frame would exceed what the core accepts inbound: its large listed string fields are uploaded with blob/put and
 // replaced by {$blobRef, as} (mixdog-core-domains blob/param_refs.rs expands them before the method runs).
 import { BLOB_REF_FIELDS } from '../../shared/core-lanes/blob-ref-fields';
+import { createRemoteByteBudget } from '../remote-file-range';
 
 /** Above this many bytes the request is measured field by field; the frame bound itself comes from the initialize reply. */
 const SEND_BOUND_BYTES = 192 * 1024;
@@ -11,7 +12,9 @@ const ENVELOPE_BYTES = 4 * 1024;
 const DEFAULT_MAX_INBOUND_FRAME_BYTES = 256 * 1024;
 
 export interface SizedCallClient {
-  readonly server: { readonly limits: { readonly maxInboundFrameBytes?: number } };
+  readonly server: {
+    readonly limits: { readonly maxInboundFrameBytes?: number; readonly maxUploadInFlightBytes?: number };
+  };
   call(method: never, params: never): Promise<unknown>;
   putBlob(bytes: Uint8Array, mediaType: string): Promise<{ readonly blob: { readonly digest: string } }>;
 }
@@ -20,7 +23,25 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Container = Json[] | { [key: string]: Json };
 
 const encoder = new TextEncoder();
-const bytesOf = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
+/** Text JSON writes as it is, a byte a character: all of base64. */
+const PLAIN_TEXT = /^[ !#-[\]-~]*$/;
+/** The bytes of `value` as JSON. Its large plain strings (megabytes of a picture's base64) are measured, not written out. */
+const bytesOf = (value: unknown): number => {
+  let plain = 0;
+  const text = JSON.stringify(value, (_key, part) => {
+    if (typeof part !== 'string' || part.length <= FIELD_BLOB_BYTES || !PLAIN_TEXT.test(part)) return part;
+    plain += part.length;
+    return '';
+  });
+  return encoder.encode(text).length + plain;
+};
+
+/** A copy of a request's objects and lists; its strings are shared. */
+const copyOf = (node: Json): Json => {
+  if (Array.isArray(node)) return node.map(copyOf);
+  if (node === null || typeof node !== 'object') return node;
+  return Object.fromEntries(Object.entries(node).map(([key, child]) => [key, copyOf(child)]));
+};
 
 /** Every [container, key] whose path matches `pointer` (`*` matches any one key or index) and whose value is a string. */
 function stringSlots(root: Json, pointer: string): Array<[Container, string]> {
@@ -105,7 +126,7 @@ export async function sizedCall(client: SizedCallClient, method: string, params:
       `${method} is too large to send: the request is ${size} bytes and the core accepts ${frameBound} bytes in one frame.`
     );
   }
-  const body = structuredClone(params) as Json;
+  const body = copyOf(params as Json);
   const slots = pointers
     .flatMap((pointer) =>
       stringSlots(body, pointer).map(([container, key]) => {
@@ -130,10 +151,20 @@ export async function sizedCall(client: SizedCallClient, method: string, params:
       `${slots[0]?.pointer ?? pointers[0]} is too large to send: the request is ${total} bytes and the core accepts ${frameBound} bytes in one frame.`
     );
   }
-  for (const { target, key, pointer, value } of uploads) {
-    const blob = blobOf(pointer, value);
-    const ref = await client.putBlob(blob.bytes, blob.mediaType);
-    target[key] = { $blobRef: ref.blob.digest, as: blob.as };
-  }
+  // Fields go up beside each other while they fit what the core takes in flight; a larger one is in memory as bytes alone.
+  const most = Math.max(1, client.server?.limits?.maxUploadInFlightBytes ?? 0);
+  const held = createRemoteByteBudget(most);
+  await Promise.all(
+    uploads.map(async ({ target, key, pointer, value, wireBytes }) => {
+      const release = await held.acquire(Math.min(wireBytes, most));
+      try {
+        const blob = blobOf(pointer, value);
+        const ref = await client.putBlob(blob.bytes, blob.mediaType);
+        target[key] = { $blobRef: ref.blob.digest, as: blob.as };
+      } finally {
+        release();
+      }
+    })
+  );
   return send(body);
 }

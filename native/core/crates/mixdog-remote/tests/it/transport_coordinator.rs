@@ -21,6 +21,7 @@ use mixdog_remote::transport::coordinator::SendResult;
 use mixdog_remote::transport::coordinator::Sent;
 use mixdog_remote::transport::coordinator::Settle;
 use mixdog_remote::transport::coordinator::StreamChannel;
+use mixdog_remote::transport::coordinator::Timer;
 use mixdog_remote::transport::coordinator::prepare_send;
 use mixdog_remote::transport::signal::CloseReason;
 use mixdog_remote::transport::split::AssemblyPool;
@@ -908,6 +909,139 @@ fn records_go_out_at_once_when_the_relay_never_answers_the_ice_request() {
     assert!(!written(&log).iter().any(|kind| kind == "offer"), "an offer without the ICE set: {:?}", written(&log));
 }
 
+/// Lets the time pass that the session's timer leaves, as its ticker does, and ticks.
+fn rest(pc: &mut Coordinator<ChannelFake, HostFake>, now: &Cell<u64>) {
+    match pc.timer() {
+        Timer::Often => now.set(now.get() + 25),
+        Timer::At(due) => now.set(due),
+        Timer::Never => panic!("a live session always has a next ping"),
+    }
+    pc.tick();
+    pc.settle();
+}
+
+/// The control messages of kind `t` sealed so far.
+fn sealed(log: &Log, t: &str) -> Vec<Value> {
+    log.borrow().effects.iter().filter(|effect| effect["e"] == "seal-control" && effect["message"]["t"] == t).map(|effect| effect["message"].clone()).collect()
+}
+
+/// A session with nothing due rests until its next ping. What arrives meanwhile is timed from its arrival: a record's ack goes out
+/// 25 ms after it, a missing record is asked for at its loss delay, and a record of its own is watched until it is acknowledged.
+#[test]
+fn a_quiet_session_rests_until_its_next_ping_and_times_what_arrives_from_its_arrival() {
+    let log = gated_log();
+    let now = Rc::new(Cell::new(1_000));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let mut pc = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let arrives = |pc: &mut Coordinator<ChannelFake, HostFake>, sequence: u64| {
+        let record = mixdog_remote::transport::frame::encode_record(&make_box(APP_MAGIC, sequence, r#"{"n":1}"#)).expect("a record");
+        pc.receive("relay", &record[0]);
+        pc.settle();
+    };
+    pc.tick();
+    pc.settle();
+    assert_eq!(pc.timer(), Timer::At(3_000), "only its next ping is due");
+
+    now.set(1_500);
+    arrives(&mut pc, 1);
+    assert_eq!((pc.timer(), sealed(&log, "ack").len()), (Timer::Often, 0));
+    rest(&mut pc, &now);
+    assert_eq!((now.get(), sealed(&log, "ack").len()), (1_525, 1), "acknowledged 25 ms after it came");
+    assert_eq!(pc.timer(), Timer::At(3_000));
+
+    now.set(1_600);
+    arrives(&mut pc, 3);
+    while sealed(&log, "repair").is_empty() {
+        rest(&mut pc, &now);
+    }
+    assert_eq!(now.get(), 1_975, "the first tick past 9/8 of the initial round trip");
+    arrives(&mut pc, 2);
+    assert_eq!(sealed(&log, "ack").last().expect("an ack")["through"], 3);
+    assert_eq!(pc.timer(), Timer::At(3_000), "nothing is missing any more");
+
+    now.set(2_000);
+    let _ = pc.send(r#"{"n":2}"#, SendOptions { droppable: false, stream: None, meter: None, gate: None });
+    pc.settle();
+    assert_eq!(pc.timer(), Timer::Often, "its own record is watched");
+    let ack = make_box(CONTROL_MAGIC, 1, mixdog_remote::transport::control::ack_json(1, &[]));
+    pc.receive("relay", &mixdog_remote::transport::frame::encode_control(&ack).expect("a control message"));
+    pc.settle();
+    rest(&mut pc, &now);
+    assert_eq!((now.get(), sealed(&log, "ping").len()), (3_000, 2), "until it was acknowledged: the next ping is on time");
+    assert_eq!(pc.timer(), Timer::At(5_000));
+
+    pc.relay_detached();
+    pc.settle();
+    assert_eq!(pc.timer(), Timer::Never, "kept without a leg");
+    pc.relay_attached();
+    pc.settle();
+    assert_eq!(pc.timer(), Timer::Often, "the new leg's first ping is due");
+    rest(&mut pc, &now);
+    assert_eq!(pc.timer(), Timer::At(now.get() + 2_000));
+    pc.close(mixdog_remote::transport::coordinator::EndReason::SessionEnded);
+    assert_eq!(pc.timer(), Timer::Never);
+}
+
+/// A session that rests between deadlines starts and gives up its direct attempts at the very times a tick every 25 ms does, in a
+/// tick per ping and per attempt.
+#[test]
+fn a_resting_session_keeps_the_deadlines_of_its_direct_attempts() {
+    let log = gated_log();
+    log.borrow_mut().options = json!({ "peerHost": true });
+    let now = Rc::new(Cell::new(1_000));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let session_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut pc = Coordinator::new(&session_id, channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    pc.tick();
+    pc.settle();
+    let (mut starts, mut ticks) = (vec![1_000], 1);
+    while now.get() < 600_000 {
+        rest(&mut pc, &now);
+        ticks += 1;
+        if log.borrow().creates as usize > starts.len() {
+            starts.push(now.get());
+        }
+    }
+    assert_eq!(starts, [1_000, 40_500, 119_500, 277_500, 593_500]);
+    assert_eq!((now.get(), sealed(&log, "ping").len()), (601_000, 301), "a relay ping every two seconds from the first tick on, none late");
+    assert!(ticks <= 301 + starts.len(), "{ticks} ticks in ten minutes");
+}
+
+/// A direct path nothing arrives on any more is given up at the idle timeout, though the session rests between its pings.
+#[test]
+fn a_resting_session_gives_up_a_silent_direct_path_on_time() {
+    let log = gated_log();
+    log.borrow_mut().options = json!({ "peerHost": true });
+    let now = Rc::new(Cell::new(0));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let session_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut pc = Coordinator::new(&session_id, channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let control =
+        |sequence: u64, text: &str| mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, sequence, text)).expect("a control message");
+    pc.tick();
+    pc.settle();
+    let connection = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 16]);
+    let prints: Vec<Value> = fingerprints().iter().map(Fingerprint::to_json).collect();
+    let answer = json!({ "v": 1, "sessionId": session_id, "connectionId": connection, "generation": 1, "t": "answer", "sdp": sdp(), "fingerprints": prints });
+    pc.receive("relay", &control(1, &canon(&answer)));
+    pc.settle();
+    pc.peer_open(&connection, Some(262_144.0), None);
+    pc.settle();
+    let validation = sealed(&log, "ping").last().expect("the validation ping")["id"].as_u64().expect("a ping id");
+    now.set(10);
+    pc.receive(&format!("direct:{connection}"), &control(1, &mixdog_remote::transport::control::pong_json(validation)));
+    pc.settle();
+    let said = |what: &str| log.borrow().effects.iter().any(|effect| effect["line"].as_str().is_some_and(|line| line.contains(what)));
+    assert!(said("reason=channel-open"), "the path carries the session");
+    let mut ticks = 0;
+    while !said("direct-closed") {
+        rest(&mut pc, &now);
+        ticks += 1;
+    }
+    assert_eq!(now.get(), 6_010, "the idle timeout after the last message on it");
+    assert!(ticks <= 8, "{ticks} ticks");
+}
+
 fn gated_log() -> Log {
     std::sync::Arc::new(Guarded(std::sync::Mutex::new(Shared {
         effects: Vec::new(),
@@ -1165,7 +1299,7 @@ fn attached_range_reply() -> (String, mixdog_remote::transport::split::Prepared)
     let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 7 * 1024 * 1024]);
     let text = format!(r#"{{"id":7,"result":{{"offset":0,"data":"{data}"}}}}"#);
     let message = mixdog_remote::transport::attach::lift(&text, "result", "data").expect("attached");
-    (text, mixdog_remote::transport::split::prepare_attached(message).expect("prepared"))
+    (text, mixdog_remote::transport::split::prepare_attached(message, false).expect("prepared"))
 }
 
 /// A large message still waiting for the window when a streaming delta is sent: only an attached reply, which answers a byte-range
@@ -1380,7 +1514,7 @@ fn a_streaming_delta_waits_behind_at_most_one_part_of_a_large_reply_once_the_dir
     let attached = mixdog_remote::transport::attach::lift(&reply, "result", "data").expect("attached");
     let delta = r#"{"method":"turn/delta","params":{"delta":"hi"}}"#;
     let options = || SendOptions { droppable: false, stream: None, meter: None, gate: None };
-    let _ = pc.send_prepared(mixdog_remote::transport::split::prepare_attached(attached).expect("prepared"), options());
+    let _ = pc.send_prepared(mixdog_remote::transport::split::prepare_attached(attached, false).expect("prepared"), options());
     pc.settle();
     let _ = pc.send(delta, options());
     pc.settle();

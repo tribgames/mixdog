@@ -56,6 +56,7 @@ use super::coordinator::SendResult;
 use super::coordinator::Sent;
 use super::coordinator::Settle;
 use super::coordinator::StreamChannel;
+use super::coordinator::Timer;
 use super::coordinator::WriteGate;
 use super::coordinator::prepare_send;
 use super::media::MediaLink;
@@ -75,6 +76,7 @@ use crate::e2ee::ControlOpen;
 use crate::e2ee::E2eeError;
 use crate::e2ee::Sealed;
 use crate::e2ee::Wire;
+use crate::e2ee::deflates;
 use crate::media::MediaSources;
 use crate::media::Permit;
 use crate::webrtc::carrier::CarrierChannel;
@@ -223,9 +225,16 @@ struct SessionHost {
     session: Weak<TransportSession>,
     relay_app: mpsc::UnboundedSender<Vec<u8>>,
     relay_control: mpsc::UnboundedSender<Vec<u8>>,
+    /// What the ticker rests until ([`ticker`]).
+    timer: Timer,
 }
 
 impl SessionHost {
+    /// The time left until `due` on the session's clock.
+    fn until(&self, due: u64) -> Duration {
+        Duration::from_millis(due).saturating_sub(self.started.elapsed())
+    }
+
     fn wait_for(&mut self, ticket: u64, waiter: oneshot::Sender<SendResult>) {
         match self.settled.remove(&ticket) {
             Some(result) => {
@@ -416,7 +425,10 @@ pub struct TransportSession {
     fragment_ids: AtomicU64,
     /// Messages to the phone waiting for one ahead of them to be packed off the runtime.
     packer: Mutex<Packer>,
-    /// Wakes the ticker from its sleep while the session is kept without a leg: on reattach, close or drop.
+    /// The attached ones among them, a range's megabytes each: a message sent after one may overtake it on the wire too
+    /// ([`Prepared::overtakable`]), so it does not wait for it here.
+    attached: Mutex<Packer>,
+    /// Wakes the ticker from its rest: something is timed sooner than it rests until, or the session closed or was dropped.
     ticker_wake: Arc<Notify>,
     /// How many times the ticker woke.
     #[cfg(test)]
@@ -441,6 +453,8 @@ struct Unpacked {
 enum Work {
     /// A text that compresses or splits, and its fragment id.
     Text(String, u64),
+    /// An attached message, deflated when it shrinks.
+    Attached(Vec<u8>),
     Ready(Result<Prepared, SendError>),
 }
 
@@ -450,12 +464,25 @@ async fn pack_text(lane: CpuBulk, text: String, format: RecordFormat, id: u64) -
     if !packs_off_runtime(text.len(), format) {
         return prepare_send(&text, format, id);
     }
+    pack_on(lane, move || prepare_send(&text, format, id)).await
+}
+
+async fn pack_on(lane: CpuBulk, pack: impl FnOnce() -> Result<Prepared, SendError> + Send + 'static) -> Result<Prepared, SendError> {
     let cancel = CancellationToken::new();
-    let job = match lane.submit_wait(&cancel, move |_| prepare_send(&text, format, id)).await {
+    let job = match lane.submit_wait(&cancel, move |_| pack()).await {
         Ok(job) => job,
         Err(error) => return Err(SendError::Other(error.to_string())),
     };
     job.await.unwrap_or_else(|error| Err(SendError::Other(error.to_string())))
+}
+
+/// An attached message's records, made on `lane` when it may deflate: the look at whether it shrinks is such work too.
+async fn pack_attached(lane: CpuBulk, message: Vec<u8>, format: RecordFormat) -> Result<Prepared, SendError> {
+    let records = |message, deflate| prepare_attached(message, deflate).map_err(|error| SendError::Other(error.to_string()));
+    if !deflates(message.len(), format.deflate) {
+        return records(message, false);
+    }
+    pack_on(lane, move || records(message, true)).await
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -487,6 +514,7 @@ impl TransportSession {
                 session: weak.clone(),
                 relay_app,
                 relay_control,
+                timer: Timer::Often,
             };
             Self {
                 format: ChannelAdapter::format_of(&channel),
@@ -498,6 +526,7 @@ impl TransportSession {
                 byte_replies: Mutex::new(ByteReplies::default()),
                 fragment_ids: AtomicU64::new(0),
                 packer: Mutex::default(),
+                attached: Mutex::default(),
                 ticker_wake: Arc::new(Notify::new()),
                 #[cfg(test)]
                 ticker_wakes: AtomicU64::new(0),
@@ -521,12 +550,37 @@ impl TransportSession {
     }
 
     /// Runs one operation on the coordinator, settles its continuations, then performs what the
-    /// host asked for.
+    /// host asked for. The ticker is woken when it left something to time sooner than the ticker rests until.
     fn run<R>(self: &Arc<Self>, operation: impl FnOnce(&mut Coord) -> R) -> R {
+        self.step(false, operation)
+    }
+
+    /// Runs the coordinator's timers; how long the ticker may rest then, or `None` when it ticks on.
+    fn tick(self: &Arc<Self>) -> Option<Rest> {
+        self.step(true, Coord::tick);
+        let mut coordinator = lock(&self.coordinator);
+        let host = coordinator.host_mut();
+        match host.timer {
+            Timer::Often => None,
+            Timer::At(due) => Some(Rest::For(host.until(due))),
+            Timer::Never => Some(Rest::UntilWoken),
+        }
+    }
+
+    /// [`Self::run`], or with `ticking` the ticker's own step, which sets what it rests until.
+    fn step<R>(self: &Arc<Self>, ticking: bool, operation: impl FnOnce(&mut Coord) -> R) -> R {
         let (result, actions, closed_as) = {
             let mut coordinator = lock(&self.coordinator);
             let result = operation(&mut coordinator);
             coordinator.settle();
+            let timer = coordinator.timer();
+            let resting = &mut coordinator.host_mut().timer;
+            if ticking {
+                *resting = timer;
+            } else if timer < *resting {
+                *resting = timer;
+                self.ticker_wake.notify_one();
+            }
             let actions = std::mem::take(&mut coordinator.host_mut().actions);
             (result, actions, coordinator.is_closed().then(|| coordinator.label().to_owned()))
         };
@@ -609,40 +663,58 @@ impl TransportSession {
         let (waiter, result) = oneshot::channel();
         let id = || self.fragment_ids.fetch_add(1, Ordering::Relaxed) + 1;
         let work = match attached {
-            Some(message) => Work::Ready(prepare_attached(message).map_err(|error| SendError::Other(error.to_string()))),
+            Some(message) => Work::Attached(message),
             None if packs_off_runtime(text.len(), self.format) => Work::Text(text.to_owned(), id()),
             None => Work::Ready(prepare_send(text, self.format, id())),
         };
         let options = SendOptions { droppable, stream: None, meter: None, gate };
-        let mut packer = lock(&self.packer);
+        let packer = lock(&self.packer);
         match work {
             Work::Ready(prepared) if !packer.busy => {
                 drop(packer);
                 self.submit(prepared, options, waiter, handed);
             }
             work => {
-                packer.waiting.push_back(Unpacked { work, options, waiter, handed });
-                if !packer.busy {
-                    packer.busy = true;
-                    tokio::spawn(self.clone().pack());
+                let attached = matches!(work, Work::Attached(_)) && !packer.busy;
+                let unpacked = Unpacked { work, options, waiter, handed };
+                if attached {
+                    drop(packer);
+                    self.pack_later(lock(&self.attached), true, unpacked);
+                } else {
+                    self.pack_later(packer, false, unpacked);
                 }
             }
         }
         Box::pin(async move { result.await.unwrap_or(Err(SendError::Ended(EndReason::SessionEnded))) })
     }
 
-    /// Packs the waiting messages in order and hands each to the coordinator, until none waits.
-    async fn pack(self: Arc<Self>) {
+    /// Puts a message behind those waiting in `packer` (`attached`: the attached ones).
+    fn pack_later(self: &Arc<Self>, mut packer: MutexGuard<'_, Packer>, attached: bool, unpacked: Unpacked) {
+        packer.waiting.push_back(unpacked);
+        if !packer.busy {
+            packer.busy = true;
+            tokio::spawn(self.clone().pack(attached));
+        }
+    }
+
+    /// Packs the messages waiting (`attached`: the attached ones) in order and hands each to the coordinator, until none waits.
+    async fn pack(self: Arc<Self>, attached: bool) {
         loop {
             let next = {
-                let mut packer = lock(&self.packer);
+                let mut packer = lock(if attached { &self.attached } else { &self.packer });
                 let next = packer.waiting.pop_front();
                 packer.busy = next.is_some();
                 next
             };
-            let Some(Unpacked { work, options, waiter, handed }) = next else { return };
+            let Some(unpacked) = next else { return };
+            if !attached && matches!(unpacked.work, Work::Attached(_)) {
+                self.pack_later(lock(&self.attached), true, unpacked);
+                continue;
+            }
+            let Unpacked { work, options, waiter, handed } = unpacked;
             let prepared = match work {
                 Work::Text(text, id) => pack_text(self.env.pack_lane(), text, self.format, id).await,
+                Work::Attached(message) => pack_attached(self.env.pack_lane(), message, self.format).await,
                 Work::Ready(prepared) => prepared,
             };
             self.submit(prepared, options, waiter, handed);
@@ -679,7 +751,6 @@ impl TransportSession {
     /// A new relay leg of the same phone carries the kept session ([`Coord::relay_attached`]).
     pub fn relay_attached(self: &Arc<Self>) {
         self.run(Coord::relay_attached);
-        self.ticker_wake.notify_one();
     }
 
     /// Whether the session is kept without a relay leg.
@@ -778,26 +849,36 @@ async fn relay_writer(session: Weak<TransportSession>, mut control: mpsc::Unboun
     }
 }
 
-/// The delayed-ack timer, loss recovery, probes, keep-alive and path health. Sleeps while the session is kept with nothing to time
-/// ([`Coord::timers_idle`]) until `wake`.
+/// How long the ticker rests while nothing is timed at every moment.
+enum Rest {
+    For(Duration),
+    UntilWoken,
+}
+
+/// The delayed-ack timer, loss recovery, probes, keep-alive and path health: a tick every `MAX_ACK_DELAY_MS` while something is
+/// timed that may come due ([`Timer::Often`]), else a rest until the next deadline or `wake`. After a rest it ticks at once, so
+/// what woke it is timed from its arrival.
 async fn ticker(session: Weak<TransportSession>, wake: Arc<Notify>) {
-    let mut every = mixdog_rt::time::interval(Duration::from_millis(MAX_ACK_DELAY_MS));
-    every.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
     loop {
-        every.tick().await;
-        let Some(session) = session.upgrade() else { return };
-        #[cfg(test)]
-        session.ticker_wakes.fetch_add(1, Ordering::Relaxed);
-        if session.is_closed() {
-            return;
-        }
-        let idle = session.run(|c| {
-            c.tick();
-            c.timers_idle()
-        });
-        if idle {
-            drop(session);
-            wake.notified().await;
+        let mut every = mixdog_rt::time::interval(Duration::from_millis(MAX_ACK_DELAY_MS));
+        every.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
+        let rest = loop {
+            every.tick().await;
+            let Some(session) = session.upgrade() else { return };
+            #[cfg(test)]
+            session.ticker_wakes.fetch_add(1, Ordering::Relaxed);
+            if session.is_closed() {
+                return;
+            }
+            if let Some(rest) = session.tick() {
+                break rest;
+            }
+        };
+        match rest {
+            Rest::For(left) => {
+                let _ = mixdog_rt::time::timeout(left, wake.notified()).await;
+            }
+            Rest::UntilWoken => wake.notified().await,
         }
     }
 }

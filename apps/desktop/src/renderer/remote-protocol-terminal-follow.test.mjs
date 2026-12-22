@@ -388,6 +388,120 @@ test("outside a gap, what an earlier terminal of a held id writes as it is repla
   ]);
 });
 
+/** A follower whose attaches stay out until `answer(id, reply)`, oldest first, and everything it emitted. */
+function paced() {
+  const events = [];
+  const out = [];
+  const output = followTerminalOutput(
+    (id) => new Promise((resolve) => out.push({ id, resolve })),
+    (event) => events.push(event),
+    () => true
+  );
+  const asked = () => out.map(({ id }) => id);
+  const answer = async (id, reply) => {
+    out
+      .splice(
+        out.findIndex((read) => read.id === id),
+        1
+      )[0]
+      .resolve(reply);
+    await tick();
+  };
+  return { output, events, asked, answer };
+}
+/** An attach of t1's terminal answered with `replay`, the whole output of the stream `s` so far. */
+const screen = (replay) => ({
+  id: 't1',
+  replay,
+  replayCut: { stream: 's', offset: Buffer.byteLength(replay) },
+  terminal: T(1),
+});
+
+test('a gap replays only the tabs a view still reads, and the others not before a view opens them again', async () => {
+  const { output, held } = follower();
+  output.listed(listing(['t1', 1], ['t2', 2], ['t3', 3]));
+  output.hold('t1', T(1));
+  output.hold('t2', T(2));
+  output.hold('t3', T(3));
+  output.release('t2');
+  output.release('t3');
+  assert.deepEqual(await held(), ['t1']);
+  // Its view opens again: the answer brought the screen, so nothing is replayed until the next gap.
+  output.hold('t2', T(2), undefined, output.gaps());
+  assert.deepEqual(await held(), ['t1', 't2']);
+});
+
+test('a tab closed while a gap is recovered and opened again right then continues from the screen that opened it', async () => {
+  const { output, events, asked, answer } = paced();
+  output.hold('t1', T(1));
+  output.frame('t1', frame('t1', 'one', 's', 0, T(1)));
+  output.gap();
+  output.frame('t1', frame('t1', 'three', 's', 6, T(1)));
+  output.release('t1');
+  output.hold('t1', T(1), screen('onetwothree'), output.gaps());
+  events.length = 0;
+  // The relay buffer sends what the answer's replay already holds after the answer.
+  output.frame('t1', frame('t1', 'three', 's', 6, T(1)));
+  output.frame('t1', frame('t1', 'four', 's', 11, T(1)));
+  assert.deepEqual(asked(), ['t1'], 'nothing is asked for again');
+  await answer('t1', screen('onetwothree'));
+  assert.deepEqual(events, [{ id: 't1', data: 'four' }], 'the recovery of the closed view reaches no one');
+});
+
+test('a gap that comes while a tab is being opened is made up for once the tab is open', async () => {
+  const { output, events, asked, answer } = paced();
+  const before = output.gaps();
+  output.gap();
+  assert.deepEqual(asked(), []);
+  output.hold('t1', T(1), screen('one'), before);
+  output.frame('t1', frame('t1', 'three', 's', 6, T(1)));
+  assert.deepEqual(asked(), ['t1']);
+  // A second gap before that replay came: only the answer to the last one counts.
+  output.gap();
+  output.frame('t1', frame('t1', 'four', 's', 11, T(1)));
+  await answer('t1', screen('onetwo'));
+  assert.deepEqual(events, []);
+  await answer('t1', screen('onetwothree'));
+  assert.deepEqual(events, [
+    { id: 't1', data: 'onetwothree', reset: true },
+    { id: 't1', data: 'four' },
+  ]);
+});
+
+test('a tab opened in a second place loses and repeats nothing in either, in a recovery or out of one', async () => {
+  const { output, events, asked, answer } = paced();
+  output.hold('t1', T(1));
+  output.frame('t1', frame('t1', 'one', 's', 0, T(1)));
+  // The second place draws its answer itself; it holds output the first has not been sent yet.
+  output.hold('t1', T(1), screen('onetwo'), output.gaps());
+  output.frame('t1', frame('t1', 'two', 's', 3, T(1)));
+  assert.deepEqual(events.splice(0), [
+    { id: 't1', data: 'one' },
+    { id: 't1', data: 'onetwo', reset: true },
+  ]);
+  output.gap();
+  output.frame('t1', frame('t1', 'four', 's', 11, T(1)));
+  output.hold('t1', T(1), screen('onetwothreefour'), output.gaps());
+  assert.deepEqual(asked(), ['t1'], 'one replay serves both');
+  await answer('t1', screen('onetwothree'));
+  assert.deepEqual(events, [
+    { id: 't1', data: 'onetwothree', reset: true },
+    { id: 't1', data: 'four' },
+  ]);
+});
+
+test('a character a gap cut in a tab no view reads leaves nothing in the output of the view that opens it next', () => {
+  const { output, events } = paced();
+  output.hold('t1', T(1));
+  output.release('t1');
+  const [lead] = Buffer.from('é');
+  output.frame('t1', { processHandle: 't1', bytesB64: Buffer.from([lead]).toString('base64'), terminal: T(1) });
+  output.gap();
+  output.hold('t1', T(1), undefined, output.gaps());
+  output.frame('t1', frame('t1', 'next', 's', 9, T(1)));
+  assert.deepEqual(events, [{ id: 't1', data: 'next' }]);
+});
+
 test('a tab an older core answers without a terminal name is judged by no list, and any exit of the id ends it', async () => {
   const { output, held } = follower();
   output.listed([{ id: 'term_old', shell: 'pwsh', running: true, cwd: null, sizeOwner: null }]);
@@ -398,7 +512,8 @@ test('a tab an older core answers without a terminal name is judged by no list, 
   assert.deepEqual(await held(), []);
 });
 
-test('the adapter judges the terminals its ensure and attach answer name by the tab list the store holds', async (t) => {
+/** The adapter installed on a client whose core lists what `list` says and answers every ensure and attach with a running terminal. */
+function adapterPage(t) {
   installTestDom(t);
   let tabs;
   const storeListeners = new Set();
@@ -462,7 +577,11 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   };
   const stop = adapter.install(host);
   wired(client);
+  return { host, list, gap, attached, notify: (event) => notify(event), stop };
+}
 
+test('the adapter judges the terminals its ensure and attach answer name by the tab list the store holds', async (t) => {
+  const { host, list, gap, notify, stop } = adapterPage(t);
   list(listing(['term_desk', 3]));
   assert.deepEqual(
     await adapter.calls.termAttach(['term_desk'], host),
@@ -489,6 +608,26 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   assert.deepEqual(await gap(), ['term_new'], "an earlier terminal's exit");
   exited(T(7));
   assert.deepEqual(await gap(), []);
+  stop();
+});
+
+test('after its pane closes, a gap attaches no tab before it is opened again, and one that comes meanwhile is made up for', async (t) => {
+  const { host, gap, attached, stop } = adapterPage(t);
+  const { createRemoteApi } = await import('./remote-shim-api.ts');
+  const api = createRemoteApi(host.ctx);
+  const open = (id) => adapter.calls.termEnsure([id, '/r', null], host);
+  await open('term_shown');
+  await open('term_closed');
+  // TerminalPane, as the last view of the tab goes.
+  api.termDetach?.('term_closed');
+  assert.deepEqual(await gap(), ['term_shown']);
+  attached.length = 0;
+  const opening = open('term_closed');
+  window.dispatchEvent(new window.Event('mixdog:remote-terminal-gap'));
+  await opening;
+  await tick();
+  assert.deepEqual(attached.sort(), ['term_closed', 'term_shown'], 'the answer was asked for before the gap');
+  assert.deepEqual(await gap(), ['term_closed', 'term_shown']);
   stop();
 });
 

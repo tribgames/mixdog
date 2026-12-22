@@ -485,6 +485,14 @@ impl Lane for UndoScopedLane {
         self.inner.connection()
     }
 
+    fn prefers_snapshot(&self) -> bool {
+        self.inner.prefers_snapshot()
+    }
+
+    fn snapshot_is(&self, bytes: usize) {
+        self.inner.snapshot_is(bytes);
+    }
+
     fn try_reserve(&self, bytes: usize) -> Result<Reservation, BudgetFull> {
         self.inner.try_reserve(bytes)
     }
@@ -2927,4 +2935,31 @@ pub(crate) fn spawn_recovery(
             tracing::warn!(thread = %thread_id, "pending undo crash recovery ended with error: {err:?}");
         }
     }));
+}
+
+#[cfg(test)]
+mod scoped_lane_tests {
+    use mixdog_core_api::mock::MockConnection;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::sink::ConnectionSink;
+    use mixdog_core_api::sink::LaneRecovery;
+
+    use super::*;
+
+    struct NoRecovery;
+
+    impl LaneRecovery for NoRecovery {
+        fn recover(&self, _: SubscriptionId, _: Reservation) {}
+    }
+
+    /// Every thread subscription is attached through the wrapper: the feed still sees a phone's lane, and tells it its snapshot's size.
+    #[test]
+    fn a_scoped_lane_is_still_a_phones_and_learns_its_snapshots_size() {
+        let phone = MockConnection::phone(ConnectionId(1), MockLimits::default());
+        let (inner, _release) = phone.open_lane(SubscriptionId::from("t"), Arc::new(NoRecovery)).expect("open");
+        let lane = UndoScopedLane { inner, device: None };
+        assert!(lane.prefers_snapshot());
+        lane.snapshot_is(7);
+        assert_eq!(phone.snapshot_told("t"), Some(7));
+    }
 }

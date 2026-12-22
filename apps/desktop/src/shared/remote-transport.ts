@@ -889,7 +889,8 @@ export const REMOTE_TRANSPORT_MEDIA_TAG = 0x03;
  *  message's JSON with that field the empty string; `bytes`, at least one, are
  *  the rest. The message stands for its head with the standard base64 of the
  *  bytes in that string, which is what a session without binary records
- *  carries, and it is bounded as that text. Whole or in parts, never deflated. */
+ *  carries, and it is bounded as that text. Whole or in parts, deflated only
+ *  when its bytes shrink. */
 export const REMOTE_TRANSPORT_ATTACHED_TAG = 0x04;
 const PART_HEADER_BYTES = 1 + 4 + 4;
 const MAX_ATTACHMENT_PATH_BYTES = 64;
@@ -932,8 +933,8 @@ const base64Length = (bytes: number): number => Math.ceil(bytes / 3) * 4;
 /** The records of one message on a binary-record session, unpacked: its JSON
  *  text when it fits one record, otherwise its parts; an attached message
  *  instead when a top-level member holds a Uint8Array (the first one; any
- *  other goes as base64), and then none of them is to be deflated
- *  (`deflate`). Throws BEFORE anything is sealed when the message exceeds
+ *  other goes as base64), and then `deflate` is false: whether its bytes
+ *  shrink is the sender's to see (`plaintextShrinks`). Throws BEFORE anything is sealed when the message exceeds
  *  REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES or does not serialize. */
 export function remoteTransportRecords(payload: unknown): { records: Uint8Array[]; deflate: boolean } {
   const found: { path: Uint8Array; bytes: Uint8Array }[] = [];

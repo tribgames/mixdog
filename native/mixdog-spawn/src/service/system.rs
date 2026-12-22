@@ -66,7 +66,7 @@ impl PortsFeed {
         };
         self.revision += 1;
         let list = list_json(&self.current);
-        let update = SectionUpdate { section: SectionName::Ports, key: None, revision: self.revision, value: Some(list.clone()), removed: None, stub: None };
+        let update = SectionUpdate { section: SectionName::Ports, key: None, revision: self.revision, value: Some(list.clone()), patch: None, removed: None, stub: None };
         publisher.publish("system/ports/updated", serde_json::to_value(update).expect("a section update serializes"), state_json(self.revision, list));
     }
 }

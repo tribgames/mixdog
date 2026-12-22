@@ -1,10 +1,9 @@
-import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
+import type { PageOptions, ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
 import {
   FileDownloadError,
   FILE_DOWNLOAD_MAX_BYTES,
   FILE_DOWNLOAD_PURPOSES,
   FILE_DOWNLOAD_RANGE_MAX_BYTES,
-  readInOrder,
   type FileDownloadChunk,
   type FileDownloadPurpose,
 } from '../shared/file-downloads';
@@ -25,7 +24,7 @@ import {
 import { projectSummaries } from '../main/protocol/service-route';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 import { remoteConnectionInterruptedError } from './remote-connection-state';
-import { concat, rangeBytes } from './remote-file-range';
+import { concat, rangeBytes, sameFileVersion, type RangeResult } from './remote-file-range';
 import { phoneTransferCall } from './remote-transfer-call';
 
 type Client = ProtocolClient<SessionFold>;
@@ -35,14 +34,13 @@ const DESKTOP_UNAVAILABLE = 'The desktop app is unavailable on this connection.'
 // Code points per text window. The core bounds none (service/file_calls.rs `maxChars`); its writer sends one answer past the 512 KiB
 // control reserve whole and holds others for it within 8 MiB (writer.rs `queue_answer`). 400 000 code points are at most 2.4 MB on the
 // wire (a control character escapes to six), under the 5.3 MiB answer of the 4 MiB preview range the core serves (preview.rs
-// `RANGE_MAX`). Windows go one at a time: the core drops a held read with whichever window reaches its end (readwindow.rs `next`).
+// `RANGE_MAX`).
 const READ_WINDOW_CHARS = 400_000;
+/** The most bytes a character of text takes in an answer: a control character escapes to six. */
+const TEXT_CHAR_MAX_BYTES = 6;
 // A multiple of three, so full pages can be concatenated as base64 without intermediate padding.
 // At this size even the base64 reply plus its envelope fits in a 256 KiB control frame.
 const DOWNLOAD_RPC_PAGE_BYTES = 180 * 1024;
-// A 1 MiB save range in one round trip. With FILE_DOWNLOAD_RANGES_IN_FLIGHT ranges that is 18 pages, about 4.2 MiB of
-// base64 frames toward the phone: under the relay's 8 MiB per-phone queue (mixdog-relay legs/policy.rs PHONE_QUEUE_LIMIT_BYTES).
-const DOWNLOAD_RPC_PAGES_IN_FLIGHT = 6;
 const FILE_CHANGED = 'File changed on disk. Reload or keep your edits before saving.';
 
 /** What a domain failure was to Node's page: the error's text, and its `code` when Node's error had one (a system error's
@@ -268,28 +266,19 @@ function downloadRange(transferId: unknown, offset: unknown, length: unknown, ve
   return { transferId: id, offset, length, version };
 }
 
-/** Keep the save sink's range contract while keeping every core reply bounded.
+/** Keep the save sink's range contract while keeping every core reply bounded and what is on its way fitted to the link.
  * The core checks the same transfer owner and version on each page; the pages are read together and joined in order. */
 async function readDownloadRange(
   host: PhoneProtocolHost,
   request: ReturnType<typeof downloadRange>
 ): Promise<FileDownloadChunk> {
   const client = host.client();
-  if (request.length <= DOWNLOAD_RPC_PAGE_BYTES)
-    return (await rpcClient(client, 'transfer/readRange', request)) as FileDownloadChunk;
-  const parts: Array<string | Uint8Array> = [];
-  let read = 0;
-  let eof = false;
-  await readInOrder(
-    Math.ceil(request.length / DOWNLOAD_RPC_PAGE_BYTES),
-    DOWNLOAD_RPC_PAGES_IN_FLIGHT,
-    async (index) => {
-      const offset = request.offset + index * DOWNLOAD_RPC_PAGE_BYTES;
-      const length = Math.min(DOWNLOAD_RPC_PAGE_BYTES, request.length - index * DOWNLOAD_RPC_PAGE_BYTES);
+  const pages = await client.bulkReads.pages(
+    request.offset,
+    request.offset + request.length,
+    DOWNLOAD_RPC_PAGE_BYTES,
+    async (offset, length) => {
       const page = (await rpcClient(client, 'transfer/readRange', { ...request, offset, length })) as FileDownloadChunk;
-      return { page, offset, length };
-    },
-    ({ page, offset, length }) => {
       if (
         page.transferId !== request.transferId ||
         page.offset !== offset ||
@@ -302,15 +291,59 @@ async function readDownloadRange(
         throw new FileDownloadError('changed', 'The file changed on the host.');
       }
       host.transferProgress?.();
-      parts.push(page.data);
-      read += page.length;
-      eof = page.eof;
-      return !eof;
+      return page;
+    },
+    { last: (page, length) => page.eof || page.length < length, signal: host.signal }
+  );
+  const read = pages.reduce((sum, page) => sum + page.length, 0);
+  return {
+    ...request,
+    length: read,
+    eof: pages.some((page) => page.eof),
+    data: joinPages(pages.map((page) => page.data)),
+  };
+}
+
+/** Pages that all came as base64 join as base64 (each but the last is a multiple of three bytes); raw pages join as bytes. */
+const joinPages = (pages: Array<string | Uint8Array>): string | Uint8Array =>
+  pages.every((page) => typeof page === 'string') ? pages.join('') : concat(pages.map(rangeBytes));
+
+const dataBytes = (data: string | Uint8Array): number =>
+  typeof data === 'string' ? (data.length / 4) * 3 - (data.match(/=*$/)?.[0].length ?? 0) : data.byteLength;
+
+/** One preview range, its pages fitted to the link. Pages of two versions of the file answer no bytes, which the reader takes as
+ *  the change it is (`readRemoteFile`). */
+async function readPreviewRange(
+  host: PhoneProtocolHost,
+  target: Params,
+  offset: number,
+  length: number
+): Promise<RangeResult> {
+  const client = host.client();
+  const pages = await client.bulkReads.pages(
+    offset,
+    offset + length,
+    length,
+    async (at, bytes) => {
+      const page = (await rpcClient(client, 'projectFs/previewRange', {
+        ...target,
+        offset: at,
+        length: bytes,
+      })) as RangeResult;
+      host.transferProgress?.();
+      return page;
+    },
+    {
+      last: (page, bytes) => {
+        const read = dataBytes(page.data);
+        return read < bytes || page.offset + read >= page.size;
+      },
+      signal: host.signal,
     }
   );
-  // Pages that all came as base64 join as base64 (each but the last is a multiple of three bytes); raw pages join as bytes.
-  const data = parts.every((part) => typeof part === 'string') ? parts.join('') : concat(parts.map(rangeBytes));
-  return { ...request, length: read, eof, data };
+  const [first] = pages;
+  const whole = pages.every((page) => sameFileVersion(page, first));
+  return { ...first, data: whole ? joinPages(pages.map((page) => page.data)) : '' };
 }
 
 let nextSearch = 1;
@@ -403,26 +436,39 @@ export const adapter: PhoneProtocolAdapter = {
     readProjectFile: ([projectPath, relPath, accessToken], host) => {
       const target = fileTarget(projectPath, relPath, accessToken);
       return (async () => {
-        // A file up to 10 MiB comes a window of READ_WINDOW_CHARS at a time and is joined. The first window reads
-        // the file once and names that read (`readId`); the windows after it come from the same read, so the join is one version of the file.
-        let answer = (await rpc(host, 'projectFs/readText', {
-          ...target,
-          authorized: true,
-          maxChars: READ_WINDOW_CHARS,
-        })) as Params;
-        let content = String(answer.content);
-        while (typeof answer.nextChar === 'number') {
-          answer = (await rpc(host, 'projectFs/readText', {
-            ...target,
-            authorized: true,
-            readId: answer.readId,
-            fromChar: answer.nextChar,
-            maxChars: READ_WINDOW_CHARS,
-          })) as Params;
-          content += String(answer.content);
+        // A file up to 10 MiB comes a window at a time and is joined. The first window reads the file once and names that read
+        // (`readId`); the windows after it come from the same read, so the join is one version of the file.
+        const client = host.client();
+        const windows = (from: number, end: number, place: Params, pacing: PageOptions<Params>): Promise<Params[]> =>
+          client.bulkReads.pages(
+            from,
+            end,
+            READ_WINDOW_CHARS,
+            async (fromChar, maxChars) =>
+              (await rpcClient(client, 'projectFs/readText', {
+                ...target,
+                authorized: true,
+                ...(place.readId === undefined ? {} : { ...place, fromChar }),
+                maxChars,
+              })) as Params,
+            { unit: TEXT_CHAR_MAX_BYTES, signal: host.signal, ...pacing }
+          );
+        const [first] = await windows(0, READ_WINDOW_CHARS, {}, { whole: true });
+        const { nextChar, readId, totalChars, ...file } = first;
+        const texts = [first.content];
+        if (typeof totalChars === 'number') {
+          const weight = client.bulkReads.weightOf(first, READ_WINDOW_CHARS);
+          const rest = await windows(READ_WINDOW_CHARS, totalChars, { readId }, { weight });
+          texts.push(...rest.map((window) => window.content));
+        } else {
+          // A PC that states no `totalChars` drops the read with the window that reaches its end: one at a time.
+          for (let from = nextChar; typeof from === 'number'; ) {
+            const [window] = await windows(from, from + READ_WINDOW_CHARS, { readId }, { whole: true });
+            texts.push(window.content);
+            from = window.nextChar;
+          }
         }
-        const { nextChar: _end, readId: _read, ...whole } = answer;
-        return { ...whole, content };
+        return { ...file, content: texts.join('') };
       })();
     },
     statProjectFile: ([projectPath, relPath, accessToken], host) => {
@@ -593,7 +639,7 @@ export const adapter: PhoneProtocolAdapter = {
         throw new TypeError('length is invalid.');
       }
       const target = fileTarget(projectPath, relPath, accessToken);
-      return rpc(host, 'projectFs/previewRange', { ...target, offset, length });
+      return readPreviewRange(host, target, offset, length);
     },
     previewDocumentPages: ([projectPath, relPath, accessToken, options], host) => {
       const target = fileTarget(projectPath, relPath, accessToken);

@@ -761,6 +761,107 @@ test('a recovery snapshot replaces the positioned replay tail but still owes cat
   ]);
 });
 
+const streaming = (id: string, text: string) => ({ type: 'agentMessage', id, text, meta: { status: 'inProgress' } });
+
+test('a phone back from an absence folds the snapshot sent for what it missed, and still resumes from there on a drop', async (t) => {
+  const { client, conn1, handshake } = await openPositionedClient();
+  t.after(() => client.close());
+  const feed = (method: string, params: unknown, seq: number, conn = conn1) =>
+    conn.serverSend({ method, params, feed: { id: 't', epoch: 'e1', seq } });
+  feed('item/started', { turnId: 'x', item: streaming('live', '') }, 2);
+  feed('item/agentMessage/delta', { itemId: 'live', delta: 'Before ' }, 3);
+  conn1.serverSend({
+    id: 9,
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: 't', turnId: 'x', itemId: 'cmd', command: 'ls' },
+  });
+  await settle();
+  const store = [...client.pendingServerRequests()].map((request) => request.id);
+  // The phone was away: the core sends one snapshot at the head on the same subscription, and the frames after it.
+  const recovery = {
+    thread: { id: 't' },
+    state: {},
+    items: [streaming('live', 'Before and after ')],
+    hasOlder: true,
+    window: {
+      windowVersion: 40,
+      lineage: 0,
+      ranges: [{ id: 'tail', older: cont(pos('r9')), newer: end }],
+      added: [{ range: 'tail', units: units(['r9', 'r10']) }],
+      followTail: true,
+    },
+  };
+  feed('thread/snapshot', recovery, 40);
+  feed('item/agentMessage/delta', { itemId: 'live', delta: 'more' }, 41);
+  await settle();
+  const state = sessionStateOf(client, 't') as O;
+  assert.deepEqual(ids(state.items), ['r9', 'r10']);
+  assert.equal(state.streamingPartial?.text, 'Before and after more', 'the state now, then what follows');
+  assert.equal(state.transcriptHasOlder, true, 'the conversation above is still to be read');
+  assert.deepEqual(
+    [...client.pendingServerRequests()].map((request) => request.id),
+    store,
+    'an open approval stays open'
+  );
+
+  conn1.serverClose(1006, 'drop');
+  const conn = await handshake();
+  const resume = JSON.parse(await conn.nextSent());
+  assert.deepEqual(resume.params.resumeFrom, {
+    epoch: 'e1',
+    seq: 41,
+    window: { lastItems: 32 },
+    subscriptionId: 'sub-1',
+    windowVersion: 40,
+  });
+  // Attached by a replay, a later snapshot leaves the position as good.
+  conn.serverSend({
+    id: resume.id,
+    result: { subscription: { id: 'sub-2', mode: 'replay', epoch: 'e1', startSeq: 42, liveSeq: 42, replayTail: 0 } },
+  });
+  feed('thread/snapshot', { ...recovery, window: { ...recovery.window, windowVersion: 60 } }, 60, conn);
+  await settle();
+  conn.serverClose(1006, 'drop');
+  const again = JSON.parse(await (await handshake()).nextSent());
+  assert.deepEqual(
+    [again.params.resumeFrom?.seq, again.params.resumeFrom?.subscriptionId, again.params.resumeFrom?.windowVersion],
+    [60, 'sub-2', 60]
+  );
+});
+
+test('a batch of texts that stands for the frame marks between them folds as every frame does', async (t) => {
+  const every = await openPositionedClient();
+  const batched = await openPositionedClient();
+  t.after(() => Promise.all([every.client.close(), batched.client.close()]));
+  const shown = ({ client }: typeof every) => {
+    const state = sessionStateOf(client, 't') as O;
+    return { text: state.streamingPartial?.text, items: ids(state.items), at: client.feedPosition('t')?.seq };
+  };
+  const send = ({ conn1 }: typeof every, method: string, params: unknown, seq: number, from?: number) =>
+    conn1.serverSend({ method, params, feed: { id: 't', epoch: 'e1', seq, ...(from === undefined ? {} : { from }) } });
+  const mark = { threadId: 't', structureChanged: false };
+  for (const side of [every, batched]) {
+    send(side, 'item/started', { turnId: 'x', item: streaming('live', '') }, 2);
+    send(side, 'thread/frame', { threadId: 't', structureChanged: true }, 3);
+    send(side, 'item/agentMessage/delta', { itemId: 'live', delta: 'first' }, 4);
+    send(side, 'thread/frame', mark, 5);
+  }
+  for (const [seq, delta] of [
+    [6, ' second'],
+    [8, ' third'],
+    [10, ' fourth'],
+  ] as const) {
+    send(every, 'item/agentMessage/delta', { itemId: 'live', delta }, seq);
+    send(every, 'thread/frame', mark, seq + 1);
+  }
+  send(batched, 'item/agentMessage/delta', { itemId: 'live', delta: ' second third fourth' }, 10, 6);
+  send(batched, 'thread/frame', mark, 11);
+  await settle();
+  assert.equal(shown(every).text, 'first second third fourth');
+  assert.deepEqual(shown(batched), shown(every));
+  assert.equal(batched.conn1.clientClose, undefined, 'no gap');
+});
+
 test('a positioned client reconnects by replaying missed frames and records, preserving scrolled ranges and continuing window moves', async () => {
   const { client, conn1, handshake } = await openPositionedClient();
 

@@ -8,8 +8,16 @@ import { relayUplinkCeilingFields } from '../shared/remote-payload-limit.ts';
 
 const ORIGINAL_REF = 'a'.repeat(64);
 
-function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) {
+/** `encodeAfterStage`: the resized copy is ready only once an original is on its way. */
+function installBrowserImageHarness({
+  supportsWebp = true,
+  stage = 'ok',
+  width = 4_000,
+  encodeAfterStage = false,
+} = {}) {
   const staged = [];
+  const stages = [];
+  const firstStage = Promise.withResolvers();
   const stageDeferred = stage === 'hold' ? Promise.withResolvers() : null;
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     url: 'https://mixdog.example/',
@@ -22,7 +30,7 @@ function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) 
   const originalCreateElement = dom.window.document.createElement.bind(dom.window.document);
 
   class TestImage {
-    naturalWidth = 4_000;
+    naturalWidth = width;
     naturalHeight = 1_000;
 
     set src(_value) {
@@ -37,6 +45,12 @@ function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) 
         if (request.capability === 'stageAttachmentOriginal') {
           events.push('stage');
           staged.push(request.args[0]);
+          firstStage.resolve();
+          if (stage === 'each') {
+            const answer = Promise.withResolvers();
+            stages.push(() => answer.resolve({ value: { originalRef: ORIGINAL_REF } }));
+            return answer.promise;
+          }
           // A link that cannot carry the original refuses the call.
           if (stage === 'refuse') return Promise.reject(new Error('payload too large for the relay'));
           if (stageDeferred) return stageDeferred.promise;
@@ -60,10 +74,14 @@ function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) 
         },
       }),
       toBlob(callback, mimeType) {
-        events.push('encode');
         // A browser without WebP encoding hands back another type instead.
         const type = mimeType === 'image/webp' && !supportsWebp ? 'image/png' : mimeType;
-        callback(new dom.window.Blob(['resized'], { type }));
+        const encoded = () => {
+          events.push('encode');
+          callback(new dom.window.Blob(['resized'], { type }));
+        };
+        if (encodeAfterStage) void firstStage.promise.then(encoded);
+        else encoded();
       },
     };
   };
@@ -87,6 +105,8 @@ function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) 
     events,
     capabilityCalls: () => capabilityCalls,
     staged,
+    /** Answers the originals on their way ('each'), oldest first. */
+    stages,
     resolveStage: (value = { value: { originalRef: ORIGINAL_REF } }) => stageDeferred?.resolve(value),
     rejectStage: (error) => stageDeferred?.reject(error),
     close() {
@@ -138,11 +158,60 @@ test('a resized phone image also hands its original bytes to the PC once, for th
 });
 
 test('the original of a phone image starts uploading before the resize has encoded', async () => {
-  const harness = installBrowserImageHarness();
+  const harness = installBrowserImageHarness({ encodeAfterStage: true });
   try {
     const file = new harness.dom.window.File(['original'], 'KakaoTalk_1.jpg', { type: 'image/jpeg' });
     await attachmentFromFile(file, { id: 7 });
     assert.deepEqual(harness.events, ['stage', 'encode']);
+  } finally {
+    harness.close();
+  }
+});
+
+test('the originals of several photos are read by what they hold in memory: large ones in turn, small ones together', async () => {
+  for (const [size, atOnce] of [
+    [12_000_000, 1],
+    [3_000_000, 4],
+  ]) {
+    const harness = installBrowserImageHarness({ stage: 'each' });
+    try {
+      const attached = await Promise.all(
+        [1, 2, 3, 4, 5].map((id) => {
+          const file = new harness.dom.window.File(['original'], `photo-${id}.jpg`, { type: 'image/jpeg' });
+          Object.defineProperty(file, 'size', { value: size });
+          return attachmentFromFile(file, { id });
+        })
+      );
+      assert.equal(
+        attached.filter((attachment) => attachment?.pendingOriginal).length,
+        5,
+        'no chip waits for its original'
+      );
+      const settled = async () => {
+        for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+      };
+      await settled();
+      assert.equal(harness.staged.length, atOnce);
+      while (harness.stages.length) {
+        harness.stages.shift()();
+        await settled();
+        assert.ok(harness.stages.length <= atOnce);
+      }
+      for (const attachment of attached) assert.equal((await attachment.pendingOriginal).originalRef, ORIGINAL_REF);
+    } finally {
+      harness.close();
+    }
+  }
+});
+
+test('a picture that goes to the model as it is has no other original to upload', async () => {
+  const harness = installBrowserImageHarness({ width: 1_200 });
+  try {
+    const file = new harness.dom.window.File(['original'], 'small.jpg', { type: 'image/jpeg' });
+    const attachment = await attachmentFromFile(file, { id: 7 });
+    assert.equal(attachment?.data, 'b3JpZ2luYWw=');
+    assert.deepEqual(harness.events, []);
+    assert.equal('originalRef' in attachment || 'pendingOriginal' in attachment, false);
   } finally {
     harness.close();
   }

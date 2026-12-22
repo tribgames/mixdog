@@ -323,7 +323,7 @@ async function readRange(
   length: number,
   signal: AbortSignal
 ): Promise<RangeBytes> {
-  const chunk = await abortable(api.readRange(transfer.transferId, offset, length, transfer.version), signal);
+  const chunk = await abortable(api.readRange(transfer.transferId, offset, length, transfer.version, signal), signal);
   const short = chunk.length < length && offset + chunk.length < transfer.size;
   if (chunk.version !== transfer.version || chunk.offset !== offset || chunk.length <= 0 || short) {
     throw new FileDownloadError('changed', 'The file changed on the host.');

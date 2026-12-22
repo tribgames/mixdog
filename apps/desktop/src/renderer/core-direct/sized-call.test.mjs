@@ -10,7 +10,9 @@ const harness = () => {
   const sent = [];
   const blobs = [];
   const client = {
-    server: { limits: { maxInboundFrameBytes: FRAME, maxBlobPutChunkBytes: 190000 } },
+    server: {
+      limits: { maxInboundFrameBytes: FRAME, maxBlobPutChunkBytes: 190000, maxUploadInFlightBytes: 3 * 1024 * 1024 },
+    },
     call: async (method, params) => {
       sent.push({ method, params });
       return { ok: true };
@@ -67,6 +69,47 @@ test('large_image_ref', async () => {
   assert.equal(prompt[2].data.as, 'text');
   assert.equal(new TextDecoder().decode(uploaded.get(prompt[2].data.$blobRef)), params.input.prompt[2].data);
   assert.equal(prompt[0].text, 'see');
+});
+
+test('the fields of one request upload beside each other, and it is sent once all have', async () => {
+  const { client, sent } = harness();
+  const answers = [];
+  client.putBlob = (bytes) =>
+    new Promise((resolve) => answers.push(() => resolve({ blob: { digest: `sha256:${bytes[0]}` } })));
+  const prompt = [1, 2, 3].map((fill) => ({ type: 'image', data: Buffer.alloc(300 * 1024, fill).toString('base64') }));
+  const sending = sizedCall(client, 'turn/start', { input: { prompt } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answers.length, 3);
+  for (const answer of answers.reverse()) {
+    assert.equal(sent.length, 0);
+    answer();
+  }
+  await sending;
+  assert.deepEqual(
+    sent[0].params.input.prompt.map((part) => part.data.$blobRef),
+    ['sha256:1', 'sha256:2', 'sha256:3']
+  );
+});
+
+test('large fields are in memory as bytes one after the other, however many a request has', async () => {
+  const { client, sent } = harness();
+  let held = 0;
+  let most = 0;
+  client.putBlob = async (bytes) => {
+    held += bytes.length;
+    most = Math.max(most, held);
+    await new Promise((resolve) => setImmediate(resolve));
+    held -= bytes.length;
+    return { blob: { digest: `sha256:${bytes[0]}` } };
+  };
+  const size = 3 * 1024 * 1024;
+  const prompt = [1, 2, 3, 4].map((fill) => ({ type: 'image', data: Buffer.alloc(size, fill).toString('base64') }));
+  await sizedCall(client, 'turn/start', { input: { prompt } });
+  assert.equal(most, size);
+  assert.deepEqual(
+    sent[0].params.input.prompt.map((part) => part.data.$blobRef),
+    ['sha256:1', 'sha256:2', 'sha256:3', 'sha256:4']
+  );
 });
 
 test('several supported attachment fields that together exceed a frame still submit', async () => {

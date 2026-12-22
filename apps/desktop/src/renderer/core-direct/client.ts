@@ -77,7 +77,7 @@ export async function openDirectClient(o: OpenDirectClientOptions): Promise<Prot
       kind: 'desktop',
       ...(o.build ? { build: o.build } : {}),
     },
-    capabilities: { approvalsInbox: true },
+    capabilities: { approvalsInbox: true, sectionPatches: true },
     threadReducer: sessionReducer,
     // The window holds a window of each transcript the core keeps for it, not the conversation.
     positionedTranscripts: true,

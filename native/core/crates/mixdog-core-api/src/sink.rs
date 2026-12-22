@@ -73,6 +73,10 @@ pub trait ConnectionSink: Send + Sync {
     /// the writer may coalesce a thread's consecutive text appends for it. A sink that does not coalesce ignores it.
     fn coalesce_appends(&self) {}
 
+    /// The peer announced `sectionPatches` at initialize: its lanes take a section frame in its patch form
+    /// ([`Lane::folds_patches`]). A sink that ignores it is sent every value whole.
+    fn patch_sections(&self) {}
+
     /// The peer announced `toolOutput` at initialize: the notification frames written to it carry each tool output cut to `chars`
     /// characters and `lines` lines. A sink that does not cut ignores it.
     fn cut_tool_output(&self, _chars: usize, _lines: usize) {}
@@ -91,6 +95,21 @@ pub trait Lane: Send + Sync {
     fn connection(&self) -> Option<ConnectionId> {
         None
     }
+
+    /// Whether the peer folds a section's patch on the value it holds ([`ConnectionSink::patch_sections`]).
+    fn folds_patches(&self) -> bool {
+        false
+    }
+
+    /// Whether a returning client on this lane is sent a snapshot once that is fewer bytes than what it missed (a phone's lane:
+    /// its link pays for every frame). Any other lane is replayed whatever the feed still holds.
+    fn prefers_snapshot(&self) -> bool {
+        false
+    }
+
+    /// The bytes of the last snapshot of the lane's window, told by a feed whose lanes may be held while the peer is away: what
+    /// the lane compares the frames the peer misses with.
+    fn snapshot_is(&self, _bytes: usize) {}
 
     /// Reserves bytes for frames: from the connection's shared event budget, or for an ordered
     /// lane from the ordered event room.

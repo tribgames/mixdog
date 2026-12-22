@@ -1,6 +1,7 @@
 // A phone carries the grant, transfer id and version returned by the core across all five download calls.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { LinkWindow } from '../../../../packages/protocol-client/src/index.ts';
 import { adapter } from './remote-protocol-files.ts';
 
 const GRANT = '00000000-0000-4000-8000-000000000001';
@@ -28,6 +29,7 @@ test('a phone redeems the returned grant, reads that transfer, finishes it, and 
   const sent = [];
   const host = {
     client: () => ({
+      bulkReads: new LinkWindow(4 * 1024 * 1024),
       async call(method, params) {
         const expected = responses[sent.length];
         assert.ok(expected, `unexpected request: ${method}`);

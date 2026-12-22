@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { LinkWindow } from '../../../../packages/protocol-client/src/index.ts';
 import { FileDownloadError, FILE_DOWNLOAD_RANGES_IN_FLIGHT } from '../shared/file-downloads.ts';
 import {
   defaultFileDownloadEnvironment,
@@ -157,6 +158,8 @@ function relay(answer, { reverse = false } = {}) {
   let rounds = 0;
   let peak = 0;
   const client = {
+    // A round trip is 200 ms of the clock the window reads.
+    bulkReads: new LinkWindow(4 * MiB, () => rounds * 200),
     call(method, params) {
       assert.equal(method, 'transfer/readRange');
       return new Promise((resolve) => {
@@ -225,7 +228,8 @@ test('a 100 MB file reaches the phone in a few dozen round trips, not one per 18
   // One 180 KiB page at a time took 573 round trips here (0.2 s each: about 115 s).
   const ranges = Math.ceil(size / MiB);
   assert.ok(
-    net.rounds() <= Math.ceil(ranges / FILE_DOWNLOAD_RANGES_IN_FLIGHT) + 2,
+    // The window opens to the four ranges over the first few.
+    net.rounds() <= Math.ceil(ranges / FILE_DOWNLOAD_RANGES_IN_FLIGHT) + 6,
     `${net.rounds()} round trips for ${ranges} ranges`
   );
   // Bounded: at most this many 180 KiB pages are out at once, whatever the size.

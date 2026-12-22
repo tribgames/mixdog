@@ -1,6 +1,6 @@
 import { requiredProjectRecoveryRequest } from '../shared/project-recovery';
 import { requiredString } from '../shared/remote-arguments';
-import { concat, rangeBytes, readRangesAhead } from './remote-file-range';
+import { concat, rangeBytes } from './remote-file-range';
 import { rpc } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 
@@ -106,42 +106,42 @@ async function readStoredImage(host: PhoneProtocolHost, ref: string): Promise<st
       if (reason === 'blobNotFound' || reason === 'blobCorrupt') return null;
       throw error;
     }
-    if (!page) break;
     bytes += page;
     if (bytes.length > THUMBNAIL_MAX_BYTES) return null;
+    if (page.length < PAGE_BYTES) break;
   }
   const mime = imageMime(bytes);
   return mime ? `data:${mime};base64,${btoa(bytes)}` : null;
 }
 
 /** `readLocalFileAbs` (local-files.ts): the core checks the file as Node did and holds it open; its bytes come several ranges at a time
- *  from that one open file (`readRangesAhead`), joined in order, so the join is one version of it. */
+ *  from that one open file, joined in order, so the join is one version of it. */
 async function readLocalFile(host: PhoneProtocolHost, path: unknown): Promise<unknown> {
   const { transferId, version, ...file } = (await rpc(host, 'projectFs/readLocal', {
     path: localPath(path),
     paged: true,
   })) as { transferId: string; version: string; size: number };
   try {
-    const pages: Array<string | Uint8Array> = [];
-    await readRangesAhead(
-      0,
-      file.size,
-      LOCAL_PAGE_BYTES,
-      async (offset, length) =>
-        (
-          (await rpc(host, 'transfer/readRange', { transferId, version, offset, length })) as {
-            data: string | Uint8Array;
-          }
-        ).data,
-      (data, offset) => {
-        pages[offset / LOCAL_PAGE_BYTES] = data;
-        return true;
-      }
-    );
+    const pages = file.size
+      ? await host.client().bulkReads.pages(
+          0,
+          file.size,
+          LOCAL_PAGE_BYTES,
+          async (offset, length) => {
+            const page = (await rpc(host, 'transfer/readRange', { transferId, version, offset, length })) as {
+              data: string | Uint8Array;
+            };
+            host.transferProgress?.();
+            return page;
+          },
+          { signal: host.signal }
+        )
+      : [];
+    const parts = pages.map((page) => page.data);
     // Base64 pages join as base64; raw pages (a binary-record session) join as bytes.
     return {
       ...file,
-      data: pages.every((page) => typeof page === 'string') ? pages.join('') : concat(pages.map(rangeBytes)),
+      data: parts.every((part) => typeof part === 'string') ? parts.join('') : concat(parts.map(rangeBytes)),
     };
   } finally {
     await rpc(host, 'transfer/endRead', { transferId }).catch(() => undefined);

@@ -135,7 +135,8 @@ type TerminalOutput = { id: string; data: string; reset?: true; replayGrids?: un
 const frameTerminal = (params: unknown): TerminalId | undefined =>
   terminalOf((params as { terminal?: unknown } | null)?.terminal);
 
-/** Restores every held tab, including a parked view with no mounted pane. Its output listener survives the park. */
+/** Restores every held tab after a gap: those a view of the page reads, a parked view with no mounted pane included (its output listener
+ *  survives the park). A tab no view reads is let go (`release`): the answer that opens it again brings its screen. */
 export function followTerminalOutput(
   read: (id: string) => Promise<unknown>,
   emit: (event: TerminalOutput) => void,
@@ -146,6 +147,8 @@ export function followTerminalOutput(
    *  started): that says nothing of any tab, and the list read before it is not kept in its place. */
   let list: Map<string, ListedTab> | undefined;
   const output = createTerminalOutputDecoder();
+  /** The gaps so far: the replay of an answer asked for before the last one may lack output that gap lost. */
+  let gaps = 0;
   const publish = (params: unknown, cut?: TerminalReplayCut) => {
     const event = output.text(params, cut);
     if (event.data) emit(event);
@@ -163,6 +166,16 @@ export function followTerminalOutput(
         : !held.cut || typeof outputStream !== 'string' || held.cut.stream === outputStream;
     if (own) forget(id);
   };
+  /** The tab goes on from the replay an attach answered; `redraw`: the views it has start over from it. */
+  const startFrom = (id: string, tab: HeldTab, reply: unknown, redraw: boolean): void => {
+    const cut = terminalReplayCut(reply);
+    if (!cut) return;
+    output.end(id);
+    tab.terminal.cut = cut;
+    if (!redraw) return;
+    const { replay, replayGrids } = terminalReply(reply);
+    emit({ id, data: replay, reset: true, ...(replayGrids !== undefined ? { replayGrids } : {}) });
+  };
   const recover = (id: string, tab: HeldTab): void => {
     clearTimeout(tab.retry);
     const recovery = { frames: tab.recovery?.frames ?? [] };
@@ -177,13 +190,7 @@ export function followTerminalOutput(
         // passes only that terminal's frames.
         if (!follow(id, tab, terminalOf((reply as { terminal?: unknown }).terminal))) return recover(id, tab);
         if (tabs.get(id) !== tab) return;
-        const cut = terminalReplayCut(reply);
-        if (cut) {
-          output.end(id);
-          tab.terminal.cut = cut;
-          const { replay, replayGrids } = terminalReply(reply);
-          emit({ id, data: replay, reset: true, ...(replayGrids !== undefined ? { replayGrids } : {}) });
-        }
+        startFrom(id, tab, reply, true);
         for (const frame of recovery.frames) {
           if (!('params' in frame)) ended(id, tab, frame.exit);
           else if (follow(id, tab, frameTerminal(frame.params))) publish(frame.params, tab.terminal.cut);
@@ -235,16 +242,30 @@ export function followTerminalOutput(
     return true;
   };
   return {
-    hold(id: string, terminal?: unknown) {
+    /** The `reply` that opened the tab (an ensure's or an attach's), asked for when `gaps()` was `asked`. The view that asked draws its
+     *  replay itself; one that already read the tab goes on from it too, or the cut would lose it output still on its way. */
+    hold(id: string, terminal?: unknown, reply?: unknown, asked = gaps) {
       if (!id) return;
       let tab = tabs.get(id);
+      const opened = !tab;
       if (!tab) {
         tab = { terminal: {} };
         tabs.set(id, tab);
       }
-      follow(id, tab, terminalOf(terminal));
+      if (!follow(id, tab, terminalOf(terminal)) || tabs.get(id) !== tab || tab.recovery) return;
+      if (asked !== gaps) recover(id, tab);
+      else startFrom(id, tab, reply, !opened);
     },
+    gaps: () => gaps,
     forget,
+    /** No view of the page reads the tab any more. */
+    release(id: string) {
+      const tab = tabs.get(id);
+      if (!tab) return;
+      clearTimeout(tab.retry);
+      tabs.delete(id);
+      if (tab.recovery) output.end(id);
+    },
     /** The `terminalTabs` section the store holds now; a row with `tab: false` is a size claim on an id with no tab. */
     listed(section: unknown) {
       list = Array.isArray(section)
@@ -255,6 +276,8 @@ export function followTerminalOutput(
       for (const [id, tab] of tabs) judge(id, tab);
     },
     gap() {
+      gaps += 1;
+      output.keep(tabs);
       for (const [id, tab] of tabs) {
         tab.recovery = { frames: [] };
         recover(id, tab);
@@ -323,13 +346,13 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
     },
     () => client.status.state === 'ready'
   );
-  const remember = (reply: unknown): void => {
+  const remember = (reply: unknown, asked?: number): void => {
     const info = reply as { client?: unknown; id?: unknown; terminal?: unknown } | null;
     const client = info?.client;
     if (typeof client === 'string') connection = client;
-    if (typeof info?.id === 'string') output.hold(info.id, info.terminal);
+    if (typeof info?.id === 'string') output.hold(info.id, info.terminal, reply, asked);
   };
-  remembered.set(ctx, { remember, forget: output.forget });
+  remembered.set(ctx, { remember, forget: output.forget, release: output.release, gaps: output.gaps });
   readActivity();
   readTabs();
 
@@ -370,7 +393,19 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
 }
 
 /** The ensure/attach replies name the asking connection; the size-owner events say whose claim it is by that name. */
-const remembered = new WeakMap<object, { remember(reply: unknown): void; forget(id: string): void }>();
+const remembered = new WeakMap<
+  object,
+  {
+    remember(reply: unknown, asked?: number): void;
+    forget(id: string): void;
+    release(id: string): void;
+    gaps(): number;
+  }
+>();
+
+/** `termDetach`: the last view of the tab is gone. It takes no turn in the call queue: a call for the tab still out is a later view's,
+ *  or one whose view, gone too, detaches again once it is answered. */
+export const detachTerminal = (ctx: object, id: string): void => remembered.get(ctx)?.release(id);
 
 export const adapter: PhoneProtocolAdapter = {
   group: 'terminal',
@@ -381,17 +416,19 @@ export const adapter: PhoneProtocolAdapter = {
     termEnsure: async ([id, cwd, shell, size], host) => {
       const { method, params } = terminalEnsureRequest(id, cwd, shell, size);
       const held = remembered.get(host.ctx);
+      const asked = held?.gaps();
       const reply = await rpc(host.client(), method, params);
-      if (held === remembered.get(host.ctx)) held?.remember(reply);
+      if (held === remembered.get(host.ctx)) held?.remember(reply, asked);
       // Which terminal it is, is the adapter's own: Node's answer carries none.
       const { terminal: _terminal, ...answer } = reply;
       return terminalReply(answer);
     },
     termAttach: async ([id], host) => {
       const held = remembered.get(host.ctx);
+      const asked = held?.gaps();
       const reply = await rpc(host.client(), 'terminal/attach', { tabId: requiredString(id, 'terminal id', 128) });
       if (reply == null) return null;
-      if (held === remembered.get(host.ctx)) held?.remember(reply);
+      if (held === remembered.get(host.ctx)) held?.remember(reply, asked);
       // The output subscription and which terminal it is are the adapter's own: Node's answer carries neither.
       const { subscription: _subscription, replayCut: _replayCut, terminal: _terminal, ...answer } = reply;
       return terminalReply(answer);

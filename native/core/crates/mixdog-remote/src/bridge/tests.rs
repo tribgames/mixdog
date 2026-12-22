@@ -9,7 +9,8 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use mixdog_app_protocol::limits::{CloseCode, Limits};
 use mixdog_app_server_transport::ConnectionHub;
-use mixdog_core_api::sink::ConnectionSink;
+use mixdog_core_api::ids::SubscriptionId;
+use mixdog_core_api::sink::{ConnectionSink, LaneRecovery, Reservation};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -200,6 +201,49 @@ async fn an_away_phones_core_connection_is_read_on_through_the_window() {
     sink.send_control(answer(4)).expect("queued");
     tokio::time::timeout(tick, handed.wait_for(|handed| *handed == 4)).await.expect("the transfer goes on").expect("open");
     assert!(!sink.is_closed() && *closed.borrow() == 0, "over the same connection");
+}
+
+struct NoRecovery;
+
+impl LaneRecovery for NoRecovery {
+    fn recover(&self, _: SubscriptionId, _: Reservation) {}
+}
+
+/// The core connection of a phone is told that its phone is away and back: a thread's frames stay in the core meanwhile, answers are
+/// read on, and the frames follow at the phone's return. A phone that left while the dial was still out counts the same.
+#[tokio::test(start_paused = true)]
+async fn an_away_phones_threads_wait_in_the_core_until_its_return() {
+    mixdog_rt::testing::tokens();
+    for left_before_the_dial in [false, true] {
+        let hub = ConnectionHub::new(Limits::default()).expect("valid limits");
+        let Rig { bridge, accepted, mut dialed, mut handed, closed: _closed, gone: _gone, back: _back } = rig(&hub);
+        let generation = bridge.client_open("p1");
+        if left_before_the_dial {
+            bridge.set_away("p1", generation, true);
+        }
+        dialed.wait_for(|dialed| *dialed == 1).await.expect("dialed");
+        while !bridge.core_live("p1", generation) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        if !left_before_the_dial {
+            bridge.set_away("p1", generation, true);
+        }
+        let sink = accepted.lock().unwrap()[0].sink.clone();
+        let (thread, release) = sink.open_lane(SubscriptionId::from("t"), Arc::new(NoRecovery)).expect("open");
+        thread.snapshot_is(1_000);
+        sink.send_control_release(Bytes::from_static(b"{}"), release).expect("queued");
+        handed.wait_for(|handed| *handed == 1).await.expect("the answer is read on");
+
+        let frame = Bytes::from_static(br#"{"method":"item/completed"}"#);
+        let missed = frame.len() as u64;
+        thread.push(thread.try_reserve(frame.len()).expect("room"), frame);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(*handed.borrow(), 1, "left_before_the_dial={left_before_the_dial}: the thread waits in the core");
+        assert_eq!((bridge.queued_bytes("p1", generation), bridge.held_bytes("p1", generation)), (0, missed), "counted as held for the phone");
+        bridge.set_away("p1", generation, false);
+        handed.wait_for(|handed| *handed == 2).await.expect("it follows at the return");
+        assert_eq!(bridge.held_bytes("p1", generation), 0);
+    }
 }
 
 /// When a frame for an away phone still finds no room (frames it was handed before it went away fill it), the bridge would stop
@@ -532,6 +576,32 @@ async fn a_resumed_session_shows_the_phone_what_an_uninterrupted_one_shows() {
     let resumed = phone_sees(true).await;
     assert_eq!(resumed[0]["type"], "e2ee-ready");
     assert_eq!(resumed[1..], uninterrupted[1..], "the resumed session shows the same messages, once each, in order");
+}
+
+/// A session with nothing to time rests between its pings, two seconds apart, instead of waking every 25 ms.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_session_is_not_woken_between_its_pings() {
+    mixdog_rt::testing::tokens();
+    let identity = ServerIdentity::generate();
+    let challenge = Challenge::create(&["binaryFrames", "transportWebrtc", "mediaE2ee"]);
+    let options = ClientHandshakeOptions { transport: true, ..Default::default() };
+    let (hello, channel) = create_client_handshake(&identity.pairing(), &challenge, options).unwrap();
+    let pc = accept_client_hello(&identity, &challenge, &hello).unwrap();
+    let ready = json!({ "type": "e2ee-ready", "version": 1, "transcript": pc.handshake_confirmation().unwrap() });
+    let written = Arc::new(Written { messages: Mutex::new(Vec::new()), changed: watch::channel(0).0 });
+    let mut changes = written.changed.subscribe();
+    let session = TransportSession::open(Arc::new(RelayEnv(written.clone())), "p1", "cred-1".to_owned(), challenge.challenge(), pc);
+    session.send(&ready.to_string(), false).await.unwrap();
+    let mut phone = Phone { channel, receiver: Receiver::new(), taken: 0, seen: Vec::new() };
+    until(&mut changes, || parts_of(&written, 1).0.len() == 1).await;
+    phone.take(&written, None);
+    session.receive_relay(&phone.resume_ack());
+
+    let before = session.ticker_wakes();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let woke = session.ticker_wakes() - before;
+    assert!(woke <= 3, "woken {woke} times in 500 ms");
+    session.close(EndReason::SessionEnded);
 }
 
 /// A phone sink whose hand-over completes only once `open` is set, as a session busy taking the frame before it.

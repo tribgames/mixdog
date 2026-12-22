@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use super::*;
-use crate::bridge::{DialError, UpEvent, Upstream};
+use crate::bridge::{AwayCore, DialError, UpEvent, Upstream};
 use crate::clients::table::{AUTH_FAILED, DEVICE_KEY_REQUIRED, DEVICE_KEY_TAKEN};
 use crate::e2ee::{
     Challenge, Channel, ClaimKeyPair, ClientHandshakeOptions, E2eeError, OpenedApproval, PairingMaterial, RESUME_REFUSED_TYPE, Wire, create_client_handshake,
@@ -146,16 +146,27 @@ impl Dialer for ScriptedCore {
 
 /// A core whose every connection the test drives as [`ScriptedCore`]'s, counting the events the bridge read of them all: each dial
 /// hands the test what that connection reads and its end; with `signalled` the connection tells that end apart from what it delivers,
-/// as the in-process one does (`Upstream::end_signal`), without it it does not, as a WebSocket does not.
+/// as the in-process one does (`Upstream::end_signal`), without it it does not, as a WebSocket does not. `waiting`: the bytes each
+/// says it holds back for an away phone.
 struct EndingCore {
     dialed: mpsc::UnboundedSender<(mpsc::UnboundedSender<UpEvent>, CancellationToken)>,
     signalled: bool,
     read: Arc<AtomicUsize>,
+    waiting: u64,
 }
 struct Ending {
     events: mpsc::UnboundedReceiver<UpEvent>,
     end: Option<CancellationToken>,
     read: Arc<AtomicUsize>,
+    waiting: u64,
+}
+struct Waiting(u64);
+
+impl AwayCore for Waiting {
+    fn set_away(&self, _: bool) {}
+    fn waiting_bytes(&self) -> u64 {
+        self.0
+    }
 }
 
 #[async_trait]
@@ -172,6 +183,9 @@ impl Upstream for Ending {
     fn end_signal(&self) -> Option<CancellationToken> {
         self.end.clone()
     }
+    fn away_core(&self) -> Option<Arc<dyn AwayCore>> {
+        Some(Arc::new(Waiting(self.waiting)))
+    }
 }
 
 #[async_trait]
@@ -180,7 +194,7 @@ impl Dialer for EndingCore {
         let (script, events) = mpsc::unbounded_channel();
         let end = CancellationToken::new();
         let _ = self.dialed.send((script, end.clone()));
-        Ok(Box::new(Ending { events, end: self.signalled.then_some(end), read: self.read.clone() }))
+        Ok(Box::new(Ending { events, end: self.signalled.then_some(end), read: self.read.clone(), waiting: self.waiting }))
     }
 }
 
@@ -850,7 +864,7 @@ async fn a_kept_session_sleeps_until_it_is_taken_up() {
     assert!(Arc::ptr_eq(&resumed, &kept) && !resumed.relay_parked());
     let attached = resumed.ticker_wakes();
     let ticking = async {
-        while resumed.ticker_wakes() < attached + 3 {
+        while resumed.ticker_wakes() == attached {
             mixdog_rt::time::sleep(Duration::from_millis(5)).await;
         }
     };
@@ -1391,7 +1405,7 @@ async fn a_kept_session_reads_its_core_connection_on_until_it_ends() {
         let mut relay = Relay::start(true).await;
         let (dialed, mut connections) = mpsc::unbounded_channel();
         let read = Arc::new(AtomicUsize::new(0));
-        let core = Arc::new(EndingCore { dialed, signalled, read: read.clone() });
+        let core = Arc::new(EndingCore { dialed, signalled, read: read.clone(), waiting: 0 });
         let runtime = runtime_over(dir.path(), relay.port, Arc::new(Quiet), crate::DEVICE_KEYS, core).await;
         let device = relay.leg().await;
         let pairing = runtime.inner.live().unwrap().identity.pairing();
@@ -1443,9 +1457,9 @@ async fn a_kept_session_reads_its_core_connection_on_until_it_ends() {
     }
 }
 
-/// What a kept session and its bridge hold for the phone.
+/// What a kept session, its bridge and its core hold for the phone.
 fn held_for(runtime: &RemoteRuntime, key: &str, generation: u64, session: &crate::transport::session::TransportSession) -> u64 {
-    session.held_bytes() as u64 + runtime.inner.bridge.queued_bytes(key, generation)
+    session.held_bytes() as u64 + runtime.inner.bridge.held_bytes(key, generation)
 }
 
 /// The shared budget is weighed at each frame's hand-over to a kept session, not only when the session is kept, with each frame
@@ -1458,7 +1472,7 @@ async fn a_kept_session_that_grows_past_the_shared_budget_is_closed_when_the_fra
     let mut relay = Relay::start(true).await;
     let (dialed, mut connections) = mpsc::unbounded_channel();
     let read = Arc::new(AtomicUsize::new(0));
-    let core = Arc::new(EndingCore { dialed, signalled: true, read: read.clone() });
+    let core = Arc::new(EndingCore { dialed, signalled: true, read: read.clone(), waiting: 0 });
     let runtime = runtime_over(dir.path(), relay.port, Arc::new(Quiet), crate::DEVICE_KEYS, core).await;
     let device = relay.leg().await;
     let pairing = runtime.inner.live().unwrap().identity.pairing();
@@ -1496,6 +1510,38 @@ async fn a_kept_session_that_grows_past_the_shared_budget_is_closed_when_the_fra
     assert!(session.is_closed(), "its transport session ended");
     let answer = relay.ask(&device, "p2", &resume_message(phone.resume_key().unwrap(), &session_id, challenge.challenge())).await;
     assert_eq!(answer["type"], RESUME_REFUSED_TYPE, "{answer}");
+    runtime.close().await;
+}
+
+/// What the core holds back for the away phone counts toward the shared budget: with one byte waiting there, the frame that a session
+/// was admitted with above, exactly at the budget, closes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_session_is_weighed_with_what_its_core_holds_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(true).await;
+    let (dialed, mut connections) = mpsc::unbounded_channel();
+    let core = Arc::new(EndingCore { dialed, signalled: true, read: Arc::default(), waiting: 1 });
+    let runtime = runtime_over(dir.path(), relay.port, Arc::new(Quiet), crate::DEVICE_KEYS, core).await;
+    let device = relay.leg().await;
+    let pairing = runtime.inner.live().unwrap().identity.pairing();
+    relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
+    bridged(&runtime, "p1").await;
+    let (core, _end) = mixdog_rt::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("the phone was bridged").unwrap();
+    let (_, generation, session) = carried(&runtime, "p1").expect("a transport session");
+    relay.leave(&device, "p1");
+    relay.open(&device, "p2", CRED).await;
+    assert!(runtime.inner.state().table.kept("p1", generation) && session.relay_parked(), "kept");
+
+    let approval = r#"{"jsonrpc":"2.0","id":"approval-1","method":"approval/request","params":{"threadId":"t1","tool":"shell"}}"#;
+    runtime.inner.state().parked_budget = (session.held_bytes() + approval.len()) as u64;
+    core.send(UpEvent::Frame(Frame::Text(approval.to_owned()))).unwrap();
+    let gone = async {
+        while runtime.inner.state().table.contains("p1") {
+            mixdog_rt::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    mixdog_rt::time::timeout(Duration::from_secs(10), gone).await.expect("closed: the core holds the byte that is too many");
+    assert!(session.is_closed(), "its transport session ended");
     runtime.close().await;
 }
 

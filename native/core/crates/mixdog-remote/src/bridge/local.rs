@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_app_server_transport::relay::{RelayEndpoint, RelayOut, open_relay};
-use mixdog_app_server_transport::{AcceptedConnection, ConnectionHub};
+use mixdog_app_server_transport::{AcceptedConnection, ConnectionHub, ConnectionWriter};
 use tokio_util::sync::CancellationToken;
 
-use super::{DialError, Dialer, Frame, UpEvent, Upstream};
+use super::{AwayCore, DialError, Dialer, Frame, UpEvent, Upstream};
 use crate::registry::DeviceRegistry;
 
 /// Hands an accepted connection to the server that drives it.
@@ -92,5 +92,19 @@ impl Upstream for LocalUpstream {
     /// The connection's writer, cancelled as soon as the connection starts closing for any reason, ahead of what it still writes.
     fn end_signal(&self) -> Option<CancellationToken> {
         self.endpoint.as_ref().map(|endpoint| endpoint.connection().closed())
+    }
+
+    fn away_core(&self) -> Option<Arc<dyn AwayCore>> {
+        Some(Arc::new(self.endpoint.as_ref()?.connection().clone()))
+    }
+}
+
+impl AwayCore for ConnectionWriter {
+    fn set_away(&self, away: bool) {
+        Self::set_away(self, away);
+    }
+
+    fn waiting_bytes(&self) -> u64 {
+        Self::waiting_bytes(self) as u64
     }
 }

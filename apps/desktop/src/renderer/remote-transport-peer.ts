@@ -4,6 +4,7 @@ import {
   type RelayE2EEChannel,
   type RelayE2EEControlLane,
 } from '../shared/remote-e2ee';
+import { plaintextShrinks } from '../shared/remote-e2ee-compression';
 import {
   REMOTE_TRANSPORT_MAX_DETAIL_CHARS,
   REMOTE_TRANSPORT_BUFFER_HIGH_BYTES,
@@ -180,8 +181,9 @@ export interface RemoteTransportPeerOptions {
   /** One whole application message, in the order the messages completed: on a
    *  binary-record session a one-record message may complete while a large one
    *  sent before it is still arriving. The first one of a session must be
-   *  `e2ee-ready`; the caller confirms it and then calls `confirm()`. */
-  deliver(payload: unknown): void;
+   *  `e2ee-ready`; the caller confirms it and then calls `confirm()`. `bytes`:
+   *  what its records took on the wire. */
+  deliver(payload: unknown, bytes: number): void;
   /** One media frame of a binary-record session (`REMOTE_TRANSPORT_MEDIA_TAG`), for the media adapter's stream `id`; it
    *  stands for a `transport-media` `chunk` that `deliver` would have carried. Dropped when absent. */
   deliverMedia?(id: string, frame: Uint8Array): void;
@@ -236,8 +238,11 @@ export interface RemoteTransportPeer {
   sendPromptly(payload: unknown): Promise<boolean>;
   /** Sends like `send`; resolves at admission (sealed, pushed) with the promise of DEPARTURE: it resolves once every record of the
    *  message was handed to a carrier and that carrier reports nothing of its app traffic still buffered (a local fact, never the far
-   *  end's acknowledgement), and rejects when the session or that carrier ended first. Admission alone is not departure. */
-  sendDeparting(payload: unknown): Promise<{ readonly departed: Promise<void> }>;
+   *  end's acknowledgement), and rejects when the session or that carrier ended first. Admission alone is not departure. `bytes`:
+   *  what its sealed records take on the wire. */
+  sendDeparting(payload: unknown): Promise<{ readonly departed: Promise<void>; readonly bytes: number }>;
+  /** What carries new sends at the moment: another value once the path changed or started over. */
+  link(): string;
   /** The page went hidden: no timer runs from here until `wake`. */
   hidden(): void;
   /** Visible again (`visibilitychange`, `pageshow`, `resume`, `online`):
@@ -404,8 +409,8 @@ const createPingBook = () => {
   };
 };
 
-/** One opened record: a legacy session's parsed payload, or a binary-record session's plaintext. */
-type Opened = { value: unknown } | { record: Uint8Array };
+/** One opened record: a legacy session's parsed payload, or a binary-record session's plaintext; `bytes` is its box's size. */
+type Opened = ({ value: unknown } | { record: Uint8Array }) & { readonly bytes: number };
 
 /** Everything the parts of one peer share: the collaborators, the paths and the mutable session state. */
 interface PeerState {
@@ -440,6 +445,8 @@ interface PeerState {
   fragmentId: number;
   /** An opened payload the process pool could not take yet (`wait`). */
   held: Opened | null;
+  /** The box bytes of the large message still assembling. */
+  partialBytes: number;
   ackPending: boolean;
   hiddenSeen: boolean;
   /** Since this wake, nothing is proven until a wake ping is answered: record
@@ -500,6 +507,7 @@ const createPeerState = (options: RemoteTransportPeerOptions): PeerState => {
     sending: Promise.resolve(),
     fragmentId: 0,
     held: null,
+    partialBytes: 0,
     ackPending: false,
     hiddenSeen: false,
     wakeAt: null,
@@ -1108,23 +1116,33 @@ const onControl = async (s: PeerState, box: Uint8Array, carrier: RemoteTransport
   }
 };
 
+/** The box bytes of a large message once `bytes` more complete it. */
+const assembledBytes = (s: PeerState, bytes: number): number => {
+  const whole = s.partialBytes + bytes;
+  s.partialBytes = 0;
+  return whole;
+};
+
 const offerPayload = (s: PeerState, opened: Opened, now: number): void => {
+  const { bytes } = opened;
   if ('value' in opened) {
     const result = s.assembler.accept(opened.value, now);
     if (result.state === 'wait') s.held = opened;
-    else if (result.state === 'complete') s.options.deliver(result.payload);
+    else if (result.state === 'partial') s.partialBytes += bytes;
+    else s.options.deliver(result.payload, assembledBytes(s, bytes));
     return;
   }
   const record = opened.record;
   if (record[0] === REMOTE_TRANSPORT_PART_TAG) {
     const result = s.parts.accept(record, now);
     if (result.state === 'wait') s.held = opened;
-    else if (result.state === 'complete') s.options.deliver(readRemoteTransportMessage(result.bytes));
+    else if (result.state === 'partial') s.partialBytes += bytes;
+    else s.options.deliver(readRemoteTransportMessage(result.bytes), assembledBytes(s, bytes));
     return;
   }
   const media = readRemoteTransportMediaRecord(record);
   if (media) s.options.deliverMedia?.(media.id, media.frame);
-  else s.options.deliver(readRemoteTransportMessage(record));
+  else s.options.deliver(readRemoteTransportMessage(record), bytes);
 };
 
 const pump = async (s: PeerState, carrier: RemoteTransportCarrierId): Promise<void> => {
@@ -1132,10 +1150,11 @@ const pump = async (s: PeerState, carrier: RemoteTransportCarrierId): Promise<vo
     const next = s.receiver.next();
     if (!next) return;
     let opened: Opened;
+    const bytes = next.box.byteLength;
     try {
       opened = s.binary
-        ? { record: await s.channel.decryptRecord(next.box) }
-        : { value: await s.channel.decryptJson(next.box) };
+        ? { record: await s.channel.decryptRecord(next.box), bytes }
+        : { value: await s.channel.decryptJson(next.box), bytes };
     } catch {
       // Failed authentication: that copy goes; `repairDue` asks again.
       s.receiver.discard(next.sequence);
@@ -1264,7 +1283,7 @@ const admit = async (
   s: PeerState,
   records: () => unknown[],
   sendOptions: RemoteTransportSendOptions,
-  claim?: (sequence: number) => void,
+  claim?: (sequence: number, bytes: number) => void,
   deflate = true
 ): Promise<number | null> => {
   if (s.ended) throw new Error('Relay transport session ended.');
@@ -1283,7 +1302,10 @@ const admit = async (
       if (s.ended) throw new Error('Relay transport session ended.');
     }
     const packed = s.binary
-      ? await packRelayE2EEPlaintext(parts[index] as Uint8Array, s.channel.compressionEnabled && deflate)
+      ? await packRelayE2EEPlaintext(
+          parts[index] as Uint8Array,
+          s.channel.compressionEnabled && (deflate || (await plaintextShrinks(parts[index] as Uint8Array)))
+        )
       : null;
     if (s.ended) throw new Error('Relay transport session ended.');
     const now = s.clock();
@@ -1297,7 +1319,7 @@ const admit = async (
     }
     if (s.ended) throw new Error('Relay transport session ended.');
     last = s.sender.push(box, admission());
-    claim?.(last);
+    claim?.(last, box.byteLength);
     s.current.monitor.outstanding(outstanding(s), now);
     flush(s);
   }
@@ -1317,7 +1339,7 @@ const enqueue = (
   s: PeerState,
   payload: unknown,
   sendOptions: RemoteTransportSendOptions,
-  claim?: (sequence: number) => void
+  claim?: (sequence: number, bytes: number) => void
 ): Promise<number | null> => {
   if (!s.binary) {
     return chain(s, () =>
@@ -1341,17 +1363,19 @@ const enqueue = (
   return chain(s, () => admit(s, () => prepared.records, sendOptions, claim, prepared.deflate));
 };
 
-const sendDeparting = async (s: PeerState, payload: unknown): Promise<{ departed: Promise<void> }> => {
+const sendDeparting = async (s: PeerState, payload: unknown): Promise<{ departed: Promise<void>; bytes: number }> => {
   // Every fragment is claimed as it is pushed, before it can be handed: each leaves on whichever carrier took it.
   const fragments: Array<Promise<void>> = [];
-  await enqueue(s, payload, {}, (sequence) => {
+  let bytes = 0;
+  await enqueue(s, payload, {}, (sequence, sealed) => {
+    bytes += sealed;
     const left = departure(s, sequence);
     left.catch(() => {});
     fragments.push(left);
   });
   const departed = Promise.all(fragments).then(() => undefined);
   departed.catch(() => {});
-  return { departed };
+  return { departed, bytes };
 };
 
 const sendPromptly = (s: PeerState, payload: unknown): Promise<boolean> => {
@@ -1535,6 +1559,7 @@ export function createRemoteTransportPeer(options: RemoteTransportPeerOptions): 
     suspend: () => suspend(s),
     park: (tell) => park(s, tell),
     resumeRelay: () => resumeRelay(s),
+    link: () => `${s.current.carrier} ${s.current.epoch}`,
     settled: () => settled(s),
     close: () => closeSession(s),
     diagnostics: () => diagnostics(s),

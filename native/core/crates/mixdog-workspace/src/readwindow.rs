@@ -21,6 +21,8 @@ struct Held {
     meta: Value,
     content: String,
     total: usize,
+    /// The code points not served yet.
+    left: usize,
     /// Where the window that follows the last one served starts: code point, and its byte offset in `content`.
     cursor: (usize, usize),
 }
@@ -67,7 +69,7 @@ fn window(content: &str, start_byte: usize, max: usize) -> (&str, usize) {
 
 impl ReadWindows {
     /// The first window of a read: `answer` is the file's whole reply, read once. When text remains, the read is held and the answer
-    /// carries `readId` with `nextChar`.
+    /// carries `readId` with `nextChar`, and `totalChars`: a caller that knows the end can ask for several windows at once.
     pub fn begin(&self, first: &FirstWindow<'_>, mut answer: Value, max: usize) -> Value {
         // Held to the push: a close cannot come between the check and the registration.
         let reading = self.reading.lock().expect("read windows");
@@ -81,12 +83,13 @@ impl ReadWindows {
             return answer;
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let mut meta = answer.clone();
+        meta.as_object_mut().expect("a file's reply is an object").remove("content");
         answer["nextChar"] = json!(max);
         answer["readId"] = json!(id);
-        let mut meta = answer.clone();
-        meta.as_object_mut().expect("a file's reply is an object").retain(|key, _| key != "nextChar" && key != "readId" && key != "content");
+        answer["totalChars"] = json!(total);
         let mut held = self.held.lock().expect("read windows");
-        held.push_back(Held { id, owner: first.owner.clone(), meta, content, total, cursor: (max, next_byte) });
+        held.push_back(Held { id, owner: first.owner.clone(), meta, content, total, left: total - max, cursor: (max, next_byte) });
         while held.len() > MAX_OPEN_READS {
             held.pop_front();
         }
@@ -109,7 +112,7 @@ impl ReadWindows {
         FirstWindow { windows: self, owner: owner.to_owned() }
     }
 
-    /// The window of a held read from code point `from`; the read is released with its last window.
+    /// The window of a held read from code point `from`; the read is released once all of its text was served, whichever window came last.
     pub fn next(&self, owner: &str, id: &str, from: usize, max: usize) -> WsResult<Value> {
         let mut held = self.held.lock().expect("read windows");
         let at = held
@@ -128,8 +131,11 @@ impl ReadWindows {
         if next < read.total {
             answer["nextChar"] = json!(next);
             answer["readId"] = json!(read.id);
+            answer["totalChars"] = json!(read.total);
             read.cursor = (next, next_byte);
-        } else {
+        }
+        read.left = read.left.saturating_sub(max.min(read.total - from));
+        if read.left == 0 {
             held.remove(at);
         }
         Ok(answer)
@@ -165,8 +171,24 @@ mod tests {
         let (joined, answers) = drain(&windows, first, 5);
         assert_eq!(joined, text);
         assert!(answers.iter().all(|a| a["mtimeMs"] == 7.0 && a["encoding"] == "utf8"));
-        assert!(answers.last().unwrap().get("nextChar").is_none() && answers.last().unwrap().get("readId").is_none());
+        let (last, before) = answers.split_last().unwrap();
+        assert!(["nextChar", "readId", "totalChars"].iter().all(|key| last.get(key).is_none()));
+        assert!(before.iter().all(|a| a["totalChars"] == text.chars().count()), "every window before the last names the end");
         assert!(windows.held.lock().unwrap().is_empty(), "the last window releases the read");
+    }
+
+    #[test]
+    fn windows_served_in_any_order_join_and_the_last_served_releases_the_read() {
+        let windows = ReadWindows::default();
+        let text = "가나다라마바사 abc\u{1F600}def";
+        let first = windows.begin(&windows.first_window("c1"), reply(text, 7.0), 4);
+        let id = first["readId"].as_str().unwrap();
+        let piece = |from| windows.next("c1", id, from, 4).unwrap()["content"].as_str().unwrap().to_owned();
+        let (last, third) = (piece(12), piece(8));
+        assert_eq!(windows.held.lock().unwrap().len(), 1, "a window is still to be served");
+        let second = piece(4);
+        assert_eq!([first["content"].as_str().unwrap(), &second, &third, &last].concat(), text);
+        assert!(windows.held.lock().unwrap().is_empty());
     }
 
     #[test]

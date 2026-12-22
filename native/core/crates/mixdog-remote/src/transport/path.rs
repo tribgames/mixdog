@@ -115,6 +115,11 @@ impl PathMonitor {
         MAX_IDLE_TIMEOUT_MS.max(3.0 * self.pto_ms())
     }
 
+    /// When [`Self::stalled`] calls the path silent if nothing more arrives on it.
+    pub fn silent_at(&self) -> u64 {
+        (self.last_inbound as f64 + self.idle_timeout_ms()).ceil() as u64
+    }
+
     pub fn stalled(&mut self, now: u64, outstanding_bytes: usize) -> Option<Stall> {
         self.outstanding(outstanding_bytes, now);
         if now.saturating_sub(self.last_inbound) as f64 >= self.idle_timeout_ms() {

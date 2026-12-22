@@ -41,12 +41,13 @@ import type {
   SentClaim,
   StreamPosition,
 } from './api.ts';
-import type { FeedHeadsResponse, OpStatusEntry } from '@mixdog/protocol';
+import type { FeedHeadsResponse, OpStatusEntry, SectionPatch } from '@mixdog/protocol';
 import { DEFAULT_LADDER, WIRE } from './api.ts';
 import { isKnownNotification, isOfferedRequest, isScopedMethod, isSectionMethod, methodInfo } from './method-table.ts';
 import { createLinkLog } from './link-log.mjs';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './request-limits.ts';
 import { LinkHealth } from './health.ts';
+import { LinkWindow } from './link-window.ts';
 import { formatClientFailureText, setClientFailureText } from './failure-text.ts';
 import { isObj } from './obj.ts';
 import { releaseTranscriptWindow } from './transcript-window.ts';
@@ -295,6 +296,28 @@ function putSection(sections: Map<string, Map<string, SectionEntry>>, u: Section
   return true;
 }
 
+/** The list `patch` makes of the one held, every row it does not change the same object; nothing when it is not of that list. */
+function patchedRows(held: SectionEntry | undefined, patch: SectionPatch): Json[] | undefined {
+  if (held?.revision !== patch.base || !Array.isArray(held.value)) return undefined;
+  const base = held.value;
+  const fresh = new Set<number>();
+  const rows: Json[] = [];
+  for (const from of patch.order ?? base.keys()) {
+    if (from === null) fresh.add(rows.length);
+    else if (base[from] === undefined) return undefined;
+    rows.push(from === null ? {} : (base[from] as Json));
+  }
+  for (const { at, set, unset } of patch.rows) {
+    const row = rows[at];
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) return undefined;
+    const next: Record<string, Json | undefined> = { ...row, ...set };
+    for (const name of unset ?? []) delete next[name];
+    rows[at] = next;
+    fresh.delete(at);
+  }
+  return fresh.size === 0 ? rows : undefined;
+}
+
 // ───────────────────────────── engine ─────────────────────────────
 
 interface Pending {
@@ -412,6 +435,8 @@ const SMALL_POSITIONED_SNAPSHOT_UNITS = 128;
  *  request per 15 s bound (about 240 an hour), and only while the core leaves those requests unanswered: even several lanes
  *  reach this only after an hour or more of a core that answers none of them, and the link is then renewed. */
 export const MAX_RETIRED_REQUESTS = 1024;
+/** Half of what the core's writer and a relay leg hold for one connection (8 MiB each). */
+const MAX_BULK_READ_BYTES = 4 * 1024 * 1024;
 const noPace: Pace = () => undefined;
 
 /** Whether `params` is a small positioned `thread/snapshot` that can fold synchronously in one pass. */
@@ -536,7 +561,8 @@ class Engine implements ProtocolClient<Json> {
   private detached = new WeakMap<object, DetachedThread>();
   /** The subscription id a token's snapshot will commit to `foldedSubId`. */
   private readonly tokenSubId = new Map<number, string>();
-  /** The feeds whose resume cursor the core refused (`cursorInvalidated`): attached whole until one is answered. */
+  /** The feeds that cannot be resumed from what is folded (the core refused its position, or a patch was of another value):
+   *  attached whole until a snapshot is committed, an answer that promises one is not enough. */
   private readonly cursorReset = new Set<string>();
   private readonly serverRequests = new Map<string, ServerRequest>();
   private readonly recv = new Map<string, { epoch: string; seq: number; order: number }>();
@@ -573,6 +599,12 @@ class Engine implements ProtocolClient<Json> {
   private readonly budgetMs: number;
   private readonly now: () => number;
   private readonly yieldTurn: () => Promise<void>;
+  readonly bulkReads: LinkWindow;
+  private readonly uploads: LinkWindow;
+  /** The transport is one over a network, by the last connection: a call made between two goes over the next. */
+  private networked = false;
+  /** The bytes an answer's result, or a request's params, took on the wire, where the transport says it. */
+  private readonly wireBytes = new WeakMap<object, number>();
   private turnStart = 0;
   private visited = 0;
   /** Identity of the current subscription of each feed: a fold that began under another one never commits. */
@@ -604,6 +636,8 @@ class Engine implements ProtocolClient<Json> {
     this.book = options.threadReducer?.requestBook?.();
     this.budgetMs = options.turn?.budgetMs ?? 8;
     this.now = options.turn?.now ?? (() => performance.now());
+    this.bulkReads = this.linkWindow(MAX_BULK_READ_BYTES);
+    this.uploads = this.linkWindow(0);
     this.yieldTurn = options.turn?.yieldTurn ?? (() => new Promise<void>((r) => nextMacrotask(r)));
   }
 
@@ -739,8 +773,11 @@ class Engine implements ProtocolClient<Json> {
       frame: (t) => {
         if (conn === this.connSeq) this.arrive(conn, t);
       },
-      message: (value) => {
-        if (conn === this.connSeq) this.arrive(conn, value);
+      message: (value, bytes) => {
+        if (conn !== this.connSeq) return;
+        const result = (value as { result?: unknown } | null)?.result;
+        if (bytes !== undefined && typeof result === 'object' && result !== null) this.wireBytes.set(result, bytes);
+        this.arrive(conn, value);
       },
       progress: () => {
         if (conn === this.connSeq) this.health.progress();
@@ -761,6 +798,11 @@ class Engine implements ProtocolClient<Json> {
     }
     if (early) throw fail({ kind: 'connectionLost' });
     this.writer = w;
+    this.networked = w.link !== undefined;
+    // With the connection its link is gone too: a page asked for meanwhile does not count on what that one delivered.
+    if (w.link)
+      for (const window of [this.bulkReads, this.uploads])
+        window.carriedBy(() => (this.writer === w ? w.link?.() : undefined));
   }
 
   private async handshake(): Promise<void> {
@@ -909,9 +951,7 @@ class Engine implements ProtocolClient<Json> {
     for (let attempt = 0; generation === this.generation && !this.terminal && held(); attempt++) {
       try {
         await resume();
-        if (generation !== this.generation) return 'ended';
-        this.cursorReset.delete(feedId);
-        return 'done';
+        return generation === this.generation ? 'done' : 'ended';
       } catch (e) {
         const d = detailOf(e);
         if (generation !== this.generation || !held()) return 'ended';
@@ -1131,7 +1171,7 @@ class Engine implements ProtocolClient<Json> {
           what: `frame of ${bytes} bytes is over maxInboundFrameBytes ${limit}`,
         });
     }
-    if (carried && w.sendValue) w.sendValue(frame, sent);
+    if (carried && w.sendValue) w.sendValue(frame, sent, (bytes) => this.wireBytes.set(frame.params as object, bytes));
     else w.send(text, sent);
   }
 
@@ -1647,18 +1687,18 @@ class Engine implements ProtocolClient<Json> {
       return this.violation(1002, `reducer failed on ${f.id}: ${String(e)}`, 'reducer failed');
     }
     this.store.threads.set(f.id, { feed: f, order, state });
+    if (snapshot) this.cursorReset.delete(f.id);
     this.showBook([], f.id);
-    if (snapshot) {
-      const built = tok === undefined ? undefined : this.tokenWindow.get(tok);
-      if (built) this.foldedWindow.set(f.id, built);
-      else this.foldedWindow.delete(f.id);
-      const subId = tok === undefined ? undefined : this.tokenSubId.get(tok);
+    const built = snapshot && tok !== undefined ? this.tokenWindow.get(tok) : undefined;
+    // A snapshot no attach waits for (the core sends one in place of the frames this client is behind on) is of the window and
+    // the subscription already folded.
+    if (built && tok !== undefined) {
+      this.foldedWindow.set(f.id, built);
+      const subId = this.tokenSubId.get(tok);
       if (subId !== undefined) this.foldedSubId.set(f.id, subId);
       else this.foldedSubId.delete(f.id);
-      if (tok !== undefined) {
-        this.tokenWindow.delete(tok);
-        this.tokenSubId.delete(tok);
-      }
+      this.tokenWindow.delete(tok);
+      this.tokenSubId.delete(tok);
     }
     const attach = this.resuming.get(f.id);
     if (snapshot && attach && attach.token === tok) {
@@ -1697,10 +1737,40 @@ class Engine implements ProtocolClient<Json> {
     }
   }
 
+  /** The position stands before a patch that was refused and does not pass it: what follows is folded, and a resume from there
+   *  would leave the refused change out for good. */
   private foldApp(n: JsonRpcNotification, f: FeedStamp): void {
-    this.store.app = f;
-    if (isSectionMethod(n.method)) this.store.applySection(n.params as unknown as SectionUpdate);
-    else this.emit({ type: 'notification', notification: n });
+    const u = n.params as unknown as SectionUpdate;
+    const section = isSectionMethod(n.method);
+    const folded = section && u.patch ? this.patched(u, u.patch) : u;
+    if (!this.cursorReset.has(WIRE.appFeedId)) this.store.app = f;
+    if (!section) this.emit({ type: 'notification', notification: n });
+    else if (folded) this.store.applySection(folded);
+  }
+
+  /** The update with the value its patch makes; none when what is held is as new, or the patch cannot be used (`refetchApp`). */
+  private patched(u: SectionUpdate, patch: SectionPatch): SectionUpdate | undefined {
+    const held = this.store.section(u.section, u.key);
+    if (held && held.revision >= u.revision) return undefined;
+    const value = patchedRows(held, patch);
+    if (value) return { ...u, value };
+    this.refetchApp(u, patch, held);
+    return undefined;
+  }
+
+  /** A patch is of another value than the one held: the feed is attached whole, asked for once until it is here. What is held
+   *  stands meanwhile. */
+  private refetchApp(u: SectionUpdate, patch: SectionPatch, held: SectionEntry | undefined): void {
+    if (this.cursorReset.has(WIRE.appFeedId)) return;
+    this.cursorReset.add(WIRE.appFeedId);
+    this.diag('link-section-refetch', {
+      linkSeq: this.connSeq,
+      section: u.section,
+      revision: u.revision,
+      base: patch.base,
+      held: held?.revision,
+    });
+    void this.restoreApp();
   }
 
   private async foldAppSnapshot(
@@ -1729,6 +1799,7 @@ class Engine implements ProtocolClient<Json> {
     const old = this.store.sectionMap;
     this.store.sectionMap = staged;
     this.store.app = f;
+    this.cursorReset.delete(f.id);
     this.store.owed ??= [];
     this.store.owed.push(changesOf(old, staged));
     await this.announce(gen, tok, pace);
@@ -2701,16 +2772,24 @@ class Engine implements ProtocolClient<Json> {
 
   // ── blobs ──
 
+  private linkWindow(most: number): LinkWindow {
+    return new LinkWindow(most, this.now, (answer) => this.wireBytes.get(answer as object));
+  }
+
+  /** The window one blob goes through: the connection's own where the transport names its link, else one of `most` bytes for this
+   *  blob alone. */
+  private windowOf(shared: LinkWindow, most: number): LinkWindow {
+    return this.networked ? shared : this.linkWindow(most);
+  }
+
   /** `sent` is the first page's frame: the call's own request. */
   private async readPages(blob: BlobDescriptor, stay: boolean, sent?: SentClaim): Promise<Uint8Array> {
-    const page = this.server.limits.maxBlobPageBytes;
-    const parts: Uint8Array[] = [];
-    let offset = 0;
-    while (offset < blob.bytes) {
-      const params = { digest: blob.digest, offset, length: Math.min(page, blob.bytes - offset) };
+    const out = new Uint8Array(blob.bytes);
+    const read = async (offset: number, length: number): Promise<Json> => {
+      const params = { digest: blob.digest, offset, length };
+      const first = offset === 0 ? sent : undefined;
       let r: Json;
       try {
-        const first = offset === 0 ? sent : undefined;
         r = stay
           ? await this.run('blob/read', params, READ_C1, undefined, true, first)
           : await this.bounded('blob/read', undefined, null, (limit) =>
@@ -2721,15 +2800,13 @@ class Engine implements ProtocolClient<Json> {
       }
       const bytes = bytesOf((r as unknown as { bytesB64: unknown }).bytesB64);
       if (bytes.length === 0) throw fail({ kind: 'protocolViolation', what: 'empty blob page' });
-      parts.push(bytes);
-      offset += bytes.length;
-    }
-    const out = new Uint8Array(offset);
-    let at = 0;
-    for (const p of parts) {
-      out.set(p, at);
-      at += p.length;
-    }
+      if (bytes.length > length) throw fail({ kind: 'protocolViolation', what: 'blob page past its length' });
+      out.set(bytes, offset);
+      if (bytes.length < length) await read(offset + bytes.length, length - bytes.length);
+      return r;
+    };
+    if (blob.bytes > 0)
+      await this.windowOf(this.bulkReads, 0).pages(0, blob.bytes, this.server.limits.maxBlobPageBytes, read);
     return out;
   }
   readBlob(ref: BlobRef, options?: Pick<CallOptions, 'sent'>): Promise<Uint8Array> {
@@ -2747,11 +2824,12 @@ class Engine implements ProtocolClient<Json> {
     const digest = `sha256:${[...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as DigestInput))].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
     const chunk = this.server.limits.maxBlobPutChunkBytes;
     const budget = this.server.limits.maxUploadInFlightBytes;
-    const window = Number.isSafeInteger(budget) && budget > 0 ? budget : 0;
-    const cost = (offset: number): number => 4 * Math.ceil(Math.min(chunk, bytes.length - offset) / 3);
+    // The budget counts base64.
+    const most = Number.isSafeInteger(budget) && budget > 0 ? Math.floor(budget / 4) * 3 : 0;
+    this.uploads.most = most;
     let claimed = false;
-    const put = async (offset: number): Promise<number> => {
-      const end = Math.min(offset + chunk, bytes.length);
+    const put = async (offset: number, length: number): Promise<{ end: number; chunkParams: Json }> => {
+      const end = Math.min(offset + length, bytes.length);
       // The upload is one message: it has left when its last chunk has (Node sends a large message as one application frame split into records,
       // and the call's send completes after the last record, shared/remote-transport.ts splitRemoteTransportPayload / remote-shim-calls.ts:148).
       const claim = end >= bytes.length && !claimed ? options?.sent : undefined;
@@ -2761,14 +2839,13 @@ class Engine implements ProtocolClient<Json> {
       await this.bounded('blob/put', undefined, null, (limit) =>
         this.run('blob/put', chunkParams, READ_C1, undefined, false, claim, limit)
       );
-      return end;
+      return { end, chunkParams };
     };
     // The core holds a chunk only at the next byte after those it has, so an acknowledged chunk proves every byte before it is held.
     let stored = 0;
     // The core that acknowledged them: its staging lives only as long as that core instance.
     let heldBy = this.server.serverInstanceId;
     let failure = undefined as { error: unknown } | undefined;
-    let reordered = false as boolean;
     const offsetRefused = (e: unknown): boolean => {
       const d = detailOf(e);
       return (
@@ -2786,40 +2863,25 @@ class Engine implements ProtocolClient<Json> {
         failure ??= { error: e };
       }
     };
-    // Chunks go out in order with up to `maxUploadInFlightBytes` of base64 unanswered; a core that states none is served one at a time.
-    // A chunk the core refuses as out of its order (a retried `inflightLimit` landing behind its successors, or a dispatch that did not
-    // keep arrival order) leaves the blob as it was, so the put goes on one chunk at a time from the bytes known held.
-    const open = new Set<Promise<void>>();
-    let inFlight = 0;
-    let next = 0;
-    let more = true;
-    for (;;) {
-      while (more && !failure && !reordered && (open.size === 0 || (window > 0 && inFlight + cost(next) <= window))) {
-        const offset = next;
-        const size = cost(offset);
-        inFlight += size;
-        const settled: Promise<void> = put(offset)
-          .then(accepted, (e) => {
-            if (offsetRefused(e)) reordered = true;
-            else failure ??= { error: e };
-          })
-          .then(() => {
-            inFlight -= size;
-            open.delete(settled);
-          });
-        open.add(settled);
-        next += chunk;
-        more = next < bytes.length;
-      }
-      if (open.size === 0) break;
-      await Promise.race(open);
+    // Chunks go out in order, as many unanswered as the link and `maxUploadInFlightBytes` hold; a core that states none is served one at
+    // a time. A chunk the core refuses as out of its order (a retried `inflightLimit` landing behind its successors, or a dispatch that did
+    // not keep arrival order) leaves the blob as it was, so the put goes on one chunk at a time from the bytes known held.
+    let resume = bytes.length;
+    try {
+      await this.windowOf(this.uploads, most).pages(0, bytes.length, chunk, async (offset, length) => {
+        const { end, chunkParams } = await put(offset, length);
+        accepted(end);
+        if (failure) throw failure.error;
+        return chunkParams;
+      });
+    } catch (e) {
+      if (failure || !offsetRefused(e)) throw failure ? failure.error : e;
+      resume = stored;
     }
-    const early = failure as { error: unknown } | undefined;
-    if (early) throw early.error;
-    for (let offset = reordered ? stored : bytes.length; offset < bytes.length; ) {
+    for (let offset = resume; offset < bytes.length; ) {
       let end: number;
       try {
-        end = await put(offset);
+        ({ end } = await put(offset, chunk));
       } catch (e) {
         // Every byte before `offset` was acknowledged and nothing else is out, so the core refusing this offset no longer holds
         // them. A core started since began with no staging: the upload starts again from the first byte. The core that

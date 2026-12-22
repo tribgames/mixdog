@@ -95,6 +95,16 @@ export async function packPlaintext(body: Uint8Array, compress: boolean): Promis
   return framed;
 }
 
+const SHRINK_SAMPLE_BYTES = 16 * 1024;
+
+/** Whether a file's bytes are worth deflating: a sample from their middle loses a tenth. Text does; a picture, a video or an archive
+ *  loses next to nothing. */
+export async function plaintextShrinks(body: Uint8Array): Promise<boolean> {
+  const from = Math.floor(Math.max(0, body.byteLength - SHRINK_SAMPLE_BYTES) / 2);
+  const sample = body.subarray(from, from + SHRINK_SAMPLE_BYTES);
+  return (await packPlaintext(sample, true)).byteLength <= sample.byteLength * 0.9;
+}
+
 /** `maxOutputBytes`: a caller with a tighter bound than the legacy frame
  *  ceiling (the transport record) passes it; the default is unchanged. */
 export async function unpackPlaintext(

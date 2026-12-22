@@ -27,6 +27,7 @@ import type {
   ThreadResumeResponse,
 } from '@mixdog/protocol';
 import type { HealthOptions } from './health.ts';
+import type { LinkWindow } from './link-window.ts';
 
 export type {
   AppSnapshotParams,
@@ -77,8 +78,8 @@ export interface Target {
 export interface TransportSink {
   frame(text: string): void;
   /** A frame the transport has already parsed (its own decryption produced the value): handled as `frame` would handle its text,
-   *  without serializing it again. The value becomes the client's. */
-  message?(value: unknown): void;
+   *  without serializing it again. The value becomes the client's. `bytes`: what it took on the wire. */
+  message?(value: unknown, bytes?: number): void;
   /** New authenticated receive progress from the core on THIS connection, before the message it belongs to is complete: called
    *  once for each newly authenticated record (or, where the transport owns the socket, once per batch of bytes newly received from
    *  the core's own socket) that has not yet made a complete message. Never for the transport's own keepalive (a relay's pong), an
@@ -101,8 +102,12 @@ export interface TransportWriter {
   send(text: string, sent?: SentClaim): void;
   /** One frame given as its value, a field of whose top-level member may hold a `Uint8Array`: the transport carries those bytes
    *  raw where its session can, and as their standard base64 everywhere else, so the far end reads the frame `send` would carry
-   *  with that base64 in place. Absent on transports that serialize nothing themselves: the client then writes the base64. */
-  sendValue?(frame: Record<string, unknown>, sent?: SentClaim): void;
+   *  with that base64 in place. Absent on transports that serialize nothing themselves: the client then writes the base64.
+   *  `wire` hears the bytes the frame takes on the wire once it is sealed. */
+  sendValue?(frame: Record<string, unknown>, sent?: SentClaim, wire?: (bytes: number) => void): void;
+  /** What carries the frames at the moment, a new value for each change of it (another relay leg, a direct path). Present on a
+   *  transport over a network, whose speed the client then fits its bulk to (`LinkWindow`). */
+  link?(): unknown;
   /** One binary frame (X17 host media). Absent on transports that cannot carry one. */
   sendBinary?(data: Uint8Array): void;
   close(code: number, reason: string): void;
@@ -432,6 +437,8 @@ export interface ProtocolClient<S = Json> {
    * ended by the answer. Throws `connectionLost` when not ready. */
   respond(id: RequestId, answer: ServerRequestAnswer): void;
 
+  /** The window every byte-range read of this connection shares: a caller that reads ranges itself pages them through it. */
+  readonly bulkReads: LinkWindow;
   /** Reads all pages of a blob (`blob/read`, page ≤ `server.limits.maxBlobPageBytes`). Rejects `blobNotFound`/`blobCorrupt` for this read only. */
   readBlob(ref: BlobRef, options?: Pick<CallOptions, 'sent'>): Promise<Uint8Array>;
   /** Uploads in raw chunks ≤ `server.limits.maxBlobPutChunkBytes` (`blob/put`, SPEC R1) and returns the ref to put into a request.

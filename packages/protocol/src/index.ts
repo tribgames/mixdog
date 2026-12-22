@@ -3413,6 +3413,11 @@ modelProxy?: boolean,
  */
 feedRanges?: boolean,
 /**
+ * Folds a section update that tells a list's changed rows (`patch`) on the value it holds. A client without it gets every
+ * value whole.
+ */
+sectionPatches?: boolean,
+/**
  * What this connection shows of a tool's output (a phone). The core sends the rows of `thread/snapshot`, `thread/window/changed`,
  * `thread/transcript/changed` and the feed's item events with each tool output already cut to it, and says on the row how long
  * the output was (`meta.ext.remoteOutputTruncated`); `thread/items/read` answers the item whole. Absent: every row whole.
@@ -6073,6 +6078,37 @@ export type SearchUpdatedParams = { sessionId: SearchSessionId, query: string, f
 export type SectionName = "config" | "projects" | "agentPool" | "agents" | "botOrder" | "presets" | "modelCatalog" | "workflows" | "webSearch" | "toolModules" | "providerSetup" | "providerAccounts" | "usage" | "hostShellJobs" | "terminalActivity" | "terminalTabs" | "remote" | "notice" | "update" | "hostState" | "computer" | "approvalInbox" | "core" | "coreHealth" | "migration" | "catalogIndex" | "reviewDiff" | "gitStatus" | "lspStatus" | "lspDiagnostics" | "mediaJobs" | "ports" | "connections";
 
 /**
+ * The change of a section whose value is a list of objects, told as its rows. It applies to the value of revision `base` alone:
+ * a client that holds another one takes nothing of it and attaches the feed again for the whole value.
+ */
+export type SectionPatch = { base: number,
+/**
+ * The new list, each row as its index in the base list, `null` for a new one. Absent: the base list's rows in their order.
+ */
+order?: Array<number | null>,
+/**
+ * The rows that changed, and every new one.
+ */
+rows: Array<SectionRowPatch>, };
+
+/**
+ * One row of a [`SectionPatch`].
+ */
+export type SectionRowPatch = {
+/**
+ * Its index in the new list.
+ */
+at: number,
+/**
+ * The members that changed, each whole; a new row's every member.
+ */
+set: { [key in string]?: JsonValue },
+/**
+ * The members the row no longer has.
+ */
+unset?: Array<string>, };
+
+/**
  * Value above `INLINE_MAX` is replaced by a stub; the client pages the detail
  * with the section's list method.
  */
@@ -6085,14 +6121,18 @@ stub: boolean, };
 /**
  * Params of every section notification:
  * `{"section", "key", "revision", "value"}` or `{…, "removed": true}` or
- * `{…, "stub": {count, stub:true}}`. Exactly one of `value`, `removed`, `stub`.
+ * `{…, "stub": {count, stub:true}}` or `{…, "patch": {base, …}}`. Exactly one of `value`, `removed`, `stub`, `patch`.
  * The client keeps `(section,key)` iff `revision` is greater than the stored one.
  */
 export type SectionUpdate = { section: SectionName, key?: string,
 /**
  * Per `(section,key)`, strictly increasing.
  */
-revision: number, value?: JsonValue, removed?: boolean, stub?: SectionStub, };
+revision: number, value?: JsonValue, removed?: boolean, stub?: SectionStub,
+/**
+ * Only to a connection that announced `sectionPatches` at initialize, and never in a snapshot.
+ */
+patch?: SectionPatch, };
 
 /**
  * Core capabilities (D6: office and JS skills are unavailable without Node).

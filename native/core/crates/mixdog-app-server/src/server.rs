@@ -825,6 +825,7 @@ impl Shared {
         }
         let capabilities = params.capabilities.unwrap_or_default();
         let feed_ranges = capabilities.feed_ranges == Some(true);
+        let section_patches = capabilities.section_patches == Some(true);
         let client = params.client_info;
         let device = device_of(&client);
         let kind = client.kind;
@@ -843,6 +844,9 @@ impl Shared {
         }
         if feed_ranges {
             conn.sink.coalesce_appends();
+        }
+        if section_patches {
+            conn.sink.patch_sections();
         }
         // Before the response: a host sends its first picture only after it read that its media was taken.
         if conn.session().and_then(|session| session.host.as_ref()).is_some_and(|host| host.media) {

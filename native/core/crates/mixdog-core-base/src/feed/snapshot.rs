@@ -19,6 +19,8 @@ use bytes::Bytes;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::sink::SnapshotSlot;
 
+use super::MAX_DETACHED_GRANTS;
+
 /// The flights of one seq, under the feed lock.
 pub(super) struct SnapshotCache {
     seq: u64,
@@ -26,11 +28,15 @@ pub(super) struct SnapshotCache {
     completed: VecDeque<(Window, usize)>,
     completed_bytes: usize,
     limit: usize,
+    /// The bytes of the last snapshot of each thread window. A [`Window::Fixed`] feed has none: it may end with its scope (a
+    /// login's outcome is its last frame), so its lanes are neither held nor given a snapshot for a replay. Of the last
+    /// [`MAX_DETACHED_GRANTS`] windows, the latest last: a client asks for ever other ones, and no more are kept for a return.
+    sizes: VecDeque<(Window, usize)>,
 }
 
 impl SnapshotCache {
     pub fn new(limit: usize) -> Self {
-        Self { seq: 0, flights: HashMap::new(), completed: VecDeque::new(), completed_bytes: 0, limit }
+        Self { seq: 0, flights: HashMap::new(), completed: VecDeque::new(), completed_bytes: 0, limit, sizes: VecDeque::new() }
     }
 
     /// The flight for the snapshot at `seq` for `window`, and whether the caller leads it
@@ -50,7 +56,18 @@ impl SnapshotCache {
         (flight, true)
     }
 
+    pub fn size(&self, window: &Window) -> Option<usize> {
+        self.sizes.iter().find(|(of, _)| of == window).map(|(_, bytes)| *bytes)
+    }
+
     pub fn retain_completed(&mut self, window: &Window, flight: &Arc<Flight>, len: usize) {
+        if *window != Window::Fixed {
+            self.sizes.retain(|(of, _)| of != window);
+            self.sizes.push_back((window.clone(), len));
+            if self.sizes.len() > MAX_DETACHED_GRANTS {
+                self.sizes.pop_front();
+            }
+        }
         // A publish or same-seq view swap may have replaced this flight while it ran.
         if !self.flights.get(window).is_some_and(|current| Arc::ptr_eq(current, flight)) {
             return;

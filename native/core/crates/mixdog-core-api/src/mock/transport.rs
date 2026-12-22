@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -47,6 +48,10 @@ struct Shared {
     received: tokio::sync::watch::Sender<u64>,
     /// Where the binary frames of this connection go, once the server accepted them ([`ConnectionSink::accept_host_media`]).
     media: std::sync::OnceLock<Arc<dyn crate::HostMediaSink>>,
+    /// The peer folds section patches ([`ConnectionSink::patch_sections`]).
+    patches: AtomicBool,
+    /// The peer is a phone ([`Lane::prefers_snapshot`]).
+    phone: AtomicBool,
 }
 
 struct EventBudget {
@@ -80,6 +85,8 @@ struct State {
 struct LaneQueue {
     released: bool,
     lagged: bool,
+    /// The size told by [`Lane::snapshot_is`].
+    snapshot: Option<usize>,
     queue: VecDeque<Entry>,
     recovery: Arc<dyn LaneRecovery>,
 }
@@ -153,8 +160,22 @@ impl MockConnection {
                 state: Mutex::new(State::default()),
                 received: tokio::sync::watch::Sender::new(0),
                 media: std::sync::OnceLock::new(),
+                patches: AtomicBool::new(false),
+                phone: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// [`Self::new`] for a phone.
+    pub fn phone(id: ConnectionId, limits: MockLimits) -> Self {
+        let connection = Self::new(id, limits);
+        connection.shared.phone.store(true, Ordering::Release);
+        connection
+    }
+
+    /// The snapshot size the lane `sub` was told ([`Lane::snapshot_is`]).
+    pub fn snapshot_told(&self, sub: &str) -> Option<usize> {
+        self.shared.lock().lanes.get(&SubscriptionId::from(sub))?.snapshot
     }
 
     /// A binary frame arriving from the peer, as the transport takes it: handed on when the server accepted this connection's
@@ -286,6 +307,10 @@ impl ConnectionSink for MockConnection {
         let _ = self.shared.media.set(media);
     }
 
+    fn patch_sections(&self) {
+        self.shared.patches.store(true, Ordering::Release);
+    }
+
     fn send_control(&self, frame: Bytes) -> Result<(), SinkClosed> {
         self.queue_control(frame, None)
     }
@@ -300,7 +325,7 @@ impl ConnectionSink for MockConnection {
         if state.closed {
             return Err(SinkClosed);
         }
-        state.lanes.insert(sub.clone(), LaneQueue { released: false, lagged: false, queue: VecDeque::new(), recovery });
+        state.lanes.insert(sub.clone(), LaneQueue { released: false, lagged: false, snapshot: None, queue: VecDeque::new(), recovery });
         let lane = Arc::new(MockLane { shared: self.shared.clone(), sub: sub.clone() });
         Ok((lane, LaneRelease::new(self.shared.id, sub)))
     }
@@ -318,6 +343,20 @@ impl Lane for MockLane {
 
     fn connection(&self) -> Option<ConnectionId> {
         Some(self.shared.id)
+    }
+
+    fn folds_patches(&self) -> bool {
+        self.shared.patches.load(Ordering::Acquire)
+    }
+
+    fn prefers_snapshot(&self) -> bool {
+        self.shared.phone.load(Ordering::Acquire)
+    }
+
+    fn snapshot_is(&self, bytes: usize) {
+        if let Some(lane) = self.shared.lock().lanes.get_mut(&self.sub) {
+            lane.snapshot = Some(bytes);
+        }
     }
 
     fn try_reserve(&self, bytes: usize) -> Result<Reservation, BudgetFull> {

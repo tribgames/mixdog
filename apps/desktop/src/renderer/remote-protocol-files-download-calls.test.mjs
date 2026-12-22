@@ -2,6 +2,7 @@
 // argument the adapter refuses without sending anything. Inputs are inline; each expectation follows the rule in the adapter.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { LinkWindow } from '../../../../packages/protocol-client/src/index.ts';
 import { adapter } from './remote-protocol-files.ts';
 
 const GRANT = '00000000-0000-4000-8000-000000000001';
@@ -11,6 +12,7 @@ const PURPOSE = 'save';
 function scripted(replies = {}) {
   const sent = [];
   const client = {
+    bulkReads: new LinkWindow(4 * 1024 * 1024),
     call: async (method, params) => {
       sent.push({ method, params });
       return replies[method] ?? {};
@@ -91,7 +93,8 @@ test('an authorize request the adapter refuses sends nothing', async () => {
 });
 
 test('begin, range and finish pass a well-formed id to the core and refuse a malformed one', async () => {
-  const { sent, call } = scripted();
+  const page = { transferId: GRANT, offset: 0, length: 1024, version: VERSION, eof: false, data: new Uint8Array(1024) };
+  const { sent, call } = scripted({ 'transfer/readRange': page });
   await call('fileDownloadBegin', [GRANT]);
   await call('fileDownloadRange', [GRANT, 0, 1024, VERSION]);
   await call('fileDownloadFinish', [GRANT]);

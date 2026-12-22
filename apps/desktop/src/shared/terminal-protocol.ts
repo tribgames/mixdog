@@ -227,10 +227,11 @@ const decodeBase64 = base64Decoder();
 
 /** A terminal's output as `termData` text, per tab (`processHandle`): each `process/outputDelta` through its tab's streaming
  *  decoder, with the lone units at the edges of a frame cut inside a surrogate pair (the core's bytes cannot hold half a
- *  character). `end` drops a tab's decoder once its shell has exited. */
+ *  character). `end` drops a tab's decoder once its shell has exited, `keep` those of all tabs but `ids`. */
 export function createTerminalOutputDecoder(): {
   text(params: unknown, cut?: TerminalReplayCut): { id: string; data: string };
   end(id: string): void;
+  keep(ids: { has(id: string): boolean }): void;
 } {
   const decoders = new Map<string, TextDecoder>();
   const unit = (value: unknown): string => (typeof value === 'number' ? String.fromCharCode(value) : '');
@@ -256,6 +257,9 @@ export function createTerminalOutputDecoder(): {
       return { id, data: lead + decoder.decode(bytes.subarray(skip), { stream: true }) + tail };
     },
     end: (id) => void decoders.delete(id),
+    keep(ids) {
+      for (const id of [...decoders.keys()]) if (!ids.has(id)) decoders.delete(id);
+    },
   };
 }
 

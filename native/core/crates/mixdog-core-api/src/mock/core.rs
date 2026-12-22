@@ -45,6 +45,7 @@ use crate::server_request::PendingServerRequest;
 use crate::server_request::ServerRequestSink;
 use crate::service::Admit;
 use crate::service::DomainService;
+use crate::state::RowsChange;
 use crate::state::SectionChange;
 use crate::state::StatePublisher;
 use crate::thread::Decision;
@@ -470,17 +471,28 @@ impl ServerRequestSink for MockServerRequests {
 #[derive(Default)]
 pub struct MockStatePublisher {
     published: Mutex<Vec<(SectionName, Option<String>, SectionChange)>>,
+    rows: Mutex<Vec<RowsChange>>,
 }
 
 impl MockStatePublisher {
     pub fn published(&self) -> Vec<(SectionName, Option<String>, SectionChange)> {
         lock(&self.published).clone()
     }
+
+    /// The rows told beside a published value, in order.
+    pub fn rows(&self) -> Vec<RowsChange> {
+        lock(&self.rows).clone()
+    }
 }
 
 impl StatePublisher for MockStatePublisher {
     fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
         lock(&self.published).push((section, key, change));
+    }
+
+    fn publish_rows(&self, section: SectionName, key: Option<String>, value: Bytes, rows: RowsChange) {
+        self.publish(section, key, SectionChange::Set(value));
+        lock(&self.rows).push(rows);
     }
 }
 

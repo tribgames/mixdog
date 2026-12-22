@@ -197,13 +197,13 @@ fn only_a_reply_attached_for_a_byte_range_read_may_be_overtaken() {
         (format!(r#"{{"id":1,"result":{{"bytesB64":"{data}"}}}}"#), "result", "bytesB64", true),
         (format!(r#"{{"id":1,"method":"blob/put","params":{{"bytesB64":"{data}"}}}}"#), "params", "bytesB64", false),
     ] {
-        let prepared = prepare_attached(attach::lift(&text, member, field).expect("lifted")).expect("prepared");
+        let prepared = prepare_attached(attach::lift(&text, member, field).expect("lifted"), true).expect("prepared");
         assert!(prepared.records.len() > 1, "a large message");
         assert_eq!((prepared.overtakable, prepared.call_id), (overtakable, Some(1)), "{}", &text[..40]);
     }
 }
 
-/// The PC attaches a reply only when its call is one of the byte-range reads that declare their reply settles nothing but their
+/// The PC attaches a reply only when its call is one of the file reads that declare their reply settles nothing but their
 /// call; the reply of any other call, `terminal/attach` and a method it does not know among them, stays text and keeps its place.
 #[test]
 fn the_pc_attaches_only_the_replies_of_the_byte_range_reads() {
@@ -212,6 +212,8 @@ fn the_pc_attaches_only_the_replies_of_the_byte_range_reads() {
         ("transfer/readRange", json!({ "transferId": "t1" }), Some("data")),
         ("projectFs/previewRange", json!({ "rel": "a.png" }), Some("data")),
         ("visualize/command", json!({ "action": "paneRange" }), Some("data")),
+        ("visualize/command", json!({ "action": "paneFile" }), Some("data")),
+        ("visualize/command", json!({ "action": "paneAssets" }), Some("data")),
         ("blob/read", json!({ "digest": "d" }), Some("bytesB64")),
         ("terminal/attach", json!({ "tabId": "t1" }), None),
         ("visualize/command", json!({ "action": "open" }), None),
