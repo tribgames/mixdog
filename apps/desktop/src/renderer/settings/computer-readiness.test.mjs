@@ -77,8 +77,14 @@ const windows = (pcAccess) => ({
   ...(pcAccess ? { pcAccess: { state: pcAccess } } : {}),
 });
 
-test('Windows PC access: Approve, Approve new phone, informational for another account, nothing once done', () => {
-  const [install] = rowsOf(windows('not-installed'));
+test('Windows PC access: no row on a PC without it, whose list then has nothing to poll for', () => {
+  const rows = rowsOf(windows('not-installed'));
+  assert.deepEqual(rows, []);
+  assert.equal(computerReadinessPending(rows), false);
+});
+
+test('Windows PC access, installed: Approve, Approve new phone, informational for another account, nothing once done', () => {
+  const [install] = rowsOf(windows('outdated'));
   assert.deepEqual(
     [install.id, install.title, install.status, install.tone, install.optional, install.needsSetup, install.action],
     [
@@ -107,21 +113,21 @@ test('Windows PC access: Approve, Approve new phone, informational for another a
 
   for (const state of ['ready', 'unavailable', null]) assert.deepEqual(rowsOf(windows(state)), [], String(state));
   // Only Windows carries the row.
-  assert.deepEqual(rowsOf({ ...linux(), pcAccess: { state: 'not-installed' } }), []);
+  assert.deepEqual(rowsOf({ ...linux(), pcAccess: { state: 'outdated' } }), []);
 });
 
 test('PC access never blocks Computer Use, and is the last row', () => {
-  for (const state of ['not-installed', 'needs-enroll', 'revocations-unknown', 'other-user']) {
+  for (const state of ['outdated', 'needs-enroll', 'revocations-unknown', 'other-user']) {
     const rows = rowsOf(windows(state));
     assert.equal(computerReadinessBlocking(rows), false, state);
     assert.equal(rows.at(-1).id, 'pc-access');
   }
-  assert.equal(computerReadinessPending(rowsOf(windows('not-installed'))), true, 'the list keeps polling until done');
+  assert.equal(computerReadinessPending(rowsOf(windows('outdated'))), true, 'the list keeps polling until done');
   assert.equal(computerReadinessPending(rowsOf(windows('other-user'))), false);
 });
 
 test('the PC access row’s Approve runs one approval, refreshes, and says so when it failed', async (t) => {
-  const reads = [windows('not-installed'), windows('needs-enroll'), windows('needs-enroll'), windows('ready')];
+  const reads = [windows('outdated'), windows('needs-enroll'), windows('needs-enroll'), windows('ready')];
   let reading = 0;
   const answers = [{ outcome: 'done' }, { outcome: 'failed', detail: 'ENGLISH DIAGNOSTIC' }];
   const approvals = [];
@@ -191,7 +197,7 @@ test('every PC access Approve that did not set it up says why in the row', async
 
   // In the section: a declined prompt leaves the row with the reason, not a bare Approve.
   const api = {
-    computerReadiness: async () => windows('not-installed'),
+    computerReadiness: async () => windows('outdated'),
     approvePcAccess: async () => ({ outcome: 'declined', detail: 'ENGLISH DIAGNOSTIC' }),
   };
   const host = document.createElement('main');
@@ -212,7 +218,7 @@ test('while the PC access prompt is open the row says so and Approve cannot queu
   let answer;
   const approvals = [];
   const api = {
-    computerReadiness: async () => windows('not-installed'),
+    computerReadiness: async () => windows('outdated'),
     approvePcAccess: () => {
       approvals.push(true);
       return new Promise((resolve) => {

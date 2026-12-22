@@ -2,7 +2,8 @@
 //! taken by the server, which owns the connection registry; the rest lands here.
 //!
 //! * `host/state/set{key, value}` — desktop-owned state published into section `hostState`
-//!   (key `browserTabs`, `browserImport`, `browserDialogApprovalSessions`, `visualize`, `displayPreferences` or `windowFocus`).
+//!   (key `browserTabs`, `browserImport`, `browserDialogApprovalSessions`, `loginTakeover`, `visualize`,
+//!   `displayPreferences` or `windowFocus`).
 //! * `host/remoteTarget/set{endpoint?, token?}` — the tunnel to an SSH server core that phone
 //!   connections are bridged to; absent endpoint = the local core.
 //! * `host/power{event}`, `host/update/report{state}` and `host/notification/clicked{threadId}`

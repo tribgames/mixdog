@@ -3,6 +3,8 @@
 //! unavailable. Input runs on one dedicated thread: `SendInput` and the desktop attach are
 //! per-thread, and the injector releases whatever it still holds when that thread ends.
 
+use std::sync::LazyLock;
+
 use mixdog_core_api::domain::computer::ComputerError;
 use mixdog_core_api::domain::computer::DesktopIdentity;
 use mixdog_core_api::domain::computer::DisplayId;
@@ -38,6 +40,17 @@ mod switch;
 mod turn;
 #[cfg(any(windows, test))]
 mod video;
+
+/// Whether PC access may be installed on a PC that has none; an existing installation is not affected. The desktop's
+/// `pc-access-offer.ts` reads the same asset.
+pub fn pc_access_first_install() -> bool {
+    static OFFERED: LazyLock<bool> = LazyLock::new(|| {
+        let offer: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../../src/runtime/shared/pc-access.json")).expect("the PC access offer is JSON");
+        offer["firstInstall"].as_bool().expect("the PC access offer says whether first installs are offered")
+    });
+    *OFFERED
+}
 
 /// PC access's handle on the one secure-desktop installer, with the types its calls take and answer.
 #[cfg(windows)]

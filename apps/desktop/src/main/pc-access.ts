@@ -4,6 +4,7 @@ import { constants as fsConstants } from 'node:fs';
 import { copyFile, readFile } from 'node:fs/promises';
 import { writeJsonAtomicAsync } from '../../../../src/runtime/shared/atomic-file.mjs';
 import type { DesktopPcAccessApproval, DesktopPcAccessReadiness } from '../shared/contract';
+import { PC_ACCESS_FIRST_INSTALL } from '../shared/pc-access-offer';
 import type { RemoteControllerKeyRecord, RemoteControllerKeysOwed } from '../shared/remote-controller-key';
 import { MAX_REMOTE_SCREEN_HELPER_KEYS } from '../shared/remote-webrtc';
 import { isSecureDesktopControllerKey } from '../shared/secure-desktop-grant';
@@ -50,6 +51,8 @@ export interface PcAccess {
    * The phone's fallback when nobody is at the PC: the same install-or-enroll
    * as `approve`, authorized by the Windows password the phone typed (the
    * service's batch-logon path, no UAC prompt) instead of a prompt. Refused
+   * (`unavailable`) on a PC without the helper while first installs are not
+   * offered (`PC_ACCESS_FIRST_INSTALL`), and
    * (`failed`) unless `clientId` is a phone paired now that delivered exactly
    * `publicKey`. The outcome is the installer's (`bad-credentials`,
    * `not-admin`, … included), its `state` relative to `publicKey`. The
@@ -223,6 +226,8 @@ async function authorizeInstall(
   const { pairedKeys, missingKeys, absorb } = ledger;
   const state = await installer.state();
   if (state === 'unavailable' || state === 'other-user') return { outcome: state, state };
+  // A phone on an older build may still ask for a first install.
+  if (phone && state === 'not-installed' && !PC_ACCESS_FIRST_INSTALL) return { outcome: 'unavailable', state };
   // The request's session ended while it waited in the queue: nothing runs.
   const cancelled = (): SecureDesktopKeyChangeResult | null =>
     signal?.aborted ? { outcome: 'failed', state, detail: CANCELLED } : null;
@@ -317,8 +322,7 @@ export function createPcAccess(deps: PcAccessDeps): PcAccess {
   return {
     async readiness() {
       const state = await installer.state();
-      if (state === 'unavailable' || state === 'other-user') return { state };
-      if (!isInstalled(state)) return { state: 'not-installed' };
+      if (state !== 'installed' && state !== 'not-enrolled') return { state };
       // Read, not taken over (that is a queued step): the service's owed ones count too.
       const [owed, service] = await Promise.all([pending.read(), deps.owed()]);
       if (owed.unknown !== null || service.unknown) return { state: 'revocations-unknown' };

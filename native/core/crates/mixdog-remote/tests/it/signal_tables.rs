@@ -300,6 +300,8 @@ fn every_page_input_is_read_into_its_normal_form() {
         page("key", json!({ "key": "Enter" })),
         page("composition", json!({ "text": "ab", "selectionStart": 0, "selectionEnd": 2 })),
         page("composition-end", json!({ "text": "ab" })),
+        page("text", json!({ "text": "hi", "secretField": "12" })),
+        page("key", json!({ "key": "Enter", "secretField": "" })),
     ];
     for control in table {
         let parsed = ChannelMessage::parse(&input(control.clone())).unwrap_or_else(|e| panic!("{control}: {e}"));
@@ -326,6 +328,11 @@ fn a_page_input_or_its_envelope_that_is_malformed_is_refused_naming_what_is_wron
         ("document token malformed", input(edit(pointer(), |v| v["documentId"] = json!("p0:1"))), "remote browser document id is invalid.".to_owned()),
         ("text too long", input(page("text", json!({ "text": "t".repeat(2001) }))), "remote browser text is invalid.".to_owned()),
         ("text empty", input(page("text", json!({ "text": "" }))), "Browser text is invalid.".to_owned()),
+        (
+            "secret field not a number",
+            input(page("text", json!({ "text": "hi", "secretField": "main.7" }))),
+            "remote browser secret field is invalid.".to_owned(),
+        ),
         ("key missing", input(page("key", json!({}))), "Browser key is invalid.".to_owned()),
         ("key too long", input(page("key", json!({ "key": "k".repeat(65) }))), "Browser key is invalid.".to_owned()),
         ("pointer phase", input(edit(pointer(), |v| v["phase"] = json!("hover"))), "Browser pointer is invalid.".to_owned()),

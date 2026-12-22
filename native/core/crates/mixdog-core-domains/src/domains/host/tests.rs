@@ -124,6 +124,18 @@ async fn desktop_state_is_published_under_its_key() {
 }
 
 #[tokio::test]
+async fn the_open_sign_in_hand_overs_are_published_for_every_client() {
+    let (service, publisher, _) = rig();
+    let open = json!({ "s1": { "id": "card1", "opened": true, "refusedProvider": "Google", "tabGone": true } });
+    for state in [open.clone(), json!({})] {
+        service.call(request("host/state/set", json!({ "key": "loginTakeover", "value": state }), None)).await.unwrap();
+    }
+    let published = publisher.published();
+    assert!(published.iter().all(|(section, key, _)| *section == SectionName::HostState && key.as_deref() == Some("loginTakeover")));
+    assert_eq!(published.iter().map(|(_, _, change)| set(change)).collect::<Vec<_>>(), vec![open, json!({})]);
+}
+
+#[tokio::test]
 async fn a_host_state_key_outside_the_known_ones_is_not_a_request() {
     let (service, _, _) = rig();
     assert!(matches!(service.call(request("host/state/set", json!({ "key": "other", "value": 1 }), None)).await, Err(CoreError::InvalidParams { .. })));

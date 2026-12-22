@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use base64::Engine;
 
 use super::super::installer::Credential;
+use super::super::installer::InstallOutcome;
 use super::super::installer::KeyChangeOutcome;
 use super::*;
 
@@ -223,4 +224,13 @@ async fn the_helper_installs_through_the_bridge_when_the_image_passes_and_the_se
     let programs: Vec<String> = calls_of(&calls).iter().map(|(program, args, _)| format!("{}:{}", program.display(), args[0])).collect();
     assert_eq!(programs[0], "C:\\app\\mixdog-secure-desktop.exe:verify-image");
     assert!(programs.iter().any(|call| call.starts_with("powershell:")));
+}
+
+#[tokio::test]
+async fn a_phones_request_on_a_pc_without_the_helper_is_unavailable_and_launches_nothing() {
+    let (port, calls) = port(true, Box::new(|_, args| exit(if args[0] == "check" { 1 } else { 0 }, "")));
+    let installer = SecureDesktopInstaller::new(Arc::new(port), Arc::new(TokioTimers::new()), None);
+    let answer = installer.request(&key(1)).await;
+    assert_eq!((answer.outcome, answer.state), (InstallOutcome::Unavailable, InstallState::NotInstalled));
+    assert!(calls_of(&calls).iter().all(|(_, args, _)| args[0] == "check"));
 }

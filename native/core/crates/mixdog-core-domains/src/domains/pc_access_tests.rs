@@ -428,8 +428,19 @@ async fn the_password_path_decides_like_approve_and_answers_about_its_own_key() 
 }
 
 #[tokio::test]
-async fn the_password_path_installs_with_the_password_and_passes_the_logon_refusals_on() {
-    let installer = FakeInstaller::new(HelperState::NotInstalled, KeyOutcome::BadCredentials);
+async fn the_password_path_refuses_a_first_install_and_runs_nothing() {
+    let installer = FakeInstaller::new(HelperState::NotInstalled, KeyOutcome::Installed);
+    let roster = FakeRoster::new(vec![paired("a", KEY_A, false)], Owed { keys: strings(&[KEY_D]), unknown: 0 });
+    let service = PcAccessService::new(installer.clone(), roster.clone());
+    let answer = service.approve_with_credential(password_request("a", KEY_A)).await.unwrap();
+    assert_eq!(answer, CredentialAnswer { outcome: CredentialOutcome::Ran(KeyOutcome::Unavailable), state: HelperState::NotInstalled, detail: None });
+    assert!(installer.calls().is_empty());
+    assert!(roster.settled.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_password_path_updates_with_the_password_and_passes_the_logon_refusals_on() {
+    let installer = FakeInstaller::new(HelperState::Outdated, KeyOutcome::BadCredentials);
     let roster = FakeRoster::new(vec![paired("a", KEY_A, false)], Owed { keys: strings(&[KEY_D]), unknown: 0 });
     let service = PcAccessService::new(installer.clone(), roster.clone());
     let answer = service.approve_with_credential(password_request("a", KEY_A)).await.unwrap();
@@ -440,7 +451,7 @@ async fn the_password_path_installs_with_the_password_and_passes_the_logon_refus
 
 #[tokio::test]
 async fn the_password_path_refuses_a_phone_that_is_not_paired_under_that_key() {
-    let installer = FakeInstaller::new(HelperState::NotInstalled, KeyOutcome::Installed);
+    let installer = FakeInstaller::new(HelperState::Outdated, KeyOutcome::Installed);
     let roster =
         FakeRoster::new(vec![paired("a", KEY_A, false), paired("c", KEY_C, true), paired("d", KEY_D, false)], Owed { keys: strings(&[KEY_D]), unknown: 0 });
     let service = PcAccessService::new(installer.clone(), roster);
@@ -454,7 +465,7 @@ async fn the_password_path_refuses_a_phone_that_is_not_paired_under_that_key() {
 
 #[tokio::test]
 async fn a_password_request_whose_session_ended_in_the_queue_runs_nothing() {
-    let installer = FakeInstaller::new(HelperState::NotInstalled, KeyOutcome::Installed);
+    let installer = FakeInstaller::new(HelperState::Outdated, KeyOutcome::Installed);
     let roster = FakeRoster::new(vec![paired("a", KEY_A, false)], Owed::default());
     let service = PcAccessService::new(installer.clone(), roster);
     let mut request = password_request("a", KEY_A);
@@ -467,7 +478,7 @@ async fn a_password_request_whose_session_ended_in_the_queue_runs_nothing() {
 
 #[tokio::test]
 async fn one_password_request_runs_at_a_time_and_another_is_answered_busy() {
-    let installer = FakeInstaller::holding(HelperState::NotInstalled, KeyOutcome::Installed);
+    let installer = FakeInstaller::holding(HelperState::Outdated, KeyOutcome::Installed);
     let roster = FakeRoster::new(vec![paired("a", KEY_A, false), paired("b", KEY_B, false)], Owed::default());
     let service = PcAccessService::new(installer.clone(), roster);
     let first = service.approve_with_credential(password_request("a", KEY_A));

@@ -143,7 +143,7 @@ test('Computer Use setup Approve: one UAC install of every paired phone’s key 
 
   // An outdated install is replaced the same way; no phone yet still installs.
   const outdated = fakeInstaller({ state: 'outdated' });
-  assert.deepEqual(await pcAccessOver(outdated, { phones: [] }).readiness(), { state: 'not-installed' });
+  assert.deepEqual(await pcAccessOver(outdated, { phones: [] }).readiness(), { state: 'outdated' });
   await pcAccessOver(outdated, { phones: [] }).approve();
   assert.deepEqual(outdated.calls, [['install', [], { revoke: [] }]]);
 
@@ -211,8 +211,20 @@ test('Approve hands the installer’s exit code to the row with a failure, and o
 const CREDENTIAL = { password: 'pw-secret', user: 'PC\\admin' };
 const asPhone = (clientId, publicKey) => ({ clientId, publicKey, credential: CREDENTIAL });
 
-test('a phone’s Windows password installs like Approve: every paired key, the pending revokes in the same call, cleared on success', async () => {
+test('a phone’s request on a PC without PC access is refused as unavailable, and nothing runs', async () => {
   const installer = fakeInstaller();
+  const pending = memoryPending([KEY_OLD]);
+  const service = fakeService({ owed: [KEY_GONE] });
+  assert.deepEqual(await pcAccessOver(installer, { pending, service }).approveWithCredential(asPhone('a', KEY_A)), {
+    outcome: 'unavailable',
+    state: 'not-installed',
+  });
+  assert.deepEqual(installer.calls, []);
+  assert.deepEqual([pending.keys, service.settled], [[KEY_OLD], []], 'the owed revocations stay where they are');
+});
+
+test('a phone’s Windows password updates an outdated install like Approve: every paired key, the pending revokes in the same call, cleared on success', async () => {
+  const installer = fakeInstaller({ state: 'outdated' });
   const pending = memoryPending([KEY_OLD]);
   const access = pcAccessOver(installer, { pending });
   const result = await access.approveWithCredential(asPhone('a', KEY_A));
@@ -220,11 +232,6 @@ test('a phone’s Windows password installs like Approve: every paired key, the 
   // The outcome is the installer's, its state relative to this phone's key.
   assert.deepEqual(result, { outcome: 'installed', state: 'installed' });
   assert.deepEqual(pending.keys, []);
-
-  // An outdated install is replaced the same way, with no phone in the key set but the paired ones.
-  const outdated = fakeInstaller({ state: 'outdated' });
-  await pcAccessOver(outdated).approveWithCredential(asPhone('b', KEY_B));
-  assert.deepEqual(outdated.calls, [['install', [KEY_A, KEY_B], { revoke: [], credential: CREDENTIAL }]]);
 });
 
 test('a phone’s Windows password enrolls the missing phones in one call, the pending revokes with them', async () => {
@@ -287,13 +294,13 @@ test('a refused or failed credential call keeps every pending revocation, and th
     'failed',
     'in-progress',
   ]) {
-    for (const state of ['not-installed', 'installed']) {
+    for (const state of ['outdated', 'installed']) {
       const installer = fakeInstaller({ state, answers: { install: outcome, enroll: outcome } });
       const pending = memoryPending([KEY_OLD], 5);
       const result = await pcAccessOver(installer, { pending }).approveWithCredential(asPhone('a', KEY_A));
       assert.equal(result.outcome, outcome, `${state}: ${outcome}`);
-      // The offer follows from the phone’s own key: still installing, or still not enrolled.
-      assert.equal(result.state, state === 'installed' ? 'not-enrolled' : 'not-installed');
+      // The offer follows from the phone’s own key: still outdated, or still not enrolled.
+      assert.equal(result.state, state === 'installed' ? 'not-enrolled' : 'outdated');
       assert.deepEqual([pending.keys, pending.unknown], [[KEY_OLD], 5], `${state}: ${outcome} keeps the record`);
     }
   }
@@ -309,7 +316,7 @@ test('a refused or failed credential call keeps every pending revocation, and th
 });
 
 test('only a phone paired now, under the key it delivered, may use its password: nothing else reaches the installer', async () => {
-  const installer = fakeInstaller();
+  const installer = fakeInstaller({ state: 'outdated' });
   const access = pcAccessOver(installer);
   for (const [clientId, publicKey] of [
     ['gone', KEY_GONE], // unpaired
@@ -330,7 +337,10 @@ test('only a phone paired now, under the key it delivered, may use its password:
 
 test('one password request at a time, queued behind other PC access work', async () => {
   const gate = deferred();
-  const installer = fakeInstaller({ answers: { install: () => gate.promise.then(() => 'bad-credentials') } });
+  const installer = fakeInstaller({
+    state: 'outdated',
+    answers: { install: () => gate.promise.then(() => 'bad-credentials') },
+  });
   const access = pcAccessOver(installer);
   const first = access.approveWithCredential(asPhone('a', KEY_A));
   await ticks();
@@ -340,7 +350,7 @@ test('one password request at a time, queued behind other PC access work', async
   gate.resolve();
   assert.equal((await first).outcome, 'bad-credentials');
   // Free again once it ended.
-  installer.installState = 'not-installed';
+  installer.installState = 'outdated';
   gate.resolve();
   assert.equal((await access.approveWithCredential(asPhone('b', KEY_B))).outcome, 'bad-credentials');
 
@@ -382,7 +392,10 @@ test('a password request whose session ended while it was queued never reaches t
 
   // Aborted after the installer was reached: the call runs to its end.
   const gate = deferred();
-  const dispatched = fakeInstaller({ answers: { install: () => gate.promise.then(() => 'installed') } });
+  const dispatched = fakeInstaller({
+    state: 'outdated',
+    answers: { install: () => gate.promise.then(() => 'installed') },
+  });
   const late = new AbortController();
   const running = pcAccessOver(dispatched).approveWithCredential({ ...asPhone('a', KEY_A), signal: late.signal });
   await ticks();
@@ -398,6 +411,7 @@ test('an installer that throws with the password in its message leaks it nowhere
     t.mock.method(console, method, (...args) => lines.push(args.map(String).join(' ')));
   }
   const installer = fakeInstaller({
+    state: 'outdated',
     answers: {
       install: () => {
         throw new Error(`logon failed for ${CREDENTIAL.user} password ${CREDENTIAL.password}`);
@@ -410,9 +424,8 @@ test('an installer that throws with the password in its message leaks it nowhere
   assert.deepEqual(pending.keys, [KEY_OLD], 'the record stays');
   assert.deepEqual(lines, [], 'nothing was logged on the credential path');
   // And the queue is usable afterwards.
-  installer.installState = 'not-installed';
-  const again = pcAccessOver(fakeInstaller());
-  assert.equal((await again.approveWithCredential(asPhone('a', KEY_A))).outcome, 'installed');
+  installer.install = fakeInstaller({ state: 'outdated' }).install;
+  assert.equal((await access.approveWithCredential(asPhone('a', KEY_A))).outcome, 'installed');
 });
 
 test('every paired phone enrolled is ready; another account’s or an unavailable service prompts nothing', async () => {

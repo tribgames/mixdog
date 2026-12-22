@@ -1,3 +1,4 @@
+import { PC_ACCESS_FIRST_INSTALL } from '../shared/pc-access-offer';
 import {
   CREDUI_MAX_PASSWORD_LENGTH,
   CREDUI_MAX_USERNAME_LENGTH,
@@ -55,6 +56,8 @@ const EMPTY_PANEL: ScreenHelperPanel = { action: null, busy: false, lines: [] };
 
 /**
  * What the blocked view adds for the helper, from the PC's status alone:
+ * - a PC without the helper gets no button while first installs are not offered
+ *   (`PC_ACCESS_FIRST_INSTALL`), only the line that access is not available.
  * - the button follows the offer, except while the PC is waiting on an answer
  *   (in-progress), when another Windows account owns the helper, when it
  *   cannot be installed here, once it was installed or updated, and after a
@@ -76,6 +79,9 @@ export function screenHelperPanel(
   if (service === 'in-use') return { action: null, busy: false, lines: [{ kind: 'copy', id: 'in-use' }] };
   if (service === 'failed') return { action: null, busy: false, lines: [{ kind: 'copy', id: 'service-failed' }] };
   if (!block) return EMPTY_PANEL;
+  if (block.offer === 'install' && !PC_ACCESS_FIRST_INSTALL) {
+    return { action: null, busy: false, lines: [{ kind: 'copy', id: 'unavailable' }] };
+  }
   const lines: ScreenHelperLine[] = [];
   const offered = block.offer === 'none' ? null : block.offer;
   let action: ScreenHelperPanel['action'] = offered;

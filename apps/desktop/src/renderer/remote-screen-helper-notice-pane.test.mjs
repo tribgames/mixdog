@@ -1,6 +1,6 @@
-// The first-open access notice through the real pane: display, dismiss, the
-// button opening the existing install sheet, touches on its buttons, and PC
-// switching on one origin's storage. Stubs only: no service is touched.
+// What the real pane offers for PC access: nothing on a PC without it, the
+// button and its password sheet for an existing installation. Stubs only: no
+// service is touched.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -35,7 +35,6 @@ const geometry = {
   pixelHeight: 720,
 };
 const PC_A = 'a'.repeat(32);
-const PC_B = 'b'.repeat(32);
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 const flush = () => act(async () => wait(10));
 
@@ -178,120 +177,49 @@ async function openPane(deviceId) {
 
 const notice = (element) => element.querySelector('.remote-screen-note-bar');
 const buttonNamed = (element, label) => [...element.querySelectorAll('button')].find((b) => b.textContent === label);
-const touch = (type, target) => {
-  const event = new window.Event(type, { bubbles: true, cancelable: true });
-  const point = { identifier: 1, clientX: 40, clientY: 40 };
-  event.touches = type === 'touchend' ? [] : [point];
-  event.changedTouches = [point];
-  target.dispatchEvent(event);
-  return event;
-};
+const BLOCKED = { state: 'secure-desktop', reason: 'uac', control: false, secure: 'uac' };
 
-test('the notice shows once for an uninstalled PC, outside the stage; Not now keeps it gone', async () => {
+test('a PC without PC access: no notice, button or sheet, and the blocked view says it is not available', async () => {
   window.localStorage.clear();
   const pane = await openPane(PC_A);
   try {
-    assert.equal(notice(pane.element), null, 'nothing before the PC says it is not installed');
+    const sentBefore = peers.at(-1).channel.sent.length;
     await pushStatus({}, 'install');
-    const bar = notice(pane.element);
-    assert.ok(bar, 'shown');
-    assert.equal(bar.closest('.remote-screen-stage'), null, 'outside the gesture-bound stage');
-    assert.match(bar.textContent, /Set up PC access/);
-    await act(async () => buttonNamed(pane.element, 'Not now').click());
-    assert.equal(notice(pane.element), null, 'dismissed');
-    await pushStatus({}, 'install');
-    assert.equal(notice(pane.element), null, 'a later status does not bring it back');
+    assert.equal(notice(pane.element), null);
+    assert.equal(window.localStorage.length, 0, 'the once-flag is not spent');
+
+    await pushStatus(BLOCKED, 'install');
+    const note = pane.element.querySelector('.remote-screen-stage .remote-screen-note');
+    assert.match(note.textContent, /An administrator prompt is open on the PC/);
+    assert.match(note.textContent, /Access is not available on this PC\./);
+    assert.equal(note.querySelector('button'), null);
+    assert.equal(pane.element.querySelector('.remote-screen-sheet'), null);
+    const asked = peers
+      .at(-1)
+      .channel.sent.slice(sentBefore)
+      .filter((text) => text.includes('screen-helper-'));
+    assert.deepEqual(asked, [], 'nothing is asked of the PC');
   } finally {
     await pane.close();
   }
-  const again = await openPane(PC_A);
-  try {
-    await pushStatus({}, 'install');
-    assert.equal(notice(again.element), null, 'a later open of the same PC does not show it');
-  } finally {
-    await again.close();
-  }
 });
 
-test('the notice is never shown when installed or unsupported, and then costs nothing', async () => {
+test('an existing installation keeps its button and password sheet, and never gets the notice', async () => {
   window.localStorage.clear();
   const pane = await openPane(PC_A);
   try {
     await pushStatus({ helper: 'active' }, 'none');
     assert.equal(notice(pane.element), null);
-    assert.equal(window.localStorage.length, 0, 'the once-flag is not spent');
     await pushStatus({}, 'update');
-    assert.equal(notice(pane.element), null, 'an outdated install is not a first offer');
-  } finally {
-    await pane.close();
-  }
-});
+    assert.equal(notice(pane.element), null);
+    assert.equal(window.localStorage.length, 0, 'the once-flag is not spent');
 
-test('regression: touching the notice buttons presses them and sends no remote input', async () => {
-  window.localStorage.clear();
-  const pane = await openPane(PC_A);
-  try {
-    await pushStatus({}, 'install');
-    const channel = peers.at(-1).channel;
-    const sentBefore = channel.sent.length;
-    const approve = buttonNamed(pane.element, 'Approve PC access');
-    for (const type of ['touchstart', 'touchend']) {
-      const event = touch(type, approve);
-      assert.equal(event.defaultPrevented, false, `${type} on the button is left alone (the click goes through)`);
-    }
-    assert.equal(channel.sent.length, sentBefore, 'no PC gesture was sent');
-    // The stage still owns its touches.
-    const stage = pane.element.querySelector('.remote-screen-stage');
-    assert.equal(touch('touchstart', stage).defaultPrevented, true);
-    touch('touchend', stage);
-
-    // The click that follows opens the existing install sheet, over the live view.
-    await act(async () => approve.click());
-    const sheet = pane.element.querySelector('.remote-screen-sheet[role="dialog"]');
-    assert.ok(sheet, 'the existing Windows-password sheet');
-    assert.equal(sheet.getAttribute('aria-label'), 'Approve PC access');
-    assert.equal(notice(pane.element), null, 'the notice gives way to the sheet');
+    await pushStatus(BLOCKED, 'update');
+    await act(async () => buttonNamed(pane.element, 'Approve access again').click());
+    assert.ok(pane.element.querySelector('.remote-screen-sheet[role="dialog"]'), 'the Windows-password sheet');
     await act(async () => buttonNamed(pane.element, 'Cancel').click());
     assert.equal(pane.element.querySelector('.remote-screen-sheet'), null, 'Cancel closes it');
-    assert.equal(notice(pane.element), null, 'and the notice does not return');
   } finally {
     await pane.close();
-  }
-});
-
-test('the notice goes when the view stops being live', async () => {
-  window.localStorage.clear();
-  const pane = await openPane(PC_A);
-  try {
-    await pushStatus({}, 'install');
-    assert.ok(notice(pane.element));
-    await pushStatus({ state: 'elevation-prompt', reason: 'uac', secure: 'uac' }, 'install');
-    assert.equal(notice(pane.element), null, 'the blocked view has its own button');
-  } finally {
-    await pane.close();
-  }
-});
-
-test('two PCs on one origin storage each get the notice once', async () => {
-  window.localStorage.clear();
-  const open = async (id) => {
-    const pane = await openPane(id);
-    await pushStatus({}, 'install');
-    return pane;
-  };
-  const a = await open(PC_A);
-  assert.ok(notice(a.element), 'PC A: shown');
-  await act(async () => buttonNamed(a.element, 'Not now').click());
-  await a.close();
-
-  const b = await open(PC_B);
-  assert.ok(notice(b.element), 'PC B: shown although PC A already had it');
-  await act(async () => buttonNamed(b.element, 'Not now').click());
-  await b.close();
-
-  for (const id of [PC_A, PC_B]) {
-    const again = await open(id);
-    assert.equal(notice(again.element), null, `PC ${id[0].toUpperCase()}: not shown a second time`);
-    await again.close();
   }
 });

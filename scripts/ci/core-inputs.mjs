@@ -92,6 +92,7 @@ export const INPUT_READERS = [
   },
   { inputs: /^src\/runtime\//, tests: ['mixdog-daemon-lifecycle', 'mixdog-statefile'] },
   { inputs: /^src\/runtime\/shared\/google-oauth-client\.generated\.json$/, product: ['mixdog-mcp'] },
+  { inputs: /^src\/runtime\/shared\/pc-access\.json$/, product: ['mixdog-tools'] },
   {
     inputs:
       /^src\/runtime\/(agent\/orchestrator\/tools\/graph-manifest|effort-judge\/model-manifest|memory\/data\/runtime-manifest|shared\/secret-search)\.json$/,

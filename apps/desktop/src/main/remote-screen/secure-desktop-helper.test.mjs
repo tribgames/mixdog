@@ -79,7 +79,7 @@ function build({ installed = false, state = 'not-installed' } = {}) {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test('the install request goes to the installer with the phone’s key; installed or updated rebuilds the adapter, nothing else does', async () => {
-  const env = build();
+  const env = build({ state: 'outdated' });
   const changes = [];
   env.lease.onDesktopChanged(() => changes.push(env.lease.installed()));
   const challenges = [];
@@ -88,7 +88,7 @@ test('the install request goes to the installer with the phone’s key; installe
   env.lease.setVideoRun(3);
   changes.length = 0;
   for (const outcome of ['failed', 'in-progress', 'other-user', 'unavailable']) {
-    env.installer.result = { outcome, state: 'not-installed' };
+    env.installer.result = { outcome, state: 'outdated' };
     assert.equal(await env.lease.requestInstall(KEY), env.installer.result, 'the installer’s own result');
   }
   assert.equal(env.built.length, 1);
@@ -155,22 +155,29 @@ test('a request that changes nothing keeps the live adapter: installed and curre
   assert.equal(stale.built.length, 2);
 });
 
-test('one prompt per request and none after a refusal: a decline latches for every session until restart', async () => {
+test('a PC without the helper: the request answers unavailable and never reaches the installer', async () => {
   const env = build();
+  assert.deepEqual(await env.lease.requestInstall(KEY), { outcome: 'unavailable', state: 'not-installed' });
+  assert.deepEqual(env.asked, [['state', KEY]], 'only the state check');
+  assert.equal(env.built.length, 1);
+});
+
+test('one prompt per request and none after a refusal: a decline latches for every session until restart', async () => {
+  const env = build({ state: 'outdated' });
   let prompts = 0;
   env.installer.request = async (controllerKey) => {
     env.asked.push(['request', controllerKey]);
     prompts += 1;
-    return { outcome: 'declined', state: 'not-installed' };
+    return { outcome: 'declined', state: 'outdated' };
   };
-  assert.deepEqual(await env.lease.requestInstall(KEY), { outcome: 'declined', state: 'not-installed' });
+  assert.deepEqual(await env.lease.requestInstall(KEY), { outcome: 'declined', state: 'outdated' });
   assert.equal(prompts, 1);
   // Two more, from two other sessions: no prompt; declined, saying why.
   const others = [env.helper.lease(), env.helper.lease()];
   for (const other of others) {
     assert.deepEqual(await other.requestInstall(KEY), {
       outcome: 'declined',
-      state: 'not-installed',
+      state: 'outdated',
       detail: DECLINED_ON_PC,
     });
   }
@@ -422,7 +429,7 @@ test('ensureRunning starts a stopped service through the installer; callers toge
 });
 
 test('dispose: the adapter goes, and a request that ends later rebuilds nothing', async () => {
-  const env = build();
+  const env = build({ state: 'outdated' });
   let finish;
   env.installer.request = () => new Promise((resolve) => (finish = resolve));
   const pending = env.lease.requestInstall(KEY);

@@ -9,7 +9,8 @@
 //!   paired now; else one enroll of every paired phone's missing key. The owed revocations are applied in the
 //!   same call and settled only once it succeeded. Both methods are Local-only.
 //! - [`PcAccessService::approve_with_credential`] is Approve's twin for when nobody is at the PC: the same
-//!   decisions authorized by the Windows password the phone typed (a batch logon, no UAC prompt).
+//!   decisions authorized by the Windows password the phone typed (a batch logon, no UAC prompt), except that a PC
+//!   without the service answers `unavailable` while first installs are not offered (`pc_access_first_install`).
 //! - [`PcAccessService::delivered`] (a paired phone delivered its key) is a delegated enroll, unelevated and
 //!   with no PC prompt; [`PcAccessService::unpair`] wraps a pairing removal so the revoke is tried before any
 //!   delivery runs; [`PcAccessService::revoke_owed`] drains every pending revoke through delegation. The remote
@@ -55,6 +56,7 @@ use mixdog_core_base::support::failed;
 use mixdog_core_base::support::wrong_method;
 use mixdog_remote::access::runtime::RemoteError;
 use mixdog_remote::access::runtime::RemoteRuntime;
+use mixdog_tools::desktop::pc_access_first_install;
 use serde_json::Value;
 
 const DOMAIN: &str = "pcAccess";
@@ -524,6 +526,10 @@ impl Inner {
         match state {
             HelperState::Unavailable => return Ok(Authorized::Ran(plain(KeyOutcome::Unavailable))),
             HelperState::OtherUser => return Ok(Authorized::Ran(plain(KeyOutcome::OtherUser))),
+            // A phone on an older build may still ask for a first install.
+            HelperState::NotInstalled if phone.is_some() && !pc_access_first_install() => {
+                return Ok(Authorized::Ran(plain(KeyOutcome::Unavailable)));
+            }
             _ => {}
         }
         // The request's session ended while it waited in the queue: nothing runs.

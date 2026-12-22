@@ -6,7 +6,9 @@
  * - Install on demand only (main/secure-desktop/install-request.ts): the
  *   phone's `screen-helper-install` reaches `requestInstall`, which hands it to
  *   the installer with the phone's controller key. The installer joins a
- *   request already running, so there is at most one UAC prompt.
+ *   request already running, so there is at most one UAC prompt. On a PC without
+ *   the helper the request answers `unavailable` and launches nothing while
+ *   first installs are not offered (`PC_ACCESS_FIRST_INSTALL`).
  * - Rebuilt after an install: a client reads the install state (its secret)
  *   once, when it is built, so after an `installed` or `updated` outcome the
  *   adapter is built afresh, as install-request.ts requires. So it is when an
@@ -66,6 +68,7 @@
  * - `dispose()`: the adapter is disposed and every listener dropped; a request
  *   or check that ends later rebuilds nothing.
  */
+import { PC_ACCESS_FIRST_INSTALL } from '../../shared/pc-access-offer';
 import type { SecureDesktopInstallResult, SecureDesktopInstallState, SecureDesktopStatus } from '../secure-desktop';
 import { listen, type SecureDesktopAdapter } from './secure-desktop-adapter';
 
@@ -181,6 +184,7 @@ function createInstallFlow(host: InstallFlowHost) {
     // Relative to this phone's key: `installed` is current and enrolls it.
     const before = await installer.state(controllerKey);
     if (declined) return refused(controllerKey);
+    if (before === 'not-installed' && !PC_ACCESS_FIRST_INSTALL) return { outcome: 'unavailable', state: before };
     // A request already prompting (this phone's) is joined by the installer.
     const result = await installer.request(controllerKey);
     if (result.outcome === 'declined') declined = true;

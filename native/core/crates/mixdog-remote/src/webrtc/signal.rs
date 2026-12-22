@@ -1594,7 +1594,16 @@ fn normalize_remote_control(input: &Fields) -> Result<Value, Refusal> {
     {
         return invalid("remote browser text is invalid.");
     }
-    page_control(input, &kind)
+    let secret_field = match input.get("secretField") {
+        None => None,
+        Some(Value::String(id)) if id.len() <= 16 && id.bytes().all(|b| b.is_ascii_digit()) => Some(id.clone()),
+        Some(_) => return invalid("remote browser secret field is invalid."),
+    };
+    let mut control = page_control(input, &kind)?;
+    if let Some(id) = secret_field {
+        control["secretField"] = json!(id);
+    }
+    Ok(control)
 }
 
 fn page_control(input: &Fields, kind: &str) -> Result<Value, Refusal> {

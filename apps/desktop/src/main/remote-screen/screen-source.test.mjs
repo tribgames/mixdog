@@ -820,7 +820,7 @@ test('two phones asking at once: the PC-wide busy refusal keeps the second oneâ€
   for (const firstFails of [false, true]) {
     let release;
     const installer = {
-      installState: 'not-installed',
+      installState: 'outdated',
       enrolled: new Set(),
       gate: new Promise((resolve) => (release = resolve)),
       fail: firstFails,
@@ -854,8 +854,8 @@ test('two phones asking at once: the PC-wide busy refusal keeps the second oneâ€
       settleOwed: async () => {},
     });
     const pcAccess = { accountIsAdmin: async () => true, approveWithCredential: access.approveWithCredential };
-    const first = build({ clientId: 'client-a', secure: { installState: 'not-installed' }, pcAccess });
-    const second = build({ clientId: 'client-b', secure: { installState: 'not-installed' }, pcAccess });
+    const first = build({ clientId: 'client-a', secure: { installState: 'outdated' }, pcAccess });
+    const second = build({ clientId: 'client-b', secure: { installState: 'outdated' }, pcAccess });
     await first.source.start();
     await second.source.start();
     await tick();
@@ -867,14 +867,14 @@ test('two phones asking at once: the PC-wide busy refusal keeps the second oneâ€
     await tick();
     // Refused only because the first is running: not "in progress" for this phone.
     assert.equal(second.source.status().helperInfo.outcome, 'busy');
-    assert.equal(panelOf(second).action, 'install', 'the button stays');
+    assert.equal(panelOf(second).action, 'update', 'the button stays');
     assert.deepEqual(panelOf(second).lines, [{ kind: 'copy', id: 'busy' }]);
 
     // The first ends, one way or the other.
     release();
     await tick();
     assert.equal(first.source.status().helperInfo.outcome, firstFails ? 'bad-credentials' : 'installed');
-    assert.equal(panelOf(second).action, 'install', 'still there when the first has finished');
+    assert.equal(panelOf(second).action, 'update', 'still there when the first has finished');
 
     // The second asks again, and is answered for itself.
     installer.fail = false;

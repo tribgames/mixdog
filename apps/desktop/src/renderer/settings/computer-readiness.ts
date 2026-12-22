@@ -5,6 +5,7 @@ import type {
   DesktopLinuxComputerReadiness,
   DesktopPcAccessReadiness,
 } from '../../shared/contract';
+import { PC_ACCESS_FIRST_INSTALL } from '../../shared/pc-access-offer';
 import { t } from '../i18n';
 
 export type ComputerReadinessIcon =
@@ -211,9 +212,10 @@ function macRows(readiness: DesktopComputerReadiness): ComputerReadinessRow[] {
 }
 
 /** Windows PC access (the secure-desktop helper), or null once it is done or
- *  not offered. Optional: Computer Use itself never waits for it. */
+ *  not offered (a first install only with `PC_ACCESS_FIRST_INSTALL`).
+ *  Optional: Computer Use itself never waits for it. */
 function pcAccessRow(access: DesktopPcAccessReadiness | undefined): ComputerReadinessRow | null {
-  if (!access) return null;
+  if (!access || (access.state === 'not-installed' && !PC_ACCESS_FIRST_INSTALL)) return null;
   const base = {
     id: 'pc-access',
     icon: 'shield' as const,
@@ -229,8 +231,7 @@ function pcAccessRow(access: DesktopPcAccessReadiness | undefined): ComputerRead
       needsSetup: false,
     };
   }
-  if (access.state !== 'not-installed' && access.state !== 'needs-enroll' && access.state !== 'revocations-unknown')
-    return null;
+  if (access.state === 'ready' || access.state === 'unavailable') return null;
   return {
     ...base,
     description: t(

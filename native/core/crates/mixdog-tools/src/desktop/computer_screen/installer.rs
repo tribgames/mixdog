@@ -27,6 +27,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use super::pc_access_first_install;
 use super::router::BoxFuture;
 use super::turn::Turn;
 
@@ -519,6 +520,8 @@ impl Core {
         // Nothing the elevated step could fix, nothing to do, or not ours: no prompt.
         match before {
             InstallState::Unavailable => return result(InstallOutcome::Unavailable, before),
+            // A phone on an older build may still ask for a first install.
+            InstallState::NotInstalled if !pc_access_first_install() => return result(InstallOutcome::Unavailable, before),
             InstallState::Installed => return result(InstallOutcome::Installed, before),
             InstallState::OtherUser => return result(InstallOutcome::OtherUser, before),
             _ => {}

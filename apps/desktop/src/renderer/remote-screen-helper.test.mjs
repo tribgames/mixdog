@@ -21,8 +21,18 @@ import { generateSecureDesktopControllerKey, secureDesktopGrantPayload } from '.
 const block = (patch = {}) => ({ offer: 'none', outcome: null, detail: null, issue: null, secure: null, ...patch });
 const nonce = (byte) => Buffer.alloc(16, byte).toString('base64');
 
+test('a PC without the helper: no button whatever was asked before, and the blocked view says access is not available', () => {
+  for (const outcome of [null, 'failed', 'busy', 'bad-credentials', 'unavailable']) {
+    assert.deepEqual(
+      screenHelperPanel(block({ offer: 'install', outcome }), false, 'missing'),
+      { action: null, busy: false, lines: [{ kind: 'copy', id: 'unavailable' }] },
+      String(outcome)
+    );
+  }
+});
+
 test('a helper service that would not start is said, with no button, whatever else is offered', () => {
-  const offered = block({ offer: 'install', outcome: 'declined' });
+  const offered = block({ offer: 'update', outcome: 'declined' });
   assert.deepEqual(screenHelperPanel(offered, false, 'failed'), {
     action: null,
     busy: false,
@@ -32,7 +42,7 @@ test('a helper service that would not start is said, with no button, whatever el
   for (const state of ['active', 'starting', 'missing', 'not-needed', undefined]) {
     assert.notDeepEqual(screenHelperPanel(offered, false, state).lines, [{ kind: 'copy', id: 'service-failed' }]);
   }
-  assert.equal(screenHelperPanel(block({ offer: 'install' }), false, 'missing').action, 'install');
+  assert.equal(screenHelperPanel(block({ offer: 'update' }), false, 'missing').action, 'update');
 });
 
 test('a helper held by another viewer is said, with no button, whatever is offered', () => {
@@ -43,7 +53,7 @@ test('a helper held by another viewer is said, with no button, whatever is offer
       lines: [{ kind: 'copy', id: 'in-use' }],
     });
   }
-  assert.equal(screenHelperPanel(block({ offer: 'install' }), true, 'in-use').busy, false);
+  assert.equal(screenHelperPanel(block({ offer: 'update' }), true, 'in-use').busy, false);
 });
 
 test('the helper block is the helperInfo of the status the shared reader parsed', () => {
@@ -63,18 +73,15 @@ test('the helper block is the helperInfo of the status the shared reader parsed'
 
 test('the button follows the offer and how the last request ended', () => {
   const action = (patch) => screenHelperPanel(block(patch), false).action;
-  assert.equal(action({ offer: 'install' }), 'install');
   assert.equal(action({ offer: 'update' }), 'update');
   assert.equal(action({ offer: 'none' }), null);
   assert.equal(screenHelperPanel(null, false).action, null, 'no block, no button');
 
   // A decline latches on the PC until it restarts: no button. Failed leaves it.
-  assert.equal(action({ offer: 'install', outcome: 'declined' }), null);
   assert.equal(action({ offer: 'update', outcome: 'declined' }), null);
   assert.equal(action({ offer: 'update', outcome: 'failed', detail: 'x' }), 'update');
   // The PC is waiting on its prompt; another Windows account owns it; it cannot be installed here; it is done.
   for (const outcome of ['in-progress', 'other-user', 'unavailable', 'installed', 'updated']) {
-    assert.equal(action({ offer: 'install', outcome }), null, outcome);
     assert.equal(action({ offer: 'update', outcome }), null, outcome);
   }
   // Nothing to offer, nothing to press, whatever the outcome says.
@@ -82,10 +89,10 @@ test('the button follows the offer and how the last request ended', () => {
 });
 
 test('after a press the button waits for the PC, and nothing presses it for the person', async () => {
-  const failed = block({ offer: 'install', outcome: 'failed', detail: 'x' });
+  const failed = block({ offer: 'update', outcome: 'failed', detail: 'x' });
   assert.deepEqual(screenHelperPanel(failed, true), { ...screenHelperPanel(failed, false), busy: true });
   assert.equal(screenHelperPanel(failed, false).busy, false);
-  assert.equal(screenHelperPanel(block({ offer: 'install', outcome: 'declined' }), true).busy, false);
+  assert.equal(screenHelperPanel(block({ offer: 'update', outcome: 'declined' }), true).busy, false);
   assert.equal(screenHelperPanel(block(), true).busy, false, 'no button, nothing to hold');
 
   // Every status the PC can push, one after another: the install request is
@@ -96,7 +103,7 @@ test('after a press the button waits for the PC, and nothing presses it for the 
     send: (message) => sent.push(message) > 0,
   });
   for (const outcome of ['in-progress', 'declined', 'failed', 'declined', 'unavailable', 'other-user', 'installed']) {
-    screenHelperPanel(block({ offer: 'install', outcome, detail: 'd' }), false);
+    screenHelperPanel(block({ offer: 'update', outcome, detail: 'd' }), false);
   }
   assert.deepEqual(sent, []);
   assert.equal(await request(), true);
@@ -105,21 +112,21 @@ test('after a press the button waits for the PC, and nothing presses it for the 
 
 test('the lines say how the request ended, then what the helper reported', () => {
   const lines = (patch) => screenHelperPanel(block(patch), false).lines;
-  assert.deepEqual(lines({ offer: 'install' }), []);
-  assert.deepEqual(lines({ offer: 'install', outcome: 'in-progress' }), [{ kind: 'copy', id: 'in-progress' }]);
-  assert.deepEqual(lines({ offer: 'install', outcome: 'declined' }), [{ kind: 'copy', id: 'declined' }]);
+  assert.deepEqual(lines({ offer: 'update' }), []);
+  assert.deepEqual(lines({ offer: 'update', outcome: 'in-progress' }), [{ kind: 'copy', id: 'in-progress' }]);
+  assert.deepEqual(lines({ offer: 'update', outcome: 'declined' }), [{ kind: 'copy', id: 'declined' }]);
   assert.deepEqual(lines({ outcome: 'other-user' }), [{ kind: 'copy', id: 'other-user' }]);
   assert.deepEqual(lines({ outcome: 'unavailable' }), [{ kind: 'copy', id: 'unavailable' }]);
   // The PC's diagnostic never becomes a visible line: the fixed access copy does.
   assert.deepEqual(
     lines({
-      offer: 'install',
+      offer: 'update',
       outcome: 'failed',
       detail: 'the helper image was refused: it is not a signed, unrevoked Mixdog release build',
     }),
     [{ kind: 'copy', id: 'failed' }]
   );
-  assert.deepEqual(lines({ offer: 'install', outcome: 'failed' }), [{ kind: 'copy', id: 'failed' }]);
+  assert.deepEqual(lines({ offer: 'update', outcome: 'failed' }), [{ kind: 'copy', id: 'failed' }]);
   assert.deepEqual(lines({ outcome: 'installed' }), [], 'back to normal');
   assert.deepEqual(lines({ offer: 'update', outcome: 'updated' }), [], 'back to normal');
 
@@ -447,15 +454,13 @@ test("no screen session asks for the helper by itself: the only request is the b
 });
 
 test('a request refused only because the PC was busy keeps the action and says to try again; it is not this phone’s own request in progress', () => {
-  for (const offer of ['install', 'update']) {
-    assert.deepEqual(screenHelperPanel(block({ offer, outcome: 'busy' }), false), {
-      action: offer,
-      busy: false,
-      lines: [{ kind: 'copy', id: 'busy' }],
-    });
-    // Unlike the PC's own prompt open for this phone, which removes it.
-    assert.equal(screenHelperPanel(block({ offer, outcome: 'in-progress' }), false).action, null);
-  }
+  assert.deepEqual(screenHelperPanel(block({ offer: 'update', outcome: 'busy' }), false), {
+    action: 'update',
+    busy: false,
+    lines: [{ kind: 'copy', id: 'busy' }],
+  });
+  // Unlike the PC's own prompt open for this phone, which removes it.
+  assert.equal(screenHelperPanel(block({ offer: 'update', outcome: 'in-progress' }), false).action, null);
   // No offer, nothing to press: unchanged.
   assert.equal(screenHelperPanel(block({ offer: 'none', outcome: 'busy' }), false).action, null);
 });
