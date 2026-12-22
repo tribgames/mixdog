@@ -889,8 +889,9 @@ fn stalled() -> Value {
 }
 
 /// Plays the `script` against the relay, which ends the leg the core holds and refuses the dials the script says fail. Each
-/// step that schedules a redial must not be followed by a dial sooner than the delay the script gives. (A longer wait is not asserted
-/// here; the schedule itself is asserted by `mixdog-remote`'s `relay_redial`.)
+/// step that schedules a redial must not be followed by a dial sooner than half the delay the script gives: a PC waits a random
+/// share of it, from a half up. (A longer wait is not asserted here; the schedule itself is asserted by `mixdog-remote`'s
+/// `relay_redial`.)
 async fn follow(h: &mut Harness, script: Value) {
     let steps = script.as_array().unwrap().clone();
     let longest = steps.iter().filter_map(|step| step["delayMs"].as_u64()).max().unwrap();
@@ -917,10 +918,10 @@ async fn follow(h: &mut Harness, script: Value) {
         let delay = Duration::from_millis(step["delayMs"].as_u64().unwrap());
         let dialed = h.relay.legs.recv().await.expect("the relay ended");
         let waited = dialed.duration_since(since);
-        assert!(waited >= delay, "step {at} ({step}): the core dialed again after {waited:?}, the script waits {delay:?}");
+        assert!(waited >= delay / 2, "step {at} ({step}): the core dialed again after {waited:?}, the script waits {delay:?}");
         if delay.is_zero() {
-            // A stalled-handshake close is redialed at once: well before the backoff an ordinary drop waits.
-            assert!(waited < Duration::from_millis(longest), "step {at} ({step}): {waited:?}");
+            // A stalled-handshake close is redialed at once: before the shortest backoff an ordinary drop waits.
+            assert!(waited < Duration::from_millis(longest) / 2, "step {at} ({step}): {waited:?}");
         }
         since = dialed;
     }
