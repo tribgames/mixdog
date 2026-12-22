@@ -622,6 +622,8 @@ async fn a_failed_move_of_a_plain_folder_session_shows_after_it_is_opened_again(
     let shown_failure =
         |handle: &SessionHandle| handle.cell.view.load_full().state.workspace.as_ref().and_then(|workspace| workspace.get(PROJECT_MOVE_FAILED)).cloned();
     eventually_on!(&[&handle.cell.stepped], || shown_failure(&handle).map(drop)).await;
+    // The actor stores the view before it publishes it to the feed a client attaches to: both are out once that step ended.
+    caught_up(&handle).await;
     let (_client, _feed, snapshot) = subscribed(&handle, 1, "client").await;
     assert_eq!(found(&snapshot, PROJECT_MOVE_FAILED).map(|failure| failure["projectPath"].clone()), Some(json!(folders.c)), "{snapshot}");
 }
