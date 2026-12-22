@@ -1263,8 +1263,8 @@ const hostRole = createLocalHostRole({
       execute: (command) => ready.execute(command),
       command: (command) => ready.command(command),
       exportForDevice: (command) => ready.exportForDevice(command),
-      snapshot: () => ready.hostSnapshot(),
       paneText: (sessionId, tabId, pane) => ready.paneText(sessionId, tabId, pane),
+      snapshot: () => ready.hostSnapshot(),
     };
   },
   visualizeLoaded: () => {
@@ -1274,8 +1274,8 @@ const hostRole = createLocalHostRole({
           execute: (command) => ready.execute(command),
           command: (command) => ready.command(command),
           exportForDevice: (command) => ready.exportForDevice(command),
-          snapshot: () => ready.hostSnapshot(),
           paneText: (sessionId, tabId, pane) => ready.paneText(sessionId, tabId, pane),
+          snapshot: () => ready.hostSnapshot(),
         }
       : null;
   },
@@ -3085,7 +3085,6 @@ function createLocalBrowserHost(
       screens: process.platform === 'win32' ? windowsRemoteScreens(mod) : undefined,
     },
   });
-    shows: (sessionId) => windowHasSessionOpen(window, sessionId),
 }
 
 function attachLocalWindowLifecycle(
@@ -3097,6 +3096,7 @@ function attachLocalWindowLifecycle(
   // it is unfocused; focusing it clears the signal.
   turnAttention = createTurnAttention({
     isFocused: () => !window.isDestroyed() && window.isFocused(),
+    shows: (sessionId) => windowHasSessionOpen(window, sessionId),
     allows: (sessionId) => allowsTaskbarFlash(pcNotificationView(), notificationConversation(sessionId), Date.now()),
     flashFrame: (flag) => {
       if (!window.isDestroyed()) window.flashFrame(flag);
