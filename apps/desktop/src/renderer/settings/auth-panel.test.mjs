@@ -564,6 +564,13 @@ test('automatic cookie import that needs one manual import says so, with the las
   );
 });
 
+test('automatic cookie import that needs one manual import never asks to save a key already saved', async (t) => {
+  assert.match(
+    await cookieStatusLine(t, { ...COOKIE_STATUS_WITH_HISTORY, keySaved: true }),
+    /^Press Import once\. Last imported .* · 7 cookies$/
+  );
+});
+
 test('automatic cookie import skipped while Chrome ran says so, with the last known import', async (t) => {
   assert.match(
     await cookieStatusLine(t, {

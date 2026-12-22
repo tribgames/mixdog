@@ -49,6 +49,9 @@ const PAGE = `
         'Error',
         `<div class="error-notice transcript-error-notice" role="status" id="error"><div class="error-notice-summary"><svg class="error-notice-icon" id="error-icon" width="16" height="16"><circle cx="8" cy="8" r="5" fill="currentColor"/></svg><div class="error-notice-copy"><span id="error-text">Request failed</span></div></div></div>`
       )}
+      ${row('AssistantPart', '<div class="notice warn" role="status" id="notice-warn">The turn stopped</div>')}
+      ${row('AssistantPart', '<div class="notice error" role="alert" id="notice-error">The request failed</div>')}
+      ${row('AssistantPart', '<div class="mx-chat-row" data-side="aside"><div class="mx-chat-column"><div class="notice warn" role="status" id="notice-chat">The turn stopped</div></div></div>')}
     </div></div></div>
   </main></div></div>`;
 
@@ -63,13 +66,16 @@ const TEXTS = [
   'compact-text',
   'compact-meta',
   'error-text',
+  'notice-warn',
+  'notice-error',
+  'notice-chat',
   'gap-time',
 ];
 const ICONS = ['tools-closed-icon', 'tools-open-icon', 'live-icon', 'done-icon', 'compact-icon', 'error-icon'];
-const PLATED = ['tools-closed', 'tools-open', 'live', 'done', 'compact', 'error'];
+const PLATED = ['tools-closed', 'tools-open', 'live', 'done', 'compact', 'error', 'notice-warn', 'notice-error'];
 const CARDS = ['card-changes', 'card-question', 'card-approval', 'card-visualize', 'tools-open'];
-// The bot chat's question card keeps the bubble column's width, so only its plate is compared.
-const NARROW_CARDS = ['card-bot-question'];
+// The bot chat's question card and notices keep the bubble column's width, so only their plate is compared.
+const NARROW_CARDS = ['card-bot-question', 'notice-chat'];
 
 const edges = (page) =>
   page.evaluate(

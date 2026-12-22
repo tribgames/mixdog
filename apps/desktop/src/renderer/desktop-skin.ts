@@ -30,7 +30,7 @@ import { SKIN_MANIFEST } from './skin-manifest';
 import { stylesheetColor } from './appearance/reading-surfaces';
 import { GUARD_CONTRAST } from './appearance/theme-file';
 import { subscribeUserTheme, userThemeAccent } from './appearance/user-theme';
-import { syncNativeMobileTheme } from './desktop-theme';
+import { paintThemePalette, syncNativeMobileTheme } from './desktop-theme';
 import { syncSkinBootSnapshot } from './skin-boot-snapshot';
 import { deleteCustomSkinMedia, putCustomSkinMedia, readCustomSkinMedia } from './skin-media-store';
 import { type SkinMotion, releaseSkinVideo, syncSkinMotion } from './skin-motion';
@@ -413,6 +413,7 @@ function skinMotion(id: SkinId): SkinMotion | null {
     first paint (skin-boot-snapshot.ts). */
 function applyCurrent(): void {
   paintCurrent();
+  paintThemePalette();
   syncNativeMobileTheme();
   syncSkinBootSnapshot();
 }

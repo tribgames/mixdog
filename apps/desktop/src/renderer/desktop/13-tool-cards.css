@@ -1213,7 +1213,10 @@ html[data-mixdog-mobile-tabs]
   background: var(--mx-diff-removed-fill, color-mix(in srgb, var(--mx-danger) 20%, transparent));
 }
 /* Default light look: on their own washes the status inks fall short (4.25:1 and 3.99:1), so the counts take the
-   inks and washes the theme guard fits for them. A colour theme is fitted by that guard and a skin brings its own. */
+   inks and washes the theme guard fits for them. A colour theme is fitted by that guard and a skin brings its own,
+   except that a dark theme's light plate takes the light status inks (33-skin.css), so their fit too: for the removed
+   count only the thinner wash, the skin's danger ink being fitted already (desktop-skin.ts). */
+:root[data-mixdog-skin]:not([data-mixdog-theme="light"])[data-mixdog-skin-plate="light"] .tool-diff-counts > i,
 :root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .tool-diff-counts > i {
   --mx-diff-added-fill: color-mix(in srgb, #077528 17%, transparent);
   color: #066b25;
@@ -1221,6 +1224,9 @@ html[data-mixdog-mobile-tabs]
 :root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .tool-diff-counts > em {
   --mx-diff-removed-fill: color-mix(in srgb, #c8201f 14%, transparent);
   color: #b61d1c;
+}
+:root[data-mixdog-skin]:not([data-mixdog-theme="light"])[data-mixdog-skin-plate="light"] .tool-diff-counts > em {
+  --mx-diff-removed-fill: color-mix(in srgb, #c8201f 14%, transparent);
 }
 /* A running call (or group) shows its elapsed time (from 5s) before the
    chevron; it leaves with the result. */

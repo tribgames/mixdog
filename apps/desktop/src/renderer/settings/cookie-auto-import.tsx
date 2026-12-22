@@ -26,7 +26,9 @@ function cookieAutoImportSummary(status: DesktopCookieAutoImportStatus): string 
   }
   let state = '';
   if (status.needsManualImport) {
-    state = t('Needs one manual import: use Import to approve once and save the Chrome key.');
+    state = status.keySaved
+      ? t('Press Import once.')
+      : t('Needs one manual import: use Import to approve once and save the Chrome key.');
   } else if (status.skippedChromeRunning) {
     state = t('Last import skipped: Chrome was running. Close Chrome to import cookies.');
   }

@@ -201,7 +201,8 @@ html[data-mixdog-mobile-tabs] .transcript-visualize-head {
   font-size: var(--mx-font-meta);
   line-height: calc(18px * var(--mx-content-scale, 1));
   font-variant-numeric: tabular-nums;
-  background: var(--mx-card-header-surface, rgba(0, 0, 0, 0.6));
+  /* Opaque: the picture under it can be any color. */
+  background: var(--mx-popup-bg);
   box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
 }
 /* The page-problem count sits bottom-right: the corner no other chip uses. */

@@ -1021,7 +1021,7 @@ html[data-mixdog-mobile-tabs] .pane-dock-diff-column {
   --mx-shell-base: var(--mx-window-band);
 }
 html:is([data-window-material="mica"], [data-mixdog-skin]),
-html[data-window-material="mica"][data-mixdog-theme="light"] {
+html:is([data-window-material="mica"], [data-mixdog-skin])[data-mixdog-theme="light"] {
   --mx-shell-base: transparent;
 }
 @media (min-width: 761px) {

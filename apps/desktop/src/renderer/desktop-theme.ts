@@ -329,19 +329,27 @@ function applyDesktopTheme(value: unknown): string {
   } catch {
     /* theme application must never fail on bridge absence */
   }
+  paintThemePalette();
+  syncNativeMobileTheme(resolved);
+  // A theme swap while a modal is open must recompute the dimmed WCO band.
+  refreshTitleBarDim();
+  return resolved;
+}
+
+/** The painted theme's palette, inline on the root. Every registry palette but
+ *  the built-in "light" is dark, and inline it outranks a skin's rules: under a
+ *  light glass plate it steps aside for the plate's inks and paper (33-skin.css). */
+export function paintThemePalette(): void {
+  const root = document.documentElement;
+  const resolved = root.dataset.mixdogTheme || DEFAULT_THEME_ID;
   const variables = cssVariables(registry[resolved]?.palette ?? registry[DEFAULT_THEME_ID].palette);
   // Always clear previous inline overrides first so switching back to a
   // css-native theme cannot leave stale palette values behind.
   for (const name of Object.keys(variables)) root.style.removeProperty(name);
   for (const name of INTERACTION_TOKENS) root.style.removeProperty(name);
-  if (!builtinTheme(resolved)) {
-    for (const [name, color] of Object.entries(variables)) {
-      if ((INTERACTION_TOKENS as readonly string[]).includes(name)) continue;
-      root.style.setProperty(name, color);
-    }
+  if (builtinTheme(resolved) || root.dataset.mixdogSkinPlate === 'light') return;
+  for (const [name, color] of Object.entries(variables)) {
+    if ((INTERACTION_TOKENS as readonly string[]).includes(name)) continue;
+    root.style.setProperty(name, color);
   }
-  syncNativeMobileTheme(resolved);
-  // A theme swap while a modal is open must recompute the dimmed WCO band.
-  refreshTitleBarDim();
-  return resolved;
 }

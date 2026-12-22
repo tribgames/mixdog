@@ -42,6 +42,11 @@ const PAGE = `
         <div class="conversation">
           <article class="message user"><div class="message-body" id="user-bubble">hello</div></article>
           ${TRANSCRIPT.html}
+          <article class="message assistant settled"><div class="message-body">
+            <span class="tool-diff-counts"><i id="diff-added">+3</i><em id="diff-removed">-1</em></span>
+            <div class="notice warn" id="notice-warn">stopped</div>
+            <div class="notice error" id="notice-error">failed</div>
+          </div></article>
           <div class="composer-island"><span class="composer-island-seg" id="island">main · 1 file · Create PR</span></div>
           <div class="composer-island-slot"><div class="composer-island" data-mode="approval"><div class="composer-island-approval">${approval('docked')}</div></div></div>
           <div style="width: 360px">${approval('floating')}</div>
@@ -65,6 +70,10 @@ const SURFACES = [
   'agent-bubble',
   'agent-user',
   ...TRANSCRIPT.ids,
+  'diff-added',
+  'diff-removed',
+  'notice-warn',
+  'notice-error',
   ...['docked', 'floating'].flatMap((card) => APPROVAL_SURFACES.map((part) => `${card}-${part}`)),
 ];
 
@@ -115,6 +124,7 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
           document.getElementById('floating-deny').getBoundingClientRect().top,
         agent: box('agent-bubble'),
         user: box('agent-user'),
+        shell: getComputedStyle(document.querySelector('.desktop-body')).backgroundColor,
       };
     });
 
@@ -126,7 +136,10 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
   const check = async (label, state, underlay) => {
     await paint(state);
     combos++;
+    // White's own light and tinted plates leave the counts under 4.5:1 (3.75-4.44): held only on the other tone's plate.
+    const otherTone = state.plate === (state.theme === 'dark' ? 'light' : 'dark');
     for (const [id, probe] of Object.entries(await measure(underlay))) {
+      if (id.startsWith('diff-') && !otherTone) continue;
       if (probe.ratio < 4.5) failures.push(`${label} ${id} ${probe.ratio} (${probe.ink} on ${probe.background})`);
     }
     shapes.push({ label, ...(await shape()) });
@@ -170,6 +183,14 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
       assert.deepEqual(allow, [primary, primary], label);
       assert.notEqual(primary, danger, `${label}: primary and danger fills differ`);
     }
+  });
+
+  await t.test('the shell stays clear over the picture without Mica, in every theme', () => {
+    const covered = shapes.filter(({ label, shell }) => !label.endsWith('no skin') && shell !== 'rgba(0, 0, 0, 0)');
+    assert.deepEqual(
+      covered.map(({ label, shell }) => `${label} ${shell}`),
+      []
+    );
   });
 
   await t.test("the bot chat's one-word bubbles keep one line and their no-skin size", () => {

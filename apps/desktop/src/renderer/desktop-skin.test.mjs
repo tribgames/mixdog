@@ -136,6 +136,30 @@ test('the destructive ink a skin paints reads on its wash bare, hovered and pres
   }
 });
 
+test("a stored registry theme's inline palette steps aside under a light plate only", async (t) => {
+  const { root } = skinDom(t);
+  const theme = await import('./desktop-theme');
+  const skin = await import('./desktop-skin');
+  const tokens = ['--mx-text', '--mx-warning', '--mx-syntax-string'];
+  const inline = () => tokens.map((name) => root.style.getPropertyValue(name));
+  theme.setDesktopThemePreference('nord');
+  const palette = inline();
+  assert.ok(palette.every(Boolean), 'the palette is inline');
+  skin.setSkin('glass-flow');
+  assert.equal(skin.getSkinPlate(), 'light');
+  assert.deepEqual(inline(), ['', '', '']);
+  theme.setDesktopThemePreference('dracula');
+  assert.deepEqual(inline(), ['', '', ''], 'a theme chosen under the plate');
+  theme.setDesktopThemePreference('nord');
+  for (const plate of ['dark', 'tint']) {
+    skin.setSkinPlate(plate);
+    assert.deepEqual(inline(), palette, plate);
+    skin.setSkinPlate('light');
+  }
+  skin.setSkin('none');
+  assert.deepEqual(inline(), palette, 'no skin');
+});
+
 test('the custom picture keeps its subject point and accent across reload and skin switches', async (t) => {
   const { root } = skinDom(t);
   const skin = await import('./desktop-skin');

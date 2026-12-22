@@ -164,8 +164,9 @@ html[data-mixdog-skin] {
    the theme: Dark's bright green and red read 1.7-2.5:1 on a light plate's
    paper, White's deep ones as poorly on a dark plate. The tinted plate
    follows the theme, so it keeps the theme's. (0,4,0): over the theme
-   blocks and an imported theme's base tokens. */
-:root[data-mixdog-skin][data-mixdog-theme="dark"][data-mixdog-skin-plate="light"] {
+   blocks and an imported theme's base tokens. Every theme id but "light" is a
+   dark one (src/tui/themes/index.mjs). */
+:root[data-mixdog-skin]:not([data-mixdog-theme="light"])[data-mixdog-skin-plate="light"] {
   --mx-text-accent: var(--mx-tone-light-text-accent);
   --mx-md-code: var(--mx-text-accent);
   --mx-danger-bg: var(--mx-tone-light-danger-bg);
@@ -387,7 +388,7 @@ html[data-mixdog-skin]
   padding-right: calc(var(--pane-inset) - var(--mx-scrollbar-gutter));
 }
 /* Bare transcript rows (tool roll-up, live status, turn-end line, compaction
-   notice, error notice) take the same plate tokens as .message.assistant:
+   notice, error and session notices) take the same plate tokens as .message.assistant:
    hugging their content, starting on the column's left edge, one-line radius,
    the message text's 16px side padding. An opened tool roll-up is a card:
    full column width. Rows already inside an
@@ -398,7 +399,8 @@ html[data-mixdog-skin]
     .live-activity-status,
     .turn-status,
     .compaction-divider,
-    .transcript-error-notice
+    .transcript-error-notice,
+    .notice
   ):not(.message.assistant *, .mx-chat-row *) {
   box-sizing: border-box;
   width: fit-content;
@@ -450,8 +452,8 @@ html[data-mixdog-skin]
    wherever no neighbour's spacing sat under it (the live band, a cancelled
    turn's line). The live band and the turn-end line take the same 6px inset,
    so the band settling into the line still moves nothing. */
-/* The framed cards of the transcript (questions and their answered record,
-   the turn's changed files, previews, a held approval) are on the same plate
+/* The framed cards of the transcript (questions and their answered record, the
+   turn's changed files, previews, a held approval, a bot chat's notices) are on the same plate
    as the replies: their own frame stays, the picture no longer shows through. */
 html[data-mixdog-skin]
   .transcript-virtual-row-content
@@ -461,7 +463,8 @@ html[data-mixdog-skin]
     .ask-user-record,
     .turn-changes-card,
     .transcript-visualize-turn,
-    .approval-prompt
+    .approval-prompt,
+    .mx-chat-row .notice
   ) {
   background: var(--mx-skin-card);
   backdrop-filter: var(--mx-skin-plate-blur);

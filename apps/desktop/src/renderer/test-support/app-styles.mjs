@@ -1,6 +1,7 @@
 // The app's own stylesheets bundled for a real-Chrome probe, and the contrast
 // probe the skin tests share: text against what it actually sits on.
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_THEME_ID } from '../../../../../src/tui/themes/index.mjs';
 import { build } from './cached-build.mjs';
 
 /* MIXDOG_PROBE_CSS_ROOT: another renderer tree's stylesheets (a before/after
@@ -96,8 +97,9 @@ export function transcriptMarkdownProbe(prefix) {
   };
 }
 
-/** Paint one combination on <html>: theme, imported theme sheet, skin vars. */
+/** Paint one combination on <html>: theme ('dark' takes the id the app sets for it), imported theme sheet, skin vars. */
 export function paintState(page, state) {
+  const painted = { ...state, theme: state.theme === 'dark' ? DEFAULT_THEME_ID : state.theme };
   return page.evaluate((state) => {
     const root = document.documentElement;
     root.removeAttribute('style');
@@ -118,7 +120,7 @@ export function paintState(page, state) {
       root.dataset.mixdogSkinPlate = state.plate;
       for (const [name, value] of Object.entries(state.vars)) root.style.setProperty(name, value);
     }
-  }, state);
+  }, painted);
 }
 
 /** Contrast of each element's text against what it actually sits on: its own
