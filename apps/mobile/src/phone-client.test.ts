@@ -59,8 +59,13 @@ async function serve(next: () => Promise<any>, send: (frame: unknown) => Promise
   assert.equal((await next()).method, 'initialized');
   const resume = await next();
   assert.equal(resume.method, 'thread/resume');
+  await sendResumed(resume.id, send);
+}
+
+/** The answer to a thread resume: its snapshot and two items. */
+async function sendResumed(id: unknown, send: (frame: unknown) => Promise<void> | void): Promise<void> {
   await send({
-    id: resume.id,
+    id,
     result: { thread, subscription: { id: 'sub', mode: 'snapshot', epoch: 'e1', startSeq: 11 } },
   });
   await send({ method: 'thread/snapshot', params: { thread, items: [], state: { title: 'T' } }, feed: feed(10) });
@@ -1543,6 +1548,9 @@ test('link.wake({ recycle }) is quiet only when no call is in flight, matching r
         } else if (frame.method === 'thread/list') {
           callSent();
           return;
+        } else if (frame.method === 'thread/resume') {
+          // Anything else would end the leg as a failed restore, at times before the recycle does.
+          await sendResumed(frame.id, legs[1].send);
         } else if (frame.id !== undefined && frame.method !== 'initialized') {
           await legs[1].send({ id: frame.id, result: {} });
         }
