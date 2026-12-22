@@ -1,3 +1,4 @@
+import { renderCount, resetRenderCount } from './test-support/react-render-count.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
@@ -130,6 +131,27 @@ test('coding: later text reveals on animation frames, fading in', async (t) => {
   const shown = painted(view.host);
   assert.ok(shown > 2 && shown < 200, `paced (${shown})`);
   assert.ok(fading(view.host).length > 0);
+  await view.cleanup();
+});
+
+test('coding: a frame that reveals text of a streaming part is one commit', async (t) => {
+  const { view, tick } = await pane(t, 'commits');
+  await view.render([prompt('u1'), live('commits', 'c1', 'Hi ')]);
+  await step(view, tick, 5);
+  await view.render([prompt('u1'), live('commits', 'c1', `Hi ${'word '.repeat(80)}`)]);
+  const commits = [];
+  for (let frame = 0; frame < 8; frame += 1) {
+    const before = painted(view.host);
+    resetRenderCount();
+    tick(16);
+    await act(async () => sleep(16));
+    if (painted(view.host) > before) commits.push(renderCount().commits);
+  }
+  assert.ok(commits.length > 3, `frames revealed text (${commits.length})`);
+  assert.deepEqual(
+    commits,
+    commits.map(() => 1)
+  );
   await view.cleanup();
 });
 

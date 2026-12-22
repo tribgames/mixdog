@@ -195,6 +195,42 @@ for (const scroll of [0, -3000]) {
   });
 }
 
+/** The pane has one tab: each opened session takes the place of the one before. A, read from `scroll` above its end,
+ *  then B; `left`: A as it was left. */
+async function leftReplacedSession(p, scroll) {
+  await p.act(() => {
+    window.rig.core.seed('A', 300, { tools: 1 });
+    window.rig.ws.replace(window.rig.ws.session('A'));
+  });
+  if (scroll) await p.run((by) => window.rig.wheel('pane-1', by), scroll);
+  const left = await one(p);
+  await p.act(() => {
+    window.rig.core.seed('B', 12);
+    window.rig.ws.replace(window.rig.ws.session('B'));
+  });
+  return left;
+}
+const replaceWithA = ({ ws }) => ws.replace(ws.session('A'));
+
+test('back to a session another took the tab of, left at its end: the frame of the switch shows it as it was left', async (t) => {
+  const p = await rig(t);
+  const left = await leftReplacedSession(p, 0);
+  const frames = paneFrames(await p.frames(replaceWithA, { count: 12 }));
+  assertStill(frames, left, 'replaced session');
+  assertAtEnd(frames, 'A:A-r300', 'replaced session');
+  assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'it stayed followed');
+});
+
+test('back to a session another took the tab of, read from above: it was let go, and is entered at its end, followed', async (t) => {
+  const p = await rig(t);
+  await leftReplacedSession(p, -3000);
+  assert.deepEqual(await p.run(() => window.rig.core.followed()), ['B'], 'A is no longer followed');
+  const before = await one(p);
+  const frames = paneFrames(await p.frames(replaceWithA));
+  const arrived = assertHandover(frames, before, 'A', 'replaced, read from above');
+  assertAtEnd(frames.slice(arrived), 'A:A-r300', 'replaced, read from above');
+});
+
 test('a conversation the pane keeps mounted: the scroll made just before leaving is the place it shows when it is shown again', async (t) => {
   const p = await rig(t);
   await p.act(() => {

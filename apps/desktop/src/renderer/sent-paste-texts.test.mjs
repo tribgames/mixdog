@@ -1,3 +1,4 @@
+import { renderCount, resetRenderCount } from './test-support/react-render-count.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -142,6 +143,15 @@ test('a literal marker with an unrelated id next to real pastes shows verbatim; 
     (entry) => entry.textContent
   );
   assert.deepEqual(plain, [literal]);
+  await unmount();
+});
+
+test('a sent row mounts no attachment menu until one opens', async () => {
+  await import('./transcript-row.tsx');
+  resetRenderCount();
+  const { unmount } = await renderRow({ kind: 'user', id: 'm-menu', text: 'hello' });
+  assert.ok(renderCount().rendered > 0);
+  assert.equal(renderCount().names.ScmContextMenu, undefined);
   await unmount();
 });
 

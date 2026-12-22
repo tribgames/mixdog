@@ -160,7 +160,9 @@ function useStreamFade(
     (listener: () => void) => (followed ? watchStreamFadeTimeline(key, followed, listener) : () => {}),
     [key, followed]
   );
-  const version = useCallback(() => followed?.version ?? 0, [followed]);
+  // A streaming row is live whatever its timeline shows: only an ended one reads it to know when to let go.
+  const read = streaming ? null : followed;
+  const version = useCallback(() => read?.version ?? 0, [read]);
   useSyncExternalStore(subscribe, version, version);
   const pass = timeline ? timeline.read(text, now, revision, !streaming) : null;
   const [fadeTick, fadeEnded] = useState(0);

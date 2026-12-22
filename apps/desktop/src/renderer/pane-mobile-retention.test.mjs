@@ -30,7 +30,7 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
     { createPaneLeaf },
     { useSurfaceActive },
     { useComposerExternalDraft },
-    { ConversationReleaseContext, useConversationReleaseHold },
+    { ConversationReleaseContext, useConversationReaderAtEnd, useConversationReleaseHold },
   ] = await Promise.all([
     import('./PaneWorkspace.tsx'),
     import('./pane-layout.ts'),
@@ -51,10 +51,13 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
   // Sessions whose conversation says it holds unfinished work, and each one's gate.
   const unfinished = new Set();
   const gates = new Map();
+  // Sessions whose reader is off the end.
+  const above = new Set();
   function Conversation({ id, focused }) {
     renders.set(id, (renders.get(id) ?? 0) + 1);
     gates.set(id, React.useContext(ConversationReleaseContext));
     useConversationReleaseHold(() => unfinished.has(id));
+    useConversationReaderAtEnd(!above.has(id));
     React.useLayoutEffect(() => {
       live.add(id);
       return () => live.delete(id);
@@ -93,6 +96,7 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
     host,
     renders,
     unfinished,
+    above,
     /** The session's conversation finished its work: its part re-asks, as a commit would. */
     finish: (id) =>
       act(async () => {
@@ -237,6 +241,47 @@ test('a desktop pane keeps its recent sessions mounted and switches back by visi
   await view.flushFrame();
   assert.deepEqual(view.mountedSessions(), ['a', 'c', 'd']);
   assert.equal(view.host.ownerDocument.querySelectorAll('.conversation-persistent-surface').length, 3);
+});
+
+test('a session opened in the place of another in its tab: the one it replaced stays mounted while its reader follows the end', async (t) => {
+  const view = await mountPhoneWorkspace(t, { phone: false });
+  const show = async (tabs, active) => {
+    await view.render(tabs, active);
+    await view.flushFrame();
+  };
+  await show([A], A);
+  const first = view.conversation('a');
+  await show([B], B);
+  assert.equal(view.conversation('a'), first, 'the replaced session stays mounted');
+  assert.equal(view.surfaceOf('a').inert, true, 'hidden');
+  await show([A], A);
+  assert.equal(view.conversation('a'), first, 'and is shown again as it is');
+  assert.equal(view.surfaceOf('a').inert, false);
+
+  // The budget is the one retained tabs have.
+  for (const each of [B, C, D]) await show([each], each);
+  assert.deepEqual(view.mountedSessions(), ['b', 'c', 'd']);
+
+  // Opened anew it is read from its end, so a reader above the end has nothing to come back to.
+  view.above.add('a');
+  await show([A], A);
+  await show([B], B);
+  assert.deepEqual(view.mountedSessions(), ['b', 'c', 'd'], 'its reader off the end, it is let go');
+
+  // A closed tab is let go: no session took its place.
+  await show([B, C], C);
+  assert.deepEqual(view.mountedSessions(), ['b', 'c', 'd']);
+  await show([B], B);
+  assert.deepEqual(view.mountedSessions(), ['b', 'd']);
+});
+
+test('a phone lets go of a session another took the tab of', async (t) => {
+  const view = await mountPhoneWorkspace(t);
+  await view.render([A], A);
+  await view.flushFrame();
+  await view.render([B], B);
+  await view.flushFrame();
+  assert.deepEqual(view.mountedSessions(), ['b']);
 });
 
 test('an idle window gives back its retained conversations and keeps the shown one', async (t) => {

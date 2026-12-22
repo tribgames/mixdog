@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { paneComposerRouteView } from './desktop-snapshot-store';
 import { HandoffQuestionsContext } from './agent-task-line';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
@@ -15,7 +15,7 @@ import { turnRowsRevealOf } from './conversation-turn-index';
 import { trailingTurnRuns, useConversationLinkSurfaces } from './use-conversation-link-surfaces';
 import { runningTurnKeyOf } from './turn-preview-model';
 import { useConversationApprovals } from './use-conversation-approvals';
-import { useConversationReleaseHold } from './conversation-release';
+import { useConversationReaderAtEnd, useConversationReleaseHold } from './conversation-release';
 import { ConversationComposerDock } from './conversation-pane-composer-dock';
 import { useConversationIsland } from './use-conversation-island';
 import { useConversationRowRenderer } from './use-conversation-row-renderer';
@@ -44,7 +44,8 @@ function useRevisionArrival(revision: string | number | undefined): boolean {
   return revision !== undefined && revision !== painted;
 }
 
-export function Conversation(props: ConversationProps) {
+/** Its pane also renders for what only the pane shows (a cover, a hold): the same props are the same conversation. */
+export const Conversation = memo(function Conversation(props: ConversationProps) {
   const {
     snapshot,
     routeSnapshot,
@@ -124,6 +125,7 @@ export function Conversation(props: ConversationProps) {
     pendingItems.length > 0 ||
     submission.steerItems.length > 0;
   useConversationReleaseHold(() => working);
+  useConversationReaderAtEnd(view.follow.following);
   // An undo in flight holds the turn cards too: their revert and keep would change files under it.
   const undoLocked = useUndoLocked(draftMode ? '' : routeSessionId, routeSnapshot.pendingUndo);
   // A waiting question is read at action time (the island resolves it below).
@@ -337,4 +339,4 @@ export function Conversation(props: ConversationProps) {
       </section>
     </MessageUndoProvider>
   );
-}
+});

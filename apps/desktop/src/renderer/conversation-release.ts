@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef } from 'react';
 
 export interface ConversationReleaseGate {
+  /** The conversation's reader follows its end, where a conversation entered anew puts it. */
+  readerAtEnd: boolean;
   /** Registers a part's answer to "do you hold anything unfinished?"; returns its removal. */
   hold(unfinished: () => boolean): () => void;
   /** No registered part holds anything unfinished. */
@@ -14,6 +16,7 @@ export function createConversationReleaseGate(): ConversationReleaseGate {
   const holds = new Set<() => boolean>();
   const listeners = new Set<() => void>();
   const gate: ConversationReleaseGate = {
+    readerAtEnd: false,
     hold(unfinished) {
       holds.add(unfinished);
       return () => {
@@ -50,4 +53,12 @@ export function useConversationReleaseHold(unfinished: () => boolean): void {
   useEffect(() => {
     gate?.changed();
   });
+}
+
+/** Tells the pane whether the conversation's reader follows its end. */
+export function useConversationReaderAtEnd(following: boolean): void {
+  const gate = useContext(ConversationReleaseContext);
+  useLayoutEffect(() => {
+    if (gate) gate.readerAtEnd = following;
+  }, [gate, following]);
 }

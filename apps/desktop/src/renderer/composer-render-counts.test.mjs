@@ -5,6 +5,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const PERFORMED_WORK = 1;
 const RENDERING_TAGS = new Set([0, 11, 15]);
 const renders = new Map();
+let commits = 0;
 function visit(fiber) {
   for (let f = fiber; f; f = f.sibling) {
     const prev = f.alternate;
@@ -22,7 +23,10 @@ globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
   inject: () => 1,
   checkDCE() {},
   onScheduleFiberRoot() {},
-  onCommitFiberRoot: (_id, root) => visit(root.current),
+  onCommitFiberRoot: (_id, root) => {
+    commits += 1;
+    visit(root.current);
+  },
   onCommitFiberUnmount() {},
   onPostCommitFiberRoot() {},
 };
@@ -203,6 +207,32 @@ test('typing leaves the + menu, model controls and model line alone; the send di
     assert.equal(send().disabled, false);
     assert.equal(count('SendButton'), typing.send + 2);
     assert.deepEqual(snapshot().controls, settled.controls);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('a key is one commit: the caret it leaves and the palettes it resets run the composer no second time', async () => {
+  const view = await mountDraftComposer('render-count-caret');
+  const { input, type } = view;
+  const released = () =>
+    act(async () => input.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'l', bubbles: true })));
+  try {
+    await type('h');
+    await released();
+    for (const value of ['he', 'hel', 'hell']) {
+      const before = commits;
+      await type(value);
+      await released();
+      assert.equal(commits, before + 1, value);
+    }
+    // A caret that did move is followed: the slash list opens only with the caret at the end of the draft.
+    const listed = () => document.querySelectorAll('.slash-palette [role="option"]').length;
+    await type('/');
+    assert.ok(listed() > 0, 'the slash list is open');
+    input.setSelectionRange(0, 0);
+    await released();
+    assert.equal(listed(), 0, 'and closes as the caret leaves the end');
   } finally {
     await view.unmount();
   }

@@ -269,7 +269,8 @@ export function PaneWorkspace({
     workspace,
     paneSurfaceHandoffs,
     RETAINED_CONVERSATIONS,
-    true
+    true,
+    (sessionId) => !mobileSurface && !defaultSessionLaneStore.sessionEnded(sessionId)
   );
   useRetirePaneSurfaceHandoffs(paneSurfaceHandoffs, conversationLeaves, retireHandoffs);
   // Every conversation kept mounted keeps its session followed: the one shown, the one a pane is switching to, and the

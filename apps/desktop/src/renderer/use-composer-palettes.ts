@@ -116,7 +116,15 @@ export function useComposerPalettes({
   /** A group room's composer also lists /ask. */
   room?: boolean;
 }) {
-  const [caretOffset, setCaretOffset] = useState(0);
+  const [caretOffset, setCaret] = useState(0);
+  const caret = useRef(0);
+  // A key reports the caret twice (its change, then the selection it leaves), and React runs the composer again for an
+  // equal state set right after a commit.
+  const setCaretOffset = useCallback((offset: number) => {
+    if (caret.current === offset) return;
+    caret.current = offset;
+    setCaret(offset);
+  }, []);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState('');
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -180,7 +188,9 @@ export function useComposerPalettes({
   );
   useMobileBack(skillOpen, () => setSkillDismissed(skillSignature));
   // biome-ignore lint/correctness/useExhaustiveDependencies: draft is the trigger that resets the highlighted slash row
-  useEffect(() => setSlashIndex(0), [draft]);
+  useEffect(() => {
+    if (slashIndex) setSlashIndex(0);
+  }, [draft]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the mention query is the trigger that resets the highlighted row
   useEffect(() => setMentionIndex(0), [mentionMatch?.query]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the skill query is the trigger that resets the highlighted row
@@ -267,7 +277,7 @@ export function useComposerPalettes({
     setMentionDismissed('');
     setSkillIndex(0);
     setSkillDismissed('');
-  }, []);
+  }, [setCaretOffset]);
   const invalidateSearch = useCallback(() => {
     mentionSearchGeneration.current += 1;
   }, []);

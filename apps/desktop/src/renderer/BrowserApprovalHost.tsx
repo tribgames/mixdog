@@ -150,15 +150,11 @@ export function alwaysAllowNote(requester: string, kinds: readonly string[]): st
   return alwaysAllowScope(requester, kinds.map((kind) => actionLabel(KIND_ACTION[kind] ?? kind)).join(', '));
 }
 
-// The waiting browser approvals, oldest first, and which chats dock them: a
-// conversation showing a prompt's top-level chat claims it and docks it. An
-// unclaimed one stays queued and marks its session in the session list.
+// The waiting browser approvals, oldest first: a conversation showing a prompt's top-level chat docks it. Each marks its
+// session in the session list.
 let queue: BrowserApprovalPrompt[] = [];
-const claims = new Map<string, number>();
 const listeners = new Set<() => void>();
-let version = 0;
 const notify = () => {
-  version += 1;
   setBrowserApprovalSessionIds(queue.flatMap((prompt) => [surfaceOf(prompt), prompt.sessionId]));
   for (const listener of listeners) listener();
 };
@@ -175,30 +171,12 @@ const drop = (id: string) => {
   queue = next;
   notify();
 };
+const readQueue = () => queue;
 
-function useStoreVersion(): number {
-  return useSyncExternalStore(
-    subscribe,
-    () => version,
-    () => version
-  );
-}
-
-/** The browser approvals docked in `sessionId`'s chat (claimed while mounted). */
+/** The browser approvals docked in `sessionId`'s chat. */
 export function useBrowserApprovals(sessionId: string): BrowserApprovalPrompt[] {
-  useStoreVersion();
-  useEffect(() => {
-    if (!sessionId) return;
-    claims.set(sessionId, (claims.get(sessionId) ?? 0) + 1);
-    notify();
-    return () => {
-      const left = (claims.get(sessionId) ?? 1) - 1;
-      if (left > 0) claims.set(sessionId, left);
-      else claims.delete(sessionId);
-      notify();
-    };
-  }, [sessionId]);
-  return sessionId ? queue.filter((prompt) => surfaceOf(prompt) === sessionId || prompt.sessionId === sessionId) : [];
+  const waiting = useSyncExternalStore(subscribe, readQueue, readQueue);
+  return sessionId ? waiting.filter((prompt) => surfaceOf(prompt) === sessionId || prompt.sessionId === sessionId) : [];
 }
 
 // How a card the core raised is answered, by prompt id; a card without an entry came over the IPC channel.

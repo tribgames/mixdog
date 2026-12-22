@@ -144,6 +144,33 @@ test('a browser approval docks in its top-level chat; with no such chat open it 
   }
 });
 
+test('a chat opening, changing its session or closing beside another draws nothing of the other', async () => {
+  const api = desktop();
+  const host = createRoot(doc.getElementById('host'));
+  const chat = createRoot(doc.getElementById('chat'));
+  const beside = createRoot(doc.createElement('div'));
+  let drawn = 0;
+  const Counted = ({ sessionId }) => {
+    drawn += 1;
+    return Dock({ sessionId });
+  };
+  await act(async () => host.render(React.createElement(BrowserApprovalHost)));
+  await act(async () => chat.render(React.createElement(Counted, { sessionId: 'sess_home_marketer' })));
+  try {
+    const before = drawn;
+    for (const sessionId of ['sess_beside', 'sess_other'])
+      await act(async () => beside.render(React.createElement(Dock, { sessionId })));
+    await act(async () => beside.unmount());
+    assert.equal(drawn, before);
+    await api.send(prompt());
+    assert.ok(doc.querySelector('#chat .approval-prompt'), 'a prompt still reaches it');
+    await api.send({ id: 'b1', closed: true });
+  } finally {
+    await act(async () => chat.unmount());
+    await act(async () => host.unmount());
+  }
+});
+
 test('a prompt waits for the person: no timer drops it, no countdown', async (t) => {
   const api = desktop();
   const host = createRoot(doc.getElementById('host'));

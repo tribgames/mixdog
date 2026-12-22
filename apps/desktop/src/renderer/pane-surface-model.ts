@@ -204,8 +204,21 @@ export function useRetirePaneSurfaceHandoffs(
   }, [retiringKey]);
 }
 
-/** A session tab shown in a pane, newest first in the recency list. */
-type RecentSelection = { leafId: string; selectionKey: string };
+/** A session shown in a pane, newest first in the recency list. */
+type RecentSelection = {
+  leafId: string;
+  selectionKey: string;
+  active: ConversationSurface['active'];
+  /** The pane's tabs when the session last had one among them. */
+  tabs: readonly string[];
+};
+
+/** Whether another session stands where the tab of `recent` stood (single-tab mode: an opened session takes the place of
+ *  the pane's), and not whatever a closed tab leaves in front. */
+function tabTakenBySession(recent: RecentSelection, leaf: PaneLeaf): boolean {
+  const taker = leaf.tabs[recent.tabs.indexOf(recent.selectionKey)];
+  return taker?.kind === 'session' && !recent.tabs.includes(navigationKey(taker));
+}
 
 function conversationSurfaceFor(leaf: PaneLeaf, handoff: boolean): ConversationSurface[] {
   const active = paneActiveSelection(leaf);
@@ -230,7 +243,8 @@ function collectConversationLeaves(
   handoffs: Iterable<PaneSurfaceSnapshot>,
   previousOwners: readonly ConversationOwner[],
   recentSelections: readonly RecentSelection[],
-  retainLimit: number
+  retainLimit: number,
+  keepsReplaced: (selectionKey: string, sessionId: string) => boolean
 ): { conversationLeaves: ConversationSurface[]; recent: RecentSelection[] | null } {
   let nextRecent: RecentSelection[] | null = null;
   const conversationLeaves: ConversationSurface[] = workspace.leaves
@@ -263,18 +277,32 @@ function collectConversationLeaves(
   if (retainLimit > 0) {
     const recent: RecentSelection[] = conversationLeaves
       .filter((entry) => !entry.handoff)
-      .map((entry) => ({ leafId: entry.leaf.id, selectionKey: entry.selectionKey }));
+      .map((entry) => ({
+        leafId: entry.leaf.id,
+        selectionKey: entry.selectionKey,
+        active: entry.active,
+        tabs: entry.leaf.tabs.map(navigationKey),
+      }));
     const represented = new Set(conversationLeaves.map((entry) => entry.selectionKey));
     let budget = retainLimit;
-    for (const { leafId, selectionKey } of recentSelections) {
+    for (const known of recentSelections) {
+      const { leafId, selectionKey } = known;
       if (budget <= 0) break;
       if (represented.has(selectionKey)) continue;
       const leaf = workspace.leaves.find((candidate) => candidate.id === leafId);
-      const selection = leaf?.tabs.find((tab) => navigationKey(tab) === selectionKey);
-      if (!leaf || selection?.kind !== 'session') continue;
+      if (!leaf) continue;
+      const tab = leaf.tabs.find((candidate) => navigationKey(candidate) === selectionKey);
+      const selection =
+        tab ??
+        (tabTakenBySession(known, leaf) &&
+        known.active.kind === 'session' &&
+        keepsReplaced(selectionKey, known.active.id)
+          ? known.active
+          : undefined);
+      if (selection?.kind !== 'session') continue;
       budget -= 1;
       represented.add(selectionKey);
-      recent.push({ leafId, selectionKey });
+      recent.push(tab ? { ...known, active: selection, tabs: leaf.tabs.map(navigationKey) } : known);
       conversationLeaves.push({
         leaf,
         active: selection,
@@ -349,7 +377,8 @@ function assignConversationOwners(
  * as their own retained owners, one budget across every pane: switching back
  * to one is a visibility flip instead of a full transcript render. A retained tab that is closed or
  * pushed out of the budget gives its owner back to the next session opened
- * in its pane.
+ * in its pane. A session whose tab another session took the place of stays among them while its reader follows its
+ * end, which is where opening it anew would put the reader.
  */
 export function usePaneConversationOwners(
   workspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves'>,
@@ -357,7 +386,9 @@ export function usePaneConversationOwners(
   retainLimit = 0,
   /** A pane keeps showing the conversation it showed until the one it switches to can be shown: every session has an
    *  owner of its own, and the pane hands over between two of them (pane-presentation.ts). */
-  handsOver = false
+  handsOver = false,
+  /** Whether a session whose tab another took the place of may stay mounted. */
+  mayKeepReplaced: (sessionId: string) => boolean = () => false
 ) {
   /** The owner each pane presents, and the surface it was presented as. */
   const presented = useRef(new Map<string, { owner: string; surface: ConversationSurface }>());
@@ -413,12 +444,17 @@ export function usePaneConversationOwners(
     }
     return entry.gate;
   };
+  const readerAtEnd = (selectionKey: string): boolean => {
+    const owner = conversationOwners.current.find((candidate) => candidate.selectionKey === selectionKey);
+    return owner !== undefined && releaseGates.current.get(owner.key)?.gate.readerAtEnd === true;
+  };
   const { conversationLeaves, recent } = collectConversationLeaves(
     workspace,
     paneSurfaceHandoffs.current.values(),
     conversationOwners.current,
     recentSelections.current,
-    retainLimit
+    retainLimit,
+    (selectionKey, sessionId) => mayKeepReplaced(sessionId) && readerAtEnd(selectionKey)
   );
   if (recent) recentSelections.current = recent;
   assignConversationOwners(

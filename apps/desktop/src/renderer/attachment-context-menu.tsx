@@ -186,5 +186,5 @@ export function useAttachmentContextMenu(onOpenFile?: AttachmentOpenFile | null)
       },
     };
   };
-  return { menuProps, menuElement: <ScmContextMenu state={menu} onClose={close} /> };
+  return { menuProps, menuElement: menu && <ScmContextMenu state={menu} onClose={close} /> };
 }

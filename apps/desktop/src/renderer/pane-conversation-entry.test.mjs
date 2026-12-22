@@ -1,3 +1,4 @@
+import { renderCount, resetRenderCount } from './test-support/react-render-count.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
@@ -92,6 +93,22 @@ test('a session whose lane frame does not name it: the cover lifts once its rows
   assert.ok(view.text().includes(`answer ${id}`), 'its rows are in the transcript');
   assert.equal(view.covered(), false, 'and nothing covers them');
   assert.equal(view.retry(), null);
+});
+
+test('a pane going to its loading state, nothing of the conversation changed, does not draw the conversation again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // The spinner's delay (18-surface-states.css).
+  const SWITCH_COVER_DELAY_MS = 400;
+  const id = 'entry-pane-only';
+  const view = await showPane(t, id, { stuckScroll: true });
+  await act(async () => view.pane.defaultSessionLaneStore.apply({ ...laneSnapshot(id), frameSource: 'live' }));
+  await view.settle();
+  resetRenderCount();
+  await act(async () => t.mock.timers.tick(SWITCH_COVER_DELAY_MS));
+  await view.settle();
+  const { names } = renderCount();
+  assert.ok(names.PaneConversation > 0, 'the pane hands over');
+  assert.equal(names.Conversation, undefined);
 });
 
 test('a jump to a record a window paged by scroll offsets does not hold: the session is shown at its end', async (t) => {
