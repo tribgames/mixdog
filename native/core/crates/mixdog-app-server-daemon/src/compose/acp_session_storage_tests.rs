@@ -254,12 +254,14 @@ fn failed_or_partial_catalog_read_removes_nothing() {
             stop_core(core).await;
         }
 
-        // Boot two copies of the exact same data: once with a corrupted session log (must remove nothing), and once with a
-        // readable catalog as a positive control (must remove `id_unowned` while keeping `id_owned`).
+        // Boot twice on the same stored sessions: once with a corrupted session log (must remove nothing), and once with a
+        // readable catalog as a positive control (must remove `id_unowned` while keeping `id_owned`). Only the session logs are
+        // copied: the stopped core's client-version lookup may still be writing beside them, and with no index the boot rebuilds
+        // it from the logs, which marks `sess_broken` damaged (failing reconcile closed) when `corrupt_broken == true`.
         for corrupt_broken in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            copy_dir(seeded.path(), dir.path());
             let data = dir.path().join("data");
+            copy_dir(&seeded.path().join("data").join("sessions"), &data.join("sessions"));
             let acp_data = crate::acp_tools::acp_data_dir(&data);
 
             if corrupt_broken {
@@ -271,11 +273,6 @@ fn failed_or_partial_catalog_read_removes_nothing() {
                     }
                 }
             }
-            // Drop the index in both cases so the next boot rebuilds from the logs: with `corrupt_broken == true`
-            // the rebuild marks `sess_broken` damaged (failing reconcile closed); with `corrupt_broken == false` the
-            // rebuild succeeds and reconcile removes `id_unowned`.
-            std::fs::remove_dir_all(data.join("index")).expect("remove index dir to force rebuild");
-
             seed_sign_in_and_staging(&acp_data);
             seed_agent_session(&acp_data, id_owned);
             seed_agent_session(&acp_data, id_unowned);
