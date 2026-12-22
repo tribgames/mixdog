@@ -123,10 +123,23 @@ export const VIRTUAL_CLOCK = `
       real.setTimeout(() => {
         throw error;
       });
+    // What the clock is at, for a call the page leaves unanswered (scripts/lib/test-browser-pool.mjs).
+    let turns = 0;
+    let waits = '';
+    let realFrames = 0;
+    let missedFrames = 0;
+    window.waitingFor = () => {
+      const timer = dueTimer();
+      return 'the virtual clock at ' + now + ' ms, turn ' + turns + ', waits for ' + waits + '; ' + frameCallbacks.size +
+        ' frame callbacks, ' + timers.size + ' timers' + (timer ? ' (the next at ' + timer.timer.at + ' ms)' : '') + '; ' +
+        missedFrames + ' of ' + realFrames + ' real frames did not come in 250 ms';
+    };
     // Runs act among a real frame's callbacks, then lets that frame lay out and deliver its observers.
     // A page that is not on screen gets no frames: the timeout keeps the clock going (its observers then do not fire).
     const realFrame = (act) =>
       new Promise((resolve) => {
+        waits = 'a real frame';
+        realFrames += 1;
         let ran = false;
         const run = () => {
           if (ran) return;
@@ -135,7 +148,10 @@ export const VIRTUAL_CLOCK = `
           void channelTask().then(resolve);
         };
         real.raf(run);
-        real.setTimeout(run, 250);
+        real.setTimeout(() => {
+          if (!ran) missedFrames += 1;
+          run();
+        }, 250);
       });
     // Only microtasks are awaited, so all of it runs within the real frame's callback.
     const stepFrame = async (frameAt) => {
@@ -161,8 +177,11 @@ export const VIRTUAL_CLOCK = `
       // The scroll and animation events a frame leaves are dispatched in the real frame after it.
       let eventsOwed = false;
       for (;;) {
+        turns += 1;
+        waits = 'the tasks under way';
         await settle();
         if (held) {
+          waits = 'its release';
           await new Promise((resolve) => (wake = resolve));
           continue;
         }
@@ -179,6 +198,7 @@ export const VIRTUAL_CLOCK = `
           continue;
         }
         if (!timer) {
+          waits = 'a timer or a frame to be asked for';
           await new Promise((resolve) => (wake = resolve));
           continue;
         }

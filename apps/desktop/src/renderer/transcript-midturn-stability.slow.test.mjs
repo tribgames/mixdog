@@ -218,9 +218,16 @@ const HARNESS = `
   // runs after the list's), not at its start, before a row that changed was measured.
   const probe = document.createElement('div');
   document.body.appendChild(probe);
-  const painted = () => new Promise((resolve) => {
+  const painted = () => new Promise((resolve, reject) => {
     requestAnimationFrame(() => {
-      const observer = new ResizeObserver(() => { observer.disconnect(); resolve(sample()); });
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        try {
+          resolve(sample());
+        } catch (error) {
+          reject(error);
+        }
+      });
       observer.observe(probe);
     });
   });
@@ -374,7 +381,10 @@ async function openPage(t, { phone = false, touch = false } = {}) {
   const page = await browser.newPage();
   t.after(() => page.close());
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+    t.diagnostic(`page error: ${error.stack ?? error.message}`);
+  });
   // The phone client marks its surface (mobile-surface.ts): its controls take 44px touch boxes.
   if (phone) await page.setViewport({ width: 412, height: 800, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
   // A desktop window whose primary pointer is coarse (a touch screen): the desktop layout with 44px tap targets.

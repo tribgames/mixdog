@@ -14,6 +14,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 export const BROWSER_POOL_ENV = 'MIXDOG_TEST_BROWSER_POOL';
 const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000;
 const REPORT_STDERR_LINES = 40;
+// A page that left a command unanswered: how long each question put to it may take, and how many of the exceptions it
+// threw first are told.
+const ASK_TIMEOUT_MS = 5000;
+const KEPT_EXCEPTIONS = 5;
 
 // The launch options a pooled browser is started with; a launch asking for another option starts its own browser.
 const PROCESS_OPTIONS = ['channel', 'executablePath', 'headless', 'args', 'ignoreDefaultArgs'];
@@ -514,9 +518,67 @@ async function lease(puppeteer, { host, port, moduleUrl, processOptions, options
   }
 }
 
+const shorten = (text, head, tail = 0) =>
+  text.length <= head + tail ? text : `${text.slice(0, head)} … ${tail ? text.slice(-tail) : ''}`;
+
+const DRAWS_FRAMES = `new Promise((resolve) => {
+  requestAnimationFrame(() => resolve('draws frames'));
+  setTimeout(() => resolve('draws no frame'), 1000);
+}).then((frames) => document.visibilityState + ', ' + frames)`;
+// A harness that waits says for what in `window.waitingFor()`.
+const WAITING_FOR = `typeof waitingFor === 'function' ? String(waitingFor()) : ''`;
+
+/** What a page was doing that left a command unanswered until the protocol timeout. `ask` sends it another command. */
+async function describeUnanswered({ params = {}, exceptions, ask }) {
+  const { functionDeclaration, expression, arguments: args, executionContextId, contextId } = params;
+  // Puppeteer names the caller's place at the end of the source it sends.
+  const [source, place] = (functionDeclaration ?? expression ?? JSON.stringify(params)).split(
+    /\s*\/\/# sourceURL=pptr:[^;\s]*;/
+  );
+  const report = [`unanswered: ${shorten(source, 200)}`];
+  if (place) report.push(`asked at: ${decodeURIComponent(place.trim())}`);
+  if (args?.length) report.push(`arguments: ${shorten(JSON.stringify(args), 100, 400)}`);
+  report.push(...exceptions.map((text) => `page exception: ${text}`));
+  const evaluate = async (source, context) => {
+    const { result } = await ask('Runtime.evaluate', {
+      expression: source,
+      contextId: context,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    return result.value;
+  };
+  try {
+    const { frameTree } = await ask('Page.getFrameTree');
+    // A world of its own: a harness may have replaced the page's timers and frames.
+    const own = await ask('Page.createIsolatedWorld', { frameId: frameTree.frame.id });
+    const waited = await evaluate(WAITING_FOR, executionContextId ?? contextId);
+    report.push(`page: ${await evaluate(DRAWS_FRAMES, own.executionContextId)}`);
+    if (waited) report.push(`waiting for: ${waited}`);
+    const waits = await evaluate(WAITING_FOR, executionContextId ?? contextId);
+    if (waits !== waited) report.push(`after a frame was asked for: ${waits}`);
+  } catch (error) {
+    if (!isProtocolTimeout(error)) report.push(`page: could not be asked (${error.message})`);
+    else {
+      // Stopping a script is the one of these a page takes while the script runs.
+      const stopped = await ask('Runtime.terminateExecution')
+        .then(() => ask('Page.getFrameTree'))
+        .then(
+          () => true,
+          () => false
+        );
+      report.push(`page: stuck in ${stopped ? 'a script that never ended' : "the browser's own work, no script to stop"}`);
+    }
+  }
+  return report.map((line) => `\n  ${line}`).join('');
+}
+
+const isProtocolTimeout = (error) => /timed out\. Increase the 'protocolTimeout'/.test(error?.message);
+
 // Patches this lease's own `CdpBrowser` instance in place (so `page.browser()`, `target.browser()`, and
 // `context.browser()` all see the same isolated view): default-context APIs route to `context`, and every CDP command
-// sent over `browser._connection` is checked so any browser-wide mutation marks the Chrome non-reusable.
+// sent over `browser._connection` is checked so any browser-wide mutation marks the Chrome non-reusable. A command a
+// page leaves unanswered until the protocol timeout fails with what the page was doing.
 function patchLeasedBrowser(browser, context, { chrome, acceptInsecureCerts, release }) {
   const contexts = new Map([[context.id, context]]);
   let tainted = acceptInsecureCerts;
@@ -549,6 +611,18 @@ function patchLeasedBrowser(browser, context, { chrome, acceptInsecureCerts, rel
   const targetInLease = (targetId) =>
     Boolean(targetId) && origTargets().some((t) => t._targetId === targetId && contexts.has(t.browserContext().id));
 
+  const thrown = new Map();
+  const exceptionsOf = (sessionId) => {
+    const kept = thrown.get(sessionId) ?? [];
+    if (!thrown.has(sessionId)) {
+      thrown.set(sessionId, kept);
+      connection.session(sessionId)?.on('Runtime.exceptionThrown', ({ exceptionDetails: { exception, text } }) => {
+        if (kept.length < KEPT_EXCEPTIONS) kept.push(exception?.description ?? text);
+      });
+    }
+    return kept;
+  };
+
   if (connection && typeof connection._rawSend === 'function') {
     const rawSend = connection._rawSend.bind(connection);
     connection._rawSend = (callbacks, method, params, sessionId, sendOptions) => {
@@ -580,7 +654,19 @@ function patchLeasedBrowser(browser, context, { chrome, acceptInsecureCerts, rel
           if (!safe) tainted = true;
         }
       }
-      return rawSend(callbacks, method, params, sessionId, sendOptions);
+      const answer = rawSend(callbacks, method, params, sessionId, sendOptions);
+      if (!sessionId) return answer;
+      const exceptions = exceptionsOf(sessionId);
+      return answer.catch(async (error) => {
+        if (isProtocolTimeout(error)) {
+          error.message += await describeUnanswered({
+            params,
+            exceptions,
+            ask: (command, asked) => rawSend(callbacks, command, asked, sessionId, { timeout: ASK_TIMEOUT_MS }),
+          });
+        }
+        throw error;
+      });
     };
   } else {
     tainted = true;

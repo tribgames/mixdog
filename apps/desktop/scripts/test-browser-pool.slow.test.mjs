@@ -9,6 +9,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer, { TimeoutError } from 'puppeteer-core';
 import { BROWSER_POOL_ENV, leaseLaunches, startBrowserPool } from '../../../scripts/lib/test-browser-pool.mjs';
+import { VIRTUAL_CLOCK } from '../src/renderer/test-support/virtual-clock.mjs';
 
 const PUPPETEER_URL = import.meta.resolve('puppeteer-core');
 const LAUNCH = {
@@ -240,6 +241,46 @@ test('pooled launch honours timeout and throws puppeteer TimeoutError', async (t
       return true;
     }
   );
+});
+
+/** What `expression`, which `page` never answers, fails with. */
+async function unanswered(page, expression) {
+  const session = await page.createCDPSession();
+  await session.send('Runtime.enable');
+  const thrown = once(session, 'Runtime.exceptionThrown');
+  await session.send('Runtime.evaluate', { expression: `setTimeout(() => { throw new Error('left behind'); })` });
+  await thrown;
+  return session.send('Runtime.evaluate', { expression, awaitPromise: true }, { timeout: 500 }).then(
+    () => assert.fail('the page answered'),
+    (error) => error
+  );
+}
+
+test('a call a page leaves unanswered fails with where it was made and what the page was doing', async (t) => {
+  const { client } = await createPrivatePoolClient(t);
+  const browser = await client.launch(LAUNCH);
+  t.after(() => browser.close());
+  // Settles in the observers of a frame, as the screen harnesses read what a frame paints.
+  const painted = `new Promise((resolve) => {
+    requestAnimationFrame(() => new ResizeObserver(resolve).observe(document.body));
+  })`;
+
+  const behind = await browser.newPage();
+  await behind.setContent('<p>behind</p>');
+  await behind.evaluate(VIRTUAL_CLOCK);
+  const front = await browser.newPage();
+  const hidden = await unanswered(behind, `${painted}\n//# sourceURL=pptr:evaluate;file%3A%2F%2F%2Fcase.mjs%3A12%3A3`);
+  assert.match(hidden.message, /unanswered: new Promise/);
+  assert.match(hidden.message, /asked at: file:\/\/\/case\.mjs:12:3/);
+  assert.match(hidden.message, /page exception: Error: left behind/);
+  assert.match(hidden.message, /page: hidden, draws no frame/);
+  assert.match(hidden.message, /waiting for: the virtual clock at .*; [1-9]\d* of \d+ real frames did not come in 250 ms/);
+
+  const waiting = await unanswered(front, 'new Promise(() => {})');
+  assert.match(waiting.message, /page: visible, draws frames/);
+
+  const spinning = await unanswered(front, 'for (;;);');
+  assert.match(spinning.message, /page: stuck in a script that never ended/);
 });
 
 test('hard-killing the pool owner exits all pooled Chrome processes', async (t) => {
