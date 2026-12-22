@@ -54,7 +54,7 @@ function testBinariesOf(metadata) {
  * The hashed programs of `target` that the build of `listing` did not make, or an error that says why the listing is refused.
  * `metadata` is cargo metadata --no-deps of the workspace built there; `listedAt` the time of the listing in milliseconds.
  */
-export function staleTests({ metadata, target, listing, listedAt }) {
+function staleTests({ metadata, target, listing, listedAt }) {
   const { 'rust-binaries': binaries = {}, 'rust-build-meta': meta = {} } = listing ?? {};
   const made = Object.values(binaries).map((binary) => binary['binary-path']);
   if (!made.length) refuse('it names no test program');
