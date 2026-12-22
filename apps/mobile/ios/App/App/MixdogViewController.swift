@@ -49,6 +49,14 @@ class MixdogViewController: CAPBridgeViewController {
     /// Strongly held: WKWebView keeps its navigation delegate weakly.
     private var navigationGuard: MixdogNavigationDelegate?
 
+    /// Capacitor would take the place of MixdogNativeBridge as the notification centre's delegate, and a
+    /// tapped notification would then do nothing but open the app.
+    override func instanceDescriptor() -> InstanceDescriptor {
+        let descriptor = super.instanceDescriptor()
+        descriptor.handleApplicationNotifications = false
+        return descriptor
+    }
+
     private static func systemSurfaceColor() -> UIColor {
         UIColor { trait in
             trait.userInterfaceStyle == .dark
