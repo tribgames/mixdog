@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering::SeqCst;
 
 use mixdog_app_protocol::v2::thread::ModelRequestPhase;
 use mixdog_app_protocol::v2::thread::ToolBatchPhase;
@@ -336,6 +337,56 @@ async fn antigravity_billed_steering_does_not_promote_prior_run_stale_or_missing
     assert_eq!(stats()["currentContextTokens"], Value::Null);
     assert_eq!(stats()["currentContextSource"], json!("pending"));
     assert_eq!(handle.live_header().header()["lastContextTokens"], Value::Null);
+}
+
+/// A usage report moves the header once: the live header it shows until its save is the one the stored state holds after it,
+/// and no state makes a copy of its own (a header holds the whole prompt and tool catalog).
+#[tokio::test(start_paused = true)]
+async fn a_usage_reports_header_is_copied_once() {
+    let mut turn = Turn::start(|port, mut barrier| async move {
+        barrier.wait().await;
+        port.usage(usage()).await.expect("usage");
+        barrier.wait().await;
+    })
+    .await;
+    turn.reached().await;
+    let handle = turn.handle.clone();
+    let landed = || handle.cell.unacked.load(SeqCst) == 0;
+    crate::eventually_on!(&[&handle.cell.stepped], || landed().then_some(())).await;
+    turn.release();
+    turn.reached().await;
+    let calls = || turn.rig.store.stored_header(&handle.id).expect("the header").get("totalToolCalls").cloned();
+    let reported = handle.cell.header.load_full();
+    assert_eq!(reported.get("totalToolCalls"), Some(&json!(2)));
+    assert_ne!(calls(), Some(json!(2)), "the report waits for its save");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    crate::eventually_on!(&[&handle.cell.stepped], || (calls() == Some(json!(2)) && landed()).then_some(())).await;
+    assert!(Arc::ptr_eq(&reported, &handle.cell.header.load_full()), "the stored header is another copy than the report left");
+    turn.release();
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::idle(&handle).then_some(())).await;
+}
+
+/// A header change that lands while a usage report waits for its save leaves both in the live header, and in the stored one.
+#[tokio::test(start_paused = true)]
+async fn a_header_change_beside_an_unsaved_usage_report_keeps_both() {
+    let mut turn = Turn::start(|port, mut barrier| async move {
+        port.usage(usage()).await.expect("usage");
+        let set = [("title".into(), json!("renamed"))].into_iter().collect();
+        port.save_header(mixdog_store::schema::record::HeaderChange { set, ..Default::default() }).await.expect("the title");
+        barrier.wait().await;
+    })
+    .await;
+    turn.reached().await;
+    let handle = turn.handle.clone();
+    let told = |header: &mixdog_store::schema::record::Header| (header.get("title").cloned(), header.get("totalToolCalls").cloned());
+    let both = (Some(json!("renamed")), Some(json!(2)));
+    assert_eq!(told(&handle.cell.header.load_full()), both);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let stored = || told(&turn.rig.store.stored_header(&handle.id).expect("the header"));
+    crate::eventually_on!(&[&handle.cell.stepped], || (stored() == both).then_some(())).await;
+    assert_eq!(told(&handle.cell.header.load_full()), both);
+    turn.release();
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::idle(&handle).then_some(())).await;
 }
 
 #[tokio::test(start_paused = true)]

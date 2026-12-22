@@ -7,7 +7,8 @@
 //! A background task added or finished names its
 //! owner, and only that owner re-reads; every other source (an approval wait changing, a
 //! worker-index write, a session record reloaded, a role's watchdog policy resolved) reaches every
-//! loaded owner. Only a named owner's idle clock starts over.
+//! loaded owner, but a record of usage figures alone, which reaches those it can show for. Only a
+//! named owner's idle clock starts over.
 
 use std::sync::Arc;
 
@@ -25,6 +26,8 @@ pub trait ActivitySink: Send + Sync {
     fn agent_activity(&self, owner: &str);
     /// A source that names no session reached `thread`: it re-reads, its idle clock left as it is.
     fn status_may_have_changed(&self, thread: &str);
+    /// The usage figures of `session` moved: the threads whose status they may show re-read.
+    fn session_figures(&self, session: &str);
 }
 
 impl ActivitySink for LateDirectory {
@@ -43,6 +46,12 @@ impl ActivitySink for LateDirectory {
     fn status_may_have_changed(&self, thread: &str) {
         if let Some(directory) = self.directory() {
             directory.status_may_have_changed(thread);
+        }
+    }
+
+    fn session_figures(&self, session: &str) {
+        if let Some(directory) = self.directory() {
+            directory.session_figures(session);
         }
     }
 }
@@ -144,6 +153,14 @@ impl mixdog_core_session::session::agent_activity::AgentSignals for AgentActivit
         self.everyone_unless_held(session);
     }
 
+    /// The figures show in the pool, and in the status of the threads the directory picks.
+    fn session_figures(&self, session: &str) {
+        if !self.holds.defer(session) {
+            self.sink.session_figures(session);
+            self.changed.notify_one();
+        }
+    }
+
     fn agent_turn_aborted(&self, session: &str) {
         if let Some(cancel) = self.cancel_jobs.get() {
             cancel(session);
@@ -175,6 +192,10 @@ mod tests {
 
         fn status_may_have_changed(&self, thread: &str) {
             self.1.lock().unwrap().push(format!("{thread}?"));
+        }
+
+        fn session_figures(&self, session: &str) {
+            self.1.lock().unwrap().push(format!("{session}#"));
         }
     }
 
@@ -273,6 +294,25 @@ mod tests {
         activity.signals().lead_rows("lead");
         assert!(sink.1.lock().unwrap().is_empty(), "no thread re-reads");
         assert!(changed.notified().now_or_never().is_some(), "the pool re-lists");
+    }
+
+    /// A record of usage figures alone wakes the pool section and has no thread told to re-read outright: the directory tells
+    /// each whether the session is its agent. Held, it is owed like any record.
+    #[test]
+    fn a_usage_record_tells_no_thread_to_read_its_status_again() {
+        use futures::FutureExt;
+        use mixdog_core_session::session::agent_activity::AgentSignals;
+        let sink = Arc::new(Sink(vec!["a", "b"], Mutex::default()));
+        let activity = AgentActivity::new(sink.clone());
+        let changed = activity.changed();
+        activity.session_figures("w");
+        assert_eq!(*sink.1.lock().unwrap(), ["w#"]);
+        assert!(changed.notified().now_or_never().is_some(), "the pool re-lists");
+        let hold = AgentSignals::hold(&*activity, &["w".to_owned()]);
+        activity.session_figures("w");
+        assert_eq!(sink.1.lock().unwrap().len(), 1, "nothing while held");
+        drop(hold);
+        assert_eq!(*sink.1.lock().unwrap(), ["w#", "a?", "b?"], "the hold's end tells every thread once");
     }
 
     #[test]

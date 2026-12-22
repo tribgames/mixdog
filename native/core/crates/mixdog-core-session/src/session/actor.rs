@@ -204,9 +204,12 @@ const PROVIDER_STATE: &str = "providerState";
 /// The note that ends a frame: it tells a phone to show what came before it, and changes nothing the view holds.
 const FRAME_NOTE: &str = "thread/frame";
 /// The notes of a streaming reply, which change an in-progress item's text at most: published without rebuilding the view
-/// ([`SessionActor::publish_notes`]).
+/// ([`SessionActor::publish_notes`]), as a note of [`LIVE_FIGURES`] alone is.
 const STREAMING_NOTES: [&str; 3] = ["item/agentMessage/delta", "item/reasoning/textDelta", FRAME_NOTE];
-/// How long, and over how many frames, a stream may run on the last view before it is rebuilt.
+/// The spinner's counts of the reply streaming now.
+const LIVE_FIGURES: [&str; 2] = ["liveCall", "liveOutputTokens"];
+/// How long, and over how many frames, a stream may run on the last view before it is rebuilt. The time counts only while a
+/// subscription follows the feed; the frames bound what the feed keeps for the next one in any case.
 const VIEW_DEFER_MS: i64 = 250;
 const VIEW_DEFER_FRAMES: usize = 256;
 /// What the desktop host throws when the runtime refuses a rename (`session-host-lifecycle.ts:228`).
@@ -1171,6 +1174,10 @@ pub(crate) enum Inbox {
     AgentActivity {
         named: bool,
     },
+    /// The usage figures of a session moved; `owns`: of an agent of this thread ([`SessionDirectory::session_figures`]).
+    AgentFigures {
+        owns: bool,
+    },
     /// Work this thread launched, or descended from work it did, stopped holding its turn loop `at`, or the thread was
     /// published and may have missed such a release while it loaded ([`super::turn_loop`]).
     LoopWorkReleased {
@@ -1924,6 +1931,8 @@ pub(crate) struct SessionActor {
     /// when it was built.
     deferred_frames: usize,
     view_built_ms: i64,
+    /// The thread's list row as the last view showed it, with the header and the archive's answer it was made from.
+    shown_row: Option<(std::sync::Weak<Header>, Option<f64>, Arc<mixdog_protocol::ThreadSummary>)>,
     /// Node's frame publication of this session's state, announced as `thread/frame` (`phone_frame.rs`).
     frames: super::phone_frame::Frames,
     lineage: Lineage,
@@ -2505,6 +2514,7 @@ impl SessionActor {
             feed,
             deferred_frames: 0,
             view_built_ms: 0,
+            shown_row: None,
             epoch,
             seq: 0,
             frames: Default::default(),
@@ -3148,6 +3158,9 @@ impl SessionActor {
 
     fn defer_header(&mut self, change: Option<HeaderChange>) {
         let Some(change) = change else { return };
+        // With nothing else on its way to the header, the projected one is the live one, and stays it with this change.
+        let alone = (self.usage_unsaved.is_none() || Arc::ptr_eq(&self.cell.header.load(), &self.projected.header))
+            && !self.outbox.changes().any(super::state::moves_header);
         let meta = Arc::new(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change.clone()) }));
         self.projected.apply(&Change::Record { record: meta, display: Display::None }, None);
         let unsaved = self.usage_unsaved.get_or_insert_with(HeaderChange::default);
@@ -3161,7 +3174,12 @@ impl SessionActor {
             unsaved.unset.retain(|unset| unset != &key);
             unsaved.set.insert(key, value);
         }
-        self.publish_live_header();
+        if alone {
+            self.cell.header.store(self.projected.header.clone());
+            self.cell.note_route();
+        } else {
+            self.publish_live_header();
+        }
         if !self.usage_save_armed {
             self.usage_save_armed = true;
             let jobs = self.jobs_tx.clone();
@@ -3904,14 +3922,26 @@ impl SessionActor {
         });
     }
 
-    fn view(&self) -> SessionView {
-        let mut view = SessionView::build(
-            self.feed_id.clone(),
-            self.deps.transcript.summary(&self.id, &super::archive_trees::resolved_header(&self.deps.archive, self.id.as_str(), &self.acked.header)),
-            &self.acked,
-            self.storage(),
-            self.items_with_previews(),
-        );
+    /// The thread's list row. Making it reads the whole header and writes a catalog row: it is made again only for another
+    /// header (a weak handle to the last one keeps its address from being given to another) or another archive stamp.
+    fn list_row(&mut self) -> Arc<mixdog_protocol::ThreadSummary> {
+        let header = &self.acked.header;
+        let archived_at = self.deps.archive.resolve(self.id.as_str(), header.get("archivedAt")).archived_at;
+        if let Some((of, at, row)) = &self.shown_row
+            && std::ptr::eq(of.as_ptr(), Arc::as_ptr(header))
+            && *at == archived_at
+        {
+            return row.clone();
+        }
+        let resolved = super::archive_trees::resolved_header(&self.deps.archive, self.id.as_str(), header);
+        let row = Arc::new(self.deps.transcript.summary(&self.id, &resolved));
+        self.shown_row = Some((Arc::downgrade(header), archived_at, row.clone()));
+        row
+    }
+
+    fn view(&mut self) -> SessionView {
+        let row = self.list_row();
+        let mut view = SessionView::build(self.feed_id.clone(), row, &self.acked, self.storage(), self.items_with_previews());
         let units = if self.calls.is_empty() { Arc::from(self.tail.as_slice()) } else { self.tail.iter().map(|unit| self.settled_unit(unit)).collect() };
         view.tail = super::view::StoredTail { units, older: self.tail_older, next: self.tail_next, budget: self.feed.frame_budget() };
         if self.runtime_held.load(SeqCst)
@@ -4847,6 +4877,12 @@ impl SessionActor {
                 // What holds the open loop is shown by kind: an agent of it may have moved on.
                 self.loop_check |= self.turn_loop.is_some();
                 self.agent_activity(named)
+            }
+            Inbox::AgentFigures { owns } => {
+                if owns || self.follows_every_signal() {
+                    self.loop_check |= self.turn_loop.is_some();
+                    self.agent_activity(false);
+                }
             }
             Inbox::LoopWorkReleased { at } => {
                 if let Some(open) = self.turn_loop.as_mut().or(self.loop_removed.as_mut().map(|removed| &mut removed.open)) {

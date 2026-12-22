@@ -620,6 +620,11 @@ impl Views {
         self.scoped.remove(&scope_key(scope));
     }
 
+    /// Whether readers see a worker row of `session`.
+    pub(super) fn reads_worker(&self, session: &str) -> bool {
+        self.derived.get(session).is_some_and(|derived| derived.row.is_some())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
     pub(super) fn scopes_held(&self) -> usize {

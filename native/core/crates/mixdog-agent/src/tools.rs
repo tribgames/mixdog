@@ -2024,10 +2024,10 @@ impl Run {
         self.note_tool_batch_completed(&calls, &response.content, results_from).await?;
         self.mark_step_effort(&calls, results_from);
         // The batch completes after its results are shown: a result reaches the thread through the sink's own queue and this
-        // event through the observer's, so only a result already on disk (and with it accepted, in order) is ahead of the
-        // event. The next request waits for the same ticket before it is sent.
-        if let Some(ticket) = self.unsaved.take() {
-            self.until_durable(ticket).await?;
+        // event through the observer's, so only a result the thread has accepted is ahead of the event. The results are saved
+        // while the next request is prepared; it waits for them before it is sent (`Run::unsaved`).
+        if let Some(ticket) = self.unsaved {
+            or_cancelled(&self.cancel, self.env.sink.accepted(ticket)).await.ok_or(AgentError::Aborted)?;
         }
         self.trace("rows-committed", format_args!("rows={} calls={} batch_ms={elapsed_ms}", self.messages.len().saturating_sub(results_from), calls.len()));
         self.emit(RunEvent::ToolPhase(crate::env::ToolPhase::Completed { iteration: self.iterations, calls: calls.len(), elapsed_ms }));

@@ -532,6 +532,11 @@ pub trait Feed: FeedSource {
         false
     }
 
+    /// Whether a subscription follows the feed now. While none does, a deferred view has no reader until one attaches.
+    fn followed(&self) -> bool {
+        true
+    }
+
     /// Appends `frames` whose state the current view does not include yet (a burst of streaming deltas): the producer
     /// rebuilds its view later instead of once per frame, as a client applies the frames to the snapshot it holds. Only for a
     /// feed that [`defers`](Self::defers); the default publishes with no view swap.

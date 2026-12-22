@@ -560,6 +560,8 @@ impl Run {
         if !should {
             return Ok(BeforeSend::Ready);
         }
+        // A summary request leaves as any other: behind the rows it carries.
+        self.until_saved().await?;
         // The wait on a held summary still being written is the compaction's own time: it shows as compacting.
         self.emit(RunEvent::Stage(Stage::Compacting));
         // A held summary replaces a proactive pass's own; an overflow or media pass must drop what it names now.

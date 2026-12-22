@@ -53,6 +53,48 @@ fn change(patch: Option<HeaderPatch>) -> Option<HeaderChange> {
     patch.map(|patch| HeaderChange { set: patch.set, unset: patch.unset, patch: Default::default() })
 }
 
+/// The header members the usage reports, the checks before a send and the stream's heartbeat write, with those named
+/// `contextPressure…`: what a session used and how full its window is.
+const FIGURES: [&str; 31] = [
+    "autoCompactTokenLimit",
+    "cacheTailBook",
+    "compactBoundaryTokens",
+    "compaction",
+    "contextUsageSnapshot",
+    "contextWindow",
+    "effectiveContextWindowPercent",
+    "lastCacheWriteTokens",
+    "lastCachedReadTokens",
+    "lastContextTokens",
+    "lastContextTokensStaleAfterCompact",
+    "lastContextTokensUpdatedAt",
+    "lastHeartbeatAt",
+    "lastInputTokens",
+    "lastIterationIndex",
+    "lastOutputTokens",
+    "lastPromptTokens",
+    "lastProviderCacheTail",
+    "lastProviderSendAt",
+    "lastUncachedInputTokens",
+    "rawContextWindow",
+    "reasoningUsage",
+    "tokensCumulative",
+    "totalCacheWriteTokens",
+    "totalCachedReadTokens",
+    "totalInputTokens",
+    "totalOutputTokens",
+    "totalToolCalls",
+    "totalUncachedInputTokens",
+    "updatedAt",
+    "usageReadout",
+];
+
+/// Whether `change` moves nothing but usage figures.
+pub(crate) fn figures_alone(change: &HeaderChange) -> bool {
+    let mut keys = change.set.keys().chain(&change.unset).chain(change.patch.keys());
+    keys.all(|key| FIGURES.contains(&key.as_str()) || key.starts_with("contextPressure"))
+}
+
 /// The change with the session's transcript-cache book (`cacheTailBook`) the call's owner settled, when it changed: the
 /// authoritative receipt the next admission and a restart read. The previous record of a bare lifetime
 /// (`lastProviderCacheTail`) is dropped with the first book written.

@@ -39,6 +39,14 @@ impl SessionActor {
         self.read_agent_status(true);
     }
 
+    /// Whether a signal of any session may change what this thread shows or does: the stages and counts of the agents and jobs it
+    /// shows move with no signal of their own, a thread that is no session yet shows the hosting process's agents, and an open
+    /// turn loop and an active Goal act on each reading.
+    pub(super) fn follows_every_signal(&self) -> bool {
+        let shows_agents = self.projected.sections.agents.as_ref().is_some_and(|agents| !agents.agent_workers.is_empty() || !agents.agent_jobs.is_empty());
+        shows_agents || self.turn_loop.is_some() || self.goal_active() || !mixdog_core_ports::ports::route::header_names_session(&self.projected.header)
+    }
+
     /// The agents section's scope as the header now gives it, with the rows it holds: seated in the step that moves the
     /// header (load, a route move), so no state shows the thread without its scope or with the old one. `None` when it holds it.
     pub(super) fn agents_with_scope(&self) -> Option<mixdog_app_protocol::v2::thread::ThreadAgents> {

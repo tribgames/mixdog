@@ -745,7 +745,7 @@ impl SessionHandle {
         // The resume's release drains what an earlier process left queued (`resume.mjs:72`) and restarts the idle clock, a full
         // control lane or not.
         self.cell.deliver(super::control::Ctl::Resumed);
-        Ok(Reply::Subscribe(Subscribe { result: json!({ "thread": view.summary }), feed, window, resume_from }))
+        Ok(Reply::Subscribe(Subscribe { result: json!({ "thread": *view.summary }), feed, window, resume_from }))
     }
 
     /// The model conversation (`session.messages`), for the core's own ports: what is stored, then what is held in memory

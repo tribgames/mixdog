@@ -157,7 +157,12 @@ impl SessionActor {
                 }
                 _ => {}
             },
-            Change::Section(section) => notes.push(self.section_note(section)),
+            Change::Section(section) => {
+                // A held start is told by the runtime's next note, whatever that one is of: the view then turns busy.
+                let figures = matches!(section, Section::Spinner(fields) if fields.keys().all(|key| LIVE_FIGURES.contains(&key.as_str())))
+                    && !self.runtime_held.load(SeqCst);
+                notes.push(Note { figures, ..self.section_note(section) });
+            }
             _ => {}
         }
     }
@@ -441,11 +446,14 @@ impl SessionActor {
             .collect();
         self.seq += frames.len() as u64;
         let now = self.deps.clock.now_ms();
-        let streaming_only = !notes.is_empty() && notes.iter().all(|note| STREAMING_NOTES.contains(&note.method));
+        let streaming_only = !notes.is_empty() && notes.iter().all(|note| note.figures || STREAMING_NOTES.contains(&note.method));
+        // The view shows the header's list row, and no frame tells of a header that moved: it is shown at once.
+        let header_shown = self.shown_row.as_ref().is_some_and(|(of, ..)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(&self.acked.header)));
         if streaming_only
+            && header_shown
             && self.feed.defers()
             && self.deferred_frames + frames.len() <= VIEW_DEFER_FRAMES
-            && now.saturating_sub(self.view_built_ms) < VIEW_DEFER_MS
+            && (!self.feed.followed() || now.saturating_sub(self.view_built_ms) < VIEW_DEFER_MS)
         {
             self.deferred_frames += frames.len();
             // Before the text is out: a client that read it finds it in the view it asks for next.

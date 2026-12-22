@@ -57,7 +57,7 @@ pub use lead_service::DesktopLeadStatus;
 pub use lead_service::LEAD_METHODS;
 pub use lead_service::LeadService;
 pub use permissions::AgentPermissions;
-pub use pool_list::{AgentPool, HEADER_FIELDS, PoolError, PoolLive, PoolStore, RuntimeEntry, SettleFix, todo_progress};
+pub use pool_list::{AgentPool, HEADER_FIELDS, PoolError, PoolLive, PoolStore, RuntimeEntry, SettleFix, Shown, ShownReader, todo_progress};
 pub use service::AgentLifecycle;
 pub use service::AgentService;
 pub use service::METHODS as AGENT_METHODS;

@@ -26,6 +26,7 @@ use mixdog_protocol::ToolApprovalResult;
 use mixdog_store::schema::blob::Slot;
 use mixdog_store::schema::record::ApprovalPhase;
 use mixdog_store::schema::record::Header;
+use mixdog_store::schema::record::HeaderChange;
 use mixdog_store::schema::record::ItemRecord;
 use mixdog_store::schema::record::MetaRecord;
 use mixdog_store::schema::record::ModelSwitchRecord;
@@ -333,6 +334,18 @@ fn completion_receipt_of(record: &Record) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether folding `change` can move the header ([`SessionState::apply`]).
+pub(super) fn moves_header(change: &Change) -> bool {
+    let Change::Record { record, .. } = change else { return false };
+    matches!(**record, Record::Session(_) | Record::Meta(_) | Record::WorkStop(_)) || completion_receipt_of(record).is_some()
+}
+
+fn holds_change(header: &Header, change: &HeaderChange) -> bool {
+    change.patch.is_empty()
+        && change.set.iter().all(|(key, value)| header.get(key) == Some(value))
+        && !change.unset.iter().any(|key| header.contains_key(key) && !change.set.contains_key(key))
 }
 /// Today's `toolApprovalResult` for a resolution.
 pub(crate) fn approval_result(aid: &str, resolution: &ApprovalResolution) -> ToolApprovalResult {
@@ -761,7 +774,7 @@ impl SessionState {
                 self.sections.title = title_of(&self.header);
                 self.sections.pending_undo = super::undo::public_pending_undo(&self.header);
             }
-            Record::Meta(meta) => self.apply_meta(meta),
+            Record::Meta(meta) => self.apply_meta(meta, None),
             Record::Item(item) => self.apply_item(item, display, ordinal),
             Record::Amend(_) => {
                 for shown in display.iter_shown() {
@@ -820,7 +833,20 @@ impl SessionState {
         }
     }
 
-    fn apply_meta(&mut self, meta: &MetaRecord) {
+    /// [`Self::apply`] of a `meta` record of which `folded`, when there is one, is the header it leaves: that one is held
+    /// in place of a copy of this state's own.
+    pub(super) fn apply_folded(&mut self, change: &Change, ordinal: Option<u64>, folded: Option<Arc<Header>>) {
+        if folded.is_some()
+            && let Change::Record { record, .. } = change
+            && let Record::Meta(meta) = &**record
+        {
+            self.apply_meta(meta, folded);
+        } else {
+            self.apply(change, ordinal);
+        }
+    }
+
+    fn apply_meta(&mut self, meta: &MetaRecord, folded: Option<Arc<Header>>) {
         let Slot::Inline(change) = &meta.change else { return };
         let hop = change.set.contains_key("routeFallbackIndex") && change.set.contains_key("routeFallbackFailures");
         let pick_held =
@@ -880,14 +906,21 @@ impl SessionState {
                 context.auto_compact_token_limit = None;
             }
         }
-        let header = Arc::make_mut(&mut self.header);
-        for key in &change.unset {
-            header.shift_remove(key);
+        match folded {
+            Some(header) => self.header = header,
+            // A change the header holds already copies nothing of it.
+            None if holds_change(&self.header, change) => {}
+            None => {
+                let header = Arc::make_mut(&mut self.header);
+                for key in &change.unset {
+                    header.shift_remove(key);
+                }
+                for (key, value) in &change.set {
+                    header.insert(key.clone(), value.clone());
+                }
+                mixdog_store::header_patch::apply_patches(header, &change.patch);
+            }
         }
-        for (key, value) in &change.set {
-            header.insert(key.clone(), value.clone());
-        }
-        mixdog_store::header_patch::apply_patches(header, &change.patch);
         self.sections.title = title_of(&self.header);
         if change.set.contains_key(super::undo::PENDING_UNDO_KEY) || change.unset.iter().any(|k| k == super::undo::PENDING_UNDO_KEY) {
             self.sections.pending_undo = super::undo::public_pending_undo(&self.header);

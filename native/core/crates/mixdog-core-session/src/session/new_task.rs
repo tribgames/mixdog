@@ -681,7 +681,7 @@ impl SessionDirectory {
         let id = request.session_id();
         if request.phase() == Phase::Accepted {
             let handle = self.open_handle(&id, &req.ctx).await?;
-            return Ok(Started { thread: id, summary: serde_json::to_value(handle.cell.view.load_full().summary.clone()).unwrap_or(Value::Null), turn: None });
+            return Ok(Started { thread: id, summary: serde_json::to_value(&*handle.cell.view.load_full().summary).unwrap_or(Value::Null), turn: None });
         }
         // A replay (receipt past `reserved`) may follow an ambiguous send: only a first attempt that fails before the prompt is
         // refused.
@@ -772,7 +772,7 @@ impl SessionDirectory {
         self.enter_draft_worktree(&handle, req, &params).await?;
         go_on()?;
         step.set(Step::Sending);
-        let summary = serde_json::to_value(handle.cell.view.load_full().summary.clone()).unwrap_or(Value::Null);
+        let summary = serde_json::to_value(&*handle.cell.view.load_full().summary).unwrap_or(Value::Null);
         let mut input = params.initial_input.take().expect("a new task carries its first prompt");
         input.options.get_or_insert_with(Default::default).client_submission_id = Some(submission.to_owned());
         // A prompt already in the thread was accepted by an earlier attempt that ended before it was recorded: what Node's

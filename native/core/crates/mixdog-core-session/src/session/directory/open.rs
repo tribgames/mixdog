@@ -521,7 +521,7 @@ impl DirInner {
         let deps = &self.deps;
         let mut view = SessionView::build(
             feed_id.clone(),
-            deps.transcript.summary(id, &super::super::archive_trees::resolved_header(&deps.archive, id.as_str(), &state.header)),
+            Arc::new(deps.transcript.summary(id, &super::super::archive_trees::resolved_header(&deps.archive, id.as_str(), &state.header))),
             state,
             mixdog_app_protocol::v2::thread::StorageState::Ok,
             None,

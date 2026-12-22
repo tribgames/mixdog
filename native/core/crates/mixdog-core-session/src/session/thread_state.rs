@@ -265,6 +265,15 @@ impl ThreadState for SessionThreads {
         Ok(value.get("header").and_then(Value::as_object).cloned().unwrap_or_default())
     }
 
+    /// Of a loaded thread it is the live header itself. A thread that is not loaded is read as [`header`](Self::header)
+    /// reads it.
+    async fn shared_header(&self, thread: &ThreadId) -> Result<Arc<Header>, PortError> {
+        match self.directory.handle(thread) {
+            Some(handle) => Ok(handle.cell.header.load_full()),
+            None => self.header(thread).await.map(Arc::new),
+        }
+    }
+
     /// Of a loaded thread the members are picked from its live header, which is not copied. A thread that is not loaded is
     /// read as [`header`](Self::header) reads it, from its record: the index row is not asked, which can outlive a log
     /// that is gone.

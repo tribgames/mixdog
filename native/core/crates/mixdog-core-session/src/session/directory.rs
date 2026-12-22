@@ -1445,7 +1445,7 @@ impl ThreadDirectory for SessionDirectory {
                 }
                 let handle = self.begin_thread(&req, &params, None, None).await?;
                 self.enter_draft_worktree(&handle, &req, &params).await?;
-                let mut result = json!({ "thread": handle.cell.view.load_full().summary });
+                let mut result = json!({ "thread": *handle.cell.view.load_full().summary });
                 if let Some(input) = params.initial_input
                     && let Some(turn) = self.first_turn(&handle, &req, input).await?
                 {

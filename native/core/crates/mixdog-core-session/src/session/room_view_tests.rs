@@ -113,7 +113,7 @@ async fn a_room_logs_read_carries_the_room_its_list_row_carries() {
         let Reply::Value(read) = handle.request(super::tests::request("thread/read", json!({ "threadId": id }), "read")).await.expect("thread/read") else {
             panic!("thread/read answers a value")
         };
-        let listed = rig.room_members.with_rooms(vec![handle.cell.view.load_full().summary.clone()]).await.expect("rows").pop().expect("row");
+        let listed = rig.room_members.with_rooms(vec![(*handle.cell.view.load_full().summary).clone()]).await.expect("rows").pop().expect("row");
         (read["thread"].clone(), listed.agent_room)
     };
 

@@ -240,7 +240,7 @@ impl SessionDirectory {
         }
         let held = handle.cell.header.load();
         Ok(Reply::Value(json!({
-            "thread": handle.cell.view.load_full().summary.clone(),
+            "thread": *handle.cell.view.load_full().summary,
             "messages": count,
             "compacted": compacted,
             "provider": held.get("provider").cloned().unwrap_or(Value::Null),

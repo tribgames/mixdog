@@ -1375,7 +1375,7 @@ impl TurnSettings for LeadSurfaceHost {
         }
         let s = &self.sources;
         loop {
-            let header = s.threads.header(thread).await.map_err(|error| port(thread, error)).map_err(|error| format!("{error:?}"))?;
+            let header = s.threads.shared_header(thread).await.map_err(|error| port(thread, error)).map_err(|error| format!("{error:?}"))?;
             let Some(next) = self.migrate_exposure_of(&header, false)? else {
                 return Ok(None);
             };
@@ -1435,22 +1435,22 @@ impl LeadSurfaceHost {
     }
 
     async fn fold_mcp_surface(&self, thread: &ThreadId) -> Result<Header, CoreError> {
-        self.fold(thread, true).await
+        self.fold(thread, true).await.map(Arc::unwrap_or_clone)
     }
 
-    async fn fold(&self, thread: &ThreadId, first_turn: bool) -> Result<Header, CoreError> {
+    async fn fold(&self, thread: &ThreadId, first_turn: bool) -> Result<Arc<Header>, CoreError> {
         let s = &self.sources;
         let work = self.work(thread);
         let mut waited_scope = None;
         let mut grace_deadline = None;
         loop {
-            let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
+            let header = s.threads.shared_header(thread).await.map_err(|error| port(thread, error))?;
             if !first_turn && !truthy(header.get("deferredProviderMode")) {
                 return Ok(header);
             }
             if first_turn
                 && truthy(header.get("deferredInitialRefreshPending"))
-                && (mixdog_store::agent_mode::is_agent_owner(&header) || header.get("visibility").and_then(Value::as_str) == Some("agent-only"))
+                && (mixdog_store::agent_mode::is_agent_owner(&*header) || header.get("visibility").and_then(Value::as_str) == Some("agent-only"))
                 && let Some(scope) = header_scope(&header)
                 && waited_scope.as_deref() != Some(scope)
             {
@@ -1522,7 +1522,7 @@ impl LeadSurfaceHost {
             // A header that moved meanwhile is read and decided again; the state is kept only for a fold that landed.
             if s.threads.patch_header_if(thread, expect, change.set, change.unset).await.map_err(|error| port(thread, error))?.is_none() {
                 self.note_mcp_state(&work, state);
-                return Ok(next);
+                return Ok(Arc::new(next));
             }
         }
     }

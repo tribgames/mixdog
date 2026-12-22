@@ -549,9 +549,7 @@ impl Run {
         self.emit(RunEvent::ProviderSendStarted);
         // A new logical request: nothing the previous one owned is current.
         self.emit(RunEvent::SubmissionStarted { id: mixdog_core_api::domain::provider::next_submission_id() });
-        self.env.observer.local_wait(Some("preparing"));
-        // The mark of this send is stored before the request leaves; a cancel ends the wait and the loop below reports it.
-        let _ = or_cancelled(&self.cancel, self.env.sink.drafted()).await;
+        self.mark_unsaved = true;
         loop {
             self.throw_if_aborted()?;
             // Calls a dead attempt started are dropped with it.
@@ -609,9 +607,7 @@ impl Run {
                             if self.inject_compaction_limit_model_notice().await? {
                                 self.model_notice_injected_this_iteration = true;
                                 self.config.options.tail_unreduced = None;
-                                if let Some(ticket) = self.unsaved.take() {
-                                    self.until_durable(ticket).await?;
-                                }
+                                self.until_saved().await?;
                             }
                             None
                         }
@@ -884,6 +880,10 @@ impl Run {
             Ok(request) => request,
             Err(error) => return Ok(fail(*error, builder, false, Shown::default())),
         };
+        // The mark of this send, written while the request was built, is stored before the request leaves.
+        if std::mem::take(&mut self.mark_unsaved) {
+            or_cancelled(&self.cancel, self.env.sink.drafted()).await.ok_or(AgentError::Aborted)?;
+        }
         let Some(slot) = self.config.slot.clone() else { return self.exchange_boxed(request, builder).await };
         let mut settled = None;
         let turn = self.config.signal.clone().unwrap_or_else(|| crate::cancel::Cancel::from_token(&self.cancel));

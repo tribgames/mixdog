@@ -20,6 +20,11 @@ pub trait AgentSignals: Send + Sync {
     fn approval_wait(&self, session: &str);
     /// `sessionRecords.onChange`: `session`'s stored record changed.
     fn session_record(&self, session: &str);
+    /// [`Self::session_record`] of a change to `session`'s usage figures alone, about two of which a model call makes: they
+    /// show in the status of the thread whose agent the session is, and in the pool.
+    fn session_figures(&self, session: &str) {
+        self.session_record(session);
+    }
     /// An agent session's own turn was stopped (`abortSession`, `session-turns.mjs`): the agent jobs it started are cancelled
     /// with it (`parent Agent turn aborted`). A Lead's stop never signals this; delegated work outlives it.
     fn agent_turn_aborted(&self, _session: &str) {}
@@ -110,6 +115,17 @@ impl SessionDirectory {
     /// its idle clock left as it is.
     pub fn status_may_have_changed(&self, thread: &str) {
         self.agent_signal(thread, false);
+    }
+
+    /// The usage figures of `session` moved, and nothing else of its record: each loaded thread is told, and whether the
+    /// session is an agent of its own. One that is not and shows no agents reads nothing again.
+    pub fn session_figures(&self, session: &str) {
+        let owners = self.loaded_fields(&ThreadId::from(session), &["ownerSessionId", "parentSessionId"]).unwrap_or_default();
+        for thread in self.loaded_ids() {
+            let Some(handle) = self.handle(&thread) else { continue };
+            let owns = owners.values().any(|owner| owner.as_str().map(mixdog_js::js_trim) == Some(thread.as_str()));
+            let _ = handle.inbox.try_send(Inbox::AgentFigures { owns });
+        }
     }
 
     fn agent_signal(&self, thread: &str, named: bool) {

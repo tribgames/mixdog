@@ -303,6 +303,7 @@ impl Run {
             (response, notice)
         } else {
             self.run_tool_phase(response.clone()).await?;
+            self.until_saved().await?;
             // The calls' message holds the response's replay, reasoning and blocks: the statement is text alone, or history
             // would hold the calls twice.
             let statement = ModelResponse {

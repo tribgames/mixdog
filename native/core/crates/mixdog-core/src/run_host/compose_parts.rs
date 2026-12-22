@@ -339,6 +339,10 @@ impl ThreadState for LateThreads {
         self.threads()?.header(thread).await
     }
 
+    async fn shared_header(&self, thread: &ThreadId) -> Result<Arc<Header>, PortError> {
+        self.threads()?.shared_header(thread).await
+    }
+
     async fn header_fields(&self, thread: &ThreadId, fields: &'static [&'static str]) -> Result<Header, PortError> {
         self.threads()?.header_fields(thread, fields).await
     }

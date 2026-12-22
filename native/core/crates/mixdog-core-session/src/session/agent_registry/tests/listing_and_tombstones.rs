@@ -258,6 +258,70 @@ async fn a_session_deleted_while_the_daemon_runs_keeps_the_rows_node_keeps() {
     }
 }
 
+/// The index keeps the row of a worker or a Lead long after its last turn, and the tombstones of a week: a pool listing copies
+/// only the rows it can show and the tombstones of their tags, however many the index holds, and normalises none again.
+#[tokio::test]
+async fn a_pool_listing_copies_only_the_rows_it_can_show() {
+    use mixdog_core_agents::agents::Shown;
+    const ENDED: usize = 40;
+    let rig = Rig::new();
+    let old = at(NOW - 2 * HOUR);
+    let ended = |extra: Value| {
+        let mut row = obj(json!({ "status": "completed", "finishedAt": old, "updatedAt": old }));
+        row.extend(obj(extra));
+        Value::Object(row)
+    };
+    let reaped = |tag: &str| Some(obj(json!({ "tombstone": tombstone(tag, &old, json!({})) })));
+    for n in 0..ENDED {
+        rig.store.write(&format!("s-old-{n}"), Some(worker_row(&format!("s-old-{n}"), &format!("old-{n}"), ended(json!({})))));
+        rig.store.write(&format!("s-lead-{n}"), Some(worker_row(&format!("s-lead-{n}"), "lead", ended(json!({ "agent": "lead" })))));
+        rig.store.write(&format!("s-gone-{n}"), reaped(&format!("gone-{n}")));
+    }
+    rig.store.write("s-busy", Some(worker_row("s-busy", "busy", json!({ "status": "running" }))));
+    rig.store.write("s-resumed", Some(worker_row("s-resumed", "resumed", ended(json!({})))));
+    rig.store.write("s-before", reaped("busy"));
+    let registry = rig.registry();
+    let (workers, leads) = registry.pool_index().await.unwrap();
+    let count = |index: &Value, rows: &str| index[rows].as_array().unwrap().len();
+    assert_eq!(
+        (count(&workers, "workers"), count(&workers, "tombstones"), count(&leads, "workers")),
+        (ENDED + 2, ENDED + 1, ENDED),
+        "the index holds them all"
+    );
+
+    let before = rows::work::counts();
+    let shown = || Arc::new(Shown::new(HashSet::from(["s-resumed".to_owned()]), NOW as f64));
+    let (workers, leads) = registry.shown_pool_index(&shown).await.unwrap();
+    let after = rows::work::counts();
+    let mut listed: Vec<&str> = workers["workers"].as_array().unwrap().iter().map(|row| row["sessionId"].as_str().unwrap()).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["s-busy", "s-resumed"]);
+    assert_eq!(workers["tombstones"].as_array().unwrap().iter().map(|row| row["tag"].clone()).collect::<Vec<_>>(), [json!("busy")]);
+    assert_eq!(leads["workers"], json!([]));
+    assert_eq!(
+        (after.rows_copied - before.rows_copied, after.tombstones_copied - before.tombstones_copied, after.rows_normalized - before.rows_normalized),
+        (2, 1, 0)
+    );
+}
+
+/// What runs is read with the rows, under the registry's lock: an agent whose end is written while a listing waits for that lock
+/// is not listed by a reading of what ran before it.
+#[tokio::test]
+async fn a_pool_listing_reads_what_runs_with_its_rows() {
+    use mixdog_core_agents::agents::Shown;
+    let rig = Rig::new();
+    rig.store.write("s-busy", Some(worker_row("s-busy", "busy", json!({ "status": "running" }))));
+    let registry = rig.registry();
+    let between = std::sync::atomic::AtomicUsize::new(0);
+    let shown = || {
+        between.fetch_add(usize::from(registry.state.try_lock().is_ok()), Ordering::SeqCst);
+        Arc::new(Shown::new(HashSet::from(["s-busy".to_owned()]), NOW as f64))
+    };
+    let (workers, _) = registry.shown_pool_index(&shown).await.unwrap();
+    assert_eq!(workers["workers"].as_array().unwrap().len(), 1);
+    assert_eq!(between.load(Ordering::SeqCst), 0, "a row could be written between the reading of what runs and of the rows");
+}
+
 /// Kept rows live in memory once loaded, and the table loses a kept map once it holds only a tombstone past the TTL, or one
 /// beyond the newest [`MAX_TAG_TOMBSTONES`] (`worker-rows.mjs:7,96-102`: Node's index file is rewritten with only those).
 #[tokio::test]

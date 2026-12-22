@@ -107,7 +107,10 @@ pub trait PoolStore: Send + Sync {
     /// Both indexes of one read: a store that builds them from one load answers both at once, so a listing loads once.
     /// `Err` when the store cannot answer with every worker row (a session that could hold one is not read): the listing
     /// fails with it, and is never one short of a worker.
-    async fn indexes(&self) -> Result<(Option<Value>, Option<Value>), String> {
+    ///
+    /// A store may leave out the rows `shown` says the listing leaves out, and the tombstones whose tag no child row it
+    /// answers with has. It asks `shown` once its rows are read: what runs is read after them.
+    async fn indexes(&self, _shown: &ShownReader<'_>) -> Result<(Option<Value>, Option<Value>), String> {
         Ok((self.agent_index().await, self.lead_index().await))
     }
     /// One answer per id, in order.
@@ -395,15 +398,30 @@ fn pane_visible(finished_at: f64, now: f64) -> bool {
     finished_at.is_nan() || finished_at <= 0.0 || now - finished_at < AGENT_PANE_VISIBLE_MS
 }
 
-/// Whether a listing leaves out this row of a session nothing runs, whatever its header says: the row holds its own end, and
-/// that is past the pane's hour.
-fn long_over(row: &Row, running: &HashSet<String>, now: f64) -> bool {
-    !pane_visible(finished_at(row, None), now) && !running.contains(&clean_value(row.get("sessionId")))
+/// Reads what one listing can show; the first call decides it.
+pub type ShownReader<'a> = dyn Fn() -> Arc<Shown> + Send + Sync + 'a;
+
+/// What a listing can show, by one reading of what runs and of the clock.
+pub struct Shown {
+    running: HashSet<String>,
+    now: f64,
 }
 
-/// [`long_over`] of a child row, which is listed past the hour while it reads as working or its cancel is unconfirmed.
-fn child_long_over(row: &Row, running: &HashSet<String>, now: f64) -> bool {
-    long_over(row, running, now) && !declared_working(row) && !cancel_state(Some(row)).is_some_and(|cancel| status_is(&CANCEL_UNCONFIRMED, &cancel.status))
+impl Shown {
+    pub fn new(running: HashSet<String>, now: f64) -> Self {
+        Self { running, now }
+    }
+
+    /// Whether a listing can show this Lead row, whatever its header says: not once the row holds its own end past the
+    /// pane's hour and nothing runs its session.
+    pub fn lead(&self, row: &Row) -> bool {
+        pane_visible(finished_at(row, None), self.now) || self.running.contains(&clean_value(row.get("sessionId")))
+    }
+
+    /// [`Self::lead`] of a child row, which is listed past the hour while it reads as working or its cancel is unconfirmed.
+    pub fn child(&self, row: &Row) -> bool {
+        self.lead(row) || declared_working(row) || cancel_state(Some(row)).is_some_and(|cancel| status_is(&CANCEL_UNCONFIRMED, &cancel.status))
+    }
 }
 
 fn owner_session_id(row: &Row, session: Option<&Row>) -> Value {
@@ -779,12 +797,15 @@ impl AgentPool {
 
     /// `listStoredAgentWorkersAsync` laid over by the daemon's live state, rows in Node's order.
     pub async fn list(&self) -> Result<Vec<Value>, PoolError> {
-        let (agent_index, lead_index) = self.store.indexes().await.map_err(PoolError)?;
-        // The indexes keep rows long after a listing stops showing them: the headers of those are not read. One reading of what
-        // runs decides that and what the rows show: a turn that starts while the headers are read is the next listing's.
-        let (running, now) = (self.live.running(), self.live.now());
+        // The indexes keep rows long after a listing stops showing them: neither those nor their headers are read. One reading
+        // of what runs decides that and what the rows show: a turn that starts while the headers are read is the next listing's.
+        let read = std::sync::OnceLock::new();
+        let shown = || Arc::clone(read.get_or_init(|| Arc::new(Shown::new(self.live.running(), self.live.now()))));
+        let (agent_index, lead_index) = self.store.indexes(&shown).await.map_err(PoolError)?;
+        let shown = shown();
+        let (running, now) = (&shown.running, shown.now);
         let mut child_rows = worker_rows(agent_index.as_ref());
-        child_rows.retain(|row| !row.as_object().is_some_and(|row| child_long_over(row, &running, now)));
+        child_rows.retain(|row| row.as_object().is_none_or(|row| shown.child(row)));
         let mut ids: Vec<String> = Vec::new();
         // Order kept by the Vec, membership by the set: a pool of a thousand rows is not scanned once per row.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -798,7 +819,7 @@ impl AgentPool {
         }
         for row in worker_rows(lead_index.as_ref()) {
             let id = clean_value(get(&row, "sessionId"));
-            if is_stored_id(&id) && !row.as_object().is_some_and(|row| long_over(row, &running, now)) {
+            if is_stored_id(&id) && row.as_object().is_none_or(|row| shown.lead(row)) {
                 want(&mut ids, id);
             }
         }
@@ -818,7 +839,7 @@ impl AgentPool {
         for (id, header) in owners.iter().zip(self.store.listed_headers(&owners).await.map_err(PoolError)?) {
             headers.insert(id.clone(), header);
         }
-        let (mut rows, fixes, settled_before_work) = self.assemble(&child_rows, agent_index.as_ref(), lead_index.as_ref(), &running, now, &headers)?;
+        let (mut rows, fixes, settled_before_work) = self.assemble(&child_rows, agent_index.as_ref(), lead_index.as_ref(), running, now, &headers)?;
         if !fixes.is_empty() {
             let fixed: HashMap<String, Value> = fixes.iter().map(|fix| fix.session_id.clone()).zip(self.store.settle_identities(&fixes).await).collect();
             for row in rows.iter_mut().filter_map(Value::as_object_mut) {

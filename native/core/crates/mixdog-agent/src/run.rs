@@ -533,6 +533,8 @@ pub struct Run {
     /// The latest message pushed since the last send: the next request waits until it is durable, so a
     /// request never leaves before the rows it carries (a restart resends what the store holds).
     pub(crate) unsaved: Option<Ticket>,
+    /// The current send's mark (`RunEvent::ProviderSendStarted`) was handed over and no attempt has waited for it yet.
+    pub(crate) mark_unsaved: bool,
     pub(crate) baseline: Option<Baseline>,
     /// A send of this run was measured, or the run compacted: either drops the session's
     /// `contextPressureUnanchoredAfterRestart`, whose report may not have reached its header yet.
@@ -748,6 +750,7 @@ impl Run {
             pending_skill_prompts: Vec::new(),
             skill_updates_checked: false,
             unsaved: None,
+            mark_unsaved: false,
             context,
             baseline: None,
             reanchored: false,
@@ -983,9 +986,7 @@ impl Run {
     async fn drive(&mut self) -> Result<(), AgentError> {
         loop {
             self.begin_iteration().await?;
-            if let Some(ticket) = self.unsaved.take() {
-                self.until_durable(ticket).await?;
-            }
+            self.until_saved().await?;
             let response = match self.send_provider_request_boxed().await? {
                 crate::send::SendResult::RetryRound => continue,
                 crate::send::SendResult::Proceed(response) => *response,
@@ -1014,6 +1015,7 @@ impl Run {
             // A capped turn that kept calling tools after it was told to reply
             // ends here with no reply, keeping the answers it went past.
             if self.turn_limit_ended {
+                self.until_saved().await?;
                 let response = self.response.take().unwrap_or_default();
                 let ended = ModelResponse { content: String::new(), tool_calls: Vec::new(), ..response };
                 self.response = Some(self.no_tool.finalize(ended));
@@ -1236,6 +1238,14 @@ impl Run {
 
     pub(crate) async fn until_durable(&self, ticket: Ticket) -> Result<(), AgentError> {
         or_cancelled(&self.cancel, self.env.sink.durable(ticket)).await.ok_or(AgentError::Aborted)
+    }
+
+    /// The rows pushed since the last send are on disk.
+    pub(crate) async fn until_saved(&mut self) -> Result<(), AgentError> {
+        match self.unsaved.take() {
+            Some(ticket) => self.until_durable(ticket).await,
+            None => Ok(()),
+        }
     }
 }
 

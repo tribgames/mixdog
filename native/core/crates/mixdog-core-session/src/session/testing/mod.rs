@@ -2698,6 +2698,10 @@ impl super::agent_activity::AgentSignals for TestSignals {
             self.told(format!("record:{session}"));
         }
     }
+    fn session_figures(&self, session: &str) {
+        self.told(format!("figures:{session}"));
+        self.session_record(session);
+    }
     fn hold(&self, sessions: &[String]) -> Box<dyn Send> {
         let announced = self.3.clone();
         Box::new(self.2.hold(sessions, move || {

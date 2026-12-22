@@ -377,7 +377,7 @@ impl SessionActor {
                         output = run.live_output.streamed(mixdog_js::utf16_len(&text) as u64, now);
                     }
                 }
-                let note = Note { method, params, positioned: None };
+                let note = Note { method, params, positioned: None, figures: false };
                 self.accept_view(Change::Delta { item, text }, vec![note]);
                 if let Some(figure) = figure {
                     self.patch_spinner([("liveCall", figure)]);

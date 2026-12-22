@@ -422,7 +422,7 @@ impl SessionDirectory {
             };
             match self.inner.admit_attach(&handle) {
                 AttachAdmission::Admitted => {
-                    let result = json!({ "thread": handle.cell.view.load_full().summary });
+                    let result = json!({ "thread": *handle.cell.view.load_full().summary });
                     let feed: Arc<dyn mixdog_core_api::FeedSource> = Arc::new(super::super::handle::AdmittedFeed::new(handle.subscriptions.clone()));
                     return Ok(Reply::Subscribe(Subscribe { result, feed, window: Window::LastItems(200), resume_from: None }));
                 }

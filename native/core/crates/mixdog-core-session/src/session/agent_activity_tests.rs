@@ -2,11 +2,16 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use mixdog_app_protocol::v2::thread::ThreadAgents;
+use mixdog_core_api::ThreadHandle;
+use mixdog_core_api::call::CallContext;
+use mixdog_core_api::call::CoreRequest;
+use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::ThreadId;
 use serde_json::Value;
 use serde_json::json;
 
 use super::SessionDirectory;
+use super::SessionHandle;
 use super::testing::Rig;
 use super::tests::idle;
 use super::tests::start_thread;
@@ -60,17 +65,11 @@ fn signals(rig: &Rig, signal: &str, thread: &ThreadId) -> usize {
 /// `sessionRecords.onChange`: an acked header change of the thread is its record signal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_header_change_signals_the_session_record() {
-    use mixdog_core_api::ThreadHandle;
-    use mixdog_core_api::call::CallContext;
-    use mixdog_core_api::call::CoreRequest;
-    use mixdog_core_api::ids::Method;
-
     let rig = Rig::new();
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
     let before = signals(&rig, "record", &handle.id);
-    let patch = json!({ "threadId": handle.id, "set": { "provider": "openai", "model": "gpt-5" }, "unset": [] });
-    handle.request(CoreRequest { method: Method("thread/header/patch"), params: patch, op: None, ctx: CallContext::internal("test") }).await.expect("patch");
+    patch(&handle, json!({ "provider": "openai", "model": "gpt-5" })).await;
     eventually_on!(&[&rig.signals.1], || (signals(&rig, "record", &handle.id) > before).then_some(())).await;
 }
 
@@ -228,4 +227,63 @@ async fn a_status_signal_that_names_no_session_leaves_the_idle_clock() {
     // Past the deadline the open armed, well before a whole delay after the signal.
     tokio::time::advance(Duration::from_secs(3)).await;
     eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+}
+
+async fn patch(handle: &SessionHandle, set: Value) {
+    let params = json!({ "threadId": handle.id, "set": set, "unset": [] });
+    let request = CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") };
+    handle.request(request).await.expect("patch");
+}
+
+/// A stored record of usage figures alone is told as that; one that changes anything else of the session is not.
+#[tokio::test(start_paused = true)]
+async fn a_record_of_usage_figures_alone_signals_the_figures() {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let told = || (signals(&rig, "figures", &handle.id), signals(&rig, "record", &handle.id));
+    let (figures, records) = told();
+    patch(&handle, json!({ "totalInputTokens": 5, "contextPressureBaselineTokens": 5, "updatedAt": 7 })).await;
+    eventually_on!(&[&rig.signals.1], || (told() == (figures + 1, records + 1)).then_some(())).await;
+    patch(&handle, json!({ "totalInputTokens": 6, "todo": null })).await;
+    eventually_on!(&[&rig.signals.1], || (told() == (figures + 1, records + 2)).then_some(())).await;
+}
+
+/// The usage figures of a session have only those threads read their agent status again that can show them: the one whose agent
+/// the session is, and one that shows agents, whose stages move with no signal of their own.
+#[tokio::test(start_paused = true)]
+async fn usage_figures_are_read_again_only_where_they_can_show() {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let (lead, worker, other) = (start_thread(&directory).await, start_thread(&directory).await, start_thread(&directory).await);
+    for handle in [&lead, &other] {
+        patch(handle, json!({ "provider": "p", "model": "m" })).await;
+    }
+    patch(&worker, json!({ "provider": "p", "model": "m", "ownerSessionId": lead.id })).await;
+    let settle = async || {
+        for _ in 0..3 {
+            tokio::time::advance(super::actor::STATUS_SETTLE).await;
+            for handle in [&lead, &worker, &other] {
+                super::tests::caught_up(handle).await;
+            }
+        }
+    };
+    settle().await;
+    let read_after = async || {
+        let before = reads(&rig);
+        directory.session_figures(worker.id.as_str());
+        eventually_on!(&[&rig.agents.read], || (reads(&rig) > before).then_some(())).await;
+        settle().await;
+        let mut read = rig.agents.reads.lock().unwrap()[before..].to_vec();
+        read.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        read
+    };
+    assert_eq!(read_after().await, [lead.id.clone()], "the session's own Lead alone");
+
+    set_status(&rig, agents("review"));
+    directory.agent_activity(other.id.as_str());
+    eventually_on!(&[&rig.feeds.published], || published(&rig, &other.id).iter().any(|value| value["agentJobs"] != json!([])).then_some(())).await;
+    let mut both = [lead.id.clone(), other.id.clone()];
+    both.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(read_after().await, both, "and one that shows agents");
 }

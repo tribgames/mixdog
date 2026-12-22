@@ -29,6 +29,77 @@ impl TranscriptSink for OrderedSink {
     }
 }
 
+/// A sink that takes each row at once; the test says when tool results (`rows`) and the marks of sends (`marks`) are
+/// stored.
+struct HeldSink {
+    tickets: AtomicU64,
+    first_result: AtomicU64,
+    rows: tokio::sync::watch::Sender<bool>,
+    marks: tokio::sync::watch::Sender<bool>,
+}
+
+impl HeldSink {
+    fn new(rows: bool, marks: bool) -> Self {
+        Self {
+            tickets: AtomicU64::new(0),
+            first_result: AtomicU64::new(u64::MAX),
+            rows: tokio::sync::watch::Sender::new(rows),
+            marks: tokio::sync::watch::Sender::new(marks),
+        }
+    }
+}
+
+#[async_trait]
+impl TranscriptSink for HeldSink {
+    async fn commit(&self, message: &AgentMessage) -> Result<Ticket, mixdog_agent::env::CommitError> {
+        let n = self.tickets.fetch_add(1, Ordering::SeqCst) + 1;
+        if message.tool_call_id().is_some() {
+            self.first_result.fetch_min(n, Ordering::SeqCst);
+        }
+        Ok(Ticket(n))
+    }
+    fn replace(&self, _: &[AgentMessage], _: &Rewrite) {}
+    fn message_id(&self) -> String {
+        format!("m{}", self.tickets.load(Ordering::SeqCst) + 1)
+    }
+    async fn durable(&self, ticket: Ticket) {
+        if ticket.0 >= self.first_result.load(Ordering::SeqCst) {
+            drop(self.rows.subscribe().wait_for(|stored| *stored).await);
+        }
+    }
+    async fn accepted(&self, _: Ticket) {}
+    async fn drafted(&self) {
+        drop(self.marks.subscribe().wait_for(|stored| *stored).await);
+    }
+}
+
+/// Counts the request boundaries that asked for the session's tools.
+struct CountedBoundaries(tokio::sync::watch::Sender<usize>);
+
+#[async_trait]
+impl McpCatalog for CountedBoundaries {
+    async fn refresh(&self) {}
+    async fn tools(&self) -> Result<Option<ToolSet>, String> {
+        self.0.send_modify(|n| *n += 1);
+        Ok(None)
+    }
+}
+
+fn held_run(h: &Harness, sink: &Arc<HeldSink>, config: RunConfig) -> Run {
+    let mut env = h.run_env();
+    env.sink = sink.clone();
+    Run::new(
+        env,
+        h.cancel.clone(),
+        h.provider.clone(),
+        ToolSet::with_builtins(vec![Echo::tool()], vec!["echo".into()]),
+        h.tool_env(),
+        config,
+        vec![AgentMessage::user("go")],
+        RunCarry::default(),
+    )
+}
+
 /// A gate that never answers for the streamed call no listed call consumed.
 struct HangingGate {
     entered: std::sync::atomic::AtomicBool,
@@ -170,6 +241,55 @@ async fn the_request_after_a_tool_batch_waits_until_its_tool_result_is_durable()
         log.iter().any(|&(what, ticket, sent)| what == "durable" && ticket >= result && sent == 1),
         "the second request left before the tool result it carries was durable: {log:?}"
     );
+}
+
+/// While the batch's results are being saved the next request is prepared up to its send, and leaves only once they are
+/// stored.
+#[tokio::test(start_paused = true)]
+async fn the_next_request_is_prepared_while_the_batchs_results_are_saved() {
+    let mut h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let boundaries = Arc::new(CountedBoundaries(tokio::sync::watch::Sender::new(0)));
+    h.mcp = Some(boundaries.clone());
+    let sink = Arc::new(HeldSink::new(false, true));
+    let run = tokio::spawn(held_run(&h, &sink, config()).run());
+
+    let limit = Duration::from_secs(5);
+    let mut reached = boundaries.0.subscribe();
+    drop(tokio::time::timeout(limit, reached.wait_for(|n| *n == 2)).await.expect("the second request's boundary waits for no save").unwrap());
+    assert!(
+        h.observer.events().iter().any(|e| matches!(e, RunEvent::ToolPhase(ToolPhase::Completed { .. }))),
+        "the batch is told complete once its rows are handed over"
+    );
+    tokio::time::sleep(limit).await;
+    assert_eq!(h.provider.requests().len(), 1, "the second request left before the tool result it carries was stored");
+
+    sink.rows.send_replace(true);
+    let ended = tokio::time::timeout(limit, run).await.expect("the run goes on once the rows are stored").expect("the run's task");
+    assert_eq!(ended.unwrap_or_else(|failure| panic!("run failed: {}", failure.error)).response.content, "ok");
+    assert_eq!(h.provider.requests().len(), 2);
+}
+
+/// While the mark of a send is being stored its request is built, and leaves only once the mark is stored.
+#[tokio::test(start_paused = true)]
+async fn a_request_is_built_while_the_mark_of_its_send_is_stored() {
+    let h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let built = Arc::new(tokio::sync::watch::Sender::new(0));
+    let mut config = config();
+    let counter = built.clone();
+    config.request_begin = Some(Arc::new(move || counter.send_modify(|n| *n += 1)));
+    let sink = Arc::new(HeldSink::new(true, false));
+    let run = tokio::spawn(held_run(&h, &sink, config).run());
+
+    let limit = Duration::from_secs(5);
+    let mut seen = built.subscribe();
+    drop(tokio::time::timeout(limit, seen.wait_for(|n| *n == 1)).await.expect("the request is built beside its mark's save").unwrap());
+    tokio::time::sleep(limit).await;
+    assert!(h.provider.requests().is_empty(), "the request left before the mark of its send was stored");
+
+    sink.marks.send_replace(true);
+    let ended = tokio::time::timeout(limit, run).await.expect("the run goes on once the mark is stored").expect("the run's task");
+    assert_eq!(ended.unwrap_or_else(|failure| panic!("run failed: {}", failure.error)).response.content, "ok");
+    assert_eq!(h.provider.requests().len(), 1);
 }
 
 /// An eager run the batch left to finish (the provider returned another call in its place) is detached, so its

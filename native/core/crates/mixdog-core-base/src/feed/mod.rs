@@ -606,6 +606,10 @@ impl Feed for CoreFeed {
         true
     }
 
+    fn followed(&self) -> bool {
+        !self.shared.lock().subs.is_empty()
+    }
+
     fn publish_deferred(&self, frames: &[FeedFrame]) -> Result<(), PublishError> {
         let mut guard = self.shared.lock();
         // The view and its cached snapshots stay those of `view_seq`: an attach serves them and replays these frames.

@@ -2,6 +2,8 @@
 //! section publication. The directory adapter uses `thread/header/read` and
 //! `thread/header/patch` (a `meta` record), which the session serves to internal callers only.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use mixdog_app_protocol_params::v2::thread::PromptRestore;
 use mixdog_app_protocol_params::v2::thread::ProviderAccountChange;
@@ -24,6 +26,11 @@ use serde_json::Value;
 pub trait ThreadState: Send + Sync {
     /// The thread's acked header; a cold thread is opened.
     async fn header(&self, thread: &ThreadId) -> Result<Header, PortError>;
+    /// [`header`](Self::header) for a reader of the whole of it: where the header is held it is handed on shared, not
+    /// copied.
+    async fn shared_header(&self, thread: &ThreadId) -> Result<Arc<Header>, PortError> {
+        self.header(thread).await.map(Arc::new)
+    }
     /// The members of [`header`](Self::header) named in `fields`. A header carries the session's prompt and tool catalog
     /// (megabytes once decoded): a reader of one member takes it from where the header is held, not a copy of all of it.
     async fn header_fields(&self, thread: &ThreadId, fields: &'static [&'static str]) -> Result<Header, PortError> {

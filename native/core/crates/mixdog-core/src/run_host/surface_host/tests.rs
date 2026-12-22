@@ -1851,6 +1851,80 @@ mod unloading {
         assert_eq!(stored_calls.load(Ordering::SeqCst), 3);
     }
 
+    /// A session's header held shared, as a loaded thread holds it: counts the reads that copied it.
+    struct SharedStore(Mutex<Arc<Header>>, std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl ThreadState for SharedStore {
+        async fn header(&self, _: &ThreadId) -> Result<Header, PortError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Header::clone(&self.0.lock().expect("store")))
+        }
+        async fn shared_header(&self, _: &ThreadId) -> Result<Arc<Header>, PortError> {
+            Ok(self.0.lock().expect("store").clone())
+        }
+        async fn patch_header(&self, _: &ThreadId, _: Map<String, Value>, _: Vec<String>) -> Result<(), PortError> {
+            unreachable!("the surface patches conditionally")
+        }
+        async fn patch_header_at(
+            &self,
+            thread: &ThreadId,
+            at: &mixdog_core_ports::ports::threads::RunFence,
+            expect: Map<String, Value>,
+            set: Map<String, Value>,
+            unset: Vec<String>,
+        ) -> Result<mixdog_core_ports::ports::threads::FencedPatch, PortError> {
+            mixdog_core_ports::ports::threads::patch_at_rest(self, thread, at, expect, set, unset).await
+        }
+        async fn patch_header_if(
+            &self,
+            _: &ThreadId,
+            _: Map<String, Value>,
+            set: Map<String, Value>,
+            unset: Vec<String>,
+        ) -> Result<Option<Map<String, Value>>, PortError> {
+            let mut held = self.0.lock().expect("store");
+            let mut header = Header::clone(&held);
+            header.extend(set);
+            for key in unset {
+                header.shift_remove(&key);
+            }
+            *held = Arc::new(header);
+            Ok(None)
+        }
+        async fn store_header(&self, _: &ThreadId, _: mixdog_core_ports::ports::threads::HeaderWrite) -> mixdog_core_ports::ports::threads::HeaderStored {
+            unreachable!("the surface patches conditionally")
+        }
+        fn log_identity(&self, _: &ThreadId) -> Option<String> {
+            None
+        }
+        async fn held_fields(
+            &self,
+            _: &ThreadId,
+            keys: &'static [&'static str],
+        ) -> Result<serde_json::Map<String, serde_json::Value>, mixdog_tools::orch::util::PortError> {
+            Ok(mixdog_core_ports::ports::threads::held_of(&self.0.lock().expect("store"), keys))
+        }
+        async fn publish(&self, _: &ThreadId, _: Section) -> Result<(), PortError> {
+            unreachable!("the surface publishes nothing")
+        }
+    }
+
+    /// A request boundary and a tool call at which nothing changed read the session's header where it is held: a header
+    /// holds the whole prompt and tool catalog, and no copy of it is made.
+    #[tokio::test]
+    async fn an_unchanged_request_boundary_copies_no_header() {
+        let header = json!({ "tools": [], "provider": "anthropic", "deferredProviderMode": "native" }).as_object().expect("header").clone();
+        let store = Arc::new(SharedStore(Mutex::new(Arc::new(header)), std::sync::atomic::AtomicUsize::new(0)));
+        let host = host_on(store.clone());
+        let thread = ThreadId::from("t-shared");
+        for _ in 0..2 {
+            assert!(host.migrate_exposure_with_pending(&thread, false).await.expect("migrate").is_none(), "nothing to migrate");
+            host.refresh_mcp(&thread).await.expect("refresh");
+        }
+        assert_eq!(store.1.load(std::sync::atomic::Ordering::SeqCst), 0, "a boundary at which nothing changed copied the header");
+    }
+
     /// The route every thread of [`preview_host`] takes, the pre-session one included.
     struct OpusRoutes;
     impl LiveRoute for OpusRoutes {

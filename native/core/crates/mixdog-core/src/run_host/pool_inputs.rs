@@ -16,6 +16,7 @@ use mixdog_core_agents::agents::PoolLive;
 use mixdog_core_agents::agents::PoolStore;
 use mixdog_core_agents::agents::RuntimeEntry;
 use mixdog_core_agents::agents::SettleFix;
+use mixdog_core_agents::agents::ShownReader;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::hidden_agents::hidden_agent;
 use mixdog_core_config::config::hidden_agents::hidden_agent_stall_cap_idle_seconds;
@@ -81,8 +82,8 @@ impl PoolStore for RegistryPoolStore {
         self.registry.pool_index().await.ok().map(|(_, leads)| leads)
     }
 
-    async fn indexes(&self) -> Result<(Option<Value>, Option<Value>), String> {
-        let (agents, leads) = self.registry.pool_index().await?;
+    async fn indexes(&self, shown: &ShownReader<'_>) -> Result<(Option<Value>, Option<Value>), String> {
+        let (agents, leads) = self.registry.shown_pool_index(shown).await?;
         Ok((Some(agents), Some(leads)))
     }
 

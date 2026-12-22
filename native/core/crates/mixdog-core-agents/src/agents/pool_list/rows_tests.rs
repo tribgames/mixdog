@@ -55,6 +55,32 @@ impl PoolStore for Rig {
     }
 }
 
+/// A store that hands over only the rows the listing says it can show.
+struct Narrow(Arc<Rig>);
+
+#[async_trait]
+impl PoolStore for Narrow {
+    async fn agent_index(&self) -> Option<Value> {
+        unreachable!("a listing reads both indexes at once")
+    }
+    async fn lead_index(&self) -> Option<Value> {
+        unreachable!("a listing reads both indexes at once")
+    }
+    async fn indexes(&self, shown: &ShownReader<'_>) -> Result<(Option<Value>, Option<Value>), String> {
+        let shown = shown();
+        let workers: Vec<&Value> = self.0.workers.iter().filter(|row| shown.child(row.as_object().unwrap())).collect();
+        let leads: Vec<&Value> = self.0.leads.iter().filter(|row| shown.lead(row.as_object().unwrap())).collect();
+        assert!(workers.len() < self.0.workers.len() && leads.len() < self.0.leads.len(), "rows are left out");
+        Ok((Some(json!({ "workers": workers })), Some(json!({ "workers": leads }))))
+    }
+    async fn headers(&self, ids: &[String]) -> Vec<Option<Row>> {
+        self.0.headers(ids).await
+    }
+    async fn settle_identities(&self, fixes: &[SettleFix]) -> Vec<Value> {
+        self.0.settle_identities(fixes).await
+    }
+}
+
 impl PoolLive for Rig {
     fn now(&self) -> f64 {
         NOW
@@ -183,6 +209,8 @@ async fn a_row_long_over_costs_no_header_read() {
     let mut asked = rig.asked.lock().unwrap().clone();
     asked.sort_unstable();
     assert_eq!(asked, ["lead_busy", "lead_new", "lead_old", "old_resumed", "old_unconfirmed", "old_working", "orphan", "owner"]);
+    let narrow = AgentPool::new(Arc::new(Narrow(rig.clone())), rig.clone()).list().await.unwrap();
+    assert_eq!(narrow, rows, "a store that leaves out the rows no listing can show is listed the same");
 }
 
 /// A turn that starts on a long-ended session while a listing reads its headers shows in the next listing, with all its

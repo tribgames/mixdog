@@ -144,7 +144,8 @@ impl SessionActor {
                 match unshown {
                     Some(mut entry) => {
                         entry.effects = effects;
-                        header_moved |= self.release(entry, None, &mut notes);
+                        // The projected state still holds what this failure withdraws, until it is rebuilt below.
+                        header_moved |= self.release(entry, None, None, &mut notes);
                     }
                     // Shown already (the show rule): it stays shown, and settles now as a held entry does.
                     None => {

@@ -24,6 +24,8 @@ pub(crate) struct Note {
     /// every other one gets. For a note that tells a settled row: a `thread/transcript/changed` with no row
     /// ([`Note::of_record`]).
     pub positioned: Option<(&'static str, Bytes)>,
+    /// It changes the spinner's live figures alone (`LIVE_FIGURES`).
+    pub figures: bool,
 }
 
 /// The method of a positioned transcript frame.
@@ -31,7 +33,7 @@ pub(crate) const TRANSCRIPT_CHANGED: &str = "thread/transcript/changed";
 
 impl Note {
     pub fn new<T: Serialize>(method: &'static str, params: &T) -> Self {
-        Self { method, params: encode(params), positioned: None }
+        Self { method, params: encode(params), positioned: None, figures: false }
     }
 
     /// The note of a record's rows: a positioned subscription is told the feed moved and is sent no row by it. The
