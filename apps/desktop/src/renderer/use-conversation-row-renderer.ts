@@ -601,7 +601,7 @@ export function useConversationRowRenderer({
       const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, dayDividerAt?: number): ReactNode => {
         const options: TranscriptRowNodeOptions = {
           dayDividerAt,
-          tail: targetRow.key === tailKey,
+          tail: (targetRow._tag === 'BandRest' ? targetRow.under : targetRow.key) === tailKey,
           turnCards: seat,
           quietTools: agentMode,
           disclosureScope,
@@ -680,8 +680,7 @@ export function useConversationRowRenderer({
         }
         tails.set(rows, tailKey);
       }
-      // A report that paints under the reply takes the room.
-      if (row._tag === 'BandRest') return row.under === tailKey ? rowNode(row) : null;
+      if (row._tag === 'BandRest') return rowNode(row);
       const { cards, visualized, revealed, carries, previewContext } = turnCards(rows, index, row, {
         settledItems: currentSettledItems,
         settledTurnKeys: currentSettledTurnKeys,

@@ -41,7 +41,7 @@ import {
   SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS,
   syncMarkdownParserLoad,
 } from './markdown-worker-client';
-import { CopyControl, endsInTimeAlone } from './transcript-primitives';
+import { CopyControl } from './transcript-primitives';
 import { useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { CompletionStatus, ModelSwitchDivider, useTurnEndWaiting } from './transcript-status';
 import { replyEndedAt, useTurnLoopEnd } from './turn-loop';
@@ -57,7 +57,7 @@ import { routineNoticeText } from './routine-notice';
 import { RoomAddressChip, RoomTranscriptRow } from './agent-room-transcript';
 import { HeldRequestCard } from './ApprovalCard';
 import { HeightSeat } from './transcript-height-motion';
-import { FLUSH_FOOTER } from './transcript-list-geometry';
+import { fitBandRestUnder, leadsIn } from './transcript-list-geometry';
 import { useKeepReadingPoint } from './transcript-reading-point';
 import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
@@ -334,7 +334,7 @@ export function TranscriptResponseFooter({
   completion: TranscriptItem;
   /** Shows when the turn ended (a chat times its bubbles itself). */
   showTime?: boolean;
-  /** The turn did no tool work: its end reads no "Worked for", and its time stands right under the reply. */
+  /** The turn did no tool work: its end reads no "Worked for". */
   toolless?: boolean;
   /** What Copy response writes: the whole turn's replies (default: this item's text). */
   copyText?: string;
@@ -358,16 +358,29 @@ export function TranscriptResponseFooter({
   const rowStreaming = useSyncExternalStore(subscribe, getStreaming, () => false);
   const loop = useTurnLoopEnd(completion);
   const waitingOn = useTurnEndWaiting(completion, loop);
+  const footer = useRef<HTMLElement>(null);
+  const line = rowStreaming ? '' : waitingOn ? 'waiting' : toolless ? 'time' : 'worked';
+  // A status phrase takes more of the live band's room than the time alone. As it gives way, that room goes to the list's
+  // end in the same commit, or stays under the line where another row (a divider) ends the list: no row above drops by it.
+  const led = useRef(false);
+  useLayoutEffect(() => {
+    const row = line && footer.current?.closest('.transcript-virtual-row');
+    if (!row) return;
+    const wasLed = led.current;
+    led.current = leadsIn(row);
+    const taken = fitBandRestUnder(row);
+    footer.current?.toggleAttribute('data-keeps-room', wasLed && !led.current && !taken);
+  }, [line]);
   if (rowStreaming) return null;
   const text = copyText ?? String(item.text || '');
   // A loop still waiting has not ended.
   const loopWaiting = Boolean(loop && waitingOn);
   const endedAt = showTime && !loopWaiting ? replyEndedAt(item, completion, loop) : 0;
-  const flush = showTime && endsInTimeAlone(item, completion, toolless);
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
     <footer
-      className={`${trailing ? 'response-footer response-footer-trailing' : 'response-footer'}${toolless ? ' response-footer-toolless' : ''}${flush ? ` ${FLUSH_FOOTER}` : ''}`}
+      ref={footer}
+      className={trailing ? 'response-footer response-footer-trailing' : 'response-footer'}
       role="group"
       aria-label={t('Response details')}
     >

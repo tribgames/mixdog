@@ -1,8 +1,9 @@
 // The working band, a chat's typing bubble or the coding transcript's line, goes with nothing in its place: a reply
-// stopped, a room member who passes, a session idle with no end told. Its room closes in one eased move. A turn's end that
-// comes with it takes that room whole, so no row moves: the end of a reply that used no tools is its time alone, right
-// under the text, and what the time leaves of the room stays at the transcript's live end, in no reply's height, until the
-// next row takes it. Read as painted, frame by frame, in Chrome over the real workspace.
+// stopped, a room member who passes. Its room closes in one eased move, a coding session's idle with no end told once none
+// has come for a while. A turn's end that comes takes that room whole, so no row moves: a status phrase stands where the
+// working line stood, an end time alone right under its text, and what that leaves of the room stays at the transcript's
+// live end, in no reply's height, until the next row takes it. Read as painted, frame by frame, in Chrome over the real
+// workspace.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchSwitchBrowser, openSwitchPage, paneFrames } from './test-support/session-switch-rig.mjs';
@@ -49,12 +50,15 @@ async function working(
         elapsedMs: 4000,
         ...(says ? { finalAssistantId: 'r13' } : {}),
         checkpointId: `${id}-u13`,
-        meta: { at },
+        meta: { at, ext: { loopStartedAt: at } },
       };
       window.goes = {
+        /** What the session's open turn loop waits on, as the core publishes it (turn_loop.rs); null: it is closed. */
+        waits: (on) =>
+          core.runtime(id, { turnLoop: on && { startedAt: at, running: 0, queued: 0, shells: 0, reports: 0, ...on } }),
         idle: () => core.runtime(id, { busy: false }),
         ends: () => core.record(id, 'e13', says ? [answer, end] : [end], ['turn/completed', { turnId: 'turn13' }]),
-        worked: () => core.record(id, 'e13', [answer, { ...end, meta: { at, ext: { toolCount: 1 } } }]),
+        worked: () => core.record(id, 'e13', [answer, { ...end, meta: { at, ext: { ...end.meta.ext, toolCount: 1 } } }]),
         passes: () => core.tell(id, ['thread/roomView/updated', { value: { busy: false, typing: null } }]),
       };
       if (id.startsWith('sess_room_')) {
@@ -93,8 +97,14 @@ async function working(
         }
         if (works) core.tool(id, `${id}-c13`);
         if (says) core.stream(id, text, undefined, 'r13');
-        if (beside === 'job') core.shells(id, 1);
-        if (beside === 'agent') core.agents(id, ['one']);
+        if (beside === 'job') {
+          core.shells(id, 1);
+          window.goes.waits({ shells: 1 });
+        }
+        if (beside === 'agent') {
+          core.agents(id, ['one']);
+          window.goes.waits({ running: 1 });
+        }
       }
     },
     session,
@@ -143,7 +153,6 @@ function assertUp(path, up) {
 for (const [name, session, goes] of [
   ['a bot whose reply is stopped', 'sess_home_bench', () => window.goes.idle()],
   ['a room member who passes', 'sess_room_release01', () => window.goes.passes()],
-  ['a coding turn that is stopped', 'sess_coding_1', () => window.goes.idle()],
 ])
   test(`${name}: the band goes at once, and its room closes in one eased move`, async (t) => {
     const { p, height, down } = await working(t, session);
@@ -164,6 +173,8 @@ test("a coding turn's end takes the band's place: no row moves", async (t) => {
     ...does,
     'no tools, on the phone': { replies: true, phone: true },
     'no tools, at 110%': { replies: true, zoom: true },
+    'tools, on the phone': { replies: true, tools: true, phone: true },
+    'tools, at 110%': { replies: true, tools: true, zoom: true },
   };
   for (const [label, turn] of Object.entries(turns)) {
     const { down } = await working(t, CODING, turn);
@@ -171,12 +182,18 @@ test("a coding turn's end takes the band's place: no row moves", async (t) => {
   }
 });
 
-for (const [where, phone] of [
-  ['the desktop', false],
-  ['the phone', true],
+for (const [name, options] of [
+  ['the desktop, no tools', {}],
+  ['the desktop, tools', { tools: true }],
+  ['the phone, no tools', { phone: true }],
+  ['the phone, tools', { tools: true, phone: true }],
+  ['the desktop, no tools, a job still running', { waits: 'job' }],
+  ['the desktop, tools, a job still running', { tools: true, waits: 'job' }],
+  ['the phone, no tools, a job still running', { phone: true, waits: 'job' }],
+  ['the phone, tools, a job still running', { tools: true, phone: true, waits: 'job' }],
 ])
-  test(`${where}: the time of a reply that used no tools stands right under its text from its first frame, 20px over the next row`, async (t) => {
-    const { p } = await working(t, CODING, { replies: true, phone });
+  test(`${name}: the status line of a reply stands ${options.waits || options.tools ? "in the working line's place" : 'right under its text'} from its first frame, 20px over the next row`, async (t) => {
+    const { p } = await working(t, CODING, { replies: true, ...options });
     await p.run(() => {
       const box = (node) => node.getBoundingClientRect();
       window.endLine = () => {
@@ -184,7 +201,8 @@ for (const [where, phone] of [
         const line = row.querySelector('.response-footer');
         const next = row.nextElementSibling?.nextElementSibling;
         return line && {
-          said: line.textContent.replace(/\d+:\d+\s[AP]M/, 'time').trim(),
+          phrase: line.querySelector('.turn-status')?.textContent ?? null,
+          time: Boolean(line.querySelector('.response-time')),
           under: box(line).top - box(row.querySelector('.message-body')).bottom,
           ...(next?.querySelector('.message-user-foot')
             ? {
@@ -205,15 +223,103 @@ for (const [where, phone] of [
       }
       return lines.filter(Boolean);
     });
-    assert.ok(shown.length > 20, `the time is shown (${shown.length} frames)`);
-    for (const line of shown) assert.deepEqual(line, { said: 'time', under: 0 });
+    assert.ok(shown.length > 20, `the line is shown (${shown.length} frames)`);
+    const ended = { phrase: options.tools ? 'Worked for 4s' : null, time: true, under: options.tools ? 16 : 0 };
+    const waits = { phrase: 'Waiting on 1 shell jobs', time: false, under: 16 };
+    for (const line of shown) assert.deepEqual(line, options.waits ? waits : ended);
     await p.act(() => window.rig.core.prompt('sess_coding_1', { id: 'sent-14', text: 'Thanks', at: Date.now() }));
-    assert.deepEqual(await p.run(() => window.endLine()), { said: 'time', under: 0, next: 20, sent: 0 });
+    assert.deepEqual(await p.run(() => window.endLine()), { ...ended, next: 20, sent: 0 });
   });
 
-test('a reply that used no tools waits on a job, then on nothing: no row moves', async (t) => {
-  const { down } = await working(t, CODING, { replies: true, waits: 'job' });
-  assertStill(await down(ends, { 30: () => window.rig.core.shells('sess_coding_1', 0) }));
+test("on a screen of another pixel ratio the status line and the room under it still take the band's height as one", async (t) => {
+  const p = await openPage(t);
+  await p.act(() => {
+    const { core, ws } = window.rig;
+    // Chrome's emulation puts a page on a screen of another ratio without telling the queries it leaves, as a screen does.
+    const left = new Set();
+    const listen = MediaQueryList.prototype.addEventListener;
+    MediaQueryList.prototype.addEventListener = function (...args) {
+      if (this.media.includes('resolution')) left.add(this);
+      return listen.apply(this, args);
+    };
+    window.tellRatio = () => {
+      for (const query of [...left])
+        if (!query.matches) query.dispatchEvent(new MediaQueryListEvent('change', { media: query.media, matches: false }));
+    };
+    core.seed('sess_coding_1', 12, { tools: 1 });
+    ws.open(ws.session('sess_coding_1'));
+  });
+  for (const ratio of [1.1, 1, 1.5]) {
+    await p.page.setViewport({ width: 1180, height: 820, deviceScaleFactor: ratio });
+    await p.act(() => window.tellRatio());
+    const taken = await p.run(() => {
+      const row = (at) => [...document.querySelectorAll('.transcript-virtual-row')].at(at);
+      const size = (node) => node.getBoundingClientRect().height + Number.parseFloat(getComputedStyle(node).marginTop);
+      const line = Math.ceil(size(row(-2).querySelector('.response-footer')) * devicePixelRatio - 0.01);
+      return line + Math.round(size(row(-1)) * devicePixelRatio);
+    });
+    assert.equal(taken, Math.ceil(40 * ratio - 0.01), `at ${ratio * 100}%`);
+  }
+});
+
+/** The job a reply waits on ends, and the loop with it. */
+const jobEnds = () => {
+  window.rig.core.shells('sess_coding_1', 0);
+  window.goes.waits(null);
+};
+
+test('a reply waits on a job, then on nothing: no row moves, nor the line until a time alone takes its place', async (t) => {
+  const turns = {
+    tools: does.tools,
+    'no tools': does['no tools'],
+    'on the phone': { replies: true, phone: true },
+    'at 110%': { replies: true, tools: true, zoom: true },
+  };
+  for (const [label, turn] of Object.entries(turns)) {
+    const { p, down } = await working(t, CODING, { ...turn, waits: 'job' });
+    const line = (at) =>
+      p.run((selector) => {
+        const { top, height } = [...document.querySelectorAll(selector)].at(-1).getBoundingClientRect();
+        return top + height / 2;
+      }, at);
+    const worked = await line('.live-activity-status');
+    assertStill(await down(ends), label);
+    const waits = await line('.turn-status.waiting');
+    assert.ok(Math.abs(waits - worked) < 1, `${label}: the line stands where it stood (${worked} to ${waits})`);
+    assertStill(await down(jobEnds), label);
+    const ended = await line('.response-footer');
+    if (turn.tools) assert.ok(Math.abs(ended - waits) < 1, `${label}: the phrase stands where it stood (${waits} to ${ended})`);
+    else assert.ok(ended < waits - 14, `${label}: the time is up under the text (${waits} to ${ended})`);
+  }
+});
+
+test('a turn ends with agents at work: the line says so from its first frame, until the last of them ends', async (t) => {
+  for (const label of ['tools', 'no tools']) {
+    const { p } = await working(t, CODING, { ...does[label], waits: 'agent' });
+    /** What the last end line says in each of the frames from `act` on. */
+    const said = (act) =>
+      p.run(async (source) => {
+        new Function(`return (${source})`)()(window.rig);
+        const seen = new Set();
+        for (let frame = 0; frame < 20; frame += 1) {
+          await new Promise(requestAnimationFrame);
+          const line = [...document.querySelectorAll('.response-footer')].at(-1);
+          seen.add(line.querySelector('.turn-status')?.textContent ?? 'time');
+        }
+        return [...seen];
+      }, act.toString());
+    await p.act(() => window.goes.waits({ running: 2 }));
+    assert.deepEqual(
+      await said(() => {
+        window.goes.ends();
+        window.goes.idle();
+      }),
+      ['Waiting on 2 agents'],
+      label
+    );
+    assert.deepEqual(await said(() => window.goes.waits({ running: 1, reports: 1 })), ['Waiting on 1 agents'], label);
+    assert.deepEqual(await said(() => window.goes.waits(null)), [label === 'tools' ? 'Worked for 4s' : 'time'], label);
+  }
 });
 
 test('an end told again with the work its turn did: no row moves', async (t) => {
@@ -226,48 +332,48 @@ test('the end of a turn a report set off, drawn before the band goes in the same
   assertStill(await down(() => window.goes.ends()));
 });
 
-test("a turn's end told after the session is idle: under a reply no row moves, else it takes what is left of the band's room", async (t) => {
+test("a turn's end told after the session is idle takes the band's room: no row moves", async (t) => {
   const late = { 4: () => window.goes.ends() };
-  for (const label of ['tools', 'no tools']) {
+  for (const label of ['tools', 'no tools', 'alone']) {
     const { down } = await working(t, CODING, does[label]);
     assertStill(await down(() => window.goes.idle(), late), label);
   }
-  const { height, down } = await working(t, CODING);
-  const path = await down(() => window.goes.idle(), late);
-  assert.ok(Math.max(...path) > 1 && Math.max(...path) < height / 2, path.join(' '));
-  assert.ok(Math.min(...path) >= -1, `never above where it stood, ${path.join(' ')}`);
-  assert.ok(Math.abs(path.at(-1)) <= 1, `back where it stood, ${path.join(' ')}`);
 });
 
-test('a session idle over a reply whose end never comes keeps the room a moment, then closes it in one eased move', async (t) => {
-  const { height, down } = await working(t, CODING, { replies: true });
-  const path = [...(await down(() => window.goes.idle())), ...(await down(() => {}))];
-  assertStill(path.slice(0, 50));
-  assertEasedDown(path.slice(50), height);
-});
-
-test('a session idle over a reply that shows no text yet closes the room at once, in one eased move', async (t) => {
-  const { height, down } = await working(t, CODING, { replies: true, blank: true });
-  assertEasedDown((await down(() => window.goes.idle())).slice(0, 30), height);
+test('a session idle over a turn whose end never comes keeps the room a while, then closes it in one eased move', async (t) => {
+  for (const turn of [does['no tools'], { replies: true, blank: true }, {}]) {
+    const { p, height, down } = await working(t, CODING, turn);
+    const path = [];
+    path.push(...(await down(() => window.goes.idle())));
+    for (let more = 0; more < 2; more += 1) path.push(...(await down(() => {})));
+    assertStill(path.slice(0, 110));
+    assertEasedDown(path.slice(110), height);
+    assert.equal(await p.run(() => document.querySelectorAll('[data-tag="Thinking"]').length), 0);
+  }
 });
 
 const message = ({ core }) => core.prompt('sess_coding_1', { id: 'sent-14', text: 'Thanks', at: Date.now() });
 const report = ({ core }) => core.agentReply('sess_coding_1', 'one');
 const wake = ({ core }) => core.wake('sess_coding_1');
-const freed = ({ core }) => core.agents('sess_coding_1', [], { done: ['one'] });
+const freed = ({ core }) => {
+  core.agents('sess_coding_1', [], { done: ['one'] });
+  window.goes.waits({ reports: 1 });
+};
 const divider = ({ core }) =>
   core.record('sess_coding_1', 'k14', [{ type: 'contextCompaction', id: 'k14', meta: { at: Date.now() } }]);
-for (const [name, waits, at, up] of [
+for (const [name, waits, at, up, tools = false] of [
   ['a message comes', '', { 20: message }, 100],
+  ['a message comes', '', { 20: message }, 100, true],
   ['a message comes at once', '', { 4: message }, 100],
   ['an agent report comes and sets off a turn', '', { 20: report, 22: wake }, 60],
   ['a compaction is noted', '', { 20: divider }, 20],
   ['the agent it waits on ends, then reports', 'agent', { 20: freed, 22: report, 24: wake }, 60],
+  ['the agent it waits on ends, then reports', 'agent', { 20: freed, 22: report, 24: wake }, 60, true],
   ['the agent it waits on reports, then ends', 'agent', { 20: report, 40: freed }, 30],
   ['a compaction is noted while it waits on an agent, which then ends', 'agent', { 20: divider, 40: freed }, 20],
 ])
-  test(`after a reply that used no tools ${name}: the rows above only go up`, async (t) => {
-    const { down } = await working(t, CODING, { replies: true, waits });
+  test(`after a reply that used ${tools ? 'tools' : 'no tools'} ${name}: the rows above only go up`, async (t) => {
+    const { down } = await working(t, CODING, { replies: true, tools, waits });
     const path = await down(ends, at);
     assertStill(path.slice(0, Number(Object.keys(at)[0]) - 1));
     assertUp(path, up);
@@ -312,32 +418,25 @@ const remembered = (p, key) =>
     ws.close(ws.session('sess_coding_1'));
   }).then(() => p.run((name) => window.rig.rememberedSizes('sess_coding_1')[name], key));
 
-for (const [name, leave, next] of [
-  [
-    'while its reader is scrolled up',
-    () => window.rig.wheel('pane-1', -100_000),
-    () => window.rig.core.prompt('sess_coding_1', { id: 'sent-14', text: 'Thanks', at: Date.now() }),
-  ],
-  [
-    'while another session is shown',
-    () => window.rig.ws.open(window.rig.ws.session('sess_other_1')),
-    () => window.rig.core.prompt('sess_coding_1', { id: 'sent-14', text: 'Thanks', at: Date.now() }),
-  ],
+for (const [name, leave, tools] of [
+  ['that used no tools while its reader is scrolled up', () => window.rig.wheel('pane-1', -100_000), false],
+  ['that used tools while its reader is scrolled up', () => window.rig.wheel('pane-1', -100_000), true],
+  ['that used no tools while another session is shown', () => window.rig.ws.open(window.rig.ws.session('sess_other_1')), false],
 ])
-  test(`a row that follows a reply that used no tools ${name}: the height remembered of the reply is the one it has`, async (t) => {
-    const { p } = await working(t, CODING, { replies: true });
+  test(`a row that follows a reply ${name}: the height remembered of the reply is the one it has`, async (t) => {
+    const { p } = await working(t, CODING, { replies: true, tools });
     const reply = `${CODING}:r13`;
     await p.act(() => window.rig.core.seed('sess_other_1', 2));
     await p.act(ends);
     const alone = await laidOut(p, reply);
     await p.act(leave);
-    await p.act(next);
+    await p.act(() => window.rig.core.prompt('sess_coding_1', { id: 'sent-14', text: 'Thanks', at: Date.now() }));
     assert.equal(await remembered(p, reply), alone);
     await p.act(() => window.rig.ws.open(window.rig.ws.session('sess_coding_1')));
     assert.equal(await laidOut(p, reply), alone, 'with a row under it');
   });
 
-test('a stretch of the history that ends on a reply that used no tools holds no room under it', async (t) => {
+test('a stretch of the history that ends on a reply holds no room under it', async (t) => {
   const p = await openPage(t);
   await p.act(() => {
     const { core, ws } = window.rig;
@@ -364,5 +463,7 @@ test('a stretch of the history that ends on a reply that used no tools holds no 
   await p.act(() => window.rig.openAt('sess_coding_1', 'sess_coding_1-r40'));
   await p.run(() => window.rig.core.hold());
   await p.act(() => window.rig.jump('pane-1', 1_000_000));
-  assert.deepEqual(await under(), { reply: 'sess_coding_1:sess_coding_1-r104', after: [], room: 0 });
+  const { reply, ...held } = await under();
+  assert.notEqual(reply, 'sess_coding_1:sess_coding_1-r300', 'not the live end');
+  assert.deepEqual(held, { after: [], room: 0 });
 });

@@ -39,6 +39,8 @@ export interface HeightMotionHost {
   landsAtOnce(box: HTMLElement): boolean;
   /** The height `row` was last painted at; undefined for one not painted yet. */
   paintedHeight(row: Element): number | undefined;
+  /** What the rows that leave the list's end in this commit, the working band aside, took there. */
+  endLeft(): number;
 }
 
 export const HeightMotionHostContext = createContext<HeightMotionHost | null>(null);
@@ -363,20 +365,12 @@ export class FootHandover extends Component<FootHandoverProps> {
   }
 }
 
-/** What the nearest row above `box`, itself a transcript row, takes beyond the height it was last painted at. */
-function gainedAbove(box: HTMLElement, host: HeightMotionHost): number {
-  for (let row = box.previousElementSibling; row; row = row.previousElementSibling) {
-    const { height } = row.getBoundingClientRect();
-    if (height > 0) return height - (host.paintedHeight(row) ?? height);
-  }
-  return 0;
-}
-
 /** A size an observer tells is cut to a coarser fraction than the one read from layout: less apart than this, they are one. */
 const TOLD_FRACTION = 1 / 32;
 
-/** What the rows above `box`, a transcript row mounting now, take beyond what was last painted, in whole device pixels as
- *  the list counts them: each row new with it, and the change of the first one that was there. */
+/** What the rows above `box`, the transcript row that ends the list, take beyond what was last painted, in whole device
+ *  pixels as the list counts them: each row new in this commit, and the change of the first one that was there, less what
+ *  the rows that left the end took. No more than that: what the rows over that one take leaves it where it stood. */
 function takenAbove(box: HTMLElement, host: HeightMotionHost): number {
   let taken = 0;
   for (let row = box.previousElementSibling as HTMLElement | null; row?.dataset.timelineKey !== undefined; ) {
@@ -384,17 +378,23 @@ function takenAbove(box: HTMLElement, host: HeightMotionHost): number {
     const measured = row.style.minHeight ? (row.firstElementChild ?? row) : row;
     const { height } = measured.getBoundingClientRect();
     const painted = host.paintedHeight(measured);
-    const gained = height - (painted ?? 0);
+    const above = row.previousElementSibling as HTMLElement | null;
+    // A gap come over it stands in the place of its own step: the row itself is as tall.
+    const steps = painted && above && !host.paintedHeight(above) && above.querySelector('.transcript-turn-gap');
+    const gained = steps ? Math.max(0, height - painted) : height - (painted ?? 0);
     taken += Math.sign(gained) * ceilRowHeight(Math.abs(gained) - TOLD_FRACTION);
     if (painted) break;
-    row = row.previousElementSibling as HTMLElement | null;
+    row = above;
   }
-  return taken;
+  return taken - host.endLeft();
 }
 
 export interface HeightSeatProps {
   /** The owner's state the content shows: a change eases the seat from the height it painted to the content's. */
   motionKey: unknown;
+  /** The row's own step, changed at once and not eased (a turn's gap comes over the row in its place): a seat still easing
+   *  goes on from the height it painted less what the content gave up. */
+  step?: boolean;
   /** Eases to nothing and stays there with the content still drawn, so the owner takes it away once landed. */
   collapsed?: boolean;
   /** Mounted by a change of a box already shown (a body opened in place): grows from nothing. In a transcript a seat
@@ -414,7 +414,7 @@ export interface HeightSeatProps {
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
   /** While it shuts, what the row above gains between two paints (a turn's end line, a bubble's time) comes out of the
-   *  room it still takes. Mounted with an `initialHeight`, so does what the rows above it take in that commit. */
+   *  room it still takes. Mounted with an `initialHeight` or changed, so does what the rows above it take in that commit. */
   yields?: boolean;
   /** Holds a turn's end cards: a disclosure the reader opens here keeps its reading point. */
   turnEnd?: boolean;
@@ -447,6 +447,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
   };
   /** The height painted before a trial began. */
   private beforeTrial: number | null = null;
+  /** The content's height before a change of `step` while the seat eases. */
+  private beforeStep: number | null = null;
   /** The window whose reader input this seat keeps watched. */
   private watchedView: Window | null = null;
 
@@ -495,6 +497,10 @@ export class HeightSeat extends Component<HeightSeatProps> {
     }
     const fromTrial = previous.trial ? this.beforeTrial : null;
     this.beforeTrial = null;
+    this.beforeStep =
+      box && motions.has(box) && previous.step !== this.props.step
+        ? (this.content.current?.getBoundingClientRect().height ?? null)
+        : null;
     if (
       fromTrial === null &&
       Object.is(previous.motionKey, this.props.motionKey) &&
@@ -514,11 +520,16 @@ export class HeightSeat extends Component<HeightSeatProps> {
 
   override componentDidUpdate(previous: HeightSeatProps, _state: unknown, from: number | null): void {
     const box = this.box.current;
-    if (box && this.context && this.props.yields && this.props.collapsed) {
-      const gained = gainedAbove(box, this.context);
-      if (gained >= 0.5) {
-        from = Math.max(0, (this.context.paintedHeight(box) ?? box.getBoundingClientRect().height) - gained);
-      }
+    if (box && this.context && this.props.yields && (this.props.collapsed || from !== null)) {
+      const taken = takenAbove(box, this.context);
+      const stood = this.props.collapsed
+        ? (this.context.paintedHeight(box) ?? box.getBoundingClientRect().height)
+        : (from ?? 0);
+      if (Math.abs(taken) >= 0.5) from = laidOutLength(Math.max(0, stood - taken));
+    }
+    if (box && from === null && this.beforeStep !== null) {
+      const moved = (this.content.current?.getBoundingClientRect().height ?? this.beforeStep) - this.beforeStep;
+      if (Math.abs(moved) >= 0.5) from = Math.max(0, box.getBoundingClientRect().height + moved);
     }
     // A height no longer held was let go of in this commit already (`FootHandover`).
     if (from === null || !box?.style.height) return;

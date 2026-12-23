@@ -104,6 +104,13 @@ test("the band's room goes eased where no row takes its place, and at once where
   await show([reply, { ...band, active: false }]);
   await show([reply]);
   assert.deepEqual([...drawn().leaving], [band.key]);
+  await act(async () => drawn().leave(band.key));
+  const rest = { _tag: 'BandRest', key: 'rest', turnKey: 't1', under: reply.key };
+  await show([reply, rest]);
+  await show([reply]);
+  assert.deepEqual([...drawn().leaving], [rest.key]);
+  await show([reply, ended]);
+  assert.deepEqual([...drawn().leaving], [], 'the rest of it too');
 });
 
 test('a tool row goes eased when its started calls are withdrawn, and at once when another row shows them', async (t) => {

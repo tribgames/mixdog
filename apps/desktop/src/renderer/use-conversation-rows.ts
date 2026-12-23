@@ -192,24 +192,26 @@ function visibleTailEnd(items: readonly TranscriptItem[], room: boolean, arrivin
 /** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
 
-/** How long the band's room outlasts its turn while what takes it is on its way. A turn ends with a message waiting: the core
- *  starts the next turn once the end is stored, and the end is published before that start, so a room gone meanwhile drops
- *  the message by its height and raises it again. Nothing the core publishes says that start is coming (an update it waits
- *  for, a lost connection or a closed session leaves the message waiting). Or the session is told idle before the end of the
- *  reply on screen. The room is kept for this long and no longer, and no line stands in it. */
-const NEXT_TURN_ROOM_MS = 1_000;
+/** How long the band's room outlasts the work of an idle session that is not settled: the end of the turn that ran is not
+ *  here, or a message waits for the turn the core starts next. The core stores a turn's end before it tells the session idle,
+ *  and starts the next turn once that end is stored, so either is here within the same moment; the limit is for the one that
+ *  never comes (a core that is gone, an update that holds the queue), and long enough for one a slow page or connection
+ *  brings late: given back sooner, the room would drop the rows and raise them again. Whatever comes meanwhile (a report)
+ *  starts it anew. No line stands in the room. */
+const NEXT_TURN_ROOM_MS = 2_000;
 
-function useNextTurnRoom(waits: boolean): boolean {
-  const [spent, setSpent] = useState(false);
+/** `came`: tells the last thing that came to the transcript. */
+function useNextTurnRoom(waits: boolean, came: string): boolean {
+  const [spent, setSpent] = useState<string | null>(null);
   useEffect(() => {
     if (!waits) {
-      setSpent(false);
+      setSpent(null);
       return undefined;
     }
-    const timer = setTimeout(() => setSpent(true), NEXT_TURN_ROOM_MS);
+    const timer = setTimeout(() => setSpent(came), NEXT_TURN_ROOM_MS);
     return () => clearTimeout(timer);
-  }, [waits]);
-  return waits && !spent;
+  }, [waits, came]);
+  return waits && spent !== came;
 }
 
 export function useTranscriptRows({
@@ -447,8 +449,8 @@ export function useTranscriptRows({
     !turnPastEnd &&
     (settledProjection.endsWithCompletion || !isTakenOverTurnEnd(end)) &&
     (!commandActivityVisible || activityOfEndedTurn);
-  // A reply's footer held back with its turn's cards leaves the band its place until both show: the footer is as tall
-  // as the band, so the rows above never drop by one and rise again by the other.
+  // A reply's footer held back with its turn's cards leaves the band its place until both show: the footer and
+  // the rest under it are as tall as the band, so the rows above never drop by one and rise again by the other.
   // The same owner and reveal the row renderer reads (conversation-support.tsx footerAfterCards, cardsRevealed).
   const closingAt = endBeforeTrailingReports(settledProjection.rows) - 1;
   const closingRow = settledProjection.rows[closingAt];
@@ -490,14 +492,20 @@ export function useTranscriptRows({
       // the one it stopped and its own start.
       steerItems?.some((item) => item.steer === 'sending')
   );
-  const opening = thinking && turnPastEnd;
+  // The band's room is the live end's: it goes from one turn to the next, and is given back once the session has settled
+  // (the end of the turn that ran is shown, and no message waits).
+  const ranPast = busy && (lastEndIndex < 0 || pastLastEnd) ? lastEndId : preLifecycle.ranPast;
+  const endAwaited = !chat && sessionIdle && projectedItems.length > 0 && ranPast === lastEndId;
+  const waitingMessages = steerItems?.filter((item) => item.steer === 'pending' && !deliveryUncertain(item)) ?? [];
   const bandRoom = useNextTurnRoom(
     !thinking &&
       standingBand(identity, shownRows.current?.at(-1)) !== undefined &&
-      // A reply left streaming as the session goes idle has its end still to be told.
-      ((!chat && liveTextPaints) ||
-        Boolean(steerItems?.some((item) => item.steer === 'pending' && !deliveryUncertain(item))))
+      (endAwaited || waitingMessages.length > 0),
+    [projectedItems.at(-1), liveItem, ...waitingMessages].map((item) => String(item?.id ?? '')).join('\0')
   );
+  const opening = turnPastEnd ? thinking : bandRoom && endAwaited && end !== null;
+  // Once the room is given back, no end is awaited: a band shown later is not that turn's.
+  const nextRanPast = thinking || bandRoom || !sessionIdle ? ranPast : undefined;
   const transcriptRows = useMemo(() => {
     const rows = appendLiveTranscriptRows({
       sessionKey: identity,
@@ -539,6 +547,7 @@ export function useTranscriptRows({
   ]);
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
+    preLifecycle.ranPast === nextRanPast &&
     preLifecycle.activeEnds === postActiveEnds &&
     preLifecycle.shownCheckpoints === nextShownCheckpoints &&
     preLifecycle.commandBaseline === commandBaseline
@@ -546,6 +555,7 @@ export function useTranscriptRows({
       : {
           ...preLifecycle,
           idleEnd: nextIdleEnd,
+          ranPast: nextRanPast,
           activeEnds: postActiveEnds,
           shownCheckpoints: nextShownCheckpoints,
           commandBaseline,

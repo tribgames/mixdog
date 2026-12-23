@@ -33,19 +33,37 @@ export function laidOutLength(value: number): number {
 }
 
 const FOOTER = '.response-footer';
-/** The class of an end line with no lead over it (`endsInTimeAlone`). */
-export const FLUSH_FOOTER = 'response-footer-flush';
+/** The class of a `BandRest` row's content. */
+export const BAND_REST = 'transcript-band-rest';
 
-/** Gives `room`, the content of a `BandRest` row, the height the end line above it leaves of the working band's. The band
- *  counted as one size, so the line and the room make up that size, not two rounded up apart (at 110%: 27 and 17 device
- *  pixels of 44, not 27 and 18). */
+/** Whether the end line of the reply row `row` is a status phrase, led in as the working band is. */
+export const leadsIn = (row: Element): boolean => row.querySelector(`${FOOTER} > .turn-status`) !== null;
+
+/** Gives `room`, the content of a `BandRest` row, the height the end line above it leaves of the working band's: none, when
+ *  the line is a status phrase and stands in the band's whole slot. With rows between the two (`data-whole`) it is all of
+ *  the band's, less the lead a waiting phrase gives back once it ends. The band counted as one size, so the line and the
+ *  room make up that size, not two rounded up apart (at 110%: 27 and 17 device pixels of 44, not 27 and 18). */
 export function fitBandRest(room: HTMLElement | null): void {
   if (!room) return;
   let row = room.closest('.transcript-virtual-row')?.previousElementSibling;
-  while (row && !row.querySelector(`.${FLUSH_FOOTER}`)) row = row.previousElementSibling;
-  const line = row?.querySelector(`.${FLUSH_FOOTER}`)?.getBoundingClientRect().height || TRANSCRIPT_THINKING_ROW_PX;
-  const height = ceilRowHeight(TRANSCRIPT_BAND_LEAD_PX + line) - ceilRowHeight(line);
-  room.style.height = `${laidOutLength(height)}px`;
+  while (row && !row.querySelector(FOOTER)) row = row.previousElementSibling;
+  const led = row ? leadsIn(row) : false;
+  const slot = row ? footerSlot(row) : TRANSCRIPT_THINKING_ROW_PX;
+  const line = led ? slot - TRANSCRIPT_BAND_LEAD_PX : slot;
+  const band = ceilRowHeight(TRANSCRIPT_BAND_LEAD_PX + line);
+  const waits = Boolean(row?.querySelector(`${FOOTER} > .turn-status.waiting`));
+  const whole = waits ? ceilRowHeight(line) : band;
+  const under = led ? 0 : band - ceilRowHeight(line);
+  setRoom(room, 'height', room.dataset.whole ? whole : under);
+}
+
+/** Fits the room under the reply row `row`, whose end line came or changed. False when the list ends in neither that room
+ *  nor the working band: nothing there takes up what a shorter line gives back. */
+export function fitBandRestUnder(row: Element): boolean {
+  const rows = row.parentElement;
+  const rest = rows?.querySelector<HTMLElement>(`.${BAND_REST}`) ?? null;
+  fitBandRest(rest);
+  return Boolean(rest ?? rows?.querySelector('[data-tag="Thinking"]'));
 }
 
 /** A row as laid out: its height, and `slot` (`footerSlot`). */
@@ -60,19 +78,18 @@ export function rowBox(element: Element, height = element.getBoundingClientRect(
 
 /** The height a turn's status line takes at the end of its reply's row, its lead included; 0 where the row has none. */
 function footerSlot(element: Element): number {
-  const footer = element.querySelector(FOOTER);
-  const height = footer?.getBoundingClientRect().height ?? 0;
-  if (height <= 0) return 0;
-  return footer?.classList.contains(FLUSH_FOOTER) ? height : height + TRANSCRIPT_BAND_LEAD_PX;
+  const height = element.querySelector(FOOTER)?.getBoundingClientRect().height ?? 0;
+  return height > 0 && leadsIn(element) ? height + TRANSCRIPT_BAND_LEAD_PX : height;
 }
 
 /** The whole device pixels a row `height` px tall takes. The status line it may end in (`slot`) counts by itself, as the
- *  live band whose place it takes did in a row of its own: the turn ending moves nothing. */
+ *  live band whose place it takes, with the room under it (`fitBandRest`), did in a row of its own: the turn ending moves
+ *  nothing. */
 export function rowSize({ height, slot }: RowBox): number {
   return slot > 0 && height > slot ? ceilRowHeight(height - slot) + ceilRowHeight(slot) : ceilRowHeight(height);
 }
 
-function setRoom(element: HTMLElement, side: 'marginBottom' | 'top', room: number): void {
+function setRoom(element: HTMLElement, side: 'marginBottom' | 'top' | 'height', room: number): void {
   const next = room * pixelRatio() < LAYOUT_UNIT / 2 ? 0 : laidOutLength(room);
   if (Math.abs((Number.parseFloat(element.style[side]) || 0) - next) < LAYOUT_UNIT / 8) return;
   element.style[side] = next > 0 ? `${next}px` : '';

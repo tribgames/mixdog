@@ -140,8 +140,8 @@ export function transcriptRowInitialPrior(
   const row = rows[index];
   const base = deterministicRowBasePrior(row, surface);
   if (base === null || !row) return null;
-  if (row._tag === 'BandRest') return base;
   const before = index > 0 ? rows[index - 1] : undefined;
+  if (row._tag === 'BandRest') return base + (before?.key === row.under ? 0 : TRANSCRIPT_THINKING_ROW_PX);
   const previous = before?._tag;
   const leadsBand = previous === 'AssistantPart' || previous === 'ToolActivity';
   const partAbove = previous === 'AssistantPart' || previous === 'ToolActivity' || previous === 'Error';

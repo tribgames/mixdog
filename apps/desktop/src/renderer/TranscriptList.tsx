@@ -28,9 +28,11 @@ import type { MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { useEndRoom } from './transcript-list-end-room';
 import { useTranscriptRowEstimates } from './transcript-list-estimates';
 import {
+  BAND_REST,
   ceilRowHeight,
   endRowOnPixel,
   firstRowEndingFrom,
+  fitBandRest,
   type RowBox,
   rememberRowHeight,
   rowBox,
@@ -151,6 +153,22 @@ function landingHeight(group: { el: HTMLElement; steps: readonly HeightMotionSte
 
 /** The place of the live band a transcript's rows end in. */
 const lastBand = carriedLast<TranscriptRowModel>((row) => row._tag === 'Thinking');
+
+/** What the rows of `before` under its last one that `stays` gave up (`given`), the working band aside. */
+function endLeft(
+  before: readonly TranscriptRowModel[],
+  stays: (key: unknown) => boolean,
+  given: (key: unknown) => number
+): number {
+  let left = 0;
+  for (let at = before.length - 1; at >= 0; at -= 1) {
+    const row = before[at] as TranscriptRowModel;
+    if (row._tag === 'Thinking' || row._tag === 'BandRest') continue;
+    if (stays(row.key)) break;
+    left += given(row.key);
+  }
+  return left;
+}
 
 /** The row `node` stands in. */
 function rowOfNode(node: Node): HTMLDivElement | null {
@@ -328,6 +346,20 @@ export function TranscriptList({
       ? (exactRowHeightsRef.current.get(bandLeft.key) ?? model.measuredSize(bandLeft.key) ?? 0)
       : 0;
   model.setRows(rows, estimateRow);
+
+  /** What the rows these ones let go of at the end took there, the working band aside (read as `bandLeftHeight` is). */
+  const endLeftRef = useRef(0);
+  endLeftRef.current =
+    bandRowsRef.current === rows
+      ? 0
+      : endLeft(
+          bandRowsRef.current,
+          (key) => model.indexOfKey(key) >= 0 && !leaving.has(key),
+          (key) =>
+            model.indexOfKey(key) >= 0
+              ? 0
+              : (easingPaintedRef.current.get(key) ?? exactRowHeightsRef.current.get(key) ?? 0)
+        );
 
   const { arrivalsRef, bandTaker } = useLiveArrivals(model, rows, sessionKey, history);
   const bandHeight =
@@ -567,6 +599,7 @@ export function TranscriptList({
         const el = rowElementsRef.current.get(row.key);
         if (!el?.isConnected) continue;
         if (!all && !trackStreaming && !changed.has(el) && exactRowHeightsRef.current.has(row.key)) continue;
+        if (row._tag === 'BandRest') fitBandRest(el.querySelector<HTMLElement>(`.${BAND_REST}`));
         if (easingRowsRef.current.has(row.key)) {
           easing.push(el);
           changed.delete(el);
@@ -1854,6 +1887,7 @@ export function TranscriptList({
       paintedHeight: (el) =>
         paintedHeightsRef.current.get(el) ??
         exactRowHeightsRef.current.get(rowsRef.current[Number((el as HTMLElement).dataset.index)]?.key),
+      endLeft: () => endLeftRef.current,
     }),
     [arrivalsRef, dropEasingBox, viewport]
   );
@@ -2130,15 +2164,15 @@ export function TranscriptList({
     let mutationObserver: MutationObserver | null = null;
     let mutationObserving = false;
     let hiddenPendingRaf = 0;
-    /** Whether `record` tells of the list's own writes: the heights of the spacers, and what a row's box and the status
-     *  line it ends in are given to end on whole device pixels. */
+    /** Whether `record` tells of the list's own writes: the heights of the spacers and of the band's rest, and what a row's
+     *  box and the status line it ends in are given to end on whole device pixels. */
     const isOwnWrite = ({ target, type, attributeName }: MutationRecord): boolean => {
       if (target === space || target === topSpacerRef.current || target === bottomSpacerRef.current) return true;
       if (type !== 'attributes') return false;
       const { classList } = target as HTMLElement;
       return (
         classList.contains('transcript-virtual-row') ||
-        (attributeName === 'style' && classList.contains('response-footer'))
+        (attributeName === 'style' && (classList.contains('response-footer') || classList.contains(BAND_REST)))
       );
     };
     /** Adds the rows `records` tell of a change in to those still to be measured, and names them; undefined when nothing
@@ -2539,7 +2573,7 @@ export function TranscriptList({
               pinnedOutside,
               waiting,
               key !== undefined && key === bandTaker?.key ? bandHeight : undefined,
-              key !== undefined && key === bandTaker?.key && bandTaker.takesRest,
+              key !== undefined && key === bandTaker?.key,
               key !== undefined && leaving.has(key) ? () => leave(key) : undefined
             );
           })}

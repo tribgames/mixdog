@@ -33,7 +33,7 @@ import { completionActivityKey, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { HeightSeat } from './transcript-height-motion';
-import { fitBandRest } from './transcript-list-geometry';
+import { BAND_REST, fitBandRest } from './transcript-list-geometry';
 import { declareDrawnFromProps } from './transcript-list-row-equality';
 import {
   AskUserRecord,
@@ -850,7 +850,8 @@ export function transcriptRowNode(
     dayDividerAt,
     tail = true,
   }: {
-    /** The row is the transcript's last but its working band (default): only its text reveals paced. */
+    /** The row, or the reply a `BandRest` row follows, is the transcript's last but its working band (default): only its
+     *  text reveals paced, and only its status line stands in the band's room. */
     tail?: boolean;
     /** The date shown above the row's message (transcriptDayDividerAt). */
     dayDividerAt?: number;
@@ -881,7 +882,15 @@ export function transcriptRowNode(
     return <div className="transcript-turn-gap" aria-hidden="true" />;
   }
   if (row._tag === 'BandRest') {
-    return <div ref={fitBandRest} aria-hidden="true" />;
+    return (
+      <div
+        key={tail ? 'rest' : 'whole'}
+        ref={fitBandRest}
+        className={BAND_REST}
+        data-whole={tail ? undefined : 'true'}
+        aria-hidden="true"
+      />
+    );
   }
   if (row._tag === 'Error') {
     return errorRowNode(row, {

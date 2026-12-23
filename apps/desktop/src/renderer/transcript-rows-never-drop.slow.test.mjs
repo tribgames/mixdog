@@ -1,7 +1,8 @@
 // At the followed end of a session the rows only ever go up, or stand: nothing that comes with a message sent or a turn's
 // work raises them and then brings them down again. The strip above the composer closes once the finished step list or job
-// it carried is gone, a failed turn's card gives up its Retry, an agent's report lands while a reply streams. Read as
-// painted, frame by frame, in Chrome over the real workspace.
+// it carried is gone, a failed turn's card gives up its Retry, an agent's report lands while a reply streams, a turn ends and
+// a report, a message or a wake comes before the next begins. Read as painted, frame by frame, in Chrome over the real
+// workspace.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchSwitchBrowser, openSwitchPage, paneFrames } from './test-support/session-switch-rig.mjs';
@@ -507,4 +508,97 @@ for (const [when, idle] of [
     await p.act(() => window.rig.core.clear('A'));
     await p.act(() => window.rig.core.prompt('A'));
     assert.equal(await endRoom(p), 0);
+  });
+
+/** Runs in the page: what one publish of the core tells of session `id`, the `n`-th of its sequence. */
+function publishes(id, step, n) {
+  const { core } = window.rig;
+  const at = Date.now();
+  const said = 'The recording is done and the numbers are being compared frame by frame. '.repeat(3);
+  const does = {
+    text: () => core.stream(id, said, undefined, `${id}-x${n}`),
+    stored: () => core.reply(id),
+    tool: () => core.tool(id, `${id}-c${n}`),
+    end: () => core.end(id, { at }),
+    stop: () => core.end(id, { at, status: 'cancelled' }),
+    idle: () => core.runtime(id, { busy: false }),
+    report: () => core.agentReply(id, `job${n}`),
+    wake: () => core.wake(id),
+    waits: () => core.queue(id, [{ id: `${id}-q`, text: 'One more thing', at }]),
+    joins: () => core.steered(id),
+    taken: () => {
+      core.queue(id, []);
+      core.prompt(id, { id: `${id}-q`, text: 'One more thing', at });
+    },
+  };
+  for (const name of step.split('+')) does[name]();
+}
+
+/** No row of `frames` but the working band and its rest comes down from the frame before: neither its top nor its end does
+ *  so with the other (a row can take a line in at its foot, or give up the step over it). */
+function assertNoneDown(rest, frames, label) {
+  const ends = (view) => {
+    const rows = Object.entries(view.offsets);
+    return rows.map(([row, top], at) => [row, top, rows[at + 1]?.[1] ?? view.last.bottom]);
+  };
+  let last = rest;
+  for (const [at, view] of frames.entries()) {
+    assert.ok(view.following && Math.abs(view.gap) <= 1, `${label}: frame ${at + 1} is at the end (${view.gap}px off)`);
+    const before = new Map(ends(last).map(([row, ...box]) => [row, box]));
+    for (const [row, top, end] of ends(view)) {
+      if (!before.has(row) || /:thinking:|:band-rest$/.test(row)) continue;
+      const [stood, ended] = before.get(row);
+      const by = Math.min(top - stood, end - ended);
+      assert.ok(by <= SAME, `${label}: ${row} came down ${by.toFixed(1)}px in frame ${at + 1}`);
+    }
+    last = view;
+  }
+}
+
+/** Frames between one publish and the next. A turn's end told a second and more after the idle session is still that turn's. */
+const SPACINGS = [1, 2, 8, 20];
+const LATE = [...SPACINGS, 75];
+for (const [name, sequence, spacings = SPACINGS] of [
+  ['a report comes after the end, and wakes the next', 'tool text stored end report wake tool text stored end'],
+  ['a report comes with the answer, before the end', 'text stored report end wake text stored end'],
+  ['the next is woken before its report comes', 'text stored end wake report text stored end'],
+  ['the end, a report and a wake come at once', 'text stored end+report+wake text stored end'],
+  ['the next is woken and says nothing', 'text stored end wake idle end'],
+  ['it is stopped, then a report wakes the next', 'text stored stop report wake text stored end'],
+  ['a message waits, and the next takes it', 'text waits stored end taken text stored end'],
+  ['a message joins the running one', 'tool waits joins text stored end'],
+  ['the session is idle before the end comes, after a text', 'text stored idle end', LATE],
+  ['the session is idle before the end comes, after a call', 'tool idle end', LATE],
+  ['the session is idle, then a report comes and wakes the next', 'text stored idle report wake text stored end', LATE],
+  ['the session is idle with the answer still to be stored, and a report comes first', 'text idle report stored end', LATE],
+])
+  test(`one turn ends and ${name}: no row comes down, however close the steps are`, async (t) => {
+    const p = await openSwitchPage(browser, { virtualTime: true });
+    t.after(async () => {
+      const { errors } = p;
+      await p.close();
+      assert.deepEqual(errors, []);
+    });
+    await p.run((source) => {
+      window.publishes = new Function(`return (${source})`)();
+    }, publishes.toString());
+    const steps = sequence.split(' ');
+    for (const spacing of spacings) {
+      const id = `S${spacing}`;
+      await p.act((session) => {
+        window.rig.core.seed(session, 10, { tools: 1 });
+        window.rig.ws.open(window.rig.ws.session(session));
+      }, id);
+      await p.act(
+        (session) => window.rig.core.prompt(session, { id: `sent-${session}`, text: 'Go on', at: Date.now() }),
+        id
+      );
+      const rest = paneFrames(await p.frames(() => {}, { count: 2 })).at(-1);
+      const [first, ...later] = steps.map(
+        (step, n) => new Function(`window.publishes(${JSON.stringify(id)}, ${JSON.stringify(step)}, ${n});`)
+      );
+      const at = Object.fromEntries(later.map((step, n) => [1 + (n + 1) * spacing, step]));
+      const frames = paneFrames(await p.frames(first, { count: steps.length * spacing + 40, at }));
+      assertNoneDown(rest, frames, `${spacing} frames apart`);
+    }
   });

@@ -221,6 +221,7 @@ const FlowRow = memo(function FlowRow({
     >
       <HeightSeat
         motionKey={shape}
+        step={stepBefore}
         initialHeight={initialHeight}
         leads={leads}
         collapsed={Boolean(onLeft)}
@@ -242,8 +243,8 @@ export function renderFlowRow(
   pinnedOutside: boolean,
   waiting: ReadonlySet<string>,
   initialHeight?: number,
-  /** The row takes the place of the band's rest (`BandRest`). */
-  takesRest = false,
+  /** The row takes the place of the band or of its rest. */
+  takesBand = false,
   onLeft?: () => void
 ) {
   const row = rows[index];
@@ -259,10 +260,12 @@ export function renderFlowRow(
     (row._tag === 'TurnGap' && rows[index + 1]?._tag === 'UserMessage') ||
     (row._tag === 'Thinking' && rows[index - 1]?._tag === 'UserMessage');
   const room = row._tag === 'AssistantPart' ? row.item.room?.kind : '';
+  // A turn's gap that comes over a row stands in the place of the row's own step, whole at once: the row does not ease.
+  const stepped = stepBefore || (rows[index - 1]?._tag === 'TurnGap' && row._tag !== 'Thinking');
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${stepBefore}:${variant}:${room ?? ''}`;
+      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}
@@ -280,7 +283,7 @@ export function renderFlowRow(
       pinnedOutside={pinnedOutside}
       bind={bindRowElement(row.key)}
       initialHeight={initialHeight}
-      yields={row._tag === 'Thinking' || row._tag === 'BandRest' || takesRest}
+      yields={row._tag === 'Thinking' || row._tag === 'BandRest' || takesBand}
       onLeft={onLeft}
       node={node}
     />

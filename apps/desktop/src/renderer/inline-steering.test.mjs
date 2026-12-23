@@ -240,7 +240,8 @@ test('an idle send: the bubble holds the band until the core states the running 
   assert.deepEqual(pane.shape(), submitted);
   assert.equal(pane.bubble('sub-1').item.pending, undefined, 'the durable row stands in the bubble');
   // The turn ends: the band goes with the core's busy, nothing else holds it.
-  await pane.show({ settledItems: [...finished, sentRow, { kind: 'assistant', id: 'a1', text: 'Next.' }] });
+  const next = [...finished, sentRow, { kind: 'assistant', id: 'a1', text: 'Next.' }, { kind: 'turndone', id: 'd1' }];
+  await pane.show({ settledItems: next });
   assert.equal(pane.banded(), false);
 });
 
@@ -313,7 +314,7 @@ test('a queued send stays one bubble through its drain, and the band keeps its r
   assert.equal(pane.view.rows.at(-1).active, true, 'the running turn brings the band');
 });
 
-test('a waiting message no turn takes (an update holds the queue, the core is gone) keeps the band its room for a second, without a line', async (t) => {
+test('a waiting message no turn takes (an update holds the queue, the core is gone) keeps the band its room for two seconds, without a line', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const running = [prompt, { kind: 'assistant', id: 'a0', text: 'Working on it' }];
   const ended = [...running, { kind: 'turndone', id: 'd0' }];
@@ -325,7 +326,7 @@ test('a waiting message no turn takes (an update holds the queue, the core is go
     assert.equal(band(), true, `${run} run: the turn runs`);
     await pane.show({ settledItems: ended, queued: [entry] });
     assert.equal(band(), false, `${run} run: room, no line`);
-    await act(async () => t.mock.timers.tick(900));
+    await act(async () => t.mock.timers.tick(1_900));
     await pane.show({ settledItems: ended, queued: [entry] });
     assert.equal(band(), false, `${run} run: a state told again does not prolong it`);
     await act(async () => t.mock.timers.tick(100));

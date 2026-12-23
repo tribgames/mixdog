@@ -1,8 +1,8 @@
 import type { TranscriptItem } from './desktop-types';
 import { CarriedFacts, carriedState, keptFrom, noteCarried } from './list-carry';
 import type { TurnChangesRef } from './turn-changes-model';
-import { completionTone, endsInTimeAlone, isTakenOverTurnEnd } from './transcript-primitives';
-import { isVisibleTranscriptItem } from './transcript-row';
+import { completionTone, isTakenOverTurnEnd } from './transcript-primitives';
+import { isVisibleTranscriptItem, showsResponseFooter } from './transcript-row';
 import { workerOpenOf } from './visualize-card-model';
 import { replyEndedAt, type TurnLoop, turnLoopEndOf } from './turn-loop';
 import { streamingTextPaints } from './use-transcript-text-reveal';
@@ -67,8 +67,9 @@ export type TranscriptRowModel =
       active: boolean;
     }
   | {
-      /** The part of the working band's room the time that ends the reply `under` does not fill: it stands at the
-       *  transcript's live end, under no other reply, so no reply's height tells whether a row follows it. */
+      /** The working band's room once no turn runs, at the transcript's live end alone: what the status line of the last
+       *  reply (`under`) does not fill of it, or all of it under the reports that came after that reply. The next turn's
+       *  band takes it, and no reply's height tells whether a row follows it. */
       _tag: 'BandRest';
       key: string;
       turnKey: string;
@@ -958,7 +959,8 @@ export function appendLiveTranscriptRows({
   thinking?: boolean;
   /** Nothing runs, and the band's row keeps its room for what is on its way (`useNextTurnRoom`). */
   room?: boolean;
-  /** The rows reach the live end of a coding transcript: what a time alone leaves of the band's room stays under it. */
+  /** The rows reach the live end of a coding transcript: what a reply's status line leaves of the band's room stays under
+   *  it. */
   rest?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
@@ -1036,7 +1038,7 @@ export function appendLiveTranscriptRows({
         : runTurnKey(builder.rows, settledRuns, settledCount, activeTurnKey)
     );
   } else if (rest) {
-    pushBandRest(builder.rows, sessionKey, prior?.at(-1));
+    pushBandRest(builder.rows, prior?.at(-1));
   }
   settledUnder.set(builder.rows, { rows: settled.rows, opened, waits });
   const under = prior ? settledUnder.get(prior) : undefined;
@@ -1156,16 +1158,17 @@ function pushThinkingRow(
   builder.previousRowWasUser = false;
 }
 
-/** `held`: the row that ended the list made before. */
-function pushBandRest(rows: TranscriptRowModel[], sessionKey: string, held?: TranscriptRowModel): void {
-  const end = endBeforeTrailingReports(rows);
-  const last = rows[end - 1];
-  if (last?._tag !== 'AssistantPart' || !endsInTimeAlone(last.item, last.completion, last.toolless)) return;
-  if (rows[end]?._tag === 'TurnGap') return;
-  const { key: under, turnKey } = last;
-  const key = `${sessionKey}:band-rest`;
+/** `held`: the row that ended the list made before. The rest is keyed by the row above it: one that comes between takes its
+ *  room, and it opens again under that one. */
+function pushBandRest(rows: TranscriptRowModel[], held?: TranscriptRowModel): void {
+  const reply = rows[endBeforeTrailingReports(rows) - 1];
+  const above = rows.at(-1);
+  if (!above || reply?._tag !== 'AssistantPart' || !showsResponseFooter(reply.item, reply.completion)) return;
+  const { turnKey } = above;
+  const key = `${above.key}:band-rest`;
+  const under = reply.key;
   rows.push(
-    held?._tag === 'BandRest' && held.key === key && held.under === under && held.turnKey === turnKey
+    held?._tag === 'BandRest' && held.key === key && held.turnKey === turnKey && held.under === under
       ? held
       : { _tag: 'BandRest', key, turnKey, under }
   );

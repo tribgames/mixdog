@@ -414,9 +414,8 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-after-changes="true"] {
   padding-top: 20px;
 }
-/* The live band under a reply part or tool card is the 40px status slot (see
-   .response-footer:has(.turn-status)): the row above it takes no step, the
-   band leads in 16px over its 24px row. Under a prompt it keeps the prompt's
+/* The live band under a reply part or tool card is a 40px slot: the row above
+   it takes no step, the band leads in 16px over its 24px row. Under a prompt it keeps the prompt's
    own 36px breathing room instead. A turn end or error that takes the band's place leads in the same 16px. */
 .transcript-virtual-row-content[data-band-lead="true"] {
   padding-top: 16px;
@@ -661,8 +660,18 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   /* The meta line's gap between its groups (text, actions), the same as a user message's foot line
      (.message-user-foot); icon buttons side by side keep 2px (.message-user-actions). */
   gap: 6px;
-  margin-top: 6px;
   color: var(--mx-text-faint);
+}
+/* A status phrase ("Worked for", what the turn waits on) stands where the working line stood: 16px under the text, in the
+   live band's 40px slot. The end time alone sits flush under the text, like a user prompt's foot line. */
+.response-footer:has(> .turn-status) {
+  margin-top: 16px;
+}
+/* A phrase gave way to the time over a row that is not the live end's (transcript-row.tsx): its room stays, under the
+   line. */
+.response-footer[data-keeps-room] {
+  box-sizing: content-box;
+  padding-bottom: 16px;
 }
 /* The footer stays one line. The status takes the room the others leave, up to its whole phrase, so it gives way
    first, cut with an ellipsis down to its 16px mark; then the changes pill cuts its label; the time and copy keep
@@ -731,29 +740,12 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   outline: 2px solid var(--mx-focus);
   outline-offset: 1px;
 }
-/* Uniform 20px rhythm: a response footer exists ONLY on a settled
-   turn (turn-status / compaction divider), so it always carries visible
-   content and stays in flow — the 20px gap starts under it. Mid-turn parts
-   render no footer at all, so nothing floats over the next row. */
-/* One status slot, 16px lead-in + a 24px row = 40px below the content above
-   it: the completion footer here and the live band row (TranscriptList: the
-   row above a band takes no step, the band row leads in 16px). Swapping one
-   for the other cannot move the transcript. */
-.message.assistant .response-footer:has(.turn-status),
-.response-footer-trailing:has(.turn-status),
-.message.assistant .response-footer.response-footer-toolless,
-.response-footer-trailing.response-footer-toolless {
-  min-height: 24px;
-  margin-top: 16px;
-}
-/* A reply that ends in no status phrase (its turn did no tool work) keeps only its
-   end time, sitting flush under what it ends like a user prompt's foot line. The
-   phrase it waits in stands on the same line, so the wait's end moves nothing. At
-   the transcript's end the slot's 16px stand under it (the `BandRest` row). */
-.message.assistant .response-footer.response-footer-flush,
-.response-footer-trailing.response-footer-flush {
-  margin-top: 0;
-}
+/* Uniform 20px rhythm: a response footer exists ONLY on a settled turn, so it
+   always carries visible content and stays in flow — the 20px gap starts under
+   it. Mid-turn parts render no footer at all, so nothing floats over the next
+   row. What a time alone leaves of the live band's 40px slot stands under it at
+   the transcript's end (the `BandRest` row), so swapping one for the other
+   moves nothing. */
 /* The footer of a turn with cards follows them (the status line is the last
    thing of the turn), outside the message: same copy control, same rhythm. */
 .message.assistant .response-footer .message-actions,

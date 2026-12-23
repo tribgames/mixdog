@@ -97,6 +97,9 @@ interface CommandBaseline {
 export interface SessionTranscriptLifecycle {
   readonly hydrated: boolean;
   readonly idleEnd: unknown;
+  /** The transcript's last turn end while a turn ran past it (null: it had none; undefined: none was seen to run). Still the
+   *  last one once the session is idle, that turn's own end is not here. */
+  readonly ranPast: unknown;
   readonly shownCheckpoints: ReadonlySet<string>;
   readonly knownEnds: ReadonlySet<unknown>;
   readonly activeEnds: ReadonlySet<unknown>;
@@ -107,6 +110,7 @@ const EMPTY_SET: ReadonlySet<never> = new Set();
 const EMPTY_LIFECYCLE: SessionTranscriptLifecycle = {
   hydrated: false,
   idleEnd: null,
+  ranPast: undefined,
   shownCheckpoints: EMPTY_SET,
   knownEnds: EMPTY_SET,
   activeEnds: EMPTY_SET,
