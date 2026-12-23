@@ -17,6 +17,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 ### Thay đổi
 
 - Các phiên tác vụ do bot khởi chạy nay chỉ báo cáo lại một lần, sau khi toàn bộ lệnh chạy nền cho yêu cầu đó hoàn tất (#640, #681).
+- Danh sách việc cần làm nay chỉ giữ các bước cần thiết cho yêu cầu hiện tại, tối đa 12 bước.
 - Quá trình tạo ảnh, video, giọng nói và nhạc tiếp tục chạy khi bạn gửi tin nhắn khác; kết quả sẽ xuất hiện trong cuộc trò chuyện khi hoàn tất.
 - Các trang lớn và nội dung trực quan hóa trên điện thoại nay hiển thị phần đầu trước trong khi tải phần còn lại (5 MB trên mạng 4 Mbps: ~0.5 giây thay vì 9 giây).
 - Ứng dụng trên điện thoại mở ngay trang đã lưu, hiển thị cuộc trò chuyện trước danh sách trò chuyện và tải ít tệp hơn cho màn hình đầu tiên.
@@ -49,6 +50,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi điện thoại gập đang mở vẫn giữ bố cục điện thoại và làm mất thanh bên đã lưu (#670).
 - Sửa lỗi thông báo bị lặp khi một tác vụ hoàn thành yêu cầu từ phiên khác (#675).
 - Sửa lỗi tin nhắn tiến độ viết giữa các lệnh gọi công cụ trên Claude Opus 5.5 và 5.6, cũng như câu trả lời cho tin nhắn gửi trong lúc Mixdog đang làm việc, bị ẩn thay vì hiện trong cuộc trò chuyện. Nay các nội dung này hiện rõ trong lượt, sau khi xong, khi mở lại cuộc trò chuyện và được đưa vào khi sao chép câu trả lời.
+- Sửa lỗi mô hình liên tục nhắc lại thông báo tự động về danh sách việc cần làm trong câu trả lời khi đang làm việc.
 - Sửa lỗi agent bên ngoài (ACP) bị treo khi nhận tin nhắn gửi vào cuối lượt và đóng các thẻ công cụ mà không lưu lại (#670).
 - Sửa lỗi các lệnh `gh` dùng để bình luận, đánh giá, hợp nhất hoặc xóa trên GitHub bỏ qua bước kiểm tra phê duyệt, kể cả khi được bọc trong dấu ngoặc kép hoặc ký tự thoát (#670).
 - Sửa lỗi lưu và tìm kiếm ký ức bị hết thời gian chờ khi mô hình bộ nhớ cục bộ đang bận.
@@ -99,6 +101,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi tác vụ Dreamina bị thất bại khi tải ảnh đã hoàn thành bị lỗi; nay hệ thống tự tải lại mà không tính phí lần hai, hiển thị lý do từ chối và hỗ trợ hủy hàng loạt.
 - Sửa lỗi cuộc trò chuyện bị tụt xuống đột ngột khi câu trả lời kết thúc hoặc bị dừng, hay khi bot tiếp tục gửi thêm tin nhắn.
 - Sửa lỗi các dòng công cụ biến mất rồi hiện lại, khiến cuộc trò chuyện bị giật nhảy.
+- Sửa lỗi số đếm trên dòng công cụ rung lên xuống mỗi khi công cụ chạy.
 - Sửa lỗi liên kết, bảng và mã nguồn thoáng quay về dạng văn bản thuần trong lúc câu trả lời đang đến.
 - Sửa lỗi ứng dụng bị khựng lại một lúc khi mở cuộc trò chuyện có câu trả lời dài.
 - Sửa lỗi trang đăng nhập vẫn giữ nguyên sau khi nhập thông tin đăng nhập từ Chrome; nay trang tự mở lại đúng địa chỉ bạn định truy cập.

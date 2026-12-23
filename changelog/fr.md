@@ -18,6 +18,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 ### Modifications
 
 - Les sessions de tâches lancées par un bot ne renvoient plus leur résultat qu’une seule fois, une fois toutes les commandes en arrière-plan de cette demande terminées (#640, #681).
+- La liste de tâches ne contient désormais que les étapes nécessaires à la demande en cours, jusqu’à 12 au maximum.
 - La création d’images, de vidéos, de voix et de musique continue même lorsque vous envoyez un autre message ; le résultat s’affiche dans la discussion dès qu’il est prêt.
 - Sur téléphone, les grandes pages et les visualisations affichent d’abord leur début pendant que le reste se charge (5 Mo à 4 Mbit/s : ~0.5 s au lieu de 9 s).
 - L’application téléphone ouvre immédiatement sa page enregistrée, affiche la discussion avant la liste des discussions et charge moins de fichiers pour le premier écran.
@@ -50,6 +51,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Les téléphones pliables dépliés restaient en disposition téléphone et perdaient la barre latérale enregistrée (#670).
 - Des notifications en double apparaissaient lorsqu’une tâche terminait une demande provenant d’une autre session (#675).
 - Les messages d’avancement rédigés entre les appels d’outils sur Claude Opus 5.5 et 5.6, ainsi que les réponses aux messages envoyés pendant que Mixdog travaillait, restaient masqués au lieu d’apparaître dans la discussion. Ils restent désormais visibles pendant le tour, après, à la réouverture de la discussion et lors de la copie d’une réponse.
+- Les modèles mentionnaient de façon répétée dans leurs réponses le rappel automatique concernant la liste de tâches pendant qu’ils travaillaient.
 - Les agents externes (ACP) se bloquaient sur un message envoyé en fin de tour et fermaient les cartes d’outils sans les enregistrer (#670).
 - Les commandes `gh` permettant de commenter, réviser, fusionner ou supprimer sur GitHub contournaient les contrôles d’approbation, même entourées de guillemets ou de caractères d’échappement (#670).
 - L’enregistrement et la recherche dans la mémoire expiraient lorsque le modèle de mémoire local était occupé.
@@ -100,6 +102,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Les tâches Dreamina échouaient lorsque le téléchargement d’une image terminée échouait ; elles la récupèrent désormais à nouveau sans nouvelle facturation, indiquent pourquoi une tâche a été refusée et gèrent l’annulation par lot.
 - La discussion s’affaissait d’un coup lorsqu’une réponse se terminait ou était arrêtée, ou lorsqu’un bot enchaînait avec un autre message.
 - Les lignes d’outils disparaissaient puis réapparaissaient, faisant sauter la discussion.
+- Le compteur dans les lignes d’outils tremblait verticalement à chaque exécution d’un outil.
 - Les liens, tableaux et blocs de code redevenaient brièvement du texte brut pendant l’arrivée d’une réponse.
 - L’application marquait une courte pause à l’ouverture d’une discussion contenant une longue réponse.
 - Une page de connexion restait inchangée après l’importation des identifiants depuis Chrome ; elle rouvre désormais la page vers laquelle vous alliez.

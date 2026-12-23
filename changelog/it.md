@@ -17,6 +17,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 ### Modifiche
 
 - Le sessioni di attività avviate da un bot rispondono una sola volta, dopo la conclusione di tutti i comandi in background per quella richiesta (#640, #681).
+- L’elenco delle attività contiene ora solo i passaggi necessari alla richiesta corrente, fino a un massimo di 12.
 - La creazione di immagini, video, voce e musica continua quando invii un altro messaggio; il risultato compare in chat al termine.
 - Le pagine grandi e le visualizzazioni sul telefono mostrano subito l’inizio mentre caricano il resto (5 MB su 4 Mbps: ~0.5 s anziché 9 s).
 - L’app per telefono apre subito la pagina salvata, mostra la conversazione prima dell’elenco delle chat e carica meno file per la prima schermata.
@@ -49,6 +50,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - I telefoni pieghevoli aperti restavano nel layout da telefono e perdevano la barra laterale salvata (#670).
 - Comparivano notifiche duplicate quando un’attività completava una richiesta proveniente da un’altra sessione (#675).
 - I messaggi di avanzamento scritti tra una chiamata di strumento e l’altra su Claude Opus 5.5 e 5.6, così come le risposte ai messaggi inviati mentre Mixdog stava lavorando, restavano nascosti anziché comparire nella conversazione. Ora sono visibili durante il turno, al termine, quando si riapre la chat e quando si copia una risposta.
+- I modelli citavano ripetutamente nelle loro risposte il promemoria automatico relativo all’elenco delle attività mentre lavoravano.
 - Gli agenti esterni (ACP) si bloccavano su un messaggio inviato a fine turno e chiudevano le schede degli strumenti senza salvarle (#670).
 - I comandi `gh` che commentano, revisionano, uniscono o eliminano su GitHub aggiravano i controlli di approvazione, anche se racchiusi tra virgolette o sequenze di escape (#670).
 - Il salvataggio e la ricerca dei ricordi scadevano mentre il modello di memoria locale era occupato.
@@ -99,6 +101,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - I lavori su Dreamina fallivano quando non riusciva il download di un’immagine completata; ora la scaricano di nuovo senza un secondo addebito, indicano il motivo del rifiuto e supportano l’annullamento in blocco.
 - La conversazione scendeva di colpo quando una risposta terminava o veniva interrotta, oppure quando un bot continuava con un altro messaggio.
 - Le righe degli strumenti scomparivano e ricomparivano, facendo saltare la conversazione.
+- Il contatore nelle righe degli strumenti vibrava su e giù ogni volta che veniva eseguito uno strumento.
 - Link, tabelle e codice tornavano per un attimo testo semplice mentre arrivava una risposta.
 - L’app si bloccava per un attimo all’apertura di una conversazione con una risposta lunga.
 - Una pagina di accesso restava invariata dopo l’importazione degli accessi da Chrome; ora riapre la pagina a cui stavi andando.

@@ -17,6 +17,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 ### Änderungen
 
 - Von einem Bot gestartete Aufgabensitzungen melden sich jetzt nur noch einmal zurück, sobald alle Hintergrundbefehle für diese Anfrage abgeschlossen sind (#640, #681).
+- Die To-do-Liste enthält jetzt nur noch die für die aktuelle Anfrage nötigen Schritte – höchstens 12.
 - Das Erstellen von Bildern, Videos, Sprache und Musik läuft weiter, wenn Sie eine weitere Nachricht senden; das Ergebnis erscheint im Chat, sobald es fertig ist.
 - Große Seiten und Visualisierungen zeigen auf Smartphones zuerst den Anfang an, während der Rest nachlädt (5 MB bei 4 Mbps: ~0.5 s statt 9 s).
 - Die Smartphone-App öffnet ihre gespeicherte Seite sofort, zeigt die Unterhaltung vor der Chatliste an und lädt weniger Dateien für den ersten Bildschirm.
@@ -49,6 +50,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Aufgeklappte Faltgeräte blieben im Smartphone-Layout und verloren die gespeicherte Seitenleiste (#670).
 - Wenn eine Aufgabe eine Anfrage aus einer anderen Sitzung abschloss, erschienen doppelte Benachrichtigungen (#675).
 - Fortschrittsmeldungen zwischen Tool-Aufrufen bei Claude Opus 5.5 und 5.6 sowie Antworten auf Nachrichten, die während laufender Arbeit von Mixdog gesendet wurden, blieben verborgen, statt im Chat zu erscheinen. Sie sind jetzt während des Durchgangs, danach, beim erneuten Öffnen des Chats und beim Kopieren einer Antwort sichtbar bzw. enthalten.
+- Modelle erwähnten während der Arbeit in ihren Antworten wiederholt die automatische Erinnerung an die To-do-Liste.
 - Externe (ACP-)Agenten blieben bei einer am Ende eines Durchgangs gesendeten Nachricht hängen und schlossen Tool-Karten, ohne sie zu speichern (#670).
 - `gh`-Befehle, die auf GitHub kommentieren, prüfen, zusammenführen oder löschen, umgingen die Freigabeprüfung – auch wenn sie in Anführungszeichen oder Escape-Sequenzen verpackt waren (#670).
 - Das Speichern und Durchsuchen von Erinnerungen lief in eine Zeitüberschreitung, während das lokale Speichermodell ausgelastet war.
@@ -99,6 +101,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Dreamina-Aufträge schlugen fehl, wenn der Download eines fertigen Bildes abbrach; sie laden es jetzt ohne erneute Berechnung nach, zeigen den Ablehnungsgrund an und lassen sich gesammelt abbrechen.
 - Wenn eine Antwort endete oder gestoppt wurde oder ein Bot mit einer weiteren Nachricht fortfuhr, sackte die Unterhaltung ruckartig ab.
 - Tool-Zeilen verschwanden und tauchten wieder auf, wodurch die Unterhaltung sprang.
+- Bei jedem Ausführen eines Tools wackelte die Zähleranzeige in den Tool-Zeilen auf und ab.
 - Während eine Antwort eintraf, wurden Links, Tabellen und Code kurzzeitig wieder als einfacher Text dargestellt.
 - Beim Öffnen einer Unterhaltung mit einer langen Antwort hielt die App kurz inne.
 - Nach dem Import von Anmeldungen aus Chrome blieb eine geöffnete Anmeldeseite unverändert stehen; sie lädt jetzt wieder die ursprünglich aufgerufene Seite.

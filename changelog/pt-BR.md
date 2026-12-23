@@ -17,6 +17,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 ### Alterações
 
 - Sessões de tarefa iniciadas por um bot agora retornam o resultado apenas uma vez, depois que todos os comandos em segundo plano daquela solicitação terminam (#640, #681).
+- A lista de tarefas agora mantém apenas as etapas necessárias para a solicitação atual, até o limite de 12.
 - A criação de imagens, vídeos, fala e música continua em andamento quando você envia outra mensagem; o resultado aparece no chat assim que fica pronto.
 - Páginas grandes e visualizações no celular exibem o início primeiro enquanto o restante carrega (5 MB em 4 Mbps: ~0.5 s em vez de 9 s).
 - O aplicativo móvel abre imediatamente a página salva, mostra a conversa antes da lista de chats e carrega menos arquivos na primeira tela.
@@ -49,6 +50,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - Celulares dobráveis abertos continuavam no layout de celular e perdiam a barra lateral salva (#670).
 - Notificações eram duplicadas quando uma tarefa concluía uma solicitação vinda de outra sessão (#675).
 - Mensagens de progresso escritas entre chamadas de ferramentas no Claude Opus 5.5 e 5.6, bem como respostas a mensagens enviadas enquanto o Mixdog trabalhava, ficavam ocultas em vez de aparecer na conversa. Agora elas ficam visíveis durante o turno, depois, ao reabrir o chat e ao copiar uma resposta.
+- Os modelos mencionavam repetidamente em suas respostas o lembrete automático da lista de tarefas enquanto trabalhavam.
 - Agentes externos (ACP) travavam ao receber uma mensagem no fim de um turno e fechavam os cartões de ferramentas sem salvá-los (#670).
 - Comandos `gh` que comentam, revisam, fazem merge ou excluem no GitHub burlavam as verificações de aprovação, mesmo entre aspas ou com caracteres de escape (#670).
 - Salvar e buscar memórias atingia o tempo limite enquanto o modelo local de memória estava ocupado.
@@ -99,6 +101,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - Tarefas na Dreamina falhavam quando o download de uma imagem concluída falhava; agora elas baixam novamente sem cobrar outra vez, informam o motivo da recusa e permitem cancelamento em lote.
 - A conversa descia de uma vez quando uma resposta terminava ou era interrompida, ou quando um bot continuava com outra mensagem.
 - As linhas de ferramentas desapareciam e reapareciam, fazendo a conversa saltar.
+- A contagem nas linhas de ferramentas tremia para cima e para baixo cada vez que uma ferramenta era executada.
 - Links, tabelas e código voltavam brevemente a texto simples enquanto uma resposta chegava.
 - O aplicativo pausava por um momento ao abrir uma conversa com uma resposta longa.
 - Uma página de login continuava igual após importar logins do Chrome; agora ela reabre a página que você estava tentando acessar.

@@ -18,6 +18,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 ### Changes
 
 - Changed task sessions started by a bot to report back only once, after all background commands for that request finish (#640, #681).
+- Changed the to-do list to hold only the steps the current request needs, up to 12.
 - Changed picture, video, speech, and music creation to keep running when you send another message; the result appears in the chat when it’s done.
 - Changed large pages and visualizations on phones to show their beginning first while loading the rest (5 MB on 4 Mbps: ~0.5 s instead of 9 s).
 - Changed the phone app to open its saved page immediately, show the conversation before the chat list, and load fewer files for the first screen.
@@ -50,6 +51,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed unfolded foldable phones staying in phone layout and losing the saved sidebar (#670).
 - Fixed duplicate notifications when a task finished a request from another session (#675).
 - Fixed progress messages written between tool calls on Claude Opus 5.5 and 5.6, as well as replies to messages sent while Mixdog was working, staying hidden instead of appearing in the conversation. They now appear during the turn, afterwards, when reopening the chat, and when copying a reply.
+- Fixed models repeatedly mentioning the automatic to-do list reminder in their replies.
 - Fixed external (ACP) agents hanging on a message sent at the end of a turn and closing tool cards without saving them (#670).
 - Fixed `gh` commands that comment, review, merge, or delete on GitHub bypassing approval checks, even when wrapped in quotes or escapes (#670).
 - Fixed saving and searching memories timing out while the local memory model was busy.
@@ -100,6 +102,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed Dreamina jobs failing when a finished picture’s download failed; they now fetch it again without a second charge, say why a job was refused, and cancel in batches.
 - Fixed the conversation dropping at once when a reply ends or is stopped, or when a bot goes on with another message.
 - Fixed tool lines disappearing and coming back, which made the conversation jump.
+- Fixed the count in tool lines shaking up and down each time a tool ran.
 - Fixed links, tables and code turning back into plain text for a moment while a reply arrives.
 - Fixed the app pausing for a moment when a conversation with a long reply opens.
 - Fixed a login page staying as it was after importing sign-ins from Chrome; it now opens again at the page you were going to.

@@ -18,6 +18,7 @@ Esta versión te permite iniciar sesión en sitios web dentro de la aplicación 
 ### Cambios
 
 - Las sesiones de tareas iniciadas por un bot informan una sola vez, cuando terminan todos los comandos en segundo plano de esa solicitud (#640, #681).
+- La lista de tareas ahora incluye solo los pasos necesarios para la solicitud actual, con un máximo de 12.
 - La creación de imágenes, vídeos, voz y música sigue en marcha cuando envías otro mensaje; el resultado aparece en el chat al terminar.
 - Las páginas grandes y visualizaciones en teléfonos muestran primero el inicio mientras cargan el resto (5 MB en 4 Mbps: ~0.5 s en lugar de 9 s).
 - La aplicación móvil abre de inmediato su página guardada, muestra la conversación antes que la lista de chats y carga menos archivos para la primera pantalla.
@@ -50,6 +51,7 @@ Esta versión te permite iniciar sesión en sitios web dentro de la aplicación 
 - Los teléfonos plegables desplegados mantenían el diseño de teléfono y perdían la barra lateral guardada (#670).
 - Se mostraban notificaciones duplicadas cuando una tarea terminaba una solicitud procedente de otra sesión (#675).
 - Los mensajes de progreso escritos entre llamadas a herramientas en Claude Opus 5.5 y 5.6, así como las respuestas a mensajes enviados mientras Mixdog trabajaba, quedaban ocultos en lugar de aparecer en la conversación. Ahora se muestran durante el turno, al terminar, al volver a abrir el chat y al copiar una respuesta.
+- Los modelos mencionaban repetidamente en sus respuestas el recordatorio automático de la lista de tareas mientras trabajaban.
 - Los agentes externos (ACP) se quedaban bloqueados ante un mensaje enviado al final de un turno y cerraban las tarjetas de herramientas sin guardarlas (#670).
 - Los comandos `gh` que comentan, revisan, fusionan o eliminan en GitHub omitían las comprobaciones de aprobación, incluso entre comillas o caracteres de escape (#670).
 - Guardar y buscar recuerdos agotaba el tiempo de espera mientras el modelo de memoria local estaba ocupado.
@@ -100,6 +102,7 @@ Esta versión te permite iniciar sesión en sitios web dentro de la aplicación 
 - Los trabajos de Dreamina fallaban si fallaba la descarga de una imagen terminada; ahora vuelven a descargarla sin cobrar de nuevo, indican por qué se rechazó un trabajo y permiten la cancelación en lote.
 - La conversación caía de golpe cuando terminaba o se detenía una respuesta, o cuando un bot continuaba con otro mensaje.
 - Las líneas de herramientas desaparecían y volvían a aparecer, haciendo que la conversación saltara.
+- El contador de las líneas de herramientas temblaba de arriba abajo cada vez que se ejecutaba una herramienta.
 - Los enlaces, las tablas y el código volvían a mostrarse por un instante como texto sin formato mientras llegaba una respuesta.
 - La aplicación se detenía un momento al abrir una conversación con una respuesta larga.
 - Una página de inicio de sesión se quedaba igual tras importar inicios de sesión desde Chrome; ahora vuelve a abrir la página a la que ibas.
