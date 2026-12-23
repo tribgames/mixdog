@@ -368,25 +368,49 @@ export class FootHandover extends Component<FootHandoverProps> {
 /** A size an observer tells is cut to a coarser fraction than the one read from layout: less apart than this, they are one. */
 const TOLD_FRACTION = 1 / 32;
 
+/** The transcript row over `row`. */
+function rowOver(row: HTMLElement): HTMLElement | null {
+  const above = row.previousElementSibling as HTMLElement | null;
+  return above?.dataset.timelineKey === undefined ? null : above;
+}
+
+/** What `row` takes beyond what was last painted of it, `box` the box of it that is read, and whether it was painted. */
+function takenBy(row: HTMLElement, box: Element, host: HeightMotionHost): { taken: number; painted: boolean } {
+  const { height } = box.getBoundingClientRect();
+  const painted = host.paintedHeight(box);
+  const above = rowOver(row);
+  // A gap come over it stands in the place of its own step: the row itself is as tall.
+  const steps = painted && above && !host.paintedHeight(above) && above.querySelector('.transcript-turn-gap');
+  const gained = steps ? Math.max(0, height - painted) : height - (painted ?? 0);
+  return {
+    taken: Math.sign(gained) * ceilRowHeight(Math.abs(gained) - TOLD_FRACTION),
+    painted: Boolean(painted),
+  };
+}
+
+/** What the last reply gives up over `row`, a report or a divider that came after it, as its end line gets shorter (the next
+ *  turn begins): every row over it would drop by it. */
+function givenUpOver(row: HTMLElement, host: HeightMotionHost): number {
+  for (let over: HTMLElement | null = row; over; over = rowOver(over)) {
+    if (over.querySelector(':scope > [data-tag="UserMessage"]')) return 0;
+    if (over.querySelector('.response-footer')) return over === row ? 0 : Math.max(0, -takenBy(over, over, host).taken);
+  }
+  return 0;
+}
+
 /** What the rows above `box`, the transcript row that ends the list, take beyond what was last painted, in whole device
  *  pixels as the list counts them: each row new in this commit, and the change of the first one that was there, less what
- *  the rows that left the end took. No more than that: what the rows over that one take leaves it where it stood. */
+ *  the rows that left the end took and what the last reply gives up. What a row over that one takes leaves it where it
+ *  stood. */
 function takenAbove(box: HTMLElement, host: HeightMotionHost): number {
-  let taken = 0;
-  for (let row = box.previousElementSibling as HTMLElement | null; row?.dataset.timelineKey !== undefined; ) {
+  let taken = -host.endLeft();
+  for (let row = rowOver(box); row; row = rowOver(row)) {
     // A streaming floor holds the row's box: what its content gained is read under it.
-    const measured = row.style.minHeight ? (row.firstElementChild ?? row) : row;
-    const { height } = measured.getBoundingClientRect();
-    const painted = host.paintedHeight(measured);
-    const above = row.previousElementSibling as HTMLElement | null;
-    // A gap come over it stands in the place of its own step: the row itself is as tall.
-    const steps = painted && above && !host.paintedHeight(above) && above.querySelector('.transcript-turn-gap');
-    const gained = steps ? Math.max(0, height - painted) : height - (painted ?? 0);
-    taken += Math.sign(gained) * ceilRowHeight(Math.abs(gained) - TOLD_FRACTION);
-    if (painted) break;
-    row = above;
+    const read = takenBy(row, row.style.minHeight ? (row.firstElementChild ?? row) : row, host);
+    taken += read.taken;
+    if (read.painted) return taken - givenUpOver(row, host);
   }
-  return taken - host.endLeft();
+  return taken;
 }
 
 export interface HeightSeatProps {
@@ -464,11 +488,12 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (this.props.trial) this.beforeTrial = 0;
     else {
       const { initialHeight = 0, yields, leads } = this.props;
-      const left =
-        yields && initialHeight > 0 && this.context
+      // What the rows above gave up in this commit holds what one of them handed on.
+      const from =
+        yields && this.context
           ? laidOutLength(Math.max(0, initialHeight - takenAbove(box, this.context)))
-          : initialHeight;
-      this.ease(left + (roomHanded.get(box) ?? 0), leads);
+          : initialHeight + (roomHanded.get(box) ?? 0);
+      this.ease(from, leads);
     }
   }
 

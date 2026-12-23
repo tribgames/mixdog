@@ -483,7 +483,7 @@ test('a reply streaming when the session was left and finished while away: one r
   const rested = frames.at(-1);
   assert.equal(rested.busy, false);
   assert.equal(rested.liveBand, false, 'no activity band under a finished turn');
-  assert.equal(rested.last.key, 'S:S-r31', 'the reply keeps its row');
+  assert.match(rested.mounted.at(-2), /:S:S-r31$/, "the reply keeps its row, the rest of the band's room under it");
   assert.ok(Math.abs(rested.gap) <= 1);
   assertRowsOf(
     rested,

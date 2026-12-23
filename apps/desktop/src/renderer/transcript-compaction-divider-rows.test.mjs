@@ -576,8 +576,8 @@ test('a standalone compaction divider arriving before commandBusy clears drops T
       optimisticActivityStartedAt: 0,
     });
     const model = { indexOfKey: (key) => transcriptRows.findIndex((row) => row.key === key) };
-    const { arrivalsRef, replacedBand } = useLiveArrivals(model, transcriptRows, id, false);
-    last = { rows: transcriptRows, replacedBand, arrivals: new Set(arrivalsRef.current) };
+    const { arrivalsRef, bandTaker } = useLiveArrivals(model, transcriptRows, id, false);
+    last = { rows: transcriptRows, replacedBand: bandTaker?.from, arrivals: new Set(arrivalsRef.current) };
     return null;
   }
   const render = (props) =>
@@ -722,8 +722,8 @@ test('historical-window switches past older compaction dividers do not settle a 
       optimisticActivityStartedAt: 0,
     });
     const model = { indexOfKey: (key) => transcriptRows.findIndex((row) => row.key === key) };
-    const { replacedBand } = useLiveArrivals(model, transcriptRows, id, false);
-    last = { rows: transcriptRows, replacedBand };
+    const { bandTaker } = useLiveArrivals(model, transcriptRows, id, false);
+    last = { rows: transcriptRows, replacedBand: bandTaker?.from };
     return null;
   }
   const render = (props) =>

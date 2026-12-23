@@ -46,7 +46,7 @@ async function working(
       const end = {
         type: 'turnEnd',
         id: 'e13',
-        status: says ? 'done' : 'interrupted',
+        status: says || works ? 'done' : 'interrupted',
         elapsedMs: 4000,
         ...(says ? { finalAssistantId: 'r13' } : {}),
         checkpointId: `${id}-u13`,
@@ -213,11 +213,12 @@ for (const [name, options] of [
         };
       };
     });
+    // The core tells the session idle after the end, in a frame of its own.
     const shown = await p.run(async () => {
       window.goes.ends();
-      window.goes.idle();
       const lines = [];
-      for (let frame = 0; frame < 30; frame += 1) {
+      for (let frame = 0; frame < 40; frame += 1) {
+        if (frame === 6) window.goes.idle();
         await new Promise(requestAnimationFrame);
         lines.push(window.endLine());
       }
@@ -322,6 +323,22 @@ test('a turn ends with agents at work: the line says so from its first frame, un
   }
 });
 
+test('a turn ends on its call with an agent at work: the line says so before the session is told idle', async (t) => {
+  const { p } = await working(t, CODING, { tools: true, waits: 'agent' });
+  const said = await p.run(async () => {
+    window.goes.ends();
+    const seen = [];
+    for (let frame = 0; frame < 20; frame += 1) {
+      if (frame === 10) window.goes.idle();
+      await new Promise(requestAnimationFrame);
+      const line = [...document.querySelectorAll('.turn-status:not(.live-activity-status)')].at(-1)?.textContent;
+      if (seen.at(-1)?.line !== line) seen.push({ frame, line });
+    }
+    return seen;
+  });
+  assert.deepEqual(said, [{ frame: 0, line: 'Waiting on 1 agents' }]);
+});
+
 test('an end told again with the work its turn did: no row moves', async (t) => {
   const { down } = await working(t, CODING, { replies: true });
   assertStill(await down(ends, { 20: () => window.goes.worked() }));
@@ -359,6 +376,10 @@ const freed = ({ core }) => {
   core.agents('sess_coding_1', [], { done: ['one'] });
   window.goes.waits({ reports: 1 });
 };
+const oneReports = ({ core }) => {
+  window.goes.waits({ running: 1, reports: 1 });
+  core.agentReply('sess_coding_1', 'two');
+};
 const divider = ({ core }) =>
   core.record('sess_coding_1', 'k14', [{ type: 'contextCompaction', id: 'k14', meta: { at: Date.now() } }]);
 for (const [name, waits, at, up, tools = false] of [
@@ -371,6 +392,11 @@ for (const [name, waits, at, up, tools = false] of [
   ['the agent it waits on ends, then reports', 'agent', { 20: freed, 22: report, 24: wake }, 60, true],
   ['the agent it waits on reports, then ends', 'agent', { 20: report, 40: freed }, 30],
   ['a compaction is noted while it waits on an agent, which then ends', 'agent', { 20: divider, 40: freed }, 20],
+  ['a compaction is noted while it waits on an agent, and a turn begins', 'agent', { 10: divider, 34: wake }, 40],
+  ['one of the agents it waits on reports and sets off a turn', 'agent', { 10: oneReports, 12: wake }, 60],
+  ['one of the agents it waits on reports and sets off a turn', 'agent', { 10: oneReports, 12: wake }, 60, true],
+  ['one of the agents it waits on reports, and a turn begins a while later', 'agent', { 4: oneReports, 34: wake }, 60],
+  ['one of the agents it waits on reports, and a turn begins a while later', 'agent', { 4: oneReports, 34: wake }, 60, true],
 ])
   test(`after a reply that used ${tools ? 'tools' : 'no tools'} ${name}: the rows above only go up`, async (t) => {
     const { down } = await working(t, CODING, { replies: true, tools, waits });
@@ -378,6 +404,46 @@ for (const [name, waits, at, up, tools = false] of [
     assertStill(path.slice(0, Number(Object.keys(at)[0]) - 1));
     assertUp(path, up);
   });
+
+/** What stands under the last report: the room after it, to the end of the list. */
+const underReport = (p) =>
+  p.run(() => {
+    const rows = [...document.querySelectorAll('.transcript-virtual-row')];
+    const report = rows.findLast((row) => row.querySelector('[data-tag="ToolActivity"]'));
+    return rows.at(-1).getBoundingClientRect().bottom - report.getBoundingClientRect().bottom;
+  });
+
+test('a report that sets off no turn holds no room under it, nor once its session is opened again', async (t) => {
+  for (const waits of ['', 'agent']) {
+    const { p, down } = await working(t, CODING, { replies: true, waits });
+    assertUp(await down(ends, { 20: report }), 20);
+    assert.equal(await underReport(p), 0);
+    await p.act(() => window.rig.core.seed('sess_other_1', 2));
+    await p.act(() => window.rig.ws.open(window.rig.ws.session('sess_other_1')));
+    await p.act(() => window.rig.ws.open(window.rig.ws.session('sess_coding_1')));
+    assert.equal(await underReport(p), 0);
+  }
+});
+
+test("a report that came before the turn's end keeps the band's room for the turn it sets off, then the room closes in one eased move", async (t) => {
+  const { p, down } = await working(t, CODING, { replies: true, woken: true });
+  await p.act(({ core } = window.rig) => {
+    core.reply('sess_coding_1');
+    core.agentReply('sess_coding_1', 'two');
+  });
+  const before = await down(() => {});
+  const path = await down(() => window.rig.core.end('sess_coding_1', { at: Date.now() }));
+  for (let more = 0; more < 2; more += 1) path.push(...(await down(() => {})));
+  const stood = path.map((at) => at - before.at(-1));
+  const steps = stood.map((at, frame) => at - (stood[frame - 1] ?? 0));
+  assert.ok(Math.max(...steps.slice(0, 110)) < 0.5, `never down while the room stands (${stood.join(' ')})`);
+  const kept = stood[109];
+  assertEasedDown(
+    stood.slice(109).map((at) => at - kept),
+    40
+  );
+  assert.equal(await underReport(p), 0);
+});
 
 test("a no-tool reply's changed files opened from its end line: the rows go up from where they stand, and stay as the end is told again with work", async (t) => {
   const { p } = await working(t, CODING, { replies: true });

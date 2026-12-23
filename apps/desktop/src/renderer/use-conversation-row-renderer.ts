@@ -434,6 +434,7 @@ export function useConversationRowRenderer({
   settledItems,
   settledTurnKeys,
   liveItems = settledItems,
+  turnSettled = false,
   optimisticActivityStartedAt,
   submit,
   resumeTurn,
@@ -461,6 +462,8 @@ export function useConversationRowRenderer({
   /** The live rows, when the rows shown are a history window: the latest completion, the pending question's call and
    *  a room's typing row are among them. */
   liveItems?: TranscriptItem[];
+  /** The last turn's end is shown and no other turn has begun: the core tells the session idle after it. */
+  turnSettled?: boolean;
   optimisticActivityStartedAt: number;
   submit: (content: DesktopPromptContent, options?: DesktopSubmitOptions) => Promise<unknown>;
   resumeTurn: (turnKey: string) => Promise<boolean | undefined>;
@@ -521,7 +524,8 @@ export function useConversationRowRenderer({
 
   // The loops of the rows shown; the live rows' own where both hold an end. Kept while unchanged: a streamed frame
   // gives new rows, and every footer hears this.
-  const running = snapshotBusy || optimisticActivityStartedAt > 0;
+  const turnRuns = snapshotBusy && !turnSettled;
+  const running = turnRuns || optimisticActivityStartedAt > 0;
   const liveLoopRef = useRef<LiveLoop>(NO_LIVE_LOOP);
   const { runningStartedAt, open } = liveLoopOf(snapshot, running);
   // The end the open loop waits at is marked here whatever its counts: its footer hears them (useTurnEndWaiting).
@@ -538,7 +542,7 @@ export function useConversationRowRenderer({
     turnLoopRef.current = { shown, read };
     return shown;
   }, [settledItems, liveItems, liveLoop]);
-  const latestEnd = snapshotBusy ? undefined : latestCompletion;
+  const latestEnd = turnRuns ? undefined : latestCompletion;
   const turnEndWork = useMemo<TurnEndWork | null>(
     () => (sessionWork ? { ...sessionWork, latest: latestEnd } : null),
     [sessionWork, latestEnd]

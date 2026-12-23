@@ -405,7 +405,7 @@ test('a session whose tail does not fill the pane is covered until the page abov
     assert.ok(view.session === 'B' && view.shown !== null, `${frame}: B stays shown (${describe(view)})`);
     assert.ok(view.first.offset <= 0.5, `${frame}: the rows fill the view (${describe(view)})`);
     assert.equal(view.mounted.length, shown[0].mounted.length, `${frame}: the rows came in one commit`);
-    assert.equal(view.last?.key, 'B:B-r21', `${frame}: the last reply is the last row`);
+    assert.equal(view.last?.key, 'B:B-r21:band-rest', `${frame}: the last reply and its rest are the last rows`);
     assert.equal(view.last.bottom, shown[0].last.bottom, `${frame}: the last row's bottom edge stays`);
   }
 });

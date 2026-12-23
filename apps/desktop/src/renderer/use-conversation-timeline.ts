@@ -220,26 +220,27 @@ export function useConversationTimeline({
   }, [retained, joinAt, joinCalls, source.settledItems, source.settledRowItems]);
   // The state's own turn keys are the live rows': a history window, or rows read above the live ones, makes its own.
   const ownTurnKeys = settledItems === liveSettledItems ? snapshot.transcriptTurnKeys : undefined;
-  const { settledTurnKeys, transcriptRows, turnPastEnd, pastLastEnd, trailingCheckpointShown } = useTranscriptRows({
-    identity,
-    sessionKey,
-    settledItems,
-    liveSettledItems,
-    settledRowItems,
-    failedTurnKeys: snapshot.failedTurnKeys,
-    precomputedTurnKeys: ownTurnKeys,
-    pendingItems,
-    steerItems,
-    liveItem,
-    busy: snapshot.busy,
-    commandBusy: snapshot.commandBusy,
-    commandActivityVisible: commandShowsActivity(snapshot),
-    commandActivityStartedAt: commandActivityStartedAt(snapshot),
-    optimisticActivityStartedAt,
-    room,
-    footerFollowsCards: !agentMode,
-    bandRest: !agentMode && !source.transcriptHasNewer,
-  });
+  const { settledTurnKeys, transcriptRows, turnPastEnd, pastLastEnd, turnSettled, trailingCheckpointShown } =
+    useTranscriptRows({
+      identity,
+      sessionKey,
+      settledItems,
+      liveSettledItems,
+      settledRowItems,
+      failedTurnKeys: snapshot.failedTurnKeys,
+      precomputedTurnKeys: ownTurnKeys,
+      pendingItems,
+      steerItems,
+      liveItem,
+      busy: snapshot.busy,
+      commandBusy: snapshot.commandBusy,
+      commandActivityVisible: commandShowsActivity(snapshot),
+      commandActivityStartedAt: commandActivityStartedAt(snapshot),
+      optimisticActivityStartedAt,
+      room,
+      footerFollowsCards: !agentMode,
+      bandRest: !agentMode && !source.transcriptHasNewer,
+    });
   const liveTurnKeys = useMemo(() => {
     if (settledItems === liveSettledItems) return settledTurnKeys;
     const stated = snapshot.transcriptTurnKeys;
@@ -527,9 +528,14 @@ export function useConversationTimeline({
     settledTurnKeys,
     /** The turn keys of the live rows (`source.liveSettledItems`). */
     liveTurnKeys,
-    /** What the row renderer reads (useConversationRowRenderer): the rows shown with their own turn keys, and the live
-     *  rows. */
-    rowItems: { settledItems, settledTurnKeys, liveItems: liveSettledItems },
+    /** What the row renderer reads (useConversationRowRenderer): the rows shown with their own turn keys, the live rows,
+     *  and whether the last turn's end stands at their live end with no other turn begun. */
+    rowItems: {
+      settledItems,
+      settledTurnKeys,
+      liveItems: liveSettledItems,
+      turnSettled: turnSettled && !source.transcriptHasNewer,
+    },
     /** What runs is past the last turn's end and has settled no row yet (use-conversation-rows.ts). */
     turnPastEnd,
     /** What runs is past the last turn's end, whether or not it has settled rows since. */

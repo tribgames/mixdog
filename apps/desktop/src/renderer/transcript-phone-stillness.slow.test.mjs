@@ -182,7 +182,7 @@ test('a message waiting for the next turn stands still from the end of one turn 
     core.queue('A', [{ id: 'A-q1', text: 'Not yet', at: Date.now() }]);
     core.stream('A', 'All done.', undefined, 'A-s2');
   });
-  const held = await painted(p, finish, 100);
+  const held = await painted(p, finish, 180);
   assert.equal(held.at(-1).line, undefined, 'no line is left behind');
   const { whole, most } = assertOneWay([waiting.at(-1), ...held], 'A:A-q1', 'no turn comes');
   assert.ok(whole > 20, `the message comes down by the room that went (${whole.toFixed(2)}px)`);

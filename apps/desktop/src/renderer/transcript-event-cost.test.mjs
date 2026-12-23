@@ -194,7 +194,7 @@ test('rows that arrive: the rows an event brings', async (t) => {
 });
 
 /** A row that eases out at the end of `count` rows, and the calls that start and end meanwhile and after: how many rows all
- *  that is read of the rows drawn reads at each step. */
+ *  that is read of the rows drawn reads at each step. The band's room goes to the call that starts. */
 async function readsWhileEasing(t, count, easing) {
   const { read, watch } = watching();
   const model = new TranscriptFlowModel();
@@ -232,7 +232,7 @@ async function readsWhileEasing(t, count, easing) {
   await step('a call starts as it eases', () => change(0, started('c1')));
   await step('the call ends as it eases', () => change(1, ended('c1')));
   await step('another call starts as it eases', () => change(0, started('c2')));
-  assert.deepEqual([...drawn.leaving], keys);
+  assert.deepEqual([...drawn.leaving], easing[0]._tag === 'Thinking' ? [] : keys);
   await step('it is gone', () => act(async () => keys.forEach(drawn.leave)));
   assert.equal(drawn.rows, list);
   await step('a call starts after it', () => change(0, started('c3')));

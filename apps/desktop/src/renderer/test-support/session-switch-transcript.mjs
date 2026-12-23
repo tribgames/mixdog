@@ -105,9 +105,11 @@ export function assertRowsStayPut(frames, expected, label) {
   });
 }
 
-/** The mounted rows are one run of the session's rows: none missing, doubled or out of order. */
+/** The mounted rows are one run of the session's rows, the working band's room at the end aside: none missing, doubled or
+ *  out of order. */
 export function assertRowsOf(view, keys, label) {
   const mounted = view.mounted.map((entry) => entry.slice(entry.indexOf(':') + 1));
+  if (mounted.at(-1)?.endsWith(':band-rest')) mounted.pop();
   const indexes = view.mounted.map((entry) => Number(entry.slice(0, entry.indexOf(':'))));
   assert.ok(mounted.length > 0, `${label}: rows are mounted`);
   assert.equal(new Set(mounted).size, mounted.length, `${label}: no row is doubled`);

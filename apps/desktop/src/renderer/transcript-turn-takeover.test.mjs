@@ -116,12 +116,12 @@ test('no working row is left after a stopped turn once the session is idle, what
   assertCancelledEnd(view, 'idle', /Cancelled after 14m 28s/);
 });
 
-test('no working row is left once the session is idle with no end written and a reply’s tail left behind', async (t) => {
+test('no working line is left once the session is idle with no end written and a reply’s tail left behind', async (t) => {
   const tail = { kind: 'assistant', id: 'a1', text: 'Reading the file', streaming: true, at: 3_000 };
   const view = await mountTranscriptPane(t);
   await view.render({ items: [prompt, tool], busy: true, activityAt: 1_000, liveItem: tail });
   await view.render({ items: [prompt, tool], busy: false, liveItem: tail });
-  assert.ok(!view.tags().includes('Thinking'), `idle with no end: ${view.tags().join(' ')}`);
+  assert.ok(!view.rows.some((row) => row._tag === 'Thinking' && row.active), `idle with no end: ${view.tags().join(' ')}`);
 });
 
 test('a reply still arriving when its turn’s end is written keeps the working row until it lands', async (t) => {

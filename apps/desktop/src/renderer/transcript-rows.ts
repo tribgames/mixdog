@@ -68,8 +68,8 @@ export type TranscriptRowModel =
     }
   | {
       /** The working band's room once no turn runs, at the transcript's live end alone: what the status line of the last
-       *  reply (`under`) does not fill of it, or all of it under the reports that came after that reply. The next turn's
-       *  band takes it, and no reply's height tells whether a row follows it. */
+       *  reply (`under`) does not fill of it, or, for a while, all of it under the reports that came after that reply. The
+       *  next turn's band takes it, and no reply's height tells whether a row follows it. */
       _tag: 'BandRest';
       key: string;
       turnKey: string;
@@ -930,6 +930,7 @@ export function appendLiveTranscriptRows({
   thinking = false,
   room = false,
   rest = false,
+  restUnderReports = false,
   opening = false,
   closing = false,
   turnRunning = false,
@@ -962,6 +963,8 @@ export function appendLiveTranscriptRows({
   /** The rows reach the live end of a coding transcript: what a reply's status line leaves of the band's room stays under
    *  it. */
   rest?: boolean;
+  /** The band's room stays under the reports that came after the reply too (`useNextTurnRoom`). */
+  restUnderReports?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
   /** Whether the row the band would stand under has its place already: a band that shows nothing is no row. */
@@ -1038,7 +1041,7 @@ export function appendLiveTranscriptRows({
         : runTurnKey(builder.rows, settledRuns, settledCount, activeTurnKey)
     );
   } else if (rest) {
-    pushBandRest(builder.rows, prior?.at(-1));
+    pushBandRest(builder.rows, restUnderReports, prior?.at(-1));
   }
   settledUnder.set(builder.rows, { rows: settled.rows, opened, waits });
   const under = prior ? settledUnder.get(prior) : undefined;
@@ -1158,14 +1161,22 @@ function pushThinkingRow(
   builder.previousRowWasUser = false;
 }
 
+const bandRestKey = (above: string): string => `${above}:band-rest`;
+
+/** Whether `last`, the row that ended a list of the session's, is the band's room kept under reports. */
+export function restsUnderReports(sessionKey: string, last: TranscriptRowModel | undefined): boolean {
+  return last?._tag === 'BandRest' && last.key.startsWith(`${sessionKey}:`) && last.key !== bandRestKey(last.under);
+}
+
 /** `held`: the row that ended the list made before. The rest is keyed by the row above it: one that comes between takes its
  *  room, and it opens again under that one. */
-function pushBandRest(rows: TranscriptRowModel[], held?: TranscriptRowModel): void {
+function pushBandRest(rows: TranscriptRowModel[], underReports: boolean, held?: TranscriptRowModel): void {
   const reply = rows[endBeforeTrailingReports(rows) - 1];
   const above = rows.at(-1);
   if (!above || reply?._tag !== 'AssistantPart' || !showsResponseFooter(reply.item, reply.completion)) return;
+  if (above !== reply && !underReports) return;
   const { turnKey } = above;
-  const key = `${above.key}:band-rest`;
+  const key = bandRestKey(above.key);
   const under = reply.key;
   rows.push(
     held?._tag === 'BandRest' && held.key === key && held.turnKey === turnKey && held.under === under

@@ -215,6 +215,8 @@ const cutRows = (log) =>
   );
 /** What takes the row of a cut call no call of the retry took: the cut itself, the retry's text or message, the turn's end. */
 const ENDS_WAIT = /:(?:cut |x\d|stored |end)/;
+/** The working band and its room at the end: the next row takes them. */
+const isBand = (row) => row.tag === 'Thinking' || row.tag === 'BandRest';
 
 for (const seed of [2, 7, 20, 23])
   test(`random turns received in random bursts, seed ${seed}: a painted row stays in its place`, async (t) => {
@@ -237,7 +239,7 @@ for (const seed of [2, 7, 20, 23])
       const last = frames[at - 1];
       if (!last) continue;
       const inView = last.rows.filter((row) => row.height > 0 && row.top + row.height > 0.5 && row.top < last.height);
-      const stays = inView.filter((row) => now.has(row.key) && row.tag !== 'Thinking');
+      const stays = inView.filter((row) => now.has(row.key) && !isBand(row));
       const placed = stays.map((row) => now.get(row.key).index);
       assert.ok(
         placed.every((index, nth) => nth === 0 || index > placed[nth - 1]),
@@ -247,7 +249,7 @@ for (const seed of [2, 7, 20, 23])
       const pushed = stays.find((row) => now.get(row.key).top <= 0.5);
       const above = pushed ? pushed.index : -1;
       for (const row of inView) {
-        if (now.has(row.key) || row.tag === 'Thinking' || row.tag === 'TurnGap' || row.index < above) continue;
+        if (now.has(row.key) || isBand(row) || row.tag === 'TurnGap' || row.index < above) continue;
         left.set(row.key, at + 1);
         // A message waiting to be read is another row than the one it is read as.
         if (row.tag === 'ToolActivity') assert.ok(waitEnded(row.key, at), label(`${row.key} is gone`));
