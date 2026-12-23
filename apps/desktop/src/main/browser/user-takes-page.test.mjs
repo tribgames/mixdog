@@ -506,6 +506,20 @@ test('a finished Chrome import takes a refused sign-in back to its address, and 
   assert.equal(to, f.state.pageId(f.named));
 });
 
+test('a refused popup whose tab is closed: the sign-in opens again where it began, not at the step it was handed over at', async () => {
+  const f = handoffFixture();
+  const url = `${GOOGLE_STEP}?continue=${encodeURIComponent('https://mail.google.com/')}`;
+  f.handedOver.capture('s', f.signIn(f.named, { url }));
+  const idp = f.popup(f.named, REFUSED);
+  f.close(f.named);
+  await f.handedOver.signInsImported(GOOGLE);
+  assert.equal(idp.destroyed, true);
+  assert.deepEqual(
+    f.log.loads.map(([, address]) => address),
+    [`https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent('https://mail.google.com/')}`]
+  );
+});
+
 test('an empty address gives way to the next one an imported cookie is sent to', async () => {
   const f = handoffFixture();
   f.handedOver.capture('s', f.signIn(f.named, { url: '' }));

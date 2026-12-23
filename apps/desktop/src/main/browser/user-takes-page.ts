@@ -283,23 +283,23 @@ export function createHandedOverPage(host: HandedOverPageHost) {
     return guest;
   }
 
-  /** Loads the takeover's address where there is no live document: the tab is
-   *  gone, blank or crashed. */
-  async function revive(sessionId: string, entry: HandedOver): Promise<void> {
+  /** Loads the takeover's address, or `url` in its place, where there is no live
+   *  document: the tab is gone, blank or crashed. */
+  async function revive(sessionId: string, entry: HandedOver, url = entry.url): Promise<void> {
     const tab = tabOf(sessionId, entry);
     if (tab) {
       const crashed = host.crashed(tab);
-      if (crashed || (blank(tab) && entry.url && !tab.isLoadingMainFrame())) {
-        host.load(tab, entry.url ? host.address(entry.url, entry.login) : '');
+      if (crashed || (blank(tab) && url && !tab.isLoadingMainFrame())) {
+        host.load(tab, url ? host.address(url, entry.login) : '');
       }
       return;
     }
-    if (!entry.url) return;
-    const url = host.address(entry.url, entry.login);
+    if (!url) return;
+    const address = host.address(url, entry.login);
     const guest = await host.reopen(sessionId, entry.pageId);
     if (handed.get(sessionId) !== entry) throw new Error(ENDED);
     setTab(sessionId, entry, guest);
-    if (blank(guest) && !guest.isLoadingMainFrame()) host.load(guest, url);
+    if (blank(guest) && !guest.isLoadingMainFrame()) host.load(guest, address);
   }
 
   async function show(sessionId: string, entry: HandedOver): Promise<DesktopBrowserTakeoverOpenResult> {
@@ -341,8 +341,9 @@ export function createHandedOverPage(host: HandedOverPageHost) {
     if (entry.pageId) pageIds.push(entry.pageId);
     for (const [guest] of refusedPages(entry)) if (guest !== entry.guest) host.close(guest);
     const tab = tabOf(sessionId, entry);
-    if (tab) host.load(tab, host.address(signInAddress(entry.url), entry.login));
-    else await revive(sessionId, entry);
+    const start = signInAddress(entry.url);
+    if (tab) host.load(tab, host.address(start, entry.login));
+    else await revive(sessionId, entry, start);
     const opened = tabOf(sessionId, entry);
     if (opened) host.offersFollow(pageIds, opened);
     tell(sessionId, entry);
