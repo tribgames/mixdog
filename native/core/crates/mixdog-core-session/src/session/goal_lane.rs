@@ -287,16 +287,16 @@ pub fn usage_limited(error: &mixdog_protocol::TurnError) -> bool {
     error.provider_error.as_ref().is_some_and(|p| matches!(p.kind.as_str(), "quota_exhausted" | "entitlement" | "billing"))
 }
 
-/// `onGoalTurnSettled`'s detail. A daemon turn is never stale, reset, disposed or interrupted
-/// for steering, so `preserveGoalState` is false.
-pub fn settle_detail(status: &str, error: Option<&mixdog_protocol::TurnError>, automatic: bool, tool_calls: u64) -> Value {
+/// `onGoalTurnSettled`'s detail. A turn the user's message took over leaves the Goal as it is: the user steers the work and
+/// did not stop it.
+pub fn settle_detail(status: &str, error: Option<&mixdog_protocol::TurnError>, automatic: bool, tool_calls: u64, taken_over: bool) -> Value {
     json!({
         "status": status,
         "error": error.map(|e| Value::String(e.message.clone())).unwrap_or(Value::Null),
         "usageLimited": error.is_some_and(usage_limited),
         "automatic": automatic,
         "toolCalls": tool_calls,
-        "preserveGoalState": false,
+        "preserveGoalState": taken_over,
     })
 }
 

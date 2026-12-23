@@ -218,7 +218,8 @@ impl SessionActor {
             RunOutcome::Interrupted => ("cancelled", None),
             RunOutcome::Failed(error) => ("failed", Some(error)),
         };
-        let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls);
+        let taken_over = matches!(outcome, RunOutcome::Interrupted) && slot.interrupt_end == Some(InterruptEnd::Message);
+        let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls, taken_over);
         // The next turn waits for the settlement, as Node's queue drains after `runTurn` returns.
         self.settling = true;
         self.settling_turn = Some(turn.clone());

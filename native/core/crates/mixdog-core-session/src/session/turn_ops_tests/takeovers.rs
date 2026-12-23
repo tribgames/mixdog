@@ -66,6 +66,32 @@ async fn a_turn_taken_over_by_a_message_ends_with_its_cause_live_and_after_a_rel
     }
 }
 
+/// A message that takes the running turn over leaves the Goal active, and the user's Stop pauses it.
+#[tokio::test(start_paused = true)]
+async fn a_goal_goes_on_past_a_takeover_and_a_stop_pauses_it() {
+    for takeover in [true, false] {
+        let rig = Rig::new();
+        let (seen, _finish) = working(&rig);
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, "work", "op-1").await;
+        let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
+        rig.goals.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship it" })).await.expect("create");
+        let queued = queued_id(&turn(&handle, "next", "op-2").await);
+        if takeover {
+            assert_eq!(take_over(&handle, running.as_str(), &queued, "send-now").await["kind"], json!("accepted"));
+        } else {
+            let stop = Stop { turn: Some(running), restore_prompt: Some(false), submission_id: None, ctx: CallContext::internal("test") };
+            handle.stop(stop).await.expect("the user's stop");
+        }
+        // The next turn starts once the ended one has settled the Goal.
+        eventually_on!(&[&handle.cell.stepped], || (*super::super::testing::lock(&seen) == ["work", "next"]).then_some(())).await;
+        let goal = rig.goals.goal_status(&handle.id).await.expect("status").expect("a goal");
+        let expected = if takeover { json!("active") } else { json!("paused") };
+        assert_eq!(goal["status"], expected, "takeover {takeover}: {goal:?}");
+    }
+}
+
 /// A stop the core accepted is published: the running turn's spinner reads `stopping` from the Stop on, and it goes with
 /// the spinner at the turn's end. A refused Stop (it names a turn that does not run) and a takeover (a message sent now is
 /// no stop) publish none.
