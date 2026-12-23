@@ -33,6 +33,7 @@ import { completionActivityKey, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { HeightSeat } from './transcript-height-motion';
+import { fitBandRest } from './transcript-list-geometry';
 import { declareDrawnFromProps } from './transcript-list-row-equality';
 import {
   AskUserRecord,
@@ -878,6 +879,9 @@ export function transcriptRowNode(
 ): ReactNode {
   if (row._tag === 'TurnGap') {
     return <div className="transcript-turn-gap" aria-hidden="true" />;
+  }
+  if (row._tag === 'BandRest') {
+    return <div ref={fitBandRest} aria-hidden="true" />;
   }
   if (row._tag === 'Error') {
     return errorRowNode(row, {

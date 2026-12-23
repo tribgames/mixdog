@@ -192,10 +192,11 @@ function visibleTailEnd(items: readonly TranscriptItem[], room: boolean, arrivin
 /** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
 
-/** How long the band's room outlasts a turn that ends with a message waiting. The core starts the next turn once the end is
- *  stored, and the end is published before that start: a room gone meanwhile drops the message by its height and raises it
- *  again. Nothing the core publishes says that start is coming (an update it waits for, a lost connection or a closed
- *  session leaves the message waiting), so the room is kept for this long and no longer, and no line stands in it. */
+/** How long the band's room outlasts its turn while what takes it is on its way. A turn ends with a message waiting: the core
+ *  starts the next turn once the end is stored, and the end is published before that start, so a room gone meanwhile drops
+ *  the message by its height and raises it again. Nothing the core publishes says that start is coming (an update it waits
+ *  for, a lost connection or a closed session leaves the message waiting). Or the session is told idle before the end of the
+ *  reply on screen. The room is kept for this long and no longer, and no line stands in it. */
 const NEXT_TURN_ROOM_MS = 1_000;
 
 function useNextTurnRoom(waits: boolean): boolean {
@@ -229,7 +230,10 @@ export function useTranscriptRows({
   optimisticActivityStartedAt,
   room = false,
   footerFollowsCards = false,
+  bandRest = false,
 }: {
+  /** The rows shown reach the live end of a coding transcript (transcript-rows.ts `BandRest`). */
+  bandRest?: boolean;
   /** The pane draws a reply's footer after its turn's cards and with them (the coding transcript). */
   footerFollowsCards?: boolean;
   /** When the visible activity began (ms; transcript-status.tsx commandActivityStartedAt); 0: not known. */
@@ -299,10 +303,10 @@ export function useTranscriptRows({
   // A chat's reply still being written is its typing bubble (the band) and no row of its own: whole, it arrives in the
   // band's place, at the band's height, as a row that had stood there showing nothing could not.
   const liveRowItem = chat && liveItem && agentReplyUnfinished(true, liveItem) ? null : liveItem;
-  const callsFrom =
-    liveRowItem?.kind === 'assistant' && streamingTextPaints(String(liveRowItem.text || ''))
-      ? callsAfterLiveText(settledRowItems, liveRowItem.follows)
-      : settledRowItems.length;
+  const liveTextPaints = liveRowItem?.kind === 'assistant' && streamingTextPaints(String(liveRowItem.text || ''));
+  const callsFrom = liveTextPaints
+    ? callsAfterLiveText(settledRowItems, liveRowItem?.follows)
+    : settledRowItems.length;
   const heldRowItems = useRef<{ from: readonly TranscriptItem[]; items: TranscriptItem[] } | null>(null);
   const rowItems = useMemo(() => {
     const items = callsFrom < settledRowItems.length ? settledRowItems.slice(0, callsFrom) : settledRowItems;
@@ -490,7 +494,9 @@ export function useTranscriptRows({
   const bandRoom = useNextTurnRoom(
     !thinking &&
       standingBand(identity, shownRows.current?.at(-1)) !== undefined &&
-      Boolean(steerItems?.some((item) => item.steer === 'pending' && !deliveryUncertain(item)))
+      // A reply left streaming as the session goes idle has its end still to be told.
+      ((!chat && liveTextPaints) ||
+        Boolean(steerItems?.some((item) => item.steer === 'pending' && !deliveryUncertain(item))))
   );
   const transcriptRows = useMemo(() => {
     const rows = appendLiveTranscriptRows({
@@ -503,6 +509,7 @@ export function useTranscriptRows({
       afterLiveTurnKeys,
       thinking,
       room: bandRoom,
+      rest: bandRest,
       opening,
       closing: closingRowStreaming,
       turnRunning: Boolean(busy),
@@ -520,6 +527,7 @@ export function useTranscriptRows({
     busy,
     thinking,
     bandRoom,
+    bandRest,
     opening,
     closingRowStreaming,
     liveRowItem,

@@ -287,7 +287,7 @@ export function createTurnIndexer() {
       registerCheckpoint(at, explicitRowCheckpointId(row), turn);
       if (row._tag === 'Thinking' || (row._tag === 'AssistantPart' && row.live)) turn.liveRows.push(at);
       if (row._tag === 'UserMessage' && row.item.steer) turn.pendingSteerRows.push(at);
-      if (row._tag !== 'Thinking' && row._tag !== 'TurnGap') turn.rows.push(at);
+      if (row._tag !== 'Thinking' && row._tag !== 'BandRest' && row._tag !== 'TurnGap') turn.rows.push(at);
       if (
         row._tag === 'Error' ||
         (row._tag === 'AssistantPart' &&

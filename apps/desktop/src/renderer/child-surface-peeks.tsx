@@ -162,6 +162,7 @@ function firstRowAfter(rows: readonly TranscriptRowModel[], at: number): number 
 function childSurfacePeekRow(rows: readonly TranscriptRowModel[], at: number): number {
   const later = firstRowAfter(rows, at);
   let index = later < 0 ? rows.length - 1 : later - 1;
+  if (rows[index]?._tag === 'BandRest') index -= 1;
   if (index > 0 && rows[index]?._tag === 'TurnGap') index -= 1;
   return Math.max(0, index);
 }

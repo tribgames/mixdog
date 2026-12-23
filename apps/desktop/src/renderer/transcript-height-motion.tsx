@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from 'react';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
-import { laidOutLength, roundToDevicePixel } from './transcript-list-geometry';
+import { ceilRowHeight, laidOutLength, roundToDevicePixel } from './transcript-list-geometry';
 
 /** One box's step in a frame, as the list holding it is told. */
 export interface HeightMotionStep {
@@ -372,6 +372,26 @@ function gainedAbove(box: HTMLElement, host: HeightMotionHost): number {
   return 0;
 }
 
+/** A size an observer tells is cut to a coarser fraction than the one read from layout: less apart than this, they are one. */
+const TOLD_FRACTION = 1 / 32;
+
+/** What the rows above `box`, a transcript row mounting now, take beyond what was last painted, in whole device pixels as
+ *  the list counts them: each row new with it, and the change of the first one that was there. */
+function takenAbove(box: HTMLElement, host: HeightMotionHost): number {
+  let taken = 0;
+  for (let row = box.previousElementSibling as HTMLElement | null; row?.dataset.timelineKey !== undefined; ) {
+    // A streaming floor holds the row's box: what its content gained is read under it.
+    const measured = row.style.minHeight ? (row.firstElementChild ?? row) : row;
+    const { height } = measured.getBoundingClientRect();
+    const painted = host.paintedHeight(measured);
+    const gained = height - (painted ?? 0);
+    taken += Math.sign(gained) * ceilRowHeight(Math.abs(gained) - TOLD_FRACTION);
+    if (painted) break;
+    row = row.previousElementSibling as HTMLElement | null;
+  }
+  return taken;
+}
+
 export interface HeightSeatProps {
   /** The owner's state the content shows: a change eases the seat from the height it painted to the content's. */
   motionKey: unknown;
@@ -394,7 +414,7 @@ export interface HeightSeatProps {
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
   /** While it shuts, what the row above gains between two paints (a turn's end line, a bubble's time) comes out of the
-   *  room it still takes. */
+   *  room it still takes. Mounted with an `initialHeight`, so does what the rows above it take in that commit. */
   yields?: boolean;
   /** Holds a turn's end cards: a disclosure the reader opens here keeps its reading point. */
   turnEnd?: boolean;
@@ -440,7 +460,14 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (!appears) return;
     // Mounted by a trial: once kept, it grows from nothing.
     if (this.props.trial) this.beforeTrial = 0;
-    else this.ease((this.props.initialHeight ?? 0) + (roomHanded.get(box) ?? 0), this.props.leads);
+    else {
+      const { initialHeight = 0, yields, leads } = this.props;
+      const left =
+        yields && initialHeight > 0 && this.context
+          ? laidOutLength(Math.max(0, initialHeight - takenAbove(box, this.context)))
+          : initialHeight;
+      this.ease(left + (roomHanded.get(box) ?? 0), leads);
+    }
   }
 
   /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or

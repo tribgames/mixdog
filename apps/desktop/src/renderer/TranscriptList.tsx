@@ -329,11 +329,9 @@ export function TranscriptList({
       : 0;
   model.setRows(rows, estimateRow);
 
-  const { arrivalsRef, replacedBand } = useLiveArrivals(model, rows, sessionKey, history);
+  const { arrivalsRef, bandTaker } = useLiveArrivals(model, rows, sessionKey, history);
   const bandHeight =
-    replacedBand === undefined
-      ? undefined
-      : (easingPaintedRef.current.get(replacedBand) ?? exactRowHeightsRef.current.get(replacedBand));
+    bandTaker && (easingPaintedRef.current.get(bandTaker.from) ?? exactRowHeightsRef.current.get(bandTaker.from));
 
   // Committed DOM window (`windowRef`) vs latest window requested via `setWindowState`
   // (`requestedWindowRef`). Spacers and live-anchor reads must always match the rows
@@ -2540,7 +2538,8 @@ export function TranscriptList({
               parseMode,
               pinnedOutside,
               waiting,
-              index === rows.length - 1 ? bandHeight : undefined,
+              key !== undefined && key === bandTaker?.key ? bandHeight : undefined,
+              key !== undefined && key === bandTaker?.key && bandTaker.takesRest,
               key !== undefined && leaving.has(key) ? () => leave(key) : undefined
             );
           })}

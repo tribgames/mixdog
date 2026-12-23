@@ -72,13 +72,15 @@ export function rowSteps(
     row._tag === 'Thinking' && before?._tag === 'AssistantPart' && isCompactionDivider(before.item)
       ? String(before.item.id ?? before.key)
       : '';
-  const stepBefore = !dividerStep && !bandLead && row._tag !== 'TurnGap' && part(previous);
+  const rest = row._tag === 'BandRest';
+  const stepBefore = !dividerStep && !bandLead && !rest && row._tag !== 'TurnGap' && part(previous);
   // A message sent while the turn runs stands under the turn's rows so far, and the turn's answer lands above it: the
   // row it stands under has not ended its turn.
   const opened = next?._tag === 'TurnGap' ? rows[rowNodes.paintedBelow(nextIndex)] : undefined;
   const sentMeanwhile = opened?._tag === 'UserMessage' && Boolean(opened.item.steer);
   const turnEnd =
     !blank &&
+    !rest &&
     !part(row._tag) &&
     !(row._tag === 'UserMessage' && row.item.pending === true) &&
     (!next || (next._tag === 'TurnGap' && !sentMeanwhile));
@@ -115,6 +117,8 @@ type FlowRowProps = ReturnType<typeof rowSteps> & {
   pinnedOutside: boolean;
   bind: BindRow;
   initialHeight: number | undefined;
+  /** `HeightSeat` `yields`. */
+  yields: boolean;
   /** The row has left the rows: it eases shut, then this lets it go. */
   onLeft: (() => void) | undefined;
   node: ReactNode;
@@ -136,6 +140,7 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   dividerAbove: Object.is,
   dividerStep: Object.is,
   dividerGap: Object.is,
+  yields: Object.is,
   variant: Object.is,
   leads: Object.is,
   shape: Object.is,
@@ -174,6 +179,7 @@ const FlowRow = memo(function FlowRow({
   pinnedOutside,
   bind,
   initialHeight,
+  yields,
   onLeft,
   node,
 }: FlowRowProps) {
@@ -218,7 +224,7 @@ const FlowRow = memo(function FlowRow({
         initialHeight={initialHeight}
         leads={leads}
         collapsed={Boolean(onLeft)}
-        yields={tag === 'Thinking'}
+        yields={yields}
         onLanded={onLeft}
         rowContent={content}
       />
@@ -236,6 +242,8 @@ export function renderFlowRow(
   pinnedOutside: boolean,
   waiting: ReadonlySet<string>,
   initialHeight?: number,
+  /** The row takes the place of the band's rest (`BandRest`). */
+  takesRest = false,
   onLeft?: () => void
 ) {
   const row = rows[index];
@@ -272,6 +280,7 @@ export function renderFlowRow(
       pinnedOutside={pinnedOutside}
       bind={bindRowElement(row.key)}
       initialHeight={initialHeight}
+      yields={row._tag === 'Thinking' || row._tag === 'BandRest' || takesRest}
       onLeft={onLeft}
       node={node}
     />

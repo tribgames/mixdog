@@ -221,6 +221,7 @@ export function useTranscriptRowEstimates({
         row &&
         timelineWidth.current > 0 &&
         row._tag !== 'Thinking' &&
+        row._tag !== 'BandRest' &&
         !('live' in row && row.live) &&
         !('active' in row && row.active) &&
         !element.querySelector('[data-transcript-pending]') &&

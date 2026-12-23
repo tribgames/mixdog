@@ -5,6 +5,7 @@ import { MxIcon } from './MxIcon';
 import { copyTextToClipboard } from './text-format';
 import { announceStatus } from './status-announcer';
 import { stepShimmerMask } from './decorative-motion-sync';
+import { replyEndedAt } from './turn-loop';
 
 const tokenFormatters = new Map<string, Intl.NumberFormat>();
 export function formatTokenCount(value: number): string {
@@ -184,4 +185,15 @@ export function completionTone(item: TranscriptItem): 'complete' | 'failed' | 'i
   // and the live conversation (e.g. an auto-clear's "Auto-clear complete").
   if (item.kind === 'statusdone' && (status === 'compacted' || /compact/i.test(label))) return 'compaction';
   return 'complete';
+}
+
+/** Whether the end line of a reply is its time alone, or what its session waits on in the time's place: its turn did no
+ *  tool work, was not cut short, and is dated. */
+export function endsInTimeAlone(item: TranscriptItem, completion: TranscriptItem | undefined, toolless = false): boolean {
+  return (
+    toolless &&
+    completion !== undefined &&
+    completionTone(completion) === 'complete' &&
+    replyEndedAt(item, completion, undefined) > 0
+  );
 }

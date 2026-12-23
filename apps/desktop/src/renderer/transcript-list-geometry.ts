@@ -1,4 +1,4 @@
-import { TRANSCRIPT_BAND_LEAD_PX } from './transcript-virtual-cache';
+import { TRANSCRIPT_BAND_LEAD_PX, TRANSCRIPT_THINKING_ROW_PX } from './transcript-virtual-cache';
 
 function pixelRatio(): number {
   return typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
@@ -33,6 +33,20 @@ export function laidOutLength(value: number): number {
 }
 
 const FOOTER = '.response-footer';
+/** The class of an end line with no lead over it (`endsInTimeAlone`). */
+export const FLUSH_FOOTER = 'response-footer-flush';
+
+/** Gives `room`, the content of a `BandRest` row, the height the end line above it leaves of the working band's. The band
+ *  counted as one size, so the line and the room make up that size, not two rounded up apart (at 110%: 27 and 17 device
+ *  pixels of 44, not 27 and 18). */
+export function fitBandRest(room: HTMLElement | null): void {
+  if (!room) return;
+  let row = room.closest('.transcript-virtual-row')?.previousElementSibling;
+  while (row && !row.querySelector(`.${FLUSH_FOOTER}`)) row = row.previousElementSibling;
+  const line = row?.querySelector(`.${FLUSH_FOOTER}`)?.getBoundingClientRect().height || TRANSCRIPT_THINKING_ROW_PX;
+  const height = ceilRowHeight(TRANSCRIPT_BAND_LEAD_PX + line) - ceilRowHeight(line);
+  room.style.height = `${laidOutLength(height)}px`;
+}
 
 /** A row as laid out: its height, and `slot` (`footerSlot`). */
 export interface RowBox {
@@ -46,8 +60,10 @@ export function rowBox(element: Element, height = element.getBoundingClientRect(
 
 /** The height a turn's status line takes at the end of its reply's row, its lead included; 0 where the row has none. */
 function footerSlot(element: Element): number {
-  const height = element.querySelector(FOOTER)?.getBoundingClientRect().height ?? 0;
-  return height > 0 ? height + TRANSCRIPT_BAND_LEAD_PX : 0;
+  const footer = element.querySelector(FOOTER);
+  const height = footer?.getBoundingClientRect().height ?? 0;
+  if (height <= 0) return 0;
+  return footer?.classList.contains(FLUSH_FOOTER) ? height : height + TRANSCRIPT_BAND_LEAD_PX;
 }
 
 /** The whole device pixels a row `height` px tall takes. The status line it may end in (`slot`) counts by itself, as the

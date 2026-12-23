@@ -238,6 +238,7 @@ export function useConversationTimeline({
     optimisticActivityStartedAt,
     room,
     footerFollowsCards: !agentMode,
+    bandRest: !agentMode && !source.transcriptHasNewer,
   });
   const liveTurnKeys = useMemo(() => {
     if (settledItems === liveSettledItems) return settledTurnKeys;

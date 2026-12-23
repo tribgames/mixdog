@@ -59,7 +59,8 @@ function withdrawn(row, rows) {
 function leavesEased(previous, at, rows, gone, followed) {
   const row = previous[at];
   if (row?._tag === 'UserMessage') return Boolean(row.item.steer);
-  if (row?._tag === 'Thinking') return row.active === false || !followed;
+  if (row?._tag === 'BandRest') return !followed;
+  if (row?._tag === 'Thinking') return !followed || (!row.active && rows.at(-1)._tag !== 'BandRest');
   if (row && withdrawn(row, rows)) return true;
   const next = previous[at + 1];
   return row?._tag === 'TurnGap' && next?._tag === 'UserMessage' && Boolean(next.item.steer) && gone(next.key);

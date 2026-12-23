@@ -36,7 +36,11 @@ import { windowDrawsFrom, windowOwes } from '../../../../../packages/protocol-cl
 import { installChatTextSize, setChatTextSize } from '../chat-text-size-preference';
 import { requestTranscriptJump } from '../transcript-jump';
 import { readerPlaceCount } from '../transcript-list-reader-place';
-import { forgetTranscriptVirtualSnapshot, transcriptVirtualCacheStats } from '../transcript-virtual-cache';
+import {
+  forgetTranscriptVirtualSnapshot,
+  readTranscriptVirtualSnapshot,
+  transcriptVirtualCacheStats,
+} from '../transcript-virtual-cache';
 
 const pos = (id) => `h1:0:${id}`;
 const cont = (position) => ({ kind: 'continuation', position });
@@ -1780,6 +1784,9 @@ window.rig = {
   },
   /** The row sizes the renderer learned of session `id` are let go: shown again, its rows stand at their estimates. */
   forgetSizes: forgetTranscriptVirtualSnapshot,
+  /** The size remembered of each row of session `id`, by key, since its list last left the page. */
+  rememberedSizes: (id) =>
+    Object.fromEntries((readTranscriptVirtualSnapshot(id)?.measurements ?? []).map(({ key, size }) => [key, size])),
   /** Every view reads the text of the row `key` from now on (`watched`). */
   watch(key) {
     watched = key;

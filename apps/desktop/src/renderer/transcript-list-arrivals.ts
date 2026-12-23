@@ -82,10 +82,14 @@ export function useLiveArrivals(
     arrivalsRef.current = NO_ARRIVALS;
   });
   const previous = committedRowsRef.current.rows.at(-1);
-  const last = rows.at(-1);
-  const replacedBand =
-    previous?._tag === 'Thinking' && last && last._tag !== 'Thinking' && arrivalsRef.current.has(last.key)
-      ? previous.key
-      : undefined;
-  return { arrivalsRef, replacedBand };
+  // A reply that arrives whole takes the band's room itself, and the rest of it opens under the reply.
+  const at = rows.at(-1)?._tag === 'BandRest' && arrivalsRef.current.has(rows.at(-2)?.key) ? -2 : -1;
+  const taker = rows.at(at);
+  const takesRest = previous?._tag === 'BandRest';
+  const taken =
+    taker !== undefined &&
+    arrivalsRef.current.has(taker.key) &&
+    (takesRest || (previous?._tag === 'Thinking' && taker._tag !== 'Thinking'));
+  /** The row that takes over the room of the band, or of the rest of it (`takesRest`), the list ended in (`from`). */
+  return { arrivalsRef, bandTaker: taken ? { key: taker.key, from: previous.key, takesRest } : undefined };
 }

@@ -436,7 +436,7 @@ export function trailingOpenTurnKey(rows: readonly TranscriptRowModel[]): string
   let lastOpenIndex = -1;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
-    if (row._tag === 'Thinking' || row._tag === 'TurnGap') continue;
+    if (row._tag === 'Thinking' || row._tag === 'BandRest' || row._tag === 'TurnGap') continue;
     if (row._tag === 'UserMessage' && (row.item.steered || row.item.steer)) continue;
     if (isCompletedTurnBoundary(row)) break;
     if (!openTurnKey) openTurnKey = row.turnKey;

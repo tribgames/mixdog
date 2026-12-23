@@ -672,7 +672,7 @@ export function useConversationRowRenderer({
       else {
         for (let at = rows.length - 1; at >= 0; at -= 1) {
           const candidate = rows[at];
-          if (candidate._tag === 'Thinking' || candidate._tag === 'TurnGap') continue;
+          if (candidate._tag === 'Thinking' || candidate._tag === 'BandRest' || candidate._tag === 'TurnGap') continue;
           // A call a quiet chat leaves out or a report a hand-off line shows paints nothing: no row comes after the text.
           if (paintsNothing(renderRow(candidate, at, rows, { cards: null, placed: false }))) continue;
           tailKey = candidate.key;
@@ -680,6 +680,8 @@ export function useConversationRowRenderer({
         }
         tails.set(rows, tailKey);
       }
+      // A report that paints under the reply takes the room.
+      if (row._tag === 'BandRest') return row.under === tailKey ? rowNode(row) : null;
       const { cards, visualized, revealed, carries, previewContext } = turnCards(rows, index, row, {
         settledItems: currentSettledItems,
         settledTurnKeys: currentSettledTurnKeys,

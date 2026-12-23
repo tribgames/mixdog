@@ -75,6 +75,7 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'TurnGap':
     case 'Thinking':
+    case 'BandRest':
       return row._tag;
     case 'UserMessage': {
       const text = textOf(row.item);
@@ -124,6 +125,7 @@ export function deterministicRowBasePrior(
 ): number | null {
   if (!row || surface !== 'coding') return null;
   if (row._tag === 'Thinking') return TRANSCRIPT_THINKING_ROW_PX;
+  if (row._tag === 'BandRest') return TRANSCRIPT_BAND_LEAD_PX;
   if (row._tag === 'AssistantPart' && row.live === true) return TRANSCRIPT_LIVE_ASSISTANT_ROW_PX;
   if (row._tag === 'ToolActivity') return TRANSCRIPT_COLLAPSED_TOOL_ROW_PX;
   return null;
@@ -138,6 +140,7 @@ export function transcriptRowInitialPrior(
   const row = rows[index];
   const base = deterministicRowBasePrior(row, surface);
   if (base === null || !row) return null;
+  if (row._tag === 'BandRest') return base;
   const before = index > 0 ? rows[index - 1] : undefined;
   const previous = before?._tag;
   const leadsBand = previous === 'AssistantPart' || previous === 'ToolActivity';
