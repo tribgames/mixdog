@@ -227,7 +227,7 @@ async function tapRow({ page, opened, settled }) {
   await page.touchscreen.tap(150, 400);
   const press = await page.evaluate(() => presses.at(-1));
   assert.ok(press.row, 'the finger came down on a session row');
-  await page.waitForFunction(() => window.opened.length > 0, { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => window.opened.length > 0);
   await settled();
   assert.deepEqual(await opened(), [press.row], 'the first tap opened that session, once');
   return press;
@@ -309,7 +309,7 @@ test('each control of the right dock takes the tap right after its swipe, once',
     'left to the browser'
   );
   assert.deepEqual(await tapAfterSwipe(320), { opened: [], cancelled: false, focused: 'text' }, 'left to the browser');
-  const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 5000 }), tapAfterSwipe(370)]);
+  const [chooser] = await Promise.all([page.waitForFileChooser(), tapAfterSwipe(370)]);
   assert.ok(chooser, 'the file input opened its chooser');
   assert.deepEqual(await opened(), []);
 });
@@ -320,7 +320,7 @@ test('a control that needs a trusted click gets the browser’s own, never one m
   await drag([380, 600], [100, 600], { still: true });
   await page.waitForFunction(() => dockEl().dataset.open === 'true');
   await page.touchscreen.tap(200, 420);
-  await page.waitForFunction(() => window.opened.length > 0, { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => window.opened.length > 0);
   assert.deepEqual(await opened(), ['trusted:true']);
 
   await page.evaluate(() => {
@@ -336,7 +336,7 @@ test('a control that needs a trusted click gets the browser’s own, never one m
   await page.touchscreen.tap(200, 420);
   await settled();
   await page.touchscreen.tap(200, 420);
-  await page.waitForFunction(() => window.opened.length > 0, { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => window.opened.length > 0);
   assert.deepEqual([...new Set(await opened())], ['trusted:true']);
   await page.waitForFunction(() => ends.length === 5);
   assert.deepEqual(await page.evaluate(() => ends), [false, false, false, false, false], 'no touch was cancelled');
@@ -432,7 +432,7 @@ test('a swipe the sheets did not take leaves the taps after it to the browser', 
   await settled();
   // Spent on the fling, unless that is over by then.
   await page.touchscreen.tap(200, 300);
-  await page.waitForFunction(() => window.opened.length > 0, { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => window.opened.length > 0);
   assert.deepEqual([...new Set(await opened())], ['chat']);
   await page.waitForFunction(() => ends.length === 3);
   assert.deepEqual(await page.evaluate(() => ends), [false, false, false], 'no touch was cancelled');

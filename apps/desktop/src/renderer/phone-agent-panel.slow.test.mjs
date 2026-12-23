@@ -81,16 +81,13 @@ const PROBES = `
   window.atRest = ${pageAtRest};
   // A released drag's paint leaves the sheet at its commit or when the gesture's hold ends.
   window.settle = async () => {
-    const deadline = performance.now() + 4000;
-    do {
-      if (performance.now() > deadline) throw new Error('the drag paint never left the sheet');
-      await atRest();
-    } while (window.dock()?.hasAttribute('data-drawer-live'));
+    do await atRest();
+    while (window.dock()?.hasAttribute('data-drawer-live'));
     await atRest();
   };
   window.waitFor = async (selector) => {
-    for (let i = 0; i < 80 && !document.querySelector(selector); i++) await new Promise((r) => setTimeout(r, 50));
-    return Boolean(document.querySelector(selector));
+    while (!document.querySelector(selector)) await new Promise((r) => setTimeout(r, 50));
+    return true;
   };
   window.dock = () => document.querySelector('.pane-side-dock');
   window.header = () => {

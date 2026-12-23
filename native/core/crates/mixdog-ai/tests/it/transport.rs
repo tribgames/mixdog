@@ -33,15 +33,21 @@ fn spec_schedule_is_the_documented_one() {
     mixdog_core_api::domain::conformance::check_keepalive_schedule(&s);
 }
 
-/// A server that completes the WebSocket upgrade and then never reads again:
-/// the TCP connection stays up and acknowledged, but no PONG ever comes.
-async fn silent_ws_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+/// A server that completes the WebSocket upgrade and then never answers: the TCP connection stays up and acknowledged, but no
+/// PONG ever comes. Its task ends with the client's connection, and returns the bytes the client sent after the upgrade.
+async fn silent_ws_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        std::future::pending::<()>().await;
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        // Read below the WebSocket layer, which would answer a ping.
+        let socket = ws.get_mut();
+        let (mut sent, mut chunk) = (Vec::new(), [0u8; 256]);
+        while let Ok(n @ 1..) = socket.read(&mut chunk).await {
+            sent.extend_from_slice(&chunk[..n]);
+        }
+        sent
     });
     (addr, task)
 }
@@ -156,29 +162,48 @@ async fn tcp_connect_sets_the_os_keepalive_before_use() {
     let stream = tcp::connect(addr, &schedule.tcp).await.unwrap();
     assert!(tcp::is_enabled(&stream).unwrap());
 }
-#[tokio::test]
+/// On the paused clock, which jumps to the link's next timer. The link takes its instants from the machine's clock, so each
+/// deadline is an hour's multiple after an instant of this test's own run, whatever the machine's speed; the longer of the two
+/// is the one the link's end shows.
+#[tokio::test(start_paused = true)]
 async fn silent_websocket_peer_ends_as_keepalive_expired_within_the_schedule() {
     mixdog_rt::testing::tokens();
-    let (addr, server) = silent_ws_server().await;
-    let schedule = fast();
-    let (mut conn, _) = ws::connect(format!("ws://{addr}/"), &schedule).await.unwrap();
-    let link = conn.link();
-    assert_eq!(link.liveness(), LinkLiveness::Alive);
-    let started = Instant::now();
-    let fault = conn.recv().await.expect("a fault is delivered").unwrap_err();
-    let bound = schedule.ws.interval + schedule.ws.timeout;
-    assert_eq!(fault, TransportFault::KeepaliveExpired { transport: TransportKind::WebSocket });
-    assert!(started.elapsed() >= bound, "not before the probe timeout");
-    assert!(started.elapsed() < bound * 3, "within the schedule, took {:?}", started.elapsed());
-    assert_eq!(link.liveness(), LinkLiveness::Dead(fault));
-    assert!(conn.recv().await.is_none(), "one fault, then the end");
-    server.abort();
+    let hours = |n: u64| Duration::from_secs(n * 3600);
+    let now = || tokio::time::Instant::from_std(Instant::now());
+    // The second round's end is past the first's, whose time has passed on the clock already.
+    for (interval, timeout) in [(hours(1), hours(3)), (hours(9), hours(1))] {
+        let (addr, server) = silent_ws_server().await;
+        let mut schedule = fast();
+        schedule.ws = PingKeepalive { interval, timeout, while_idle: true };
+        let before = now();
+        let (mut conn, _) = ws::connect(format!("ws://{addr}/"), &schedule).await.unwrap();
+        let link = conn.link();
+        assert_eq!(link.liveness(), LinkLiveness::Alive);
+        let fault = conn.recv().await.expect("a fault is delivered").unwrap_err();
+        let ended = tokio::time::Instant::now();
+        let after = now();
+        assert_eq!(fault, TransportFault::KeepaliveExpired { transport: TransportKind::WebSocket });
+        let longer = interval.max(timeout);
+        assert!(ended >= before + longer, "not before the probe timeout: {:?} early", before + longer - ended);
+        // The clock's timers end on whole milliseconds.
+        let latest = after + longer + Duration::from_millis(1);
+        assert!(ended <= latest, "within the schedule: {:?} late", ended - latest);
+        assert_eq!(link.liveness(), LinkLiveness::Dead(fault));
+        assert!(conn.recv().await.is_none(), "one fault, then the end");
+        drop(conn);
+        let sent = server.await.unwrap();
+        // A timeout that is over with the interval ends the link before its probe is written.
+        if timeout > interval {
+            assert!(sent.len() == 6 && sent[0] == 0x89, "one unanswered probe, a masked empty ping, ends the link: {sent:02x?}");
+        }
+    }
 }
 #[tokio::test]
 async fn answering_websocket_peer_stays_alive_and_delivers_frames() {
     mixdog_rt::testing::tokens();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (pinged, mut pings) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         use futures::SinkExt;
         use futures::StreamExt;
@@ -186,18 +211,27 @@ async fn answering_websocket_peer_stays_alive_and_delivers_frames() {
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
         // Reading answers pings; the echo proves frames flow.
         while let Some(Ok(msg)) = ws.next().await {
-            if msg.is_text() {
+            if msg.is_ping() {
+                let _ = pinged.send(());
+            } else if msg.is_text() {
                 ws.send(msg).await.unwrap();
             }
         }
     });
-    let schedule = fast().with_ws_max_age(Duration::from_millis(400));
+    let mut schedule = fast().with_ws_max_age(Duration::from_millis(400));
+    // Past any delay of the machine: only an answer the link does not count keeps it from its next probe.
+    schedule.ws.timeout = Duration::from_secs(3600);
     let (mut conn, _) = ws::connect(format!("ws://{addr}/"), &schedule).await.unwrap();
-    assert!(conn.link().may_start_response());
-    // Several probe rounds pass with no data in flight.
-    mixdog_rt::time::sleep(schedule.ws.interval * 4).await;
+    // Several probe rounds pass with no data in flight: a probe follows another only once that one was answered.
+    for _ in 0..4 {
+        pings.recv().await.expect("the link lives on after each answered probe");
+    }
     assert_eq!(conn.link().liveness(), LinkLiveness::Alive);
+    // Four intervals of 150 ms have passed since it opened.
     assert!(!conn.link().may_start_response(), "a connection at the provider's age limit takes no new response");
+    let (young_addr, _young_server) = silent_ws_server().await;
+    let (young, _) = ws::connect(format!("ws://{young_addr}/"), &fast().with_ws_max_age(Duration::from_secs(3600))).await.unwrap();
+    assert!(young.link().may_start_response(), "a connection below the age limit takes one");
     conn.send(ws::Message::text("hello")).await.unwrap();
     let echoed = conn.recv().await.unwrap().unwrap();
     assert_eq!(echoed.into_text().unwrap().as_str(), "hello");

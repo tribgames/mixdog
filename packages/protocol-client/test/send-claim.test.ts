@@ -58,6 +58,7 @@ async function rig(limits: Record<string, unknown> = {}, { values = false } = {}
     clientInfo: options.clientInfo,
     capabilities: options.capabilities,
     clock: { sleep: () => Promise.resolve() },
+    turn: { now: () => 0 },
     random: () => options.jitterUnit,
     ladder: options.ladder,
   });

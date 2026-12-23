@@ -969,6 +969,8 @@ async fn a_resume_is_taken_up_only_with_its_answer_queued() {
     let mut relay = Relay::start(true).await;
     let runtime = runtime(dir.path(), relay.port).await;
     let device = relay.leg().await;
+    // The listing the leg's opening asks for has left the queue: it would give up its place there once written.
+    relay.frame(|_, frame| frame["type"] == "list-clients").await;
     let pairing = runtime.inner.live().unwrap().identity.pairing();
     let (phone, session) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
     bridged(&runtime, "p1").await;
@@ -1214,6 +1216,16 @@ async fn a_new_legs_close_racing_its_resume_keeps_the_session_and_its_stay_ends(
     runtime.inner.state().resume_window = Duration::from_millis(300);
 
     let (release, resuming) = held_move(&runtime, step).await;
+    // Read as the close lets go of the move lock, before its stay's end is armed: read any later, the stay may be over.
+    let (left, kept) = tokio::sync::oneshot::channel();
+    let ended = runtime.clone();
+    *lock(&runtime.inner.after_move) = Some(Box::new(move || {
+        let state = ended.inner.state();
+        let generation = state.table.generation_of("p1").expect("kept");
+        let session = state.table.transport("p1", generation).expect("its transport session");
+        let (leg, parked) = (state.table.relay_of("p1", generation), session.relay_parked());
+        let _ = left.send((generation, leg, parked, session));
+    }));
     let closing = on_thread(&runtime, |runtime| runtime.leg_ended("p2"));
     // Time for a close that does not wait for the held move to complete inside it.
     mixdog_rt::time::sleep(Duration::from_millis(200)).await;
@@ -1221,13 +1233,9 @@ async fn a_new_legs_close_racing_its_resume_keeps_the_session_and_its_stay_ends(
     resuming.await.unwrap();
     closing.await.unwrap();
 
-    let (generation, session) = {
-        let state = runtime.inner.state();
-        let generation = state.table.generation_of("p1").expect("kept");
-        assert_eq!(state.table.relay_of("p1", generation), None, "kept without a leg");
-        (generation, state.table.transport("p1", generation).expect("its transport session"))
-    };
-    assert!(session.relay_parked(), "its coordinator is kept without a leg, as the table says");
+    let (generation, leg, parked, session) = kept.await.expect("the close kept the session");
+    assert_eq!(leg, None, "kept without a leg");
+    assert!(parked, "its coordinator is kept without a leg, as the table says");
     let gone = async {
         while runtime.inner.state().table.generation_of("p1") == Some(generation) {
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;

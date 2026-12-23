@@ -327,47 +327,41 @@ test('captureBoundPageCardContext withholds snapshot on populated sensitive fiel
   assert.equal(shots, 1);
 });
 
-test('createUploadImageThumbnails bounds concurrency and total budget so late thumbnails leave the no-data slot', async () => {
+test('createUploadImageThumbnails bounds concurrency and total budget so late thumbnails leave the no-data slot', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const files = Array.from({ length: 10 }, (_, i) => ({ path: `/tmp/photo-${i}.jpg`, size: 1024 }));
   let inFlight = 0;
   let maxInFlight = 0;
   const started = [];
-  const pendingTimers = [];
-  try {
-    const startMs = Date.now();
-    const thumbs = await createUploadImageThumbnails(files, {
-      budgetMs: 40,
-      maxFiles: 6,
-      concurrency: 2,
-      createThumbnail: async (filePath) => {
-        started.push(filePath);
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        try {
-          if (filePath.endsWith('photo-0.jpg') || filePath.endsWith('photo-1.jpg')) {
-            return `data:image/jpeg;base64,ok-${filePath.slice(-5, -4)}`;
-          }
-          await new Promise((resolve) => {
-            const timer = setTimeout(resolve, 2_000);
-            pendingTimers.push(timer);
-          });
-          return 'data:image/jpeg;base64,late';
-        } finally {
-          inFlight -= 1;
+  const running = createUploadImageThumbnails(files, {
+    budgetMs: 40,
+    maxFiles: 6,
+    concurrency: 2,
+    createThumbnail: async (filePath) => {
+      started.push(filePath);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        if (filePath.endsWith('photo-0.jpg') || filePath.endsWith('photo-1.jpg')) {
+          return `data:image/jpeg;base64,ok-${filePath.slice(-5, -4)}`;
         }
-      },
-    });
-    const elapsed = Date.now() - startMs;
-    assert.equal(thumbs.length, 10);
-    assert.ok(elapsed < 500, `bounded budget must not wait for late decodes (elapsed=${elapsed}ms)`);
-    assert.ok(maxInFlight <= 2, `concurrency bounded to 2 (got ${maxInFlight})`);
-    assert.ok(started.length <= 6, `eligible files capped at 6 (got ${started.length})`);
-    assert.equal(thumbs[0], 'data:image/jpeg;base64,ok-0');
-    assert.equal(thumbs[1], 'data:image/jpeg;base64,ok-1');
-    for (let i = 2; i < 10; i++) {
-      assert.equal(thumbs[i], undefined, `late or excess file ${i} leaves no-data slot`);
-    }
-  } finally {
-    for (const timer of pendingTimers) clearTimeout(timer);
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return 'data:image/jpeg;base64,late';
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(40);
+  // Only the budget has passed: a run that waited for the late decodes would never settle.
+  const thumbs = await running;
+  assert.equal(thumbs.length, 10);
+  assert.ok(maxInFlight <= 2, `concurrency bounded to 2 (got ${maxInFlight})`);
+  assert.ok(started.length <= 6, `eligible files capped at 6 (got ${started.length})`);
+  assert.equal(thumbs[0], 'data:image/jpeg;base64,ok-0');
+  assert.equal(thumbs[1], 'data:image/jpeg;base64,ok-1');
+  for (let i = 2; i < 10; i++) {
+    assert.equal(thumbs[i], undefined, `late or excess file ${i} leaves no-data slot`);
   }
 });

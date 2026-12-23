@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -258,11 +260,29 @@ test('runCleanLocalGate orchestrates setup, parallel installs, DLL copy, gate, p
 
 test('runCleanLocalGate stops child process trees and waits for their exit before removing the worktree on abort', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mixdog-gate-clean-abort-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const controller = new AbortController();
+  let runPromise = null;
+  // The grandchild ends with its connection to this server and the child with the grandchild, so neither outlives the
+  // test when the run under test leaves them.
+  const links = [];
+  const server = createServer((link) => {
+    link.on('error', () => {});
+    links.push(link);
+  });
+  t.after(async () => {
+    controller.abort();
+    const closed = new Promise((done) => server.close(done));
+    for (const link of links) link.end();
+    await closed;
+    await runPromise?.catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const ready = once(server, 'connection').then(async ([link]) => Number(String((await once(link, 'data'))[0])));
   const gitCommonDir = join(dir, 'repo', '.git');
   const repoRoot = join(dir, 'repo');
   const worktreeDir = join(dir, 'wt-abort');
-  const readyFile = join(dir, 'grandchild-ready');
   await mkdir(gitCommonDir, { recursive: true });
   await mkdir(worktreeDir, { recursive: true });
 
@@ -273,45 +293,34 @@ test('runCleanLocalGate stops child process trees and waits for their exit befor
   await writeFile(
     grandchildScript,
     [
-      "import { openSync, writeFileSync } from 'node:fs';",
+      "import { openSync } from 'node:fs';",
+      "import { connect } from 'node:net';",
       "import { join } from 'node:path';",
-      'const [wt, ready] = process.argv.slice(2);',
+      'const [wt, port] = process.argv.slice(2);',
       "openSync(join(wt, 'held.lock'), 'w');",
-      'writeFileSync(ready, String(process.pid));',
-      'setInterval(() => {}, 60_000);',
+      "const link = connect({ port: Number(port), host: '127.0.0.1', allowHalfOpen: true });",
+      'link.write(String(process.pid));',
+      "for (const event of ['end', 'error', 'close']) link.on(event, () => process.exit());",
+      'link.resume();',
     ].join('\n')
   );
   await writeFile(
     childScript,
     [
       "import { spawn } from 'node:child_process';",
-      'const [grandchildPath, wt, ready] = process.argv.slice(2);',
-      'const grandchild = spawn(process.execPath, [grandchildPath, wt, ready], { stdio: "ignore", windowsHide: true });',
+      'const [grandchildPath, wt, port] = process.argv.slice(2);',
+      // Windows ends a Node child with its parent unless it is detached, which would hide a tree left running.
+      'const options = { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" };',
+      'const grandchild = spawn(process.execPath, [grandchildPath, wt, port], options);',
       'setInterval(() => { if (grandchild.exitCode !== null) process.exit(0); }, 50);',
     ].join('\n')
   );
 
-  const controller = new AbortController();
   const order = [];
   let copyCalled = false;
   let gateCalled = false;
-  let grandchildPid = null;
 
-  const waitForReady = new Promise((resolvePromise, reject) => {
-    const deadline = Date.now() + 5_000;
-    const poll = setInterval(async () => {
-      if (existsSync(readyFile)) {
-        clearInterval(poll);
-        grandchildPid = Number((await readFile(readyFile, 'utf8')).trim());
-        resolvePromise();
-      } else if (Date.now() > deadline) {
-        clearInterval(poll);
-        reject(new Error('grandchild never wrote ready file'));
-      }
-    }, 25);
-  });
-
-  const runPromise = runCleanLocalGate({
+  runPromise = runCleanLocalGate({
     commit: 'HEAD',
     worktreeDir,
     repoRoot,
@@ -328,7 +337,8 @@ test('runCleanLocalGate stops child process trees and waits for their exit befor
     },
     runInstall: async (installDir, { spawnTracked }) => {
       if (installDir !== '.') return { dir: installDir, code: 0, output: '' };
-      const res = await spawnTracked(process.execPath, [childScript, grandchildScript, worktreeDir, readyFile], {
+      const args = [childScript, grandchildScript, worktreeDir, String(server.address().port)];
+      const res = await spawnTracked(process.execPath, args, {
         cwd: worktreeDir,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -347,7 +357,7 @@ test('runCleanLocalGate stops child process trees and waits for their exit befor
     log: () => {},
   });
 
-  await waitForReady;
+  const grandchildPid = await Promise.race([ready, runPromise.then(() => null)]);
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
   controller.abort();
 

@@ -3,14 +3,24 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 
+/** The page's timers run on the test's clock, which the returned `wait` moves, what each due timer sets off included. */
+function virtualTimers(t, window) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  return async (ms) => {
+    for (let at = 0; at < ms; at += 10) await act(async () => t.mock.timers.tick(Math.min(10, ms - at)));
+  };
+}
+
 async function mount(t) {
-  const { root, document } = installTestDom(t, { rootId: 'root', globals: {} });
+  const { root, window, document } = installTestDom(t, { rootId: 'root', globals: {} });
   const { PaneSurfaceCover, SURFACE_HOLD_GRACE_MS } = await import('./PaneSurfaceGate.tsx');
+  const wait = virtualTimers(t, window);
   const render = (props) =>
     act(async () =>
       root.render(React.createElement(PaneSurfaceCover, { label: 'Loading', transitionKey: 'a', ...props }))
     );
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
   return { render, wait, document, grace: SURFACE_HOLD_GRACE_MS };
 }
 
@@ -45,8 +55,9 @@ test('a conversation cover leaves in the commit its settled rows become ready', 
 });
 
 test('a hold reported through its signal covers without rendering the cover owner', async (t) => {
-  const { root, document } = installTestDom(t, { rootId: 'root', globals: {} });
+  const { root, window, document } = installTestDom(t, { rootId: 'root', globals: {} });
   const { PaneSurfaceCover, SURFACE_HOLD_GRACE_MS, createSurfaceHoldSignal } = await import('./PaneSurfaceGate.tsx');
+  const wait = virtualTimers(t, window);
   const signal = createSurfaceHoldSignal();
   let ownerRenders = 0;
   function Owner() {
@@ -58,7 +69,6 @@ test('a hold reported through its signal covers without rendering the cover owne
       holdSignal: signal,
     });
   }
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
   await act(async () => root.render(React.createElement(Owner)));
   const rendered = ownerRenders;
   await act(async () => signal.set(true));
@@ -105,6 +115,8 @@ test('a warm revisit that reveals inside the grace never flashes the cover', asy
 
 test('a gate ready while its loader is unseen shows in that commit; pending fonts or a fallback keep the settle', async (t) => {
   const { root, window, document } = installTestDom(t, { rootId: 'root', globals: {} });
+  // The loader stays unseen: no time passes between a gate and its ready.
+  t.mock.method(performance, 'now', () => 0);
   // No frame ever runs: a reveal that waits for one stays hidden.
   window.requestAnimationFrame = () => 1;
   window.cancelAnimationFrame = () => {};
@@ -173,7 +185,7 @@ test('a gate whose loader began to show keeps it up for its minimum before revea
     act(async () =>
       root.render(React.createElement(PaneSurfaceGate, { label: 'Loading', ready, transitionKey: 'slow' }, 'content'))
     );
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const wait = virtualTimers(t, window);
   const ready = () => document.querySelector('.pane-surface-gate').dataset.ready;
   await gate(false);
   clock = 650;

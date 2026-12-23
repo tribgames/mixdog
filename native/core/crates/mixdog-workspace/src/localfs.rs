@@ -3844,21 +3844,23 @@ mod tests {
     async fn a_parallel_search_stops_on_close_and_its_readers_give_their_places_back() {
         let (_dir, root) = root();
         numbered(&root, 400);
-        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
+        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, ENDLESS_GRACE)));
         let gate = Arc::new(Gate::default());
         let hold_from = format!("f{:03}.txt", PARALLEL_AFTER + 8);
         let mut stream = searched(&producers, &needle_request(&root, None), false, gated(gate.clone(), hold_from, as_is()), true);
         for i in 0..PARALLEL_AFTER + 8 {
-            assert_eq!(within("an item", stream.next()).await.unwrap().unwrap().text, format!("needle {i}"));
+            assert_eq!(stream.next().await.unwrap().unwrap().text, format!("needle {i}"));
         }
-        reached("three readers at their gate", || gate.came() == 3).await;
+        while gate.came() < 3 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(gate.came(), 3);
         assert_eq!(producers.readers_started.load(Ordering::SeqCst), 3, "total 4: the search and three readers");
-        let started = Instant::now();
         let mut closing = Box::pin(stream.close());
         tokio::select! {
             biased;
             () = &mut closing => panic!("close returned while three readers were still blocked at their gate"),
-            () = until(&producers, "close halted the search", |c| c.abandoned == 1) => {}
+            () = counted(&producers, |c| c.abandoned == 1) => {}
         }
         tokio::task::yield_now().await;
         tokio::select! {
@@ -3867,8 +3869,7 @@ mod tests {
             () = std::future::ready(()) => {}
         }
         gate.let_through(3);
-        within("close once its readers are released", closing).await;
-        assert!(started.elapsed() < CLOSE_GRACE, "{:?}", started.elapsed());
+        closing.await;
         assert_eq!(producers.counts(), ProducerCounts::default(), "close returns once its readers have ended");
         assert_eq!(producers.lock().readers, 0, "its readers gave their places back");
     }
@@ -4674,20 +4675,21 @@ mod tests {
         assert_eq!(probe::search(root.as_path()).live, 0);
         pause::clear(root.as_path());
     }
-    /// Waits until `test` holds of `producers`' counts, at most 10 s.
-    async fn until(producers: &Producers, what: &str, test: impl Fn(ProducerCounts) -> bool) {
-        let wait = async {
-            loop {
-                let changed = producers.changed.notified();
-                let mut changed = std::pin::pin!(changed);
-                changed.as_mut().enable();
-                if test(producers.counts()) {
-                    return;
-                }
-                changed.await;
+    /// Waits until `test` holds of `producers`' counts.
+    async fn counted(producers: &Producers, test: impl Fn(ProducerCounts) -> bool) {
+        loop {
+            let changed = producers.changed.notified();
+            let mut changed = std::pin::pin!(changed);
+            changed.as_mut().enable();
+            if test(producers.counts()) {
+                return;
             }
-        };
-        if tokio::time::timeout(Duration::from_secs(10), wait).await.is_err() {
+            changed.await;
+        }
+    }
+    /// [`counted`], at most 10 s.
+    async fn until(producers: &Producers, what: &str, test: impl Fn(ProducerCounts) -> bool) {
+        if tokio::time::timeout(Duration::from_secs(10), counted(producers, test)).await.is_err() {
             panic!("{what} within 10 s: {:?}", producers.counts());
         }
     }
@@ -4695,6 +4697,8 @@ mod tests {
     async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
         tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("{what} within 10 s"))
     }
+    /// A grace no test lives to see the end of: a close that waits it out never returns.
+    const ENDLESS_GRACE: Duration = Duration::from_secs(86_400);
     /// Node's scheduler with `total` searches at once and no interactive reserve, `queue` waiting places, its other
     /// defaults (the bulk limit 2 within `total`, the priority reserve of `queue`, the AIMD target and step), and a
     /// cancel grace of `grace`.
@@ -4751,14 +4755,15 @@ mod tests {
         closed.close().await;
         assert_eq!(producers.counts(), ProducerCounts { stalled: 1, ..Default::default() }, "a close that waited out its grace");
         let mut cut = search().await;
+        let dropped = search().await;
         {
             let close = cut.close();
             let mut close = std::pin::pin!(close);
             let polled = close.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
             assert!(polled.is_pending(), "the close waits for its producer");
         }
-        assert_eq!(producers.counts(), ProducerCounts { live: 1, abandoned: 1, waiting: 0, stalled: 1 }, "a close its caller dropped");
-        drop(search().await);
+        assert_eq!(producers.counts(), ProducerCounts { live: 2, abandoned: 1, waiting: 0, stalled: 1 }, "a close its caller dropped");
+        drop(dropped);
         assert_eq!(producers.counts(), ProducerCounts { live: 2, abandoned: 2, waiting: 0, stalled: 1 }, "a dropped stream");
         until(&producers, "the canceller gives both up after the grace", |c| c == ProducerCounts { stalled: 3, ..Default::default() }).await;
         drop(released);
@@ -5359,20 +5364,20 @@ mod tests {
         let (_dir, root) = root();
         let file = root.join("a.txt").as_path().to_path_buf();
         std::fs::write(&file, "needle\n").unwrap();
-        let producers = Arc::new(Producers::new(scheduler(1, NODE_QUEUE, CLOSE_GRACE)));
+        let producers = Arc::new(Producers::new(scheduler(1, NODE_QUEUE, ENDLESS_GRACE)));
         let (listing, open, in_read, writer) = blocked_read(&root);
         let mut blocked = search_over(&producers, &needle_request(&root, None), listing, open);
-        within("the producer in its pipe read", in_read).await.unwrap();
+        in_read.await.unwrap();
         let listing: Listing = Box::new(std::iter::once(Ok(Some(file.clone()))));
         let open: Opener = Box::new(|path| Ok(Box::new(File::open(path)?) as Box<dyn Read + Send>));
         let mut next = search_over(&producers, &needle_request(&root, None), listing, open);
         assert_eq!(producers.counts(), ProducerCounts { live: 1, waiting: 1, ..Default::default() }, "the next search has no slot");
         blocked.close().await;
-        // Cancelled within the grace: it ended, nothing was given up, and its slot went to the waiting search.
-        until(&producers, "the producer in its pipe read is cancelled and ends", |c| c == ProducerCounts { live: 1, ..Default::default() }).await;
-        let hit = within("the next search's match", next.next()).await.unwrap().unwrap();
+        // Cancelled, not given up: it ended, and its slot went to the waiting search.
+        counted(&producers, |c| c == ProducerCounts { live: 1, ..Default::default() }).await;
+        let hit = next.next().await.unwrap().unwrap();
         assert_eq!((hit.path.as_path(), hit.line), (file.as_path(), 1));
-        assert!(within("the next search's end", next.next()).await.is_none());
+        assert!(next.next().await.is_none());
         next.close().await;
         drop(writer);
     }
@@ -5385,10 +5390,10 @@ mod tests {
         let (_dir, root) = root();
         let file = root.join("a.txt").as_path().to_path_buf();
         std::fs::write(&file, "needle\n").unwrap();
-        let producers = Arc::new(Producers::new(scheduler(1, QUEUE, CLOSE_GRACE)));
+        let producers = Arc::new(Producers::new(scheduler(1, QUEUE, ENDLESS_GRACE)));
         let (listing, open, in_read, writer) = blocked_read(&root);
         let mut blocked = search_over(&producers, &needle_request(&root, None), listing, open);
-        within("the producer in its pipe read", in_read).await.unwrap();
+        in_read.await.unwrap();
         let one_file = |class| {
             let listing: Listing = Box::new(std::iter::once(Ok(Some(file.clone()))));
             let open: Opener = Box::new(|path| Ok(Box::new(File::open(path)?) as Box<dyn Read + Send>));
@@ -5396,33 +5401,33 @@ mod tests {
         };
         let saturated = |item: Option<Result<SearchMatch, FsError>>| matches!(item, Some(Err(FsError { kind: FsErrorKind::Saturated, .. })));
         let mut waiting: Vec<_> = (0..7).map(|_| one_file(SearchClass::Interactive)).collect();
-        assert!(saturated(within("a bulk search past 7 waiting", one_file(SearchClass::Bulk).next()).await));
+        assert!(saturated(one_file(SearchClass::Bulk).next().await));
         waiting.extend((0..2).map(|_| one_file(SearchClass::Fuzzy)));
         assert_eq!(producers.counts(), ProducerCounts { live: 1, waiting: QUEUE, ..Default::default() });
-        assert!(saturated(within("a search past 9 waiting", one_file(SearchClass::Interactive).next()).await));
-        assert!(saturated(within("a fuzzy search past 9 waiting", one_file(SearchClass::Fuzzy).next()).await));
+        assert!(saturated(one_file(SearchClass::Interactive).next().await));
+        assert!(saturated(one_file(SearchClass::Fuzzy).next().await));
         let walking = walking(&listing_request(&root, Vec::new()), Box::new(tree::RealDirs)).unwrap();
         let origin = Origin::new(None, root.as_path(), "file inventory");
         let mut walk: Streamed<DirEntry> = streamed(&producers, Box::new(walking), Deadline::default(), origin, false);
         assert_eq!(producers.counts().waiting, QUEUE, "a walk Node does not queue runs at once");
         let mut walked = Vec::new();
-        while let Some(entry) = within("the walk's entries", walk.next()).await {
+        while let Some(entry) = walk.next().await {
             walked.push(entry.unwrap().path);
         }
         assert!(walked.iter().any(|p| p.as_path() == file.as_path()), "{walked:?}");
         walk.close().await;
         blocked.close().await;
-        until(&producers, "the slot goes to the first waiting search", |c| c == ProducerCounts { live: 1, waiting: QUEUE - 1, ..Default::default() }).await;
+        counted(&producers, |c| c == ProducerCounts { live: 1, waiting: QUEUE - 1, ..Default::default() }).await;
         for stream in &mut waiting {
-            let hit = within("a waiting search's match", stream.next()).await.unwrap().unwrap();
+            let hit = stream.next().await.unwrap().unwrap();
             assert_eq!((hit.path.as_path(), hit.line), (file.as_path(), 1));
-            assert!(within("a waiting search's end", stream.next()).await.is_none());
+            assert!(stream.next().await.is_none());
             stream.close().await;
         }
         let mut again = one_file(SearchClass::Bulk);
-        assert!(within("the queue takes searches again", again.next()).await.unwrap().is_ok());
+        assert!(again.next().await.unwrap().is_ok());
         again.close().await;
-        until(&producers, "every producer ends", |c| c == ProducerCounts::default()).await;
+        counted(&producers, |c| c == ProducerCounts::default()).await;
         drop(writer);
     }
     /// The native traversal over a real directory of 2,000 files: every file, in path order.
@@ -5511,17 +5516,15 @@ mod tests {
         for i in 0..FOLDERS {
             std::fs::create_dir(root.join(format!("d{i:04}")).as_path()).unwrap();
         }
-        let producers = Arc::new(Producers::new(scheduler(TOTAL, NODE_QUEUE, CLOSE_GRACE)));
+        let producers = Arc::new(Producers::new(scheduler(TOTAL, NODE_QUEUE, ENDLESS_GRACE)));
         let reads = Arc::new(AtomicUsize::new(0));
         let request = WalkRequest { include_hidden: true, respect_ignore: false, ..listing_request(&root, Vec::new()) };
         let walk = walking(&request, Box::new(Reads(reads.clone()))).unwrap();
         let origin = Origin::new(None, root.as_path(), "file inventory");
         let mut stream: Streamed<DirEntry> = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
-        within("the first entry", stream.next()).await.unwrap().unwrap();
-        let started = Instant::now();
+        stream.next().await.unwrap().unwrap();
         stream.close().await;
-        assert!(started.elapsed() < CLOSE_GRACE, "{:?}", started.elapsed());
-        until(&producers, "the walk and its helpers end", |c| c == ProducerCounts::default()).await;
+        counted(&producers, |c| c == ProducerCounts::default()).await;
         assert!(producers.helpers_started.load(Ordering::SeqCst) > 0, "the walk listed on helper threads");
         assert_eq!(producers.lock().readers, 0, "the walk's end waits for its helpers, which gave their places back");
         // The root; each folder the walk reached, an entry of its own in the queue, the item it waits to queue, or the one

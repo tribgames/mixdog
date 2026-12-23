@@ -11,6 +11,7 @@ import { remoteConnectionInterruptedError } from './remote-connection-state.ts';
 import { watchLocalCoreLink } from './local-core-link.ts';
 import { hasUnsentInput } from './unsent-input.ts';
 import { provideConnectionHold } from './connection-hold.ts';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -968,6 +969,8 @@ test('an early capture ends when its conversation is left or hidden, or voice is
   for (const [name, left] of Object.entries(leave)) {
     await withDictation({ nativeStarts: true }, async (ctx) => {
       const native = ctx.dom.window.MixdogNativeHost;
+      // The touch never grows into a long press, which would end its take.
+      ctx.dom.window.setTimeout = () => 0;
       await act(async () => {
         ctx.hook.touchDictation();
         await tick();
@@ -993,6 +996,8 @@ test('an early capture ends when its conversation is left or hidden, or voice is
 test('a muted mic track stays preparing until it unmutes', async () => {
   await withDictation({ muted: true }, async (ctx) => {
     await ctx.openMic();
+    // The bound on the wait never ends it here.
+    ctx.dom.window.setTimeout = () => 0;
     await ctx.fireStart();
     assert.equal(ctx.hook.dictationState, 'preparing');
     assert.equal(ctx.called('prepareTranscription'), 0);
@@ -1065,14 +1070,11 @@ test('a conversation leaving the screen releases its mic and takes no key', asyn
     assert.equal(ctx.hook.dictationState, 'recording');
     // Switched away: the conversation is retained, off screen.
     await ctx.place({ surfaceActive: false, keysActive: false });
-    // Bounded: a mic that is never released must fail here, not hang.
-    await act(async () => {
-      await Promise.race([ctx.transcriptReady, tick(500)]);
-      await tick();
-    });
     assert.equal(ctx.recorder.state, 'inactive', 'the recorder stopped');
     assert.equal(ctx.track.stopped, 1, 'the mic is released');
-    assert.equal(ctx.hook.dictationState, 'idle');
+    // Whatever becomes of the take, it ends idle, its words landed first.
+    await waitFor(() => ctx.hook.dictationState === 'idle');
+    await act(async () => tick());
     assert.equal(ctx.draft, 'first words', 'what was said waits in its own draft');
     assert.equal(ctx.submissions, 0, 'nothing is sent from the hidden conversation');
     assert.notEqual(

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
+import { pageAtRest } from './test-support/page-at-rest.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 
 const PANE = '<div class="pane-split-cell" style="flex:0.5 1 0%"><div class="pane-leaf"></div></div>';
@@ -37,12 +38,19 @@ async function workbench(t) {
   return page;
 }
 
+/** The page's fonts are in, its transitions have ended and a frame has shown what they left. */
+async function atRest(page) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(pageAtRest);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 /** The layouts of the page while `act` and what it started run. */
 async function layoutsOf(page, act) {
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  await atRest(page);
   const before = (await page.metrics()).LayoutCount;
   await act();
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  await atRest(page);
   return (await page.metrics()).LayoutCount - before;
 }
 
@@ -89,15 +97,36 @@ test('a divider pointed at lays the workbench out once; the drop mark glides, an
     mark.style.cssText = 'left:0;top:0;width:400px;height:800px';
     document.body.append(mark);
   });
-  const toNextZone = (left) => () =>
-    page.$eval(
-      '.pane-drop-overlay',
-      (mark, to) => {
-        mark.style.left = `${to}px`;
-      },
-      left
-    );
-  assert.ok((await layoutsOf(page, toNextZone(400))) > 1);
+  // Read where each 60 Hz frame of the glide would show it, in one task: how many the machine shows is its own affair.
+  const glided = await page.$eval('.pane-drop-overlay', (mark) => {
+    const left = () => mark.getBoundingClientRect().left;
+    const lefts = [left()];
+    mark.style.left = '400px';
+    const glide = mark.getAnimations().find((animation) => animation.transitionProperty === 'left');
+    const state = glide?.playState;
+    if (glide) {
+      const { endTime } = glide.effect.getComputedTiming();
+      glide.pause();
+      for (let time = 1000 / 60; time < endTime; time += 1000 / 60) {
+        glide.currentTime = time;
+        lefts.push(left());
+      }
+      glide.finish();
+    }
+    lefts.push(left());
+    return { state, lefts };
+  });
+  assert.equal(glided.state, 'running', 'the mark glides to the next zone');
+  assert.ok(glided.lefts.length >= 5, `at least three frames show it between the zones: ${glided.lefts}`);
+  assert.ok(
+    glided.lefts.every((left, at) => at === 0 || left > glided.lefts[at - 1]),
+    `each frame shows it further on: ${glided.lefts}`
+  );
+  assert.deepEqual([glided.lefts[0], glided.lefts.at(-1)], [0, 400]);
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-  assert.equal(await layoutsOf(page, toNextZone(0)), 1);
+  const toFirstZone = () =>
+    page.$eval('.pane-drop-overlay', (mark) => {
+      mark.style.left = '0px';
+    });
+  assert.equal(await layoutsOf(page, toFirstZone), 1);
 });

@@ -21,6 +21,8 @@ use crate::tunnel::{TunnelSpec, TunnelState};
 
 const PID: u32 = 4242;
 const INSTANCE: &str = "run-a";
+/// The limit of a `/health` read whose answer the test is about, not its lateness.
+const NO_LIMIT: Duration = Duration::MAX;
 
 /// A core's `/health` on a loopback port; the body can be swapped while it runs.
 struct HealthServer {
@@ -290,13 +292,13 @@ async fn probe_and_busy_read_the_attached_core_and_refuse_another_answer() {
     let transport = FakeTransport::new(core.port);
     let session = session(&transport);
     assert_eq!(session.busy_sessions().await, None);
-    assert_eq!(session.probe_health(Duration::from_millis(500)).await, None);
+    assert_eq!(session.probe_health(NO_LIMIT).await, None);
     session.connect().await.unwrap();
     assert_eq!(session.busy_sessions().await, Some(3));
-    assert!(session.probe_health(Duration::from_millis(500)).await.is_some());
+    assert!(session.probe_health(NO_LIMIT).await.is_some());
     core.answer(health_body(PID, "run-b", 3));
     assert_eq!(session.busy_sessions().await, None);
-    assert_eq!(session.probe_health(Duration::from_millis(500)).await, None);
+    assert_eq!(session.probe_health(NO_LIMIT).await, None);
     session.invalidate();
     core.answer(health_body(PID, INSTANCE, 1));
     assert_eq!(session.busy_sessions().await, None);
@@ -453,12 +455,12 @@ fn the_remote_folder_resolves_against_the_home_and_must_be_absolute() {
 #[tokio::test]
 async fn health_is_read_from_plain_and_chunked_answers_and_refused_when_not_ok_or_late() {
     let core = serve_health(r#"{"status":"ok","pid":"7","instanceId":"","busy":-2}"#.to_owned()).await;
-    let health = read_health(core.port, Duration::from_millis(500)).await.unwrap();
+    let health = read_health(core.port, NO_LIMIT).await.unwrap();
     assert_eq!((health.pid, health.busy, health.instance_id), (7, 0, None));
     core.answer(r#"{"status":"starting","pid":7}"#.to_owned());
-    assert_eq!(read_health(core.port, Duration::from_millis(500)).await, None);
+    assert_eq!(read_health(core.port, NO_LIMIT).await, None);
     core.answer("not json".to_owned());
-    assert_eq!(read_health(core.port, Duration::from_millis(500)).await, None);
+    assert_eq!(read_health(core.port, NO_LIMIT).await, None);
 
     let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=1\r\n world\r\n0\r\n\r\n";
     assert_eq!(http_body(raw).unwrap(), b"hello world");

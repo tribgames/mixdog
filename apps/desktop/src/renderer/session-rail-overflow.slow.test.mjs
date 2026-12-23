@@ -1019,6 +1019,14 @@ async function loadFixture() {
   return { browser, page, errors };
 }
 
+/** Resolves once the transitions the last input started have ended; an endless animation is not waited for. */
+const transitionsEnded = (page) =>
+  page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const transitions = document.getAnimations().filter((animation) => animation instanceof CSSTransition);
+    await Promise.allSettled(transitions.map((transition) => transition.finished));
+  });
+
 test('the panel at 400px and at its 300px minimum with a busy session: nothing overflows its row', async () => {
   const { page, errors } = await openFixture();
   for (const width of [400, SESSION_RAIL_MIN_WIDTH]) {
@@ -1755,7 +1763,7 @@ test("a shell row's Stop and Dismiss at the panel's least and widest width: a 16
     });
     const dismiss = '[data-category="shells"] .composer-island-row-actions > [data-icon="close-small"]';
     await page.hover(dismiss);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await transitionsEnded(page);
     const pointed = await page.$eval(dismiss, (button) => [
       getComputedStyle(button).color,
       getComputedStyle(button).backgroundColor,
@@ -1895,7 +1903,7 @@ test("the panel's pressable rows, kind lines and heads answer as the left sideba
     });
   const pointAt = async (selector) => {
     await page.hover(selector);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await transitionsEnded(page);
     return look(selector);
   };
   // Keyboard focus (a key pressed first, so a scripted focus is a keyboard one).
@@ -1906,7 +1914,7 @@ test("the panel's pressable rows, kind lines and heads answer as the left sideba
       return node.matches(':focus-visible');
     });
     assert.ok(visible, `${selector}: keyboard focus shows`);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await transitionsEnded(page);
   };
   const sampleRow = '#sidebar-sample .session-row';
   const sidebarHover = await pointAt(sampleRow);

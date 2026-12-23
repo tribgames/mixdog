@@ -92,6 +92,15 @@ function page(body) {
 }
 
 test('steps run in order against the page and evaluate values come back', async () => {
+  // The steps wait on this clock: the page shows `.done` 30 ms after the click.
+  let clock = 0;
+  let doneAt = Number.POSITIVE_INFINITY;
+  const sleep = async (ms) => {
+    clock += ms;
+    if (clock < doneAt) return;
+    doneAt = Number.POSITIVE_INFINITY;
+    document.body.insertAdjacentHTML('beforeend', '<p class="done">done</p>');
+  };
   const { window, document, exec } = page(`
     <button id="go">Go</button><p id="count">0</p>
     <form id="f"><input id="name" value="old"></form>
@@ -100,7 +109,7 @@ test('steps run in order against the page and evaluate values come back', async 
   document.querySelector('#go').addEventListener('click', (event) => {
     seen.push(`click ${event.clientX >= 0}`);
     document.querySelector('#count').textContent = String(Number(document.querySelector('#count').textContent) + 1);
-    setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<p class="done">done</p>'), 30);
+    doneAt = clock + 30;
   });
   document.querySelector('#name').addEventListener('input', (event) => seen.push(`input ${event.target.value}`));
   document.querySelector('#name').addEventListener('change', () => seen.push('change'));
@@ -126,7 +135,7 @@ test('steps run in order against the page and evaluate values come back', async 
       { do: 'evaluate', script: '(async () => { await new Promise((r) => setTimeout(r, 5)); return [1, "two"]; })()' },
     ],
   }).steps;
-  const outcomes = await runActSteps(steps, exec);
+  const outcomes = await runActSteps(steps, exec, { now: () => clock, sleep });
   assert.ok(
     outcomes.every((outcome) => outcome.ok),
     JSON.stringify(outcomes)
@@ -150,7 +159,14 @@ test('steps run in order against the page and evaluate values come back', async 
 
 test('the first failing step stops the run with its reason', async () => {
   const { window, exec } = page('<button id="go" disabled>Go</button><input type="checkbox" id="box">');
-  const run = (list) => runActSteps(parseAct({ tab: 'v1', steps: list }).steps, exec, { budgetMs: 2000 });
+  let clock = 0;
+  const time = {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+  };
+  const run = (list) => runActSteps(parseAct({ tab: 'v1', steps: list }).steps, exec, { budgetMs: 2000, ...time });
 
   const missing = await run([
     { do: 'evaluate', script: '1 + 1' },
@@ -190,7 +206,7 @@ test('the first failing step stops the run with its reason', async () => {
 
 test('a page call that never answers fails at the time limit', async () => {
   const steps = parseAct({ tab: 'v1', steps: [{ do: 'click', selector: 'a' }] }).steps;
-  const [outcome] = await runActSteps(steps, () => new Promise(() => {}), { budgetMs: 50 });
+  const [outcome] = await runActSteps(steps, () => new Promise(() => {}), { budgetMs: 50, now: () => 0 });
   assert.equal(outcome.ok, false);
   assert.match(outcome.error, /the step did not finish within \d+ ms/);
   const [gone] = await runActSteps(steps, async () => {
@@ -221,7 +237,7 @@ test('once the time limit has run out, no later step reaches the page', async ()
   }
 });
 
-test('a wait for a selector keeps to its own timeout', async () => {
+test('a wait for a selector keeps to its own timeout', async (t) => {
   const steps = parseAct({ tab: 'v1', steps: [{ do: 'wait', selector: '.late', timeout: 1 }] }).steps;
   // A match that arrives after the step's deadline is refused.
   let clock = 0;
@@ -233,9 +249,10 @@ test('a wait for a selector keeps to its own timeout', async () => {
   assert.equal(refused.ok, false);
   assert.equal(refused.error, 'no visible element matches ".late" after 100 ms');
   // A look-up that never answers is given up at the step's timeout, not the whole limit.
-  const started = Date.now();
-  const [hung] = await runActSteps(steps, () => new Promise(() => {}), { budgetMs: 5000 });
-  assert.ok(Date.now() - started < 1000, 'bounded by the 1 ms step timeout');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const running = runActSteps(steps, () => new Promise(() => {}), { budgetMs: 5000, now: () => 0 });
+  t.mock.timers.tick(1);
+  const [hung] = await running;
   assert.match(hung.error, /^no visible element matches "\.late" after \d+ ms$/);
 });
 
@@ -247,7 +264,7 @@ test('a timed-out evaluate stops the run and says the script may still be runnin
       { do: 'click', selector: '#a' },
     ],
   }).steps;
-  const [outcome, ...rest] = await runActSteps(steps, () => new Promise(() => {}), { budgetMs: 30 });
+  const [outcome, ...rest] = await runActSteps(steps, () => new Promise(() => {}), { budgetMs: 30, now: () => 0 });
   assert.equal(rest.length, 0);
   assert.equal(outcome.scriptRunning, true);
   assert.match(outcome.error, /did not finish within \d+ ms; it may still be changing the page/);

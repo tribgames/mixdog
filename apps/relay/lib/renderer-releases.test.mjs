@@ -176,11 +176,7 @@ async function connectDesktop(relay, deviceId, version) {
 }
 
 async function until(predicate) {
-  const deadline = Date.now() + 3000;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error('condition not reached');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  while (!predicate()) await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
 async function withRelay(run) {

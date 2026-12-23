@@ -282,8 +282,8 @@ mod containment {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
-        GetProcessAffinityMask, HIGH_PRIORITY_CLASS, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SetPriorityClass, SetProcessAffinityMask,
-        TerminateProcess, WaitForSingleObject,
+        GetExitCodeProcess, GetProcessAffinityMask, HIGH_PRIORITY_CLASS, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, SetPriorityClass, SetProcessAffinityMask, TerminateProcess, WaitForSingleObject,
     };
 
     const HELPER_ENV: &str = "MIXDOG_SPAWN_TREE_HELPER";
@@ -328,13 +328,23 @@ mod containment {
 
     impl Held {
         fn open(pid: u32) -> Self {
-            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
             assert!(!handle.is_null(), "process {pid} is not running");
             Held(handle)
         }
 
         fn exited(&self) -> bool {
             unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+        }
+
+        /// Its end, waited for: whether the job's kill (137) was it, not the sleeper's own (0).
+        fn killed_with_its_job(&self) -> bool {
+            let mut code = 0u32;
+            unsafe {
+                assert_eq!(WaitForSingleObject(self.0, INFINITE), WAIT_OBJECT_0);
+                assert_ne!(GetExitCodeProcess(self.0, &mut code), 0);
+            }
+            code == 137
         }
     }
 
@@ -465,7 +475,7 @@ mod containment {
         assert!(empty_at.is_some(), "the job was verified empty: {events:?}");
         let exit = events.last().unwrap();
         assert_eq!(exit["treeOutcome"], "empty", "{exit}");
-        assert!(child.exited(), "the child died with its root");
+        assert!(child.killed_with_its_job(), "the child died with its root");
     }
 
     /// Its root and console host are still counted by their job a moment after their handles signalled, as a loaded
@@ -520,11 +530,7 @@ mod containment {
             }
         }
         assert!(verified, "the kept survivors were killed and verified gone");
-        let exited = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            survivor.exited()
-        });
-        assert!(exited, "the survivor died with the job");
+        assert!(survivor.killed_with_its_job(), "the survivor died with the job");
     }
 
     #[test]

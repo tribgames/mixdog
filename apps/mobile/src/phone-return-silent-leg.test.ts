@@ -137,14 +137,11 @@ test('back after the PC let its session go, on a leg that dies under the restore
     mono += ms;
     t.mock.timers.tick(ms);
   };
-  /** Waits for `done` with the page's clock at the pace of the real one. */
+  /** Waits for `done`, with each step of the page's clock settled before the next. */
   const until = async (done: () => boolean, what: string): Promise<void> => {
-    const from = performance.now();
-    for (let moved = 0; !done(); ) {
-      const real = Math.floor(performance.now() - from);
-      assert.ok(real < 5_000, `${what} within 5 s`);
-      if (real > moved) move(real - moved);
-      moved = real;
+    for (let moved = 0; !done(); moved += 10) {
+      assert.ok(moved < 5_000, `${what} within 5 s`);
+      move(10);
       await turn();
     }
   };

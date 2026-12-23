@@ -16,6 +16,9 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+mod support;
+use support::hold_clock;
+
 const FOREIGN: &str = "https://deployment-probe.invalid";
 
 #[derive(Clone)]
@@ -296,7 +299,7 @@ async fn healthy_http_cannot_hide_a_broken_websocket_gate_foreign_origin_accepte
     assert_eq!(failure(&opts(port)).await, "WebSocket accepted a foreign origin.");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_pairing_gate_that_closes_with_another_code_fails_and_a_silent_one_times_out() {
     let mut fake = healthy();
     fake.ws = Ws::ClosesWith(1000);
@@ -308,7 +311,14 @@ async fn a_pairing_gate_that_closes_with_another_code_fails_and_a_silent_one_tim
     let port = start(&fake).await;
     let mut options = opts(port);
     options.timeout = Duration::from_millis(300);
-    assert_eq!(failure(&options).await, "Deployment WebSocket probe timed out.");
+    // The gate has the upgrade, so only its own limit is left to end the probe, and only this test lets time pass.
+    let _clock = hold_clock();
+    let probe = tokio::spawn(async move { failure(&options).await });
+    while !fake.seen.lock().unwrap().iter().any(|line| line.starts_with("GET /ws")) {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(301)).await;
+    assert_eq!(probe.await.expect("the probe"), "Deployment WebSocket probe timed out.");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -321,37 +331,54 @@ async fn an_unanswered_request_times_out() {
     assert_eq!(failure(&options).await, "Deployment HTTP probe timed out.");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_refused_connection_is_waited_out_for_the_startup_window() {
-    // The relay binds its port 400 ms after the probe starts: the probe retries until it is there.
-    let late_port = closed_port().await;
-    let late = healthy();
-    tokio::spawn(async move {
-        sleep(Duration::from_millis(400)).await;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, late_port)).await.unwrap();
-        spawn_plain(listener, late);
-    });
-    let mut options = opts(late_port);
-    options.startup = Duration::from_secs(10);
-    verified(verify_release(&options).await);
-
-    // Nothing ever listens: the failure arrives with the end of the window, not before and not long after.
-    let mut options = opts(closed_port().await);
-    options.startup = Duration::from_millis(600);
-    let started = Instant::now();
+/// Returns once a probe of `port`, where nothing listens, was refused: with no startup window its first refusal ends it.
+async fn refused_once(port: u16) {
+    let mut options = opts(port);
+    options.timeout = NOT_REACHED;
+    options.startup = Duration::ZERO;
     assert!(!failure(&options).await.is_empty());
-    let waited = started.elapsed();
-    assert!(waited >= Duration::from_millis(500) && waited < Duration::from_secs(4), "{waited:?}");
+}
 
-    // An HTTP failure is real at once, however long the window.
+/// A limit of a step whose limit the test is not about.
+const NOT_REACHED: Duration = Duration::from_secs(3600);
+
+#[tokio::test]
+async fn only_a_refused_connection_is_waited_out_for_the_startup_window() {
+    // The relay binds its port after the probe was refused: the probe retries until it is there.
+    let late_port = closed_port().await;
+    let mut options = opts(late_port);
+    options.timeout = NOT_REACHED;
+    options.startup = NOT_REACHED;
+    let probe = tokio::spawn(async move { verify_release(&options).await });
+    tokio::task::yield_now().await;
+    refused_once(late_port).await;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, late_port)).await.unwrap();
+    spawn_plain(listener, healthy());
+    verified(probe.await.expect("the probe"));
+
+    // Nothing ever listens: the failure arrives with the end of the window, not before and not after. Time passes only where this
+    // test says so, and the probe has taken its window's start by the end of its first poll.
+    let _clock = hold_clock();
+    let port = closed_port().await;
+    let mut options = opts(port);
+    options.startup = Duration::from_millis(600);
+    let probe = tokio::spawn(async move { failure(&options).await });
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(599)).await;
+    // Refusals of connections started together come together, so the second of these is what comes after the probe's.
+    refused_once(port).await;
+    refused_once(port).await;
+    assert!(!probe.is_finished(), "a refused probe ended before its window did");
+    tokio::time::advance(Duration::from_millis(2)).await;
+    assert!(!probe.await.expect("the probe").is_empty());
+
+    // An HTTP failure is real at once, however long the window: it arrives while the clock stands.
     let mut fake = healthy();
     fake.health = (500, "{}".to_owned());
     let port = start(&fake).await;
     let mut options = opts(port);
     options.startup = Duration::from_secs(60);
-    let started = Instant::now();
     assert_eq!(failure(&options).await, "/healthz returned HTTP 500.");
-    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[tokio::test]
@@ -423,7 +450,7 @@ async fn https_connects_to_the_override_address_and_validates_the_public_host_na
     untrusted.startup = Duration::from_secs(60);
     let started = Instant::now();
     assert!(!failure(&untrusted).await.is_empty());
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < untrusted.startup);
 
     // The certificate is for relay.test: the name localhost on the same listener does not match it.
     let mut wrong_name = options.clone();

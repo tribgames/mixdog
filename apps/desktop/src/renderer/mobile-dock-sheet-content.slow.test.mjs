@@ -3,6 +3,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
+import { installVirtualClock } from './test-support/virtual-clock.mjs';
 
 const ENTRY = `
   import React from 'react';
@@ -169,14 +170,11 @@ async function launch(t) {
   await page.setContent(
     '<!doctype html><html data-mixdog-mobile-tabs><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'
   );
+  // The page's time passes a frame at a time: a slide shows as many frames as it lasts, on any machine.
+  await installVirtualClock(page);
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: js });
   await page.addScriptTag({ content: PROBES });
-  // The slide plays at a quarter of its speed: a loaded machine paints fewer
-  // frames, and the frame-by-frame checks need several during the slide.
-  const cdp = await page.createCDPSession();
-  await cdp.send('Animation.enable');
-  await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.25 });
   await page.evaluate(() => setSheet(false));
   await page.evaluate(() => settle());
   t.after(() => assert.deepEqual(errors, []));

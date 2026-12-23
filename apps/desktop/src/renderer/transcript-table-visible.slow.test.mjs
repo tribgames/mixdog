@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
-import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const CAPTURES = process.env.MIXDOG_TABLE_CAPTURES ?? '';
 
@@ -333,7 +333,7 @@ async function openReply(t, browser, assets, { session, prompt = 'Compare the ru
   await page.setContent(
     '<!doctype html><html><head></head><body><div id="surface"><div id="root"></div></div></body></html>'
   );
-  await page.evaluate(VIRTUAL_CLOCK);
+  await installVirtualClock(page);
   await page.addStyleTag({ content: assets.css });
   await page.addStyleTag({
     content: '#surface, #root { position: fixed; inset: 0; display: flex; container-type: size; }',

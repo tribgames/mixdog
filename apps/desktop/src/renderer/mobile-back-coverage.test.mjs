@@ -76,7 +76,7 @@ const { SurfaceActiveContext } = await import('./surface-activity.ts');
 function afterPopState(trigger) {
   return act(
     () =>
-      new Promise((resolve, reject) => {
+      new Promise((resolve) => {
         const targetHistory = dom.window.history;
         const originalForward = targetHistory.forward;
         let pending = 1;
@@ -86,14 +86,9 @@ function afterPopState(trigger) {
           return originalForward.apply(this, args);
         };
         const cleanup = () => {
-          clearTimeout(timer);
           dom.window.removeEventListener('popstate', onPop);
           targetHistory.forward = originalForward;
         };
-        const timer = setTimeout(() => {
-          cleanup();
-          reject(new Error('popstate never arrived'));
-        }, 2_000);
         function onPop() {
           pending -= 1;
           if (pending <= 0) {

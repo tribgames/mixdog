@@ -707,12 +707,21 @@ mod watch_tests {
         assert_eq!(RESCAN_DEBOUNCE, Duration::from_millis(125));
         let watch = watch();
         assert_eq!(watch.next_scan(), None);
-        let started = Instant::now();
+        let ended = Instant::now();
+        let second = Duration::from_secs(1);
+        for (took, gap) in [(Duration::ZERO, second), (second * 4, second * 4)] {
+            *watch.paced.lock().unwrap() = Some((ended, took));
+            assert_eq!(watch.next_scan(), Some(ended + gap), "after a read of {took:?}");
+        }
+        // A read is timed from its start to its end, and one that failed keeps the last good one's duration.
+        let started = Instant::now() - second * 9;
         watch.scanned(started, true);
-        let due = watch.next_scan().expect("a read was timed");
-        assert!(due - Instant::now() <= RESCAN_MIN_GAP && RESCAN_MIN_GAP == Duration::from_secs(1));
-        watch.scanned(started - Duration::from_secs(4), true);
-        assert!(watch.next_scan().expect("timed") > Instant::now() + Duration::from_secs(3), "a 4 s read is not repeated back to back");
+        let timed = *watch.paced.lock().unwrap();
+        let (ended, took) = timed.expect("a read was timed");
+        assert!(took == ended - started && took >= second * 9, "{took:?}");
+        watch.scanned(Instant::now(), false);
+        let timed = *watch.paced.lock().unwrap();
+        assert!(timed.is_some_and(|(again, kept)| again >= ended && kept == took), "{timed:?}");
     }
 
     #[test]

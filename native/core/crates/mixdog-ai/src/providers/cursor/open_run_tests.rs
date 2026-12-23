@@ -335,6 +335,11 @@ async fn drain(stream: &mut Box<dyn ModelStream>) -> Vec<StreamEvent> {
     events
 }
 
+/// The events `stream` has now, with no time passing.
+fn ready_of(stream: &mut Box<dyn ModelStream>) -> Vec<StreamEvent> {
+    std::iter::from_fn(|| futures::FutureExt::now_or_never(stream.next()).flatten()).map(|event| event.expect("no failure")).collect()
+}
+
 fn stop_of(events: &[StreamEvent]) -> Option<StopReason> {
     events.iter().find_map(|e| match e {
         StreamEvent::Completed { stop, .. } => stop.clone(),
@@ -631,6 +636,10 @@ async fn a_providers_failure_of_a_held_conversation_gives_the_next_request_a_fre
 
 /// A frame that arrives over more than the quiet stretch is the service still sending: the call before it is not
 /// handed over alone, and the two are one batch, a quiet second after the frame's last bytes.
+///
+/// The clock moves, and the next piece is there, before the stream is read again. The stream reads a piece ahead of a quiet
+/// stretch that is over, so one shortened by the machine's own delay (it ends at an instant of the machine's clock) changes
+/// nothing, and one the piece did not start over ends the batch.
 #[tokio::test(start_paused = true)]
 async fn a_frame_still_arriving_is_no_quiet_stretch() {
     let service = Service::with(vec![vec![lookup_call()]]);
@@ -639,17 +648,17 @@ async fn a_frame_still_arriving_is_no_quiet_stretch() {
     let slow = lookup_exec(2, "call-2", &"x".repeat(6_000));
     let pieces: Vec<Bytes> = slow.chunks(2_000).map(Bytes::copy_from_slice).collect();
     let apart = std::time::Duration::from_millis(600);
-    let arrived = apart * pieces.len() as u32;
-    let started = tokio::time::Instant::now();
-    let (events, ()) = tokio::join!(drain(&mut first), async {
-        for piece in pieces {
-            tokio::time::sleep(apart).await;
-            service.send(0, Ok(piece));
-        }
-    });
+    let mut events = ready_of(&mut first);
+    for piece in pieces {
+        tokio::time::advance(apart).await;
+        service.send(0, Ok(piece));
+        events.extend(ready_of(&mut first));
+    }
+    assert!(stop_of(&events).is_none(), "nothing is handed over while the frame arrives, nor with its last bytes: {events:?}");
+    let arrived = tokio::time::Instant::now();
+    events.extend(drain(&mut first).await);
     assert_eq!(calls_of(&events).iter().map(|call| call.id.as_str()).collect::<Vec<_>>(), ["call-1", "call-2"]);
-    let waited = started.elapsed();
-    assert!(waited >= arrived + super::decoder::QUIET && waited < arrived + super::decoder::QUIET + apart, "{waited:?}");
+    assert!(arrived.elapsed() <= super::decoder::QUIET, "{:?}", arrived.elapsed());
     drop(first);
 }
 

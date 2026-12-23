@@ -673,6 +673,15 @@ const fromFrame = (frame, data) =>
     )
   );
 const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+/** The pane's timeouts wait for the clock this returns. */
+function holdTimers(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  return async (ms) => {
+    for (let at = 0; at < ms; at += 10) await act(async () => t.mock.timers.tick(10));
+  };
+}
 
 test('a reload loads into a hidden second frame and swaps in once loaded, with no remount', async () => {
   const sent = [];
@@ -804,7 +813,8 @@ test('an agent reopening a kept tab (moved last in the state) leaves every kept 
   }
 });
 
-test('a reload of the same page restores its scroll before the swap; another file just swaps', async () => {
+test('a reload of the same page restores its scroll before the swap; another file just swaps', async (t) => {
+  const pass = holdTimers(t);
   putTab({ id: 'b2', label: 'a.html', revision: 0, panes: [htmlPane] });
   const root = await mount();
   try {
@@ -821,7 +831,8 @@ test('a reload of the same page restores its scroll before the swap; another fil
       posted.map((message) => [message.type, message.x, message.y]),
       [['scroll-to', 5, 320]]
     );
-    await wait(100);
+    assert.equal(frames().length, 2, 'the restored scroll paints before the page shows');
+    await pass(100);
     assert.deepEqual(frames(), [pending]);
 
     // Another file: nothing to restore, the frame swaps at once.
@@ -835,7 +846,8 @@ test('a reload of the same page restores its scroll before the swap; another fil
   }
 });
 
-test('Elements and Comment bind to the swapped-in frame, even when its ready came before the swap', async () => {
+test('Elements and Comment bind to the swapped-in frame, even when its ready came before the swap', async (t) => {
+  const pass = holdTimers(t);
   putTab({ id: 'b3', label: 'a.html', revision: 0, panes: [htmlPane] });
   const root = await mount();
   try {
@@ -850,9 +862,9 @@ test('Elements and Comment bind to the swapped-in frame, even when its ready cam
     await act(async () => pending.dispatchEvent(new window.Event('load')));
     // The new page announces itself while it is still hidden (the scroll restore waits for it).
     await fromFrame(pending, { type: 'ready' });
-    // The swap commits when this wait ends (updates inside act flush on exit), then Elements' own delay runs.
-    await wait(150);
-    await wait(500);
+    // The swap, then Elements' own delay.
+    await pass(150);
+    await pass(500);
     assert.deepEqual(frames(), [pending]);
     assert.ok(posted.includes('scroll-to'));
     assert.ok(posted.includes('state'), `Comment's page state reaches the new page: ${posted}`);
@@ -866,7 +878,7 @@ test('Elements and Comment bind to the swapped-in frame, even when its ready cam
     await act(async () => next.dispatchEvent(new window.Event('load')));
     assert.deepEqual(frames(), [next]);
     await fromFrame(next, { type: 'ready' });
-    await wait(600);
+    await pass(600);
     assert.ok(later.includes('state') && later.includes('inspect'), `late ready: ${later}`);
   } finally {
     await act(async () => root.unmount());
@@ -1018,6 +1030,7 @@ async function keptPage(t) {
   const render = (shown) =>
     act(async () => root.render(React.createElement(VisualizePane, { sessionId: 's1', active: shown, onClose() {} })));
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => 0);
   const frames = (id) => [...document.querySelectorAll(`iframe[src$="/${id}.html"]`)];
   return {
     publish,
@@ -1257,7 +1270,7 @@ test('a static pane draws a new revision unseen, also once it went: the host wai
     return act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
   };
   const drawn = async (count) => {
-    for (let turn = 0; turn < 50 && reports.length < count; turn += 1) await act(async () => setImmediate(() => {}));
+    while (reports.length < count) await act(() => new Promise((resolve) => setImmediate(resolve)));
     return reports;
   };
   await show('n1', 0);

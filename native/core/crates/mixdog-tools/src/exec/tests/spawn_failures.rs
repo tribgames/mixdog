@@ -7,7 +7,10 @@ use super::*;
 /// itself cannot be abandoned mid-call) must honour `timeout_ms`, name the chosen shell and the
 /// Settings option in the error, release its foreground admission slot, and leave no process
 /// behind when the stall unblocks.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+///
+/// The clock is held until the spawn is parked in the window: a busy machine cannot run the 200 ms out while the start is still
+/// queued, which would drop it unrun and leave the window never entered.
+#[tokio::test(start_paused = true)]
 async fn stalled_spawn_honours_timeout_before_child_runs() {
     struct ReleaseWindow(fn());
     impl Drop for ReleaseWindow {
@@ -45,11 +48,10 @@ async fn stalled_spawn_honours_timeout_before_child_runs() {
     let call = tokio::spawn(async move { shell.call(&c, serde_json::json!({"command": command, "timeout_ms": 200})).await });
 
     tokio::task::spawn_blocking(wait_entered).await.unwrap();
-    let err = tokio::time::timeout(std::time::Duration::from_secs(3), call)
-        .await
-        .expect("hanging spawn must honour timeout_ms instead of blocking indefinitely")
-        .expect("shell task joined")
-        .expect_err("timed-out spawn must return an error");
+    tokio::time::advance(std::time::Duration::from_millis(200)).await;
+    tokio::time::resume();
+    // The spawn stays parked until `guard` is dropped below: a call that waits for it never returns.
+    let err = call.await.expect("shell task joined").expect_err("timed-out spawn must return an error");
     assert!(matches!(err.code, ToolErrorCode::DeadlineExceeded { partial: false }), "unexpected error code: {:?}", err.code);
     assert!(err.message_for_model.contains("[spawn failed]"), "{}", err.message_for_model);
     assert!(err.message_for_model.contains("/bin/sh"), "{}", err.message_for_model);
@@ -59,12 +61,10 @@ async fn stalled_spawn_honours_timeout_before_child_runs() {
 
     // Simulate the stalled start finally unblocking after the caller already timed out.
     drop(guard);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while local_pm.live() > 0 {
-        assert!(tokio::time::Instant::now() < deadline, "late-returning child was left alive after spawn timeout");
         mixdog_rt::time::sleep(std::time::Duration::from_millis(15)).await;
     }
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), local_pm.shutdown()).await.expect("shutdown settled");
+    let outcome = local_pm.shutdown().await;
     if cfg!(windows) {
         assert_eq!(outcome, mixdog_spawn::ShutdownOutcome::Clean);
     }

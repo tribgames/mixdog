@@ -726,10 +726,10 @@ async fn an_expect_100_continue_is_answered_before_the_body_is_sent() {
     let (server, addr) = echo_server().await;
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
-    let (interim, _) = timeout(Duration::from_secs(2), read_framed_response(&mut stream)).await.unwrap();
+    let (interim, _) = read_framed_response(&mut stream).await;
     assert_eq!(interim, "HTTP/1.1 100 Continue\r\n\r\n");
     stream.write_all(b"ok").await.unwrap();
-    let (head, body) = timeout(Duration::from_secs(2), read_framed_response(&mut stream)).await.unwrap();
+    let (head, body) = read_framed_response(&mut stream).await;
     assert!(latin1_text(&body).ends_with("len=2 body=ok"), "{head}");
     server.terminate_connections();
 }

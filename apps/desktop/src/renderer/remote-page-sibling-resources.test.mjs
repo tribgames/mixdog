@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { cpuMsOf } from './test-support/cpu-time.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 installTestDom(null, {
@@ -806,23 +807,30 @@ test('CSS left open anywhere is read in time that grows with its length', async 
     'hex escapes': (size) => `url(${'\\000041'.repeat(size / 7)}")`,
     comment: (size) => '/* url('.repeat(size / 7),
   };
+  const read = async (css) => {
+    fileReferences(css, 'a.css', 'text/css');
+    const host = fakePreviewHost({
+      'index.html': { bytes: Buffer.from('<link rel="stylesheet" href="a.css">'), mime: 'text/html' },
+      'a.css': { bytes: Buffer.from(css), mime: 'text/css' },
+    });
+    await buildPageSrcdoc(host.call, 'p', 'index.html', null);
+  };
   const work = async (css) => {
     let best = Number.POSITIVE_INFINITY;
     for (let run = 0; run < 3; run += 1) {
       const start = performance.now();
-      fileReferences(css, 'a.css', 'text/css');
-      const host = fakePreviewHost({
-        'index.html': { bytes: Buffer.from('<link rel="stylesheet" href="a.css">'), mime: 'text/html' },
-        'a.css': { bytes: Buffer.from(css), mime: 'text/css' },
-      });
-      await buildPageSrcdoc(host.call, 'p', 'index.html', null);
+      await read(css);
       best = Math.min(best, performance.now() - start);
     }
     return best;
   };
   for (const [shape, css] of Object.entries(shapes)) {
-    const [small, large] = [await work(css(40_000)), await work(css(320_000))];
+    const texts = [css(40_000), css(320_000)];
+    let [small, large] = [await work(texts[0]), await work(texts[1])];
     // Eight times the text: eight times the work, not sixty-four.
-    assert.ok(large < 24 * Math.max(small, 5), `${shape}: ${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`);
+    const linear = () => large < 24 * Math.max(small, 5);
+    // A busy machine stretches the long read's elapsed time: the CPU time decides then.
+    if (!linear()) [small, large] = [await cpuMsOf(() => read(texts[0])), await cpuMsOf(() => read(texts[1]))];
+    assert.ok(linear(), `${shape}: ${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`);
   }
 });

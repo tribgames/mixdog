@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { RESPONSE_MARKER, powershellHostProgram } from './program.ts';
 import { MIXDOG_HOST_CSHARP } from './native-source.ts';
 import { PS_AUTHORIZATION } from './ps-authorization.ts';
@@ -17,24 +18,31 @@ const NATIVE_COMPILE = `Add-Type -AssemblyName Accessibility
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies @('System.dll','System.Core.dll','System.Drawing.dll',[Accessibility.IAccessible].Assembly.Location) -TypeDefinition (
   [IO.File]::ReadAllText((Join-Path $env:AUDIT_DIRECTORY 'native.cs')))`;
+const directories = [];
+const programs = [];
+// Not in isolatedProgram: a test that timed out never resumes there.
+afterEach(async () => {
+  for (const program of programs.splice(0)) {
+    if (program.exitCode !== null || program.signalCode !== null) continue;
+    const closed = once(program, 'close');
+    spawnSync('taskkill', ['/PID', String(program.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    await closed;
+  }
+  for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true });
+});
 async function isolatedProgram(script, files = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-native-guards-'));
-  try {
-    for (const [name, content] of Object.entries({ ...files, 'test.ps1': script })) {
-      await writeFile(join(directory, name), content);
-    }
-    const { stdout } = await exec(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      {
-        windowsHide: true,
-        env: { ...process.env, AUDIT_DIRECTORY: directory },
-      }
-    );
-    return stdout.trim();
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+  directories.push(directory);
+  for (const [name, content] of Object.entries({ ...files, 'test.ps1': script })) {
+    await writeFile(join(directory, name), content);
   }
+  const run = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')], {
+    windowsHide: true,
+    env: { ...process.env, AUDIT_DIRECTORY: directory },
+  });
+  programs.push(run.child);
+  const { stdout } = await run;
+  return stdout.trim();
 }
 
 test('resident native program parses and its C# compiles without touching the desktop', {
@@ -1039,20 +1047,45 @@ if ([MixInputObservation]::Depth -ne 0 -or [MixInputObservation]::Asserts -ne 4)
 
 test('detached watchdog launcher runs with a hidden console and no desktop input', {
   skip: process.platform !== 'win32' && 'Windows only',
-}, async () => {
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mixdog-watchdog-'));
+  directories.push(directory);
+  const receipt = join(directory, 'launched');
+  // Moved into place, so the receipt is whole as soon as it exists.
+  const path = receipt.replaceAll("'", "''");
+  const watchdog = `[IO.File]::WriteAllText('${path}.part','ready'); [IO.File]::Move('${path}.part','${path}')`;
+  // Detached, so in no process tree of this test: its command line is what names it.
+  t.after(() => {
+    const ended = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$ErrorActionPreference='Stop'
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like "*$env:WATCHDOG*" } | ForEach-Object {
+  Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+  Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+}`,
+      ],
+      {
+        windowsHide: true,
+        encoding: 'utf8',
+        env: { ...process.env, WATCHDOG: Buffer.from(watchdog, 'utf16le').toString('base64') },
+      }
+    );
+    assert.equal(ended.status, 0, ended.stderr);
+  });
   const output = await isolatedProgram(
     `
 $ErrorActionPreference='Stop'
 ${NATIVE_COMPILE}
-$receipt=Join-Path $env:AUDIT_DIRECTORY 'launched'
-$program="[IO.File]::WriteAllText('" + $receipt.Replace("'","''") + "','ready')"
-[MixCursorTheme]::LaunchDetachedWatchdog($program)
-$clock=[Diagnostics.Stopwatch]::StartNew()
-while (-not [IO.File]::Exists($receipt) -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 25 }
-if (-not [IO.File]::Exists($receipt)) { throw 'detached watchdog did not start' }
+$receipt=[IO.File]::ReadAllText((Join-Path $env:AUDIT_DIRECTORY 'receipt'))
+[MixCursorTheme]::LaunchDetachedWatchdog([IO.File]::ReadAllText((Join-Path $env:AUDIT_DIRECTORY 'watchdog')))
+while (-not [IO.File]::Exists($receipt)) { Start-Sleep -Milliseconds 25 }
 [Console]::WriteLine([IO.File]::ReadAllText($receipt))
 `,
-    { 'native.cs': MIXDOG_HOST_CSHARP }
+    { 'native.cs': MIXDOG_HOST_CSHARP, receipt, watchdog }
   );
   assert.equal(output, 'ready');
 });

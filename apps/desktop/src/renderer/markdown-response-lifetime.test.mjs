@@ -572,6 +572,9 @@ test('text shown as its waiting fallback does not fade in again when its parse l
   const { MarkdownDocumentView } = await import('./MarkdownDocumentView');
   const { markdownPagesOf, unitsOf } = await import('./markdown-document');
   const { StreamFadeTimeline } = await import('./markdown-stream-fade');
+  // No time passes: a word is unwrapped once its fade is over, by the clock and by a timer.
+  t.mock.method(performance, 'now', () => 0);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const timeline = new StreamFadeTimeline();
   const shown = 'Already **shown** words.';
   const grown = `${shown} Then new ones.`;
@@ -1043,10 +1046,12 @@ test('a code block whose parse ends on a blank line runs on without an extra bla
 });
 
 /** A held live reply rendered through `steps`: a text to deliver, or 'oldest' / 'newest' to answer that parse still out.
- *  After each it asserts the reply keeps all it showed (I2's oracle); returns the DOM root and the held reply. */
-async function heldKeeping(t, steps) {
+ *  After each it asserts the reply keeps all it showed (I2's oracle); returns the DOM root and the held reply. Main-thread
+ *  parses take the time `now` tells, none by default. */
+async function heldKeeping(t, steps, now = () => 0) {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
+  t.mock.method(performance, 'now', now);
   const live = heldLiveDocument();
   const shownNow = () => shownOf(document.getElementById('root'));
   let before = [];
@@ -1118,11 +1123,13 @@ test('a row’s cell past its head, shown as written while the table’s parse c
   const rows = Array.from({ length: 200 }, (_, index) => `| row ${index} | ${index * 7}! | note ${index} |`);
   const table = ['| Name | Value | Note |', '| --- | ---: | :-- |', ...rows, '| row y | 7 | l |'].join('\n');
   assert.ok(table.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, 'the open table parses on the worker');
-  await preloadSyncMarkdownParser();
   // Every main-thread parse takes longer than its budget: after the first, a row's rest shows as written.
   let clock = 0;
-  t.mock.method(performance, 'now', () => (clock += SYNC_MARKDOWN_PARSE_BUDGET_MS + 1));
-  const run = await heldKeeping(t, [table, 'newest', `${table} extra c`, `${table} extra cell`, 'newest', 'newest']);
+  const run = await heldKeeping(
+    t,
+    [table, 'newest', `${table} extra c`, `${table} extra cell`, 'newest', 'newest'],
+    () => (clock += SYNC_MARKDOWN_PARSE_BUDGET_MS + 1)
+  );
   assert.ok(run.text().endsWith('rowy7l'), run.text().slice(-40));
 });
 
@@ -1339,6 +1346,7 @@ async function updateOpenList(root, document, key, before, after) {
 test('text an update adds to an open list the worker parses shows before that parse lands, for main-thread parse work bounded and alike however long the reply, and not repeated for the same text', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
+  t.mock.method(performance, 'now', () => 0);
   assert.ok(OPEN_LIST.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, 'the open list parses on the worker');
   const long = `Long ${'paragraph '.repeat(500)}`;
   const update = async (paragraphs) => {

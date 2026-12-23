@@ -12,16 +12,21 @@ import { observeSocketProgress, resetSocketProgressNotice } from './socket-progr
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function listener(onConnection) {
+async function listener(t, onConnection) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const close = () => new Promise((done) => server.close(done));
+  t.after(() => {
+    for (const client of server.clients) client.terminate();
+    return close();
+  });
   await new Promise((done) => server.once('listening', done));
   server.on('connection', onConnection);
-  return { url: `ws://127.0.0.1:${server.address().port}/rpc`, close: () => server.close() };
+  return { url: `ws://127.0.0.1:${server.address().port}/rpc`, close };
 }
 
 test('a socket the core closes is recorded once, with its code, reason, age and who ended it', async (t) => {
   t.mock.method(console, 'error', () => {});
-  const core = await listener((socket) => socket.close(4001, 'pingDeadline'));
+  const core = await listener(t, (socket) => socket.close(4001, 'pingDeadline'));
   const lines = [];
   const log = createLinkLog((event, fields) => lines.push({ event, ...fields }), { link: 'main', owner: 'local' });
   const connector = createWsConnector(async () => ({ url: core.url, token: 'secret-token' }), log);
@@ -40,13 +45,12 @@ test('a socket the core closes is recorded once, with its code, reason, age and 
   assert.equal(lines[1].owner, 'local');
   assert.equal(typeof lines[1].openMs, 'number');
   assert.equal(JSON.stringify(lines).includes('secret-token'), false, 'no token in a link line');
-  core.close();
 });
 
 test("a close the desktop asks for is recorded as the desktop's, even when the log itself fails", async (t) => {
   t.mock.method(console, 'error', () => {});
   const sockets = [];
-  const core = await listener((socket) => sockets.push(socket));
+  const core = await listener(t, (socket) => sockets.push(socket));
   const lines = [];
   let failing = true;
   const log = createLinkLog((event, fields) => {
@@ -54,21 +58,21 @@ test("a close the desktop asks for is recorded as the desktop's, even when the l
     if (failing) throw new Error('the sink failed');
   });
   const connector = createWsConnector(async () => ({ url: core.url, token: 't' }), log);
-  const writer = await connector.open({ id: 'core' }, { frame() {}, closed() {} });
+  const closed = Promise.withResolvers();
+  const writer = await connector.open({ id: 'core' }, { frame() {}, closed: () => closed.resolve() });
   const serverSawClose = new Promise((resolve) => sockets[0].once('close', (code) => resolve(code)));
   writer.close(1000, 'done');
   assert.equal(await serverSawClose, 1000, 'the socket closed although every log write threw');
-  await flush();
+  await closed.promise;
   failing = false;
   assert.equal(lines.find((l) => l.event === 'core-socket-close').initiator, 'desktop');
-  core.close();
 });
 
 test('a dial that cannot open is recorded as failed', async (t) => {
   t.mock.method(console, 'error', () => {});
-  const core = await listener(() => {});
+  const core = await listener(t, () => {});
   const url = core.url;
-  core.close();
+  await core.close();
   const lines = [];
   const log = createLinkLog((event, fields) => lines.push({ event, ...fields }));
   const connector = createWsConnector(async () => ({ url, token: 't' }), log);
@@ -83,7 +87,7 @@ test('a dial that cannot open is recorded as failed', async (t) => {
 test('progress: a large response is reported while it is still arriving, through the real socket, before the message is whole', async (t) => {
   t.mock.method(console, 'error', () => {});
   const big = Buffer.alloc(8_000_000, 97);
-  const core = await listener((socket) => {
+  const core = await listener(t, (socket) => {
     // The first part of the message, then a pause: the rest arrives later.
     socket.once('message', () => {
       const raw = socket._socket;
@@ -113,7 +117,6 @@ test('progress: a large response is reported while it is still arriving, through
   assert.ok(events.includes('progress'), 'bytes were reported');
   assert.ok(events.indexOf('progress') < events.indexOf('frame'), 'the first report came before the message was whole');
   writer.close(1000, 'done');
-  core.close();
 });
 
 test('progress: a socket without the raw stream is said once in the log, and reports nothing', (t) => {
@@ -129,7 +132,7 @@ test('progress: a socket without the raw stream is said once in the log, and rep
 test('receipt: the claim of a frame is the ws send callback — it resolves when the write completed, and rejects when the socket is gone', async (t) => {
   t.mock.method(console, 'error', () => {});
   const sockets = [];
-  const core = await listener((socket) => sockets.push(socket));
+  const core = await listener(t, (socket) => sockets.push(socket));
   const connector = createWsConnector(async () => ({ url: core.url, token: 't' }), undefined);
   const writer = await connector.open({ id: 'core' }, { frame() {}, closed() {} });
   let receipt;
@@ -140,13 +143,12 @@ test('receipt: the claim of a frame is the ws send callback — it resolves when
   let late;
   writer.send('{"id":2}', (promise) => (late = promise));
   await assert.rejects(late, 'a write on a closed socket is not a receipt');
-  core.close();
 });
 
 test('media lane: the writer carries a binary frame to the core as one binary message', async (t) => {
   t.mock.method(console, 'error', () => {});
   let received;
-  const core = await listener((socket) => {
+  const core = await listener(t, (socket) => {
     received = new Promise((resolve) => socket.once('message', (data, isBinary) => resolve({ data, isBinary })));
   });
   const connector = createWsConnector(async () => ({ url: core.url, token: 't' }), undefined);
@@ -157,13 +159,12 @@ test('media lane: the writer carries a binary frame to the core as one binary me
   assert.equal(isBinary, true);
   assert.deepEqual([...data], [1, 2, 3]);
   writer.close(1000, 'done');
-  core.close();
 });
 
-test('socket-progress: the real ws library still exposes the raw socket this relies on, and its reads are what is reported', async () => {
+test('socket-progress: the real ws library still exposes the raw socket this relies on, and its reads are what is reported', async (t) => {
   const { default: WebSocket } = await import('ws');
   let serverSide;
-  const core = await listener((socket) => (serverSide = socket));
+  const core = await listener(t, (socket) => (serverSide = socket));
   const client = new WebSocket(core.url);
   await new Promise((resolve, reject) => {
     client.once('open', resolve);
@@ -181,7 +182,6 @@ test('socket-progress: the real ws library still exposes the raw socket this rel
   await new Promise((resolve) => client.once('message', resolve));
   assert.ok(reports >= 1, 'the bytes of the message were reported by the raw socket');
   client.close();
-  core.close();
 });
 
 test('a refused upgrade ends its socket at once instead of leaving it to the keep-alive close', async (t) => {
@@ -190,20 +190,20 @@ test('a refused upgrade ends its socket at once instead of leaving it to the kee
     response.writeHead(403);
     response.end();
   });
-  const closed = new Promise((resolve) => server.on('connection', (socket) => socket.on('close', () => resolve(true))));
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const connector = createWsConnector(async () => ({
-      url: `ws://127.0.0.1:${server.address().port}/rpc`,
-      token: 't',
-    }));
-    await assert.rejects(connector.open({ id: 'core' }, { frame() {}, closed() {} }), /HTTP 403/);
-    const timer = new Promise((resolve) => setTimeout(resolve, 1500, false));
-    assert.equal(await Promise.race([closed, timer]), true);
-  } finally {
+  t.after(() => {
     server.closeAllConnections();
-    server.close();
-  }
+    return new Promise((done) => server.close(done));
+  });
+  // The server never closes an idle connection, so only the connector's own end can close it.
+  server.keepAliveTimeout = 0;
+  const closed = new Promise((resolve) => server.on('connection', (socket) => socket.on('close', resolve)));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const connector = createWsConnector(async () => ({
+    url: `ws://127.0.0.1:${server.address().port}/rpc`,
+    token: 't',
+  }));
+  await assert.rejects(connector.open({ id: 'core' }, { frame() {}, closed() {} }), /HTTP 403/);
+  await closed;
 });
 
 test('a dial to a core that accepts TCP but never upgrades fails at the 5 s opening-handshake limit', async (t) => {

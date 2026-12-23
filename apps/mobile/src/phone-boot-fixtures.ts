@@ -209,18 +209,11 @@ function readyRelaySocket(
     closes,
     /** Every request and notification the core was sent on this socket, by method. */
     methods,
-    /** Resolves once the core is sent `method` on this socket (held or not); fails the test if it is not within 2 s. */
+    /** Resolves once the core is sent `method` on this socket (held or not). */
     asked: (method: string) =>
-      new Promise<void>((resolve, reject) => {
-        if (methods.includes(method)) return resolve();
-        const timer = setTimeout(() => reject(new Error(`${method} was never asked`)), 2_000);
-        askers.push({
-          method,
-          resolve: () => {
-            clearTimeout(timer);
-            resolve();
-          },
-        });
+      new Promise<void>((resolve) => {
+        if (methods.includes(method)) resolve();
+        else askers.push({ method, resolve });
       }),
     start: () =>
       queueMicrotask(() => {

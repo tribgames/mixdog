@@ -16,6 +16,9 @@ use mixdog_relay::store::{DeviceStore, ProfileInput};
 use mixdog_relay::ws::FlushCallback;
 use serde_json::{Value, json};
 
+mod support;
+use support::eventually;
+
 const DEVICE: &str = "6f1d3c2e-8a4b-4c5d-9e7f-0a1b2c3d4e5f";
 const OTHER_DEVICE: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const SECRET: &str = "0123456789abcdef";
@@ -158,15 +161,9 @@ async fn send(handle: &DesktopHandle, frame: &Value) {
     handle.frame(Bytes::from(mixdog_relay::js::wire(frame)), false).await;
 }
 
-/// Waits (a few milliseconds at a time, 2 s at most) for what a spawned send has still to write.
-async fn until(mut done: impl FnMut() -> bool) {
-    for _ in 0..400 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("the awaited frame never came");
+/// Waits for what a spawned send has still to write.
+async fn until(done: impl FnMut() -> bool) {
+    eventually("the awaited frame", done).await;
 }
 
 // ---- ICE ----

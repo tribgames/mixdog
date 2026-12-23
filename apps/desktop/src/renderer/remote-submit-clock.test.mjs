@@ -165,6 +165,8 @@ async function pairedPc() {
     threadReducer: sessionReducer,
     clock: { sleep: () => core.network() },
     random: () => 0,
+    // A fold that never spends its turn's time is done within one `settle()`.
+    turn: { now: () => 0 },
   });
   return { core, client };
 }

@@ -123,16 +123,7 @@ const settle = (page) =>
   page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
 const waitForScroll = (page, selector, axis) =>
-  page.evaluate(
-    async (selector, axis) => {
-      const element = document.querySelector(selector);
-      for (let frame = 0; frame < 60 && element[axis] === 0; frame += 1) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      }
-    },
-    selector,
-    axis
-  );
+  page.waitForFunction((selector, axis) => document.querySelector(selector)[axis] > 0, {}, selector, axis);
 
 const centreOf = (page, selector) =>
   page.$eval(selector, (element) => {
@@ -216,12 +207,10 @@ test('a few-column table with a long token scrolls sideways inside its frame on 
     await rewind();
     await page.focus('.markdown-table');
     await page.keyboard.press('ArrowRight');
-    // The key's scroll animates; it moves within a few frames.
-    const keyed = await page.evaluate(async () => {
+    // The key's scroll animates.
+    await waitForScroll(page, '.markdown-table', 'scrollLeft');
+    const keyed = await page.evaluate(() => {
       const scroller = document.querySelector('.markdown-table');
-      for (let frame = 0; frame < 30 && scroller.scrollLeft === 0; frame += 1) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      }
       return { scrollLeft: scroller.scrollLeft, focused: document.activeElement === scroller };
     });
     assert.ok(keyed.scrollLeft > 0, `${width}px: the arrow key scrolls the focused table: ${JSON.stringify(keyed)}`);

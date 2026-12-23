@@ -129,16 +129,29 @@ test('a download steps until done, and a cancelled one is aborted', async () => 
   assert.deepEqual(calls, [['step', 4], ['abort']]);
 });
 
-// A server that applies chunks in arrival order, answers each after a delay, and counts what is unacknowledged.
+// A server that applies chunks in arrival order, answers each a moment after the window from it on is full (or the file
+// ended), and counts what is unacknowledged.
 function pipelinedServer({ chunkBytes = 4, inFlightChunks = 3, failAt = -1 } = {}) {
   const log = [];
   const state = { active: 0, maxActive: 0, written: [], aborted: false };
+  let size = 0;
+  let waiting = [];
   const api = {
-    serverUploadBegin: async () => ({ uploadId: 'u1', chunkBytes, maxBytes: SERVER_UPLOAD_MAX_BYTES, inFlightChunks }),
+    serverUploadBegin: async (_name, bytes) => {
+      size = bytes;
+      return { uploadId: 'u1', chunkBytes, maxBytes: SERVER_UPLOAD_MAX_BYTES, inFlightChunks };
+    },
     serverUploadChunk: async (_id, offset, bytes) => {
       state.active += 1;
       state.maxActive = Math.max(state.maxActive, state.active);
       log.push(['send', offset]);
+      const full = new Promise((resolve) => {
+        waiting.push({ end: Math.min(offset + inFlightChunks * chunkBytes, size), resolve });
+      });
+      const arrived = offset + bytes.length;
+      for (const { end, resolve } of waiting) if (end <= arrived) resolve();
+      waiting = waiting.filter(({ end }) => end > arrived);
+      await full;
       await new Promise((resolve) => setTimeout(resolve, 2));
       state.active -= 1;
       if (offset === failAt) throw new Error('disk full');
@@ -192,6 +205,7 @@ test('a cancel returns without waiting for a chunk whose reply never comes, and 
   const progress = [];
   const aborts = [];
   let releaseHeld;
+  const windowFull = Promise.withResolvers();
   const api = {
     serverUploadBegin: async () => ({
       uploadId: 'u1',
@@ -202,6 +216,7 @@ test('a cancel returns without waiting for a chunk whose reply never comes, and 
     serverUploadChunk: (_id, offset, bytes) =>
       new Promise((resolve) => {
         releaseHeld = () => resolve({ received: offset + bytes.length });
+        if (offset === 8) windowFull.resolve();
       }),
     serverUploadCommit: async () => assert.fail('a cancelled upload never commits'),
     serverUploadAbort: async (id) => void aborts.push(id),
@@ -211,7 +226,7 @@ test('a cancel returns without waiting for a chunk whose reply never comes, and 
     signal: controller.signal,
     onProgress: (sent) => progress.push(sent),
   });
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await windowFull.promise;
   controller.abort();
   await assert.rejects(upload, ServerTransferCancelledError);
   assert.deepEqual(aborts, ['u1']);

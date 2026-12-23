@@ -3228,7 +3228,7 @@ pub(crate) mod tests {
         assert_eq!(reply["status"], "stopped");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn waiter_sharing_cancelled_start_returns_stopped_without_waiting_for_shutdown() {
         let pm = Arc::new(ScriptedPm::default());
         pm.hold_initialize.store(true, Ordering::SeqCst);

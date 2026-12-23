@@ -223,7 +223,8 @@ test('utility dock prewarm fills one reusable fast Git cache entry', async () =>
   }
 });
 
-test('runs in a burst wait out the minimum gap, and evidence meanwhile leaves one run', async () => {
+test('runs in a burst wait out the minimum gap, and evidence meanwhile leaves one run', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   let runs = 0;
   const scheduler = createGitRefreshScheduler(
     async () => {
@@ -232,23 +233,26 @@ test('runs in a burst wait out the minimum gap, and evidence meanwhile leaves on
     { activityMinGapMs: 120 }
   );
   scheduler.resume();
-  await waitForDelay(10);
+  await waitForTurn();
   assert.equal(runs, 1, 'the first run is not held');
   // Occasional evidence reads at once.
   scheduler.signal();
-  await waitForDelay(10);
+  await waitForTurn();
   scheduler.signal();
-  await waitForDelay(10);
+  await waitForTurn();
   assert.equal(runs, 3, 'runs that are not yet a burst start at once');
   // Three runs ended within the burst window: the next waits out the gap, and evidence meanwhile is one run.
   scheduler.signal();
   scheduler.signal();
   scheduler.signal();
-  await waitForDelay(40);
+  t.mock.timers.tick(119);
+  await waitForTurn();
   assert.equal(runs, 3, 'a burst holds the next run for the gap');
-  await waitForDelay(150);
+  t.mock.timers.tick(1);
+  await waitForTurn();
   assert.equal(runs, 4, 'the held evidence is one run once the gap passes');
-  await waitForDelay(150);
+  t.mock.timers.tick(150);
+  await waitForTurn();
   assert.equal(runs, 4, 'no evidence, no run');
   scheduler.dispose();
 });

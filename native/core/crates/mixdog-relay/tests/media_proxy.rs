@@ -254,7 +254,10 @@ async fn rig(options: MediaOptions, lane: bool, unauthorized_limit: usize) -> Ri
 }
 /// Reads until the server closes the connection (every request asks for `Connection: close`).
 async fn read_reply(stream: &mut TcpStream) -> Reply {
-    let mut out = Vec::new();
+    read_rest(stream, Vec::new()).await
+}
+/// [`read_reply`] of an answer whose first bytes are read already.
+async fn read_rest(stream: &mut TcpStream, mut out: Vec<u8>) -> Reply {
     let mut chunk = [0u8; 16 * 1024];
     let _ = mixdog_rt::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -381,20 +384,21 @@ async fn an_older_desktop_that_announced_media_false_is_answered_503_without_a_r
 async fn a_vanished_desktop_closes_half_written_media_responses() {
     let rig = rig(media_options(), true, 60).await;
     let waiting = pending_call(rig.addr, "GET", rig.path(""), Vec::new());
-    let started = pending_call(rig.addr, "GET", rig.path(""), Vec::new());
-    let first = rig.request_frame(0).await;
-    let second = rig.request_frame(1).await;
-    // Which phone is which is the order its connection arrived in: the request that got a head is the half written one, the
-    // other has had no answer at all.
-    assert_ne!(first["id"], second["id"]);
-    let started_id = second["id"].as_str().expect("an id").to_owned();
+    rig.request_frame(0).await;
+    let mut started = TcpStream::connect(rig.addr).await.expect("connect");
+    started.write_all(&request_bytes("GET", &rig.path(""), &[])).await.expect("write the request");
+    let started_id = rig.request_frame(1).await["id"].as_str().expect("an id").to_owned();
     rig.head(&started_id, 200, json!({ "Content-Type": "video/mp4" })).await;
     rig.chunk(&started_id, b"partial").await;
-    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+    let mut seen = Vec::new();
+    while !seen.windows(7).any(|window| window == b"partial") {
+        let count = started.read_buf(&mut seen).await.expect("read");
+        assert!(count > 0, "the response ended early");
+    }
     rig.handle.closed();
-    let (a, b) = (waiting.await.expect("the first phone"), started.await.expect("the second phone"));
-    let (unanswered, half) = if a.status == 503 { (a, b) } else { (b, a) };
-    assert_eq!(unanswered.status, 503);
+    // One had no answer at all, the other is half written.
+    assert_eq!(waiting.await.expect("the first phone").status, 503);
+    let half = read_rest(&mut started, seen).await;
     assert_eq!(half.status, 200);
     assert_eq!(half.body, b"partial");
 }

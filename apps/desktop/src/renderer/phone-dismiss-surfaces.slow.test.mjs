@@ -169,7 +169,7 @@ test('settings and confirm dialogs close by control and by an outside tap on a p
       const isOpen = () => page.evaluate((selector) => Boolean(document.querySelector(selector)), surface.card);
       const open = async () => {
         await page.tap(`#open-${surface.name}`);
-        await page.waitForSelector(surface.card, { timeout: 5000 }).catch((error) => {
+        await page.waitForSelector(surface.card).catch((error) => {
           throw new Error(`${error.message}: ${JSON.stringify(errors)}`);
         });
         await page.evaluate(async () => {
@@ -182,14 +182,11 @@ test('settings and confirm dialogs close by control and by an outside tap on a p
           );
         });
       };
-      const gone = () =>
-        page
-          .waitForFunction((selector) => !document.querySelector(selector), { timeout: 3000 }, surface.card)
-          .catch(() => {});
+      const gone = () => page.waitForFunction((selector) => !document.querySelector(selector), {}, surface.card);
 
       if (surface.wizard) {
         await page.tap(`#open-${surface.name}`);
-        await page.waitForSelector(surface.wizard, { timeout: 5000 });
+        await page.waitForSelector(surface.wizard);
         await page.evaluate(async () => {
           await document.fonts.ready;
           await Promise.all(
@@ -219,12 +216,12 @@ test('settings and confirm dialogs close by control and by an outside tap on a p
         assert.equal(await confirmOpen(), false, `${id}: a drag out of the card does not dismiss`);
         // A tap on the scrim (inside the notch band) opens "Skip setup?", as the X does.
         await page.touchscreen.tap(viewport.width / 2, 8);
-        await page.waitForSelector(surface.card, { timeout: 3000 });
+        await page.waitForSelector(surface.card);
         await page.tap(surface.close);
         await gone();
         assert.equal(await confirmOpen(), false, `${id}: Cancel closes the confirmation`);
         await page.tap(surface.open);
-        await page.waitForSelector(surface.card, { timeout: 3000 });
+        await page.waitForSelector(surface.card);
         assert.equal(await confirmOpen(), true, `${id}: the X opens the same confirmation`);
         await page.tap(surface.close);
         await gone();

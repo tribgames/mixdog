@@ -465,9 +465,13 @@ test('a batch that never finishes is killed by the watchdog and named, and later
       "import test from 'node:test';\ntest('never settles', () => new Promise(() => setInterval(() => {}, 1000)));\n",
     'after.test.mjs': "import test from 'node:test';\ntest('later batch case', () => {});\n",
   });
+  // Only the batch that never finishes meets its limit: the other one ends on its own, however slowly it starts.
   const probe = `
     process.env.MIXDOG_TEST_BATCH_TIMEOUT_MS = '2000';
     const { runNodeTests } = await import(${JSON.stringify(runNodeTestsUrl)});
+    const arm = globalThis.setTimeout;
+    let limits = 0;
+    globalThis.setTimeout = (run, ms, ...rest) => arm(run, ms === 2000 && ++limits > 1 ? 2 ** 31 - 1 : ms, ...rest);
     await runNodeTests(['--test'], ['hang.test.mjs', 'after.test.mjs'], { argBudget: 1 });
   `;
   const result = runNode(cwd, ['--input-type=module', '--eval', probe], 60_000);

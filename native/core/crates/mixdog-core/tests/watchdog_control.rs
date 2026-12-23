@@ -86,8 +86,7 @@ impl Clock for FixedClock {
     }
 }
 
-/// Unblocks `SlowKillProcesses::kill` on drop so an assertion failure (for example on the
-/// original bug where the RT-C probe times out) unwinds cleanly instead of hanging executor drop.
+/// Unblocks `SlowKillProcesses::kill` on drop so an assertion failure unwinds cleanly instead of hanging executor drop.
 struct ReleaseOnDrop(Option<mpsc::Sender<()>>);
 
 impl ReleaseOnDrop {
@@ -162,7 +161,7 @@ impl ProcessManager for SlowKillProcesses {
             let _ = entered.send(());
         }
         if let Some(release) = self.release_kill.lock().unwrap().take() {
-            let _ = release.recv_timeout(Duration::from_secs(30));
+            let _ = release.recv();
         }
         let mut senders = self.senders.lock().unwrap();
         let (tx, seq) = senders.get_mut(handle).ok_or(ProcessError::UnknownHandle)?;
@@ -265,28 +264,24 @@ fn stale_kill_runs_off_control_runtime_and_its_result_is_observed() {
         .expect("watchdog armed");
 
         // Wait until stale handling has entered the slow kill and blocked inside it.
-        tokio::time::timeout(Duration::from_secs(10), kill_entered).await.expect("stale kill entered").expect("entered sender alive");
+        kill_entered.await.expect("entered sender alive");
 
         // Ordering preserved: on_stale started before abort, and abort waits for stale handling to finish.
         assert!(stale_before_abort.load(Ordering::SeqCst), "on_stale must run before signal.abort");
         assert!(!signal.is_aborted(), "signal.abort must follow stale handling");
 
-        // While the slow kill is blocked, the single RT-C worker must remain responsive to a
-        // concurrent control-class task. On the original bug this times out and fails cleanly.
+        // While the slow kill is blocked, the single RT-C worker must remain responsive to a concurrent control-class task. On the
+        // original bug the kill holds that worker until it is released below, so this never answers.
         let probe = mixdog_rt::spawn("rt-c-concurrent-probe", TaskClass::Control, async { 42u32 });
-        let answer = tokio::time::timeout(Duration::from_millis(500), probe)
-            .await
-            .expect("RT-C worker must not be held by slow stale kill")
-            .expect("probe task finished");
-        assert_eq!(answer, 42);
+        assert_eq!(probe.await.expect("probe task finished"), 42);
 
         let job = runtime.get(&owner, &job_id).expect("reaped job still tracked");
         assert!(job.is_running(), "kill is still blocked until released");
 
         // Release the slow kill and verify both the abort and the kill outcome are observed.
         release_kill.release();
-        tokio::time::timeout(Duration::from_secs(5), signal.cancelled()).await.expect("watchdog must abort the turn once stale handling finishes");
-        tokio::time::timeout(Duration::from_secs(5), job.settled()).await.expect("job settles once slow kill completes");
+        signal.cancelled().await;
+        job.settled().await;
 
         let (stopped, stopping) = control.take_reaped(&owner);
         assert_eq!(stopped, vec![job_id]);

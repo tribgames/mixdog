@@ -89,11 +89,15 @@ async fn the_statistics_entry_is_published_when_the_ledger_opens_and_again_with_
 
     // The interval since the opening read has passed, so the committed change is read at once.
     tokio::time::advance(REFRESH_INTERVAL).await;
-    // Queued together, so the writer is idle only after the last one: the change it signals covers all three.
+    // The writer's commit waits for this transaction, so it is idle only after all three: the change it signals covers them.
+    #[allow(clippy::disallowed_types, reason = "test setup: holds the ledger's write lock while the rows are queued")]
+    let mut other = mixdog_ledger::db::Connection::open(source.path()).expect("the ledger's file");
+    let held = other.transaction_with_behavior(mixdog_ledger::db::TransactionBehavior::Immediate).expect("the write lock");
     let queued: Vec<_> = [row("r1", 10, "s1", 100, 40, 0.5), row("r2", 5, "s1", 20, 10, 0.25), row("r3", 1, "s2", 30, 5, 0.125)]
         .into_iter()
         .map(|record| ledger.writer.record_queued(serde_json::from_value(record).expect("a usage record")))
         .collect();
+    drop(held);
     ledger.writer.settle_writes().await;
     for outcome in queued {
         outcome.await.expect("recorded");

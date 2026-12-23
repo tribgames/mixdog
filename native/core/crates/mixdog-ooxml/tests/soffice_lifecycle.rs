@@ -1,10 +1,12 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "fixtures are read and written directly and the fake program is a process of its own")]
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::task::Poll;
+use std::time::Duration;
 
-use mixdog_ooxml::soffice::run::{MAX_STDERR_CHARS, RunOptions, RunResult, run_soffice_blocking};
+use mixdog_ooxml::soffice::run::{MAX_STDERR_CHARS, RunOptions, RunResult, run_soffice, run_soffice_blocking};
 
 const JOB: &str = "MIXDOG_FAKE_SOFFICE_JOB";
 const PID_FILE: &str = "MIXDOG_FAKE_SOFFICE_PID_FILE";
@@ -92,21 +94,21 @@ fn fake(job: &str, env: &[(&str, &str)], timeout: Duration) -> (String, Vec<Stri
     (program, args, options)
 }
 
+/// Whether the process is there and has not wholly ended (one still dying has not).
 fn alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
         // SAFETY: plain Win32 calls on a handle opened and closed here.
         unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
             if handle.is_null() {
                 return false;
             }
-            let mut code = 0;
-            let asked = GetExitCodeProcess(handle, &mut code);
+            let waited = WaitForSingleObject(handle, 0);
             CloseHandle(handle);
-            asked != 0 && code == 259
+            waited == WAIT_TIMEOUT
         }
     }
     #[cfg(not(windows))]
@@ -115,9 +117,9 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// The pid the child wrote, waited for with no limit of its own.
 fn pid_of(file: &Path) -> u32 {
-    let until = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < until {
+    loop {
         if let Ok(text) = std::fs::read_to_string(file)
             && let Ok(pid) = text.trim().parse()
         {
@@ -125,7 +127,6 @@ fn pid_of(file: &Path) -> u32 {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    panic!("the child never started");
 }
 
 fn pid_file(dir: &tempfile::TempDir, name: &str) -> PathBuf {
@@ -155,9 +156,15 @@ fn a_timed_out_run_is_reported_only_after_its_process_has_exited() {
     let dir = tempfile::tempdir().expect("temp folder");
     let file = pid_file(&dir, "pid");
     let (program, args, options) = fake("sleep", &[(PID_FILE, file.to_str().expect("utf-8"))], Duration::from_millis(700));
-    let result = run_soffice_blocking(&program, &args, &options);
-    assert_eq!(result, RunResult::Failed("timed out".to_owned()));
-    assert!(!alive(pid_of(&file)));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    runtime.block_on(async {
+        let mut run = std::pin::pin!(run_soffice(&program, &args, &options));
+        // The first poll starts the process. The run looks at its time again only when polled, which waits for the child's start.
+        assert!(std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx).is_pending())).await, "the run is going");
+        let pid = pid_of(&file);
+        assert_eq!(run.await, RunResult::Failed("timed out".to_owned()));
+        assert!(!alive(pid), "the process is gone when the run is reported");
+    });
 }
 
 #[test]

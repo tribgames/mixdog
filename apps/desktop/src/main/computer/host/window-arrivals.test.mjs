@@ -262,14 +262,38 @@ test('a restricted act never names disallowed popups that select no successor', 
   assert.doesNotMatch(next.text, /Authorize app/);
 });
 
+/** Moves the read budget and the watch by the test's clock: timers and performance.now advance together. */
+function virtualClock(t) {
+  let clock = performance.now();
+  const now = t.mock.method(performance, 'now', () => clock);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => {
+    t.mock.timers.reset();
+    now.mock.restore();
+  });
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  return async (ms) => {
+    await turn();
+    for (let at = 0; at < ms; at += 10) {
+      clock += 10;
+      t.mock.timers.tick(10);
+      await turn();
+    }
+  };
+}
+
 test('an arrivals read that never answers costs the command only its short budget', async (t) => {
+  const advance = virtualClock(t);
   const screen = desktop([CONSOLE]);
   screen.hang = true;
   const send = lifecycleFixture(t, screen, async (command) => reply(command.action));
-  const startedAt = performance.now();
-  const result = await send({ action: 'capture', window_id: CONSOLE.id });
-  assert.equal(result.ok, true);
-  assert.ok(performance.now() - startedAt < ARRIVALS_READ_BUDGET_MS + 500, 'bounded by the read budget');
+  let result;
+  const sent = send({ action: 'capture', window_id: CONSOLE.id }).then((value) => {
+    result = value;
+  });
+  await advance(ARRIVALS_READ_BUDGET_MS);
+  assert.equal(result?.ok, true, 'bounded by the read budget');
+  await sent;
 });
 
 test('a failed first read leaves the baseline unknown, so a popup that opens next is still named', async (t) => {
@@ -399,6 +423,7 @@ test('a slow arrivals read never sits in front of the next command request', {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('a popup that opens after the reply and closes before the next command is still named', async (t) => {
+  const advance = virtualClock(t);
   const screen = desktop([CONSOLE]);
   const peeks = [];
   const peek = screen.peekComputerWindows;
@@ -412,9 +437,11 @@ test('a popup that opens after the reply and closes before the next command is s
   const repliedAt = performance.now();
   const commandReads = peeks.length;
   assert.equal(commandReads, 2, 'only the two command reads ran before the reply; no watch look');
-  setTimeout(() => screen.windows.push(POPUP), 500);
-  setTimeout(() => screen.windows.splice(screen.windows.indexOf(POPUP), 1), 750);
-  await sleep(ARRIVALS_WATCH_SPAN_MS + 200);
+  await advance(500);
+  screen.windows.push(POPUP);
+  await advance(250);
+  screen.windows.splice(screen.windows.indexOf(POPUP), 1);
+  await advance(ARRIVALS_WATCH_SPAN_MS - 550);
   assert.ok(peeks.slice(commandReads).every((at) => at >= repliedAt + ARRIVALS_WATCH_INTERVAL_MS - 5));
   assert.equal(screen.windows.includes(POPUP), false, 'closed before the next command');
   const next = await send({ action: 'capture', window_id: CONSOLE.id });
@@ -426,6 +453,7 @@ test('a popup that opens after the reply and closes before the next command is s
 });
 
 test('a watch whose reader is refused stops after one look', async (t) => {
+  const advance = virtualClock(t);
   const screen = desktop([CONSOLE]);
   let peeks = 0;
   const peek = screen.peekComputerWindows;
@@ -436,7 +464,7 @@ test('a watch whose reader is refused stops after one look', async (t) => {
   const send = lifecycleFixture(t, screen, async (command) => reply(command.action));
   await send({ action: 'capture', window_id: CONSOLE.id });
   await send({ action: 'sequence', window_id: CONSOLE.id });
-  await sleep(ARRIVALS_WATCH_SPAN_MS + 200);
+  await advance(ARRIVALS_WATCH_SPAN_MS + 200);
   assert.equal(peeks, 3, 'two command reads and one refused look');
 });
 

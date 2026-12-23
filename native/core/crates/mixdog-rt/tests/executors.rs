@@ -267,29 +267,47 @@ fn async_tasks_run_on_their_own_runtime() {
 #[test]
 fn polls_are_recorded_per_task_and_class() {
     let (executors, _) = rt();
-    block_on(mixdog_rt::spawn("rt-test-quiet", TaskClass::Work, async {
-        tokio::task::yield_now().await;
-    }))
-    .unwrap();
-    let diag = executors.diagnostics();
-    let quiet = diag.tasks.iter().find(|t| t.task == "rt-test-quiet").expect("task recorded");
+    let recorded = || executors.diagnostics().tasks.into_iter().find(|t| t.task == "rt-test-quiet" && t.poll.count > 0);
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let spawned = Instant::now();
+    let task = mixdog_rt::spawn("rt-test-quiet", TaskClass::Work, async { released.await.unwrap() });
+    while recorded().is_none() {
+        std::thread::yield_now();
+    }
+    let first = spawned.elapsed();
+    // The time a task waits between two polls belongs to neither.
+    spin(Duration::from_millis(100));
+    let resumed = Instant::now();
+    release.send(()).unwrap();
+    block_on(task).unwrap();
+    let second = resumed.elapsed();
+
+    let quiet = recorded().expect("task recorded");
     assert_eq!(quiet.class, TaskClass::Work);
-    assert!(quiet.poll.count >= 2, "yield makes two polls");
-    assert_eq!(quiet.over_bound, 0);
+    assert_eq!(quiet.poll.count, 2);
+    assert!(quiet.poll.max <= first.max(second), "a poll took longer than all around it ({first:?}, {second:?}): {quiet:?}");
+    assert!(quiet.over_bound == 0 || quiet.poll.max >= TaskClass::Work.poll_bound(), "a poll within the bound was flagged: {quiet:?}");
 }
 #[test]
 fn a_blocking_task_fails_the_gate_run() {
     let (executors, _) = rt();
     block_on(mixdog_rt::spawn("rt-test-blocks-control", TaskClass::Control, async { spin(Duration::from_millis(15)) })).unwrap();
     block_on(mixdog_rt::spawn("rt-test-blocks-work", TaskClass::Work, async { spin(Duration::from_millis(70)) })).unwrap();
-    // 20 ms is under the RT-W bound and must not be flagged.
+    // 20 ms is under the RT-W bound and must not be flagged. A preempted spin may truly run past the bound, so what it took is
+    // measured around it as well, and the same 20 ms are given once.
+    let started = Instant::now();
     block_on(mixdog_rt::spawn("rt-test-within-bound", TaskClass::Work, async { spin(Duration::from_millis(20)) })).unwrap();
+    let around = started.elapsed();
+    executors.record_poll("rt-test-given-within-bound", TaskClass::Work, Duration::from_millis(20));
 
     let failure = executors.check_poll_bounds().unwrap_err();
     let tasks: Vec<_> = failure.violations.iter().map(|v| v.task).collect();
     assert!(tasks.contains(&"rt-test-blocks-control"));
     assert!(tasks.contains(&"rt-test-blocks-work"));
-    assert!(!tasks.contains(&"rt-test-within-bound"));
+    assert!(!tasks.contains(&"rt-test-given-within-bound"));
+    let within = executors.diagnostics().tasks.into_iter().find(|t| t.task == "rt-test-within-bound").expect("task recorded").poll.max;
+    assert!(within >= Duration::from_millis(20) && within <= around, "a 20 ms poll was timed as {within:?}, {around:?} around it");
+    assert!(!tasks.contains(&"rt-test-within-bound") || within >= TaskClass::Work.poll_bound());
     assert!(failure.to_string().contains("rt-test-blocks-control [RT-C]"));
 }
 #[test]

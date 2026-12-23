@@ -251,7 +251,30 @@ test('a 2FA step or an error after the one try falls back to the user, never a r
   assert.equal(challenged.calls.fills, 0);
 });
 
-const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The host's bounds run on the test's clock, so a slow machine cannot end one before the page moves. */
+function virtualClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const step = async () => {
+    t.mock.timers.tick(5);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  return {
+    async advance(ms) {
+      for (let at = 0; at < ms; at += 5) await step();
+    },
+    /** Advances until `running` settles, and returns it. */
+    async finish(running) {
+      let settled = false;
+      const settle = () => {
+        settled = true;
+      };
+      running.then(settle, settle);
+      for (let at = 0; !settled && at < 60_000; at += 5) await step();
+      assert.ok(settled, 'the sign-in ended within a minute of its own clock');
+      return running;
+    },
+  };
+}
 const handedOff = (reply) => reply.text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}shop.example.com:`);
 const signedIn = (reply) => reply.text.startsWith(`${SAVED_SIGN_IN_DONE}shop.example.com`);
 
@@ -275,29 +298,31 @@ test('no widget and an already solved one each take exactly one fill and one sub
   assert.equal(solved.calls.submits, 1);
 });
 
-test('an empty token holds fill and submit until it appears, then signs in once', async () => {
+test('an empty token holds fill and submit until it appears, then signs in once', async (t) => {
+  const clock = virtualClock(t);
   const f = fixture();
   f.page.check = 'pending';
   const reply = f.run();
-  await later(40);
+  await clock.advance(40);
   assert.equal(f.calls.fills, 0, 'the password is not sent while the check is unsolved');
   assert.equal(f.calls.submits, 0);
   assert.deepEqual(f.calls.credentials, []);
   f.page.check = 'solved';
-  assert.ok(signedIn(await reply));
+  assert.ok(signedIn(await clock.finish(reply)));
   assert.equal(f.calls.fills, 1);
   assert.equal(f.calls.submits, 1);
 });
 
-test('a page with no widget at first: one rendered during the grace is waited for', async () => {
+test('a page with no widget at first: one rendered during the grace is waited for', async (t) => {
+  const clock = virtualClock(t);
   const f = fixture({ humanCheck: { waitMs: 300, graceMs: 100, pollMs: 5 } });
   const reply = f.run();
-  await later(30);
+  await clock.advance(30);
   f.page.check = 'pending'; // the widget renders late
-  await later(60);
+  await clock.advance(100);
   assert.equal(f.calls.fills, 0);
   f.page.check = 'solved';
-  assert.ok(signedIn(await reply));
+  assert.ok(signedIn(await clock.finish(reply)));
   assert.equal(f.calls.fills, 1);
   assert.equal(f.calls.submits, 1);
 });
@@ -312,31 +337,33 @@ test('a token that never appears, then no retry that turn', async () => {
   assert.equal(f.calls.fills, 0);
 });
 
-test('a widget that vanishes without a token is a hand-off, not a success', async () => {
+test('a widget that vanishes without a token is a hand-off, not a success', async (t) => {
+  const clock = virtualClock(t);
   const gone = fixture({ humanCheck: { waitMs: 300, graceMs: 30, pollMs: 5 } });
   gone.page.check = 'pending';
   const reply = gone.run();
-  await later(20);
+  await clock.advance(20);
   gone.page.check = 'none';
-  assert.ok(handedOff(await reply));
+  assert.ok(handedOff(await clock.finish(reply)));
   assert.equal(gone.calls.fills, 0);
   assert.equal(gone.calls.submits, 0);
 
   // Solved, then gone before the fill / after the fill.
   const afterFill = fixture({ onFill: (page) => (page.check = 'none') });
   afterFill.page.check = 'solved';
-  assert.ok(handedOff(await afterFill.run()));
+  assert.ok(handedOff(await clock.finish(afterFill.run())));
   assert.equal(afterFill.calls.fills, 1);
   assert.equal(afterFill.calls.submits, 0);
 });
 
-test('a visible challenge before or during the wait is a hand-off, and cancelling throws', async () => {
+test('a visible challenge before or during the wait is a hand-off, and cancelling throws', async (t) => {
+  const clock = virtualClock(t);
   const f = fixture();
   f.page.check = 'pending';
   const reply = f.run();
-  await later(20);
+  await clock.advance(20);
   f.page.challenge = true;
-  assert.ok(handedOff(await reply));
+  assert.ok(handedOff(await clock.finish(reply)));
   assert.equal(f.calls.fills, 0);
   assert.equal(f.calls.submits, 0);
   assert.equal(await f.run(), null);
@@ -345,7 +372,7 @@ test('a visible challenge before or during the wait is a hand-off, and cancellin
   cancelled.page.check = 'pending';
   const controller = new AbortController();
   const outcome = assert.rejects(cancelled.run(1, controller.signal));
-  await later(20);
+  await clock.advance(20);
   controller.abort(new Error('stop'));
   await outcome;
   assert.equal(cancelled.calls.fills, 0);
@@ -507,16 +534,17 @@ function framedFixture(...docs) {
   });
 }
 
-test('frames merge: one pending frame holds the sign-in, then it goes through', async () => {
+test('frames merge: one pending frame holds the sign-in, then it goes through', async (t) => {
   const main = pageDom(TURNSTILE_DONE);
   const embedded = pageDom(TURNSTILE_EMPTY);
+  const clock = virtualClock(t);
   const f = framedFixture(main, embedded);
   const reply = f.run();
-  await later(40);
+  await clock.advance(40);
   assert.equal(f.calls.fills, 0);
   assert.equal(f.calls.submits, 0);
   embedded.window.document.querySelector('[name="cf-turnstile-response"]').value = 'tok';
-  await reply;
+  await clock.finish(reply);
   assert.equal(f.calls.fills, 1);
   assert.equal(f.calls.submits, 1);
 });
@@ -1118,7 +1146,8 @@ function site({ url = NAVER_LOGIN, html = NAVER_FORM, answer, submitMs = 5_000 }
   return { run, log, page };
 }
 
-test('a site that submits by its own script and redirects seconds later is reported signed in, on the page it ended on', async () => {
+test('a site that submits by its own script and redirects seconds later is reported signed in, on the page it ended on', async (t) => {
+  const clock = virtualClock(t);
   const MY_INFO = 'https://nid.naver.com/user2/help/myInfoV2?lang=ko_KR';
   const f = site({
     // nid.naver.com: Enter runs the page's script (it encrypts the form) and
@@ -1138,7 +1167,7 @@ test('a site that submits by its own script and redirects seconds later is repor
       );
     },
   });
-  const reply = await f.run();
+  const reply = await clock.finish(f.run());
   assert.ok(reply.text.startsWith(`${SAVED_SIGN_IN_DONE}nid.naver.com`), reply.text);
   assert.deepEqual(f.log.observed, [MY_INFO], 'the reply shows the page the sign-in ended on, not the filled form');
   assert.match(reply.text, /새로운 환경에서 로그인/);
@@ -1148,7 +1177,8 @@ test('a site that submits by its own script and redirects seconds later is repor
   assert.equal(await f.run(), null, 'still one try per site per turn');
 });
 
-test('a refused password ends the wait at once and hands the sign-in to the user, never a retry', async () => {
+test('a refused password ends the wait at once and hands the sign-in to the user, never a retry', async (t) => {
+  const clock = virtualClock(t);
   const f = site({
     submitMs: 20_000,
     answer: ({ page, later }) =>
@@ -1159,7 +1189,7 @@ test('a refused password ends the wait at once and hands the sign-in to the user
       }),
   });
   const started = Date.now();
-  const reply = await f.run();
+  const reply = await clock.finish(f.run());
   assert.ok(Date.now() - started < 5_000, 'the error ended the wait, not its 20 s bound');
   assert.ok(reply.text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`), reply.text);
   assert.match(reply.text, /Do not retry/);
@@ -1168,7 +1198,8 @@ test('a refused password ends the wait at once and hands the sign-in to the user
   assert.equal(f.log.submits, 1);
 });
 
-test('the form sent back as a new document is the answer: a hand-off without waiting out the bound', async () => {
+test('the form sent back as a new document is the answer: a hand-off without waiting out the bound', async (t) => {
+  const clock = virtualClock(t);
   const f = site({
     submitMs: 20_000,
     answer: ({ go, later }) => {
@@ -1177,14 +1208,15 @@ test('the form sent back as a new document is the answer: a hand-off without wai
     },
   });
   const started = Date.now();
-  assert.ok((await f.run()).text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`));
+  assert.ok((await clock.finish(f.run())).text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`));
   assert.ok(Date.now() - started < 5_000);
   assert.equal(f.log.submits, 1);
 });
 
-test('a site that never answers is handed off once the bound ends', async () => {
+test('a site that never answers is handed off once the bound ends', async (t) => {
+  const clock = virtualClock(t);
   const f = site({ submitMs: 200, answer: () => {} });
-  assert.ok((await f.run()).text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`));
+  assert.ok((await clock.finish(f.run())).text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`));
   assert.ok(f.log.collects > 3, 'the page was read again during the wait');
 });
 

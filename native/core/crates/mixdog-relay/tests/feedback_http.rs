@@ -24,6 +24,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
+mod support;
+use support::eventually;
+
 // ---- the rig ----
 
 struct Route(Arc<FeedbackEndpoint>);
@@ -253,12 +256,7 @@ async fn a_valid_post_is_accepted_after_the_record_is_on_disk_and_mailed_once() 
     assert!(is_no_store_json(&reply), "{reply:?}");
     assert!(!reply.has("Connection: close"));
     assert_eq!(rig.stored(), 1);
-    for _ in 0..100 {
-        if !fake.sent.lock().unwrap().is_empty() {
-            break;
-        }
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
-    }
+    eventually("the mail", || !fake.sent.lock().unwrap().is_empty()).await;
     let sent = fake.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].subject, format!("[Mixdog feedback] bug {}", uid(1)));
@@ -420,29 +418,27 @@ async fn a_body_that_does_not_arrive_in_time_is_408_and_the_connection_closes() 
 async fn a_fourth_body_read_at_once_is_503_busy_without_being_read_and_places_are_freed() {
     let rig = boot(Setup::with(Arc::new(Fake::default()))).await;
     let held = vec![stalled(rig.addr).await, stalled(rig.addr).await, stalled(rig.addr).await];
-    let mut busy = None;
-    for _ in 0..100 {
-        // 400 until the three places are taken.
+    // 400 until the three places are taken.
+    let busy = loop {
         let reply = post_text(rig.addr, "bad").await;
-        if reply.status == 503 {
-            busy = Some(reply);
-            break;
+        if reply.status != 400 {
+            break reply;
         }
         mixdog_rt::time::sleep(Duration::from_millis(20)).await;
-    }
-    let busy = busy.expect("the read cap is reached");
+    };
+    assert_eq!(busy.status, 503, "the read cap is reached");
     assert_eq!(busy.json(), json!({ "error": "feedback_busy" }));
     assert!(busy.has("Connection: close") && busy.closed);
     drop(held);
-    let mut accepted = false;
-    for _ in 0..100 {
-        if post(rig.addr, &valid(11)).await.status == 202 {
-            accepted = true;
-            break;
+    // 503 until the relay has read the hang-ups.
+    let freed = loop {
+        let reply = post(rig.addr, &valid(11)).await;
+        if reply.status != 503 {
+            break reply;
         }
         mixdog_rt::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(accepted, "the places are released");
+    };
+    assert_eq!(freed.status, 202, "the places are released");
     rig.finish().await;
 }
 
@@ -580,16 +576,6 @@ fn mailer(server: &Smtp) -> Mailer {
     Mailer::new(config, "support@mixdog.ai".to_owned()).trusting(vec![server.root.clone()])
 }
 
-async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
-    for _ in 0..250 {
-        if condition() {
-            return;
-        }
-        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("timed out waiting for {what}");
-}
-
 #[tokio::test]
 async fn a_post_is_mailed_through_smtp_with_the_headers_and_attachments_of_the_record() {
     let server = smtp("235 2.7.0 Authentication successful").await;
@@ -610,7 +596,7 @@ async fn a_post_is_mailed_through_smtp_with_the_headers_and_attachments_of_the_r
     });
     let reply = post(addr, &body).await;
     assert_eq!(reply.status, 202, "{reply:?}");
-    wait_until("the message reaches the server", || !server.seen.messages.lock().unwrap().is_empty()).await;
+    eventually("the message reaches the server", || !server.seen.messages.lock().unwrap().is_empty()).await;
     let message = server.seen.messages.lock().unwrap()[0].clone();
     assert!(message.contains(&format!("Subject: [Mixdog feedback] suggestion {}\r\n", uid(20))), "{message}");
     assert!(message.contains("\r\nFrom: bot@example.com\r\n") || message.starts_with("From: bot@example.com\r\n"), "{message}");
@@ -640,7 +626,7 @@ async fn a_refused_login_is_logged_by_its_code_only_and_the_post_is_still_accept
     let http = Server::start(0, None, Arc::new(Route(endpoint)), Limits::default()).await.unwrap();
     let addr = ([127, 0, 0, 1], http.port()).into();
     assert_eq!(post(addr, &valid(21)).await.status, 202);
-    wait_until("the failure is logged", || !lines.all().is_empty()).await;
+    eventually("the failure is logged", || !lines.all().is_empty()).await;
     assert_eq!(lines.all()[0], format!("[relay] feedback send failed id={} code=EAUTH", uid(21)));
     assert!(server.seen.messages.lock().unwrap().is_empty());
     assert_eq!(mixdog_fsio::read_dir(&Unlaned, dir.path().join("feedback")).unwrap().count(), 1);

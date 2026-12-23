@@ -34,6 +34,7 @@ async function rig() {
     capabilities: options.capabilities,
     threadReducer: sessionReducer,
     clock: { sleep: () => Promise.resolve() },
+    turn: { now: () => 0 },
     random: () => 0,
   });
   const conn = await net.accept();
@@ -103,10 +104,12 @@ test('a close with an attach still waiting for its snapshot leaves all three map
   assert.equal(held.tokenWindow.size, 0);
 });
 
-test('a mutation refused for a full window retries at the next event of its thread, though the thread was unsubscribed meanwhile', async () => {
+test('a mutation refused for a full window retries at the next event of its thread, though the thread was unsubscribed meanwhile', async (t) => {
   const { conn, resume, snapshot, unsubscribe, client, held } = await rig();
   await resume();
   await snapshot();
+  // No request timeout can pass here: only the event brings the retry.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const call = client.call('turn/start', { threadId: 'lead' } as never);
   const first = JSON.parse(await conn.nextSent());
   conn.serverSend({
@@ -117,11 +120,8 @@ test('a mutation refused for a full window retries at the next event of its thre
   await unsubscribe();
   // An event of the thread already on its way when it was let go is what the refused request waits for.
   conn.serverSend({ method: 'thread/runtime/updated', params: {}, feed: { id: 'lead', epoch: 'e1', seq: 5 } });
-  const retried = await Promise.race([
-    conn.nextSent().then((text) => JSON.parse(text)),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
-  ]);
-  assert.equal(retried?.method, 'turn/start', 'retried at once, not after a request timeout');
+  const retried = JSON.parse(await conn.nextSent());
+  assert.equal(retried.method, 'turn/start', 'retried at once, not after a request timeout');
   conn.serverSend({ id: retried.id, result: {} });
   await call;
   assert.equal(held.threadLastEvent.has('lead'), false, 'the mark goes when the last request for the thread settles');

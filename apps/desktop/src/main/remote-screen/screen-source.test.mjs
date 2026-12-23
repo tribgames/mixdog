@@ -1708,59 +1708,59 @@ test('app quit stops every session within the 5 s budget, even with hung hosts',
   }
 });
 
-test('a later stop with a shorter deadline shortens the one already running', async () => {
+test('a later stop with a shorter deadline shortens the one already running', async (t) => {
   const env = build({ shutdownDeadlineMs: 60_000 });
   const result = await env.source.start();
   await env.source.handleInput(keyA, result.geometry.generation);
   env.host.control.gate = new Promise(() => {});
-  const startedAt = Date.now();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   // A session stop already under way with a long deadline...
   const first = env.source.stop('viewer-left', { deadlineMs: 5_000 });
-  await tick();
+  await new Promise((resolve) => setImmediate(resolve));
   // ...then app quit asks for its shared budget.
   const second = env.source.stop('user', { deadlineMs: 20 });
   assert.equal(second, first, 'the same stop');
+  t.mock.timers.tick(20);
   await second;
   await env.source.released();
-  assert.ok(Date.now() - startedAt < 1_000, 'finished at the shorter deadline');
   assert.equal(env.host.control.killed, true);
   assert.deepEqual(env.dropped(), [['desktop', 1]]);
 });
 
-test('a later stop never lengthens the running deadline', async () => {
+test('a later stop never lengthens the running deadline', async (t) => {
   const env = build({ shutdownDeadlineMs: 60_000 });
   await env.source.start();
   env.host.control.stopHangs = true;
-  const startedAt = Date.now();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const first = env.source.stop('user', { deadlineMs: 20 });
   env.source.stop('user', { deadlineMs: 60_000 });
+  t.mock.timers.tick(20);
   await first;
-  assert.ok(Date.now() - startedAt < 1_000);
   assert.equal(env.host.control.killed, true);
 });
 
-test('the shared quit budget also cuts a host close already under way', async () => {
+test('the shared quit budget also cuts a host close already under way', async (t) => {
   const env = build({ shutdownDeadlineMs: 60_000 });
   await env.source.start();
   env.host.control.stopHangs = true;
-  const startedAt = Date.now();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const first = env.source.stop('viewer-left', { deadlineMs: 5_000 });
-  await tick();
-  await tick();
+  await new Promise((resolve) => setImmediate(resolve));
   env.source.stop('user', { deadlineMs: 20 });
+  t.mock.timers.tick(20);
   await first;
-  assert.ok(Date.now() - startedAt < 1_000);
   assert.equal(env.host.control.killed, true);
 });
 
-test('a host whose graceful stop hangs is killed at the stop deadline', async () => {
+test('a host whose graceful stop hangs is killed at the stop deadline', async (t) => {
   const env = build({ shutdownDeadlineMs: 60_000 });
   await env.source.start();
   env.host.control.stopHangs = true;
-  const startedAt = Date.now();
-  await env.source.stop('user', { deadlineMs: 30 });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const stopping = env.source.stop('user', { deadlineMs: 30 });
+  t.mock.timers.tick(30);
+  await stopping;
   await env.source.released();
-  assert.ok(Date.now() - startedAt < 1_000);
   assert.equal(env.host.control.killed, true);
 });
 

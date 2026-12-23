@@ -3630,7 +3630,7 @@ mod reconsider_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn preflight_cancellation_aborts_cold_acp_fallback_probe_immediately() {
         let wait = Arc::new(tokio::sync::Notify::new());
         let mut host = stub(fresh(), &["anthropic-oauth", "google"], &[]);

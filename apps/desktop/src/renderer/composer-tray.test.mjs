@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { followContentDigests } from './test-support/content-digests.mjs';
 
 const resizeObservers = new Set();
 const frames = new Map();
@@ -207,8 +208,10 @@ function attachDynamicTrayMetrics() {
   };
 }
 
+const digestsSettled = followContentDigests();
 const settleMicrotasks = async (rounds = 8) => {
   for (let i = 0; i < rounds; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+  await digestsSettled();
 };
 
 test('ComposerTray snaps without remounting on snapKey change, cancels in-flight WAAPI motion, and keeps animating otherwise', async (t) => {
@@ -879,6 +882,8 @@ test('ConversationComposerDock snaps the queue tray on promotion to settled or s
 });
 
 test('ComposerDock snaps the goal island closed and resyncs dockInset when goalSubmissionId retires a completed goal', async (t) => {
+  // An emptied island closes when its grace timer ends: it does not end here.
+  t.mock.method(window, 'setTimeout', () => 0);
   const host = document.createElement('div');
   document.body.append(host);
   const metrics = attachDynamicTrayMetrics();

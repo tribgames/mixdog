@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after, mock } from 'node:test';
 import React, { act } from 'react';
 import { installTestDom, toolModulesSource } from './test-support/test-dom.mjs';
+import { waitFor as waitUntil } from './test-support/wait-for.mjs';
 
 const { restore: restoreBootstrapDom } = installTestDom(null);
 after(restoreBootstrapDom);
@@ -38,12 +39,8 @@ const PAST_ANY_AUTO_OPEN_MS = 5_000;
 
 /** The dialog is lazy: its first import takes longer than a few ticks. */
 async function waitFor(find) {
-  for (let index = 0; index < 200; index += 1) {
-    const found = find();
-    if (found) return found;
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  }
-  return null;
+  await waitUntil(find);
+  return find();
 }
 
 function mount(t, { created, name = '', failedStatusReads = 0, failBodyRead = false }) {

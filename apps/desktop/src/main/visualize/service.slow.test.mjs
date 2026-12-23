@@ -849,7 +849,7 @@ test('closing never reports a browser-panel page as closed', async () => {
   }
 });
 
-test('rapid writes settle into one reload and one version, updated in place without a reveal', async () => {
+test('rapid writes settle into one reload and one version, updated in place without a reveal', async (t) => {
   const { root, cwd, cleanup } = workspace();
   const { deps, events, watched, prepared } = fakeDeps({
     versions: { directory: join(root, 'app-data', 'visualize-versions') },
@@ -870,11 +870,14 @@ test('rapid writes settle into one reload and one version, updated in place with
     const revisionBefore = latest().revision;
     const eventsBefore = events.length;
     const change = [...watched.entries()].find(([path]) => path.endsWith('index.html'))[1];
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     for (let write = 1; write <= 5; write += 1) {
       writeFileSync(page, `<h1>write ${write}</h1>`);
       change();
-      await new Promise((resolve) => setTimeout(resolve, 8));
+      t.mock.timers.tick(8);
     }
+    t.mock.timers.tick(40);
+    t.mock.timers.reset();
     await service.settled();
     assert.equal(prepared.length - preparedBefore, 1, 'one reload for the burst');
     assert.equal(latest().revision, revisionBefore + 1);
@@ -909,9 +912,7 @@ test('a tab whose folder is deleted and recreated shows a removed state, then re
   const site = join(cwd, 'site');
   const latest = () => events.filter((event) => event.state).at(-1).state.tabs[0];
   const until = async (done) => {
-    for (let waited = 0; waited < 3000 && !done(); waited += 20)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(done(), 'condition not reached in time');
+    while (!done()) await new Promise((resolve) => setTimeout(resolve, 20));
   };
   try {
     await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });

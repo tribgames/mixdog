@@ -147,6 +147,7 @@ mod unix_pty {
 
     struct Run {
         output: Arc<Mutex<Vec<u8>>>,
+        reader: thread::JoinHandle<()>,
         writer: Box<dyn std::io::Write + Send>,
         child: Box<dyn portable_pty::Child + Send + Sync>,
         master: Box<dyn portable_pty::MasterPty + Send>,
@@ -169,7 +170,7 @@ mod unix_pty {
         let writer = pair.master.take_writer().expect("writer");
         let output = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&output);
-        thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let mut buf = [0u8; 4096];
             // The read ends with an error or end of file when the program exits.
             while let Ok(n) = std::io::Read::read(&mut reader, &mut buf) {
@@ -179,7 +180,7 @@ mod unix_pty {
                 sink.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        Run { output, writer, child, master: pair.master }
+        Run { output, reader, writer, child, master: pair.master }
     }
 
     impl Run {
@@ -203,7 +204,9 @@ mod unix_pty {
             while Instant::now() < deadline {
                 if let Some(status) = self.child.try_wait().expect("try_wait") {
                     // The reader thread drains what the program wrote before it exited.
-                    thread::park_timeout(Duration::from_millis(200));
+                    while !self.reader.is_finished() && Instant::now() < deadline {
+                        thread::park_timeout(Duration::from_millis(10));
+                    }
                     return status.exit_code();
                 }
                 thread::park_timeout(Duration::from_millis(10));

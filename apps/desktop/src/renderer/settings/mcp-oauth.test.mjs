@@ -211,7 +211,7 @@ test('mcpErrorSummary words a refused connection without naming a provider', () 
   assert.equal(mcpErrorSummary('Something odd happened'), 'Something odd happened');
 });
 
-test('a sign-in required server connects through the login wait dialog and refreshes when done', async () => {
+test('a sign-in required server connects through the login wait dialog and refreshes when done', async (t) => {
   const calls = [];
   let refreshed = 0;
   const view = await mountMcp({
@@ -252,11 +252,13 @@ test('a sign-in required server connects through the login wait dialog and refre
       configurable: true,
       value: { writeText: async (text) => written.push(text) },
     });
+    holdTimers(t);
     await act(async () => {
       dialog.querySelector('[aria-label="Copy link"]').click();
     });
     assert.deepEqual(written, ['https://auth.test/x']);
     assert.ok(dialog.querySelector('[aria-label="Copied"]'), 'copy feedback');
+    t.mock.timers.reset();
     // The browser sign-in finishes: the core pushes the flow's completed status on its feed.
     await act(async () => feed.push('f1', { flowId: 'f1', state: 'complete' }));
     await waitFor(() => document.querySelector('.settings-oauth-dialog') === null);
@@ -322,7 +324,7 @@ test('a failed login shows its error in the wait dialog', async () => {
   }
 });
 
-test('after a lost feed the wait dialog follows the host until the actual sign-in completes', async () => {
+test('after a lost feed the wait dialog follows the host until the actual sign-in completes', async (t) => {
   let reads = 0;
   let refreshed = 0;
   const view = await mountMcp({
@@ -344,12 +346,14 @@ test('after a lost feed the wait dialog follows the host until the actual sign-i
   try {
     await openEditor('cloudflare');
     await act(async () => document.querySelector('.extensions-mcp-dialog .extensions-action').click());
+    holdTimers(t);
     await act(async () => feed.lose('recover'));
     const dialog = document.querySelector('.settings-oauth-dialog');
     assert.ok(dialog);
     assert.match(dialog.querySelector('.settings-oauth-wait').textContent, /Waiting…/);
     assert.equal(dialog.querySelector('.settings-oauth-host').textContent, 'auth.test');
-    await waitFor(() => document.querySelector('.settings-oauth-dialog') === null);
+    assert.equal(reads, 1, 'the status is read at once');
+    await act(async () => t.mock.timers.tick(500));
     assert.equal(document.querySelector('.settings-oauth-dialog'), null);
     assert.equal(refreshed, 1);
   } finally {
@@ -558,7 +562,7 @@ const awayVariants = {
 };
 
 for (const [variant, enter] of Object.entries(awayVariants)) {
-  test(`away from the host (${variant}) signs in on this device and pastes the final redirect back`, async () => {
+  test(`away from the host (${variant}) signs in on this device and pastes the final redirect back`, async (t) => {
     const { setRemoteHostOpenAccess } = await import('../remote-host-access.ts');
     const leave = enter();
     setRemoteHostOpenAccess(true);
@@ -617,6 +621,8 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
       );
       assert.ok(dialog.querySelector('[aria-label="Open again"]'));
       assert.doesNotMatch(dialog.textContent, /OAuth status could not be checked\./);
+      // The status it then reads every 500 ms is not read again while the timers are held.
+      holdTimers(t);
       await act(async () => feed.lose('f9'));
       assert.match(dialog.textContent, /OAuth status could not be checked\./);
       const paste = dialog.querySelector('form.settings-oauth-code input[name="code"]');
@@ -648,6 +654,7 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
       await act(async () => {
         document.querySelector('form.settings-oauth-code').requestSubmit();
       });
+      t.mock.timers.reset();
       await waitFor(() => calls.filter(([capability]) => capability === 'completeMcpOAuthLogin').length === 2);
       assert.deepEqual(calls.filter(([capability]) => capability === 'completeMcpOAuthLogin').at(-1), [
         'completeMcpOAuthLogin',
@@ -748,7 +755,14 @@ async function chooseHttp() {
   await act(async () => button.click());
 }
 
-test('the add dialog probes the URL, offers Connect for OAuth servers and saves before signing in', async () => {
+/** The page's timeouts wait for `t.mock.timers`. */
+function holdTimers(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+}
+
+test('the add dialog probes the URL, offers Connect for OAuth servers and saves before signing in', async (t) => {
   const calls = [];
   let closed = 0;
   const view = await mountMcp({
@@ -769,8 +783,11 @@ test('the add dialog probes the URL, offers Connect for OAuth servers and saves 
     await chooseHttp();
     document.querySelector('[name="mcp-name"]').value = 'cloudflare';
     const url = document.querySelector('[name="mcp-url"]');
+    holdTimers(t);
     await act(async () => setInput(url, 'https://mcp.cloudflare.com/mcp'));
     assert.equal(document.querySelector('[data-mcp-oauth-probe]'), null, 'waits for typing to stop');
+    await act(async () => t.mock.timers.tick(500));
+    t.mock.timers.reset();
     await waitFor(() => calls.length > 0 && document.querySelector('[data-mcp-oauth-probe]'));
     assert.deepEqual(calls[0], ['probeMcpServerAuth', [{ type: 'http', url: 'https://mcp.cloudflare.com/mcp' }]]);
     const card = document.querySelector('[data-mcp-oauth-probe]');
@@ -795,7 +812,7 @@ test('the add dialog probes the URL, offers Connect for OAuth servers and saves 
   }
 });
 
-test('leaving the URL field probes at once, and an unreachable server never blocks saving', async () => {
+test('leaving the URL field probes at once, and an unreachable server never blocks saving', async (t) => {
   const calls = [];
   const view = await mountMcp({
     servers: [],
@@ -810,11 +827,11 @@ test('leaving the URL field probes at once, and an unreachable server never bloc
     await chooseHttp();
     document.querySelector('[name="mcp-name"]').value = 'down';
     const url = document.querySelector('[name="mcp-url"]');
+    holdTimers(t);
     await act(async () => setInput(url, 'https://down.test/mcp'));
-    await act(async () => {
-      url.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }));
-      await sleep(30);
-    });
+    await act(async () => url.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })));
+    await act(async () => t.mock.timers.tick(1));
+    t.mock.timers.reset();
     assert.equal(calls.length, 1, 'probed without waiting out the typing delay');
     const dialog = document.querySelector('.extensions-mcp-dialog');
     assert.match(dialog.textContent, /Connection failed/);

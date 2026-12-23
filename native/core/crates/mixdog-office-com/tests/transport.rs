@@ -2,6 +2,9 @@
 //! the ported cases of `office-cleanup.test.mjs` and the transport cases of `office-runtime-com.test.mjs`.
 
 use std::ffi::OsString;
+use std::io::Read;
+use std::net::Ipv4Addr;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -26,6 +29,9 @@ fn scratch() -> PathBuf {
     dir
 }
 
+/// The grace of a test in which the host must be gone when the answer comes, however long it takes to end.
+const NO_LIMIT: u64 = u64::MAX;
+
 /// A transport whose hosts are the stand-in, started where the Rust host program would be (`<stand-in> office-com-host
 /// [--session] --data-dir <dir>`); `grace_ms` is how long it waits for a host it asked to end.
 fn office(grace_ms: u64) -> (OfficeCom, PathBuf) {
@@ -44,15 +50,19 @@ fn session_payload(session: &str, fake: Value) -> Value {
     json!({"session": session, "format": "pptx", "path": "deck.pptx", "fake": fake})
 }
 
-/// Polls `ready` for up to ten seconds.
+/// Polls `ready` with no limit of its own: nextest ends a test that hangs, and shows what it waited for.
 async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
-    for _ in 0..200 {
-        if ready() {
-            return;
-        }
+    eprintln!("waiting for: {what}");
+    while !ready() {
         mixdog_rt::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("never happened: {what}");
+}
+
+/// What keeps a host busy (`busy_while` this port): it goes on once the listener is dropped, by a failed test too.
+fn hold_host() -> (TcpListener, u16) {
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let port = held.local_addr().expect("address").port();
+    (held, port)
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -95,7 +105,8 @@ async fn a_one_shot_that_prints_no_json_fails_with_what_it_wrote() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_one_shot_timeout_sends_eof_and_reports_the_cleanup_pending_without_killing_the_host() {
     let (office, data) = office(200);
-    let reply = office.call(&json!({"action": "snapshot", "fake": {"busy_ms": 1500}}), within(100)).await;
+    let (held, port) = hold_host();
+    let reply = office.call(&json!({"action": "snapshot", "fake": {"busy_while": port}}), within(100)).await;
     assert_eq!(reply.value["ok"], json!(false));
     assert_eq!(reply.value["cancelled"], json!(false));
     assert_eq!(reply.value["operationMayHaveCompleted"], json!(true));
@@ -107,14 +118,14 @@ async fn a_one_shot_timeout_sends_eof_and_reports_the_cleanup_pending_without_ki
          Office cleanup is still pending; the host was not force-killed."
     );
     // The answer came while the host was still finishing; the host-exit signal settles when it is gone.
-    let exit = reply.host_exit.expect("a cancelled or timed-out answer carries the host's exit");
-    mixdog_rt::time::timeout(Duration::from_secs(10), exit.wait()).await.expect("the host ends by itself");
+    drop(held);
+    reply.host_exit.expect("a cancelled or timed-out answer carries the host's exit").wait().await;
     mixdog_testkit::remove_dir_all(&data);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_one_shot_drains_the_host_through_eof() {
-    let (office, data) = office(2_000);
+    let (office, data) = office(NO_LIMIT);
     let cancel = CancellationToken::new();
     cancel.cancel();
     let options = CallOptions { timeout: Duration::from_secs(30), cancel };
@@ -203,7 +214,8 @@ async fn a_cleanup_that_outlasts_the_grace_is_pending_and_the_host_is_left_alone
     let (office, data) = office(200);
     let opened = office.open_session(&session_payload("slow", json!({})), CallOptions::default()).await;
     assert_eq!(opened["ok"], json!(true));
-    let result = office.call(&json!({"session": "slow", "action": "export", "fake": {"busy_ms": 1500}}), within(100)).await.value;
+    let (held, port) = hold_host();
+    let result = office.call(&json!({"session": "slow", "action": "export", "fake": {"busy_while": port}}), within(100)).await.value;
     assert_eq!(result["ok"], json!(false));
     assert_eq!(result["cleanup"]["pending"], json!(true));
     assert_eq!(result["cleanup"]["hostExited"], json!(false));
@@ -214,6 +226,7 @@ async fn a_cleanup_that_outlasts_the_grace_is_pending_and_the_host_is_left_alone
     );
     // Nothing stopped the client: the host still holds its session until it ends on its own.
     assert!(office.session_identity("slow").is_some());
+    drop(held);
     eventually("the host ends after its call returns", || office.session_identity("slow").is_none()).await;
     mixdog_testkit::remove_dir_all(&data);
 }
@@ -262,14 +275,17 @@ async fn a_session_whose_application_is_gone_is_reaped_with_the_failure() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_that_does_not_exit_after_close_is_ended_and_the_result_says_so() {
     let (office, data) = office(2_000);
-    let slow_exit = json!({"on_eof": {"delay_ms": 3000}});
-    let opened = office.open_session(&session_payload("stuck", slow_exit), CallOptions::default()).await;
+    let (held, port) = hold_host();
+    let opened = office.open_session(&session_payload("stuck", json!({"on_eof": {"busy_while": port}})), CallOptions::default()).await;
     assert_eq!(opened["ok"], json!(true));
+    let (mut host, _) = held.accept().expect("the host's connection");
     let options = CloseOptions { close_timeout: Duration::from_millis(150), ..CloseOptions::default() };
     let closed = office.close_session("stuck", options).await;
     assert_eq!(closed["ok"], json!(true));
     assert_eq!(closed["forcedHostCleanup"], json!(true));
     assert!(office.session_identity("stuck").is_none());
+    // The connection lasts as long as the host does, and only being ended ends this host.
+    assert!(matches!(host.read(&mut [0; 1]), Ok(0) | Err(_)));
     mixdog_testkit::remove_dir_all(&data);
 }
 
@@ -283,13 +299,13 @@ async fn shutdown_gives_every_session_host_its_eof_without_killing_it() {
         let opened = office.open_session(&session_payload(id, json!({})), CallOptions::default()).await;
         assert_eq!(opened["ok"], json!(true));
     }
-    let waiting = {
-        let office = office.clone();
-        tokio::spawn(async move { office.call(&json!({"session": "a", "action": "export", "fake": {"hang": true}}), within(60_000)).await.value })
-    };
-    mixdog_rt::time::sleep(Duration::from_millis(300)).await;
-    mixdog_rt::time::timeout(Duration::from_secs(20), office.shutdown()).await.expect("shutdown returns");
-    let failure = waiting.await.expect("the call settles");
+    // Polled here once, which hands its line to the host: the shutdown finds the call waiting.
+    let hung = json!({"session": "a", "action": "export", "fake": {"hang": true}});
+    let mut waiting = std::pin::pin!(office.call(&hung, within(60_000)));
+    let started = std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await;
+    assert!(started, "the hung call is not answered");
+    office.shutdown().await;
+    let failure = waiting.await.value;
     assert_eq!(failure["ok"], json!(false));
     assert_eq!(failure["error"], json!("Microsoft Office session host exited with code 0"));
     assert!(office.session_identity("a").is_none());

@@ -224,19 +224,16 @@ async fn open_port() -> (TcpListener, u16) {
     (listener, port)
 }
 
+/// Waits with no limit of its own: nextest ends a test that hangs.
 async fn until(mut reached: impl FnMut() -> bool) {
-    for _ in 0..600 {
-        if reached() {
-            return;
-        }
+    while !reached() {
         sleep(Duration::from_millis(5)).await;
     }
-    panic!("condition not reached");
 }
 
 async fn state_is(tunnel: &SshTunnel, wanted: impl Fn(&TunnelState) -> bool) -> TunnelState {
     let mut state = tunnel.state();
-    let reached = timeout(Duration::from_secs(5), state.wait_for(|now| wanted(now))).await.expect("the state was not reached").expect("the tunnel ended");
+    let reached = state.wait_for(|now| wanted(now)).await.expect("the tunnel ended");
     let found = TunnelState::clone(&reached);
     found
 }

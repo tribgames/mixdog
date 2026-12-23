@@ -6,7 +6,7 @@ import { createBrowserSettle } from './settle.ts';
 import { BrowserNetworkLedger } from './network.ts';
 import { browserRenderCheckpoint } from './render-checkpoint.ts';
 
-function fixture(t, { confirmed } = {}) {
+function fixture(t, { confirmed, onWatch } = {}) {
   const dom = new JSDOM('<main>Initial</main>', { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   let loading = false;
@@ -25,6 +25,7 @@ function fixture(t, { confirmed } = {}) {
     evaluate: async (_guest, expression, signal) => {
       signal?.throwIfAborted();
       evaluations++;
+      if (evaluations === 1) onWatch?.();
       return dom.window.eval(expression);
     },
     renderCheckpoint: async (_guest, background, signal) => {
@@ -99,13 +100,15 @@ test('a sequence step with an unconfirmed checkpoint runs the quiet observation,
 });
 
 test('a route swapped without a load waits for the new view, and a url condition cannot cut it short', async (t) => {
-  const f = fixture(t);
   // history.pushState moved the address at once; the app renders the new
   // screen a moment later, and a url postcondition is already satisfied.
+  const f = fixture(t, {
+    onWatch: () =>
+      f.dom.window.setTimeout(() => {
+        f.dom.window.document.querySelector('main').textContent = 'Learn';
+      }, 0),
+  });
   f.setUrl('https://example.test/app/learn');
-  f.dom.window.setTimeout(() => {
-    f.dom.window.document.querySelector('main').textContent = 'Learn';
-  }, 30);
   await f.settle.settleAfterAction(f.guest, undefined, Promise.resolve(), {
     background: true,
     previousUrl: 'https://example.test/app',
@@ -115,14 +118,11 @@ test('a route swapped without a load waits for the new view, and a url condition
   // An address that did not move keeps the early exit, so ordinary gestures
   // are not slowed down by this.
   const quick = fixture(t);
-  quick.dom.window.setTimeout(() => {
-    quick.dom.window.document.querySelector('main').textContent = 'Late';
-  }, 30);
   await quick.settle.settleAfterAction(quick.guest, undefined, Promise.resolve(), {
     background: true,
     previousUrl: 'https://example.test/app',
   });
-  assert.equal(quick.dom.window.document.body.textContent, 'Initial');
+  assert.equal(quick.evaluations, 0, 'the DOM was not watched for quiet');
 });
 
 test('action settlement observes scheduled DOM work before returning', async (t) => {
@@ -223,7 +223,9 @@ test('a step that navigated its own document completes instead of failing its ch
   assert.equal((await closed.stepSettleResult(gone, undefined, true)).outcome, 'inconclusive');
 });
 
-test('reload settlement waits for replacement frames before its rendering checkpoint', async () => {
+test('reload settlement waits for replacement frames before its rendering checkpoint', async (t) => {
+  // The load bound never ends the wait: only the page's own event does.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let loading = true;
   let checkpoints = 0;
   const guest = Object.assign(new EventEmitter(), {

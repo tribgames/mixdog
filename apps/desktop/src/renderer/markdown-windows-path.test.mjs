@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 
+import { cpuMsOf } from './test-support/cpu-time.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { assertKept, heldLiveDocument, shownOf, viewOf } from './test-support/live-markdown-reveal.mjs';
 import { applyStreamFade, StreamFadeTimeline } from './markdown-stream-fade';
@@ -370,6 +371,8 @@ for (const [surface, relay] of [
 
 test('a link or image to a path keeps the text after it at every step of its stream', async (t) => {
   await preloadSyncMarkdownParser();
+  // No parse runs past its time budget, which would show a link as written until the worker answers.
+  t.mock.method(performance, 'now', () => 0);
   const { dom, root } = installTestDom(t, { rootId: 'root' });
   const host = dom.window.document.getElementById('root');
   const sources = [
@@ -437,7 +440,7 @@ test('a share path links the span it links in backticks, or none of it', () => {
   );
 });
 
-test('long lines read in time that grows with their length', () => {
+test('long lines read in time that grows with their length', async () => {
   const repeated = (unit) => (length) => unit.repeat(Math.ceil(length / unit.length));
   const lines = {
     'open TeX': repeated(raw`\( C:\a\.b `),
@@ -473,11 +476,14 @@ test('long lines read in time that grows with their length', () => {
   for (const [kind, line] of Object.entries(lines)) {
     for (const [name, run] of Object.entries(work)) {
       if (name === 'parse' && slowInTheParser.has(kind)) continue;
-      time(run, line(25_000));
-      const short = time(run, line(25_000));
-      const long = time(run, line(200_000));
+      const texts = [line(25_000), line(200_000)];
+      time(run, texts[0]);
+      let [short, long] = texts.map((text) => time(run, text));
       // Eight times the text: about 8 times the work when linear, 64 when each step reads the line again.
-      assert.ok(long < Math.max(short, 0.5) * 24, `${name}, ${kind}: ${short} ms, then ${long} ms`);
+      const linear = () => long < Math.max(short, 0.5) * 24;
+      // A busy machine stretches the long read's elapsed time: the CPU time decides then.
+      if (!linear()) [short, long] = [await cpuMsOf(() => run(texts[0])), await cpuMsOf(() => run(texts[1]))];
+      assert.ok(linear(), `${name}, ${kind}: ${short} ms, then ${long} ms`);
     }
   }
 });

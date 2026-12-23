@@ -65,6 +65,7 @@ async function setup(t: TestContext) {
     clientInfo: options.clientInfo,
     capabilities: { ...options.capabilities, sectionPatches: true },
     clock: { sleep: () => Promise.resolve() },
+    turn: { now: () => 0 },
     random: () => 0,
     onDiagnostic: (event, fields) => diagnostics.push([event, fields]),
   });

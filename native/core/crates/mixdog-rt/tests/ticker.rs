@@ -24,11 +24,24 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
+/// Holds the ticker inside a callback: nothing registered meanwhile fires before the returned sender is dropped.
+fn hold(ticker: &mixdog_rt::Ticker) -> mpsc::Sender<()> {
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let _ = ticker.register(Instant::now(), move || {
+        entered_tx.send(()).unwrap();
+        let _ = held.recv();
+    });
+    entered.recv().expect("the ticker runs the holding callback");
+    release
+}
+
 #[test]
 fn fires_in_deadline_order_at_or_after_the_deadline() {
     rt();
     let ticker = mixdog_rt::ticker();
     let (tx, rx) = mpsc::channel();
+    let held = hold(ticker);
     let start = Instant::now();
     // Registered out of order; the first registration is the latest.
     for (name, delay) in [("c", 90), ("a", 30), ("b", 60)] {
@@ -37,6 +50,7 @@ fn fires_in_deadline_order_at_or_after_the_deadline() {
             tx.send((name, start.elapsed())).unwrap();
         });
     }
+    drop(held);
     let got: Vec<_> = (0..3).map(|_| rx.recv().unwrap()).collect();
     assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), ["a", "b", "c"]);
     assert!(got[0].1 >= ms(30) && got[2].1 >= ms(90));
@@ -59,13 +73,16 @@ fn cancel_prevents_the_callback_and_reports_it() {
     let ticker = mixdog_rt::ticker();
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
-    let handle = ticker.register(Instant::now() + ms(40), move || {
+    let held = hold(ticker);
+    let at = Instant::now() + ms(40);
+    let handle = ticker.register(at, move || {
         h.fetch_add(1, SeqCst);
     });
     assert!(handle.cancel());
-    // Nothing ever sends on this channel, so the timeout is a pure 150 ms wait.
-    let (_keep, idle) = mpsc::channel::<()>();
-    assert!(idle.recv_timeout(ms(150)).is_err());
+    let (tx, later) = mpsc::channel();
+    let _ = ticker.register(at + ms(20), move || tx.send(()).unwrap());
+    drop(held);
+    later.recv().expect("a later deadline fires");
     assert_eq!(hits.load(SeqCst), 0);
 
     // Cancelling after it fired reports false.

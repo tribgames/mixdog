@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { pageAssets } from './test-support/page-assets.mjs';
-import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS, wheelUnderVirtualClock } from './test-support/virtual-clock.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS, wheelUnderVirtualClock } from './test-support/virtual-clock.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -394,7 +394,7 @@ async function openPage(t, { phone = false, touch = false } = {}) {
   await page.setContent(
     `<!doctype html><html ${phone ? 'data-mixdog-mobile-tabs' : ''}><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>`
   );
-  await page.evaluate(VIRTUAL_CLOCK);
+  await installVirtualClock(page);
   await installAssets(page, '#root { position: fixed; inset: 0; display: flex; container-type: size; }');
   return { page, errors };
 }

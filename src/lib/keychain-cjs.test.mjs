@@ -921,7 +921,7 @@ test('linux: prewarm is bounded as a whole (search + lookups) and a background r
       await keychain.prewarmSecrets();
       assert.equal(keychain.keychainStatus().state, 'locked');
       unlocked = true;
-      await new Promise((r) => setTimeout(r, 700));
+      while (!recovered) await new Promise((r) => setTimeout(r, 10));
       assert.equal(keychain.keychainStatus().state, 'ok');
       assert.equal(recovered, 1);
       assert.equal(keychain.getSecret('acct'), 's3cret');
@@ -974,12 +974,10 @@ test('linux: background retry never runs secret-tool (no unlock prompt) while th
     async (keychain) => {
       await keychain.prewarmSecrets();
       assert.equal(keychain.keychainStatus().state, 'locked');
-      await new Promise((r) => setTimeout(r, 500));
+      while (probeCalls < 3) await new Promise((r) => setTimeout(r, 10));
       assert.equal(secretToolCalls, 0, 'passive probing must not call secret-tool');
-      assert.ok(probeCalls >= 3, 'background probe keeps polling');
       locked = false;
-      await new Promise((r) => setTimeout(r, 500));
-      assert.equal(keychain.keychainStatus().state, 'ok');
+      while (keychain.keychainStatus().state !== 'ok') await new Promise((r) => setTimeout(r, 10));
       assert.equal(keychain.getSecret('acct'), 's3cret');
       // The keyring locking after a successful read is detected passively.
       locked = true;

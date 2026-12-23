@@ -25,6 +25,8 @@ const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
 const { setTimeFormat } = await import('./time-format-preference.ts');
 const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
 const { REVEAL_END_MS } = await import('./use-transcript-text-reveal.ts');
+const { preloadMarkdownBody } = await import('./markdown-body-loader.ts');
+await preloadMarkdownBody();
 
 const MINUTE = 60_000;
 const at = (day, hour, minute) => new Date(2026, 11, day, hour, minute).getTime();

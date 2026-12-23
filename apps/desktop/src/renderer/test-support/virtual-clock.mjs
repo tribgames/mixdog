@@ -1,6 +1,16 @@
 // Launch the browser with these args: each virtual frame runs in a real one, whose rate then only costs time.
 export const VIRTUAL_CLOCK_ARGS = ['--disable-frame-rate-limit'];
-// Install before the bundle under test: await page.evaluate(VIRTUAL_CLOCK);
+
+/** Install before the bundle under test. The document timeline is stopped first, for as long as the page lives: an
+ *  animation stands at its start however long the machine takes, until the clock moves it. */
+export async function installVirtualClock(page) {
+  const cdp = await page.createCDPSession();
+  await cdp.send('Animation.enable');
+  await cdp.send('Animation.setPlaybackRate', { playbackRate: 0 });
+  await page.evaluate(VIRTUAL_CLOCK);
+}
+
+/** The clock alone, without the stopped timeline: animations go on in real time too. */
 export const VIRTUAL_CLOCK = `
   (() => {
     const real = {
@@ -55,16 +65,21 @@ export const VIRTUAL_CLOCK = `
       runningCallbacks.delete(id);
     };
 
-    // A paused animation is set to the virtual time since it was first seen; a finished one is finished, so its end events fire.
+    // The virtual time each running animation started at. One the page holds (paused, or at rate 0) stands still, and
+    // starts from where it stands once let go; a finished one stays so.
     const started = new WeakMap();
+    const runningAnimations = () =>
+      document.getAnimations().filter((animation) => {
+        const runs = animation.playState === 'running' && animation.playbackRate !== 0;
+        if (!runs) started.delete(animation);
+        else if (!started.has(animation)) started.set(animation, now - (Number(animation.currentTime) || 0));
+        return runs;
+      });
+    // One that reaches its end is finished, so its end events fire.
     const stepAnimations = () => {
-      for (const animation of document.getAnimations()) {
-        if (!started.has(animation)) {
-          animation.pause();
-          started.set(animation, now - (Number(animation.currentTime) || 0));
-        }
-        const elapsed = now - started.get(animation);
+      for (const animation of runningAnimations()) {
         const end = animation.effect?.getComputedTiming().endTime;
+        const elapsed = now - started.get(animation);
         if (Number.isFinite(end) && elapsed >= end) animation.finish();
         else animation.currentTime = elapsed;
       }
@@ -93,7 +108,7 @@ export const VIRTUAL_CLOCK = `
       },
     };
 
-    // Frames go on while an animation still runs, so it is first seen (and so started) at the virtual time it began, not when a script next asks.
+    // Frames go on while an animation still runs, so it moves by the virtual time that passes, not when a script next asks.
     const animating = () =>
       document.getAnimations().some((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime) && animation.playState !== 'finished');
     // A harness asks it whether a fade or other motion still runs.
@@ -136,6 +151,7 @@ export const VIRTUAL_CLOCK = `
     };
     // Runs act among a real frame's callbacks, then lets that frame lay out and deliver its observers.
     // A page that is not on screen gets no frames: the timeout keeps the clock going (its observers then do not fire).
+    // One that is on screen gets its frame, however late.
     const realFrame = (act) =>
       new Promise((resolve) => {
         waits = 'a real frame';
@@ -148,10 +164,13 @@ export const VIRTUAL_CLOCK = `
           void channelTask().then(resolve);
         };
         real.raf(run);
-        real.setTimeout(() => {
-          if (!ran) missedFrames += 1;
+        const unlessShown = () => {
+          if (ran) return;
+          if (!document.hidden) return void real.setTimeout(unlessShown, 250);
+          missedFrames += 1;
           run();
-        }, 250);
+        };
+        real.setTimeout(unlessShown, 250);
       });
     // Only microtasks are awaited, so all of it runs within the real frame's callback.
     const stepFrame = async (frameAt) => {
@@ -189,6 +208,8 @@ export const VIRTUAL_CLOCK = `
         const frameAt = frameCallbacks.size || animating() ? nextFrameAt() : Infinity;
         if (frameAt !== Infinity && !(timer && timer.timer.at <= frameAt)) {
           await realFrame(() => stepFrame(frameAt));
+          // What the frame's layout started, it started at the frame's time.
+          if (now === frameAt) runningAnimations();
           eventsOwed = true;
           continue;
         }
@@ -222,8 +243,8 @@ export const VIRTUAL_CLOCK = `
 `;
 
 /** The reader's wheel turned over the transcript, through the browser's own input: its scroll takes real frames, so the
- *  virtual clock stands still until the scroll has ended. */
-export async function wheelUnderVirtualClock(page, deltaY) {
+ *  virtual clock stands still until the scroll has ended, and after it until released. */
+export async function wheelAndHoldClock(page, deltaY) {
   await page.evaluate(() => {
     window.virtualClock.hold();
     window.wheelScrolled = new Promise((resolve) =>
@@ -231,8 +252,11 @@ export async function wheelUnderVirtualClock(page, deltaY) {
     );
   });
   await page.mouse.wheel({ deltaY });
-  await page.evaluate(async () => {
-    await window.wheelScrolled;
-    window.virtualClock.release();
-  });
+  await page.evaluate(() => window.wheelScrolled.then(() => undefined));
+}
+
+/** The same wheel, the clock going on once its scroll has ended. */
+export async function wheelUnderVirtualClock(page, deltaY) {
+  await wheelAndHoldClock(page, deltaY);
+  await page.evaluate(() => window.virtualClock.release());
 }

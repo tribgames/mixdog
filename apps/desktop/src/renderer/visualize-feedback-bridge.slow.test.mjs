@@ -245,6 +245,8 @@ test('a gesture main saw in that pane queues one choice directly; a burst after 
 });
 
 test('without a gesture the panel asks: only a trusted click on its own button queues the choice', async (t) => {
+  let now = Math.ceil(performance.now());
+  t.mock.method(performance, 'now', () => now);
   const { host, fromPage } = await mount(t, false);
   // The user is typing in the composer; the page proposes on its own.
   await fromPage(choice);
@@ -262,7 +264,7 @@ test('without a gesture the panel asks: only a trusted click on its own button q
 
   // A paired remote client has no gesture source at all: same bar, same rule.
   window.mixdogDesktop.visualizeConsumeGesture = undefined;
-  await new Promise((resolve) => setTimeout(resolve, VISUALIZE_PROPOSAL_MIN_INTERVAL_MS));
+  now += VISUALIZE_PROPOSAL_MIN_INTERVAL_MS;
   await fromPage({ ...choice, group: 'theme', choice: 'dark', label: 'Dark' });
   assert.match(bar(host).textContent, /Choose Dark\?/);
   await userClick(buttons(host)[0]);
@@ -270,6 +272,8 @@ test('without a gesture the panel asks: only a trusted click on its own button q
 });
 
 test('a proposal flood updates the bar at most once per interval, and Cancel resets the page marks', async (t) => {
+  let now = Math.ceil(performance.now());
+  t.mock.method(performance, 'now', () => now);
   const { host, fromPage, toPage } = await mount(t, false);
   await fromPage(choice);
   const before = toPage.length;
@@ -281,7 +285,7 @@ test('a proposal flood updates the bar at most once per interval, and Cancel res
   );
 
   // Past the interval the latest proposal replaces the bar.
-  await new Promise((resolve) => setTimeout(resolve, VISUALIZE_PROPOSAL_MIN_INTERVAL_MS));
+  now += VISUALIZE_PROPOSAL_MIN_INTERVAL_MS;
   await fromPage({ ...choice, choice: 'a', label: 'One column' });
   assert.match(bar(host).textContent, /One column/);
   assert.equal(host.querySelectorAll('.visualize-choice-confirm').length, 1, 'one bar per pane');

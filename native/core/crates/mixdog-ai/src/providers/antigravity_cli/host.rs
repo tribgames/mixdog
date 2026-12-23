@@ -8425,7 +8425,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cache_keepalive_forks_prompts_cancels_on_first_signal_closes_and_resumes_cleanly() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::with_session_capabilities("sess-keepalive", true, true);
@@ -9398,7 +9398,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cache_keepalive_transport_death_resets_dead_session_for_fresh_next_turn() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -9783,7 +9783,7 @@ mod tests {
         pool.shutdown_all().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cache_keepalive_simultaneous_process_exit_and_preemption_resets_session() {
         let _ = mixdog_rt::testing::tokens();
 

@@ -48,17 +48,20 @@ enum Status {
     Running,
 }
 
+/// Where the stand-in keeps the arguments of the `stop` that stopped its server.
+const STOP_ASKED: &str = "stop-asked";
+
 /// A `pg_ctl` stand-in in `dir`: `status` does `status`; `stop` fails, saying the test's pg_ctl refuses to stop, unless the server is
-/// [`Status::Running`].
+/// [`Status::Running`], whose stop is kept in [`STOP_ASKED`].
 #[allow(clippy::disallowed_methods, reason = "test: writes the stand-in")]
 fn fake_pg_ctl(dir: &Path, status: Status) -> Option<(PathBuf, PathBuf)> {
     #[cfg(windows)]
     let path = {
         const REFUSE: &str = "echo the test's pg_ctl refuses to stop 1>&2\r\nexit /b 1";
         let (body, stop) = match status {
-            Status::Exit(code) => (format!("exit /b {code}"), REFUSE),
-            Status::Hang => ("set /p line=\r\nexit /b 3".to_owned(), REFUSE),
-            Status::Running => ("exit /b 0".to_owned(), "exit /b 0"),
+            Status::Exit(code) => (format!("exit /b {code}"), REFUSE.to_owned()),
+            Status::Hang => ("set /p line=\r\nexit /b 3".to_owned(), REFUSE.to_owned()),
+            Status::Running => ("exit /b 0".to_owned(), format!(">\"{}\" echo %*\r\nexit /b 0", dir.join(STOP_ASKED).display())),
         };
         let path = dir.join("pg_ctl.cmd");
         std::fs::write(&path, format!("@echo off\r\nif \"%1\"==\"status\" goto status\r\n{stop}\r\n:status\r\n{body}\r\n")).unwrap();
@@ -69,9 +72,9 @@ fn fake_pg_ctl(dir: &Path, status: Status) -> Option<(PathBuf, PathBuf)> {
         use std::os::unix::fs::PermissionsExt as _;
         const REFUSE: &str = "echo \"the test's pg_ctl refuses to stop\" >&2\nexit 1";
         let (body, stop) = match status {
-            Status::Exit(code) => (format!("exit {code}"), REFUSE),
-            Status::Hang => ("read line; exit 3".to_owned(), REFUSE),
-            Status::Running => ("exit 0".to_owned(), "exit 0"),
+            Status::Exit(code) => (format!("exit {code}"), REFUSE.to_owned()),
+            Status::Hang => ("read line; exit 3".to_owned(), REFUSE.to_owned()),
+            Status::Running => ("exit 0".to_owned(), format!("echo \"$@\" > '{}'\nexit 0", dir.join(STOP_ASKED).display())),
         };
         let path = dir.join("pg_ctl");
         std::fs::write(&path, format!("#!/bin/sh\nif [ \"$1\" = status ]; then {body}; fi\n{stop}\n")).unwrap();
@@ -240,9 +243,11 @@ fn the_clusters_step_shares_one_budget_and_names_the_step() {
     assert!(kept && !report.removed, "{shown}");
 }
 
-/// The run has one end, fixed when it starts: a step whose share reaches past it gets only what remains. The run starts with all but its kill
-/// grace and 5 s of its budget counted as spent; the clusters step's share is 600 s and its status hangs, yet the run returns by its end.
+/// The run has one end, fixed when it starts: a step whose share reaches past it gets only what remains. The run starts with all but 400 s of
+/// its budget counted as spent; the clusters step's share is 600 s, and its stop of a running cluster is told the seconds it has (`-t`): what
+/// remains of the run less the helper's kill grace, never the share's 595 s less the few this test has run (nextest ends it at 120 s).
 #[test]
+#[allow(clippy::disallowed_methods, reason = "test: reads what the stand-in was asked")]
 fn a_step_gets_no_more_than_what_remains_of_the_run() {
     const NAME: &str = "a_step_gets_no_more_than_what_remains_of_the_run";
     if child_side(current_thread(), |dir| async move {
@@ -252,22 +257,19 @@ fn a_step_gets_no_more_than_what_remains_of_the_run() {
     }
     let fake = tempfile::tempdir().unwrap();
     let budget = Budget { clusters: 600, ..AMPLE };
-    let remains = KILL_GRACE + Duration::from_secs(5);
+    let remains = Duration::from_secs(400);
     let lost = Duration::from_secs(budget.total()) - remains;
     let started = Instant::now();
-    let report = run_within(
-        &this(NAME),
-        Setup { budget, pg_ctl: fake_pg_ctl(fake.path(), Status::Hang), fault: None, lost, stuck_threads: false },
-        Duration::from_secs(60),
-    );
+    let report = run(&this(NAME), &Setup { budget, pg_ctl: fake_pg_ctl(fake.path(), Status::Running), fault: None, lost, stuck_threads: false });
     let took = started.elapsed();
     let shown = report.to_string();
     clean(&report);
-    assert!(took <= remains + Duration::from_secs(1), "the run took {took:?}, past what remained of it ({remains:?}): {shown}");
-    assert!(
-        report.failures.iter().any(|failure| failure.contains("pg_ctl status") && failure.contains("did not end by its step's deadline and was killed")),
-        "{shown}"
-    );
+    let asked = std::fs::read_to_string(fake.path().join(STOP_ASKED)).unwrap_or_else(|error| panic!("no stop was asked for ({error}): {shown}"));
+    let seconds = asked.split_whitespace().skip_while(|word| *word != "-t").nth(1).and_then(|word| word.parse().ok()).map(Duration::from_secs);
+    let given = seconds.unwrap_or_else(|| panic!("no time in the stop: {asked:?}"));
+    let most = remains - KILL_GRACE;
+    assert!(given <= most, "the step was given {given:?}, past what remained of the run ({most:?}): {shown}");
+    assert!(given + took + Duration::from_secs(1) >= most, "the step was given {given:?} of the {most:?} that remained {took:?} before: {shown}");
 }
 
 /// A child that cannot be put in its tree, and whose kill does nothing, is reported by the ending step and not waited for again: the run returns at

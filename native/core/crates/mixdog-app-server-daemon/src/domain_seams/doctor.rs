@@ -828,22 +828,28 @@ mod tests {
     }
     #[cfg(windows)]
     #[allow(clippy::disallowed_types, reason = "a test asks for the file unshared to learn that the script's handle closed")]
-    fn wait_until_unlocked_within(held: &Path, limit: std::time::Duration) -> std::io::Result<()> {
+    fn unlocked(held: &Path) -> std::io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(held).map(drop)
+    }
+
+    #[cfg(windows)]
+    fn wait_until_unlocked_within(held: &Path, limit: std::time::Duration) -> std::io::Result<()> {
         let deadline = std::time::Instant::now() + limit;
         loop {
-            match std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(held) {
-                Ok(_) => return Ok(()),
+            match unlocked(held) {
                 Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Err(error) => return Err(error),
+                settled => return settled,
             }
         }
     }
 
+    /// Waits until the script's handle on `held` has closed.
     #[cfg(windows)]
     fn wait_until_unlocked(held: &Path) {
-        wait_until_unlocked_within(held, std::time::Duration::from_secs(10))
-            .unwrap_or_else(|error| panic!("the script's handle on {} never closed: {error}", held.display()));
+        while unlocked(held).is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]
@@ -865,28 +871,46 @@ mod tests {
         Ok(())
     }
 
-    /// A hung interpreter is killed when the check ends: the probe returns at the cancel, and the child never gets to its marker.
+    /// A hung interpreter is killed when the check ends: the probe returns at the cancel, and the child never gets to its marker. The
+    /// interpreter hangs for as long as `hold` exists, which is removed once the probe has returned: one left running writes the marker.
     #[test]
     fn a_hung_interpreter_is_killed_when_the_check_ends() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("survived");
         let ready = dir.path().join("ready");
+        let hold = dir.path().join("hold");
+        std::fs::write(&hold, "").unwrap();
         #[cfg(windows)]
         let held = dir.path().join("held");
         #[cfg(windows)]
         let (name, body) = (
             "node.cmd",
             format!(
-                "@echo off\r\n(\r\necho started> \"{}\"\r\nping -n 3 127.0.0.1 >nul\r\necho x> \"{}\"\r\n) 9>\"{}\"\r\n",
+                concat!(
+                    "@echo off\r\ncall :body 9>\"{}\"\r\nexit /b\r\n",
+                    ":body\r\necho started> \"{}\"\r\n:wait\r\nif not exist \"{}\" goto done\r\n",
+                    "ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:done\r\necho x> \"{}\"\r\nexit /b\r\n",
+                ),
+                held.display(),
                 ready.display(),
-                marker.display(),
-                held.display()
+                hold.display(),
+                marker.display()
             ),
         );
         #[cfg(unix)]
         let (name, body) = {
             let tmp = dir.path().join("ready.tmp");
-            ("node", format!("#!/bin/sh\necho $$ > '{}'\nmv '{}' '{}'\nsleep 2\ntouch '{}'\n", tmp.display(), tmp.display(), ready.display(), marker.display()))
+            (
+                "node",
+                format!(
+                    "#!/bin/sh\necho $$ > '{}'\nmv '{}' '{}'\nwhile [ -e '{}' ]; do sleep 0.05; done\ntouch '{}'\n",
+                    tmp.display(),
+                    tmp.display(),
+                    ready.display(),
+                    hold.display(),
+                    marker.display()
+                ),
+            )
         };
         let program = dir.path().join(name);
         std::fs::write(&program, body).unwrap();
@@ -899,8 +923,7 @@ mod tests {
         let done_check = done.clone();
         let ready_check = ready.clone();
         let canceller = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !done_check.load(std::sync::atomic::Ordering::Acquire) && !ready_check.exists() && std::time::Instant::now() < deadline {
+            while !done_check.load(std::sync::atomic::Ordering::Acquire) && !ready_check.exists() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             #[cfg(unix)]
@@ -921,23 +944,21 @@ mod tests {
                 identity
             }
         });
-        let started = std::time::Instant::now();
         assert_eq!(probe_version(&runtime, &cancel), None);
+        assert!(cancel.is_cancelled(), "the probe ended before its check did");
         done.store(true, std::sync::atomic::Ordering::Release);
-        assert!(started.elapsed() < std::time::Duration::from_secs(3), "the probe outlived its check");
+        let canceller = canceller.join().unwrap();
+        assert!(ready.exists(), "the interpreter never started before cancel");
+        // One that still runs goes on to its marker now, and ends.
+        std::fs::remove_file(&hold).unwrap();
         #[cfg(windows)]
         {
-            canceller.join().unwrap();
-            assert!(ready.exists(), "the interpreter never started before cancel");
+            let () = canceller;
             wait_until_unlocked(&held);
         }
         #[cfg(unix)]
-        {
-            let identity = canceller.join().unwrap();
-            assert!(ready.exists(), "the interpreter never started before cancel");
-            if let Some(identity) = identity {
-                crate::verdict::wait_for_exit(identity).expect("wait for process exit");
-            }
+        if let Some(identity) = canceller {
+            crate::verdict::wait_for_exit(identity).expect("wait for process exit");
         }
         assert!(!marker.exists(), "the interpreter kept running after the check ended");
     }

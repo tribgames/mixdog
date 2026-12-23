@@ -2516,12 +2516,7 @@ mod spawn_cancellable_tests {
         tokio::task::spawn_blocking(crate::testing::wait_answer_window_entered).await.unwrap();
 
         // Wait until process A has exited while spawn_a is still parked before answering.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if manager.info(&handle).is_ok_and(|info| info.exit.is_some()) {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "process A did not exit in time");
+        while !manager.info(&handle).is_ok_and(|info| info.exit.is_some()) {
             mixdog_rt::time::sleep(Duration::from_millis(15)).await;
         }
 

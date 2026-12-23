@@ -405,10 +405,7 @@ async fn link_log_refused_upgrade_leaves_a_structured_line_with_its_reason_and_n
     // Two refusals back to back: each socket writes its own line (its own id and reason), when it is dropped.
     assert!(dial(listener.local_addr(), Dial::default()).await.is_err());
     assert!(dial(listener.local_addr(), Dial { token: Some("not-the-token"), ..Dial::default() }).await.is_err());
-    for _ in 0..200 {
-        if lines.lock().unwrap().len() >= 2 {
-            break;
-        }
+    while lines.lock().unwrap().len() < 2 {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let lines = lines.lock().unwrap();

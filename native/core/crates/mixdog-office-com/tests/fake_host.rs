@@ -1,13 +1,15 @@
 //! The `fake` object of a payload asks for what the host does besides answering:
 //!
-//! - `busy_ms`: works that long before answering, without reading further input (a COM call in flight);
+//! - `busy_while`: works while the listener of this loopback port is open before answering, without reading further input (a COM
+//!   call in flight);
 //! - `hang`: never answers this request;
 //! - `late_identity`: announces its application (session, ownership, pid) in a message that has no `requestId`
 //!   before it answers;
 //! - `rpc_gone`: from then on `close_session` fails as it does when the application's RPC server is gone;
 //! - `crash`: writes `stderr` and exits with code 3 at once;
 //! - `stderr`: text written to stderr when the request arrives;
-//! - `on_eof`: `{delay_ms, stderr, exit_code}`, kept until EOF: how the host ends when its stdin closes;
+//! - `on_eof`: `{busy_while, stderr, exit_code}`, kept until EOF: how the host ends when its stdin closes (its connection to the
+//!   `busy_while` port is made at once and ends with the host);
 //! - `exit_code` (one-shot): the exit code;
 //! - `print` (one-shot): this text is the whole stdout instead of the answer.
 //!
@@ -17,16 +19,23 @@
 use std::io::BufRead;
 use std::io::Read;
 use std::io::Write;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::net::Ipv4Addr;
+use std::net::TcpStream;
 
 use serde_json::Value;
 use serde_json::json;
 
-/// Waits without `std::thread::sleep`: a channel nothing sends on, timing out.
-fn pause(millis: u64) {
-    let (_keep, never) = mpsc::channel::<()>();
-    let _ = never.recv_timeout(Duration::from_millis(millis));
+/// The connection `busy_while` asks for: none when the test has closed its listener already.
+fn busy_connection(asked: &Value) -> Option<TcpStream> {
+    let port = u16::try_from(asked["busy_while"].as_u64()?).ok()?;
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()
+}
+
+/// Waits for the test to let the host go, which the end of the test's process does too.
+fn work_until_released(connection: Option<TcpStream>) {
+    if let Some(mut connection) = connection {
+        let _ = connection.read(&mut [0; 1]);
+    }
 }
 
 fn say(line: &Value) {
@@ -45,15 +54,11 @@ fn argv() -> Vec<String> {
     std::env::args().skip(1).collect()
 }
 
-fn fake_u64(payload: &Value, key: &str) -> u64 {
-    payload["fake"][key].as_u64().unwrap_or(0)
-}
-
 fn one_shot() {
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
     let payload: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({"unparsed": raw}));
-    pause(fake_u64(&payload, "busy_ms"));
+    work_until_released(busy_connection(&payload["fake"]));
     if let Some(text) = payload["fake"]["stderr"].as_str() {
         complain(text);
     }
@@ -74,6 +79,7 @@ fn one_shot() {
 
 fn session() {
     let mut on_eof = Value::Null;
+    let mut busy_at_eof = None;
     let mut rpc_gone = false;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -92,9 +98,10 @@ fn session() {
         }
         if !request["fake"]["on_eof"].is_null() {
             on_eof = request["fake"]["on_eof"].clone();
+            busy_at_eof = busy_connection(&on_eof);
         }
         rpc_gone |= request["fake"]["rpc_gone"] == json!(true);
-        pause(fake_u64(&request, "busy_ms"));
+        work_until_released(busy_connection(&request["fake"]));
         if request["fake"]["late_identity"] == json!(true) {
             say(&json!({"session": session, "ok": true, "ownership": "owned", "ownsApplication": true, "appPid": 101}));
         }
@@ -117,7 +124,7 @@ fn session() {
         say(&answer);
     }
     // EOF: the host's own `finally`.
-    pause(on_eof["delay_ms"].as_u64().unwrap_or(0));
+    work_until_released(busy_at_eof);
     if let Some(text) = on_eof["stderr"].as_str() {
         complain(text);
     }

@@ -720,7 +720,7 @@ mod discovery_publication_tests {
                 if std::thread::current().id() != caller
                     && let Some(gate) = release_rx.lock().unwrap().take()
                 {
-                    let _ = gate.recv_timeout(std::time::Duration::from_secs(2));
+                    let _ = gate.recv();
                 }
                 let phase = serde_json::to_value(document.core.state).unwrap().as_str().unwrap().to_owned();
                 written.lock().unwrap().push((std::thread::current().id(), phase));

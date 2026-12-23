@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -15,6 +17,26 @@ const project = () => {
   return root;
 };
 const service = (render, timeoutMs) => createFileSnapshotService({ confine: projectEntryPathIn, render, timeoutMs });
+
+/** Resolves once every capture asked for so far has looked at its file, and so has its place in the queue. */
+function queuedCaptures(t) {
+  const { stat } = fsPromises;
+  const looks = [];
+  const mocked = t.mock.method(fsPromises, 'stat', (...args) => {
+    const look = stat(...args);
+    looks.push(look);
+    return look;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return async () => {
+    await Promise.all(looks);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+}
 
 test('paths outside the project and other file types are refused before anything renders', async () => {
   const root = project();
@@ -140,7 +162,8 @@ test('a long conversation asking for many files at once gets every picture', asy
   );
 });
 
-test('a picture nobody waits for any more leaves the queue, or stops; one somebody else waits for is drawn', async () => {
+test('a picture nobody waits for any more leaves the queue, or stops; one somebody else waits for is drawn', async (t) => {
+  const queued = queuedCaptures(t);
   const root = project();
   for (const name of ['running', 'left', 'shared']) writeFileSync(join(root, `${name}.html`), name);
   const drawn = [];
@@ -162,8 +185,7 @@ test('a picture nobody waits for any more leaves the queue, or stops; one somebo
   const left = assert.rejects(ask('left', window.signal), /cancelled/);
   const gone = assert.rejects(ask('shared', window.signal), /cancelled/);
   const shared = ask('shared', new AbortController().signal);
-  // Every file is read, so each has its place in the queue.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await queued();
   window.abort();
   await Promise.all([running, left, gone]);
   assert.equal((await shared).dataUrl, 'data:image/png;base64,shared.html');
@@ -173,7 +195,8 @@ test('a picture nobody waits for any more leaves the queue, or stops; one somebo
   assert.equal((await ask('left')).dataUrl, 'data:image/png;base64,left.html');
 });
 
-test('the card asked for last is pictured first', async () => {
+test('the card asked for last is pictured first', async (t) => {
+  const queued = queuedCaptures(t);
   const root = project();
   const drawn = [];
   let release;
@@ -191,7 +214,7 @@ test('the card asked for last is pictured first', async () => {
     writeFileSync(join(root, name), name);
     asked.push(snapshots.capture(root, name));
     await beginning;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await queued();
   }
   release();
   await Promise.all(asked);

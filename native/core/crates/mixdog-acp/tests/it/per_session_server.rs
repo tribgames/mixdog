@@ -1550,7 +1550,8 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         let pid_dir = tempfile::tempdir().expect("hang pid dir");
         let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
         let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str), ("FAKE_AGENT_ORPHAN_HELPER", "hang")]);
-        let grace = Duration::from_secs(5);
+        // As long as a step of the test may take in real time, so only `pass` below brings the grace to its end.
+        let grace = BUDGET;
         world.agents.set_server_grace(grace);
         let b = ThreadId::from("sess_orphan_hang");
         assert!(world.answer_in(&b, &world.folder("hang"), "whoami").await.starts_with("session=sess-1 "));

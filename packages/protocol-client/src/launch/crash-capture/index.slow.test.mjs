@@ -293,7 +293,7 @@ async function runDetachedLauncher(fixture, entry, gate) {
   launcher.stderr.on('data', (chunk) => {
     stderr += chunk;
   });
-  const [launcherCode] = await within(once(launcher, 'exit'), 30_000, 'the detached launcher to exit');
+  const [launcherCode] = await within(once(launcher, 'close'), 30_000, 'the detached launcher to exit');
   assert.equal(launcherCode, 0, `launcher exited cleanly: ${stderr}`);
   const handoff = JSON.parse(stdout.trim().split('\n').pop() || '{}');
   return { handoff, stdout, stderr };

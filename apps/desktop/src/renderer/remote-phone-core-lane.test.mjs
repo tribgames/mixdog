@@ -28,7 +28,7 @@ async function accepted(net, serve) {
 }
 
 /** A client of the library whose core answers every request with `serve(request, conn)`; `redial()` ends its connection and
- *  serves the one it opens next. */
+ *  serves the one it opens next. Its folds never spend their turn's time, so all of one is done before `settled()` ends. */
 async function realClient(serve) {
   const net = new MockNetwork();
   const connecting = connect({
@@ -39,6 +39,7 @@ async function realClient(serve) {
     threadReducer: sessionReducer,
     clock: { sleep: () => Promise.resolve() },
     random: () => 0,
+    turn: { now: () => 0 },
   });
   let conn = await accepted(net, serve);
   const client = await connecting;

@@ -132,11 +132,6 @@ mod contained {
     }
 
     fn exited_root_with_member(id: u64) -> (Arc<Manager>, Arc<ManagedProcess>, Member) {
-        exited_root_with(id, "60")
-    }
-
-    /// `pings`: the member's lifetime in seconds, roughly.
-    fn exited_root_with(id: u64, pings: &str) -> (Arc<Manager>, Arc<ManagedProcess>, Member) {
         let request: SpawnRequest = serde_json::from_value(json!({
             "id": id,
             "program": "ping",
@@ -152,7 +147,7 @@ mod contained {
             winspawn::Join::BeforeRun,
             &winspawn::Spawn {
                 program: &program,
-                command_line: &format!("{program} -n {pings} 127.0.0.1"),
+                command_line: &format!("{program} -n 60 127.0.0.1"),
                 cwd: None,
                 env: None,
                 stdio: winspawn::Stdio::Handles { stdin: None, stdout: None, stderr: None },
@@ -225,12 +220,10 @@ mod contained {
     }
 
     // The job counts a process out as it exits; its handle is signalled a
-    // moment later.
+    // moment later. The job's kill ends its members with 137, ping's own end
+    // is 0.
     fn exits(member: &mut Member) -> bool {
-        (0..100).any(|_| {
-            thread::sleep(Duration::from_millis(10));
-            member.0.try_wait().unwrap().is_some()
-        })
+        member.0.wait().unwrap().code() == Some(137)
     }
 
     /// Whether the registry lets request `id` go within 10 s.
@@ -291,13 +284,13 @@ mod contained {
 
     #[test]
     fn kept_survivors_that_exit_on_their_own_are_reported_empty() {
-        // About a second: past the settle window, well inside the watch.
-        let (manager, managed, mut member) = exited_root_with(46, "2");
+        let (manager, managed, member) = exited_root_with_member(46);
         settle_tree(&managed, &manager, true);
         assert_eq!(tree(&managed), Tree::Preserved);
         report(&manager, &managed);
+        member.0.terminate(0).unwrap();
         assert!(becomes(&managed, Tree::Empty), "{:?}", tree(&managed));
-        assert!(exits(&mut member));
+        assert_eq!(member.0.wait().unwrap().code(), Some(0), "the job's kill did not end it");
         assert!(deregistered(&manager, 46));
     }
 

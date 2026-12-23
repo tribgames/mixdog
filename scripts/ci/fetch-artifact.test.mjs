@@ -85,27 +85,64 @@ test('a block that breaks off is fetched again, from a new address', async (t) =
 });
 
 test('a silent connection is given up, before the headers or between chunks, and a slow one is not', { timeout: 30_000 }, async (t) => {
+  const stall = 1000;
+  // The silence limits run on a clock the test moves.
+  const limits = new Set();
+  const { setTimeout: arm, clearTimeout: disarm } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (run, ms, ...rest) => {
+    if (ms !== stall) return arm(run, ms, ...rest);
+    const limit = {
+      left: ms,
+      heard: 0,
+      run,
+      refresh() {
+        limit.left = ms;
+        limit.heard += 1;
+      },
+    };
+    limits.add(limit);
+    return limit;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (timer) => limits.delete(timer) || disarm(timer));
+  const pass = (ms) => {
+    for (const limit of [...limits]) {
+      limit.left -= ms;
+      if (limit.left > 0) continue;
+      limits.delete(limit);
+      limit.run();
+    }
+  };
+  const until = async (ready) => {
+    while (!ready()) await new Promise((resolve) => setImmediate(resolve));
+  };
+
   const asked = { 3: [], 5: [], 7: [] };
-  const { run, file } = await fetched(t, {
-    stall: 1000,
+  let slow;
+  const { run, file, seen } = await fetched(t, {
+    stall,
     blob: ({ from, address, response }) => {
       const requests = asked[from / BLOCK];
       if (!requests || requests.push(address) > 1) return false;
       if (from === 5 * BLOCK) return true;
       response.writeHead(206, { 'content-length': BLOCK });
       if (from === 3 * BLOCK) return response.write(bytes.subarray(from, from + 10)) || true;
-      // 1.5 s in all, 0.25 s between two chunks
-      let at = from;
-      const send = () => {
-        response.write(bytes.subarray(at, at + 200));
-        at += 200;
-        if (at < from + BLOCK) setTimeout(send, 250);
-        else setTimeout(() => response.end(), 250);
-      };
-      setTimeout(send, 250);
+      slow = response;
       return true;
     },
   });
+  const heard = (open) => open.reduce((sum, limit) => sum + limit.heard, 0);
+  // Every other block is in, and block 3 was heard twice: its headers and its only chunk.
+  await until(() => seen.ranges.length === 11 && limits.size === 3 && heard([...limits]) === 2);
+  const open = [...limits];
+  // 1.5 s in all, 0.25 s between two chunks
+  for (let sent = 0; sent < 5; sent += 1) {
+    pass(250);
+    const at = 7 * BLOCK + sent * 200;
+    slow.write(bytes.subarray(at, at + 200));
+    await until(() => heard(open) >= 4 + sent);
+  }
+  pass(250);
+  slow.end();
   await run;
   assert.ok(readFileSync(file).equals(bytes));
   for (const block of [3, 5]) {

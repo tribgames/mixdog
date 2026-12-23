@@ -7,7 +7,7 @@ import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
 import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
-import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
 
 const entry = fileURLToPath(new URL('./session-switch-harness.jsx', import.meta.url));
 const assets = {
@@ -132,7 +132,7 @@ export async function openSwitchPage(
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto('http://mixdog.test/');
   if (phone) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
-  if (virtualTime) await page.evaluate(VIRTUAL_CLOCK);
+  if (virtualTime) await installVirtualClock(page);
   await onPage(installAssets(page, phoneApp ? readFileSync(PHONE_SHEET, 'utf8') : ''));
   if (phoneApp) await page.evaluate(() => window.rig.phoneViewport());
   await onPage(page.waitForSelector('.pane-cell', { timeout: 10_000 })).catch((error) => {

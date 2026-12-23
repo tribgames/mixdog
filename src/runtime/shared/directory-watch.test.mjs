@@ -43,15 +43,7 @@ test('a parent watch lost and later reopened follows its child again: the child 
   heard.length = 0;
   renameSync(child, join(ancestor, 'moved'));
   mkdirSync(child);
-  await new Promise((resolve, reject) => {
-    const deadline = Date.now() + 3_000;
-    const check = () => {
-      if (heard.length > 0 && childWatches() > before) resolve();
-      else if (Date.now() > deadline) reject(new Error('the replacement went unheard'));
-      else setTimeout(check, 10);
-    };
-    check();
-  });
+  while (heard.length === 0 || childWatches() <= before) await new Promise((resolve) => setTimeout(resolve, 10));
 });
 
 test('a subscription made while recovery ends a vanished child is backed by a live watch, and hears its directory', async (t) => {
@@ -88,15 +80,7 @@ test('a subscription made while recovery ends a vanished child is backed by a li
   assert.equal(subscription.trusted, parentWatches() === 1, 'trusted exactly while one live watch backs it');
   assert.equal(parentWatches(), 1, 'the watch it was given stays open');
   writeFileSync(join(parent, 'probe.txt'), 'x');
-  await new Promise((resolve, reject) => {
-    const deadline = Date.now() + 3_000;
-    const check = () => {
-      if (heard.includes('probe.txt')) resolve();
-      else if (Date.now() > deadline) reject(new Error('the change went unheard'));
-      else setTimeout(check, 10);
-    };
-    check();
-  });
+  while (!heard.includes('probe.txt')) await new Promise((resolve) => setTimeout(resolve, 10));
 });
 
 test('a watched directory deleted under its watch ends it at once instead of reporting itself without pause', {
@@ -114,13 +98,10 @@ test('a watched directory deleted under its watch ends it at once instead of rep
       listener(...args);
     })
   );
-  const lost = Promise.withResolvers();
-  watchDirectory(dir, ['record.json'], { onEvent: () => {}, onLost: lost.resolve });
+  let error;
+  watchDirectory(dir, ['record.json'], { onEvent: () => {}, onLost: (reason) => (error = reason) });
   rmSync(dir, { recursive: true });
-  const error = await Promise.race([
-    lost.promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('the watch never ended')), 2_000)),
-  ]);
+  while (!error) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(error.code, 'ENOENT');
   const ended = raw;
   await new Promise((resolve) => setTimeout(resolve, 200));

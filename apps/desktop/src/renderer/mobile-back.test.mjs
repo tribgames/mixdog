@@ -22,7 +22,7 @@ const { SurfaceActiveContext } = await import('./surface-activity.ts');
  *  delivers (plus any follow-up history.forward()/go() veto restoration), one
  *  more tick so the module's own listener runs first. */
 function afterPopState(trigger) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const targetHistory = dom.window.history;
     const originalForward = targetHistory.forward;
     const originalGo = targetHistory.go;
@@ -39,17 +39,12 @@ function afterPopState(trigger) {
       };
     }
     const cleanup = () => {
-      clearTimeout(timer);
       dom.window.removeEventListener('popstate', onPop);
       targetHistory.forward = originalForward;
       if (typeof originalGo === 'function') {
         targetHistory.go = originalGo;
       }
     };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('popstate never arrived'));
-    }, 2_000);
     function onPop() {
       pending -= 1;
       if (pending <= 0) {
@@ -85,14 +80,9 @@ function quietWindow(trigger) {
 /** Wait until popstate settles on the expected pathname (used when a disarmed
  *  sentinel forwards a real browser Back one step to the prior page). */
 function waitForPath(pathname, trigger) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      dom.window.removeEventListener('popstate', onPop);
-      reject(new Error(`expected pathname ${pathname}, got ${dom.window.location.pathname}`));
-    }, 2_000);
+  return new Promise((resolve) => {
     function onPop() {
       if (dom.window.location.pathname === pathname) {
-        clearTimeout(timer);
         dom.window.removeEventListener('popstate', onPop);
         setTimeout(resolve, 0);
       }

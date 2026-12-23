@@ -91,6 +91,7 @@ use super::seams::RunOutcome;
 use super::seams::ThreadStore;
 use super::testing::Rig;
 use super::testing::Script;
+use super::testing::awaiting;
 use super::tests::caught_up;
 use super::tests::idle;
 use super::tests::request;
@@ -425,9 +426,7 @@ impl UndoTestEnv {
 }
 
 async fn wait_until(mut cond: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !cond() {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for condition");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -930,7 +929,7 @@ async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
         ))
         .await
         .expect("start running turn");
-    let running_turn_id = mixdog_rt::time::timeout(Duration::from_secs(5), turn_started_rx).await.expect("turn 2 started").unwrap();
+    let running_turn_id = awaiting(|| "turn 2 started".to_owned(), turn_started_rx).await.unwrap();
 
     // Launch a background agent job owned by turn 2 that waits on an explicit release gate after seeing cancel.
     let (job_started_tx, job_started_rx) = oneshot::channel::<()>();
@@ -963,7 +962,7 @@ async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
         .await
         .expect("bg job admitted");
     let job_id = job.task_id().to_owned();
-    mixdog_rt::time::timeout(Duration::from_secs(5), job_started_rx).await.expect("bg job started").unwrap();
+    awaiting(|| "bg job started".to_owned(), job_started_rx).await.unwrap();
 
     // Preview while turn 2 and its background job are running.
     let preview = env.preview(&handle, "sub-2").await;
@@ -993,7 +992,7 @@ async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
     });
 
     // Wait until the bg job has observed cancel; undo must still be blocked awaiting real exit.
-    mixdog_rt::time::timeout(Duration::from_secs(5), job_cancel_seen_rx).await.expect("job saw cancel").unwrap();
+    awaiting(|| "job saw cancel".to_owned(), job_cancel_seen_rx).await.unwrap();
     assert!(!exec_task.is_finished(), "undo must NOT commit before the background job actually exits");
 
     // While undo is mid-flight, new turns / rewind / clear must be refused with `undoPending`.
@@ -1218,7 +1217,7 @@ async fn undo_crash_at_each_phase_boundary_recovers_consistently_on_restart() {
             ))
             .await
             .expect("start running turn 3");
-        mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("turn 3 started").unwrap();
+        awaiting(|| "turn 3 started".to_owned(), started_rx).await.unwrap();
 
         let preview = env.preview(&handle, &sub2).await;
         arm_undo_crash(handle.id.as_str(), "op-c-abandon", UndoCrashPoint::AfterAbandoningPersisted);
@@ -1493,7 +1492,7 @@ async fn undo_claim_rejects_turn_starting_since_preview_and_aborts_previewed_sta
             ))
             .await
     });
-    mixdog_rt::time::timeout(Duration::from_secs(5), reached.notified()).await.expect("turn 3 entered starting");
+    awaiting(|| "turn 3 entered starting".to_owned(), reached.notified()).await;
 
     // 3. Stale idle preview MUST fail with `scopeChanged` because turn 3 is now `starting`.
     let stale_resp = env
@@ -1534,10 +1533,10 @@ async fn undo_claim_rejects_turn_starting_since_preview_and_aborts_previewed_sta
     assert!(matches!(blocked, Err(CoreError::DomainError { ref code, .. }) if code.as_deref() == Some(UNDO_PENDING_CODE)), "got {blocked:?}");
     release.notify_one();
 
-    let start_res = mixdog_rt::time::timeout(Duration::from_secs(5), start_task).await.expect("start finishes").unwrap();
+    let start_res = awaiting(|| "start finishes".to_owned(), start_task).await.unwrap();
     assert!(start_res.is_err(), "starting turn must be aborted by undo, got {start_res:?}");
 
-    let Reply::Value(val) = mixdog_rt::time::timeout(Duration::from_secs(5), undo_task).await.expect("undo finishes").unwrap().expect("undo ok") else {
+    let Reply::Value(val) = awaiting(|| "undo finishes".to_owned(), undo_task).await.unwrap().expect("undo ok") else {
         panic!("undo returns value");
     };
     let committed: ThreadUndoResponse = serde_json::from_value(val).unwrap();
@@ -1579,7 +1578,7 @@ async fn the_undo_scope_moves_when_a_turns_settlement_ends() {
         ))
         .await
         .expect("turn/start");
-    mixdog_rt::time::timeout(Duration::from_secs(5), settling).await.expect("turn 2 reached its settlement");
+    awaiting(|| "turn 2 reached its settlement".to_owned(), settling).await;
     // The turn's end is stored and published: nothing else a client reads of it moves from here on.
     wait_until(|| idle(&handle) && handle.cell.unacked.load(Ordering::SeqCst) == 0).await;
     // Busy ends before the settlement, which is still held here.
@@ -1803,7 +1802,7 @@ async fn undo_cut_drops_post_cut_queued_followups_and_scheduled_compaction() {
         ))
         .await
         .expect("start t2");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("t2 running").unwrap();
+    awaiting(|| "t2 running".to_owned(), started_rx).await.unwrap();
 
     // Queue a follow-up during running turn 2 AND schedule compaction `afterTurn`.
     handle
@@ -2090,19 +2089,16 @@ async fn undo_wakes_when_retry_provenance_read_clears_starting() {
             ))
             .await
     });
-    mixdog_rt::time::timeout(Duration::from_secs(5), reached).await.expect("the retry enters its provenance read").expect("fence channel ok");
+    awaiting(|| "the retry enters its provenance read".to_owned(), reached).await.expect("fence channel ok");
     let (tx, rx) = oneshot::channel();
     handle.inbox.send(super::actor::Inbox::UndoStopRunningTurn { tx }).await.expect("send stop");
     let super::undo::UndoRunStop::Waiting { settled, .. } = rx.await.expect("reply").expect("ok") else {
         panic!("a retry still reading its provenance is starting: the stop must wait for it");
     };
     go.send(()).expect("the provenance read waits");
-    mixdog_rt::time::timeout(Duration::from_secs(5), settled)
-        .await
-        .expect("undo idle waiter must wake when retry_provenance_read clears starting")
-        .expect("channel ok");
+    awaiting(|| "undo idle waiter must wake when retry_provenance_read clears starting".to_owned(), settled).await.expect("channel ok");
     *handle.cell.start_fences.lock().unwrap() = None;
-    let _ = mixdog_rt::time::timeout(Duration::from_secs(5), retry_task).await.expect("retry task finishes");
+    let _ = awaiting(|| "retry task finishes".to_owned(), retry_task).await;
 }
 
 // ── 17. Item 11: Preview honesty (MissingFingerprint, missing/inherited reasons, ordinals) ──
@@ -2356,7 +2352,7 @@ async fn undo_stopping_waits_without_timeout_and_abandons_cleanly() {
         ))
         .await
         .expect("start slow turn 2");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("t2 running").unwrap();
+    awaiting(|| "t2 running".to_owned(), started_rx).await.unwrap();
 
     let preview = env.preview(&handle, "sub-slow").await;
     let h_undo = handle.clone();
@@ -2392,16 +2388,14 @@ async fn undo_stopping_waits_without_timeout_and_abandons_cleanly() {
     tokio::time::resume();
 
     // User's exit is explicit `thread/undo/abandon`: cancels the in-flight stopping wait immediately!
-    let abandoned = mixdog_rt::time::timeout(Duration::from_secs(5), env.abandon(&handle, "op-wait-abandon"))
-        .await
-        .expect("abandon must not hang behind slow-stopping turn")
-        .expect("abandon succeeds");
+    let abandoned =
+        awaiting(|| "abandon must not hang behind slow-stopping turn".to_owned(), env.abandon(&handle, "op-wait-abandon")).await.expect("abandon succeeds");
     assert!(matches!(abandoned.outcome, UndoOutcome::Abandoned { ref paths, .. } if paths.is_empty()));
     let pending = handle.cell.view.load_full().state.pending_undo.clone().expect("abandoned receipt");
     assert!(!super::undo::is_blocking(&pending));
 
     // In-flight `thread/undo` call resolves cleanly (cancelled by abandon), and releasing the turn leaves history uncut.
-    let undo_res = mixdog_rt::time::timeout(Duration::from_secs(5), undo_task).await.expect("undo task ends").unwrap();
+    let undo_res = awaiting(|| "undo task ends".to_owned(), undo_task).await.unwrap();
     assert!(undo_res.is_err(), "in-flight undo cancelled by abandon");
     release_turn.notify_one();
     wait_until(|| idle(&handle)).await;
@@ -2724,7 +2718,7 @@ async fn undo_preview_aggregates_cross_turn_files_and_reports_discarded_queued_m
         ))
         .await
         .expect("start t4");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("t4 running").unwrap();
+    awaiting(|| "t4 running".to_owned(), started_rx).await.unwrap();
 
     for (op, text) in [("op-q1", "queued follow-up one"), ("op-q2", "queued follow-up two")] {
         let Reply::Value(v) = handle
@@ -3821,7 +3815,7 @@ async fn repro_defect2_preview_token_covers_queue_and_includes_goal_entries() {
         ))
         .await
         .expect("start t2");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("t2 started").unwrap();
+    awaiting(|| "t2 started".to_owned(), started_rx).await.unwrap();
 
     // Open preview before any message is queued.
     let preview_before = env.preview(&handle, "sub-2").await;
@@ -3952,7 +3946,7 @@ async fn repro_defect3_preview_allows_conversation_and_files_while_turn_runs() {
         ))
         .await
         .expect("start running turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("t2 started").unwrap();
+    awaiting(|| "t2 started".to_owned(), started_rx).await.unwrap();
 
     let preview = env.preview(&handle, "sub-2").await;
     let files_choice = preview.choices.iter().find(|c| c.mode == UndoMode::ConversationAndFiles).expect("files choice present");
@@ -4288,7 +4282,7 @@ async fn undo_waits_for_in_flight_tool_write_before_prepare() {
         ))
         .await
         .expect("start turn 3");
-    mixdog_rt::time::timeout(Duration::from_secs(5), write_started.notified()).await.expect("tool write started");
+    awaiting(|| "tool write started".to_owned(), write_started.notified()).await;
 
     let preview = env.preview(&handle, &sub2).await;
     let h_undo = handle.clone();
@@ -4373,16 +4367,15 @@ async fn ordinary_stop_returns_at_once_when_tool_ignores_cancel() {
         ))
         .await
         .expect("start turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), write_started.notified()).await.expect("tool started");
+    awaiting(|| "tool started".to_owned(), write_started.notified()).await;
 
     // Ordinary user Stop returns at once and clears the session to idle even while the tool call
     // ignores cancellation and stays open.
-    mixdog_rt::time::timeout(
-        Duration::from_secs(5),
+    awaiting(
+        || "ordinary Stop must return at once".to_owned(),
         handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx: CallContext::internal("user-stop") }),
     )
     .await
-    .expect("ordinary Stop must return at once")
     .expect("ordinary Stop succeeds");
 
     wait_until(|| idle(&handle)).await;
@@ -4390,7 +4383,7 @@ async fn ordinary_stop_returns_at_once_when_tool_ignores_cancel() {
     assert!(!in_flight.is_empty(), "tool ignoring cancellation is still open after ordinary Stop returned");
 
     release_write.notify_one();
-    mixdog_rt::time::timeout(Duration::from_secs(5), in_flight.settled()).await.expect("cleanup releases tool");
+    awaiting(|| "cleanup releases tool".to_owned(), in_flight.settled()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4469,15 +4462,14 @@ async fn stuck_in_flight_tool_enters_needs_attention_and_can_be_abandoned() {
         ))
         .await
         .expect("start stuck turn 3");
-    mixdog_rt::time::timeout(Duration::from_secs(5), write_started.notified()).await.expect("stuck tool started");
+    awaiting(|| "stuck tool started".to_owned(), write_started.notified()).await;
 
     let preview = env.preview(&handle, &sub2).await;
-    let resp = mixdog_rt::time::timeout(
-        Duration::from_secs(5),
+    let resp = awaiting(
+        || "undo surfaces NeedsAttention instead of hanging".to_owned(),
         env.execute(&handle, &preview.position, &preview.preview_token, UndoMode::ConversationAndFiles, "op-stuck-undo"),
     )
     .await
-    .expect("undo surfaces NeedsAttention instead of hanging")
     .expect("NeedsAttention response");
 
     match &resp.outcome {
@@ -4491,12 +4483,11 @@ async fn stuck_in_flight_tool_enters_needs_attention_and_can_be_abandoned() {
     assert_eq!(env.read_ws("a.txt").as_deref(), Some("v2\n"), "files remain untouched");
 
     // Retrying while the detached tool call is still open stays in NeedsAttention and never starts prepare.
-    let Reply::Value(retry_val) = mixdog_rt::time::timeout(
-        Duration::from_secs(5),
+    let Reply::Value(retry_val) = awaiting(
+        || "retry surfaces NeedsAttention instead of hanging".to_owned(),
         handle.request(request("thread/undo", json!({ "threadId": handle.id, "opId": "op-stuck-undo" }), "op-stuck-undo")),
     )
     .await
-    .expect("retry surfaces NeedsAttention instead of hanging")
     .expect("retry returns value") else {
         panic!("thread/undo retry returns value");
     };
@@ -4593,7 +4584,7 @@ async fn undo_waits_for_worker_turn_detached_tool_write_before_prepare() {
         .request(request("turn/start", json!({ "threadId": worker.id, "opId": "op-worker-t1", "input": { "prompt": "worker-write" } }), "op-worker-t1"))
         .await
         .expect("start worker turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), worker_started.notified()).await.expect("worker write started");
+    awaiting(|| "worker write started".to_owned(), worker_started.notified()).await;
     worker
         .stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx: CallContext::internal("worker-stop") })
         .await
@@ -4769,7 +4760,7 @@ async fn undo_waits_for_hidden_role_child_tool_write_across_linked_cancel_and_cl
         ))
         .await
         .expect("start turn 3");
-    mixdog_rt::time::timeout(Duration::from_secs(5), child_write_started.notified()).await.expect("hidden-role child write started");
+    awaiting(|| "hidden-role child write started".to_owned(), child_write_started.notified()).await;
 
     let preview = env.preview(&handle, &sub2).await;
     let h_undo = handle.clone();
@@ -4916,7 +4907,7 @@ async fn ordinary_stop_with_queued_prompt_keeps_stopped_turns_changes_card() {
         ))
         .await
         .expect("start turn A");
-    mixdog_rt::time::timeout(Duration::from_secs(5), turn_a_ready.notified()).await.expect("turn A ready");
+    awaiting(|| "turn A ready".to_owned(), turn_a_ready.notified()).await;
 
     // Queue follow-up prompt Turn B while Turn A is still running.
     handle
@@ -4930,8 +4921,8 @@ async fn ordinary_stop_with_queued_prompt_keeps_stopped_turns_changes_card() {
     wait_until(|| !handle.cell.queue.load().is_empty()).await;
 
     // Ordinary Stop interrupts Turn A immediately and drains queued Turn B while Turn A's stubborn tool stays open.
-    mixdog_rt::time::timeout(
-        Duration::from_secs(5),
+    awaiting(
+        || "ordinary Stop returns at once".to_owned(),
         handle.stop(mixdog_core_api::thread::Stop {
             turn: None,
             restore_prompt: None,
@@ -4940,31 +4931,22 @@ async fn ordinary_stop_with_queued_prompt_keeps_stopped_turns_changes_card() {
         }),
     )
     .await
-    .expect("ordinary Stop returns at once")
     .expect("ordinary Stop succeeds");
 
-    mixdog_rt::time::timeout(Duration::from_secs(5), turn_b_done.notified()).await.expect("queued turn B ran");
+    awaiting(|| "queued turn B ran".to_owned(), turn_b_done.notified()).await;
     wait_until(|| idle(&handle)).await;
 
     // Wait for Turn A's late seal amendment to land even though Turn A's stubborn tool call is STILL open.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let has_turn_a_card = handle.cell.view.load_full().items.iter().any(|item| {
+    wait_until(|| {
+        handle.cell.view.load_full().items.iter().any(|item| {
             matches!(
                 item.as_ref(),
                 ThreadItem::TurnEnd { checkpoint_id: Some(cp), changes: Some(changes), .. }
                     if cp == "sub-a" && changes.files.iter().any(|f| f.path.ends_with("a.txt"))
             )
-        });
-        if has_turn_a_card {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "ordinarily stopped turn A lost its changes card when queued turn B started while a tool ignored cancel"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+        })
+    })
+    .await;
 
     // Turn B also keeps its own changes card.
     wait_until(|| {
@@ -5054,7 +5036,7 @@ async fn undo_to_point_refuses_when_running_turn_stops_without_edits() {
         ))
         .await
         .expect("start running turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started.notified()).await.expect("running turn started");
+    awaiting(|| "running turn started".to_owned(), started.notified()).await;
 
     let preview = env.preview(&handle, "sub-empty-run").await;
     assert!(
@@ -5543,7 +5525,7 @@ async fn finding_b_session_force_restore_during_running_turn_stops_and_restores_
         ))
         .await
         .expect("start running turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), started.notified()).await.expect("running turn started");
+    awaiting(|| "running turn started".to_owned(), started.notified()).await;
 
     // Preview back to Turn 1 while Turn 2 is still running: hand.txt must still advertise force_restorable.
     let preview = env.preview(&handle, &sub1).await;
@@ -5832,7 +5814,7 @@ async fn force_restore_running_turn_touching_forced_file_lists_all_checkpoints_i
         ))
         .await
         .expect("start running turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), edited.notified()).await.expect("running turn edited hand.txt");
+    awaiting(|| "running turn edited hand.txt".to_owned(), edited.notified()).await;
 
     // User hand-edits hand.txt while Turn 2 is still running.
     env.write_ws("hand.txt", "h2-hand\n");

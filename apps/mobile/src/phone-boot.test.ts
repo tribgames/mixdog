@@ -554,7 +554,7 @@ test('freeze and resume while a pending hold is active probes instead of recycli
   }
 });
 
-test('call-deadline wakeProbe does not reset offline backoff while user, foregrounding, and online do', async () => {
+test('call-deadline wakeProbe does not reset offline backoff while user, foregrounding, and online do', async (t) => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
   const identity = await generateRelayE2EEServerIdentity();
@@ -576,23 +576,29 @@ test('call-deadline wakeProbe does not reset offline backoff while user, foregro
     random: () => 0.5,
     updateRequired() {},
   });
+  // The backoff runs on the test's clock: only what is asserted here can cut it.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const pass = async (ms: number): Promise<void> => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
   void boot.start().catch(() => undefined);
   const data = doc.documentElement.dataset;
   try {
     // First retry leaves at once; second waits in backoff (~750 ms).
-    await dial(2);
-    await until(() => Number(data.mixdogRemoteRedialAt) > Date.now());
+    while (dials < 2) await pass(1);
+    while (!(Number(data.mixdogRemoteRedialAt) > Date.now())) await pass(0);
     const scheduledBefore = Number(data.mixdogRemoteRedialAt);
 
     // A call deadline probe must neither cut the backoff wait nor reset it.
     boot.wakeProbe();
-    await new Promise((r) => setTimeout(r, 15));
+    await pass(15);
     assert.equal(dials, 2, 'wakeProbe did not cut the backoff short');
     assert.equal(Number(data.mixdogRemoteRedialAt), scheduledBefore, 'backoff deadline is unchanged');
 
     // A plain already-foreground focus must also not cut the offline backoff short.
     emit(windowListeners, 'focus');
-    await new Promise((r) => setTimeout(r, 15));
+    await pass(15);
     assert.equal(dials, 2, 'already-foreground focus did not cut the backoff short');
 
     // User retry (REMOTE_WAKE_EVENT) resets backoff and dials immediately.

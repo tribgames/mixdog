@@ -1,10 +1,10 @@
-// @test-exclusive: the slide must paint more than 5 frames.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { pageAtRest } from './test-support/page-at-rest.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
+import { installVirtualClock } from './test-support/virtual-clock.mjs';
 
 const ENTRY = `
   import React from 'react';
@@ -125,6 +125,8 @@ async function launch(t) {
   await page.setContent(
     '<!doctype html><html data-mixdog-mobile-tabs><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'
   );
+  // The page's time passes a frame at a time: a slide shows as many frames as it lasts, on any machine.
+  await installVirtualClock(page);
   await page.addStyleTag({ content: styles.outputFiles[0].text });
   await page.addScriptTag({ content: script.outputFiles[0].text });
   await page.addScriptTag({ content: PROBES });
@@ -138,14 +140,6 @@ async function launch(t) {
 
 test('a closing drawer keeps its content on every slide frame, then drops out of layout and focus', async (t) => {
   const page = await launch(t);
-  // A fresh Chrome's first close slide waits on first-use GPU work (raster and
-  // pipeline setup) for up to its whole 0.18s, leaving too few frames to sample.
-  await page.evaluate(async () => {
-    setDrawer(false);
-    await settle();
-    setDrawer(true, 'instant');
-    await settle();
-  });
   const open = await page.evaluate(() => snap());
   assert.equal(open.display, 'flex');
   assert.equal(open.frameVisibility, 'visible');

@@ -1179,7 +1179,7 @@ test("phone: one write per step, on the running mark's beat, nothing while held"
   }
   // The mark's loops sit on the same grid: locked to the timeline origin,
   // one step per 1/24 s, on the clock the steps above count from.
-  const mark = await page.evaluate(() => {
+  const mark = await page.evaluate(async () => {
     const strip = document.querySelector('[data-context="visible"] .live-activity-arc-strip');
     const [animation] = strip.getAnimations();
     return {
@@ -1187,13 +1187,15 @@ test("phone: one write per step, on the running mark's beat, nothing while held"
       frame:
         animation.effect.getTiming().duration /
         Number(/steps\((\d+)/.exec(animation.effect.getKeyframes()[0].easing)[1]),
-      // The page's real clock (`performance.now` is the test's here).
-      clock: Math.abs(document.timeline.currentTime - window.__clock.real()),
+      // A frame callback's time is on the page's real clock (`performance.now` is the test's here).
+      clock: await new Promise((resolve) =>
+        requestAnimationFrame((time) => resolve(Math.abs(document.timeline.currentTime - time)))
+      ),
     };
   });
   assert.equal(mark.startTime, 0);
   assert.ok(Math.abs(mark.frame - FRAME) < 1e-9);
-  assert.ok(mark.clock < 100, `the timeline and the writes share an origin (${mark.clock}ms apart)`);
+  assert.ok(mark.clock < 1, `the timeline and the writes share an origin (${mark.clock}ms apart)`);
 });
 
 test('phone: every pause rule stops the writes and the resume lands on the beat', async (t) => {
@@ -1314,7 +1316,10 @@ test('phone: every pause rule stops the writes and the resume lands on the beat'
 
 test('phone: one step timer while a glint runs; the last glint unmounting leaves none', async (t) => {
   const { page, drain } = await drivenPage(t, { phone: true });
-  await sleep(300);
+  // A frame has run whole, including the lock pass the last change asked for.
+  const frame = () =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await frame();
   // Held glints (offscreen, parked, ...) and the mark own no timer: count
   // the page's pending timeouts, which only the step timer uses. (The two
   // running glints are 'visible' and the open dock's.)
@@ -1340,11 +1345,11 @@ test('phone: one step timer while a glint runs; the last glint unmounting leaves
     // Pause and resume to re-arm the timer under the counting wrappers.
     document.documentElement.dataset.mixdogMotion = 'paused';
   });
-  await sleep(100);
+  await frame();
   await page.evaluate(() => {
     document.documentElement.dataset.mixdogMotion = 'running';
   });
-  await sleep(100);
+  await frame();
   const unmount = (context) =>
     page.evaluate((context) => {
       const glint = document.querySelector(`[data-context="${context}"] [data-slot="text-shimmer-glint"]`);

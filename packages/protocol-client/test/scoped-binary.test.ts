@@ -16,6 +16,7 @@ test('scoped-feed notifications arrive as ordered notification events; sendBinar
     clientInfo: options.clientInfo,
     capabilities: options.capabilities,
     clock: { sleep: () => Promise.resolve() },
+    turn: { now: () => 0 },
     random: () => 0,
   });
   const conn = await net.accept();
@@ -61,6 +62,7 @@ test('a frame standing for a run of positions (feed.from) continues the feed; on
     clientInfo: options.clientInfo,
     capabilities: { ...options.capabilities, feedRanges: true },
     clock: { sleep: () => Promise.resolve() },
+    turn: { now: () => 0 },
     random: () => 0,
   });
   const conn = await net.accept();

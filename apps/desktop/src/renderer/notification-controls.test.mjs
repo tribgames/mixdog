@@ -36,11 +36,11 @@ function mockApi(window, { overrides = [], scope = 'all' } = {}) {
 const muted = (kind, id, until) => ({ target: { kind, id }, setting: { mode: 'muted', until } });
 const labels = (items) => items.map((item) => item.label);
 
-async function setup(t, options, fixedClock = true) {
+async function setup(t, options) {
   const dom = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'CustomEvent'] });
   const api = mockApi(dom.window, options);
   const clock = { now: NOW };
-  if (fixedClock) t.mock.method(Date, 'now', () => clock.now);
+  t.mock.method(Date, 'now', () => clock.now);
   const controls = await import('./notification-controls.tsx');
   const store = await import('./notification-overrides.ts');
   await store.refreshConversationNotifications();
@@ -327,7 +327,10 @@ test('each item writes the right target and setting', async (t) => {
 });
 
 test('a muted row shows the mark; an expired mute removes it; a settings change refreshes', async (t) => {
-  const { api, controls, document, root, window } = await setup(t, {}, false);
+  const { api, clock, controls, document, root, window } = await setup(t, {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const { createElement } = await import('react');
   const { announceSetupChange } = await import('./setup-change-refresh.ts');
   const mark = () => document.querySelector('.session-row-muted');
@@ -342,16 +345,15 @@ test('a muted row shows the mark; an expired mute removes it; a settings change 
   );
   assert.equal(mark(), null);
   const lists = api.lists;
-  api.overrides = [muted('agent', 'marketer', Date.now() + 120)];
+  api.overrides = [muted('agent', 'marketer', NOW + 120)];
   await act(async () => announceSetupChange('settings_changed'));
   assert.ok(api.lists > lists, 'a settings change re-reads the list');
   assert.ok(mark(), 'muted rows show the bell-off');
   assert.match(mark().dataset.tooltip, /^Notifications off until /);
   assert.equal(mark().getAttribute('aria-label'), mark().dataset.tooltip);
   // The mute runs out with no refresh from the PC.
-  for (let waited = 0; mark() && waited < 100; waited += 1) {
-    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
-  }
+  clock.now = NOW + 120;
+  await act(async () => t.mock.timers.tick(120));
   assert.equal(mark(), null, 'expired mute disappears');
 });
 

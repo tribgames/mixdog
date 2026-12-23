@@ -81,7 +81,7 @@ mod tests {
         assert_eq!(actions(none).select_ref(REF, &[]).await, Err(RefError::Failed("select requires at least one value".into())));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_custom_control_opens_then_picks_the_matching_option() {
         let host = Arc::new(FakeHost::scripted(vec![
             call(json!({"custom": true})),
@@ -96,7 +96,7 @@ mod tests {
         assert!(open.contains("target.click()") && !open.contains("__MIXDOG_"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_calls_that_choose_are_marked_as_edits_and_the_open_probe_is_not() {
         let host = Arc::new(FakeHost::scripted(vec![
             call(json!({"custom": true, "unchanged": true})),

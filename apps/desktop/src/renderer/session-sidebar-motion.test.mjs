@@ -398,13 +398,16 @@ test('a bot arriving while the reader flings the list lands once the fling is ov
   const view = await mountSessionSidebar(t, { count: 20 });
   await view.hideBot(true);
   await view.scrollTo(3 * ROW_PX);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   await view.touch('touchstart');
   await view.touch('touchend');
   await view.scrollTo(5 * ROW_PX);
   view.seen.writes = 0;
   await view.hideBot(false);
   assert.deepEqual({ shown: Boolean(view.bot()), writes: view.seen.writes }, { shown: false, writes: 0 });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  await act(async () => t.mock.timers.tick(260));
   assert.ok(view.bot(), 'the list at rest takes it');
 });
 

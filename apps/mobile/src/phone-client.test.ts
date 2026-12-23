@@ -626,32 +626,41 @@ const refusedSocket = (): RelaySocket => {
   return ws;
 };
 
-test('a wake before the first connection cuts the redial wait short', async () => {
+test('a wake before the first connection cuts the redial wait short', async (t) => {
   const identity = await generateRelayE2EEServerIdentity();
   const controller = new AbortController();
   let made = 0;
+  let waiting = false;
+  const redialed = signal((count: number) => count === 3);
   let link: { wake(): boolean } | undefined;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = connectPhone({
     deviceId: 'dev',
     version: options.clientInfo.version,
     pairing: () => relayE2EEPairingMaterial(identity),
     socketUrl: () => 'wss://relay.invalid/d/dev',
     createSocket: () => {
-      made++;
+      redialed.hear(++made);
       return refusedSocket();
     },
     signal: controller.signal,
     random: () => 0.5,
     onConnection: () => undefined,
+    redialIn: () => {
+      waiting = true;
+    },
     linked: (l) => {
       link = l;
     },
   });
-  await new Promise((r) => setTimeout(r, 30));
+  while (!waiting) {
+    t.mock.timers.tick(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
   assert.equal(made, 2, 'the next dial is waiting out a backoff of hundreds of ms');
+  // The backoff never elapses by itself: only the wake can bring the third dial.
   link!.wake();
-  await new Promise((r) => setTimeout(r, 30));
-  assert.ok(made >= 3, 'the wake released the wait');
+  await redialed.happened;
   controller.abort();
   await assert.rejects(pending);
 });
@@ -660,6 +669,7 @@ test('each redial wait is announced with its length; an immediate retry is not',
   const identity = await generateRelayE2EEServerIdentity();
   const controller = new AbortController();
   const waits: number[] = [];
+  const announced = signal();
   let made = 0;
   const pending = connectPhone({
     deviceId: 'dev',
@@ -673,9 +683,12 @@ test('each redial wait is announced with its length; an immediate retry is not',
     signal: controller.signal,
     random: () => 0.5,
     onConnection: () => undefined,
-    redialIn: (ms) => waits.push(ms),
+    redialIn: (ms) => {
+      waits.push(ms);
+      announced.hear();
+    },
   });
-  await new Promise((r) => setTimeout(r, 30));
+  await announced.happened;
   assert.equal(made, 2, 'the first retry of the outage left at once');
   // createRedialSchedule: the second wait is drawn from [REDIAL_MIN_MS, 2 × REDIAL_MIN_MS]; random 0.5 is its middle.
   assert.deepEqual(waits, [750]);

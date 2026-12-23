@@ -981,7 +981,7 @@ mod projector_tests {
     }
     /// A listing of stored sessions waits for the index once for all of them: behind an index writer that answers none of
     /// their writes, it goes on at one bound, not at one bound per session.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn a_listing_waits_one_bound_for_all_its_sessions_writes() {
         const FIELDS: &[&str] = &["owner"];
         const SESSIONS: u32 = 10;
@@ -1001,12 +1001,18 @@ mod projector_tests {
         let store: Arc<dyn ThreadStore> = Arc::new(StoreThreads { projector: stuck, ..store });
         let rig = crate::session::testing::Rig::new();
         let directory = crate::session::SessionDirectory::new(rig.deps_on(store));
-        let started = std::time::Instant::now();
-        let listed = directory.listed_fields_of(&ids, FIELDS).await;
-        let waited = started.elapsed();
+        tokio::time::pause();
+        let _clock = crate::session::testing::HeldClock::hold();
+        let listing = directory.listed_fields_of(&ids, FIELDS);
+        tokio::pin!(listing);
+        assert!(futures::poll!(listing.as_mut()).is_pending(), "the listing did not wait for its sessions' writes");
+        tokio::time::advance(bound - std::time::Duration::from_millis(1)).await;
+        assert!(futures::poll!(listing.as_mut()).is_pending(), "the listing stopped waiting before the bound");
+        // One millisecond past the bound: a timer is due at the end of its millisecond. The clock then stands, so a second
+        // bound never passes.
+        tokio::time::advance(std::time::Duration::from_millis(2)).await;
+        let listed = crate::session::testing::awaiting(|| format!("a listing of {SESSIONS} sessions past one bound"), listing).await;
         assert_eq!(listed.len(), ids.len());
-        assert!(waited >= bound, "the listing did not wait for its sessions' writes: {waited:?}");
-        assert!(waited < bound * 3, "the listing waited a bound per session: {waited:?} for {SESSIONS} sessions at {bound:?}");
     }
     /// A listed row picked as it is parsed holds what the whole row parsed and then picked holds: the asked members, in
     /// the row's order, with their values whole; a row that is not one JSON object is no answer.

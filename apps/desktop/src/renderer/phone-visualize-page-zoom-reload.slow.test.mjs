@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPhone as openPhoneSheet, wait } from './test-support/phone-sheet-browser.mjs';
+import { openPhone as openPhoneSheet } from './test-support/phone-sheet-browser.mjs';
 
 // Pages reach their frame through the relay's /preview-frame, as on a paired
 // phone. Every frame that has posted its paint report is marked
@@ -42,12 +42,33 @@ const HARNESS = `
   };
 `;
 const PAGE_HEIGHT = 6000;
+const HELD_FRAMES = `var frame = window.requestAnimationFrame;
+    var held = [];
+    window.requestAnimationFrame = function (callback) { return held ? held.push(callback) : frame(callback); };
+    addEventListener('message', function (event) {
+      if (!held || !event.data || event.data.type !== 'test-paint') return;
+      var callbacks = held;
+      held = null;
+      callbacks.forEach(function (callback) { frame(callback); });
+    });`;
+// Answers once the page is as high as the pane made it and has reported the scrolls it was told or that made: they are
+// dispatched by the second frame, and a report's timer (100 ms, visualize-feedback.ts) started before this one's.
+const SETTLE = `addEventListener('message', async function (event) {
+      if (!event.data || event.data.type !== 'test-settle') return;
+      function nextFrame() { return new Promise(function (resolve) { requestAnimationFrame(resolve); }); }
+      while (Math.abs(innerHeight - event.data.height) > 1) await nextFrame();
+      await nextFrame();
+      await nextFrame();
+      await new Promise(function (resolve) { setTimeout(resolve, 100); });
+      event.source.postMessage({ type: 'test-settled' }, '*');
+    });`;
 // Like the mockup the user had open: the drawn screens fit themselves to the page width on every resize.
-// `latePaint` holds the page's first frames back, so it loads long before it paints.
+// `latePaint` holds the page's first frames back until the test lets it paint, so it loads long before it paints.
 const pageHtml = (label, { latePaint = false } = {}) => `<body style="margin:0;background:#264">
   <div id="fit" style="height:${PAGE_HEIGHT}px;background:linear-gradient(#264,#a33)">${label}</div>
   <script>
-    ${latePaint ? 'var frame = window.requestAnimationFrame; window.requestAnimationFrame = function (callback) { return setTimeout(function () { frame(callback); }, 800); };' : ''}
+    ${latePaint ? HELD_FRAMES : ''}
+    ${SETTLE}
     function fit() { document.getElementById('fit').style.width = (innerWidth - 20) + 'px'; }
     fit(); addEventListener('resize', fit);
   </script>`;
@@ -83,12 +104,21 @@ const scrollPage = (page, y) =>
     shownFrame,
     y
   );
-const lastScroll = (page) => page.evaluate(() => window.scrolls.at(-1));
-const settledScroll = async (page) => {
-  await page.waitForFunction(() => window.scrolls.length > 0);
-  await wait(300);
-  return lastScroll(page);
-};
+/** The last scroll the shown page reported, once it has answered all the pane told it so far. */
+const settledScroll = (page) =>
+  page.evaluate(
+    (selector) =>
+      new Promise((resolve) => {
+        const frame = document.querySelector(selector);
+        window.addEventListener('message', function settled(event) {
+          if (event.data?.type !== 'test-settled') return;
+          window.removeEventListener('message', settled);
+          resolve(window.scrolls.at(-1));
+        });
+        frame.contentWindow.postMessage({ type: 'test-settle', height: frame.clientHeight }, '*');
+      }),
+    shownFrame
+  );
 
 test('phone Visualize: zooming a page in magnifies it at its layout width; zooming out at the end of the page stays at its end', async (t) => {
   const { page } = await openPage(t);
@@ -99,12 +129,9 @@ test('phone Visualize: zooming a page in magnifies it at its layout width; zoomi
     height: pane.clientHeight,
     frame: pane.querySelector('iframe').clientWidth,
   }));
-  await page.evaluate(() => {
-    window.scrolls = [];
-  });
   for (let step = 0; step < 4; step += 1) {
     await page.$eval('[aria-label="Zoom in"]', (button) => button.click());
-    await wait(150);
+    await settledScroll(page);
   }
   assert.equal(await page.$eval('.browser-zoom-percent span', (element) => element.textContent), '200%');
   const zoomed = await page.$eval('.visualize-pane-content', (pane) => ({
@@ -157,7 +184,9 @@ test('phone Visualize: a changed page loads behind the shown one, which stays un
       window.watch = true;
       window.first = document.querySelector('.visualize-pane-content iframe');
       window.sampling = setInterval(() => {
-        window.samples += 1;
+        const pending = document.querySelector('.visualize-frame-pending');
+        if (pending) window.samples += 1;
+        if (window.samples > 40) pending?.contentWindow.postMessage({ type: 'test-paint' }, '*');
         const shown = document.querySelector('.visualize-pane-content iframe:not(.visualize-frame-pending)');
         if (!shown || getComputedStyle(shown).visibility === 'hidden' || !shown.dataset.painted) window.blank += 1;
       }, 16);

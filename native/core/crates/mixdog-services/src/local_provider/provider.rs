@@ -468,15 +468,9 @@ pub(crate) mod tests {
 
     async fn wait_installs_idle(p: &LocalProvider) {
         let mut watch = p.subscribe();
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
-            while p.installs.status().iter().any(|j| j["state"] == "running") {
-                if watch.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("install job finishes");
+        while p.installs.status().iter().any(|j| j["state"] == "running") {
+            watch.changed().await.expect("install job finishes");
+        }
     }
 
     #[tokio::test]

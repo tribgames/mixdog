@@ -7,6 +7,7 @@ import puppeteer from 'puppeteer-core';
 import React, { act } from 'react';
 import { _runIdleReclaimForTest } from './idle-reclaim';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { installVirtualClock } from './test-support/virtual-clock.mjs';
 const { overrideConfirmAction } = await import('./app-confirm.tsx');
 
 // Transitive component imports load react-dom before mount() runs. Give its
@@ -638,6 +639,7 @@ test('a shell whose termination is unconfirmed reads so and is released only aft
 });
 
 test('Stop calls stopShellJob once; a refused stop keeps the row running with a retry', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 5_000_000 });
   const { root, document, window } = mount(t);
   const calls = [];
   let result = { stopped: false, error: 'busy' };
@@ -1649,7 +1651,7 @@ test('opening and closing the slot snap at once without motion or reduced-motion
 });
 
 /** ComposerIsland on a real page with the real stylesheet. */
-function islandPage(t) {
+function islandPage(t, options) {
   return realPage(
     t,
     `
@@ -1673,7 +1675,9 @@ function islandPage(t) {
               })
             )
           );
-      `
+      `,
+    '',
+    options
   );
 }
 
@@ -1955,7 +1959,8 @@ function dockPage(t) {
             )
           );
       `,
-    readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+    readFileSync(new URL('./styles.css', import.meta.url), 'utf8'),
+    { virtual: true }
   );
 }
 
@@ -1970,7 +1975,8 @@ const bundled = (contents) => {
   return bundles.get(contents);
 };
 
-async function realPage(t, contents, baseCss = '') {
+/** `virtual`: the page's time passes a frame at a time, so every step of a motion is seen on any machine. */
+async function realPage(t, contents, baseCss = '', { virtual = false } = {}) {
   const bundle = await bundled(contents);
   const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
   const css = registeredProperties() + readFileSync(new URL('./desktop/15-composer.css', import.meta.url), 'utf8');
@@ -1982,7 +1988,7 @@ async function realPage(t, contents, baseCss = '') {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.setViewport({ width: 900, height: 700 });
-  return await finishRealPage(page, script, css, baseCss);
+  return await finishRealPage(page, script, css, baseCss, virtual);
 }
 
 function bundleRealPage(contents) {
@@ -2013,13 +2019,14 @@ function bundleRealPage(contents) {
   });
 }
 
-async function finishRealPage(page, script, css, baseCss) {
+async function finishRealPage(page, script, css, baseCss, virtual) {
   await page.setContent(`<!doctype html><html><head><style>
     body { margin: 0; font-family: sans-serif; }
     ${baseCss}
     ${css}
     #root { position: fixed; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; }
   </style></head><body><div id="root"></div></body></html>`);
+  if (virtual) await installVirtualClock(page);
   await page.addScriptTag({ content: script });
   await page.evaluate(() => {
     window.__frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -2108,8 +2115,7 @@ test('remounted and newly arriving approvals draw at their final state with no e
     await Promise.resolve();
     const atMount = window.__entry();
     const frames = [];
-    const start = performance.now();
-    while (performance.now() - start < 200) {
+    for (let shown = 0; shown < 12; shown += 1) {
       await window.__frame();
       frames.push(window.__entry());
     }
@@ -2123,14 +2129,13 @@ test('remounted and newly arriving approvals draw at their final state with no e
     return { atMount, frames, arrival };
   });
   assert.deepEqual(result.atMount, { opacity: 1, fades: 0 }, 'no entry animation on remount');
-  assert.ok(result.frames.length > 3);
   assert.equal(Math.min(...result.frames.map((frame) => frame.opacity)), 1, 'opaque on every painted frame');
   assert.equal(Math.max(...result.frames.map((frame) => frame.fades)), 0);
   assert.deepEqual(result.arrival, { opacity: 1, fades: 0 }, 'an approval arriving after mount draws immediately');
 });
 
 test('a slot opening on a shown island grows to its target height in one continuous motion, never in one step', async (t) => {
-  const page = await islandPage(t);
+  const page = await islandPage(t, { virtual: true });
   const opening = await page.evaluate(async () => {
     window.__render('motion');
     await window.__frame();

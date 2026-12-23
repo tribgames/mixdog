@@ -277,6 +277,8 @@ fn a_cancelled_render_with_a_still_pending_host_removes_its_locked_copy_after_th
     let removed = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
     let (host_exited, host_exit) = tokio::sync::oneshot::channel::<()>();
     let host_exit = Mutex::new(Some(host_exit));
+    let (told, gone) = tokio::sync::oneshot::channel::<()>();
+    let told = Mutex::new(Some(told));
     let mut fake = Fake::new(false, &ALL);
     fake.removal = {
         let (locked, removed) = (Arc::clone(&locked), Arc::clone(&removed));
@@ -286,6 +288,9 @@ fn a_cancelled_render_with_a_still_pending_host_removes_its_locked_copy_after_th
             }
             removed.lock().expect("removed").push(directory.to_path_buf());
             mixdog_testkit::remove_dir_all(directory);
+            if let Some(told) = told.lock().expect("told").take() {
+                let _ = told.send(());
+            }
             Ok(())
         })
     };
@@ -309,12 +314,7 @@ fn a_cancelled_render_with_a_still_pending_host_removes_its_locked_copy_after_th
         assert!(removed.lock().expect("removed").is_empty());
         locked.store(false, Ordering::SeqCst);
         host_exited.send(()).expect("the removal waits for the host");
-        for _ in 0..100 {
-            if !mixdog_testkit::exists(&scratch) {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
+        mixdog_rt::time::timeout(Duration::from_secs(30), gone).await.expect("the removal ran").expect("the removal answered");
         assert!(!mixdog_testkit::exists(&scratch), "removed once the host exited and the lock cleared");
     });
 }

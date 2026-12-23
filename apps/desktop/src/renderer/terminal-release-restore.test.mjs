@@ -390,8 +390,19 @@ test('unmounting a reopened TerminalPane before ensure, replay, or viewport rest
 test('view state survives malformed storage, and output while pinned at the bottom writes nothing', async (t) => {
   const storageKey = 'mixdog.desktop-terminal-view.v1';
   const stored = () => JSON.parse(window.localStorage.getItem(storageKey));
+  // Longer than a scroll's write is held back: one the scroll before it scheduled fires first, however late both are.
   const pause = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
   window.localStorage.setItem(storageKey, 'null');
+  const { setItem: write } = window.Storage.prototype;
+  const watchWrites = () => {
+    const { promise: written, resolve } = Promise.withResolvers();
+    const { mock } = t.mock.method(window.Storage.prototype, 'setItem', function setItem(key, value) {
+      write.call(this, key, value);
+      if (key === storageKey) resolve();
+    });
+    return { mock, written };
+  };
+  const first = watchWrites();
   const desktop = installFakeDesktop();
   t.mock.method(window.HTMLElement.prototype, 'getBoundingClientRect', () => ({
     width: 800,
@@ -408,11 +419,12 @@ test('view state survives malformed storage, and output while pinned at the bott
     await act(async () => {
       root.render(React.createElement(TerminalPane, { terminalId: 'term-pinned', cwd: 'C:/proj', active: true }));
     });
-    await pause();
+    await act(() => first.written);
+    first.mock.restore();
     const term = xtermState.terminals.at(-1);
     assert.equal(stored()?.['term-pinned']?.atBottom, true, 'a settled view replaces a malformed map');
 
-    const setItem = t.mock.method(window.Storage.prototype, 'setItem');
+    const setItem = watchWrites();
     const buffer = term.buffer.active;
     for (let line = 1; line <= 5; line += 1) {
       buffer.baseY = line;
@@ -424,7 +436,7 @@ test('view state survives malformed storage, and output while pinned at the bott
 
     buffer.viewportY = 2;
     term.scrollListener();
-    await pause();
+    await act(() => setItem.written);
     assert.equal(setItem.mock.callCount(), 1);
     assert.deepEqual(stored()['term-pinned'], { cols: 80, rows: 24, scrollY: 2, atBottom: false });
     setItem.mock.restore();

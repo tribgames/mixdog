@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
+import { installVirtualClock } from './test-support/virtual-clock.mjs';
 
 const FIXTURE = `
   <div class="main-panel" style="position: fixed; inset: 0;">
@@ -27,10 +28,6 @@ const FIXTURE = `
 // does: the tap stamps html[data-drawer-intent], the commit two frames later
 // sets data-state/data-motion and drops the stamp (use-app-shell-panels.ts).
 const PROBES = `
-  const tick = document.createElement('div');
-  tick.style.cssText = 'position: fixed; top: 0; left: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none;';
-  document.body.append(tick);
-  let width = 1;
   const read = (selector) => {
     const element = document.querySelector(selector);
     const style = getComputedStyle(element);
@@ -44,17 +41,16 @@ const PROBES = `
   window.readSurfaces = () => ({
     dock: read('.pane-side-dock'), drawer: read('.sidebar-drawer-frame'), scrim: read('.sidebar-backdrop'),
   });
-  // Samples every frame from a ResizeObserver delivery (a probe resized from
-  // each frame callback); arm it before the trigger.
+  // Samples every frame; arm it before the trigger.
   window.arm = () => {
     const frames = [];
     let raf = 0;
-    const observer = new ResizeObserver(() => {
+    const sample = () => {
       frames.push({ now: performance.now(), ...window.readSurfaces() });
-      raf = requestAnimationFrame(() => { width = 3 - width; tick.style.width = width + 'px'; });
-    });
-    observer.observe(tick);
-    window.stop = () => { observer.disconnect(); cancelAnimationFrame(raf); return frames; };
+      raf = requestAnimationFrame(sample);
+    };
+    raf = requestAnimationFrame(sample);
+    window.stop = () => { cancelAnimationFrame(raf); return frames; };
   };
   window.setDock = (open) => {
     const dock = document.querySelector('.pane-side-dock');
@@ -80,15 +76,12 @@ const PROBES = `
     return performance.now();
   };
   // The body mount: a long main-thread task two frames after the open.
-  window.__longTaskPending = false;
   window.longTaskLater = (ms) => {
-    window.__longTaskPending = true;
     window.__longTask = new Promise((resolve) =>
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
           const end = performance.now() + ms;
           while (performance.now() < end) {}
-          window.__longTaskPending = false;
           resolve();
         })
       )
@@ -96,50 +89,22 @@ const PROBES = `
   };
 `;
 
-async function waitForMotion(page, boundMs = 5000) {
-  await page.evaluate(async (boundMs) => {
-    const deadline = performance.now() + boundMs;
-    const nextFrames = async (count) => {
-      for (let i = 0; i < count; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
-    };
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+/** Resolves once the drawer's tap is committed, the long task is over and no surface moves. */
+async function waitForMotion(page) {
+  await page.evaluate(async () => {
     for (;;) {
-      if (window.__longTaskPending && window.__longTask) {
-        const remaining = deadline - performance.now();
-        if (remaining > 0) await Promise.race([window.__longTask, pause(remaining)]);
-      }
-      await nextFrames(2);
-      const intent = document.documentElement.getAttribute('data-drawer-intent');
-      const running = document
+      await window.__longTask;
+      for (let i = 0; i < 2; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+      const moving = document
         .getAnimations()
         .filter(
           (animation) =>
-            animation.effect &&
-            Number.isFinite(animation.effect.getComputedTiming().endTime) &&
-            animation.playState === 'running'
+            Number.isFinite(animation.effect?.getComputedTiming().endTime) && animation.playState !== 'finished'
         );
-      if (!window.__longTaskPending && intent === null && running.length === 0) return;
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) {
-        throw new Error(
-          `sheet motion did not settle within ${boundMs}ms: ${JSON.stringify({
-            intent,
-            longTaskPending: window.__longTaskPending,
-            running: running.map((a) => ({
-              property: a.transitionProperty ?? a.animationName ?? '',
-              state: a.playState,
-            })),
-          })}`
-        );
-      }
-      if (running.length > 0) {
-        await Promise.race([
-          Promise.all(running.map((animation) => animation.finished.catch(() => {}))),
-          pause(remaining),
-        ]);
-      }
+      if (moving.length === 0 && !document.documentElement.hasAttribute('data-drawer-intent')) return;
+      await Promise.all(moving.map((animation) => animation.finished.catch(() => {})));
     }
-  }, boundMs);
+  });
 }
 
 async function frame(page, count = 2) {
@@ -206,7 +171,8 @@ function animationsOf(trace) {
 const progress = (surface, rest, sample) => (surface.value(sample) - rest.closed) / (rest.open - rest.closed);
 
 let stylesBuild;
-async function launchSheets(t) {
+/** `virtual`: the page's time passes a frame at a time, so no pause of the machine skips a part of a motion. */
+async function launchSheets(t, { virtual = false } = {}) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
   stylesBuild ??= build({
     stdin: {
@@ -234,6 +200,7 @@ async function launchSheets(t) {
   await page.setContent(
     `<!doctype html><html data-mixdog-mobile-tabs><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${FIXTURE}</body></html>`
   );
+  if (virtual) await installVirtualClock(page);
   await page.addStyleTag({ content: styles.outputFiles[0].text });
   await page.addScriptTag({ content: PROBES });
   await waitForMotion(page);
@@ -291,7 +258,7 @@ async function readOpenSurfaces(page) {
 
 for (const surface of SURFACES) {
   test(`${surface.label} opens and closes continuously from the tap`, async (t) => {
-    const { page, closed } = await launchSheets(t);
+    const { page, closed } = await launchSheets(t, { virtual: true });
     const open = await readOpenSurfaces(page);
     const rest = { closed: surface.value(closed), open: surface.value(open) };
     await page.evaluate(() => window.arm());

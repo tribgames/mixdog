@@ -570,7 +570,7 @@ async fn a_hold_standing_when_the_close_frame_is_parsed_does_not_stop_the_close(
 
 #[tokio::test]
 async fn a_malformed_frame_on_a_closing_socket_ends_the_connection_and_frees_its_slot() {
-    let session = open_session(ServerOptions { max_payload: 1024, close_timeout: Duration::from_millis(300) }, upgrade(), |_| {}).await;
+    let session = open_session(ServerOptions::new(1024), upgrade(), |_| {}).await;
     let Session { mut client, ws, mut events, server, answer } = session;
     assert!(answer.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
     assert!(answer.contains(&format!("Sec-WebSocket-Accept: {SAMPLE_ACCEPT}\r\n")));

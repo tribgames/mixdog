@@ -42,17 +42,13 @@ async fn acp_image_generate_and_edit_isolate_tools_stage_references_and_retire_s
     assert_eq!(remaining_brain, 0, "generated image brain folder must be removed on success");
     assert!(exists(&agent_folder.join("settings.json")) && exists(&agent_folder.join("acp_token.json")), "sign-in files must stay intact");
 
-    // Wait briefly for SharedServer retirement on stdin EOF after the non-closing image session ends.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline && !world.log().iter().any(|l| l == "eof") {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The shared server retires on stdin EOF once the non-closing image session ends.
+    world.logs("eof").await;
     let log = world.log();
     let session_line = log.iter().find(|l| l.starts_with("image-session ")).expect("image-session logged");
     assert!(!session_line.contains("generate_image"), "generate_image must be enabled in image-only session: {session_line}");
     assert!(session_line.contains("search_web") && session_line.contains("run_command"), "other tools stay disabled: {session_line}");
     assert!(session_line.contains("mcp=0") && session_line.contains("fs_read=false"), "no MCP or fs.readTextFile: {session_line}");
-    assert!(log.iter().any(|l| l == "eof"), "image-only session must retire shared server to avoid helper pileup: {log:?}");
 
     // 2. Edit with a staged reference image.
     let edited = within(
@@ -220,35 +216,21 @@ async fn acp_image_reads_file_only_output_from_agent_home() {
 
     // Cancel after server wrote an in-flight image file in the session brain dir: must clean up the brain dir too.
     let cancel = CancellationToken::new();
-    let cancel_trigger = cancel.clone();
-    let log_dir = world.dir.path().to_path_buf();
-    let cancel_task = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while tokio::time::Instant::now() < deadline {
-            #[allow(clippy::disallowed_methods, reason = "test polls fake agent log")]
-            let text = std::fs::read_to_string(log_dir.join("agent.log")).unwrap_or_default();
-            if text.lines().any(|line| line == "image-cancel-wrote") {
-                cancel_trigger.cancel();
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    });
-    let cancelled = within(
-        "acp image cancel after write",
-        image_gen.generate(
-            mixdog_acp::image::AcpImageRequest {
-                provider: "acp-antigravity".into(),
-                prompt: "FAKE_IMG_CANCEL_AFTER_WRITE".into(),
-                aspect_ratio: None,
-                references: Vec::new(),
-            },
-            &cancel,
-        ),
-    )
-    .await
-    .expect_err("cancelled request returns Cancelled");
-    let _ = cancel_task.await;
+    let generating = image_gen.generate(
+        mixdog_acp::image::AcpImageRequest {
+            provider: "acp-antigravity".into(),
+            prompt: "FAKE_IMG_CANCEL_AFTER_WRITE".into(),
+            aspect_ratio: None,
+            references: Vec::new(),
+        },
+        &cancel,
+    );
+    let cancel_once_written = async {
+        world.logs("image-cancel-wrote").await;
+        cancel.cancel();
+    };
+    let (cancelled, ()) = within("acp image cancel after write", async { tokio::join!(generating, cancel_once_written) }).await;
+    let cancelled = cancelled.expect_err("cancelled request returns Cancelled");
     assert_eq!(cancelled.kind, mixdog_acp::image::AcpImageErrorKind::Cancelled);
     let brain_root = home_of(world.dir.path(), "antigravity").join("antigravity-acp").join("brain");
     #[allow(clippy::disallowed_methods, reason = "test checks brain cleanup on cancel")]

@@ -471,9 +471,16 @@ test('rows read their reach once per target and warn about stale values and rule
   assert.equal(liveRow.querySelector('.harness-core-rule-target').textContent, 'All providers · gpt-6.3*');
   assert.equal(liveRow.querySelector('.harness-core-rule-scope').textContent, 'All roles · 한국어 · 3 routes');
 
+  // The debounce runs on the test's clock: no pause between two edits ends it early.
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  ctx.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  ctx.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  const rest = async () => {
+    for (let at = 0; at < 320; at += 10) await act(async () => ctx.mock.timers.tick(10));
+  };
   await click(staleRow.querySelector('.harness-row-trigger'));
   const dialog = document.querySelector('[role="dialog"]');
-  await settle();
+  await rest();
   const modelSelect = combobox(dialog, 'Model');
   assert.ok(modelSelect.querySelector('.harness-core-warn-dot'), 'the model trigger flags a stale model');
   const menu = await toggleOption(modelSelect, 'gpt-6.3-astra');
@@ -484,7 +491,7 @@ test('rows read their reach once per target and warn about stale values and rule
   const before = previewCalls(calls).length;
   await toggleOption(combobox(dialog, 'Role'), 'Mixy');
   await toggleOption(combobox(dialog, 'Role'), 'Bot');
-  await settle();
+  await rest();
   assert.equal(previewCalls(calls).length, before + 1, 'quick edits settle into one read');
   assert.deepEqual(previewCalls(calls).at(-1)[1], [
     ['openai'],

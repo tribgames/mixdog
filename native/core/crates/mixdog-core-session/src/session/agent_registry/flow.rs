@@ -1591,7 +1591,6 @@ mod tests {
         use mixdog_imaging::encode::encode_in_format;
         use mixdog_rt::CancellationToken;
         use mixdog_store::blobs::hex;
-        use std::time::Duration;
 
         fn png(seed: u8) -> Vec<u8> {
             let data = (0..16 * 16).flat_map(|i| [(i as u8).wrapping_add(seed), ((i * 3) as u8).wrapping_add(seed), 90]).collect();
@@ -1601,13 +1600,8 @@ mod tests {
         async fn unload(directory: &SessionDirectory, handle: &crate::session::SessionHandle) {
             eventually_on!(&[&handle.cell.stepped], || { (settled_idle(handle) && !handle.cell.goal_pending.load(Ordering::SeqCst)).then_some(()) }).await;
             handle.inbox.send(crate::session::actor::Inbox::IdleDue).await.expect("send idle due");
-            mixdog_rt::time::timeout(
-                Duration::from_secs(5),
-                eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())),
-            )
-            .await
-            .expect("session unloaded");
-            mixdog_rt::time::timeout(Duration::from_secs(5), directory.unload_settled(&handle.id)).await.expect("unload settled");
+            eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+            crate::session::testing::awaiting(|| "unload settled".to_owned(), directory.unload_settled(&handle.id)).await;
         }
 
         let rig = crate::session::testing::Rig::new();

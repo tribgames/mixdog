@@ -695,7 +695,7 @@ fn a_lane_that_loses_its_last_healthy_worker_answers_what_it_holds_and_never_run
     lane.submit(after).unwrap();
     assert_eq!(answered(&after_answer), Answer::Run);
     for answer in [&admitted_answer, &inside_answer, &beyond_answer] {
-        assert_eq!(answer.try_recv(), Err(mpsc::TryRecvError::Disconnected), "answered once, never run");
+        assert_eq!(answer.recv_timeout(TEST_WAIT), Err(mpsc::RecvTimeoutError::Disconnected), "answered once, never run");
     }
 }
 

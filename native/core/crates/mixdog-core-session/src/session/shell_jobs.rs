@@ -689,7 +689,7 @@ mod tests {
         };
 
         // Wait until `release_hold` has looked up hold A and is awaiting workspace sight.
-        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("release_hold reached sight check");
+        crate::session::testing::awaiting(|| "release_hold reached sight check".to_owned(), entered.notified()).await;
 
         // Replace `same-id` with a successor hold B that is itself held under another live session.
         let successor_inc = tasks.reserve_incarnation();
@@ -710,7 +710,7 @@ mod tests {
         tasks.set_termination_unconfirmed("same-id", true).unwrap();
 
         proceed.notify_one();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call).await.expect("release_hold settled").unwrap();
+        let reply = crate::session::testing::awaiting(|| "release_hold settled".to_owned(), call).await.unwrap();
         assert_eq!(reply["released"], json!(false), "stale release must not report released: {reply}");
         assert_eq!(reply["error"], json!("no unconfirmed termination hold: same-id"));
 

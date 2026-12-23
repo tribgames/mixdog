@@ -212,6 +212,14 @@ test('the reader’s top row re-sorted by activity does not carry the list along
   assert.equal(list.scrollTop(), 400, 'the rows around the reader stay where they were');
 });
 
+/** The page's timers on the test's clock; the returned call lets 260 ms pass, past the pause that ends a scroll. */
+function scrollClock(t, window) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  return () => act(async () => t.mock.timers.tick(260));
+}
+
 /** useHeldDuringUserScroll over a scroller element the test touches. */
 async function mountHeld(t) {
   const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
@@ -229,7 +237,7 @@ async function mountHeld(t) {
       Object.assign(event, init);
       target.dispatchEvent(event);
     });
-  const idle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  const idle = scrollClock(t, window);
   return { render, fire, idle, document, shown: () => shown };
 }
 
@@ -282,6 +290,7 @@ test('a 2-row category keeps its remaining first row anchored when its neighbour
 test('useUserScrollHold releases multiple held slots together in a single commit', async (t) => {
   const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
   const { useUserScrollHold } = await import('./session-sidebar-scroll.ts');
+  const idle = scrollClock(t, window);
   const frames = [];
   function Probe({ sessions, placement }) {
     const scrollerRef = React.useRef(null);
@@ -300,7 +309,7 @@ test('useUserScrollHold releases multiple held slots together in a single commit
   await render('s2', 'p2');
   assert.deepEqual(frames.at(-1), ['s1', 'p1']);
   frames.length = 0;
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  await idle();
   // Single commit releases both slots together: never ['s2', 'p1'] followed by ['s2', 'p2'].
   assert.deepEqual(frames, [['s2', 'p2']]);
 });
@@ -308,6 +317,7 @@ test('useUserScrollHold releases multiple held slots together in a single commit
 test('useUserScrollHold freezes the last committed values even if a gesture starts after an uncommitted render', async (t) => {
   const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
   const { useUserScrollHold } = await import('./session-sidebar-scroll.ts');
+  const idle = scrollClock(t, window);
   let shown = null;
   let holdApi = null;
   function Probe({ value }) {
@@ -328,13 +338,14 @@ test('useUserScrollHold freezes the last committed values even if a gesture star
   });
   await render('next-during-scroll');
   assert.equal(shown, 'committed', 'frozen on the last committed value, not the uncommitted render');
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  await idle();
   assert.equal(shown, 'next-during-scroll');
 });
 
 test('useUserScrollHold does not snap backward when a gesture starts between render and commit', async (t) => {
   const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
   const { useUserScrollHold } = await import('./session-sidebar-scroll.ts');
+  const idle = scrollClock(t, window);
   const committedFrames = [];
   let fireWheelDuringNextRender = false;
   function Probe({ value }) {
@@ -358,6 +369,6 @@ test('useUserScrollHold does not snap backward when a gesture starts between ren
   // Next push while the scroll gesture is still active must hold V2, not snap back to V1.
   await render('V3');
   assert.deepEqual(committedFrames, ['V1', 'V2', 'V2']);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  await idle();
   assert.deepEqual(committedFrames, ['V1', 'V2', 'V2', 'V3']);
 });

@@ -415,16 +415,18 @@ fn hub_sends_app_sections_to_the_app_feed_and_drops_unrouted_scoped_ones() {
 
 /// Drains `conn` until a frame satisfies `want`; the snapshot is encoded off-thread.
 fn frame_where(conn: &MockConnection, want: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    wire_frame_where(conn, want).1
+}
+
+/// [`frame_where`], with the frame's length on the wire.
+fn wire_frame_where(conn: &MockConnection, want: impl Fn(&Value) -> bool) -> (usize, Value) {
     loop {
-        assert!(Instant::now() < deadline, "the awaited frame never arrived");
         for text in conn.drain_text() {
-            if let Some((_, frame)) = text.split_once(':') {
-                if let Ok(frame) = serde_json::from_str::<Value>(frame) {
-                    if want(&frame) {
-                        return frame;
-                    }
-                }
+            if let Some((_, text)) = text.split_once(':')
+                && let Ok(frame) = serde_json::from_str::<Value>(text)
+                && want(&frame)
+            {
+                return (text.len(), frame);
             }
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -561,24 +563,7 @@ fn media_jobs_snapshot_keeps_finished_jobs_and_drops_the_stalest_finished_ones_p
     let conn2 = MockConnection::new(ConnectionId(2), limits);
     let attached2 = subscribe(&section.source(), SubscriptionId::from("sub2"), Window::Fixed, None, &conn2).unwrap();
     conn2.send_control_release(Bytes::from_static(b"{}"), attached2.release).unwrap();
-    let mut budgeted = None;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        for text in conn2.drain_text() {
-            if let Some((_, frame)) = text.split_once(':')
-                && let Ok(parsed) = serde_json::from_str::<Value>(frame)
-                && parsed["method"] == "feed/snapshot"
-            {
-                budgeted = Some((frame.len(), parsed));
-                break;
-            }
-        }
-        if budgeted.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let (len, snapshot) = budgeted.expect("budgeted feed/snapshot arrived without lagging");
+    let (len, snapshot) = wire_frame_where(&conn2, |frame| frame["method"] == "feed/snapshot");
     assert!(len <= MAX_SCOPED_SNAPSHOT_BYTES, "snapshot exceeded 3 MiB budget: {len}");
     let kept = keys(&snapshot);
     assert!(kept.iter().any(|key| key == "queued-1"), "a queued job is never dropped for finished ones: {kept:?}");

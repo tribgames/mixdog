@@ -181,8 +181,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   await page.setDragInterception(false);
   await page
     .waitForFunction(
-      () => document.querySelector('.activity-rail-navigation > button')?.dataset.sideView === 'workflows',
-      { timeout: 5000 }
+      () => document.querySelector('.activity-rail-navigation > button')?.dataset.sideView === 'workflows'
     )
     .catch(async (error) => {
       const state = await page.evaluate(() => ({

@@ -315,6 +315,8 @@ struct SlowStatus {
     /// The inspection's status child starts once the test adds a permit; it is held, not timed,
     /// so the check does not depend on how fast the machine runs the merge's git processes.
     gate: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Told when the inspection's status child is held at the gate.
+    held: std::sync::Arc<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -326,6 +328,7 @@ impl mixdog_core_api::domain::process::ProcessManager for SlowStatus {
         if let mixdog_core_api::domain::process::CommandSpec::Argv { args, .. } = &request.command {
             // The inspector's scan only; the merge's own preflight status is not the inspection.
             if args.iter().any(|a| a == "--porcelain=v2") {
+                self.held.notify_one();
                 // The permit goes back on drop: once the test opens the gate, every inspection status passes.
                 drop(self.gate.acquire().await.unwrap());
             }
@@ -389,8 +392,9 @@ async fn g9_a_slow_inspection_delays_neither_a_review_page_nor_a_merge() {
     let (_guard, repo, head) = clean_fixture_repo();
     git(&repo, &["branch", "topic"]);
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let held = std::sync::Arc::new(tokio::sync::Notify::new());
     let slow_pm: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager> =
-        std::sync::Arc::new(SlowStatus { inner: TestProcesses::shared(), gate: gate.clone() });
+        std::sync::Arc::new(SlowStatus { inner: TestProcesses::shared(), gate: gate.clone(), held: held.clone() });
     let scm = Scm::new(slow_pm, mixdog_rt::testing::tokens().maintenance_io, engine_scratch());
     let cancel = CancellationToken::new();
     let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
@@ -403,11 +407,11 @@ async fn g9_a_slow_inspection_delays_neither_a_review_page_nor_a_merge() {
         let reference = reference.clone();
         tokio::spawn(async move { scm.inspector.scan(scm.lane, reference).await.map(drop) })
     };
-    let started = std::time::Instant::now();
-    // review/diff/get: answered from the cache while the inspection runs.
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(60), held.notified()).await.expect("the inspection got to its status");
+    // review/diff/get: answered from the cache while the inspection is held.
     let page = scm.inspector.review_page(&summary.key, None, None).unwrap();
     assert!(matches!(page, Cached::Ready(_)));
-    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    assert!(!inspecting.is_finished(), "the page was read while the inspection ran");
     // A merge takes the repository lock and does not wait for the inspection.
     let worktrees = crate::worktree::manager::Worktrees::new(scm.clone(), std::env::temp_dir().join("mixdog-g9-data"));
     let merged = worktrees.merge_branch_into_project(&repo, "topic", "main", true, &cancel).await.unwrap();

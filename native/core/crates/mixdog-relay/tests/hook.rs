@@ -18,6 +18,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 
+mod support;
+use support::{eventually, hold_clock};
+
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const MASK: [u8; 4] = [0x0a, 0x0b, 0x0c, 0x0d];
 const DEVICE: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -117,13 +120,7 @@ impl Rig {
         let hub = Arc::clone(&self.hub);
         let device = device.to_owned();
         tokio::spawn(async move { hub.run_leg(&device, socket, events).await });
-        // The leg counts once its task has registered it.
-        for _ in 0..200 {
-            if !self.hub.legs().is_empty() {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
+        eventually("the leg's task to register it", || !self.hub.legs().is_empty()).await;
         // The answer to the upgrade ends at its blank line.
         let mut answer = Vec::new();
         let (mut read, write) = client.into_split();
@@ -140,15 +137,15 @@ impl Rig {
 }
 
 impl Agent {
-    /// One frame of the relay (unmasked), or `None` when nothing arrives within `wait` or the connection ended.
-    async fn frame(&mut self, wait: Duration) -> Option<(u8, Vec<u8>)> {
+    /// One frame of the relay (unmasked), or `None` when the connection ended.
+    async fn frame(&mut self) -> Option<(u8, Vec<u8>)> {
         loop {
             if let Some(frame) = self.parse() {
                 return Some(frame);
             }
             let mut chunk = vec![0u8; 64 * 1024];
-            match timeout(wait, self.read.read(&mut chunk)).await {
-                Ok(Ok(count)) if count > 0 => self.buffer.extend_from_slice(&chunk[..count]),
+            match self.read.read(&mut chunk).await {
+                Ok(count) if count > 0 => self.buffer.extend_from_slice(&chunk[..count]),
                 _ => return None,
             }
         }
@@ -181,7 +178,7 @@ impl Agent {
     /// The next text frame as JSON.
     async fn json(&mut self) -> Value {
         loop {
-            let (opcode, payload) = self.frame(Duration::from_secs(5)).await.expect("a frame from the relay");
+            let (opcode, payload) = self.frame().await.expect("a frame from the relay");
             if opcode == 1 {
                 return serde_json::from_slice(&payload).expect("a JSON frame");
             }
@@ -190,7 +187,7 @@ impl Agent {
 
     /// Whether a text frame arrives within `wait`.
     async fn hears_text_within(&mut self, wait: Duration) -> bool {
-        while let Some((opcode, _)) = self.frame(wait).await {
+        while let Ok(Some((opcode, _))) = timeout(wait, self.frame()).await {
             if opcode == 1 {
                 return true;
             }
@@ -200,7 +197,7 @@ impl Agent {
 
     /// The code of the close frame the relay sends, if one arrives.
     async fn close_code(&mut self) -> Option<(u16, String)> {
-        while let Some((opcode, payload)) = self.frame(Duration::from_secs(5)).await {
+        while let Some((opcode, payload)) = self.frame().await {
             if opcode == 8 && payload.len() >= 2 {
                 return Some((u16::from_be_bytes([payload[0], payload[1]]), String::from_utf8_lossy(&payload[2..]).into_owned()));
             }
@@ -250,15 +247,12 @@ fn dechunk(raw: &str) -> String {
 async fn read_reply(mut stream: TcpStream) -> Reply {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
-    let _ = timeout(Duration::from_secs(10), async {
-        loop {
-            match stream.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(count) => out.extend_from_slice(&chunk[..count]),
-            }
+    loop {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => out.extend_from_slice(&chunk[..count]),
         }
-    })
-    .await;
+    }
     let text = String::from_utf8_lossy(&out).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
     let status = head.split(' ').nth(1).and_then(|code| code.parse().ok()).unwrap_or_else(|| panic!("no status in {text:?}"));
@@ -354,15 +348,8 @@ async fn a_dropped_hook_leg_fails_every_pending_http_response() {
         assert_eq!(reply.body, "{\"error\":\"agent disconnected\"}");
     }
     // The leg is gone, so the next caller finds no agent.
-    let mut gone = false;
-    for _ in 0..40 {
-        if call(rig.addr, "GET", &hook_path("/c"), &[], b"").await.status == 503 {
-            gone = true;
-            break;
-        }
-        sleep(Duration::from_millis(25)).await;
-    }
-    assert!(gone, "the dropped leg is still listed");
+    eventually("the dropped leg to leave the table", || rig.hub.legs().is_empty()).await;
+    assert_eq!(call(rig.addr, "GET", &hook_path("/c"), &[], b"").await.status, 503);
 }
 
 #[tokio::test]
@@ -430,19 +417,23 @@ async fn a_request_is_replayed_over_the_leg_and_the_agents_answer_returns() {
 
 #[tokio::test]
 async fn an_agent_that_does_not_answer_times_out_with_504() {
-    let rig = boot(options(64, Duration::from_millis(300))).await;
+    let limit = Duration::from_millis(300);
+    let rig = boot(options(64, limit)).await;
     let mut agent = rig.agent(DEVICE).await;
+    let _clock = hold_clock();
     let caller = tokio::spawn(call(rig.addr, "POST", hook_path("/slow"), &[], b"{}"));
     let frame = agent.json().await;
+    tokio::time::advance(limit + Duration::from_millis(1)).await;
     let reply = caller.await.expect("the caller");
     assert_eq!(reply.status, 504);
     assert_eq!(reply.body, "{\"error\":\"agent timeout\"}");
-    // A late answer finds nothing parked and is ignored; the leg stays usable.
+    // A late answer finds nothing parked and is ignored; the leg stays usable. The clock stands, so the next call cannot time out.
     agent.answer(&frame["id"], json!(200), "text/plain", b"late").await;
     let caller = tokio::spawn(call(rig.addr, "POST", hook_path("/next"), &[], b"{}"));
     let frame = agent.json().await;
     agent.answer(&frame["id"], json!(200), "text/plain", b"fine").await;
-    assert_eq!(caller.await.expect("the caller").body, "fine");
+    let reply = caller.await.expect("the caller");
+    assert_eq!((reply.status, reply.body.as_str()), (200, "fine"));
 }
 
 #[tokio::test]
@@ -474,23 +465,44 @@ async fn webhook_ingress_caps_bodies_that_are_still_arriving_not_just_landed_one
     let rig = boot(options(2, Duration::from_secs(30))).await;
     let mut agent = rig.agent(DEVICE).await;
     let uploads = [slow_upload(rig.addr).await, slow_upload(rig.addr).await];
-    sleep(Duration::from_millis(200)).await;
 
-    let probe = call(rig.addr, "POST", &hook_path("/webhook/test"), &[], b"{}").await;
+    // A call is forwarded until the relay has read the head of both uploads.
+    let probe = loop {
+        let (reply, forwarded) = call_or_answer(rig.addr, &mut agent).await;
+        if !forwarded {
+            break reply;
+        }
+    };
     assert_eq!(probe.status, 503);
     assert_eq!(probe.body, "{\"error\":\"agent busy\"}");
     assert!(probe.has("Retry-After: 1"));
     // Neither slow body ever ended, so nothing was forwarded: the cap was enforced against requests still on the wire.
     assert!(!agent.hears_text_within(Duration::from_millis(200)).await);
 
-    // ...and a caller that hangs up mid-body gives its reservation back.
+    // ...and a caller that hangs up mid-body gives its reservation back, once the relay has read the hang-up.
     drop(uploads);
-    sleep(Duration::from_millis(200)).await;
-    let caller = tokio::spawn(call(rig.addr, "POST", hook_path("/webhook/test"), &[], b"{}"));
-    let frame = agent.json().await;
-    assert_eq!(frame["type"], "http");
+    let reply = loop {
+        let (reply, forwarded) = call_or_answer(rig.addr, &mut agent).await;
+        if forwarded {
+            break reply;
+        }
+        assert_eq!(reply.status, 503);
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(reply.status, 200);
+}
+
+/// One webhook call, answered 200 by the agent when the relay forwards it, and whether it did.
+async fn call_or_answer(addr: SocketAddr, agent: &mut Agent) -> (Reply, bool) {
+    let caller = call(addr, "POST", hook_path("/webhook/test"), &[], b"{}");
+    tokio::pin!(caller);
+    let frame = tokio::select! {
+        reply = &mut caller => return (reply, false),
+        frame = agent.json() => frame,
+    };
+    assert_eq!((&frame["type"], &frame["body"]), (&json!("http"), &json!(STANDARD.encode(b"{}"))));
     agent.answer(&frame["id"], json!(200), "text/plain", b"ok").await;
-    assert_eq!(caller.await.expect("the caller").status, 200);
+    (caller.await, true)
 }
 
 #[tokio::test]

@@ -217,7 +217,9 @@ async fn one_thread_cannot_take_more_than_its_share_and_cancel_releases_the_work
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_stuck_in_sync_code_keeps_its_slot_until_stopped() {
-    let pool = ExtHostPool::new(config(1, &[])).unwrap();
+    // Only the stop may end the worker here: the product's 5 s grace could end it first on a busy machine.
+    let endless: mixdog_exthost::GraceWait = std::sync::Arc::new(|| Box::pin(std::future::pending::<()>()));
+    let pool = ExtHostPool::with_grace(config(1, &[]), endless).unwrap();
     let spinning = pool.call(call("a", "spin", json!(null))).unwrap();
     until(&pool, "spin starts", |s| busy(s) == 1).await;
     let worker = pool.status()[0].id;

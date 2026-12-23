@@ -41,7 +41,7 @@ const WATCHER = {
   disabled: false,
 };
 
-const settle = (ms = 0) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+const turn = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
 
 async function pickerText() {
   await act(async () => document.querySelector('.agent-profile .model-trigger').click());
@@ -52,6 +52,7 @@ async function pickerText() {
 }
 
 test('the profile model picker recovers from a partial boot catalog once its retry time passes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   resetSidebarReferenceCache();
   invalidateSharedModelCatalogRequest();
   let reads = 0;
@@ -78,11 +79,14 @@ test('the profile model picker recovers from a partial boot catalog once its ret
   await act(async () =>
     root.render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api }))
   );
-  await settle(50);
+  while (!reads || !document.querySelector('.agent-profile .model-trigger')) await turn();
+  await act(async () => t.mock.timers.tick(50));
+  await turn();
   assert.equal(reads, 1);
 
   // The picker is not touched until after the retry time: nothing reopened the panel.
-  await settle(1_300);
+  await act(async () => t.mock.timers.tick(1_300));
+  await turn();
   assert.equal(reads, 2, 'the partial snapshot was read again');
   const catalog = await pickerText();
   assert.match(catalog, /GPT-6-Luna/);

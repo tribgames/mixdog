@@ -154,11 +154,7 @@ async function connectDesktop(relay, sockets, { pairV2 = true } = {}) {
 }
 
 const until = async (check) => {
-  for (let i = 0; i < 100; i += 1) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error('condition not reached');
+  while (!(await check())) await new Promise((resolve) => setTimeout(resolve, 20));
 };
 
 const post = (origin, path, body, headers = {}) =>
@@ -203,12 +199,7 @@ test('relay: a redial gets a fresh code and the old leg code dies with its socke
     assert.ok(issued.expiresInMs > 0);
     desktop.socket.close();
     await new Promise((resolve) => desktop.socket.once('close', resolve));
-    let status = 0;
-    for (let i = 0; i < 100 && status !== 404; i += 1) {
-      status = (await post(origin, '/pair-code/resolve', { code: issued.code })).status;
-      if (status !== 404) await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.equal(status, 404);
+    await until(async () => (await post(origin, '/pair-code/resolve', { code: issued.code })).status === 404);
   });
 });
 

@@ -3,7 +3,7 @@
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
-    reason = "a test thread sleeps to see that nothing more arrives, and the render cases run bash on the shipped script"
+    reason = "a test thread sleeps while it waits for datagrams, and the render cases run bash on the shipped script"
 )]
 
 use std::io;
@@ -377,6 +377,9 @@ struct Endpoint {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Logged like a request, never answered ([`Endpoint::copies`]).
+const MARK: &[u8] = b"mark";
+
 impl Endpoint {
     fn start(reply: impl Fn(usize, &[u8]) -> Option<Vec<Vec<u8>>> + Send + 'static) -> Endpoint {
         // A blocking receive with no timeout: on Windows a receive that times out leaves a UDP socket in an indeterminate state
@@ -400,6 +403,9 @@ impl Endpoint {
                         log.push((Instant::now(), buffer[..size].to_vec()));
                         log.len()
                     };
+                    if &buffer[..size] == MARK {
+                        continue;
+                    }
                     for answer in reply(count, &buffer[..size]).unwrap_or_default() {
                         let _ = socket.send_to(&answer, remote);
                     }
@@ -409,8 +415,18 @@ impl Endpoint {
         Endpoint { port, received, stop, thread: Some(thread) }
     }
 
-    fn count(&self) -> usize {
-        self.received.lock().unwrap().len()
+    /// Every datagram sent here before this call, in order: the endpoint reads them all ahead of the mark sent now.
+    fn copies(&self) -> Vec<(Instant, Vec<u8>)> {
+        let marker = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        marker.send_to(MARK, (Ipv4Addr::LOCALHOST, self.port)).expect("send the mark");
+        loop {
+            let mut log = self.received.lock().unwrap().clone();
+            if let Some(end) = log.iter().position(|(_, datagram)| datagram == MARK) {
+                log.truncate(end);
+                return log;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -433,19 +449,34 @@ fn answer_for(request: &[u8], body: &[u8], length: Option<u16>) -> Vec<u8> {
 #[test]
 fn probe_stun_resends_the_same_request_on_the_doubling_schedule_and_answers_on_a_later_copy() {
     let rto = Duration::from_millis(20);
-    let server = Endpoint::start(|count, request| (count == 3).then(|| vec![answer_for(request, &mapped([198, 51, 100, 7], 4000), None)]));
+    let server = Endpoint::start(|count, request| match count {
+        2 => Some(vec![answer_for(request, &mapped([127, 0, 0, 1], 9), Some(4))]),
+        3 => Some(vec![answer_for(request, &mapped([198, 51, 100, 7], 4000), None)]),
+        _ => None,
+    });
     let before = Instant::now();
     let found = probe_stun("127.0.0.1", server.port, rto).expect("answered");
     assert_eq!(found, Mapped { address: Ipv4Addr::new(198, 51, 100, 7), port: 4000 });
-    let log = server.received.lock().unwrap().clone();
-    assert_eq!(log.len(), 3, "an answered transaction sends nothing more");
+    let log = server.copies();
+    // A probe held up past the times of later copies sends them before it reads the answer: how it ends is the next test's.
+    assert!(log.len() >= 3, "{} copies", log.len());
     assert!(log.iter().all(|(_, request)| *request == log[0].1), "every copy is the same transaction");
-    // The sends are at 0, 1 and 3 rto after the probe's start (the timer may only fire late), and the start is after `before`.
+    // The sends are at 0, 1, 3 ... rto after the probe's start (the timer may only fire late), and the start is after `before`.
     // A receive is stamped after its send, so a late stamp of the first copy would shorten the distances to the later ones.
     let sent_at: Vec<Duration> = log.iter().map(|(at, _)| *at - before).collect();
-    assert!(sent_at[1] >= rto && sent_at[2] >= 3 * rto, "{sent_at:?}");
-    std::thread::sleep(rto * 6);
-    assert_eq!(server.count(), 3);
+    assert!(sent_at.iter().zip(retransmit_schedule(rto).0).all(|(at, due)| *at >= due), "{sent_at:?}");
+}
+
+/// The second copy is due in an hour: a probe that does not end with the good reply is still waiting then.
+#[test]
+fn probe_stun_ignores_a_malformed_reply_and_ends_with_the_good_one_behind_it() {
+    let server = Endpoint::start(|_, request| {
+        let body = mapped([127, 0, 0, 1], 9);
+        Some(vec![answer_for(request, &body, Some(4)), answer_for(request, &body, None)])
+    });
+    let found = probe_stun("127.0.0.1", server.port, Duration::from_secs(3600)).expect("answered");
+    assert_eq!(found, Mapped { address: Ipv4Addr::LOCALHOST, port: 9 });
+    assert_eq!(server.copies().len(), 1, "an answered transaction sends nothing more");
 }
 
 #[test]
@@ -456,20 +487,9 @@ fn probe_stun_gives_up_after_rc_requests_and_rm_times_the_rto_of_silence() {
     let error = probe_stun("127.0.0.1", server.port, rto).expect_err("silent server");
     let elapsed = started.elapsed();
     assert!(error.starts_with("no STUN reply from 127.0.0.1:"), "{error}");
-    assert_eq!(server.count(), STUN_RC as usize);
+    assert_eq!(server.copies().len(), STUN_RC as usize);
     // The sends are at 0, 1, 3, 7, 15, 31 and 63 RTO; the transaction fails Rm RTO after the last, at 79 RTO.
     assert!(elapsed >= rto * 79 - Duration::from_millis(5), "{elapsed:?}");
-}
-
-#[test]
-fn probe_stun_ignores_a_malformed_reply_and_keeps_waiting_for_a_good_one() {
-    let server = Endpoint::start(|count, request| {
-        let body = mapped([127, 0, 0, 1], 9);
-        Some(vec![if count == 1 { answer_for(request, &body, Some(4)) } else { answer_for(request, &body, None) }])
-    });
-    let found = probe_stun("127.0.0.1", server.port, Duration::from_millis(20)).expect("second copy answered");
-    assert_eq!(found.address, Ipv4Addr::LOCALHOST);
-    assert_eq!(server.count(), 2);
 }
 
 // ---- udp-sink ----

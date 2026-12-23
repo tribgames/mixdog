@@ -21,9 +21,15 @@ const { RouteEditor } = await import('./RouteEditor.tsx');
 // Well past the hover delay and the sheet's close animation.
 const REST = 400;
 const noop = () => {};
-const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+// The page's timers run on the test's clock, which this moves, what each due timer sets off included.
+const wait = async (t, ms) => {
+  for (let at = 0; at < ms; at += 10) await act(async () => t.mock.timers.tick(10));
+};
 
 async function renderEditor(t, props = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
@@ -80,16 +86,21 @@ const press = (key) =>
     );
   });
 const visibleFlyouts = () => [...document.querySelectorAll('.route-sheet-flyout:not([hidden])')];
+/** Opens the sheet and lets its first frame pass. */
+async function openSheet(t, host) {
+  await act(async () => host.querySelector('.model-trigger').click());
+  await wait(t, 10);
+}
 
 test('a hover still pending when the sheet closes opens no pane after it', async (t) => {
   const host = await renderEditor(t);
   const trigger = host.querySelector('.model-trigger');
   for (const key of ['Escape', 'Tab']) {
-    await act(async () => trigger.click());
+    await openSheet(t, host);
     assert.equal(trigger.getAttribute('aria-expanded'), 'true');
     await hover(row('Model'));
     await press(key);
-    await wait(REST);
+    await wait(t, REST);
     assert.equal(document.querySelector('.route-sheet'), null, `${key} left the sheet up`);
     assert.deepEqual(
       visibleFlyouts().map((node) => node.className),
@@ -102,9 +113,9 @@ test('a hover still pending when the sheet closes opens no pane after it', async
 
 test('a dialog field dropdown opens a row’s pane beside its sheet on hover', async (t) => {
   const host = await renderEditor(t, { dropdown: true, placement: 'below' });
-  await act(async () => host.querySelector('.model-trigger').click());
+  await openSheet(t, host);
   await hover(row('Reasoning effort'));
-  await wait(REST);
+  await wait(t, REST);
   assert.equal(row('Reasoning effort').getAttribute('aria-expanded'), 'true');
   assert.equal(document.querySelector('.route-sheet[data-drilled]'), null, 'the pane took the rows’ place');
   assert.equal(visibleFlyouts().length, 1);
@@ -112,14 +123,14 @@ test('a dialog field dropdown opens a row’s pane beside its sheet on hover', a
 
 test('Escape closes the open pane and cancels the hover heading for another row', async (t) => {
   const host = await renderEditor(t);
-  await act(async () => host.querySelector('.model-trigger').click());
+  await openSheet(t, host);
   await hover(row('Model'));
-  await wait(REST);
+  await wait(t, REST);
   assert.equal(row('Model').getAttribute('aria-expanded'), 'true');
   await hover(row('Reasoning effort'));
   await press('Escape');
   assert.equal(row('Model').getAttribute('aria-expanded'), 'false', 'Escape left the Model pane open');
-  await wait(REST);
+  await wait(t, REST);
   assert.equal(row('Reasoning effort').getAttribute('aria-expanded'), 'false', 'the pending hover opened a pane');
   assert.deepEqual(visibleFlyouts(), []);
   assert.ok(document.querySelector('.route-sheet[data-state="open"]'), 'the sheet stays open');

@@ -133,7 +133,19 @@ test('on Android a page landing above a touch fling is written at once and the f
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.addScriptTag({ content: PROBES });
   await page.waitForFunction(() => document.querySelectorAll('.transcript-virtual-row').length > 0);
-  await wait(500);
+  await page.evaluate(async () => {
+    const viewport = document.querySelector('.transcript');
+    const deadline = performance.now() + 10_000;
+    let still = 0;
+    let last = '';
+    while (still < 6 && performance.now() < deadline) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const { scrollTop, scrollHeight, clientHeight } = viewport;
+      const now = `${scrollTop}:${scrollHeight}`;
+      still = scrollTop > 10_000 && scrollHeight - clientHeight - scrollTop <= 2 && now === last ? still + 1 : 0;
+      last = now;
+    }
+  });
   const cdp = await page.target().createCDPSession();
   const top = () => page.evaluate(() => document.querySelector('.transcript').scrollTop);
   assert.ok((await top()) > 10_000, 'the session opens at its tail');

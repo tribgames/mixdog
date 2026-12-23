@@ -2601,7 +2601,10 @@ async function firstFrame(cellWidth, props, read) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = false;
   try {
     dock.root.render(React.createElement(FirstFrame, props));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    while (!frames.length) await new Promise((resolve) => setImmediate(resolve));
+    // Rendered again under act, the pane runs its passive effects and every render they ask for.
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => dock.root.render(React.createElement(FirstFrame, props)));
     return { frames, settled: read(cell) };
   } finally {
     globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;

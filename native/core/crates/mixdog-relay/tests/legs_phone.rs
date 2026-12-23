@@ -571,13 +571,14 @@ async fn an_unpaired_phone_gets_the_handshake_and_then_close_4005() {
 }
 #[tokio::test]
 async fn a_phone_without_hold_is_closed_4002_immediately_while_one_with_hold_is_parked_and_connected_on_return() {
-    let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_secs(5)).await;
+    let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_secs(600)).await;
     // Older phone without `&hold=1`: closed 4002 at once (never parked, no desktop-gone frame).
     let mut legacy = dial(&rig, &format!("/ws?token={}", rig.token), true);
     assert_eq!(legacy.start().await, 101);
     assert_eq!(
-        timeout(Duration::from_secs(1), legacy.frame()).await.expect("immediate 4002 without waiting for 5 s grace"),
-        Some((8, [4002u16.to_be_bytes().as_slice(), b"desktop offline"].concat()))
+        legacy.frame().await,
+        Some((8, [4002u16.to_be_bytes().as_slice(), b"desktop offline"].concat())),
+        "immediate 4002 without waiting for the grace"
     );
     assert_eq!(rig.hub.client_count(DEVICE), 0);
 
@@ -600,7 +601,7 @@ async fn a_phone_without_hold_is_closed_4002_immediately_while_one_with_hold_is_
 }
 #[tokio::test]
 async fn a_phone_dialing_during_desktop_gone_grace_joins_existing_parked_phones_and_connects_on_return() {
-    let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_secs(5)).await;
+    let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_secs(600)).await;
     let (first_desktop, first_handle) = desktop_leg(&rig);
     let (_existing_socket, _existing_phone) = attach(&rig);
     assert_eq!(first_desktop.frames_of("client-open").len(), 1);

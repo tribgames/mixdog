@@ -503,6 +503,8 @@ pub async fn left_idle(handle: &SessionHandle) {
     handle.cell.unsubscribed();
     // The leave is taken before the deadline: on a multi-threaded runtime a step already polling could take the inbox first.
     caught_up(handle).await;
+    // A deadline that finds a Goal continuation decision on its way (a reopened thread's open asks for one) keeps the thread.
+    eventually_on!(&[&handle.cell.stepped], || (!handle.cell.goal_pending.load(std::sync::atomic::Ordering::SeqCst)).then_some(())).await;
     handle.inbox.send(super::actor::Inbox::IdleDue).await.expect("the actor takes the inbox");
 }
 

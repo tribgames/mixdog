@@ -47,6 +47,8 @@ async function connectedClient(t) {
     threadReducer: sessionReducer,
     clock: { sleep: () => Promise.resolve() },
     random: () => 0,
+    // A fold that never spends its turn's time is done before `settled()` ends.
+    turn: { now: () => 0 },
   });
   const conn = await net.accept();
   const init = JSON.parse(await conn.nextSent());

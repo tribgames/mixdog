@@ -370,14 +370,24 @@ async fn contending_transactions_never_stall_the_one_executor_thread() {
             }
         })
     };
-    let started = std::time::Instant::now();
+    let arrived = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let workers: Vec<_> = (0..8)
         .map(|index| {
-            let dir = dir.clone();
+            let (dir, beats, arrived) = (dir.clone(), Arc::clone(&beats), Arc::clone(&arrived));
             tokio::spawn(async move {
                 let owner = owner("a@one");
+                arrived.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 crate::mixdog_config::locked(dir.clone(), move || {
-                    std::thread::sleep(Duration::from_millis(40));
+                    // All eight contend, and the heart beats while this one holds the lock and the others wait for it.
+                    let bound = std::time::Instant::now() + Duration::from_secs(20);
+                    let wait_past = |count: &std::sync::atomic::AtomicU32, past: u32| {
+                        while count.load(std::sync::atomic::Ordering::Relaxed) <= past {
+                            assert!(std::time::Instant::now() < bound, "the executor thread was held");
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    };
+                    wait_past(&arrived, 7);
+                    wait_past(&beats, beats.load(std::sync::atomic::Ordering::Relaxed));
                     let file = dir.join("known_hosts");
                     let held = read_state(&file)?;
                     let next =
@@ -392,12 +402,8 @@ async fn contending_transactions_never_stall_the_one_executor_thread() {
     for worker in workers {
         worker.await.unwrap();
     }
-    let (elapsed, beat) = (started.elapsed(), beats.load(std::sync::atomic::Ordering::Relaxed));
     heart.abort();
     assert_eq!(std::fs::read_to_string(dir.join("known_hosts")).unwrap().lines().count(), 8, "a transaction was lost");
-    // Eight transactions of 40 ms ran one after another (>= 320 ms); the heartbeat kept its pace meanwhile.
-    assert!(elapsed >= Duration::from_millis(320));
-    assert!(beat >= 10, "the executor thread was held: {beat} beats in {elapsed:?}");
 }
 
 fn tool_runs(tool: &str, args: &[&str]) -> bool {

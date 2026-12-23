@@ -2748,34 +2748,28 @@ mod mcp_startup {
     }
 
     /// Defect caught: `thread/start` (`kind: "control"` or normal) or pre-session preview awaiting
-    /// MCP startup when a configured server never answers (stalling for its full 30s budget).
+    /// MCP startup when a configured server never answers. The server's startup budget is a day, so its
+    /// connect does not settle while the test runs: a start that waits for it never returns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn never_answering_server_does_not_delay_thread_start() {
         let (url, accepted, server_task) = spawn_stuck_server().await;
-        let h = harness(vec![http_server_config("stuck", &url)]);
+        let grace = Arc::new(Notify::new());
+        let mut stuck = http_server_config("stuck", &url);
+        stuck.startup_timeout = Some(Duration::from_secs(86_400));
+        let h = harness_with_grace_hook(vec![stuck], Some(grace.clone()));
+        let mut graced = std::pin::pin!(grace.notified());
+        graced.as_mut().enable();
 
         // Mirror daemon boot: start the runtime scope in the background and confirm the stuck server
-        // has received the connect attempt and is hanging within its default 30s startup budget.
+        // has received the connect attempt and is hanging.
         let runtime_scope = h.runtime.start_runtime(&h._artifacts.path().to_string_lossy()).expect("start runtime");
-        tokio::time::timeout(Duration::from_secs(5), accepted.wait()).await.expect("stuck server accepted connect");
+        accepted.wait().await;
         assert!(!h.runtime.first_connect_settled(&runtime_scope), "stuck server must still be connecting");
 
-        let control =
-            tokio::time::timeout(Duration::from_secs(5), start_thread(&h.directory, "op-control", json!({ "opId": "op-control", "kind": "control" })))
-                .await
-                .expect("control thread/start must not wait on a non-answering MCP server");
-
-        let normal = tokio::time::timeout(
-            Duration::from_secs(5),
-            start_thread(&h.directory, "op-project", json!({ "opId": "op-project", "kind": "project", "projectPath": h._artifacts.path() })),
-        )
-        .await
-        .expect("project thread/start must not wait on a non-answering MCP server");
-
-        let preview = tokio::time::timeout(Duration::from_secs(5), h.host.preview_surface())
-            .await
-            .expect("preview_surface must not wait on a non-answering MCP server")
-            .expect("preview surface");
+        let control = start_thread(&h.directory, "op-control", json!({ "opId": "op-control", "kind": "control" })).await;
+        let normal = start_thread(&h.directory, "op-project", json!({ "opId": "op-project", "kind": "project", "projectPath": h._artifacts.path() })).await;
+        let preview = h.host.preview_surface().await.expect("preview surface");
+        assert!(futures::poll!(graced.as_mut()).is_pending(), "no start waits a grace for a connecting MCP server");
         assert_eq!(preview.get("mcpScopeId").and_then(Value::as_str), Some(runtime_scope.as_str()));
 
         let control_header = h.directory.stored_header(&control).await.expect("control header");
@@ -2784,11 +2778,10 @@ mod mcp_startup {
         assert!(!catalog_names(&control_header, "deferredToolCatalog").iter().any(|n| n.starts_with("mcp__stuck__")));
         assert!(!system_text(&control_header).contains("mcp__stuck"));
 
-        // The first turn of a thread that is not an agent's has no wait at all: under the 3 s an agent's grace would take.
-        tokio::time::timeout(Duration::from_secs(2), h.host.reconcile(&control, true))
-            .await
-            .expect("turn 1 reconcile must not wait for a connecting MCP server")
-            .expect("reconcile");
+        // The first turn of a thread that is not an agent's has no wait either: it never asks for an agent's grace, and a wait for
+        // the connect itself never ends.
+        h.host.reconcile(&control, true).await.expect("reconcile");
+        assert!(futures::poll!(graced.as_mut()).is_pending(), "turn 1 reconcile must not wait for a connecting MCP server");
         let after_turn1 = h.directory.stored_header(&control).await.expect("control header after turn 1");
         assert_eq!(after_turn1.get("deferredInitialRefreshPending"), Some(&json!(false)));
         assert!(!catalog_names(&after_turn1, "deferredToolCatalog").iter().any(|n| n.starts_with("mcp__stuck__")));

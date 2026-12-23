@@ -13,6 +13,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
+mod support;
+use support::eventually;
+
 // ---- the scripted server ----
 
 trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -707,14 +710,9 @@ impl Fixture {
         mail::send_trusting(config, message, &[self.root.clone()]).await
     }
 
-    /// The commands the server received, once the client's QUIT has arrived (bounded wait).
+    /// The commands the server received, once the client's QUIT has arrived.
     async fn log(&self) -> Vec<String> {
-        for _ in 0..60 {
-            if self.seen.log.lock().unwrap().last().is_some_and(|last| last == "QUIT") {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(50)).await;
-        }
+        eventually("the QUIT", || self.seen.log.lock().unwrap().last().is_some_and(|last| last == "QUIT")).await;
         self.seen.log.lock().unwrap().clone()
     }
 }

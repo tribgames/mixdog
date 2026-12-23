@@ -82,13 +82,10 @@ test('phone composer follows the keyboard-shrunk viewport without a double offse
   const waitForViewportHeight = (page, height) =>
     page.evaluate(async (expected) => {
       const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-      for (let count = 0; count < 60; count += 1) {
-        const visible = Math.round(window.visualViewport?.height ?? window.innerHeight);
-        if (visible === expected && document.documentElement.style.getPropertyValue('--vvh') === `${expected}px`) {
-          break;
-        }
-        await frame();
-      }
+      const landed = () =>
+        Math.round(window.visualViewport?.height ?? window.innerHeight) === expected &&
+        document.documentElement.style.getPropertyValue('--vvh') === `${expected}px`;
+      while (!landed()) await frame();
       await frame();
     }, height);
   // The home-bar room the dock gives up or takes back with the keyboard eases (07-mobile-chrome.css): read where it lands.

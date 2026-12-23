@@ -18,6 +18,7 @@ async function setup(threadReducer?: ThreadReducer) {
     capabilities: options.capabilities,
     ...(threadReducer ? { threadReducer } : {}),
     clock: { sleep: () => Promise.resolve() },
+    turn: { now: () => 0 },
     random: () => 0,
   });
   const conn = await net.accept();

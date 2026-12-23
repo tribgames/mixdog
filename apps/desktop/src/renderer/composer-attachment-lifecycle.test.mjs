@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { followContentDigests } from './test-support/content-digests.mjs';
 
 // The mounted Composer's clipboard intake (#135) and the lifecycle of unsent
 // attachments across session switches, sends, deletions and remounts (#139).
@@ -92,7 +93,11 @@ const baseProps = {
   dropTargetRef: { current: null },
 };
 
-const settle = (ms = 30) => act(async () => new Promise((resolve) => window.setTimeout(resolve, ms)));
+const digestsSettled = followContentDigests();
+const settle = async (ms = 30) => {
+  await act(async () => new Promise((resolve) => window.setTimeout(resolve, ms)));
+  await digestsSettled();
+};
 const input = () => document.querySelector('textarea');
 const chipNames = () => Array.from(document.querySelectorAll('.composer-attachments img'), (image) => image.alt);
 const chipCount = () => document.querySelectorAll('.composer-attachments > *').length;

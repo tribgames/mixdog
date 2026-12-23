@@ -130,7 +130,8 @@ async fn running_foreground_shell_emits_live_output_tail_progress() {
     handle.await.unwrap().unwrap();
 }
 
-#[tokio::test]
+// Paused clock: the pace window runs on tokio time, so a busy machine cannot spend it before the second read begins.
+#[tokio::test(start_paused = true)]
 async fn shell_control_read_output_paces_chatty_job_and_wakes_immediately_on_exit() {
     let r = rig();
     let control = Arc::new(ShellControl::new(r.runtime.clone(), r.processes.clone()));

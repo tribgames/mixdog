@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { countCharacterWork } from './test-support/character-work.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import { SessionDiffStack } from './session-diff-section.tsx';
 import { requestSessionDiffFile } from './session-diff-focus.ts';
@@ -550,26 +551,34 @@ test('recheck 1: an offscreen file whose measured height becomes an estimate kee
   assert.equal(offsetInViewport(docks.stack(), 'src/f20.ts'), 0, 'f20 is still at the top');
 });
 
-// Timed: the first task's length is what holds input back, and the parse exposes no count of its work.
 test('recheck 2: the first task of a parse does not grow with the patch', async () => {
   const model = await import('./session-diff-model.ts');
-  /** The synchronous first task of parsing a fresh result: the fastest of three. */
+  /** The characters and items the synchronous first task of parsing a fresh result reads. */
   const firstTask = async (count) => {
-    let fastest = Number.POSITIVE_INFINITY;
-    for (let run = 0; run < 3; run += 1) {
-      const result = bigResult(count, 60);
-      const started = performance.now();
-      const parse = model.parseSessionDiff(result);
-      fastest = Math.min(fastest, performance.now() - started);
-      await parse;
+    const result = bigResult(count, 60);
+    let listed = 0;
+    const files = new Proxy(result.files, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) listed += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const work = countCharacterWork();
+    let parse;
+    let read;
+    try {
+      parse = model.parseSessionDiff({ ...result, files });
+    } finally {
+      read = work.stop() + listed;
     }
-    return fastest;
+    await parse;
+    return read;
   };
-  await firstTask(200);
   const small = await firstTask(500);
   const large = await firstTask(8000);
+  assert.ok(small > 0);
   // Sixteen times the patch: the first task stays the same size.
-  assert.ok(large < small * 4 + 2, `first task: ${small.toFixed(2)} ms at 500 files, ${large.toFixed(2)} ms at 8000`);
+  assert.ok(large < small * 1.5, `first task read ${small} at 500 files, ${large} at 8000`);
 });
 
 test('recheck 3: selecting a late file listed without its patch never scans the listed files', async (t) => {

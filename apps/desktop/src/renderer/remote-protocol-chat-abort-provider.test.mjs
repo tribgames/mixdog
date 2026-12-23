@@ -125,7 +125,7 @@ for (const [marker, kind, expected] of [
       assert.equal(entry.closedByClient, undefined);
       abort.abort();
       await reader.closed.catch(() => undefined);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      while (!entry.closedByClient) await new Promise((resolve) => setImmediate(resolve));
       assert.equal(entry.closedByClient, true);
     });
   });

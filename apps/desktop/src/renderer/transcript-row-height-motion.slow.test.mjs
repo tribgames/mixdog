@@ -10,7 +10,7 @@ import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { easedAt } from './test-support/height-motion.mjs';
-import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const VIEWPORT = { width: 1000, height: 700 };
 
@@ -373,7 +373,7 @@ async function openPage(t, { reduced = false } = {}) {
   await page.setViewport(VIEWPORT);
   if (reduced) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');
-  await page.evaluate(VIRTUAL_CLOCK);
+  await installVirtualClock(page);
   await page.addStyleTag({ content: assets.css });
   await page.addStyleTag({
     content: `#root { position: fixed; left: 0; top: 0; width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px; display: flex; container-type: size; }`,

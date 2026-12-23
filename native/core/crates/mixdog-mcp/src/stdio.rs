@@ -833,12 +833,8 @@ mod tests {
         let tail = tail.lock().unwrap().clone();
         assert!(!tail.contains("abc12345") && !tail.contains("xxx"), "{tail}");
         assert_eq!(tail, "[truncated][redacted]\nnext\n");
-        let mut log = Vec::new();
-        while log.len() < 2 {
-            log.push(lines.recv_timeout(Duration::from_secs(10)).expect("the lines are logged in 10 s"));
-        }
-        assert_eq!(log, ["[mcp:srv:stderr] [truncated]", "[mcp:srv:stderr] [redacted]"]);
-        assert!(lines.recv_timeout(Duration::from_secs(1)).is_ok_and(|line| line == "[mcp:srv:stderr] next"));
+        let log: Vec<String> = lines.iter().take(3).collect();
+        assert_eq!(log, ["[mcp:srv:stderr] [truncated]", "[mcp:srv:stderr] [redacted]", "[mcp:srv:stderr] next"]);
 
         // The same word without the secret: the following text is let out, nothing of the word.
         let mut redactor = Redactor::new(vec!["Bearer abc12345".to_owned()]);

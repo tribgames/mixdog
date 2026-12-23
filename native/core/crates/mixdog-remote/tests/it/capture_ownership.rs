@@ -119,13 +119,13 @@ async fn the_source_is_read_only_while_a_viewer_is_there_and_the_next_one_finds_
     let viewer = shared.subscribe();
     until("the source is read", || taken.load(Ordering::SeqCst) >= 3).await;
     drop(viewer);
-    // One picture may have been on its way as the viewer left.
-    let after = idle().await;
-    assert_eq!(idle().await, after, "the viewer left");
+    // One picture may have been on its way as the viewer left, however late it lands.
+    let last = taken.load(Ordering::SeqCst) + 1;
+    assert!(idle().await <= last, "the viewer left");
 
     let late = shared.subscribe();
     assert!(late.borrow().is_some(), "the last picture is there at once");
-    until("the source is read again", || taken.load(Ordering::SeqCst) > after).await;
+    until("the source is read again", || taken.load(Ordering::SeqCst) > last).await;
     shared.stop();
 }
 

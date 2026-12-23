@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -11,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { Agent, Server, request as httpRequest } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,15 +115,37 @@ const jsonOf = (raw) => {
   }
 };
 
-/** Polls `ready` until it is truthy or `timeoutMs` passes; returns whether it became ready. The
- *  caller's assertions report a timeout. */
-const eventually = async (ready, timeoutMs) => {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await ready())) {
-    if (Date.now() >= deadline) return false;
-    await delay(25);
-  }
-  return true;
+/** Polls `ready` until it is truthy; the runner's own limit ends one that never is. */
+const eventually = async (ready) => {
+  while (!(await ready())) await delay(25);
+};
+
+/** Settles once the relay handled everything `ws` sent before: a pong answers in the order of the stream. */
+const handled = (ws) =>
+  new Promise((resolve) => {
+    ws.once('pong', resolve);
+    ws.ping();
+  });
+
+/** The code `ws` is closed with, or null once the relay answered it after everything it sent before. */
+const closedBy = (ws) =>
+  Promise.race([new Promise((resolve) => ws.once('close', (code) => resolve(code))), handled(ws).then(() => null)]);
+
+/** Settles once the relay told `phone` that its PC's leg is gone. */
+const desktopGone = (phone) =>
+  new Promise((resolve) => {
+    phone.on('message', (raw) => {
+      if (jsonOf(raw)?.resync === 'desktop-gone') resolve();
+    });
+  });
+
+/** Without Node's own keep-alive timer, only the relay ends an idle connection. */
+const disableKeepAliveTimeout = (t) => {
+  const { listen } = Server.prototype;
+  t.mock.method(Server.prototype, 'listen', function (...args) {
+    this.keepAliveTimeout = 0;
+    return listen.apply(this, args);
+  });
 };
 
 /** Tear down every socket a test opened, whatever state it is in. */
@@ -743,7 +766,9 @@ test('close ends a connection that is mid-request instead of waiting for its cli
   }
 });
 
-test('close lets an in-flight static download finish before closing its keep-alive socket', async () => {
+test('close lets an in-flight static download finish before closing its keep-alive socket', async (t) => {
+  disableKeepAliveTimeout(t);
+  const agent = new Agent({ keepAlive: true });
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-inflight-'));
   const renderer = join(dir, 'renderer');
   mkdirSync(join(renderer, 'assets'), { recursive: true });
@@ -763,7 +788,7 @@ test('close lets an in-flight static download finish before closing its keep-ali
         host: '127.0.0.1',
         port: relay.port,
         path: `/assets/bundle.js?token=${registered.token}`,
-        agent: false,
+        agent,
         headers: { connection: 'keep-alive', 'accept-encoding': 'identity' },
       });
       req.once('error', rejectStart);
@@ -794,10 +819,9 @@ test('close lets an in-flight static download finish before closing its keep-ali
     let closed = false;
     const closePromise = relay.close().then(() => {
       closed = true;
-      return 'closed';
     });
     // A refused new connection proves server.close() and its idle sweep already ran.
-    const listenerClosed = await eventually(
+    await eventually(
       () =>
         new Promise((resolveProbe) => {
           const probe = createConnection(relay.port, '127.0.0.1');
@@ -806,27 +830,25 @@ test('close lets an in-flight static download finish before closing its keep-ali
             resolveProbe(false);
           });
           probe.once('error', () => resolveProbe(true));
-        }),
-      1_000
+        })
     );
-    assert.equal(listenerClosed, true);
     assert.equal(closed, false);
 
     response.resume();
     await finished;
     assert.equal(Buffer.compare(Buffer.concat(chunks), payload), 0);
 
-    const bound = new AbortController();
-    const outcome = await Promise.race([closePromise, delay(2_500, 'waiting', { signal: bound.signal })]);
-    bound.abort();
-    assert.equal(outcome, 'closed');
+    await closePromise;
   } finally {
     req?.destroy();
+    agent.destroy();
     await relay.close();
   }
 });
 
-test('close lets an in-flight pairing registration body finish and answer', async () => {
+test('close lets an in-flight pairing registration body finish and answer', async (t) => {
+  disableKeepAliveTimeout(t);
+  const agent = new Agent({ keepAlive: true });
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-pairing-'));
   const relay = await startRelay({ port: 0, dataDir: join(dir, 'data') });
   let req = null;
@@ -840,7 +862,7 @@ test('close lets an in-flight pairing registration body finish and answer', asyn
       port: relay.port,
       method: 'POST',
       path: '/client/register?token=fedcba9876543210',
-      agent: false,
+      agent,
       headers: {
         origin: `http://127.0.0.1:${relay.port}`,
         connection: 'keep-alive',
@@ -874,9 +896,8 @@ test('close lets an in-flight pairing registration body finish and answer', asyn
     let closed = false;
     const closePromise = relay.close().then(() => {
       closed = true;
-      return 'closed';
     });
-    const listenerClosed = await eventually(
+    await eventually(
       () =>
         new Promise((resolveProbe) => {
           const probe = createConnection(relay.port, '127.0.0.1');
@@ -885,10 +906,8 @@ test('close lets an in-flight pairing registration body finish and answer', asyn
             resolveProbe(false);
           });
           probe.once('error', () => resolveProbe(true));
-        }),
-      1_000
+        })
     );
-    assert.equal(listenerClosed, true);
     assert.equal(closed, false);
 
     req.end(body);
@@ -899,17 +918,16 @@ test('close lets an in-flight pairing registration body finish and answer', asyn
     assert.equal(typeof parsed.token, 'string');
     assert.equal(relay.store.deviceIdForClientToken(parsed.token), deviceId);
 
-    const bound = new AbortController();
-    const outcome = await Promise.race([closePromise, delay(2_500, 'waiting', { signal: bound.signal })]);
-    bound.abort();
-    assert.equal(outcome, 'closed');
+    await closePromise;
   } finally {
     req?.destroy();
+    agent.destroy();
     await relay.close();
   }
 });
 
-test('close lets two pipelined owed responses on one connection both finish', async () => {
+test('close lets two pipelined owed responses on one connection both finish', async (t) => {
+  disableKeepAliveTimeout(t);
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-pipelined-'));
   const relay = await startRelay({ port: 0, dataDir: join(dir, 'data') });
   const socket = createConnection(relay.port, '127.0.0.1');
@@ -946,9 +964,8 @@ test('close lets two pipelined owed responses on one connection both finish', as
     let closed = false;
     const closePromise = relay.close().then(() => {
       closed = true;
-      return 'closed';
     });
-    const listenerClosed = await eventually(
+    await eventually(
       () =>
         new Promise((resolveProbe) => {
           const probe = createConnection(relay.port, '127.0.0.1');
@@ -957,10 +974,8 @@ test('close lets two pipelined owed responses on one connection both finish', as
             resolveProbe(false);
           });
           probe.once('error', () => resolveProbe(true));
-        }),
-      1_000
+        })
     );
-    assert.equal(listenerClosed, true);
     assert.equal(closed, false);
 
     const ended = new Promise((resolveEnd) => {
@@ -972,10 +987,7 @@ test('close lets two pipelined owed responses on one connection both finish', as
     socket.write(`${body}GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${relay.port}\r\n\r\n`);
     await ended;
 
-    const bound = new AbortController();
-    const outcome = await Promise.race([closePromise, delay(2_500, 'waiting', { signal: bound.signal })]);
-    bound.abort();
-    assert.equal(outcome, 'closed');
+    await closePromise;
     assert.equal(socketError, null);
 
     const wire = Buffer.concat(chunks).toString('utf8');
@@ -1108,7 +1120,7 @@ test('an approval mints the credential; the relay only routes the request', asyn
     await eventually(async () => {
       answer = await (await fetch(`${origin}/claim/${claimId}`)).json();
       return answer.status !== 'pending';
-    }, 1000);
+    });
     assert.equal(answer.status, 'approved');
     assert.match(answer.token, /^[0-9a-f]{64}$/);
     // The relay forwards the sealed material without a key to open it.
@@ -1167,7 +1179,7 @@ test('a reopened request resumes instead of prompting the desktop again', async 
     // A different container is a different request and does get its own.
     const other = await claim('m'.repeat(87));
     assert.notEqual(other.claimId, first.claimId);
-    await eventually(() => prompts >= 2, 2000);
+    await eventually(() => prompts >= 2);
     await delay(120);
     assert.equal(prompts, 2);
   } finally {
@@ -1242,20 +1254,26 @@ test('phone /ws accepts only per-browser credentials; others close 4005', async 
   }
 });
 
-test('phone dialing while PC is offline: without hold=1 closes 4002 at once; with hold=1 parks and connects on PC return', async () => {
+test('phone dialing while PC is offline: without hold=1 closes 4002 at once; with hold=1 parks and connects on PC return', async (t) => {
+  const GRACE_MS = 5_000;
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-offline-park-'));
   const renderer = join(dir, 'renderer');
   mkdirSync(renderer);
   writeFileSync(join(renderer, 'index.html'), '<!doctype html><title>Mixdog</title>');
-  const relay = await startRelay({ port: 0, dataDir: join(dir, 'data'), rendererDir: renderer, offlineGraceMs: 5_000 });
+  const relay = await startRelay({
+    port: 0,
+    dataDir: join(dir, 'data'),
+    rendererDir: renderer,
+    offlineGraceMs: GRACE_MS,
+  });
+  // The offline grace runs on the test's clock, which only the tick below moves.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const sockets = [];
   const nextClientOpen = (ws) =>
-    new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('client-open timed out')), 2_000);
+    new Promise((resolve) => {
       const onMessage = (raw) => {
         const value = jsonOf(raw);
         if (value?.type !== 'client-open') return;
-        clearTimeout(timeout);
         ws.off('message', onMessage);
         resolve(value);
       };
@@ -1264,19 +1282,15 @@ test('phone dialing while PC is offline: without hold=1 closes 4002 at once; wit
   try {
     relay.store.authenticate(DEVICE_ID, '0123456789abcdef');
     const registered = relay.store.registerClient(DEVICE_ID, 'bbbbbbbb', {});
-    // Older phone build without `&hold=1`: closed 4002 immediately without waiting for the 5 s offline grace.
+    // Older phone build without `&hold=1`: closed 4002 immediately without waiting for the offline grace.
     const legacy = await new Promise((resolve, reject) => {
       const messages = [];
       const ws = new WebSocket(`ws://127.0.0.1:${relay.port}/ws?token=${registered.token}`, {
         headers: { Origin: `http://127.0.0.1:${relay.port}` },
       });
       sockets.push(ws);
-      const timer = setTimeout(() => reject(new Error('legacy phone was not closed immediately')), 1_500);
       ws.on('message', (raw) => messages.push(raw.toString()));
-      ws.once('close', (code, reason) => {
-        clearTimeout(timer);
-        resolve({ code, reason: reason.toString(), messages });
-      });
+      ws.once('close', (code, reason) => resolve({ code, reason: reason.toString(), messages }));
       ws.once('error', reject);
     });
     assert.deepEqual(legacy, { code: DESKTOP_OFFLINE_CLOSE, reason: 'desktop offline', messages: [] });
@@ -1317,8 +1331,8 @@ test('phone dialing while PC is offline: without hold=1 closes 4002 at once; wit
     // Liveness ping works while parked.
     phone.send('{"ping":1}');
     assert.equal(await nextPhoneMessage(), '{"pong":1}');
-    await delay(100);
-    assert.equal(phoneClosed, false);
+    t.mock.timers.tick(GRACE_MS - 1);
+    assert.equal(await closedBy(phone), null);
 
     // PC connects within offline grace and is immediately told about the parked phone.
     const desktop = new WebSocket(`ws://127.0.0.1:${relay.port}/desktop`, {
@@ -1334,6 +1348,7 @@ test('phone dialing while PC is offline: without hold=1 closes 4002 at once; wit
     assert.equal(envelope.browserClientId, 'bbbbbbbb');
     assert.equal(phoneClosed, false);
   } finally {
+    t.mock.timers.reset();
     terminateAll(sockets);
     await relay.close();
   }
@@ -1354,13 +1369,11 @@ test('phone websocket survives a desktop leg redial and is re-announced', async 
       ws.once('error', reject);
     });
   const nextClientOpen = (ws) =>
-    new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('client-open timed out')), 2_000);
+    new Promise((resolve) => {
       const onMessage = (raw) => {
         const value = jsonOf(raw);
         if (value === undefined) return;
         if (value.type !== 'client-open') return;
-        clearTimeout(timeout);
         ws.off('message', onMessage);
         resolve(value.clientId);
       };
@@ -1402,7 +1415,7 @@ test('phone websocket survives a desktop leg redial and is re-announced', async 
   }
 });
 
-test('a desktop leg that misses a joining phone handshake turn is closed so the PC redials', async () => {
+test('a desktop leg that misses a joining phone handshake turn is closed so the PC redials', async (t) => {
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-handshake-stall-'));
   const renderer = join(dir, 'renderer');
   mkdirSync(renderer);
@@ -1416,6 +1429,36 @@ test('a desktop leg that misses a joining phone handshake turn is closed so the 
     handshakeStallMs: STALL_MS,
     livenessProbeMs: PROBE_MS,
   });
+  // The relay's clock is the test's: how long the real sockets take costs no leg its turn.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 1_000;
+  t.mock.method(performance, 'now', () => (clock += 0.001));
+  const probes = { sent: 0, answered: 0 };
+  let cuts = 0;
+  const { ping, close, emit } = WebSocket.prototype;
+  t.mock.method(WebSocket.prototype, 'close', function (code, ...args) {
+    if (code === DESKTOP_HANDSHAKE_STALLED_CLOSE) cuts += 1;
+    return close.call(this, code, ...args);
+  });
+  t.mock.method(WebSocket.prototype, 'ping', function (...args) {
+    probes.sent += 1;
+    return ping.apply(this, args);
+  });
+  t.mock.method(WebSocket.prototype, 'emit', function (event, ...args) {
+    const heard = emit.call(this, event, ...args);
+    if (event === 'pong') probes.answered += 1;
+    return heard;
+  });
+  const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+  const STEP_MS = 5;
+  /** Moves the relay's clock on; a leg that `answers` has its probe answered before the clock moves again. */
+  const pass = async (ms, answers) => {
+    for (let passed = 0; passed < ms; passed += STEP_MS) {
+      clock += STEP_MS;
+      t.mock.timers.tick(STEP_MS);
+      while (answers && probes.answered < probes.sent) await nextTurn();
+    }
+  };
   const sockets = [];
   const open = async (url, options) => {
     const ws = await openWebSocket(url, options);
@@ -1423,6 +1466,29 @@ test('a desktop leg that misses a joining phone handshake turn is closed so the 
     return ws;
   };
   const closeCode = (ws) => new Promise((resolveClose) => ws.once('close', (code) => resolveClose(code)));
+  /** `ws` owes a turn from now on and stays silent: probed the moment the turn runs out, cut the moment the probe does. */
+  const cutForSilence = async (ws) => {
+    const closed = closeCode(ws);
+    const before = { probes: probes.sent, cuts };
+    await pass(STALL_MS - STEP_MS, false);
+    assert.equal(probes.sent, before.probes, 'the leg keeps its whole turn');
+    await pass(STEP_MS, false);
+    assert.equal(probes.sent, before.probes + 1, 'the missed turn is probed');
+    await pass(PROBE_MS - STEP_MS, false);
+    assert.equal(cuts, before.cuts, 'the leg keeps its whole probe');
+    await pass(STEP_MS, false);
+    assert.equal(cuts, before.cuts + 1, 'the unanswered probe closes the leg');
+    assert.equal(await closed, DESKTOP_HANDSHAKE_STALLED_CLOSE);
+  };
+  const heard = (ws, text) =>
+    new Promise((resolveHeard) => {
+      const onMessage = (raw) => {
+        if (!String(raw).includes(text)) return;
+        ws.off('message', onMessage);
+        resolveHeard();
+      };
+      ws.on('message', onMessage);
+    });
   const clientOpen = (ws) =>
     new Promise((resolveOpen) => {
       const onMessage = (raw) => {
@@ -1443,10 +1509,6 @@ test('a desktop leg that misses a joining phone handshake turn is closed so the 
 
     // A desktop that answers both of its turns keeps its leg.
     const healthy = await open(desktopUrl, desktopOptions);
-    let healthyClosed = false;
-    healthy.once('close', () => {
-      healthyClosed = true;
-    });
     const firstOpen = clientOpen(healthy);
     const phone = await open(phoneUrl, phoneOptions);
     const clientId = await firstOpen;
@@ -1460,9 +1522,11 @@ test('a desktop leg that misses a joining phone handshake turn is closed so the 
     );
     phone.send('{"hello":1}');
     await helloArrived;
+    const readyArrived = heard(phone, '"ready":1');
     healthy.send(JSON.stringify({ type: 'frame', clientId, data: '{"ready":1}' }));
-    await delay(STALL_MS * 3);
-    assert.equal(healthyClosed, false, 'an answered handshake leaves the leg alone');
+    await readyArrived;
+    await pass(STALL_MS * 3, true);
+    assert.equal(await closedBy(healthy), null, 'an answered handshake leaves the leg alone');
 
     let phoneClosed = false;
     phone.once('close', () => {
@@ -1471,32 +1535,32 @@ test('a desktop leg that misses a joining phone handshake turn is closed so the 
     // A replacement leg that is slow with this phone's challenge but still
     // answers pings is a live PC: one late handshake never costs its leg.
     const slow = await open(desktopUrl, desktopOptions);
-    let slowCode = null;
-    slow.once('close', (code) => {
-      slowCode = code;
-    });
-    await delay(STALL_MS + PROBE_MS + 150);
-    assert.equal(slowCode, null, 'a slow-but-live PC keeps its shared leg');
+    const probed = probes.sent;
+    await pass(STALL_MS + PROBE_MS + 150, true);
+    assert.ok(probes.sent > probed, 'the slow leg was probed');
+    assert.equal(await closedBy(slow), null, 'a slow-but-live PC keeps its shared leg');
 
     // A leg that neither takes its turn nor answers the probe is dead: the
     // relay closes the leg, never the phone. (autoPong off: a peer that has
     // stopped reading.)
     const deadOptions = { ...desktopOptions, autoPong: false };
-    const silent = await open(desktopUrl, deadOptions);
-    assert.equal(await closeCode(silent), DESKTOP_HANDSHAKE_STALLED_CLOSE);
+    await cutForSilence(await open(desktopUrl, deadOptions));
 
-    // A leg that sends the challenge but never answers the hello is cut too.
+    // A leg that sends the challenge but never answers the hello is cut too,
+    // and the clock for that answer starts at the hello.
     const halfway = await open(desktopUrl, deadOptions);
-    const halfwayClosed = closeCode(halfway);
-    await delay(20);
+    const challenged = heard(phone, '"challenge":"d"');
     halfway.send(JSON.stringify({ type: 'frame', clientId, data: '{"challenge":"d"}' }));
-    await delay(STALL_MS / 3);
+    await challenged;
+    await pass(STALL_MS / 3, false);
+    const helloCarried = heard(halfway, 'hello');
     phone.send('{"hello":2}');
-    const started = Date.now();
-    assert.equal(await halfwayClosed, DESKTOP_HANDSHAKE_STALLED_CLOSE);
-    assert.ok(Date.now() - started >= STALL_MS / 2, 'the clock for the answer starts at the hello');
-    assert.equal(phoneClosed, false, 'the waiting phone keeps its socket through the redial');
+    await helloCarried;
+    await cutForSilence(halfway);
+    assert.equal(phoneClosed, false);
+    assert.equal(await closedBy(phone), null, 'the waiting phone keeps its socket through the redial');
   } finally {
+    t.mock.timers.reset();
     terminateAll(sockets);
     await relay.close();
   }
@@ -1570,9 +1634,11 @@ test('offline phone upgrades are rate-limited per device', async () => {
   }
 });
 
-test('parked offline phones are bounded per device at MAX_PHONE_CLIENTS_PER_DEVICE', async () => {
+test('parked offline phones are bounded per device at MAX_PHONE_CLIENTS_PER_DEVICE', async (t) => {
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-offline-park-limit-'));
   const relay = await startRelay({ port: 0, dataDir: join(dir, 'data'), offlineGraceMs: 5_000 });
+  // The offline grace runs on a clock that stands still.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const sockets = [];
   try {
     relay.store.authenticate(DEVICE_ID, '0123456789abcdef');
@@ -1610,6 +1676,7 @@ test('parked offline phones are bounded per device at MAX_PHONE_CLIENTS_PER_DEVI
     assert.equal(replacement.status, 101, 'closing a parked phone frees its slot');
     assert.equal(replacement.message, '{"resync":"desktop-gone"}');
   } finally {
+    t.mock.timers.reset();
     terminateAll(sockets);
     await relay.close();
   }
@@ -1678,7 +1745,7 @@ test('a malformed frame on an answered-and-closing socket cannot crash the relay
     }
     // The unpaired (4005) answer is the same kind of socket.
     assert.equal(await misbehave('f'.repeat(32)), 101);
-    await delay(200);
+    await eventually(() => raw.every((socket) => socket.destroyed));
     // Still serving, and the misbehaving sockets gave their slots back.
     assert.equal((await fetch(`http://${host}/readyz`)).status > 0, true);
     assert.equal(await misbehave(registered.token), 101, 'a cut socket no longer holds a PC-offline slot');
@@ -1743,7 +1810,7 @@ test('a desktop superseded with unflushed uplink releases the phone at once', as
     const chunk = Buffer.alloc(32 * 1024, 7);
     for (let index = 0; index < 256; index += 1) phone.send(chunk);
     // Past 2 MiB unflushed toward the stale desktop the phone is no longer read.
-    assert.ok(await eventually(() => relayInflightBytes() - before > 2 * 1024 * 1024, 5000));
+    await eventually(() => relayInflightBytes() - before > 2 * 1024 * 1024);
 
     const fresh = await openDesktopLeg(relay, deviceId, sockets);
     let marker = false;
@@ -1755,7 +1822,7 @@ test('a desktop superseded with unflushed uplink releases the phone at once', as
       phoneClose = code;
     });
     phone.send(Buffer.from('supersede-marker'));
-    assert.ok(await eventually(() => marker, 3000));
+    await eventually(() => marker);
     assert.equal(phoneClose, null);
   } finally {
     terminateAll(sockets);
@@ -1846,14 +1913,14 @@ test('an oversize desktop frame is answered on that leg and names the client', a
     phone.on('message', () => {
       delivered += 1;
     });
-    await eventually(() => clientId, 1000);
+    await eventually(() => clientId);
     assert.match(clientId, /^[0-9a-f-]{8,64}$/);
 
     // The phone that made this call is still waiting for an answer, so the
     // refusal has to name the leg it belongs to: only the desktop can produce
     // an answer that phone is able to decrypt.
     desktop.send(JSON.stringify({ type: 'frame', clientId, data: 'y'.repeat(8192) }));
-    await eventually(() => notices.length >= 1, 1000);
+    await eventually(() => notices.length >= 1);
     assert.equal(notices[0].clientId, clientId);
     assert.ok(notices[0].bytes > notices[0].limit);
     assert.equal(notices[0].limit, 4096);
@@ -1861,7 +1928,7 @@ test('an oversize desktop frame is answered on that leg and names the client', a
     // Binary envelopes carry the id in a 6-byte header, so it is readable
     // without decoding an oversize payload.
     desktop.send(encodeRelayBinaryFrame({ clientId, data: Buffer.alloc(8192, 1) }));
-    await eventually(() => notices.length >= 2, 1000);
+    await eventually(() => notices.length >= 2);
     assert.equal(notices[1].clientId, clientId);
 
     // Neither leg is dropped, and nothing oversize reached the phone.
@@ -1914,7 +1981,7 @@ test('a frame past the ceiling is refused while it is still arriving, once', asy
     const oversize = 4 * 1024 * 1024;
     const { header, masked } = maskedTextFrame('x'.repeat(oversize));
     phone._socket.write(Buffer.concat([header, masked.subarray(0, 64 * 1024)]));
-    await eventually(() => refusals.length >= 1, 2000);
+    await eventually(() => refusals.length >= 1);
     assert.equal(refusals.length, 1);
     // Like for like: application payload bytes against the application limit,
     // and the size declared for this message rather than the part that landed.
@@ -1922,7 +1989,7 @@ test('a frame past the ceiling is refused while it is still arriving, once', asy
     assert.equal(refusals[0].limit, 64 * 1024);
     // Nothing was delivered, and nothing ever will be.
     assert.equal(forwarded, 0);
-    await eventually(() => closeCode !== null, 2000);
+    await eventually(() => closeCode !== null);
     // The refusal precedes the transport's own answer, and is not repeated.
     assert.equal(closeCode, 1009);
     assert.equal(refusals.length, 1);
@@ -1963,7 +2030,7 @@ test('a frame at exactly the ceiling is forwarded, never warned about', async ()
     // desktop about a payload that was never oversize, and forwards it anyway.
     const exact = 'e'.repeat(limit);
     phone.send(exact);
-    await eventually(() => arrived.length >= 1, 1000);
+    await eventually(() => arrived.length >= 1);
     assert.equal(arrived.length, 1);
     assert.equal(arrived[0], exact);
     assert.deepEqual(refusals, []);
@@ -1971,7 +2038,7 @@ test('a frame at exactly the ceiling is forwarded, never warned about', async ()
     // One byte over is refused, once, with numbers the desktop can compare
     // against the size it recorded for the call.
     phone.send('e'.repeat(limit + 1));
-    await eventually(() => refusals.length >= 1, 1000);
+    await eventually(() => refusals.length >= 1);
     await delay(200);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].bytes, limit + 1);
@@ -2010,12 +2077,12 @@ test('a nested clientId in the payload never attributes a refusal', async () => 
 
     // Envelope field first: the top-level id is the route, and it wins.
     desktop.send(`{"type":"frame","clientId":"${clientId}","data":"${nested}${'y'.repeat(8192)}"}`);
-    await eventually(() => notices.length >= 1, 1000);
+    await eventually(() => notices.length >= 1);
     assert.equal(notices[0].clientId, clientId);
 
     const hostile = `{"type":"frame","data":"${nested}${'y'.repeat(8192)}","clientId":"${clientId}"}`;
     desktop.send(hostile);
-    await eventually(() => notices.length >= 2, 1000);
+    await eventually(() => notices.length >= 2);
     assert.equal(notices[1].clientId, JSON.parse(hostile).clientId);
     assert.equal(notices[1].clientId, clientId);
     assert.notEqual(notices[1].clientId, 'aaaaaaaa');
@@ -2069,7 +2136,7 @@ test('a burst of control frames pins no ingress reservation', async () => {
     // The stream is ordered, so this frame landing means every control frame
     // ahead of it has been metered.
     phone.send('after-the-burst');
-    await eventually(() => arrived.length >= 1, 10000);
+    await eventually(() => arrived.length >= 1);
     assert.deepEqual(arrived, ['after-the-burst']);
 
     const stats = relayIngressStats();
@@ -2132,14 +2199,14 @@ test('a message that cannot be enveloped for the desktop is refused, not deliver
 
     // Comfortably inside the desktop's cap even after enveloping: unchanged.
     phone.send(Buffer.alloc(32 * 1024, 7));
-    await eventually(() => forwarded >= 1, 1000);
+    await eventually(() => forwarded >= 1);
     assert.equal(forwarded, 1);
 
     // Exactly at this relay's ceiling. The routing header rides on top, so the
     // frame the relay would SEND is past the desktop receiver, which answers by
     // destroying the socket every phone on this desktop shares.
     phone.send(Buffer.alloc(limit, 9));
-    await eventually(() => refusals.length >= 1, 1000);
+    await eventually(() => refusals.length >= 1);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].bytes, limit);
     // The limit quoted is what would have fitted through that envelope.
@@ -2154,7 +2221,7 @@ test('a message that cannot be enveloped for the desktop is refused, not deliver
     // is measured too, not assumed away.
     const quotes = '"'.repeat(48 * 1024);
     phone.send(quotes);
-    await eventually(() => refusals.length >= 2, 1000);
+    await eventually(() => refusals.length >= 2);
     assert.equal(refusals.length, 2);
     assert.equal(refusals[1].bytes, Buffer.byteLength(quotes));
     assert.ok(refusals[1].limit < Buffer.byteLength(quotes));
@@ -2197,9 +2264,10 @@ test('messages coalesced into one read are refused at most once each', async () 
     const second = maskedTextFrame(ordinary);
     desktop._socket.write(Buffer.concat([first.header, first.masked, second.header, second.masked]));
 
-    await eventually(() => received.length >= 1, 1000);
+    await eventually(() => received.length >= 1);
     // The ordinary message rode through untouched...
     assert.deepEqual(received, ['ok']);
+    await eventually(() => notices.length >= 1);
     await delay(200);
     // ...and the oversize one was refused exactly once, at its own size.
     assert.equal(notices.length, 1);
@@ -2256,7 +2324,7 @@ test('a fragmented message past transport capacity is refused before the close',
     assert.deepEqual(notices, []);
 
     desktop._socket.write(Buffer.concat([second.header, second.masked]));
-    await eventually(() => notices.length >= 1, 2000);
+    await eventually(() => notices.length >= 1);
     assert.equal(notices.length, 1);
     // Everything the sender declared for this message, against the application
     // ceiling it broke.
@@ -2264,7 +2332,7 @@ test('a fragmented message past transport capacity is refused before the close',
     assert.equal(notices[0].limit, 64 * 1024);
     assert.equal(notices[0].clientId, undefined);
     assert.notEqual(notices[0].clientId, clientId);
-    await eventually(() => closeCode !== null, 2000);
+    await eventually(() => closeCode !== null);
     assert.equal(closeCode, 1009);
     assert.equal(notices.length, 1);
   } finally {
@@ -2310,7 +2378,7 @@ test('a declared frame that never completes is not described as a message', asyn
     // Completing it makes the message real, and it is refused once, at the size
     // that actually arrived.
     phone._socket.write(masked.subarray(512));
-    await eventually(() => refusals.length >= 1, 1000);
+    await eventually(() => refusals.length >= 1);
     await delay(150);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].bytes, declared);
@@ -2323,11 +2391,10 @@ test('a declared frame that never completes is not described as a message', asyn
   }
 });
 
-/** Open a desktop leg and wait until the relay has taken its lane declaration
- *  (the relay answers `relay-capabilities` first, so one round trip settles). */
+/** Declare a desktop leg's lanes and wait until the relay has taken the declaration. */
 const declareDesktopLanes = async (desktop, lanes) => {
   desktop.send(JSON.stringify({ type: 'desktop-lanes', media: false, ...lanes }));
-  await delay(120);
+  await handled(desktop);
 };
 
 test('configuration may only lower a declared capacity; an undeclared leg gets the floor', () => {
@@ -2379,7 +2446,7 @@ test('a desktop leg is held to the capacity it declares, not to configuration', 
     // At the configured capacity but past the DECLARED one: forwarding this is
     // a 1006 for every phone on that desktop, so it is a payload error here.
     phone.send(Buffer.alloc(64 * 1024, 9));
-    await eventually(() => refusals.length >= 1, 1000);
+    await eventually(() => refusals.length >= 1);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].bytes, 64 * 1024);
     // The ceiling is the declared capacity minus the fixed routing header.
@@ -2392,7 +2459,7 @@ test('a desktop leg is held to the capacity it declares, not to configuration', 
 
     // What the leg CAN take still flows, untouched.
     phone.send(Buffer.alloc(60 * 1024, 3));
-    await eventually(() => arrived.length >= 1, 1000);
+    await eventually(() => arrived.length >= 1);
     assert.deepEqual(arrived, [60 * 1024]);
     assert.equal(refusals.length, 1);
     assert.equal(closeCode, null);
@@ -2433,9 +2500,9 @@ test('the refused limit is a stable property of the path, and is honoured', asyn
 
     const size = 48 * 1024;
     phone.send('"'.repeat(size));
-    await eventually(() => refusals.length >= 1, 1000);
+    await eventually(() => refusals.length >= 1);
     phone.send('a'.repeat(size));
-    await eventually(() => refusals.length >= 2, 1000);
+    await eventually(() => refusals.length >= 2);
     assert.equal(refusals.length, 2);
     assert.equal(refusals[0].bytes, size);
     assert.equal(refusals[1].bytes, size);
@@ -2446,7 +2513,7 @@ test('the refused limit is a stable property of the path, and is honoured', asyn
     // path can be handed, at exactly that size, is carried...
     const worst = '"'.repeat(learned);
     phone.send(worst);
-    await eventually(() => arrived.length >= 1, 1000);
+    await eventually(() => arrived.length >= 1);
     assert.equal(arrived.length, 1);
     assert.equal(arrived[0], worst);
     assert.equal(refusals.length, 2);
@@ -2455,7 +2522,7 @@ test('the refused limit is a stable property of the path, and is honoured', asyn
     // stops at the learned limit therefore never withholds traffic this relay
     // would have accepted, and never sends any it would refuse.
     phone.send('a'.repeat(learned + 1));
-    await eventually(() => refusals.length >= 3, 1000);
+    await eventually(() => refusals.length >= 3);
     assert.equal(refusals.length, 3);
     assert.equal(refusals[2].bytes, learned + 1);
     assert.equal(refusals[2].limit, learned);
@@ -2523,7 +2590,7 @@ test('a declared text-frame leg carries text in the envelope that cannot inflate
 
     const payload = '"'.repeat(100 * 1024);
     phone.send(payload);
-    await eventually(() => received.length >= 1, 1000);
+    await eventually(() => received.length >= 1);
     assert.equal(received.length, 1);
     assert.equal(received[0].form, 'text-binary');
     assert.equal(received[0].data, payload);
@@ -2532,7 +2599,7 @@ test('a declared text-frame leg carries text in the envelope that cannot inflate
     // The text ceiling on that leg IS the binary one now, and past it the
     // refusal is still exactly one.
     phone.send('a'.repeat(capacity));
-    await eventually(() => refusals.length >= 1, 1000);
+    await eventually(() => refusals.length >= 1);
     await delay(150);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].bytes, capacity);
@@ -2608,11 +2675,11 @@ test('a claim is trusted on the connection that made it, and on no other', async
       if (value === undefined) return;
       if (value.error === 'frame-too-large') refusals.push(value);
     });
-    await delay(150);
+    await handled(first);
 
     // Inside the claim, past the real receiver.
     phone.send(Buffer.alloc(64 * 1024, 1));
-    await eventually(() => firstClosed !== null, 2000);
+    await eventually(() => firstClosed !== null);
     assert.ok(firstClosed !== null);
     assert.deepEqual(refusals, []);
     assert.equal(phoneClosed, null);
@@ -2623,9 +2690,9 @@ test('a claim is trusted on the connection that made it, and on no other', async
     second.on('close', (code) => {
       secondClosed = code;
     });
-    await delay(200);
+    await handled(second);
     phone.send(Buffer.alloc(64 * 1024, 2));
-    await eventually(() => secondClosed !== null, 2000);
+    await eventually(() => secondClosed !== null);
     assert.ok(secondClosed !== null);
     assert.deepEqual(refusals, []);
     assert.equal(phoneClosed, null);
@@ -2639,9 +2706,9 @@ test('a claim is trusted on the connection that made it, and on no other', async
     third.on('message', (raw, isBinary) => {
       if (isBinary) recovered.push(decodeRelayBinaryFrame(raw).data.length);
     });
-    await delay(200);
+    await handled(third);
     phone.send(Buffer.alloc(64 * 1024, 3));
-    await eventually(() => recovered.length >= 1, 2000);
+    await eventually(() => recovered.length >= 1);
     assert.deepEqual(recovered, [64 * 1024]);
     assert.deepEqual(refusals, []);
     assert.equal(third.readyState, WebSocket.OPEN);
@@ -2691,7 +2758,7 @@ test('the text envelope is acknowledged per connection, never inferred', async (
       ws.once('error', reject);
     });
     ws.send(JSON.stringify({ type: 'desktop-lanes', media: false, ...lanes }));
-    await delay(150);
+    await handled(ws);
     return { ws, capabilities, arrived };
   };
   const openPhone = async (deviceId) => {
@@ -2722,7 +2789,7 @@ test('the text envelope is acknowledged per connection, never inferred', async (
 
     const legacyPhone = await openPhone(legacyId);
     legacyPhone.phone.send('t'.repeat(3050));
-    await eventually(() => legacyPhone.refusals.length >= 1, 1000);
+    await eventually(() => legacyPhone.refusals.length >= 1);
     // Published equals enforced: the frame a fixed-wrapper guess would have
     // passed is refused at exactly the advertised ceiling, and never forwarded.
     assert.equal(legacyPhone.refusals.length, 1);
@@ -2744,13 +2811,13 @@ test('the text envelope is acknowledged per connection, never inferred', async (
     const modernPhone = await openPhone(modernId);
     const payload = 't'.repeat(3050);
     modernPhone.phone.send(payload);
-    await eventually(() => modern.arrived.length >= 1, 1000);
+    await eventually(() => modern.arrived.length >= 1);
     assert.deepEqual(modern.arrived, [{ form: 'text-binary', data: payload }]);
     assert.deepEqual(modernPhone.refusals, []);
 
     // ...and the acknowledged ceiling is what that leg enforces, too.
     modernPhone.phone.send('t'.repeat(capacity));
-    await eventually(() => modernPhone.refusals.length >= 1, 1000);
+    await eventually(() => modernPhone.refusals.length >= 1);
     assert.equal(modernPhone.refusals.length, 1);
     assert.equal(modernPhone.refusals[0].limit, ack.uplinkTextCeilingBytes);
     assert.equal(modern.arrived.length, 1);
@@ -2801,23 +2868,24 @@ test('a close the relay cannot attribute accuses no client', async () => {
         maxPayloadBytes: 128 * 1024,
       })
     );
-    await delay(150);
+    await handled(desktop);
     const attacker = await openPhone('aa000001');
     const victim = await openPhone('aa000002');
-    await delay(100);
 
     // The receiver stops reading, so both frames queue behind it. The one it
     // eventually refuses is the FIRST — while the LARGEST belongs to somebody
     // else entirely.
     desktop.pause();
     attacker.phone.send(Buffer.alloc(70 * 1024, 1));
-    await delay(150);
+    await handled(attacker.phone);
     victim.phone.send(Buffer.alloc(100 * 1024, 2));
-    await delay(200);
+    await handled(victim.phone);
+    const told = Promise.all([desktopGone(attacker.phone), desktopGone(victim.phone)]);
     desktop.resume();
-    await eventually(() => desktopClosed !== null, 2000);
-    assert.ok(desktopClosed !== null);
-    await delay(300);
+    await eventually(() => desktopClosed !== null);
+    // The relay has seen that close once it tells the phones, and nothing it said beside that is still on its way.
+    await told;
+    await Promise.all([handled(attacker.phone), handled(victim.phone)]);
 
     // Neither phone is accused: an accusation the relay cannot prove shrinks
     // the wrong client's path, and one client must never degrade another's.
@@ -2864,7 +2932,6 @@ test('a critical fan-out defers what the box cannot carry and closes no healthy 
       });
       legs.push(leg);
     }
-    await delay(150);
     const baseline = relayInflightBytes();
     // Critical: a full snapshot is the recovery frame, so it is never dropped
     // silently — but the whole fan-out runs before ONE flush callback can
@@ -2876,7 +2943,7 @@ test('a critical fan-out defers what the box cannot carry and closes no healthy 
         data: 'x'.repeat(120 * 1024),
       })
     );
-    await delay(500);
+    await eventually(() => legs.every((leg) => leg.payloads + leg.hints > 0));
 
     const served = legs.filter((leg) => leg.payloads > 0).length;
     const deferred = legs.filter((leg) => leg.hints > 0).length;
@@ -2884,15 +2951,13 @@ test('a critical fan-out defers what the box cannot carry and closes no healthy 
     // does not.
     assert.equal(served, 2);
     assert.equal(deferred, legs.length - served);
-    for (const leg of legs) {
-      // Every leg is still here. A deferred one was told to resync, which is
-      // how it recovers the snapshot it did not get.
-      assert.equal(leg.closed, null);
-      assert.equal(leg.socket.readyState, WebSocket.OPEN);
-    }
-    assert.equal(desktop.readyState, WebSocket.OPEN);
+    // Every leg is still here. A deferred one was told to resync, which is
+    // how it recovers the snapshot it did not get.
+    for (const leg of legs) assert.equal(leg.closed, null);
+    assert.deepEqual(await Promise.all(legs.map((leg) => closedBy(leg.socket))), Array(legs.length).fill(null));
+    assert.equal(await closedBy(desktop), null);
     // Nothing leaked out of the accounting once the served legs drained.
-    assert.equal(relayInflightBytes(), baseline);
+    await eventually(() => relayInflightBytes() === baseline);
   } finally {
     terminateAll(sockets);
     await relay.close();
@@ -2953,7 +3018,7 @@ test('ingress admission bounds arriving frames to the box, not to leg count', as
     // Every leg pushes a supported frame at the same moment. Without a gate
     // this is legCount × maxPayload of heap before a single handler runs.
     for (const phone of phones) phone.send(payload);
-    await eventually(() => arrived.length >= legCount, 5000);
+    await eventually(() => arrived.length >= legCount);
     const stats = relayIngressStats();
     assert.equal(arrived.length, legCount);
     // Byte-for-byte: bounding memory must not cost payload fidelity.
@@ -3046,21 +3111,19 @@ test('a leg parked for ingress admission waits instead of losing its frame', asy
     const { header, masked } = maskedTextFrame(payload);
     // Half a frame, then silence.
     stalled._socket.write(Buffer.concat([header, masked.subarray(0, 64 * 1024)]));
-    await delay(150);
-    assert.equal(relayIngressStats().reserved, reservation);
+    await eventually(() => relayIngressStats().reserved === reservation);
 
     // The pool is spoken for, so this leg is PARKED: its bytes stay on its own
     // side of the wire. It is not cut, and its frame is not dropped.
     parked.send(payload);
-    await delay(200);
-    assert.equal(relayIngressStats().waiting, 1);
+    await eventually(() => relayIngressStats().waiting === 1);
     assert.equal(arrived.length, 0);
     assert.equal(parked.readyState, WebSocket.OPEN);
 
     // The stalled frame completes, the parked leg is admitted next, and both
     // payloads arrive whole.
     stalled._socket.write(masked.subarray(64 * 1024));
-    await eventually(() => arrived.length >= 2, 5000);
+    await eventually(() => arrived.length >= 2);
     assert.equal(arrived.length, 2);
     for (const data of arrived) assert.equal(data, payload);
     const stats = relayIngressStats();
@@ -3079,6 +3142,11 @@ test('webhook ingress caps bodies that are still arriving, not just landed ones'
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-hook-cap-'));
   const relay = await startRelay({ port: 0, dataDir: join(dir, 'data'), maxHookPending: 2 });
   const uploads = [];
+  const uploadsAtRelay = [];
+  const onRequest = ({ request }) => {
+    if (request.headers['transfer-encoding'] === 'chunked') uploadsAtRelay.push(request);
+  };
+  subscribe('http.server.request.start', onRequest);
   let agent = null;
   try {
     const deviceId = randomUUID();
@@ -3113,13 +3181,9 @@ test('webhook ingress caps bodies that are still arriving, not just landed ones'
       });
     uploads.push(await startSlowUpload());
     uploads.push(await startSlowUpload());
-    await delay(100);
+    await eventually(() => uploadsAtRelay.length === 2);
 
-    const probe = await fetch(url, {
-      method: 'POST',
-      body: '{}',
-      signal: AbortSignal.timeout(2_000),
-    });
+    const probe = await fetch(url, { method: 'POST', body: '{}' });
     assert.equal(probe.status, 503);
     assert.deepEqual(await probe.json(), { error: 'agent busy' });
     // Neither slow body ever ended, so nothing was forwarded: the cap was
@@ -3127,15 +3191,19 @@ test('webhook ingress caps bodies that are still arriving, not just landed ones'
     assert.equal(forwarded, 0);
 
     // ...and a caller that hangs up mid-body gives its reservation back.
+    const hungUp = Promise.all(
+      uploadsAtRelay.map((request) => new Promise((resolve) => request.once('close', resolve)))
+    );
     for (const upload of uploads) upload.destroy();
-    await delay(100);
+    await hungUp;
     const hangUp = new AbortController();
     const accepted = fetch(url, { method: 'POST', body: '{}', signal: hangUp.signal }).catch(() => null);
-    await eventually(() => forwarded >= 1, 1000);
+    await eventually(() => forwarded >= 1);
     assert.equal(forwarded, 1);
     hangUp.abort();
     await accepted;
   } finally {
+    unsubscribe('http.server.request.start', onRequest);
     for (const upload of uploads) {
       try {
         upload.destroy();
@@ -3313,7 +3381,7 @@ test('a proxied media answer is neutralized at the relay origin', async () => {
       desktop.send(JSON.stringify({ type: 'media-end', id: value.id }));
     });
     desktop.send(JSON.stringify({ type: 'desktop-lanes', media: true }));
-    await delay(100);
+    await handled(desktop);
     const response = await fetch(`http://127.0.0.1:${relay.port}/media/${randomUUID()}?token=${registered.token}`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('content-type'), 'application/octet-stream');
@@ -3375,7 +3443,7 @@ test('a redialed leg carries nothing it has not declared on that connection', as
       if (declares > 0) {
         ws.send(JSON.stringify({ type: 'desktop-lanes', media: false, maxPayloadBytes: declares }));
       }
-      await delay(150);
+      await handled(ws);
       return { ws, arrived };
     };
 
@@ -3392,13 +3460,13 @@ test('a redialed leg carries nothing it has not declared on that connection', as
     // The claim is trusted on the connection that made it, so the frame goes
     // out and the leg dies of its own declaration. No client is accused.
     phone.send(Buffer.alloc(64 * 1024, 1));
-    await eventually(() => firstClosed !== null, 2000);
+    await eventually(() => firstClosed !== null);
     assert.ok(firstClosed !== null);
     assert.deepEqual(refusals, []);
 
     const second = await openDesktop({ receives: 64 * 1024 });
     phone.send(Buffer.alloc(64 * 1024, 2));
-    await eventually(() => refusals.length >= 1, 2000);
+    await eventually(() => refusals.length >= 1);
     await delay(200);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].bytes, 64 * 1024);
@@ -3409,7 +3477,7 @@ test('a redialed leg carries nothing it has not declared on that connection', as
 
     const third = await openDesktop({ receives: 256 * 1024, declares: 256 * 1024 });
     phone.send(Buffer.alloc(64 * 1024, 3));
-    await eventually(() => third.arrived.length >= 1, 2000);
+    await eventually(() => third.arrived.length >= 1);
     assert.deepEqual(third.arrived, [64 * 1024]);
     assert.equal(refusals.length, 1);
   } finally {
@@ -3447,24 +3515,24 @@ test('an unrelated 1009 leaves the next leg its full declared capacity', async (
           maxPayloadBytes: 128 * 1024,
         })
       );
-      await delay(150);
+      await handled(ws);
       return { ws, arrived };
     };
     const first = await openDesktop();
     const { phone, refusals } = await openPhoneLeg(relay, deviceId, 'bbbbbbbb', sockets);
-    await delay(100);
 
     // A large, entirely successful delivery: well past the conservative floor
     // and well inside what this leg declared.
     phone.send(Buffer.alloc(100 * 1024, 1));
-    await eventually(() => first.arrived.length >= 1, 2000);
+    await eventually(() => first.arrived.length >= 1);
     assert.deepEqual(first.arrived, [100 * 1024]);
 
+    const gone = desktopGone(phone);
     first.ws.close(1009, 'unrelated');
-    await delay(250);
+    await gone;
     const second = await openDesktop();
     phone.send(Buffer.alloc(100 * 1024, 2));
-    await eventually(() => second.arrived.length >= 1, 2000);
+    await eventually(() => second.arrived.length >= 1);
     assert.deepEqual(second.arrived, [100 * 1024]);
     assert.deepEqual(refusals, []);
     assert.equal(phone.readyState, WebSocket.OPEN);
@@ -3503,7 +3571,7 @@ test('one phone cannot shrink the path of the phone beside it', async () => {
           maxPayloadBytes: 128 * 1024,
         })
       );
-      await delay(150);
+      await handled(ws);
       return { ws, arrived };
     };
     const first = await openDesktop();
@@ -3518,21 +3586,21 @@ test('one phone cannot shrink the path of the phone beside it', async () => {
     // One phone sends inside the claim and past the real receiver, and the
     // shared leg dies for it.
     attacker.phone.send(Buffer.alloc(110 * 1024, 1));
-    await eventually(() => firstClosed !== null, 2000);
+    await eventually(() => firstClosed !== null);
     assert.ok(firstClosed !== null);
     assert.deepEqual(attacker.refusals, []);
     assert.deepEqual(victim.refusals, []);
 
     const second = await openDesktop();
     victim.phone.send(Buffer.alloc(80 * 1024, 2));
-    await eventually(() => second.arrived.length >= 1, 2000);
+    await eventually(() => second.arrived.length >= 1);
     assert.deepEqual(second.arrived, [80 * 1024]);
     assert.deepEqual(victim.refusals, []);
 
     // ...and the phone that caused the close keeps its own path too: no client
     // was named, so no client was punished.
     attacker.phone.send(Buffer.alloc(60 * 1024, 3));
-    await eventually(() => second.arrived.length >= 2, 2000);
+    await eventually(() => second.arrived.length >= 2);
     assert.deepEqual(second.arrived, [80 * 1024, 60 * 1024]);
     assert.deepEqual(attacker.refusals, []);
     assert.equal(victim.phone.readyState, WebSocket.OPEN);
@@ -3573,7 +3641,7 @@ test('a refusal names the client the router itself would have used', async () =>
     assert.equal(JSON.parse(hostile).clientId, clientId);
 
     desktop.send(hostile);
-    await eventually(() => notices.length >= 1, 1000);
+    await eventually(() => notices.length >= 1);
     assert.equal(notices.length, 1);
     // The notice and the parser agree, byte for byte.
     assert.equal(notices[0].clientId, JSON.parse(hostile).clientId);
@@ -3585,7 +3653,7 @@ test('a refusal names the client the router itself would have used', async () =>
     // scanner and router are one answer, not two.
     const deliverable = `{"type":"frame","clientId":"${decoy}","clientId":"${clientId}","data":"ok"}`;
     desktop.send(deliverable);
-    await eventually(() => delivered.length >= 1, 1000);
+    await eventually(() => delivered.length >= 1);
     assert.deepEqual(delivered, ['ok']);
     assert.equal(notices.length, 1);
     assert.equal(desktop.readyState, WebSocket.OPEN);
@@ -3639,7 +3707,7 @@ test('a nonsense configured capacity is normalised once, and published equals en
         maxPayloadBytes: 128 * 1024,
       })
     );
-    await delay(200);
+    await handled(desktop);
     const published = capabilities.at(-1);
     // Every published number is a real number: nonsense normalised at ingest
     // cannot reach the wire, and cannot reach the enforcement path either.
@@ -3651,14 +3719,14 @@ test('a nonsense configured capacity is normalised once, and published equals en
     await delay(100);
     // A frame at exactly the published ceiling is carried...
     phone.send(Buffer.alloc(published.uplinkBinaryCeilingBytes, 7));
-    await eventually(() => arrived.length >= 1, 2000);
+    await eventually(() => arrived.length >= 1);
     assert.deepEqual(arrived, [published.uplinkBinaryCeilingBytes]);
     assert.deepEqual(refusals, []);
 
     // ...and one byte more is refused at that same number, never at a limit the
     // client cannot even read.
     phone.send(Buffer.alloc(published.uplinkBinaryCeilingBytes + 1, 8));
-    await eventually(() => refusals.length >= 1, 2000);
+    await eventually(() => refusals.length >= 1);
     await delay(150);
     assert.equal(refusals.length, 1);
     assert.equal(refusals[0].limit, published.uplinkBinaryCeilingBytes);
@@ -3703,23 +3771,23 @@ test('an enveloped uplink message measures the same fragmented or whole', async 
 
     const payload = 'y'.repeat(5000);
     phone.send(payload);
-    await eventually(() => wire.length >= 1, 1000);
+    await eventually(() => wire.length >= 1);
     assert.deepEqual(wire, [{ form: 'json', bytes: 5076 }]);
 
     const textHead = maskedTextFrame(payload.slice(0, 2500), { fin: false });
     const textTail = maskedTextFrame(payload.slice(2500), { opcode: 0x0, fin: true });
     phone._socket.write(Buffer.concat([textHead.header, textHead.masked, textTail.header, textTail.masked]));
-    await eventually(() => wire.length >= 2, 1000);
+    await eventually(() => wire.length >= 2);
     assert.deepEqual(wire[1], { form: 'json', bytes: 5076 });
 
     phone.send(Buffer.from(payload, 'utf8'));
-    await eventually(() => wire.length >= 3, 1000);
+    await eventually(() => wire.length >= 3);
     assert.deepEqual(wire[2], { form: 'binary', bytes: 5042 });
 
     const binaryHead = maskedTextFrame(payload.slice(0, 2500), { opcode: 0x2, fin: false });
     const binaryTail = maskedTextFrame(payload.slice(2500), { opcode: 0x0, fin: true });
     phone._socket.write(Buffer.concat([binaryHead.header, binaryHead.masked, binaryTail.header, binaryTail.masked]));
-    await eventually(() => wire.length >= 4, 1000);
+    await eventually(() => wire.length >= 4);
     assert.deepEqual(wire[3], { form: 'binary', bytes: 5042 });
     assert.deepEqual(refusals, []);
     assert.equal(desktop.readyState, WebSocket.OPEN);
@@ -3757,7 +3825,7 @@ test('no padding length lets a decoy id outrank the id that routes', async () =>
     const decoy = randomUUID();
     const nextNotice = async () => {
       const wanted = notices.length + 1;
-      await eventually(() => notices.length >= wanted, 5000);
+      await eventually(() => notices.length >= wanted);
       assert.equal(notices.length, wanted);
       return notices[wanted - 1];
     };
@@ -3832,7 +3900,8 @@ test('attribution costs one pass over the frame, whatever shape it is', () => {
   const clientId = randomUUID();
   const decoy = randomUUID();
   // One pass over 8 MiB is tens of milliseconds; the bound is loose enough for
-  // a busy CI box and still two orders of magnitude below the stall.
+  // a busy CI box and still two orders of magnitude below the stall. This thread's
+  // processor time, so the turns other processes took do not count.
   const bound = 400;
   const repeatTo = (unit, total) => unit.repeat(Math.max(1, Math.floor(total / unit.length)));
   const shapes = [
@@ -3853,10 +3922,14 @@ test('attribution costs one pass over the frame, whatever shape it is', () => {
       `{"type":"frame",${repeatTo(`"clientId":"${decoy}",`, size)}` + `"clientId":"${clientId}","data":"x"}`,
     ],
   ];
+  const busyMs = () => {
+    const { user, system } = process.threadCpuUsage();
+    return (user + system) / 1000;
+  };
   const measure = (shape, frame) => {
-    const started = performance.now();
+    const started = busyMs();
     const named = routedClientId(frame);
-    const elapsed = performance.now() - started;
+    const elapsed = busyMs() - started;
     console.log(`# ${shape}: ${frame.length} bytes, ${elapsed.toFixed(1)} ms -> ${named}`);
     // Bounded work, and still the routing id: cheapness is not bought with a
     // budget that would answer with whichever id it managed to reach.
@@ -3864,12 +3937,10 @@ test('attribution costs one pass over the frame, whatever shape it is', () => {
     assert.notEqual(named, decoy);
     return elapsed;
   };
-  const timings = new Map();
   for (const [shape, text] of shapes) {
     const frame = Buffer.from(text, 'latin1');
     assert.ok(frame.length >= size, `${shape} is not a full-size frame`);
     const elapsed = measure(shape, frame);
-    timings.set(shape, elapsed);
     assert.ok(elapsed < bound, `${shape} took ${elapsed.toFixed(1)} ms (bound ${bound} ms)`);
   }
 
@@ -3886,7 +3957,11 @@ test('attribution costs one pass over the frame, whatever shape it is', () => {
   assert.ok(largestElapsed < 1500, `max-size frame took ${largestElapsed.toFixed(1)} ms`);
   // ...and the cost tracks SIZE rather than shape: this frame is ~8.5x the one
   // above, so anything near that ratio is one pass, and nothing near its square
-  // could hide in it.
-  const growth = largestElapsed / Math.max(1, timings.get('many-eight-byte-keys'));
+  // could hide in it. The smaller frame's cost is averaged over as many bytes:
+  // a system that counts processor time in 16 ms ticks cannot time it once.
+  const smaller = Buffer.from(shapes.find(([shape]) => shape === 'many-eight-byte-keys')[1], 'latin1');
+  const smallerStarted = busyMs();
+  for (let index = 0; index < copies; index += 1) routedClientId(smaller);
+  const growth = largestElapsed / Math.max(1, (busyMs() - smallerStarted) / copies);
   assert.ok(growth < 20, `cost grew ${growth.toFixed(1)}x for 8.5x the bytes`);
 });

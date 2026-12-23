@@ -140,15 +140,20 @@ fn pump(events: &mut broadcast::Receiver<ClientEvent>, statuses: &mut Vec<String
     }
 }
 
-/// The longest a settle waits for the client to fold what it has read.
-const FOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Waits until `done`: a socket the server closed answers no ping, so [`Net::settle`] cannot say when the client has handled
+/// the close.
+async fn handled(mut done: impl FnMut() -> bool) {
+    while !done() {
+        mixdog_rt::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
 
 /// The peer's frames have reached the client ([`Net::settle`]) and the client has folded every notification among them
 /// into its store.
 async fn settle(net: &dyn Net, client: Option<&Client>) {
     net.settle().await;
     if let Some(client) = client {
-        mixdog_rt::time::timeout(FOLD_WAIT, client.folded()).await.expect("the client folds the notifications it has read");
+        client.folded().await;
     }
 }
 
@@ -319,8 +324,12 @@ async fn run(options: Json, steps: Vec<Json>, net: Arc<dyn Net>) {
             }
             "expectStatus" => {
                 settle(&*net, client.as_deref()).await;
-                pump(events.as_mut().unwrap(), &mut statuses, &mut blob_failures, &mut addresses);
                 let want: Vec<String> = s["states"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+                handled(|| {
+                    pump(events.as_mut().unwrap(), &mut statuses, &mut blob_failures, &mut addresses);
+                    statuses.len() >= status_at + want.len()
+                })
+                .await;
                 assert_eq!(statuses[status_at..(status_at + want.len()).min(statuses.len())], want[..]);
                 status_at += want.len();
             }
@@ -352,9 +361,11 @@ async fn run(options: Json, steps: Vec<Json>, net: Arc<dyn Net>) {
                 }
             }
             "expectServerRequests" => {
-                let got: Vec<RequestId> = client.as_ref().unwrap().pending_server_requests().iter().map(|r| r.id().clone()).collect();
+                let client = client.as_ref().unwrap();
+                let pending = || -> Vec<RequestId> { client.pending_server_requests().iter().map(|r| r.id().clone()).collect() };
                 let want: Vec<RequestId> = s["ids"].as_array().unwrap().iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
-                assert_eq!(got, want);
+                handled(|| pending() == want).await;
+                assert_eq!(pending(), want);
             }
             other => panic!("unknown step {other}"),
         }

@@ -1999,8 +1999,13 @@ mod tests {
         let _ = pool.backend("late").run(clipboard_read(), CancellationToken::new()).await;
         assert!(!pool.entries().contains_key("s3"), "the idle session was reclaimed");
         assert!(!pool.entries().contains_key("late"), "its process has not ended yet, so there is still no slot");
-        // The reclaimed session's cleanup run (a process of the fake path that cannot start) has ended before its slot is looked at.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The reclaimed session's cleanup run counts as a live process until it ended; its helper leaves the table after it.
+        mixdog_core_session::session::testing::awaiting(|| "the reclaimed session's cleanup to end".to_owned(), async {
+            while pool.presence.helpers.lock().unwrap().contains_key("s3") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
         live.pop();
         let _ = pool.backend("late").run(clipboard_read(), CancellationToken::new()).await;
         assert!(pool.entries().contains_key("late"), "the ended process made room");

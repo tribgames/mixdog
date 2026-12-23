@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPhone as openPhoneSheet, wait } from './test-support/phone-sheet-browser.mjs';
+import { openPhone as openPhoneSheet } from './test-support/phone-sheet-browser.mjs';
 
 const openPhone = (t) => openPhoneSheet(t, HARNESS, 'phone-image-gestures');
 const IMAGE = { width: 1080, height: 2400 };
@@ -23,14 +23,32 @@ const HARNESS = `
       <ImageLightbox items={[{ id: 'a', src, name: 'mockup.svg' }]} startId="a" onClose={() => { window.viewerClosed = true; }} />);
   };
 `;
-const box = (page, selector) =>
-  page.$eval(selector, (element) => {
+/** Two frames on: what the last touch moved is laid out. */
+const painted = (page) =>
+  page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+/** Resolves once the loaded picture keeps its place from frame to frame. */
+const atRest = async (page, selector) => {
+  await page.waitForFunction((selector) => document.querySelector(selector)?.complete, {}, selector);
+  await page.evaluate(async (selector) => {
+    for (let last = '', same = 0; same < 3; ) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const now = JSON.stringify(document.querySelector(selector).getBoundingClientRect());
+      same = now === last ? same + 1 : 0;
+      last = now;
+    }
+  }, selector);
+};
+const box = async (page, selector) => {
+  await painted(page);
+  return page.$eval(selector, (element) => {
     const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
     return { left, top, right, bottom, width, height };
   });
+};
 /** Where window point (x, y) falls on the image, in image px. */
-const onImage = (page, selector, x, y) =>
-  page.$eval(
+const onImage = async (page, selector, x, y) => {
+  await painted(page);
+  return page.$eval(
     selector,
     (element, x, y, natural) => {
       const rect = element.getBoundingClientRect();
@@ -40,13 +58,13 @@ const onImage = (page, selector, x, y) =>
     y,
     IMAGE
   );
+};
 const uncancelable = (messages) => messages.filter((message) => /cancel a touchmove/.test(message));
 
 test('phone Visualize sheet: a tall picture clears the zoom pill and follows the fingers', async (t) => {
   const { page, messages, touch, tap } = await openPhone(t);
   await page.evaluate(() => window.showPanel());
-  await page.waitForFunction(() => document.querySelector('.visualize-pane-content img')?.complete);
-  await wait(200);
+  await atRest(page, '.visualize-pane-content img');
   const img = '.visualize-pane-content img';
   const content = '.visualize-pane-content';
   const percent = () => page.$eval('.browser-zoom-percent span', (element) => element.textContent);
@@ -131,8 +149,7 @@ test('phone Visualize sheet: a tall picture clears the zoom pill and follows the
 test('phone chat image viewer: pinch between fit and full resolution, pan, double tap, Escape closes', async (t) => {
   const { page, touch, tap } = await openPhone(t);
   await page.evaluate(() => window.showViewer());
-  await page.waitForFunction(() => document.querySelector('dialog.image-lightbox img')?.complete);
-  await wait(200);
+  await atRest(page, 'dialog.image-lightbox img');
   const img = 'dialog.image-lightbox img';
   const stage = await box(page, '.image-lightbox-stage');
   const fit = await box(page, img);
@@ -225,8 +242,7 @@ test('phone chat image viewer: a picture over 16× its fitted size still reaches
       ),
     wide
   );
-  await page.waitForFunction(() => document.querySelector('dialog.image-lightbox img')?.complete);
-  await wait(200);
+  await atRest(page, 'dialog.image-lightbox img');
   const img = 'dialog.image-lightbox img';
   const stage = await box(page, '.image-lightbox-stage');
   const fit = await box(page, img);

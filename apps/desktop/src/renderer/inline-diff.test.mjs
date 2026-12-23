@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { FileDiffBody, buildDiffItems, parseHunk } from './inline-diff.tsx';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
@@ -91,8 +92,7 @@ test('a diff that is read again keeps the colours of the lines it still has whil
   const code = (text) =>
     [...document.querySelectorAll('.inline-diff-code')].find((node) => node.textContent === text)?.innerHTML;
   const parsed = async (text) => {
-    for (let turn = 0; turn < 100 && !code(text)?.includes('<span'); turn += 1)
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+    await waitFor(() => code(text)?.includes('<span'));
     return code(text);
   };
   await act(async () => root.render(body(patch('const kept = 1;'))));

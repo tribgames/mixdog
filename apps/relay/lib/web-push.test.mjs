@@ -159,12 +159,10 @@ async function desktopLeg(relay, deviceId, { ready = true } = {}) {
   });
   /** The next message of `type` after the first `skip` of them. */
   const next = (type, skip = 0) =>
-    new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`no ${type} after ${skip}`)), 2000);
+    new Promise((resolve) => {
       const check = () => {
         const found = messages.filter((message) => message.type === type);
         if (found.length > skip) {
-          clearTimeout(timer);
           waiters.splice(waiters.indexOf(check), 1);
           resolve(found[skip]);
         }
@@ -184,10 +182,7 @@ async function desktopLeg(relay, deviceId, { ready = true } = {}) {
         return false;
       }
     };
-    for (let attempt = 0; attempt < 100 && !capable(); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.equal(capable(), true);
+    while (!capable()) await new Promise((resolve) => setTimeout(resolve, 10));
   };
   if (ready) await announce();
   return { socket, next, count, send, announce };

@@ -780,7 +780,6 @@ mod signals {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::sync::atomic::AtomicUsize;
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -916,9 +915,20 @@ mod tests {
         assert_eq!(probe.log.lock().unwrap()[0], "log:[probe] stdio-dead: boom");
     }
 
+    /// Makes the cleanup last until the returned sender is dropped.
+    fn hold_cleanup(config: &mut CleanupConfig) -> mpsc::Sender<()> {
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        config.cleanup = Some(Arc::new(move |_| {
+            let _ = released.lock().unwrap().recv();
+        }));
+        release
+    }
+
     #[test]
     fn a_cleanup_past_its_deadline_is_reported_and_the_run_goes_on() {
-        let probe = probe(Duration::from_millis(400), Duration::from_millis(30));
+        let mut probe = probe(Duration::ZERO, Duration::from_millis(30));
+        let _held = hold_cleanup(&mut probe.config);
         let cleanup = cleanup_of(probe.config);
         cleanup.run("SIGINT", RunOptions { code: 130, should_exit: true, error: None });
         let log = probe.log.lock().unwrap().clone();
@@ -927,26 +937,41 @@ mod tests {
         assert_eq!(*probe.exits.lock().unwrap(), [130]);
     }
 
+    /// The forced exit waits for the terminal's restore, at most 500 ms. Here the restore ends only once the exit came, so an exit
+    /// that does not wait for it comes at once.
     #[test]
     fn a_second_request_during_the_cleanup_forces_the_exit() {
-        let probe = probe(Duration::from_millis(300), Duration::from_secs(5));
-        let restored = Arc::new(AtomicUsize::new(0));
+        let mut probe = probe(Duration::ZERO, Duration::from_secs(60));
+        let release = hold_cleanup(&mut probe.config);
+        let (restore, restored) = mpsc::channel();
+        let (exit, exited) = mpsc::channel();
+        let (restore, exited) = (Mutex::new(restore), Mutex::new(exited));
         let mut config = probe.config;
-        let restore_count = Arc::clone(&restored);
         config.restore_terminal = Some(Arc::new(move |reason| {
-            assert_eq!(reason, "forced-cleanup");
-            restore_count.fetch_add(1, Ordering::SeqCst);
+            exited.lock().unwrap().recv().unwrap();
+            restore.lock().unwrap().send(reason.to_string()).unwrap();
         }));
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let (list, exit) = (Arc::clone(&exits), Mutex::new(exit));
+        config.exit_process = Arc::new(move |code| {
+            list.lock().unwrap().push((code, Instant::now()));
+            let _ = exit.lock().unwrap().send(());
+        });
         let cleanup = cleanup_of(config);
         let first = cleanup.clone();
         let running = thread::spawn(move || first.run("SIGTERM", RunOptions { code: 143, should_exit: true, error: None }));
         while !cleanup.inner.running.load(Ordering::SeqCst) {
             thread::yield_now();
         }
+        let requested = Instant::now();
         assert!(!cleanup.run("stdio-dead", RunOptions { code: 1, should_exit: true, error: None }));
-        assert_eq!(restored.load(Ordering::SeqCst), 1);
-        assert_eq!(probe.exits.lock().unwrap()[0], 1);
+        let (code, at) = exits.lock().unwrap()[0];
+        assert_eq!(code, 1);
+        assert!(at - requested >= Duration::from_millis(500), "the exit did not wait for the restore: {:?}", at - requested);
+        assert_eq!(restored.recv().as_deref(), Ok("forced-cleanup"));
+        drop(release);
         assert!(running.join().unwrap());
+        assert!(restored.try_recv().is_err(), "the terminal is restored once");
     }
 
     #[test]

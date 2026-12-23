@@ -426,12 +426,8 @@ test('opens whose socket cannot be made are retries of their wait, leaving no di
   const identity = await generateRelayE2EEServerIdentity();
   let refused = 0;
   let thirdRefusal!: () => void;
-  const refusedThrice = new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('the third open never came')), 3_000);
-    thirdRefusal = () => {
-      clearTimeout(timer);
-      resolve();
-    };
+  const refusedThrice = new Promise<void>((resolve) => {
+    thirdRefusal = resolve;
   });
   const rig = timelineRig({ coldStart: true });
   const boot = bootPhone(makeCtx(identity), {

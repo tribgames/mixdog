@@ -105,6 +105,8 @@ test('a reply that arrives settled paints its final structure in the first commi
       fallback: false,
       pending: false,
     });
+    // The frame that renews the parse allowance this reply spent: the end of the DOM would cancel it for later tests.
+    await act(async () => new Promise((resolve) => requestAnimationFrame(resolve)));
   });
 });
 
@@ -154,8 +156,6 @@ function settledReplyOf(units, tag) {
 test('replies mounting in one commit share one frame of synchronous parsing; one reply still parses at once', async () => {
   await preloadMarkdownBody();
   await preloadSyncMarkdownParser();
-  // Let any frame reset queued by an earlier test fire before taking over.
-  await new Promise((resolve) => setTimeout(resolve, 40));
   const { CopyControl } = countingCopyControl();
   const stamp = Date.now();
   const mounted = [1, 2, 3, 4, 5].map((n) => settledReplyOf(3000, `Burst ${stamp} ${n}`));

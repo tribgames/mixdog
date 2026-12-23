@@ -519,8 +519,8 @@ async fn delivering_a_small_message_keeps_the_reservation_of_a_large_one_read_in
     let mut wire = text("small");
     wire.extend_from_slice(&large[..split]);
     peer.send(wire);
-    eventually("the small message", || peer.delivered_count() == 1).await;
-    assert!(peer.leg.is_holding(), "the large message still arriving keeps its reservation");
+    // One write may be read in two parts, and the head of the large message then comes after the delivery.
+    eventually("the small message and the reservation", || peer.delivered_count() == 1 && peer.leg.is_holding()).await;
     assert_eq!(harness.pool.stats().reserved, reservation);
     peer.send(large[split..].to_vec());
     eventually("the large message", || peer.delivered_count() == 2).await;

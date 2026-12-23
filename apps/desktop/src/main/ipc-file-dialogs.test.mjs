@@ -124,7 +124,7 @@ test('the in-flight download file is never dot-prefixed (cloud-sync folders refu
       const file = join(dir, 'out.txt');
       const download = downloadToFile(url, file);
       let inFlight = [];
-      for (let attempt = 0; attempt < 100 && inFlight.length === 0; attempt += 1) {
+      while (inFlight.length === 0) {
         inFlight = await readdir(dir);
         if (inFlight.length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
       }

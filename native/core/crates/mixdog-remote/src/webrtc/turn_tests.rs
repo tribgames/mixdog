@@ -1336,7 +1336,8 @@ async fn a_connection_lost_while_another_transport_still_gathers_does_not_fail_t
     relayed_over(rig.seen.selected(), RelayProtocol::Tcp);
     rig.exchange(1).await;
     let stats = server.stats();
-    assert!(!rig.seen.end_of_candidates && count(&stats.tls_handshakes) == 1, "the TLS gatherer is still waiting on its Allocate");
+    rig.until_server("the TLS gatherer's connection is up", BOUND, stats, || count(&stats.tls_handshakes) == 1).await;
+    assert!(!rig.seen.end_of_candidates, "the TLS gatherer is still waiting on its Allocate");
     server.server.drop_tcp.notify_waiters();
     eventually("the server's end of the TCP connection closes", stats, || count(&stats.streams_closed) == 1).await;
     rig.run_for(Duration::from_secs(3)).await;

@@ -33,20 +33,31 @@ function fixture(t, options = {}) {
 }
 
 test('quiet completion and continuous mutation timeout release their observers', async (t) => {
-  for (const changing of [false, true]) {
-    const f = fixture(t);
-    let mutations = 0;
-    const timer = changing
-      ? f.dom.window.setInterval(() => {
-          mutations++;
-          f.dom.window.document.querySelector('main').textContent = String(mutations);
-        }, 2)
-      : undefined;
-    await f.wait({});
-    if (timer) f.dom.window.clearInterval(timer);
-    assert.equal(f.active(), 0);
-    if (changing) assert.ok(mutations > 1);
+  const quiet = fixture(t);
+  await quiet.wait({});
+  assert.equal(quiet.active(), 0);
+
+  const changing = fixture(t);
+  const timers = new Map();
+  let nextTimer = 1;
+  changing.dom.window.setTimeout = (run, ms) => {
+    timers.set(nextTimer, { run, ms });
+    return nextTimer++;
+  };
+  changing.dom.window.clearTimeout = (id) => timers.delete(id);
+  const armed = (ms) => [...timers].filter(([, timer]) => timer.ms === ms).map(([id]) => id);
+  const pending = changing.wait({});
+  for (let mutation = 1; mutation <= 3; mutation++) {
+    const [quietTimer] = armed(20);
+    changing.dom.window.document.querySelector('main').textContent = String(mutation);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(armed(20).length, 1);
+    assert.notEqual(armed(20)[0], quietTimer, 'each mutation starts the quiet interval again');
   }
+  assert.equal(changing.active(), 1);
+  timers.get(armed(100)[0]).run();
+  await pending;
+  assert.equal(changing.active(), 0);
 });
 
 test('postcondition cutoff resolves the renderer wait without aborting execution, even before registration', async (t) => {

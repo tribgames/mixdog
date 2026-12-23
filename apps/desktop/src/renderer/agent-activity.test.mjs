@@ -76,7 +76,7 @@ test('a running row whose start stamp is ahead of the clock reads 0s and never w
   assert.equal(agentElapsedText('idle', { turnStartedAt: clock + 500, startedAt: 0 }, clock), 'Idle');
 });
 
-test('a running row formats its initial sub-second clock in the active UI locale and keeps its spawn origin across same-task updates', async () => {
+test('a running row formats its initial sub-second clock in the active UI locale and keeps its spawn origin across same-task updates', async (t) => {
   const { default: i18next } = await import('./i18n.ts');
   const { uiTimeUnit } = await import('./ui-format.ts');
   const clock = Date.UTC(2026, 9, 18, 12, 0, 0);
@@ -95,6 +95,7 @@ test('a running row formats its initial sub-second clock in the active UI locale
     await i18next.changeLanguage(previous);
   }
 
+  t.mock.timers.enable({ apis: ['Date'], now: clock });
   const dom = installDom();
   let push;
   const spawnAt = Date.now() - 3_200;
@@ -262,7 +263,8 @@ test('the Agents row switches to data-state=waiting on a pool push and back to r
   }
 });
 
-test('a Lead row never shows an old origin through running → waiting → woken running and a reconnect resync', async () => {
+test('a Lead row never shows an old origin through running → waiting → woken running and a reconnect resync', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const dom = installDom();
   let push;
   const created = Date.now() - 154_000_000;

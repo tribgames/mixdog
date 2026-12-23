@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,14 +11,22 @@ import { MIXDOG_INPUT_TRANSPORT_CSHARP } from './native-source.ts';
 
 test('watchdog protocol preserves late restoration evidence without concurrent reads or input replay', {
   skip: process.platform !== 'win32' && 'Windows only',
-}, async () => {
+}, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-cursor-protocol-'));
-  try {
-    await writeFile(
-      join(directory, 'protocol.cs'),
-      MIXDOG_INPUT_TRANSPORT_CSHARP +
-        loadComputerSource('CursorTheme.cs') +
-        `
+  let program = null;
+  t.after(async () => {
+    if (program?.exitCode === null && program.signalCode === null) {
+      const closed = once(program, 'close');
+      spawnSync('taskkill', ['/PID', String(program.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      await closed;
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(
+    join(directory, 'protocol.cs'),
+    MIXDOG_INPUT_TRANSPORT_CSHARP +
+      loadComputerSource('CursorTheme.cs') +
+      `
 public class FakeSnapshot { public bool Ready = true; public long Sequence; }
 public static class MixInputObservation {
   public static System.IntPtr Marker = new System.IntPtr(1);
@@ -35,7 +44,8 @@ public static class CursorProtocolFixture {
     string name = "mixdog-protocol-" + System.Guid.NewGuid().ToString("N");
     using(var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1,
       System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous))
-    using(var ready = new System.Threading.ManualResetEvent(false)) {
+    using(var ready = new System.Threading.ManualResetEvent(false))
+    using(var gaveUp = new System.Threading.ManualResetEvent(false)) {
       System.Exception peerError = null;
       int activations = 0;
       var peer = new System.Threading.Thread(() => {
@@ -50,7 +60,7 @@ public static class CursorProtocolFixture {
               activations++;
               if(scenario == "lost") return;
               if(scenario == "early") { output.WriteLine("RESTORED"); return; }
-              if(scenario == "late") System.Threading.Thread.Sleep(350);
+              if(scenario == "late") gaveUp.WaitOne();
               output.WriteLine("ACTIVE");
               if(input.ReadLine() != "END") throw new System.Exception("missing end");
               output.WriteLine("RESTORED");
@@ -67,6 +77,7 @@ public static class CursorProtocolFixture {
       string activationError = "";
       try { guard.Activate(scenario == "late" ? 100 : 1000); activated = true; }
       catch(System.Exception error) { activationError = error.Message; }
+      gaveUp.Set();
       try { guard.Dispose(); restored = true; }
       catch(System.Exception error) {
         if(!error.Message.StartsWith("input_cleanup_unconfirmed:")) throw;
@@ -80,10 +91,10 @@ public static class CursorProtocolFixture {
   }
 }
 `
-    );
-    await writeFile(
-      join(directory, 'test.ps1'),
-      `
+  );
+  await writeFile(
+    join(directory, 'test.ps1'),
+    `
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -ReferencedAssemblies @('System.dll','System.Core.dll','System.Drawing.dll') -TypeDefinition (
@@ -92,20 +103,19 @@ foreach($scenario in @('normal','late','early','lost','user')) {
   [Console]::WriteLine([CursorProtocolFixture]::Run($scenario))
 }
 `
-    );
-    const { stdout } = await promisify(execFile)(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
-      { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
-    );
-    assert.deepEqual(stdout.trim().split(/\r?\n/), [
-      'normal:True:True',
-      'late:False:True',
-      'early:False:True',
-      'lost:False:False',
-      'user:False:True',
-    ]);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  );
+  const run = promisify(execFile)(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-File', join(directory, 'test.ps1')],
+    { windowsHide: true, env: { ...process.env, FIXTURE_DIRECTORY: directory } }
+  );
+  program = run.child;
+  const { stdout } = await run;
+  assert.deepEqual(stdout.trim().split(/\r?\n/), [
+    'normal:True:True',
+    'late:False:True',
+    'early:False:True',
+    'lost:False:False',
+    'user:False:True',
+  ]);
 });

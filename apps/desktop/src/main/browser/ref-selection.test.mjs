@@ -29,18 +29,17 @@ const checked = (report) => {
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const DROPDOWN_TIMEOUT_MS = 100;
+const DROPDOWN_POLLS = 100;
 const DROPDOWN_POLL_MS = 1;
 
 async function selectCustom(element, values) {
   const [wanted, ...rest] = values;
   if (rest.length || !wanted?.trim()) throw new Error('custom dropdowns require exactly one non-empty value');
   checked(apply(element, 'open-custom.js'));
-  const deadline = Date.now() + DROPDOWN_TIMEOUT_MS;
-  for (;;) {
+  for (let polls = 1; ; polls++) {
     const result = checked(apply(element, 'pick-custom.js', [wanted.trim()]));
     if (result.values) return result.values;
-    if (!result.pending || Date.now() >= deadline) {
+    if (!result.pending || polls >= DROPDOWN_POLLS) {
       throw new Error('no open option list was found for this control; take a fresh snapshot');
     }
     await sleep(DROPDOWN_POLL_MS);

@@ -768,10 +768,17 @@ mod tests {
     /// The gentle stop is SIGTERM and a child that ignores it lives; the forced one is SIGKILL.
     #[test]
     fn terminate_is_sigterm_and_kill_is_sigkill() {
-        let mut child = std::process::Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 1; done"]).process_group(0).spawn().unwrap();
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; echo trapped; while :; do sleep 1; done"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let containment = Containment::create(false, false).unwrap();
         containment.adopt(child.id());
-        std::thread::sleep(Duration::from_millis(300));
+        let mut said = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut said).unwrap();
+        assert_eq!(said, "trapped\n");
         containment.terminate();
         std::thread::sleep(Duration::from_millis(300));
         assert!(child.try_wait().unwrap().is_none(), "a child that ignores SIGTERM is still there");

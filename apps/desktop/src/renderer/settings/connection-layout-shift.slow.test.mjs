@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from '../test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from '../test-support/virtual-clock.mjs';
 
 // Same graph as the usage-stats layout test: lazy chunks stay external so the
 // bundle holds only what Settings loads.
@@ -100,6 +101,7 @@ test('opening Settings → Connection does not shift the page when its data arri
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
+    args: VIRTUAL_CLOCK_ARGS,
   });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -107,6 +109,7 @@ test('opening Settings → Connection does not shift the page when its data arri
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 1160, height: 831 });
   await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');
+  await installVirtualClock(page);
   await page.addStyleTag({ content: styles.outputFiles[0].text });
   for (const file of bundle.outputFiles.filter((file) => file.path.endsWith('.css'))) {
     await page.addStyleTag({ content: file.text });
@@ -122,10 +125,12 @@ test('opening Settings → Connection does not shift the page when its data arri
         const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         window.renderSettings(delay);
         await pause(delay + 700);
+        await document.fonts.ready;
         const shifts = [];
-        const observer = new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) if (!entry.hadRecentInput) shifts.push(entry.value);
-        });
+        const collect = (entries) => {
+          for (const entry of entries) if (!entry.hadRecentInput) shifts.push(entry.value);
+        };
+        const observer = new PerformanceObserver((list) => collect(list.getEntries()));
         observer.observe({ type: 'layout-shift', buffered: false });
         const tops = {};
         let sampling = true;
@@ -142,6 +147,7 @@ test('opening Settings → Connection does not shift the page when its data arri
         await pause(delay + 900);
         sampling = false;
         await pause(50);
+        collect(observer.takeRecords());
         observer.disconnect();
         return {
           cls: shifts.reduce((sum, value) => sum + value, 0),

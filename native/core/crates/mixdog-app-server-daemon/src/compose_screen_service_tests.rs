@@ -213,12 +213,9 @@ impl Desktop {
     }
 
     /// The requests are sent by a task of their own: waits until `count` have arrived.
-    #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture clock; keep it independent of the product replay-time adapter.")]
     async fn until(&self, count: usize) -> Vec<(String, Value)> {
-        for _ in 0..2_000 {
-            if self.seen().len() >= count {
-                break;
-            }
+        while self.seen().len() < count {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         self.seen()
@@ -256,8 +253,8 @@ async fn a_pill_that_was_never_shown_asks_nothing_and_a_refusing_desktop_is_not_
     indicator.hide();
     indicator.show(shown("2", stop_counter().0));
     indicator.hide();
-    let seen = desktop.until(2).await;
-    assert_eq!(seen.len(), 2, "the show and the hide were both sent although the first was refused");
+    let states: Vec<Value> = desktop.until(2).await.into_iter().map(|(_, params)| params["state"].clone()).collect();
+    assert_eq!(states, ["show", "hide"], "the show and the hide were both sent although the first was refused, and nothing before them");
 }
 /// The desktop's Stop reaches the session through the same port the session showed its place by.
 #[tokio::test]

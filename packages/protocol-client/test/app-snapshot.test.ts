@@ -19,7 +19,7 @@ async function setup(turn?: FakeTurn) {
     capabilities: options.capabilities,
     clock: { sleep: () => Promise.resolve() },
     random: () => 0,
-    ...(turn ? { turn: turn.options } : {}),
+    turn: turn?.options ?? { now: () => 0 },
   });
   const conn = await net.accept();
   const init = JSON.parse(await conn.nextSent());
@@ -105,7 +105,7 @@ test('a 1 MB app snapshot folds in bounded turns, swaps in whole, and announces 
 });
 
 test('a connection that ends mid-fold discards the staging: the store keeps the previous app state', async () => {
-  const { conn, client, changes } = await setup();
+  const { conn, client, changes } = await setup(new FakeTurn());
   conn.serverSend(snapshot([section('ports', null, 1, 'old')], 0));
   for (let i = 0; i < 5; i++) await tick();
   changes.length = 0;

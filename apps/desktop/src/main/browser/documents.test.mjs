@@ -96,7 +96,8 @@ function checkpointFixture(frames, checkpointDeadlineMs = 120, { sessions = new 
 const noMarks = (marks) => Object.values(marks).every((frame) => Object.keys(frame).length === 0);
 const guestFor = () => new EventEmitter();
 
-test('the render checkpoint waits for a slow frame and confirms every frame', async () => {
+test('the render checkpoint waits for a slow frame and confirms every frame', async (t) => {
+  controlledTimeouts(t);
   const { documents, evaluations } = checkpointFixture({ top: 'normal', slow: 150 }, 1_000);
   const startedAt = Date.now();
   assert.equal(await documents.renderCheckpoint(new EventEmitter(), false), true);
@@ -144,7 +145,8 @@ test('cancelling a checkpoint stops polling at once', async () => {
   await assert.rejects(pending, /cancelled/);
 });
 
-test('a frame attached while the checkpoint polls is scheduled and awaited, never confirmed unseen', async () => {
+test('a frame attached while the checkpoint polls is scheduled and awaited, never confirmed unseen', async (t) => {
+  const timeouts = controlledTimeouts(t);
   const delayed = checkpointFixture({ top: 60 }, 1_000);
   const guest = guestFor();
   setTimeout(() => delayed.attach('late', 150), 20);
@@ -155,10 +157,14 @@ test('a frame attached while the checkpoint polls is scheduled and awaited, neve
 
   const blocked = checkpointFixture({ top: 60 }, 250);
   setTimeout(() => blocked.attach('late', 'blocked'), 20);
-  assert.equal(await blocked.documents.renderCheckpoint(guestFor(), false), false);
+  const unconfirmed = blocked.documents.renderCheckpoint(guestFor(), false);
+  await waitUntil(() => blocked.evaluations.some(({ frame }) => frame === 'late'), 'the late frame to be read');
+  timeouts.find(({ ms }) => ms === 250).expire();
+  assert.equal(await unconfirmed, false);
 });
 
-test('a frame that has no marker yet is checkpointed, not assumed done', async () => {
+test('a frame that has no marker yet is checkpointed, not assumed done', async (t) => {
+  controlledTimeouts(t);
   // A recreated isolated world loses its marker: the next poll must schedule the
   // checkpoint there and report it pending rather than confirm.
   const { documents, evaluations, windows } = checkpointFixture({ top: 'normal' }, 1_000);
@@ -187,7 +193,8 @@ test('markers are cleared when a checkpoint ends at its deadline or is cancelled
   assert.ok(noMarks(blocked.marks()), 'cancellation clears every marker');
 });
 
-test('polling reads only the frames still pending', async () => {
+test('polling reads only the frames still pending', async (t) => {
+  controlledTimeouts(t);
   // The slow frame's timers are held until it has been read ten times, so the
   // count depends on the polling logic, not on how fast the machine is.
   let slowReads = 0;
@@ -279,14 +286,17 @@ test('nested and shadow-root scrolling changes the scroll revision without claim
   }
 });
 
-test('a navigation that keeps the frame id gets its new document checkpointed, not assumed confirmed', async () => {
+test('a navigation that keeps the frame id gets its new document checkpointed, not assumed confirmed', async (t) => {
+  const timeouts = controlledTimeouts(t);
   const f = checkpointFixture({ top: 'normal', slow: 250 }, 600);
   setTimeout(() => f.navigate('top', 'blocked'), 150);
-  assert.equal(await f.documents.renderCheckpoint(guestFor(), false), false);
-  assert.ok(
-    f.evaluations.some(({ context }) => context === 'top#1'),
-    'the new root was read in its own context'
+  const checkpoint = f.documents.renderCheckpoint(guestFor(), false);
+  await waitUntil(
+    () => f.evaluations.some(({ context }) => context === 'top#1'),
+    'the new root to be read in its own context'
   );
+  timeouts.find(({ ms }) => ms === 600).expire();
+  assert.equal(await checkpoint, false);
 
   const healthy = checkpointFixture({ top: 'normal', slow: 250 }, 1_000);
   setTimeout(() => healthy.navigate('top', 'normal'), 150);

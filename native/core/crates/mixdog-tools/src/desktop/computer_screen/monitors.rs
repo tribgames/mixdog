@@ -367,20 +367,38 @@ mod tests {
 
     #[tokio::test]
     async fn the_screen_is_not_looked_at_while_no_picture_is_asked_for() {
-        let (mut source, looks) = capture_of(vec![[1; 4], [2; 4], [3; 4]]);
+        let (mut source, looks) = capture_of(vec![[1; 4], [2; 4]]);
         source.next_frame().await.unwrap().unwrap();
         let asked = looks.load(Ordering::SeqCst);
         mixdog_rt::time::sleep(FRAME_INTERVAL * 4).await;
-        assert_eq!(looks.load(Ordering::SeqCst), asked, "nobody waits for a picture");
+        // The look that was admitted as the ask ended may still be counted; a second one was not asked for.
+        assert!(looks.load(Ordering::SeqCst) <= asked + 1, "nobody waits for a picture");
         assert_eq!(&source.next_frame().await.unwrap().unwrap().data[..], &[2u8; 4][..], "asked again, it is what the screen shows next");
+    }
+
+    /// Shows what the test last set.
+    struct Live {
+        picture: Arc<std::sync::Mutex<[u8; 4]>>,
+        shown: [u8; 4],
+    }
+
+    impl Screen for Live {
+        fn look(&mut self) -> io::Result<&[u8]> {
+            self.shown = *self.picture.lock().unwrap();
+            Ok(&self.shown)
+        }
     }
 
     #[tokio::test]
     async fn a_dropped_wait_leaves_the_source_usable() {
-        let (mut source, _) = capture_of(vec![[1; 4], [1; 4], [1; 4], [1; 4], [2; 4]]);
+        let picture = Arc::new(std::sync::Mutex::new([1; 4]));
+        let mut screen = Live { picture: picture.clone(), shown: [0; 4] };
+        let area = DisplayInfo { id: DisplayId(0), x: 0, y: 0, width: 1, height: 1, scale_percent: 100 };
+        let mut source = MonitorSource::start(area, move |area, demand, tx| capture(area, &mut screen, demand, tx));
         source.next_frame().await.unwrap().unwrap();
         // The screen is still: this wait ends unanswered.
         assert!(futures::FutureExt::now_or_never(source.next_frame()).is_none());
+        *picture.lock().unwrap() = [2; 4];
         assert_eq!(&source.next_frame().await.unwrap().unwrap().data[..], &[2u8; 4][..]);
     }
 

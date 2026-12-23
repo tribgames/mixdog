@@ -20,6 +20,7 @@ use super::{Bridge, DialError, Dialer, Frame, PhoneSink, Settling, TO_PHONE_BYTE
 use crate::e2ee::{Challenge, Channel, ClientHandshakeOptions, ControlLane, ServerIdentity, Wire, accept_client_hello, create_client_handshake};
 use crate::media::{ByteSource, MediaSources, SourceFailure};
 use crate::registry::DeviceRegistry;
+use crate::transport::consts::PING_MS;
 use crate::transport::control::ack_json;
 use crate::transport::coordinator::EndReason;
 use crate::transport::frame::{Message, RecordMessage, decode_message, encode_control};
@@ -598,9 +599,12 @@ async fn a_quiet_session_is_not_woken_between_its_pings() {
     session.receive_relay(&phone.resume_ack());
 
     let before = session.ticker_wakes();
+    let began = std::time::Instant::now();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let woke = session.ticker_wakes() - before;
-    assert!(woke <= 3, "woken {woke} times in 500 ms");
+    // A loaded machine may hold the sleep past further pings, each of which wakes the session.
+    let pings = began.elapsed().as_millis() as u64 / PING_MS;
+    assert!(woke <= 3 + 2 * pings, "woken {woke} times in {:?}", began.elapsed());
     session.close(EndReason::SessionEnded);
 }
 

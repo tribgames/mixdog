@@ -193,19 +193,7 @@ test('a key saved by another process reaches this process although the config fi
   assert.equal(config.getAgentApiKey('openai'), 'sk-old-key');
   const configBefore = fs.existsSync(config.configPath()) ? fs.readFileSync(config.configPath(), 'utf8') : null;
   const seen = [];
-  let told;
-  // Rejects after 5 s; until then it also holds the process (the watch does not).
-  const reached = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`notified with ${JSON.stringify(seen)}`)), 5000);
-    told = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-  });
-  const unsubscribe = config.subscribeConfigChange(() => {
-    seen.push(config.getAgentApiKey('openai'));
-    if (seen.includes('sk-new-key')) told();
-  });
+  const unsubscribe = config.subscribeConfigChange(() => seen.push(config.getAgentApiKey('openai')));
   try {
     const writer = `
       Object.defineProperty(process, 'platform', { value: 'linux' });
@@ -219,7 +207,7 @@ test('a key saved by another process reaches this process although the config fi
     assert.equal(result.status, 0, result.stderr || result.stdout);
     // Where the watch does not vouch, the read that finds the change announces it.
     if (!config.configWatchDeps.vouches) config.getAgentApiKey('openai');
-    await reached;
+    while (!seen.includes('sk-new-key')) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(config.getAgentApiKey('openai'), 'sk-new-key');
     const configAfter = fs.existsSync(config.configPath()) ? fs.readFileSync(config.configPath(), 'utf8') : null;
     assert.equal(configAfter, configBefore, 'the key never went through mixdog-config.json');

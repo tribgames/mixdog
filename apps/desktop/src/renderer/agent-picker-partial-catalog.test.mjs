@@ -55,6 +55,7 @@ const next = (answers, index) => {
 };
 
 async function openAgentPicker(t, { cached, answers, setups = [SETUP], panelSetup = SETUP }) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   invalidateSharedModelCatalogRequest();
   const calls = { models: 0, setup: 0 };
   const api = {
@@ -104,7 +105,11 @@ async function openAgentPicker(t, { cached, answers, setups = [SETUP], panelSetu
         })
       )
     );
-  const settle = (ms = 20) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const settle = (ms = 20) =>
+    act(async () => {
+      t.mock.timers.tick(ms);
+      await new Promise((resolve) => setImmediate(resolve));
+    });
   const openPicker = async () => {
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
@@ -150,14 +155,9 @@ test('an empty cached catalog does not leave the agent picker empty when the fre
 });
 
 test('an empty first answer is read again while the editor stays open', async (t) => {
-  // The 30 s empty-answer retry would stall the run: shorten only that timer.
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms > 20_000 ? 0 : ms, ...rest);
-  t.after(() => {
-    globalThis.setTimeout = realSetTimeout;
-  });
   const { calls, options, settle } = await openAgentPicker(t, { cached: [], answers: [[], ALL] });
-  await settle(100);
+  assert.equal(calls.models, 1);
+  await settle(30_100);
   assert.equal(calls.models, 2);
   assert.match(options(), /DeepSeek V4\.1 Flash/);
   assert.match(options(), /Muse Spark/);

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::SeqCst;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_core_api::ids::ThreadId;
@@ -86,21 +85,9 @@ async fn open(directory: &SessionDirectory, id: &str, cwd: &Path) -> Arc<crate::
     directory.open_handle(&ThreadId::from(id), &mixdog_core_api::call::CallContext::internal("test")).await.expect("opened")
 }
 
-async fn branch_of(handle: &crate::session::SessionHandle, expected: &str) -> bool {
-    mixdog_rt::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let notified = handle.cell.stepped.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let state = serde_json::to_value(&handle.cell.view.load_full().state).unwrap();
-            if state["workspace"]["branch"] == json!(expected) {
-                return;
-            }
-            notified.await;
-        }
-    })
-    .await
-    .is_ok()
+async fn on_branch(handle: &crate::session::SessionHandle, expected: &str, what: &str) {
+    let named = || serde_json::to_value(&handle.cell.view.load_full().state).unwrap()["workspace"]["branch"] == json!(expected);
+    crate::session::testing::eventually_on_awaiting(|| what.to_owned(), &[&handle.cell.stepped], || named().then_some(())).await;
 }
 
 #[tokio::test]
@@ -118,13 +105,14 @@ async fn a_branch_switched_outside_the_app_reaches_every_session_of_the_reposito
     let directory = SessionDirectory::new(Arc::new(deps));
     let first = open(&directory, "sess_head_a", repo.path()).await;
     let second = open(&directory, "sess_head_b", &inner).await;
-    assert!(branch_of(&first, "main").await && branch_of(&second, "main").await, "the load's own read");
+    on_branch(&first, "main", "the load's own read").await;
+    on_branch(&second, "main", "the load's own read").await;
 
     // What `git switch topic` leaves: the new HEAD written to HEAD.lock and renamed over HEAD.
     std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/topic\n").unwrap();
     std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
-    assert!(branch_of(&first, "topic").await, "the session in the repository root names the new branch");
-    assert!(branch_of(&second, "topic").await, "the session in a folder of it names it too");
+    on_branch(&first, "topic", "the session in the repository root names the new branch").await;
+    on_branch(&second, "topic", "the session in a folder of it names it too").await;
 }
 
 struct NoTracked;
@@ -203,11 +191,11 @@ async fn project_delete_releases_watches_so_folder_can_be_renamed() {
         panic!("project/create answers with value");
     };
     let handle = open(&directory, "sess_issue_518", &project).await;
-    assert!(branch_of(&handle, "main").await, "session loaded and read initial branch");
+    on_branch(&handle, "main", "session loaded and read initial branch").await;
     // Prove the session's HEAD watch is actually armed before deleting the project.
     std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/topic\n").unwrap();
     std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
-    assert!(branch_of(&handle, "topic").await, "session HEAD watch is live before project/delete");
+    on_branch(&handle, "topic", "session HEAD watch is live before project/delete").await;
 
     // 2. Open an `fs/watch` subscription and a `search/start` index watch on the project folder.
     let Reply::Subscribe(watch_sub) = call("fs/watch", json!({ "watchId": "project-1", "path": project_str, "recursive": true })).await.unwrap() else {
@@ -243,9 +231,11 @@ async fn project_delete_releases_watches_so_folder_can_be_renamed() {
 
     // 5. The `fs/watch` client is told via `fs/changed` kind `lost`.
     let lost = |f: &Value| f["method"] == "fs/changed" && f["params"]["watchId"] == "project-1" && f["params"]["kind"] == "lost";
-    let frames = mixdog_rt::time::timeout(Duration::from_secs(8), tap.notifications_until(|seen| seen.iter().any(lost)))
-        .await
-        .expect("the watch's client is told that it was lost");
+    let frames = crate::session::testing::awaiting(
+        || "the watch's client to be told that it was lost".to_owned(),
+        tap.notifications_until(|seen| seen.iter().any(lost)),
+    )
+    .await;
     assert!(frames.iter().any(lost));
 
     // 6. The folder a project again, the session still loaded follows its HEAD again.
@@ -256,9 +246,9 @@ async fn project_delete_releases_watches_so_folder_can_be_renamed() {
     };
     std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/again\n").unwrap();
     std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
-    assert!(branch_of(&handle, "again").await, "a branch switched after the folder was added again reaches the session");
+    on_branch(&handle, "again", "a branch switched after the folder was added again reaches the session").await;
     // The follow's own first read could have shown that one: a second switch is seen only through its watch.
     std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/once-more\n").unwrap();
     std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
-    assert!(branch_of(&handle, "once-more").await, "and so does the next one");
+    on_branch(&handle, "once-more", "and so does the next one").await;
 }

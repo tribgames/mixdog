@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { followContentDigests } from './test-support/content-digests.mjs';
+
+const digestsSettled = followContentDigests();
 
 const MODEL = {
   provider: 'openai',
@@ -386,7 +389,7 @@ test('a send pressed while the held lane’s parked chips are read back goes onc
   });
   assert.deepEqual(submits, []);
   await show({ held: 'sess_b6', selected: 'sess_b6' });
-  await act(async () => {});
+  await digestsSettled();
   const sent = submits.find((entry) => entry.sentVia === 'host');
   assert.ok(sent, 'the waiting send went');
   assert.deepEqual(
@@ -395,7 +398,8 @@ test('a send pressed while the held lane’s parked chips are read back goes onc
   );
 });
 
-/** A parked-payload store over a map: `settled()` waits for every write, check and read started (none may be held). */
+/** A parked-payload store over a map: `settled()` waits for every write, check and read started (none may be held), and
+ *  for the digests a send waits on. */
 async function installParkedStore(t, owner) {
   const { createParkedPayloadStore } = await import('./composer-parked-payloads.ts');
   const { setParkedPayloadStore, stashComposerAttachments } = await import('./composer-draft.ts');
@@ -429,14 +433,16 @@ async function installParkedStore(t, owner) {
     })
   );
   t.after(() => setParkedPayloadStore(null));
-  const settled = () =>
-    act(async () => {
+  const settled = async () => {
+    await act(async () => {
       for (let seen = -1; seen !== work.length; ) {
         seen = work.length;
         await Promise.allSettled(work);
         await new Promise((resolve) => setImmediate(resolve));
       }
     });
+    await digestsSettled();
+  };
   return {
     rows,
     settled,

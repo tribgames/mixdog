@@ -126,26 +126,21 @@ test('the retransmission schedule is the RFC 8489 §6.2.1 one', () => {
   assert.deepEqual([STUN_RTO_MS, STUN_RC, STUN_RM], [500, 7, 16]);
 });
 
-/** A UDP endpoint that records each datagram it gets; `reply(count, request, remote)` may answer. */
-async function endpoint(t, reply = () => null) {
+/** A UDP endpoint that records each datagram it gets and answers none. */
+async function endpoint(t) {
   const socket = createSocket('udp4');
   const received = [];
   t.after(() => socket.close());
-  socket.on('message', (request, remote) => {
-    received.push({ at: performance.now(), request });
-    const answer = reply(received.length, request, remote);
-    if (answer) socket.send(answer, remote.port, remote.address);
-  });
+  socket.on('message', (request) => received.push(request));
   await new Promise((resolve) => socket.bind(0, '127.0.0.1', resolve));
   return { port: socket.address().port, received };
 }
 
-test('probeStun resends the same request on the doubling schedule and answers on a later copy', async (t) => {
-  // A fake clock and a stubbed send on the real socket: every send is observed
-  // synchronously, so the schedule is asserted exactly, with no UDP delivery or
-  // scheduler timing.
+/** A fake clock and a stubbed send on the real socket: every send is observed
+ *  synchronously, so the schedule is asserted exactly, with no UDP delivery or
+ *  scheduler timing. `answer` hands the probe one datagram. */
+function stubbedSocket(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const rto = 20;
   const sent = [];
   let socket;
   const realClose = Socket.prototype.close;
@@ -155,6 +150,12 @@ test('probeStun resends the same request on the doubling schedule and answers on
   });
   t.mock.method(Socket.prototype, 'close', () => {});
   t.after(() => realClose.call(socket));
+  return { sent, answer: (datagram) => socket.emit('message', datagram) };
+}
+
+test('probeStun resends the same request on the doubling schedule and answers on a later copy', async (t) => {
+  const rto = 20;
+  const { sent, answer } = stubbedSocket(t);
   const probe = probeStun('203.0.113.1', 3478, { rtoMs: rto });
 
   assert.equal(sent.length, 1, 'first copy goes out immediately');
@@ -174,7 +175,7 @@ test('probeStun resends the same request on the doubling schedule and answers on
     'every copy is the same transaction'
   );
 
-  socket.emit('message', response(mapped('198.51.100.7', 4000), { id: sent[2].subarray(8, 20) }));
+  answer(response(mapped('198.51.100.7', 4000), { id: sent[2].subarray(8, 20) }));
   assert.deepEqual(await probe, { address: '198.51.100.7', port: 4000 });
   t.mock.timers.tick(100 * rto);
   assert.equal(sent.length, 3, 'an answered transaction sends nothing more');
@@ -192,12 +193,12 @@ test('probeStun gives up after Rc requests and Rm times the RTO of silence', asy
 });
 
 test('probeStun ignores a malformed reply and keeps waiting for a good one', async (t) => {
-  const server = await endpoint(t, (count, request, remote) =>
-    count === 1
-      ? response(mapped(remote.address, remote.port), { id: request.subarray(8, 20), length: 4 })
-      : response(mapped(remote.address, remote.port), { id: request.subarray(8, 20) })
-  );
-  const result = await probeStun('127.0.0.1', server.port, { rtoMs: 20 });
-  assert.equal(result.address, '127.0.0.1');
-  assert.equal(server.received.length, 2);
+  const { sent, answer } = stubbedSocket(t);
+  const probe = probeStun('203.0.113.1', 3478, { rtoMs: 20 });
+  const reply = (extra) => answer(response(mapped('198.51.100.7', 4000), { id: sent[0].subarray(8, 20), ...extra }));
+  reply({ length: 4 });
+  t.mock.timers.tick(20);
+  assert.equal(sent.length, 2);
+  reply({});
+  assert.deepEqual(await probe, { address: '198.51.100.7', port: 4000 });
 });

@@ -2,6 +2,8 @@
 
 use super::*;
 
+use super::super::testing::awaiting;
+
 /// Every `turndone` independently seals and fixes its own checkpoint: a completion wake opens a
 /// fresh turn review under its own distinct `checkpointId`, leaving the prior turn's sealed
 /// change record intact while recording only subsequent changes under the wake's checkpoint.
@@ -490,18 +492,16 @@ async fn reloaded_turn_end_changes_reflects_undone_and_cleared_turn_review_state
     let mut reload_deps = rig.deps_parts(rig.store.clone());
     reload_deps.turn_review = Arc::new(NoReadReview { calls: read_calls.clone() });
     let reloaded = SessionDirectory::new(Arc::new(reload_deps));
-    let reopened = tokio::time::timeout(std::time::Duration::from_secs(2), reloaded.open_handle(&handle.id, &CallContext::internal("test")))
+    let reopened = awaiting(|| "cold open must not wait on turn_review".to_owned(), reloaded.open_handle(&handle.id, &CallContext::internal("test")))
         .await
-        .expect("cold open must not wait on turn_review")
         .expect("reopen");
     assert_eq!(first_end(&reopened), Some(expected_undone.clone()));
 
-    let Reply::Value(listed) = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
+    let Reply::Value(listed) = awaiting(
+        || "items/list must not wait on turn_review".to_owned(),
         reloaded.request(request("thread/items/list", json!({ "threadId": handle.id, "limit": 20 }), "op-list")),
     )
     .await
-    .expect("items/list must not wait on turn_review")
     .expect("thread/items/list") else {
         panic!("expected Reply::Value")
     };
@@ -590,7 +590,9 @@ async fn opening_a_conversation_with_many_changed_turns_performs_no_review_read_
             .expect("turn/start");
         eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (end_count(&handle) >= idx && idle(&handle)).then_some(())).await;
     }
-    // A late seal's `changes` is shown as soon as its amend is accepted; the cold open reads what was saved.
+    // A late seal's `changes` is shown as soon as its amend is accepted; the cold open reads what was saved. The amend's own
+    // step shows it before it counts it unsaved, so that step ends first.
+    caught_up(&handle).await;
     eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0).then_some(())).await;
 
     struct BlockingReview {
@@ -675,39 +677,32 @@ async fn opening_a_conversation_with_many_changed_turns_performs_no_review_read_
     let mut cold_deps = rig.deps_parts(rig.store.clone());
     cold_deps.turn_review = Arc::new(BlockingReview { calls: calls.clone() });
     let cold_dir = SessionDirectory::new(Arc::new(cold_deps));
-    let reopened = tokio::time::timeout(std::time::Duration::from_secs(2), cold_dir.open_handle(&handle.id, &CallContext::internal("test")))
+    let reopened = awaiting(|| "cold open must not await turn_review".to_owned(), cold_dir.open_handle(&handle.id, &CallContext::internal("test")))
         .await
-        .expect("cold open must not await turn_review")
         .expect("open_handle");
     assert_eq!(end_count(&reopened), 5);
 
     let Reply::Value(read_val) =
-        tokio::time::timeout(std::time::Duration::from_secs(2), reopened.request(request("thread/read", json!({ "threadId": handle.id }), "op-r")))
-            .await
-            .expect("thread/read timed out")
-            .expect("thread/read")
+        awaiting(|| "thread/read".to_owned(), reopened.request(request("thread/read", json!({ "threadId": handle.id }), "op-r"))).await.expect("thread/read")
     else {
         panic!("expected Reply::Value")
     };
     let read_ends = read_val["items"].as_array().unwrap().iter().filter(|i| i["type"] == "turnEnd" && i.get("changes").is_some()).count();
     assert_eq!(read_ends, 5);
 
-    let Reply::Value(list_val) = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        cold_dir.request(request("thread/items/list", json!({ "threadId": handle.id, "limit": 50 }), "op-l")),
-    )
-    .await
-    .expect("thread/items/list timed out")
-    .expect("thread/items/list") else {
+    let Reply::Value(list_val) =
+        awaiting(|| "thread/items/list".to_owned(), cold_dir.request(request("thread/items/list", json!({ "threadId": handle.id, "limit": 50 }), "op-l")))
+            .await
+            .expect("thread/items/list")
+    else {
         panic!("expected Reply::Value")
     };
     let listed_ends = list_val["data"].as_array().unwrap().iter().filter(|i| i["type"] == "turnEnd" && i.get("changes").is_some()).count();
     assert_eq!(listed_ends, 5);
 
     let Reply::Value(turns_val) =
-        tokio::time::timeout(std::time::Duration::from_secs(2), cold_dir.request(request("thread/turns/list", json!({ "threadId": handle.id }), "op-t")))
+        awaiting(|| "thread/turns/list".to_owned(), cold_dir.request(request("thread/turns/list", json!({ "threadId": handle.id }), "op-t")))
             .await
-            .expect("thread/turns/list timed out")
             .expect("thread/turns/list")
     else {
         panic!("expected Reply::Value")
@@ -875,7 +870,9 @@ async fn a_turn_end_published_without_changes_gains_them_when_seal_completes_lat
     assert_eq!(live.files.len(), 1);
     assert_eq!(live.files[0].path, "late.txt");
 
-    // Verify cold reload sees the persisted late `changes`.
+    // Verify cold reload sees the persisted late `changes`: shown as soon as the amend is accepted, before it is saved.
+    caught_up(&handle).await;
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0).then_some(())).await;
     let reloaded = SessionDirectory::new(rig.deps_on(rig.store.clone()));
     let reopened = reloaded.open_handle(&handle.id, &CallContext::internal("test")).await.expect("reopen");
     assert_eq!(first_end(&reopened).flatten(), Some(live));

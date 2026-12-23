@@ -331,7 +331,10 @@ mod tests {
                 std::thread::yield_now();
             }
             let second = scope.spawn(|| profiles.shared_dir(&Unlaned));
-            std::thread::sleep(Duration::from_millis(200));
+            // The build and the slot hold the attempt; the third holder is the second caller, waiting on it.
+            while !second.is_finished() && lock(&profiles.current).as_ref().map_or(0, Arc::strong_count) < 3 {
+                std::thread::yield_now();
+            }
             release.send(()).expect("release the build");
             [first.join().expect("first"), second.join().expect("second")]
         });

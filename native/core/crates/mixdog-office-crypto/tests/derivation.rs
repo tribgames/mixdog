@@ -324,12 +324,15 @@ fn is_cancelled(result: Result<Option<Vec<u8>>, KeyError>) -> bool {
 fn a_cancelled_request_ends_its_password_derivation_at_once() {
     let _serial = serial();
     let cancel = CancelToken::new();
-    let derivation = KeyDerivation::start(&slow_descriptor(), PASSWORD, &cancel).expect("started");
+    let mut descriptor = slow_descriptor();
+    // Far more rounds than run within the wait below: only the cancel ends this derivation in it.
+    let Descriptor::Agile(agile) = &mut descriptor else { panic!("an agile descriptor") };
+    agile.spin_count = u32::MAX;
+    let derivation = KeyDerivation::start(&descriptor, PASSWORD, &cancel).expect("started");
     assert_eq!(key_derivations(), DerivationCounts { running: 1, waiting: 0 });
-    let cancelled_at = Instant::now();
     cancel.cancel();
+    until(|| derivation.is_finished(), "the cancel to end the derivation");
     assert!(is_cancelled(derivation.wait()));
-    assert!(cancelled_at.elapsed() < Duration::from_secs(1), "the cancel ends the derivation without waiting for it");
     until(|| key_derivations().running == 0, "the derivation thread to end");
 }
 

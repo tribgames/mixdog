@@ -182,15 +182,14 @@ fn live(screens: Arc<Screens>) -> (Arc<ScreenLive>, Arc<Env>) {
 }
 
 /// The events are applied by a task of their own: waits until `ready` holds.
-#[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
+#[allow(clippy::disallowed_methods, reason = "Test-only fixture clock; keep it independent of the product replay-time adapter.")]
 async fn until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..3_000 {
+    loop {
         if let Some(found) = ready() {
             return found;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    panic!("the live view did not apply the screen's events");
 }
 
 async fn shot(shared: &SharedSource) -> Shot {

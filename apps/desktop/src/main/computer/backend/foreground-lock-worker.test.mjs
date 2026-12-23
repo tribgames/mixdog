@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { loadComputerSource } from './native-assets.ts';
 import { FOREGROUND_LOCK_LINE_PREFIX, FOREGROUND_LOCK_REPLY_PREFIX } from './foreground-lock-host.ts';
 
@@ -78,9 +79,12 @@ function At($offset) { return ([MixLeaseClock]::Now() + $offset).ToString('0.000
 function Facts() { $copy = @{}; foreach ($key in [MixForegroundLock]::LastFacts.Keys) { $copy[$key] = [MixForegroundLock]::LastFacts[$key] }; return $copy }
 $rows = [ordered]@{}
 [LeaseFixture]::WatchRequests(); [LeaseFixture]::RefuseOwnLock(); [LeaseFixture]::UseHost()
+# Every wait below but the unanswered one ends on its answer, however late the
+# machine delivers it, and no hold but the last reaches its deadline.
+[MixForegroundLockHost]::AnswerTimeoutMs = 60000
 # Only the answer naming this request counts; a command line between them
 # still reaches the request loop.
-$deadline = At 300
+$deadline = At 600000
 [LeaseFixture]::Feed($server, @(
   "$($p)ack 99 1 5 locked $deadline",
   "$($p)ack 7 2 5 locked $deadline",
@@ -100,10 +104,15 @@ $rows.matching.release = [MixForegroundLock]::Release()
 $rows.matching.again = [MixForegroundLock]::Release()
 # Nothing naming the request in time: no lock, and an unanswered release is
 # no_ack, since the host may still hold a lease it granted late.
-[LeaseFixture]::Feed($server, @("$($p)ack 7 3 14 locked $(At 300)"))
+[MixForegroundLockHost]::AnswerTimeoutMs = 250
+[LeaseFixture]::Feed($server, @("$($p)ack 7 3 14 locked $(At 600000)", '{"id":8,"action":"snapshot"}'))
 $locked = [MixForegroundLock]::Acquire(100, 7)
 [LeaseFixture]::Expect()
 $rows.unanswered = @{ locked = $locked; held = [MixForegroundLock]::Held; release = [MixForegroundLock]::Release(); facts = (Facts) }
+# The command behind it says the misnamed answer was read: it cannot meet the
+# next request, whose sequence it names.
+$null = $stdin.ReadLine()
+[MixForegroundLockHost]::AnswerTimeoutMs = 60000
 # A lease whose deadline passed before its answer arrived protects nothing.
 [LeaseFixture]::Feed($server, @("$($p)ack 7 3 15 locked $(At -1)"))
 $locked = [MixForegroundLock]::Acquire(100, 7)
@@ -115,7 +124,7 @@ $rows.expired = @{ locked = $locked; release = [MixForegroundLock]::Release(); f
 # throws is failed, and only a successful one is released.
 foreach ($mode in 0, 1, 2) {
   [LeaseFixture]::GrantOwnLock($mode)
-  $locked = [MixForegroundLock]::Acquire(1000, 7)
+  $locked = [MixForegroundLock]::Acquire(600000, 7)
   $rows["own$mode"] = @{ locked = $locked; release = [MixForegroundLock]::Release(); facts = (Facts) }
 }
 # A failed own unlock leaves the hold open: the next Release retries it rather
@@ -126,10 +135,10 @@ $rows.retry = @{ first = $first; second = [MixForegroundLock]::Release(); third 
 # A false unlock (Windows lifted the lock on the user's Alt key or click) ends
 # the hold: the next request without the foreground right reaches the host lease.
 [LeaseFixture]::GrantOwnLock(1)
-$null = [MixForegroundLock]::Acquire(1000, 7)
+$null = [MixForegroundLock]::Acquire(600000, 7)
 $falseRelease = [MixForegroundLock]::Release()
 [LeaseFixture]::LockRefused = $true
-[LeaseFixture]::Feed($server, @("$($p)ack 7 4 21 locked $(At 300)"))
+[LeaseFixture]::Feed($server, @("$($p)ack 7 4 21 locked $(At 600000)"))
 $locked = [MixForegroundLock]::Acquire(100, 7)
 [LeaseFixture]::Expect()
 $hostFacts = Facts
@@ -138,25 +147,25 @@ $rows.afterFalse = @{ release = $falseRelease; locked = $locked; facts = $hostFa
 [LeaseFixture]::Expect()
 # The next request retries it too, before anything new starts...
 [LeaseFixture]::GrantOwnLock(2)
-$null = [MixForegroundLock]::Acquire(1000, 7)
+$null = [MixForegroundLock]::Acquire(600000, 7)
 $failedRelease = [MixForegroundLock]::Release()
 $old = [MixForegroundLock]::LastFacts
 [LeaseFixture]::UnlockMode = 0
 $calls = [LeaseFixture]::UnlockCalls
-$locked = [MixForegroundLock]::Acquire(1000, 7)
+$locked = [MixForegroundLock]::Acquire(600000, 7)
 $rows.nextRequest = @{ failed = $failedRelease; locked = $locked; retried = ([LeaseFixture]::UnlockCalls - $calls);
   oldRelease = $old['release']; oldBy = $old['released_by']; release = [MixForegroundLock]::Release() }
 # ...and while that retry still fails and no new lock proves the old one gone,
 # nothing new starts.
 [LeaseFixture]::GrantOwnLock(2)
-$null = [MixForegroundLock]::Acquire(1000, 7)
+$null = [MixForegroundLock]::Acquire(600000, 7)
 $null = [MixForegroundLock]::Release()
 [LeaseFixture]::LockRefused = $true
-$locked = [MixForegroundLock]::Acquire(1000, 7)
+$locked = [MixForegroundLock]::Acquire(600000, 7)
 $rows.stillOpen = @{ locked = $locked; facts = (Facts) }
 [LeaseFixture]::GrantOwnLock(0)
 $locked = [MixForegroundLock]::Acquire(50, 7)
-Start-Sleep -Milliseconds 150
+while (-not [MixForegroundLock]::LastFacts['released_by']) { Start-Sleep -Milliseconds 10 }
 $rows.deadline = @{ locked = $locked; held = [MixForegroundLock]::Held; release = [MixForegroundLock]::Release(); facts = (Facts) }
 [Console]::Out.WriteLine('@@RESULT@@' + ($rows | ConvertTo-Json -Compress -Depth 5))
 `;
@@ -164,29 +173,45 @@ $rows.deadline = @{ locked = $locked; held = [MixForegroundLock]::Held; release 
 const windowsOnly = { skip: process.platform !== 'win32' && 'Windows only' };
 
 let session;
+let directory = null;
+let program = null;
+// The session is over once its first test is, also when that test timed out and never resumed.
+afterEach(async () => {
+  if (program?.exitCode === null && program.signalCode === null) {
+    const closed = once(program, 'close');
+    spawnSync('taskkill', ['/PID', String(program.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    await closed;
+  }
+  if (directory) await rm(directory, { recursive: true, force: true });
+  directory = null;
+});
 function runSession() {
   session ??= (async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'mixdog-lease-worker-'));
-    try {
-      await writeFile(join(directory, 'lock.cs'), loadComputerSource('MixForegroundLock.cs'));
-      await writeFile(join(directory, 'test.ps1'), SCRIPT);
-      const { stdout } = await promisify(execFile)(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(directory, 'test.ps1')],
-        {
-          windowsHide: true,
-          env: { ...process.env, LOCK_SOURCE: join(directory, 'lock.cs'), REPLY_PREFIX: FOREGROUND_LOCK_REPLY_PREFIX },
-        }
-      );
-      const lines = stdout.split(/\r?\n/);
-      const rows = JSON.parse(lines.find((line) => line.startsWith('@@RESULT@@')).slice('@@RESULT@@'.length));
-      const requests = lines
-        .filter((line) => line.startsWith(FOREGROUND_LOCK_LINE_PREFIX))
-        .map((line) => JSON.parse(line.slice(FOREGROUND_LOCK_LINE_PREFIX.length)));
-      return { rows, requests };
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    directory = await mkdtemp(join(tmpdir(), 'mixdog-lease-worker-'));
+    const source = loadComputerSource('MixForegroundLock.cs');
+    const answerTimeout = 'public const int AnswerTimeoutMs = 250;';
+    assert.ok(source.includes(answerTimeout));
+    await writeFile(
+      join(directory, 'lock.cs'),
+      source.replace(answerTimeout, 'public static int AnswerTimeoutMs = 250;')
+    );
+    await writeFile(join(directory, 'test.ps1'), SCRIPT);
+    const run = promisify(execFile)(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(directory, 'test.ps1')],
+      {
+        windowsHide: true,
+        env: { ...process.env, LOCK_SOURCE: join(directory, 'lock.cs'), REPLY_PREFIX: FOREGROUND_LOCK_REPLY_PREFIX },
+      }
+    );
+    program = run.child;
+    const { stdout } = await run;
+    const lines = stdout.split(/\r?\n/);
+    const rows = JSON.parse(lines.find((line) => line.startsWith('@@RESULT@@')).slice('@@RESULT@@'.length));
+    const requests = lines
+      .filter((line) => line.startsWith(FOREGROUND_LOCK_LINE_PREFIX))
+      .map((line) => JSON.parse(line.slice(FOREGROUND_LOCK_LINE_PREFIX.length)));
+    return { rows, requests };
   })();
   return session;
 }

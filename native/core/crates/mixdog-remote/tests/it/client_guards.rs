@@ -71,10 +71,12 @@ async fn a_repeated_client_open_retires_the_first_clients_bridged_socket() {
 }
 
 /// The first open's deadline passes while a second open of the same id is waiting for its own handshake: it closes nothing (the
-/// deadline belongs to the open it was armed for), and the second client is closed by its own deadline.
-#[tokio::test(flavor = "multi_thread")]
+/// deadline belongs to the open it was armed for), and the second client is closed by its own deadline. Time passes only where the
+/// test says so: a paused clock moves by itself whenever the runtime waits on a socket, except while a blocking task runs.
+#[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "a live blocking task is tokio's one hold on a paused clock's auto-advance")]
 async fn an_old_handshake_deadline_never_closes_the_client_that_replaced_it() {
-    let deadline = std::time::Duration::from_millis(600);
+    let deadline = std::time::Duration::from_secs(1);
     let dir = tempfile::tempdir().unwrap();
     let relay = driven_relay(json!([{ "id": CRED, "name": "A" }])).await;
     let counts = Arc::new(Counts { dialed: tokio::sync::watch::Sender::new(0), closed: tokio::sync::watch::Sender::new(0) });
@@ -83,20 +85,23 @@ async fn an_old_handshake_deadline_never_closes_the_client_that_replaced_it() {
     runtime.start(true).await.unwrap();
     runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
 
+    tokio::time::pause();
+    let (_clock, held) = std::sync::mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || held.recv()));
     let first = relay.open_peer("again", CRED);
     first.challenge().await;
-    // Offset the second open inside the first's window so the first deadline fires before the second's.
-    mixdog_rt::time::sleep(std::time::Duration::from_millis(200)).await;
-    let second_opened = tokio::time::Instant::now();
+    tokio::time::advance(deadline / 2).await;
     let second = relay.open_peer("again", CRED);
     second.challenge().await;
-    let Event::Closed(reason) =
-        mixdog_rt::time::timeout(std::time::Duration::from_secs(10), second.next()).await.expect("the second client is closed within the test bound")
-    else {
+    tokio::time::advance(deadline / 2 + std::time::Duration::from_millis(1)).await;
+    // The first open's deadline is past: a close it sent is on the leg ahead of the challenge of a client opened now.
+    relay.open_peer("later", CRED).challenge().await;
+    assert_eq!(second.arrived().await, 0, "the replaced open's deadline closed the replacement");
+    tokio::time::advance(deadline / 2).await;
+    let Event::Closed(reason) = second.next().await else {
         panic!("the second client is closed by its own deadline");
     };
     assert_eq!(reason, "relay encryption handshake timed out");
-    assert!(second_opened.elapsed() >= deadline, "the replaced open's deadline closed the replacement early ({:?} < {:?})", second_opened.elapsed(), deadline,);
 }
 
 /// A frame of an old open of an id, delivered after a replacement of the id has authenticated, is never sealed for the replacement: the

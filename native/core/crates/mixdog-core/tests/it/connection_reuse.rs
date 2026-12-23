@@ -90,7 +90,8 @@ fn serve(first: Answer) -> (String, mpsc::Receiver<(String, usize)>) {
     (url, requests)
 }
 
-/// Lets the link's tasks settle the connection after a body ended or was dropped.
+/// Lets the link's tasks settle the connection after a body ended or was dropped. They wait for nothing outside this runtime to do
+/// it, and the runtime has one thread, so they are done after these turns however slow the machine is.
 async fn settle() {
     for _ in 0..16 {
         tokio::task::yield_now().await;
@@ -122,19 +123,19 @@ async fn connections(first: Answer, action: Action) -> (usize, usize) {
     (a.1, b.1)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_response_read_to_its_end_frees_its_connection_for_the_next_request() {
     let (first, second) = connections(Answer::Whole, Action::ReadToTheEnd).await;
     assert_eq!(first, second);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_response_that_says_connection_close_is_not_reused() {
     let (first, second) = connections(Answer::Close, Action::ReadToTheEnd).await;
     assert_ne!(first, second);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_body_let_go_unread_leaves_its_connection_unusable_for_the_next_request() {
     let (first, second) = connections(Answer::LongBody, Action::LetGo).await;
     assert_ne!(first, second);

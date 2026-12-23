@@ -254,14 +254,14 @@ async fn explore(provider: Arc<Provider>, deadline: Duration) -> Result<mixdog_t
 #[tokio::test(start_paused = true)]
 async fn deadline_returns_the_text_written_so_far_marked_late() {
     let provider = Provider::new(vec![StreamEvent::TextDelta("src/a.rs:1 foo".into())], true);
-    let answer = explore(provider, Duration::from_millis(100)).await.unwrap();
+    let answer = explore(provider, Duration::from_secs(60)).await.unwrap();
     assert_eq!((answer.text.as_str(), answer.late), ("src/a.rs:1 foo", true));
 }
 
 #[tokio::test(start_paused = true)]
 async fn deadline_with_nothing_written_is_a_timeout() {
     let provider = Provider::named("acp-antigravity", vec![(Vec::new(), true)]);
-    assert_eq!(explore(provider.clone(), Duration::from_millis(100)).await, Err(ExploreFailure::TimedOut));
+    assert_eq!(explore(provider.clone(), Duration::from_secs(60)).await, Err(ExploreFailure::TimedOut));
     let scope = provider.transports.lock().unwrap()[0].clone().expect("missing question transport");
     assert_eq!(*provider.released.lock().unwrap(), [scope]);
 }
@@ -318,14 +318,14 @@ async fn at_the_deadline_the_earlier_turns_text_and_the_streamed_tail_are_joined
     };
     let answer = |first: &str, tail: Vec<StreamEvent>| Provider::scripted(vec![(tool_turn(first), false), (tail, true)]);
     let tail = || vec![StreamEvent::TextDelta("tail".into())];
-    let joined = explore(answer("looking", tail()), Duration::from_millis(150)).await.unwrap();
+    let joined = explore(answer("looking", tail()), Duration::from_secs(60)).await.unwrap();
     assert_eq!((joined.text.as_str(), joined.late), ("looking\n\ntail", true));
-    let dropped = explore(answer(".", tail()), Duration::from_millis(150)).await.unwrap();
+    let dropped = explore(answer(".", tail()), Duration::from_secs(60)).await.unwrap();
     assert_eq!(dropped.text, "tail");
-    let earlier_only = explore(answer("first", Vec::new()), Duration::from_millis(150)).await.unwrap();
+    let earlier_only = explore(answer("first", Vec::new()), Duration::from_secs(60)).await.unwrap();
     assert_eq!(earlier_only.text, "first");
     let blank = Provider::scripted(vec![(vec![StreamEvent::TextDelta(" \n ".into())], true)]);
-    assert_eq!(explore(blank, Duration::from_millis(150)).await, Err(ExploreFailure::TimedOut));
+    assert_eq!(explore(blank, Duration::from_secs(60)).await, Err(ExploreFailure::TimedOut));
 }
 
 #[tokio::test(start_paused = true)]

@@ -20,6 +20,9 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
 globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+// A page that keeps the pane waiting for seconds is shown another way: never here, however slow the machine.
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...args) => (ms >= 1_500 ? undefined : realSetTimeout(run, ms, ...args));
 URL.createObjectURL = () => 'blob:test/pane';
 URL.revokeObjectURL = () => {};
 
@@ -1332,8 +1335,9 @@ test('a remote inline pane files its render report with the id the host issued i
   });
   const root = await mount();
   try {
-    await settle();
-    const report = commands.find((command) => command.action === 'render');
+    const rendered = () => commands.find((command) => command.action === 'render');
+    while (!rendered()) await act(() => new Promise((resolve) => setImmediate(resolve)));
+    const report = rendered();
     assert.deepEqual(report && { ...report, error: undefined }, {
       sessionId: 's1',
       tabId: 'r5',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { followContentDigests } from './test-support/content-digests.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><body><main></main></body>',
@@ -95,7 +96,11 @@ const composerProps = (id, overrides = {}) => ({
 
 const field = () => document.querySelector('textarea');
 const shown = () => document.querySelector('.composer-suggestion')?.textContent ?? '';
-const settle = (ms = 30) => act(async () => new Promise((resolve) => window.setTimeout(resolve, ms)));
+const digestsSettled = followContentDigests();
+const settle = async (ms = 30) => {
+  await act(async () => new Promise((resolve) => window.setTimeout(resolve, ms)));
+  await digestsSettled();
+};
 const type = (value) =>
   act(async () => {
     const input = field();

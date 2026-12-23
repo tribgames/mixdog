@@ -772,11 +772,10 @@ async fn an_mcp_tool_hook_runs_the_tool_and_a_timeout_cancels_it() {
     assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.timed_out), (0, "from hook", false));
 
     let hang = hook_handler(json!({"type": "mcp_tool", "tool": "mcp__mock__hang", "timeout": 0.3}));
-    let started = std::time::Instant::now();
     let ran = run_mcp_tool_handler(&hub, None, &hang, json!({}), "PreToolUse", &cancel).await;
     assert_eq!((ran.exit_code, ran.timed_out), (-1, true));
-    assert!(ran.stderr.contains("timed out"), "{}", ran.stderr);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // The hook's own limit ended it, not the server's call timeout, whose text names the server and the tool.
+    assert_eq!(ran.stderr, "mcp_tool hook timed out: mcp__mock__hang");
 
     let none = hook_handler(json!({"type": "mcp_tool"}));
     let ran = run_mcp_tool_handler(&hub, None, &none, json!({}), "PreToolUse", &cancel).await;

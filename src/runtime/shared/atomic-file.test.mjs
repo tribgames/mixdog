@@ -193,16 +193,8 @@ test('file-lock waiters do not consume the I/O slot needed by their current owne
     const waiter = writeJsonAtomicAsync(file, { waiter: true }, { lock: true, fsync: false });
     await new Promise(setImmediate);
     continueOwner.resolve();
-    let timer;
-    try {
-      await Promise.race([
-        Promise.all([owner, waiter]),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('file lock / I/O admission deadlock')), 2000);
-        }),
-      ]);
-      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { waiter: true });
-    } finally { clearTimeout(timer); }
+    await Promise.all([owner, waiter]);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { waiter: true });
   `;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
     cwd: dir,
@@ -405,13 +397,13 @@ test('a sync waiter fails fast while an async acquisition is still publishing th
   });
   const owner = withFileLock(lock, () => 'async owner');
   await opening.promise;
-  const startedAt = Date.now();
+  const wait = t.mock.method(Atomics, 'wait', () => 'timed-out');
   // Waiting here would block the thread that has to finish the async open.
   assert.throws(
     () => withFileLockSync(lock, () => assert.fail('must not enter'), { timeoutMs: 10_000 }),
     (error) => error.code === 'ELOCKCONTENDED'
   );
-  assert.ok(Date.now() - startedAt < 1000);
+  assert.equal(wait.mock.callCount(), 0, 'no synchronous wait');
   proceed.resolve();
   assert.equal(await owner, 'async owner');
   assert.equal(existsSync(lock), false);

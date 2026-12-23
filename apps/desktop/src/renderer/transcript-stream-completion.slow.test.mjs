@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
-import { VIRTUAL_CLOCK, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { createBurstyStream } from './test-support/bursty-stream.mjs';
 import { REVEAL_END_MS } from './use-transcript-text-reveal.ts';
 import { completionFlashes, revealSteps, STREAM_FRAME_PROBE } from './test-support/stream-frames.mjs';
@@ -191,7 +191,7 @@ async function streamOnce(browser, assets, stream, completeAfter) {
     // Tall enough that the whole reply stays within the parking reach: the frames count the characters in the DOM.
     await page.setViewport({ width: 900, height: 2400 });
     await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');
-    await page.evaluate(VIRTUAL_CLOCK);
+    await installVirtualClock(page);
     await page.addStyleTag({ content: assets.css });
     await page.addStyleTag({ content: '#root { position: fixed; inset: 0; display: flex; container-type: size; }' });
     await page.addScriptTag({ content: assets.script });

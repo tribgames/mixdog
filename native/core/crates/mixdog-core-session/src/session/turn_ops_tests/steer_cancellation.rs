@@ -124,9 +124,7 @@ async fn cancelling_blocked_consume_or_take_steers_returns_cancelled_and_leaves_
             async move { handle.stop(stop_now()).await }
         });
 
-        tokio::time::timeout(Duration::from_secs(5), steer_returned.notified())
-            .await
-            .expect("steer wait must return promptly on Stop without waiting for durability");
+        super::super::testing::awaiting(|| "steer wait to return on Stop without waiting for durability".to_owned(), steer_returned.notified()).await;
         assert_eq!(*super::super::testing::lock(&steer_result), Some(Err(RunError::Cancelled)), "expected RunError::Cancelled (use_consume={use_consume})");
 
         // Release durability while turn 1 is still active so the actor resumes reading `prod_rx`
@@ -249,7 +247,7 @@ async fn consume_steers_cancelled_during_durability_wait_returns_committed_steer
 
     // Unblock durability: `consume_steers` must resolve with `Ok(committed)` instead of `Err(Cancelled)`.
     drop(disk);
-    tokio::time::timeout(Duration::from_secs(5), consume_returned.notified()).await.expect("consume_steers resolved after durability");
+    super::super::testing::awaiting(|| "consume_steers resolved after durability".to_owned(), consume_returned.notified()).await;
     let claimed =
         super::super::testing::lock(&consume_result).clone().expect("consume result").expect("already-dequeued steer must not be reported as Cancelled");
     assert_eq!(claimed.len(), 1, "committed steer id must be returned to caller: {claimed:?}");

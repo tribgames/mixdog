@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::Clock as SessionClock;
 use super::SessionDirectory;
+use super::testing::awaiting;
 use super::undo_work::UndoWorkController;
 
 struct FixedClock(AtomicI64);
@@ -409,7 +410,7 @@ async fn child_spawned_while_cancellation_begins_is_fenced_and_awaits_real_exit_
         .expect("parent admitted");
     let parent_id = parent.task_id().to_owned();
 
-    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("parent started").unwrap();
+    awaiting(|| "parent started".to_owned(), started_rx).await.unwrap();
 
     // Start scoped stop in a concurrent task.
     let target_turns = ["turn-2".to_owned()];
@@ -423,9 +424,7 @@ async fn child_spawned_while_cancellation_begins_is_fenced_and_awaits_real_exit_
         report = &mut stop_fut => {
             stop_result = Some(report);
         }
-        res = mixdog_rt::time::timeout(Duration::from_secs(5), cancel_seen_rx) => {
-            res.expect("parent saw cancel").unwrap();
-        }
+        seen = awaiting(|| "parent saw cancel".to_owned(), cancel_seen_rx) => seen.unwrap(),
     }
     assert!(stop_result.is_none(), "stop_turns must NOT return on stop receipt before real worker exit");
 
@@ -459,7 +458,7 @@ async fn child_spawned_while_cancellation_begins_is_fenced_and_awaits_real_exit_
 
     // Now release the real worker exit barrier.
     let _ = allow_exit_tx.send(());
-    let report = mixdog_rt::time::timeout(Duration::from_secs(5), stop_fut).await.expect("stop_turns completes after real exit");
+    let report = awaiting(|| "stop_turns completes after real exit".to_owned(), stop_fut).await;
     assert!(report.all_confirmed(), "expected all confirmed: {report:?}");
     assert_eq!(report.entries.len(), 1);
     assert_eq!(report.entries[0].task_id, parent_id);
@@ -506,7 +505,7 @@ async fn old_pooled_worker_new_assignment_cancels_only_affected_assignment() {
         )
         .await
         .expect("old assignment admitted");
-    mixdog_rt::time::timeout(Duration::from_secs(5), old_started_rx).await.unwrap().unwrap();
+    awaiting(|| "the old assignment started".to_owned(), old_started_rx).await.unwrap();
 
     // New assignment from turn-2 (undone) to the SAME pooled worker.
     let (new_started_tx, new_started_rx) = oneshot::channel();
@@ -531,7 +530,7 @@ async fn old_pooled_worker_new_assignment_cancels_only_affected_assignment() {
         )
         .await
         .expect("new assignment admitted");
-    mixdog_rt::time::timeout(Duration::from_secs(5), new_started_rx).await.unwrap().unwrap();
+    awaiting(|| "the new assignment started".to_owned(), new_started_rx).await.unwrap();
 
     let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-pool").await;
     assert!(report.all_confirmed(), "{report:?}");
@@ -593,7 +592,7 @@ async fn queued_send_on_busy_pooled_worker_removes_only_affected_queued_entry() 
         panic!("expected value");
     };
     assert_eq!(started["kind"], "started");
-    mixdog_rt::time::timeout(Duration::from_secs(5), running_rx).await.unwrap().unwrap();
+    awaiting(|| "the worker's turn running".to_owned(), running_rx).await.unwrap();
 
     // Queue a follow-up from turn-2 while worker is busy on turn-1.
     let queue_req = CoreRequest {
@@ -951,7 +950,7 @@ async fn dequeued_worker_followup_is_unconfirmed_unless_worker_turn_stopped() {
         panic!("expected value");
     };
     assert_eq!(started["kind"], "started");
-    mixdog_rt::time::timeout(Duration::from_secs(5), t1_started_rx).await.unwrap().unwrap();
+    awaiting(|| "the worker's first turn started".to_owned(), t1_started_rx).await.unwrap();
 
     // Queue turn-2 follow-up while worker is busy.
     let queue_req = CoreRequest {
@@ -994,7 +993,7 @@ async fn dequeued_worker_followup_is_unconfirmed_unless_worker_turn_stopped() {
 
     // Release turn 1 so the worker dequeues `qid` and starts running it before undo stops it.
     let _ = t1_release_tx.send(());
-    let dequeued_turn_id = mixdog_rt::time::timeout(Duration::from_secs(5), t2_started_rx).await.unwrap().unwrap();
+    let dequeued_turn_id = awaiting(|| "the dequeued turn started".to_owned(), t2_started_rx).await.unwrap();
     assert!(!worker.cell.queued.load().contains(&qid), "entry must already be dequeued");
 
     // 1. Without a bound worker_turn_id, undo cannot prove the dequeued turn stopped -> Unconfirmed!
@@ -1040,7 +1039,7 @@ async fn foreground_shell_unconfirmed_kill_is_attributed_to_stopped_turn_by_stop
             if ready {
                 break;
             }
-            mixdog_rt::time::timeout(Duration::from_secs(5), notified).await.expect("both fg shells spawned");
+            awaiting(|| "both fg shells spawned".to_owned(), notified).await;
         }
         kept_cancel.cancel();
         cut_cancel.cancel();
@@ -1066,9 +1065,7 @@ async fn foreground_shell_unconfirmed_kill_is_attributed_to_stopped_turn_by_stop
 
     // Once turn-2's foreground shell actually exits, its hold releases and `stop_turns` confirms.
     h.processes.exit_process(&ProcessHandle("task-fg-cut".into()));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while h.exec_runtime.get_by_id("task-fg-cut").is_some() || h.shells.live_job_ids_for_owner(&ThreadId::from("lead")).iter().any(|id| id == "task-fg-cut") {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for task-fg-cut release");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let report2 = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-fg-2").await;
@@ -1113,7 +1110,7 @@ async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
         .request(crate::session::tests::request("turn/start", json!({ "threadId": worker.id, "opId": "op-w-1", "input": { "prompt": "worker-go" } }), "op-w-1"))
         .await
         .expect("start worker turn");
-    mixdog_rt::time::timeout(Duration::from_secs(5), tool_started.notified()).await.expect("worker tool started");
+    awaiting(|| "worker tool started".to_owned(), tool_started.notified()).await;
 
     // Stop the worker turn so `worker.cell.run` clears to `None` while its tool call remains open
     // in `worker.cell.detached_tools`, and record its job provenance as already terminal.
@@ -1126,11 +1123,7 @@ async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
         })
         .await
         .expect("worker stop");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while worker.cell.run.load().is_some() || !crate::session::tests::idle(&worker) {
-        assert!(tokio::time::Instant::now() < deadline, "worker turn did not clear");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    crate::eventually_on!(&[&worker.cell.stepped], || crate::session::tests::idle(&worker).then_some(())).await;
     assert!(worker.cell.run.load().is_none(), "worker cell.run must already be cleared");
     assert!(!worker.cell.detached_tools_snapshot().is_empty(), "worker detached tool must be tracked on ControlCell");
 
@@ -1174,11 +1167,9 @@ async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
     }
 
     // Once the worker's tool call ends, `stop_turns` confirms cleanly.
-    release_tool.notify_waiters();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !worker.cell.detached_tools_snapshot().is_empty() {
-        assert!(tokio::time::Instant::now() < deadline, "worker tool did not settle");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    release_tool.notify_one();
+    for (_, tools) in worker.cell.detached_tools_snapshot() {
+        awaiting(|| "the worker's tool call to settle".to_owned(), tools.settled()).await;
     }
     let report2 = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-w-2").await;
     assert!(report2.all_confirmed(), "after worker tool finishes, stop_turns must confirm: {report2:?}");

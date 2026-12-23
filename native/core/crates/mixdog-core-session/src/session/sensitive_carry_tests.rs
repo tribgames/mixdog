@@ -757,9 +757,9 @@ async fn a_quit_ends_the_discharge_without_waiting_on_the_copy_and_keeps_the_deb
     let entered = Arc::new(tokio::sync::Notify::new());
     let stop = CancellationToken::new();
     let discharge = tokio::spawn(threads.clone().discharge_search_debt(Arc::new(Hanging(entered.clone())), stop.clone()));
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("invalidate started");
+    super::testing::awaiting(|| "invalidate started".to_owned(), entered.notified()).await;
     stop.cancel();
-    tokio::time::timeout(std::time::Duration::from_secs(5), discharge).await.expect("the quit is not held").expect("ended");
+    super::testing::awaiting(|| "the quit is not held".to_owned(), discharge).await.expect("ended");
     assert!(data.path().join("sensitive/search-owed/t").is_file(), "the debt stays for the next start");
     assert_eq!(threads.search_withheld(), ["t"]);
 }

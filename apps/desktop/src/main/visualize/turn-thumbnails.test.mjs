@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
@@ -852,7 +854,8 @@ test('off-screen captures serialize across multiple tabs at turn end and across 
       active += 1;
       maxConcurrent = Math.max(maxConcurrent, active);
       order.push(`start:${tab.id}`);
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      // Long enough for a second one to start beside it.
+      for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
       order.push(`end:${tab.id}`);
       active -= 1;
       return png(`SERIAL-${tab.id}`);
@@ -862,6 +865,8 @@ test('off-screen captures serialize across multiple tabs at turn end and across 
     await t.service.setTurnActive(SESSION, true);
     await t.run('open', { targets: ['site/a.html'] });
     await t.run('open', { targets: ['site/b.html'] });
+    // The time a turn's end gives its pictures does not run out here.
+    mock.timers.enable({ apis: ['setTimeout'] });
     await t.service.setTurnActive(SESSION, false);
     await t.service.settled();
 
@@ -870,6 +875,7 @@ test('off-screen captures serialize across multiple tabs at turn end and across 
     assert.equal(t.shownTabs()[0].thumbnail, dataUrl('SERIAL-v1'));
     assert.equal(t.shownTabs()[1].thumbnail, dataUrl('SERIAL-v2'));
   } finally {
+    mock.timers.reset();
     await t.cleanup();
   }
 });
@@ -1280,13 +1286,26 @@ test('a document whose conversion fails after the limit is not converted over an
 test('a page drawn without the network it may use is shown, but never kept as its version', async () => {
   let network = false;
   const drawn = [];
+  let reading = 0;
+  const { readFile } = fsp;
+  fsp.readFile = async function (path, ...rest) {
+    if (!/\.png$/.test(String(path))) return readFile.call(this, path, ...rest);
+    reading += 1;
+    try {
+      return await readFile.call(this, path, ...rest);
+    } finally {
+      reading -= 1;
+    }
+  };
+  syncBuiltinESMExports();
   const t = setup({
     thumbnail: async () => null,
     async thumbnailOffscreen(_sessionId, _tab, files) {
       const text = readFileSync(files[0], 'utf8');
       drawn.push(text);
-      // Longer than an ask takes to read the kept pictures: both asks below meet one drawing.
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Every ask has read the kept pictures first: both asks below meet one drawing.
+      await waitUntil(() => reading === 0, 'every ask to read the kept pictures');
+      await new Promise((resolve) => setImmediate(resolve));
       return network ? png(`NET ${text}`) : { png: png(`BARE ${text}`), provisional: true, offline: true };
     },
   });
@@ -1316,6 +1335,8 @@ test('a page drawn without the network it may use is shown, but never kept as it
     assert.equal(await t.thumbnailOf('v1', 1), dataUrl('NET <h1>one</h1>'));
     assert.deepEqual(drawn, [], 'kept now');
   } finally {
+    fsp.readFile = readFile;
+    syncBuiltinESMExports();
     await t.cleanup();
   }
 });

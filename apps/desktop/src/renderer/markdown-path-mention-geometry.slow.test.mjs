@@ -6,6 +6,7 @@ import puppeteer from 'puppeteer-core';
 import React, { act } from 'react';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import MarkdownBody from './MarkdownBody';
 import { MarkdownProjectContext } from './MarkdownLink';
 
@@ -48,9 +49,7 @@ async function mentionStates(t) {
   });
   const host = dom.window.document.getElementById('root');
   // The settled renderer loads its parser lazily on first use.
-  for (let tick = 0; tick < 50 && !host.querySelector('p'); tick += 1) {
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  }
+  await waitFor(() => host.querySelector('p'));
   const pending = host.innerHTML;
   assert.equal(host.querySelectorAll('.markdown-path-pending').length, 4, pending);
   // A miss may ask again (another candidate path): answer until all settle.

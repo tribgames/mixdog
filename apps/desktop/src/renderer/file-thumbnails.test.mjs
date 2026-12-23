@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { AttachmentCard, pdfFirstPage, pdfPageKey, pdfPages } from './attachment-card.tsx';
 import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import {
@@ -218,11 +219,6 @@ test('table summary keeps a quoted multiline field in one cell (CSV and TSV)', (
   });
 });
 
-/** Settles until `done()` holds (a digest resolves off the main thread). */
-async function settleUntil(done) {
-  for (let step = 0; step < 50 && !done(); step++) await settle();
-}
-
 const pageSrc = (dom) => dom.window.document.querySelector('img.file-page')?.getAttribute('src') ?? null;
 
 test("the PDF page cache does not keep the PDF's bytes once its card is gone", async () => {
@@ -231,7 +227,7 @@ test("the PDF page cache does not keep the PDF's bytes once its card is gone", a
   const key = await pdfPageKey(content);
   try {
     await act(async () => root.render(React.createElement(AttachmentCard, { kind: 'pdf', name: 'big.pdf', content })));
-    await settleUntil(() => pdfPages.has(key));
+    await waitFor(() => pdfPages.has(key));
   } finally {
     await act(async () => root.unmount());
     restore();
@@ -263,7 +259,7 @@ test('two PDFs a short hash cannot tell apart never share a first page', async (
       root.render(React.createElement(AttachmentCard, { kind: 'pdf', name: 'b.pdf', content: second }))
     );
     const key = await pdfPageKey(second);
-    await settleUntil(() => pdfPages.has(key));
+    await waitFor(() => pdfPages.has(key));
     await settle();
     assert.notEqual(pageSrc(dom), 'data:image/png;base64,PAGE-A');
   } finally {
@@ -286,7 +282,7 @@ test('a PDF card with a trusted identity is cached under it, not under its bytes
         })
       )
     );
-    await settleUntil(() => pageSrc(dom) !== null);
+    await waitFor(() => pageSrc(dom) !== null);
     assert.equal(pageSrc(dom), 'data:image/png;base64,SENT');
   } finally {
     await act(async () => root.unmount());
@@ -318,7 +314,7 @@ test("a sent PDF's card is cached under its message and token", async () => {
     await act(async () =>
       root.render(React.createElement(TranscriptRow, { item: { kind: 'user', id: 'sent-pdf-1', text: token } }))
     );
-    await settleUntil(() => pageSrc(dom) !== null);
+    await waitFor(() => pageSrc(dom) !== null);
     assert.equal(pageSrc(dom), 'data:image/png;base64,SENT-PAGE');
   } finally {
     await act(async () => root.unmount());
@@ -348,7 +344,7 @@ test('attachment cards draw content thumbnails over a name bar, with no gradient
         )
       )
     );
-    await settleUntil(() => pageSrc(dom) !== null);
+    await waitFor(() => pageSrc(dom) !== null);
     const [pdf, sheet, code, pasted, image] = dom.window.document.querySelectorAll('.attachment-card');
     // The page and both minimaps share one inset paper frame inside the shot.
     assert.equal(
@@ -416,7 +412,7 @@ test('a composer PDF chip reuses its existing content digest without hashing aga
         })
       )
     );
-    await settleUntil(() => pageSrc(dom) !== null);
+    await waitFor(() => pageSrc(dom) !== null);
     assert.equal(pageSrc(dom), 'data:image/png;base64,REUSED');
     assert.equal(digestCalls, 1, 'rendering the PDF chip must not hash the payload a second time');
     _runIdleReclaimForTest();

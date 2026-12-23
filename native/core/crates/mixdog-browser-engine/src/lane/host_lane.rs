@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(lane.read_blob(&BrowserBlobRef { digest: "d2".into(), size: 0 }).await.unwrap_err(), HostCallError::Failed { message: "no blob d2".into() });
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_gap_is_synced_at_once() {
         let script = Arc::new(Script::default());
         let lane = HostLane::new(script.clone(), Arc::new(Blobs)).with_seq_wait(Duration::from_secs(30));
@@ -435,9 +435,9 @@ mod tests {
         assert_eq!(lane.mirror().cursor("p1"), Some(2), "a batch after a gap is not applied");
         script.reply(STOP, facts_result("p1", 6));
         script.reply(PAGE_SYNC, Reply::Result(json!({"facts": page_facts("p1", 6), "consoleFloor": 0})));
-        let started = std::time::Instant::now();
+        let started = mixdog_rt::time::Instant::now();
         lane.page_stop(stop("p1"), &CancellationToken::new()).await.expect("answered");
-        assert!(started.elapsed() < Duration::from_secs(5), "a gap does not wait out the bound");
+        assert!(started.elapsed() < Duration::from_secs(30), "a gap does not wait out the bound");
         assert_eq!(script.calls(), vec![STOP, PAGE_SYNC]);
         assert_eq!(lane.mirror().cursor("p1"), Some(6));
         sink.events(events("p1", 7));

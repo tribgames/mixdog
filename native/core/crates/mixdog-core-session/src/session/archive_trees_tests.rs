@@ -18,6 +18,7 @@ use serde_json::json;
 
 use super::*;
 use crate::session::testing::Rig;
+use crate::session::testing::awaiting;
 use crate::session::testing::lock;
 use crate::session::thread_settings::ArchivedWorktrees;
 use crate::session::worktree::worktree_tests;
@@ -181,7 +182,7 @@ async fn a_stop_while_the_preparation_hangs_ends_it_and_lets_go_of_what_it_held(
     let root = world.directory.handle(&ThreadId::from(ROOT)).expect("loaded");
     assert!(root.cell.retention.held(), "the root is held");
     admit.cancel.cancel();
-    let outcome = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), task).await.expect("the preparation ends").unwrap();
+    let outcome = awaiting(|| "the preparation ends".to_owned(), task).await.unwrap();
     assert_eq!(outcome, TreeOutcome::Refused("stopped".into()));
     assert!(!root.cell.retention.held(), "the root is let go of");
     world.untouched();

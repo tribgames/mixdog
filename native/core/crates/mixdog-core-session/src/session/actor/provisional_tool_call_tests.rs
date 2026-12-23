@@ -26,6 +26,7 @@ use crate::session::store::CoreThreadFeeds;
 use crate::session::testing::Rig;
 use crate::session::tests::idle;
 use crate::session::tests::request;
+use crate::session::tests::settled_idle;
 use crate::session::tests::start_thread;
 use crate::session::tests::turn;
 
@@ -839,7 +840,8 @@ async fn a_turn_failing_after_a_detached_answer_settled_keeps_the_answer() {
     .await;
 
     fail.notify_one();
-    crate::eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    // Settled, not only idle: the reopen below reads the store, which holds a turn's end only then.
+    crate::eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
 
     let thread_id = handle.id.clone();
     drop(handle);
@@ -1984,7 +1986,8 @@ async fn provisional_tool_cold_resume_publishes_call_id_and_items_read_accepts_b
     .await;
     rig.clock.0.store(45_000, SeqCst);
     go_tx.send(()).unwrap();
-    crate::eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    // Settled, not only idle: the reopen below reads the store, which holds a turn's end only then.
+    crate::eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
     drop(handle);
     drop(directory);
 

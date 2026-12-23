@@ -749,8 +749,23 @@ async fn a_carrier_whose_peer_never_answers_fails_at_the_setup_budget() {
     assert!(started.elapsed() >= super::peer::SETUP_BUDGET);
 }
 
+/// Paints at about 30 fps from the one shared source while `wanted` says so.
+async fn paint_while(sink: &mut super::sources::FrameSink, what: &str, wanted: impl Fn() -> bool) {
+    let mut shade = 0u8;
+    mixdog_rt::time::timeout(BOUND, async {
+        while wanted() {
+            shade = shade.wrapping_add(9);
+            push_shade(sink, shade);
+            mixdog_rt::time::sleep(Duration::from_millis(33)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
 /// The frame-rate cap is judged against the time the source actually ran (measured), never an
-/// absolute frame count: sleeps overshoot under load, the cap's bound does not move.
+/// absolute frame count: sleeps overshoot under load, the cap's bound does not move. What the encoder
+/// must get done is waited for, since a loaded machine may take longer to do it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn max_framerate_and_bitrate_bind_the_encoder() {
     let tokens = mixdog_rt::testing::tokens();
@@ -759,43 +774,27 @@ async fn max_framerate_and_bitrate_bind_the_encoder() {
     let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
     let mut viewer = track.subscribe();
     let drain = tokio::spawn(async move { while viewer.next().await.is_some() {} });
-    // Paints for `ms` of source time at about 30 fps; returns (frames pushed, seconds run).
-    async fn run(sink: &mut super::sources::FrameSink, ms: u64) -> (u64, f64) {
-        let start = std::time::Instant::now();
-        let mut pushed = 0u8;
-        let mut count = 0;
-        while start.elapsed() < Duration::from_millis(ms) {
-            pushed = pushed.wrapping_add(9);
-            sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![pushed; 64 * 48 * 4])).unwrap();
-            count += 1;
-            mixdog_rt::time::sleep(Duration::from_millis(33)).await;
-        }
-        (count, start.elapsed().as_secs_f64())
-    }
-    let (pushed, _) = run(&mut sink, 1000).await;
-    let free = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("free encoder settles");
-    assert!(free.frames_encoded * 2 >= pushed, "unconstrained keeps most frames: {free:?}");
+    paint_while(&mut sink, "unconstrained keeps most frames", || {
+        let free = track.stats();
+        free.frames_captured < 30 || free.frames_encoded * 2 < free.frames_captured
+    })
+    .await;
+    mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("free encoder settles");
     track
         .set_encoding(mixdog_core_api::domain::media::EncodingParams { max_bitrate_bps: Some(200_000), max_framerate: Some(10), maintain_resolution: true })
         .unwrap();
     let before = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("encoder settles").frames_encoded;
-    let (_, seconds) = run(&mut sink, 2000).await;
+    let start = std::time::Instant::now();
+    paint_while(&mut sink, "the cap does not starve the stream", || start.elapsed() < Duration::from_secs(2) || track.stats().frames_encoded < before + 3)
+        .await;
+    let seconds = start.elapsed().as_secs_f64();
     let limited = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("limited encoder settles");
     let encoded = (limited.frames_encoded - before) as f64;
     assert!(encoded <= seconds * 10.0 + 2.0, "10 fps cap over {seconds:.2}s ({encoded})");
-    assert!(encoded >= 3.0, "the cap does not starve the stream ({encoded})");
     assert_eq!(limited.bitrate_bps, 200_000);
     drain.abort();
     track.stop();
     shared.stop();
-}
-/// Pushes `count` frames at about 30 fps from the one shared source.
-async fn feed(sink: &mut super::sources::FrameSink, count: u32) {
-    for n in 0..count {
-        let v = (n as u8).wrapping_mul(7);
-        sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![v; 64 * 48 * 4])).unwrap();
-        mixdog_rt::time::sleep(Duration::from_millis(33)).await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -810,11 +809,14 @@ async fn two_viewers_of_one_source_each_get_their_own_rate() {
     slow.set_encoding(EncodingParams { max_bitrate_bps: Some(150_000), max_framerate: Some(5), maintain_resolution: true }).unwrap();
     fast.set_encoding(EncodingParams { max_bitrate_bps: Some(900_000), max_framerate: None, maintain_resolution: true }).unwrap();
     let start = std::time::Instant::now();
-    feed(&mut sink, 90).await;
+    paint_while(&mut sink, "the other viewer is not held to that cap", || {
+        let encoded = slow.stats().frames_encoded;
+        encoded < 10 || fast.stats().frames_encoded <= encoded * 2
+    })
+    .await;
     let seconds = start.elapsed().as_secs_f64();
     let (s, f) = mixdog_rt::time::timeout(BOUND, async { tokio::join!(slow.wait_settled(), fast.wait_settled()) }).await.expect("both viewers settle");
     assert!(s.frames_encoded as f64 <= seconds * 5.0 + 2.0, "slow viewer capped at 5 fps: {s:?}");
-    assert!(f.frames_encoded > s.frames_encoded * 2, "the other viewer is not held to that cap: {f:?} vs {s:?}");
     assert_eq!((s.bitrate_bps, f.bitrate_bps), (150_000, 900_000));
     assert_eq!(slow.encoding().max_framerate, Some(5));
     assert_eq!(fast.encoding().max_framerate, None);
