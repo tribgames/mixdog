@@ -106,6 +106,7 @@ test("a login takeover's saved logins are offered and bound only for a page on i
     origin: 'https://bank.example',
     form: 'login',
     targets: TARGETS,
+    offer: 'bound',
   });
   const other = 'secret_login-9876543210';
   assert.deepEqual(

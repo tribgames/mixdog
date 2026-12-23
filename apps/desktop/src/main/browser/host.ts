@@ -41,9 +41,11 @@ import type { createBrowserCommandRunner } from './agent-bridge';
 import { BACKGROUND_RECLAIM_INTERVAL_MS } from './command';
 import { createBrowserCommandToolkit, guestProcessMemoryMb } from './command-toolkit';
 import type { BrowserCredentialFillResult } from './credential-autofill';
-import { createBrowserHostAgent } from './host-agent';
+import { cardHoldsPage, createBrowserHostAgent } from './host-agent';
+import { browserLoadId } from './host-state';
 import type { SavedLoginWorkerPort } from './saved-login-host';
 import { createBrowserHostFoundation } from './host-foundation';
+import { secretInputs } from '../secret-input';
 import type { CoreRequest } from './bridge-forward';
 import { createBrowserEmulationOwner } from './host-policy';
 import type { BrowserPermissionPolicyStore } from './permissions';
@@ -57,6 +59,7 @@ import { createBrowserHostPages } from './host-pages';
 import { createBrowserHostPresentation } from './host-presentation';
 import { createBrowserLocalPageControl } from './local-page-control';
 import { closePage } from './leave-confirmation';
+import { readSignInPage, signInStarts } from './imported-sign-in';
 import { loginNavigationUrl, reloadPageAfterSignIn } from './login-takeover';
 import type { BrowserNativeRect } from './native-view';
 import { createNewTabWaiters, type NewTabWatch } from './new-tab-waiters';
@@ -349,7 +352,7 @@ const AFTER_SIGN_IN_LOAD_MS = 8_000;
 export function createHostHandedOverPages(parts: {
   base: Pick<
     ReturnType<typeof createBrowserHostFoundation>,
-    'state' | 'sessions' | 'cdp' | 'display' | 'settle' | 'urlPolicy'
+    'state' | 'sessions' | 'cdp' | 'display' | 'documents' | 'settle' | 'urlPolicy'
   > & {
     pageIdentity: Pick<ReturnType<typeof createBrowserHostFoundation>['pageIdentity'], 'store' | 'watch' | 'handOver'>;
   };
@@ -359,7 +362,9 @@ export function createHostHandedOverPages(parts: {
   changed: (sessionId: string, takeover: DesktopLoginTakeover) => void;
 }) {
   const { tabs, lifecycle } = parts;
-  const { state, sessions, cdp, display, settle, urlPolicy, pageIdentity } = parts.base;
+  const { state, sessions, cdp, display, documents, settle, urlPolicy, pageIdentity } = parts.base;
+  /** How often a person acted in each page. */
+  const acts = new WeakMap<WebContents, number>();
   const handedOver = createHandedOverPage({
     // The lookup selects nothing; the resolver says what is wrong with a reference that names no page.
     resolveTab: (sessionId, tab) =>
@@ -406,6 +411,7 @@ export function createHostHandedOverPages(parts: {
       if (url) void guest.loadURL(url).catch(() => undefined);
       else guest.reload();
     },
+    offersFollow: (pageIds, guest) => secretInputs.reopenOffers(pageIds, state.pageId(guest)),
     close: (guest) => void closePage(guest),
     // The request names the handed-over page (never a guessed tab), so a child
     // session's takeover opens it in the delegating conversation.
@@ -420,11 +426,33 @@ export function createHostHandedOverPages(parts: {
         await settle.waitForLoadSettle(guest, AFTER_SIGN_IN_LOAD_MS);
       }
     },
+    pages: () =>
+      sessions
+        .sessionIds()
+        .flatMap((sessionId) => [
+          ...sessions.visibleGuests(sessionId),
+          ...[...sessions.backgroundPages(sessionId).values()].map((page) => page.guest),
+        ])
+        .filter((guest) => !guest.isDestroyed()),
+    signInPage: (guest, signal) =>
+      readSignInPage(guest, state.for(guest), {
+        collect: (target, expression) => documents.collect(target, expression, signal),
+        occupied: (target) =>
+          display.power.isDriven(target) ||
+          cardHoldsPage({ pageId: state.pageId(target), loadId: browserLoadId(state, target) }),
+        uses: (target) =>
+          (acts.get(target) ?? 0) + display.power.drives(target) + secretInputs.fillsBegun(state.pageId(target)),
+      }),
+    signInStarts: (guest) => signInStarts(state.peek(guest), guest.getURL()),
+    agentWaits: (sessionId, guest) => sessions.turnLive(sessionId) && sessions.agentPage(sessionId)?.guest === guest,
     changed: parts.changed,
   });
   state.onChange((guest, event) => {
     if (event.kind === 'changed') handedOver.pageChanged(guest, event.reason);
-    else if (event.kind === 'personActed') handedOver.personActed(guest);
+    else if (event.kind === 'personActed') {
+      acts.set(guest, (acts.get(guest) ?? 0) + 1);
+      handedOver.personActed(guest);
+    }
   });
   display.onShownChanged(handedOver.screenChanged);
   pageIdentity.watch((origin) => handedOver.siteChanged(origin));
@@ -493,6 +521,7 @@ export function createBrowserHost(
     hidDevices: options.hidDevices,
     permissionPolicy: options.permissionPolicy,
     onPartitionReady: () => activateCookieAutoImport(),
+    onSignInsImported: (imported) => void handedOver.signInsImported(imported),
   });
   const { state, sessions, cdp, display, sendToRenderer } = base;
   const { lifecycle, nativeViews, fullscreen, taskLifecycle, retainGuest } = createBrowserHostPages({
@@ -683,7 +712,6 @@ export function createBrowserHost(
       fillCredentialInGuest: (guest, credential, signal, boundUrl) =>
         tools.credentialFill.fillCredentialInGuest(guest, credential, signal, boundUrl),
       fillBoundLogin: agent.loginFill,
-      importStarting: () => handedOver.importStarting(),
       sendToRenderer,
       publishRemoteImportProgress: options.publishRemoteImportProgress,
       onDiagnostic: options.onDiagnostic,

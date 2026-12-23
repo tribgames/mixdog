@@ -76,6 +76,34 @@ test("the method of the page's own documents is kept after they loaded, by addre
   assert.equal(types.documentMethod('https://a.test/login'), '', 'the oldest go');
 });
 
+test('a page is submitting while a form or its script is on its way, and not once its document or target is gone', () => {
+  const types = new InflightRequestTypes();
+  const send = (requestId, type, method, sessionId) =>
+    types.follow(
+      'Network.requestWillBeSent',
+      { requestId, type, request: { url: 'https://a.test/', method } },
+      sessionId
+    );
+  send('1', 'Fetch', 'GET');
+  send('2', 'Ping', 'POST');
+  assert.equal(types.submitting, false);
+  send('3', 'XHR', 'POST');
+  assert.equal(types.submitting, true);
+  types.follow('Network.loadingFinished', { requestId: '3' });
+  assert.equal(types.submitting, false);
+  send('4', 'Document', 'POST');
+  send('4', 'Document', 'GET');
+  assert.equal(types.submitting, false, 'answered with a redirect');
+  send('5', 'Fetch', 'POST', 'frame-1');
+  types.forgetSubmits('frame-2');
+  assert.equal(types.submitting, true);
+  types.forgetSubmits('frame-1');
+  assert.equal(types.submitting, false);
+  send('6', 'Fetch', 'POST');
+  types.forgetSubmits();
+  assert.equal(types.submitting, false);
+});
+
 test('a request reports the headers actually sent, not only the provisional ones', () => {
   const ledger = new BrowserNetworkLedger();
   ledger.requestWillBeSent(

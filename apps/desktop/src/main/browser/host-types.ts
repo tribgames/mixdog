@@ -403,6 +403,9 @@ export interface BrowserGuestState extends BrowserDiagnostics {
    *  that finished) and when its renderer dies, unlike `loadGeneration`, which
    *  moves when a navigation starts: an edit in flight across it is lost. */
   documentCommits: number;
+  /** The page's own navigations (imported-sign-in.ts): the address asked for last and its redirects while it is on
+   *  its way, the one committed, and the addresses that led to a sign-in the page now asks for, first one first. */
+  navigation?: { asked?: string[]; committed?: string; starts?: string[] };
   /** Who acted on this document last: a person's press, key or dialog
    *  answer, or an agent command. A window it opens is that actor's. */
   actor?: PageActor;

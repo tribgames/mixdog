@@ -18,6 +18,7 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
   const running = new WeakMap<T, boolean>();
   const painting = new WeakMap<T, boolean>();
   const stoppedAt = new WeakMap<T, number>();
+  const drives = new WeakMap<T, number>();
 
   const isDriven = (guest: T) => (driving.get(guest) ?? 0) > 0;
   const isActive = (guest: T) => host.isDisplayed(guest) || isDriven(guest) || holding.has(guest);
@@ -81,7 +82,12 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
       return isActive(guest) ? Date.now() : (stoppedAt.get(guest) ?? 0);
     },
     /** Run the page unthrottled until the returned release is called. */
-    drive: (guest: T): (() => void) => use(driving, guest),
+    drive(guest: T): () => void {
+      drives.set(guest, (drives.get(guest) ?? 0) + 1);
+      return use(driving, guest);
+    },
+    /** How many commands have driven the page. */
+    drives: (guest: T): number => drives.get(guest) ?? 0,
     /** Keep the page running, unthrottled and never idle, with nothing painted
      *  for it: one handed to the user, wherever its panel is. */
     hold: (guest: T): (() => void) => use(holding, guest),

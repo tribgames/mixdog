@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { app, safeStorage, type Session } from 'electron';
 import { errorMessage } from '../error-message';
-import type { BrowserCookieJar } from './cookie-jar';
+import type { BrowserCookieJar, CookieScope } from './cookie-jar';
 import { CookieSignOutScopes, signOutCookieMatcher } from './cookie-sign-out-scopes';
 import { clearPendingPauses, readVaultFile } from './credential-vault-file';
 import { CredentialVault, exactOrigin, maskedCredentialLabel, secureOrigin } from './credential-vault';
@@ -144,6 +144,12 @@ interface NativeCredential {
   lastUsedAt?: unknown;
 }
 
+/** Where the cookies an import stored are sent (of one nobody asked for, only those it changed). */
+export interface ImportedSignIns {
+  cookies: readonly CookieScope[];
+  automatic: boolean;
+}
+
 interface BrowserProfileImportOptions {
   userDataDirectory: string;
   temporaryDirectory: string;
@@ -159,6 +165,8 @@ interface BrowserProfileImportOptions {
   nativeImporterOverride?: NativeBrowserImporter;
   /** Test seam: OS encryption for the saved Chrome key; defaults to `safeStorage`. */
   keyEncryption?: KeyEncryption;
+  /** An import stored cookies; an automatic one, some that are new here or hold another value. */
+  onSignInsImported?: (imported: ImportedSignIns) => void;
 }
 
 /** How one native cookie import may obtain Chrome's App-Bound key. */
@@ -741,14 +749,16 @@ export class BrowserProfileImportService {
       );
     };
     const marks = await this.importedCookies.read();
+    const brought: CookieScope[] = [];
     let outcome: CookieImportOutcome | undefined;
     try {
       outcome = stillSelected
-        ? await importBrowserCookies(partition, cookies, backup, report.failures, stillSelected, marks)
-        : await importBrowserCookies(partition, cookies, backup, report.failures, undefined, marks);
+        ? await importBrowserCookies(partition, cookies, backup, report.failures, stillSelected, marks, brought)
+        : await importBrowserCookies(partition, cookies, backup, report.failures, undefined, marks, brought);
     } finally {
       // A partial import wrote cookies too; a mark that is lost only makes later automatic runs leave its cookie alone.
       await this.importedCookies.write(marks).catch(() => undefined);
+      if (brought.length) this.options.onSignInsImported?.({ cookies: brought, automatic });
     }
     if (!outcome) return undefined;
     // Status for the settings page; failing to write it must not undo an import that worked.

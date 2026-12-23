@@ -24,9 +24,22 @@ interface OpenTakeover {
 const recordOf = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 
-export function createTakeoverFeed(deliver: (update: TakeoverStateUpdate) => void) {
+/** The page binding a card fills by (browser/host-agent.ts handoffPageFacts). */
+function cardOf(params: Record<string, unknown>): { bindingId: string; secret: boolean } | undefined {
+  const secret = params.kind === 'secret';
+  const id = secret ? recordOf(params.secret)?.requestId : recordOf(params.takeover)?.fillId;
+  return typeof id === 'string' && id ? { bindingId: id, secret } : undefined;
+}
+
+export function createTakeoverFeed(
+  deliver: (update: TakeoverStateUpdate) => void,
+  /** The card that could fill by this binding is gone. */
+  cardClosed: (bindingId: string) => void = () => undefined
+) {
   /** By request id, in the order they were asked. */
   const open = new Map<string, OpenTakeover>();
+  /** By request id: the open cards that fill a page. */
+  const cards = new Map<string, { bindingId: string; secret: boolean }>();
   /** session -> the request whose takeover it has now. */
   const current = new Map<string, string>();
   let asked = 0;
@@ -54,6 +67,10 @@ export function createTakeoverFeed(deliver: (update: TakeoverStateUpdate) => voi
   }
 
   function end(requestId: string, done: boolean): void {
+    const card = cards.get(requestId);
+    cards.delete(requestId);
+    // The value of an answered secret card is still to be filled, and that fill drops the binding.
+    if (card && !(card.secret && done)) cardClosed(card.bindingId);
     const entry = open.get(requestId);
     if (!entry) return;
     open.delete(requestId);
@@ -68,6 +85,8 @@ export function createTakeoverFeed(deliver: (update: TakeoverStateUpdate) => voi
         const sessionId = String(params.threadId ?? '');
         const requestId = String(request.id);
         // A reconnected core offers what is still open again.
+        const card = cardOf(params);
+        if (card) cards.set(requestId, card);
         if (params.kind !== 'takeover' || !sessionId || open.has(requestId)) return;
         const cardId = recordOf(params.card)?.id;
         asked += 1;
@@ -89,7 +108,7 @@ export function createTakeoverFeed(deliver: (update: TakeoverStateUpdate) => voi
       }
     },
     /** What this feed follows now, to compare with a core it was cut off from. */
-    following: (): string[] => [...open.keys()],
+    following: (): string[] => [...new Set([...open.keys(), ...cards.keys()])],
     /** Ends every one of `followed` the core no longer has open: a takeover settled while the connection was down sends
      *  no resolution, and nothing else here would ever let its session go. `held` names each by its card. */
     reconcile(

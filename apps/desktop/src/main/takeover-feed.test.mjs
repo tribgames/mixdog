@@ -231,6 +231,27 @@ test('a tab that cannot be handed over leaves nothing open; a page that does not
   failing.dispose();
 });
 
+test('the page binding of a card goes with the card, except where its value is still to be filled', () => {
+  const closed = [];
+  const feed = createTakeoverFeed(
+    () => {},
+    (bindingId) => closed.push(bindingId)
+  );
+  const ask = (id, params) => feed.onEvent({ type: 'serverRequest', request: { id, params } });
+  const settle = (requestId, resolution) =>
+    feed.onEvent({ type: 'serverRequestResolved', params: { requestId, resolution } });
+  ask('s1', { kind: 'secret', threadId: 'T', secret: { requestId: 'secret_1' } });
+  settle('s1', CANCELLED);
+  ask('s2', { kind: 'secret', threadId: 'T', secret: { requestId: 'secret_2' } });
+  settle('s2', DONE);
+  ask('l1', signIn({}, { fillId: 'secret_3' }));
+  settle('l1', DONE);
+  assert.deepEqual(closed, ['secret_1', 'secret_3']);
+  ask('s4', { kind: 'secret', threadId: 'T', secret: { requestId: 'secret_4' } });
+  feed.reconcile(feed.following(), [], []);
+  assert.deepEqual(closed.at(-1), 'secret_4', 'settled while the core was away');
+});
+
 test('requests that are no takeover, name no session or were never seen are ignored', () => {
   const { calls, request, resolved, held, dispose } = rig();
   request('c1', { kind: 'secret', threadId: 'T', secret: {} });

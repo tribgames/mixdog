@@ -254,6 +254,10 @@ export async function hostedDesktop() {
     close,
     reveal: () => {},
     reload: async () => {},
+    pages: () => [...guests],
+    signInPage: async () => ({ asks: false, idle: () => true }),
+    signInStarts: (guest) => [guest.url],
+    agentWaits: () => false,
     changed: (session, state) => takeovers.pageChanged(session, state),
   });
   const browser = { openTakeoverPage: handed.open, endTakeoverPage: handed.end };
@@ -298,7 +302,8 @@ export async function hostedDesktop() {
         handed.siteChanged(origin);
       }),
     /** A Chrome import brought its sign-ins over. */
-    imported: () => act(async () => handed.importStarting()()),
+    imported: () =>
+      act(async () => handed.signInsImported({ cookies: [{ domain: '.example.com', path: '/' }], automatic: false })),
     ask: (request) => act(async () => feed.onEvent({ type: 'serverRequest', request })),
     end: (requestId, approved) =>
       act(async () => {

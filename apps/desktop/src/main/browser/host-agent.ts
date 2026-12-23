@@ -19,6 +19,7 @@ import type { createBrowserCommandToolkit } from './command-toolkit';
 import { BrowserPageChangedError, type BrowserCredentialFillResult, type FillEngine } from './credential-autofill';
 import type { createBrowserGuestLifecycle } from './guest-lifecycle';
 import type { BrowserHostFoundation } from './host-types';
+import { pageAsksForSignIn } from './imported-sign-in';
 import { LINKED_FIELD_READ, type LinkedFieldFacts } from './linked-sign-in';
 import type { BrowserProfileImportService } from './profile-import';
 import { createSavedLoginHost, type SavedLoginWorkerPort } from './saved-login-host';
@@ -182,6 +183,7 @@ export async function runSecretFill(
   registry.discard(requestId);
   const { guest, binding, stillBound } = target;
   if (!secret.value) return { text: 'blocked' };
+  const filled = registry.fillOn(binding.pageId);
   const { value, username, save } = secret;
   const guard = () => {
     assertSessionFree(host, sessionId);
@@ -204,6 +206,8 @@ export async function runSecretFill(
   } catch (error) {
     const moved = error instanceof BrowserPageChangedError || !stillBound();
     return { text: moved ? 'page_changed' : 'blocked' };
+  } finally {
+    filled();
   }
 }
 
@@ -230,7 +234,8 @@ const LOGIN_FILL_BINDING_MS = 16 * 60_000;
  *  page's fields: a username-step binding is re-bound (host.inspect, pinned to
  *  the document it reads, same session, page and https origin) when the user
  *  picks the login again, and fills the password page's field if that is what
- *  the page shows now. */
+ *  the page shows now. So is an offer whose page an import opened again, while
+ *  that page asks for a sign-in: the imported one may have gone on past it. */
 export async function fillBoundLogin(
   host: {
     pageById(sessionId: string, pageId: string): WebContents | null | undefined;
@@ -238,6 +243,7 @@ export async function fillBoundLogin(
     useCredential: BrowserProfileImportService['useCredential'];
     fill: Toolkit['credentialFill']['fillSecretField'];
     inspect?: Toolkit['credentialFill']['inspectSecretField'];
+    asksForSignIn(guest: WebContents, signal?: AbortSignal): Promise<boolean>;
   },
   sessionId: string,
   fillId: string,
@@ -263,22 +269,26 @@ export async function fillBoundLogin(
     reason: 'password-field-unavailable',
   };
   if (!binding.targets?.length) return unfillable;
-  // The username step's binding: this click binds the page it is on now.
-  const rebind = binding.targets[0].type !== 'password' ? host.inspect : undefined;
+  // The username step's binding, or a reopened page's: this click binds the page it is on now.
+  const reopened = binding.offer === 'reopened';
+  const rebind = reopened || binding.targets[0].type !== 'password' ? host.inspect : undefined;
   const loadId = rebind ? host.loadId(guest) : binding.loadId;
   const stillAt = () =>
     !guest.isDestroyed() && httpsOrigin(guest.getURL()) === binding.origin && host.loadId(guest) === loadId;
   if (!stillAt()) return pageChanged;
+  const filling = registry.fillOn(binding.pageId);
   let result: BrowserCredentialFillResult;
   try {
     let { targets, document } = binding;
     if (rebind) {
+      if (reopened && !(await host.asksForSignIn(guest, signal))) return pageChanged;
       const info = await rebind(guest, { form: 'login' }, signal);
       if (!stillAt()) throw new BrowserPageChangedError();
       if (!info.document || !info.targets?.length) return unfillable;
       targets = info.targets;
       document = info.document;
-      registry.bind(fillId, { ...binding, document, loadId, targets }, LOGIN_FILL_BINDING_MS);
+      const offer = binding.offer && 'bound';
+      registry.bind(fillId, { ...binding, document, loadId, targets, offer }, LOGIN_FILL_BINDING_MS);
     }
     const passwordStep = targets[0].type === 'password';
     // biome-ignore lint/correctness/useHookAtTopLevel: useCredential is a vault method in the main process, not a React hook
@@ -319,9 +329,23 @@ export async function fillBoundLogin(
     // refuses then): said as such. Anything else stays an error.
     if (!signal?.aborted && (error instanceof BrowserPageChangedError || !stillAt())) return pageChanged;
     throw error;
+  } finally {
+    filling();
   }
   if (result.passwordFilled) registry.discard(fillId);
   return result;
+}
+
+/** Whether a card fills the page now, or a secret card still can: a reload would answer that one `page_changed`.
+ *  A saved-login offer holds nothing (secret-requests.ts reopenOffers). */
+export function cardHoldsPage(
+  page: { pageId: string; loadId: string },
+  registry: SecretInputs = secretInputs
+): boolean {
+  return (
+    registry.filling(page.pageId) ||
+    registry.pageBindings(page.pageId).some(({ offer, loadId }) => !offer && loadId === page.loadId)
+  );
 }
 
 type VaultAccounts = BrowserAutoSignInDeps['suggestions'];
@@ -487,7 +511,10 @@ export async function handoffPageFacts(
     // The page moved while its logins were read: nothing is bound or offered.
     if (!onOrigin(guest) || (await host.document(guest, signal)) !== document) return { accounts: [] };
     const pageId = host.pageId(guest);
-    const binding = { sessionId, pageId, document, loadId, origin, form: 'login' as const, targets };
+    const binding = {
+      ...{ sessionId, pageId, document, loadId, origin, targets },
+      ...{ form: 'login' as const, offer: 'bound' as const },
+    };
     const card = host.pageCard
       ? await host
           .pageCard(guest, { expectedUrl: text('url'), targetRect: info.rect, viewport: info.viewport }, signal)
@@ -835,6 +862,8 @@ export function createBrowserHostAgent(options: {
         useCredential: (url, id, use, signal) => base.profileImporter.useCredential(url, id, use, signal),
         fill: tools.credentialFill.fillSecretField,
         inspect: tools.credentialFill.inspectSecretField,
+        asksForSignIn: (guest, signal) =>
+          pageAsksForSignIn(guest, (target, expression) => base.documents.collect(target, expression, signal)),
       },
       browserSessionId(sessionId),
       fillId,

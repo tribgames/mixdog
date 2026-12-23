@@ -5,7 +5,10 @@ import type { WebContents } from 'electron';
 
 import type { DesktopBrowserTakeoverOpenResult, DesktopLoginTakeover } from '../../shared/contract-browser';
 import type { GuestChangeReason } from './host-types';
+import { sentToPage } from './cookie-jar';
+import { type SignInPage, signInAddress } from './imported-sign-in';
 import { loginRefusal } from './login-takeover';
+import type { ImportedSignIns } from './profile-import';
 import { PAGE_ID } from './tabs-target';
 
 export function createUserTakesPage(host: {
@@ -65,11 +68,21 @@ export interface HandedOverPageHost {
   reopen(sessionId: string, pageId?: string): Promise<WebContents>;
   /** Starts loading `url`, or the page's own address again when ''. */
   load(guest: WebContents, url: string): void;
+  /** An import opened `guest` again: the saved logins cards offer for `pageIds` are for it now. */
+  offersFollow(pageIds: string[], guest: WebContents): void;
   close(guest: WebContents): void;
   /** Asks the shell for the conversation's browser panel on this page. */
   reveal(sessionId: string, guest: WebContents | null): void;
   /** Reloads the agent's page when nothing would be lost; settles once it loaded. */
   reload(guest: WebContents): Promise<void>;
+  /** Every live page, of any session. */
+  pages(): WebContents[];
+  /** What the page shows, when opening it again would lose nothing; else null. */
+  signInPage(guest: WebContents, signal: AbortSignal): Promise<SignInPage | null>;
+  /** The addresses the page's sign-in can be opened at again, best first. */
+  signInStarts(guest: WebContents): string[];
+  /** The agent of a running turn is on this page. */
+  agentWaits(sessionId: string, guest: WebContents): boolean;
   /** What the sign-in card shows of this takeover changed. */
   changed(sessionId: string, state: DesktopLoginTakeover): void;
 }
@@ -121,6 +134,8 @@ export function createHandedOverPage(host: HandedOverPageHost) {
   const reloads = new Map<string, Promise<void>>();
   /** The document count each page was last seen at. */
   const seen = new WeakMap<WebContents, number>();
+  /** Aborted as the browser goes: what an import began ends there. */
+  const closing = new AbortController();
 
   const tabOf = (sessionId: string, entry: HandedOver): WebContents | null =>
     entry.guest && !entry.guest.isDestroyed() && host.sessionOf(entry.guest) === sessionId ? entry.guest : null;
@@ -322,11 +337,64 @@ export function createHandedOverPage(host: HandedOverPageHost) {
 
   /** The imported sign-in is tried where the refused one started. */
   async function restart(sessionId: string, entry: HandedOver): Promise<void> {
+    const pageIds = [...entry.pages.keys()].map((guest) => host.pageId(guest));
+    if (entry.pageId) pageIds.push(entry.pageId);
     for (const [guest] of refusedPages(entry)) if (guest !== entry.guest) host.close(guest);
     const tab = tabOf(sessionId, entry);
-    if (tab) host.load(tab, host.address(entry.url, entry.login));
+    if (tab) host.load(tab, host.address(signInAddress(entry.url), entry.login));
     else await revive(sessionId, entry);
+    const opened = tabOf(sessionId, entry);
+    if (opened) host.offersFollow(pageIds, opened);
     tell(sessionId, entry);
+  }
+
+  /** The first of `addresses` the browser may open and an imported cookie is sent to, else ''. */
+  function addressFor(imported: ImportedSignIns, addresses: string[], login: boolean): string {
+    for (const address of addresses) {
+      if (!imported.cookies.some((cookie) => sentToPage(cookie, address))) continue;
+      try {
+        return host.address(address, login);
+      } catch {
+        // Not one this browser may open.
+      }
+    }
+    return '';
+  }
+
+  /** Where the import opens `guest` again, else ''. A sign-in that goes on in a popup is that popup's. */
+  function importAddress(guest: WebContents, imported: ImportedSignIns): string {
+    const sessionId = guest.isDestroyed() ? undefined : host.sessionOf(guest);
+    if (sessionId === undefined || host.popupsOf(sessionId, guest).length) return '';
+    const entry = handed.get(sessionId);
+    const handedOver = entry?.pages.has(guest) === true;
+    if (imported.automatic && !handedOver && !host.agentWaits(sessionId, guest)) return '';
+    return addressFor(imported, host.signInStarts(guest), handedOver && entry?.login === true);
+  }
+
+  /** Nothing is awaited between the last look at the page and its load. */
+  async function reopenLogin(guest: WebContents, imported: ImportedSignIns): Promise<void> {
+    if (!importAddress(guest, imported)) return;
+    const page = await host.signInPage(guest, closing.signal);
+    if (closing.signal.aborted || !page?.asks || !page.idle()) return;
+    const address = importAddress(guest, imported);
+    if (!address) return;
+    host.load(guest, address);
+    host.offersFollow([host.pageId(guest)], guest);
+  }
+
+  /** A refused sign-in starts over as a whole, or, where that would lose something, page by page. */
+  async function reopenRefused(sessionId: string, entry: HandedOver, imported: ImportedSignIns): Promise<void> {
+    const pages = [...entry.pages.keys()];
+    if (addressFor(imported, [signInAddress(entry.url)], entry.login)) {
+      const read = await Promise.all(pages.map((guest) => host.signInPage(guest, closing.signal)));
+      if (closing.signal.aborted || handed.get(sessionId) !== entry) return;
+      const same = entry.pages.size === pages.length && pages.every((guest) => entry.pages.has(guest));
+      if (same && refusedPages(entry).length > 0 && read.every((page) => page?.idle())) {
+        await restart(sessionId, entry);
+        return;
+      }
+    }
+    await Promise.allSettled(pages.map((guest) => reopenLogin(guest, imported)));
   }
 
   return {
@@ -423,20 +491,26 @@ export function createHandedOverPage(host: HandedOverPageHost) {
     siteChanged(origin: string): void {
       for (const [sessionId, entry] of handed) if (sameSite(entry.url, origin)) tell(sessionId, entry);
     },
-    /** A Chrome import starts: once it brought the sign-ins over, the returned
-     *  function takes every sign-in refused by now back to its address. */
-    importStarting(): () => void {
+    /** A Chrome import brought cookies: each login page they are sent to is
+     *  opened again where its sign-in started, once, unless that could lose
+     *  something. An import nobody asked for leaves the user's own tabs. */
+    async signInsImported(imported: ImportedSignIns): Promise<void> {
+      if (closing.signal.aborted) return;
       const refused = [...handed].filter(([, entry]) => entry.login && refusedPages(entry).length > 0);
-      return () => {
-        for (const [sessionId, entry] of refused) {
-          if (handed.get(sessionId) === entry) void restart(sessionId, entry).catch(() => undefined);
-        }
-      };
+      const theirs = new Set(refused.flatMap(([, entry]) => [...entry.pages.keys()]));
+      await Promise.allSettled([
+        ...refused.map(([sessionId, entry]) => reopenRefused(sessionId, entry, imported)),
+        ...host
+          .pages()
+          .filter((guest) => !theirs.has(guest))
+          .map((guest) => reopenLogin(guest, imported)),
+      ]);
     },
     /** Sessions with a hand-over open. */
     tracked: (): number => handed.size,
     /** The browser goes: the takeovers stay, their pages do not. */
     dispose(): void {
+      closing.abort();
       const entries = [...handed];
       handed.clear();
       for (const [sessionId, entry] of entries) {

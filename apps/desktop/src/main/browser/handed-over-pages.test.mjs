@@ -30,7 +30,11 @@ class FakeGuest extends EventEmitter {
   /** Commits at once, as Electron reports it. */
   async loadURL(url) {
     this.loads.push(url);
+    this.request(url);
     this.navigate(url);
+  }
+  request(url) {
+    this.emit('did-start-navigation', { url, isMainFrame: true, isSameDocument: false }, url, false, true);
   }
   navigate(url) {
     this.url = url;
@@ -172,8 +176,9 @@ const { DESKTOP_IPC } = await import('../../shared/contract.ts');
 const { createBrowserHostPages } = await import('./host-pages.ts');
 const { createBrowserHostPresentation } = await import('./host-presentation.ts');
 const { createBrowserLocalPageControl } = await import('./local-page-control.ts');
-const { createBrowserHostAgent } = await import('./host-agent.ts');
+const { createBrowserHostAgent, fillBoundLogin, handoffPageFacts } = await import('./host-agent.ts');
 const { createBrowserCredentialFill } = await import('./credential-autofill.ts');
+const { pageAsksForSignIn } = await import('./imported-sign-in.ts');
 const { browserCredentialFillHost } = await import('./credential-fill-host.ts');
 const { secretInputs } = await import('../secret-input.ts');
 const { loginTakeoverOf } = await import('./login-takeover-snapshot.ts');
@@ -228,8 +233,16 @@ async function rig(onChanged) {
       return () => unpictured.delete(guest);
     },
   };
+  const documents = {
+    collect: async (guest) => {
+      guest.reads = (guest.reads ?? 0) + 1;
+      const form = guest.form ?? { asks: false };
+      await guest.answering;
+      return [form];
+    },
+  };
   const handedOver = createHostHandedOverPages({
-    base: { state, sessions, cdp, display, settle, urlPolicy: {}, pageIdentity },
+    base: { state, sessions, cdp, display, documents, settle, urlPolicy: {}, pageIdentity },
     tabs,
     lifecycle,
     retainGuest: () => {},
@@ -654,4 +667,310 @@ test('a sign-in finished in another tab reloads the page once, and the agent rea
   await h.handedOver.settled('s');
   assert.equal(h.page.reloads, 1);
   assert.deepEqual(h.settled, [h.page]);
+});
+
+/** An import stored these cookies (their scopes; the values stay with the jar). */
+const importInto = (h, cookies, automatic = false) => h.handedOver.signInsImported({ cookies, automatic });
+const ANY_GOOGLE = { domain: '.google.com', path: '/', secure: true };
+const GOOGLE_STEP = 'https://accounts.google.com/v3/signin/identifier';
+const turns = async () => {
+  for (let turn = 0; turn < 5; turn += 1) await flush();
+};
+
+/** The session's agent page and a tab of the user's own, both waiting at Google's first step. */
+async function twoLogins() {
+  const h = await rig();
+  const own = h.lifecycle.ensureOffscreen('mine', 'own').guest;
+  for (const guest of [h.page, own]) {
+    guest.request(GOOGLE_STEP);
+    guest.navigate(GOOGLE_STEP);
+    guest.form = { asks: true };
+    guest.loads.length = 0;
+  }
+  return { ...h, own };
+}
+
+test('each login page is decided by itself: one slow to answer holds no other back', async () => {
+  const h = await twoLogins();
+  const answer = Promise.withResolvers();
+  h.own.answering = answer.promise;
+  const importing = importInto(h, [ANY_GOOGLE]);
+  await turns();
+  // The user types in the page that answered at once, while the other one is still being read.
+  h.state.personActed(h.page);
+  h.state.for(h.page).userEdits = true;
+  const typedAt = h.page.loads.length;
+  answer.resolve();
+  await importing;
+  assert.equal(h.page.loads.length, typedAt, 'what was typed meanwhile stays');
+  assert.deepEqual([typedAt, h.own.loads.length], [1, 1]);
+});
+
+test('whatever happens on a page while it is read keeps it, a command that came and went included', async () => {
+  const bindingId = 'secret_while-read-0123456789';
+  for (const [name, happens] of [
+    ['typing', (h) => (h.state.for(h.page).userEdits = true)],
+    ['a press', (h) => h.state.personActed(h.page)],
+    ['a navigation', (h) => h.page.navigate(GOOGLE_STEP)],
+    ['the next step', (h) => (h.page.url = 'https://accounts.google.com/v3/signin/challenge/totp')],
+    ['a dialog', (h) => (h.state.for(h.page).pendingDialog = { type: 'confirm', message: '' })],
+    ['a command', (h) => h.display.power.drive(h.page)()],
+    ['a card', (h) => bindCard(h, bindingId)],
+  ]) {
+    const h = await twoLogins();
+    const answer = Promise.withResolvers();
+    h.page.answering = answer.promise;
+    const importing = importInto(h, [ANY_GOOGLE]);
+    await turns();
+    happens(h);
+    answer.resolve();
+    await importing;
+    secretInputs.discard(bindingId);
+    assert.deepEqual(h.page.loads, [], name);
+  }
+});
+
+/** The page is what a secret card (`secret_bind`) fills. */
+function bindCard(h, id, extra = {}) {
+  secretInputs.bind(id, {
+    ...{ sessionId: 's', pageId: h.state.pageId(h.page), document: 'main:L1', loadId: browserLoadId(h.state, h.page) },
+    ...{ origin: 'https://accounts.google.com', form: 'login', targets: [{ node: 42, type: 'password' }], ...extra },
+  });
+}
+
+test('a page a secret card is open for, or fills now, is not opened again until the card is gone', async (t) => {
+  const id = 'secret_open-card-0123456789';
+  t.after(() => secretInputs.discard(id));
+  for (const extra of [{}, { form: 'otp', targets: [{ node: 7, type: 'text' }] }]) {
+    const h = await twoLogins();
+    bindCard(h, id, extra);
+    await importInto(h, [ANY_GOOGLE]);
+    assert.deepEqual(h.page.loads, []);
+    secretInputs.discard(id);
+    const filled = secretInputs.fillOn(h.state.pageId(h.page));
+    await importInto(h, [ANY_GOOGLE]);
+    assert.deepEqual(h.page.loads, []);
+    filled();
+    await importInto(h, [ANY_GOOGLE]);
+    assert.equal(h.page.loads.length, 1);
+  }
+  const h = await twoLogins();
+  bindCard(h, id, { loadId: 'earlier' });
+  await importInto(h, [ANY_GOOGLE]);
+  assert.equal(h.page.loads.length, 1, 'a card for an earlier document cannot fill this one');
+});
+
+/** The login card of `h.takeover` offers a saved login; `press` is its button. */
+async function offerLogin(h, id, result = { filled: true, usernameFilled: true }) {
+  const filled = [];
+  const loadId = (guest) => browserLoadId(h.state, guest);
+  const inspect = async (guest) => ({ document: loadId(guest), targets: [{ node: 42, type: 'password' }] });
+  const facts = {
+    guest: () => h.page,
+    pageId: (guest) => h.state.pageId(guest),
+    document: async (guest) => loadId(guest),
+  };
+  const { accounts } = await handoffPageFacts(
+    { ...facts, loadId, inspect, accounts: async () => [{ id: 'c1', label: 'd•••m' }] },
+    's',
+    'login_accounts',
+    { url: h.page.url, request_id: id }
+  );
+  assert.equal(accounts.length, 1);
+  const press = (during) =>
+    fillBoundLogin(
+      {
+        pageById: (_session, pageId) => (pageId === h.takeover.tab ? h.page : null),
+        useCredential: async (_url, _id, use) => {
+          await during?.();
+          return use({ username: 'data-team', password: 'made-up' });
+        },
+        fill: async (guest, { document, guard }) => {
+          guard();
+          filled.push([guest.url, document]);
+          return result;
+        },
+        asksForSignIn: (guest) => pageAsksForSignIn(guest, async () => [guest.form]),
+        ...{ loadId, inspect },
+      },
+      ...['s', id, 'c1']
+    );
+  return { filled, press };
+}
+const PAGE_CHANGED = { usernameFilled: false, passwordFilled: false, reason: 'page-changed' };
+const FILLED = { usernameFilled: true, passwordFilled: true };
+
+test('a sign-in whose card offers a saved login opens again, refused or not, and the offer fills the page it opened', async (t) => {
+  const id = 'secret_offer-0123456789';
+  t.after(() => secretInputs.discard(id));
+  const REFUSED = 'https://accounts.google.com/v3/signin/rejected';
+  for (const refused of [false, true]) {
+    const h = await twoLogins();
+    h.handedOver.capture('s', { ...h.takeover, url: GOOGLE_STEP });
+    const { filled, press } = await offerLogin(h, id);
+    if (refused) h.page.url = REFUSED;
+    await importInto(h, [ANY_GOOGLE]);
+    assert.deepEqual(h.page.loads, [GOOGLE_STEP]);
+    // Its site goes on to the password step, or to another site.
+    h.page.navigate('https://evil.test/login');
+    assert.deepEqual(await press(), PAGE_CHANGED);
+    h.page.navigate(GOOGLE_STEP);
+    assert.deepEqual(await press(), FILLED);
+    assert.deepEqual(filled, [[GOOGLE_STEP, browserLoadId(h.state, h.page)]]);
+  }
+  // Only an import renews it.
+  const h = await twoLogins();
+  const { press } = await offerLogin(h, id);
+  h.page.request(GOOGLE_STEP);
+  h.page.navigate(GOOGLE_STEP);
+  assert.deepEqual(await press(), PAGE_CHANGED);
+});
+
+test('a renewed offer fills only a page that asks for a sign-in, and once pressed only that page', async (t) => {
+  const id = 'secret_offer-0123456789';
+  t.after(() => secretInputs.discard(id));
+  const h = await twoLogins();
+  h.page.request(LOGIN);
+  h.page.navigate(LOGIN);
+  h.handedOver.capture('s', { ...h.takeover, url: LOGIN });
+  const { filled, press } = await offerLogin(h, id, { filled: false });
+  await importInto(h, [{ domain: 'login.test', path: '/', secure: true }]);
+  assert.deepEqual(h.page.loads, [LOGIN]);
+  // The imported sign-in went on into the site, which has a field for a password too.
+  h.page.navigate('https://login.test/settings');
+  h.page.form = { asks: false };
+  assert.deepEqual(await press(), PAGE_CHANGED);
+  assert.deepEqual(filled, []);
+  h.page.navigate(LOGIN);
+  h.page.form = { asks: true };
+  assert.equal((await press()).reason, 'password-field-unavailable');
+  assert.equal(filled.length, 1);
+  h.page.request(LOGIN);
+  h.page.navigate(LOGIN);
+  assert.deepEqual(await press(), PAGE_CHANGED);
+  assert.equal(filled.length, 1);
+});
+
+test('a saved login on its way into the page keeps it, one that got there while the page was read included', async (t) => {
+  const id = 'secret_offer-0123456789';
+  t.after(() => secretInputs.discard(id));
+  const h = await twoLogins();
+  let offer = await offerLogin(h, id);
+  assert.deepEqual(await offer.press(() => importInto(h, [ANY_GOOGLE])), FILLED);
+  assert.deepEqual(h.page.loads, []);
+
+  offer = await offerLogin(h, id);
+  const answer = Promise.withResolvers();
+  h.page.answering = answer.promise;
+  const importing = importInto(h, [ANY_GOOGLE]);
+  await turns();
+  assert.deepEqual(await offer.press(), FILLED);
+  answer.resolve();
+  await importing;
+  assert.deepEqual(h.page.loads, []);
+});
+
+test('a window opened blank that posted its sign-in opens again at its own address', async () => {
+  const h = await twoLogins();
+  h.page.request('');
+  h.page.navigate(GOOGLE_STEP);
+  await importInto(h, [ANY_GOOGLE]);
+  assert.deepEqual(h.page.loads, [GOOGLE_STEP]);
+});
+
+test('an import that ends as the browser goes reads and loads nothing', async () => {
+  const h = await twoLogins();
+  const answer = Promise.withResolvers();
+  h.page.answering = answer.promise;
+  const importing = importInto(h, [ANY_GOOGLE]);
+  await turns();
+  h.handedOver.dispose();
+  answer.resolve();
+  await importing;
+  const reads = h.page.reads;
+  await importInto(h, [ANY_GOOGLE]);
+  assert.deepEqual([h.page.loads, h.page.reads], [[], reads]);
+});
+
+test('only a cookie sent to the address to be opened opens it', async () => {
+  const partitioned = (topLevelSite) => ({
+    ...ANY_GOOGLE,
+    partitionKey: { topLevelSite, hasCrossSiteAncestor: false },
+  });
+  for (const [cookie, loads] of [
+    [{ ...ANY_GOOGLE, domain: 'mail.google.com', hostOnly: true }, 0],
+    [{ ...ANY_GOOGLE, domain: 'google.com', hostOnly: true }, 0],
+    [{ ...ANY_GOOGLE, path: '/drive' }, 0],
+    [partitioned('https://news.test'), 0],
+    [partitioned('https://google.com'), 1],
+    [{ ...ANY_GOOGLE, domain: 'accounts.google.com', hostOnly: true }, 1],
+    [ANY_GOOGLE, 1],
+  ]) {
+    const h = await twoLogins();
+    await importInto(h, [cookie]);
+    assert.equal(h.page.loads.length, loads, JSON.stringify(cookie));
+  }
+});
+
+test('an address that gets no imported cookie gives way to the one it was sent on to', async () => {
+  const h = await twoLogins();
+  const oauth = 'https://accounts.google.com/o/oauth2/auth?client_id=1';
+  h.page.request('https://app.test/auth/google');
+  h.page.emit('did-redirect-navigation', { url: oauth, isMainFrame: true }, oauth, false, true);
+  h.page.navigate(GOOGLE_STEP);
+  await importInto(h, [ANY_GOOGLE]);
+  assert.deepEqual(h.page.loads, [oauth]);
+});
+
+test("an automatic import opens a handed-over page and the running agent's again, never the user's own tabs", async () => {
+  const h = await twoLogins();
+  await importInto(h, [ANY_GOOGLE], true);
+  assert.deepEqual([h.page.loads.length, h.own.loads.length], [1, 0]);
+  h.sessions.finishTurn('s', 1);
+  await importInto(h, [ANY_GOOGLE], true);
+  assert.equal(h.page.loads.length, 1, 'its agent is done');
+  h.handedOver.capture('s', h.takeover);
+  await importInto(h, [ANY_GOOGLE], true);
+  assert.equal(h.page.loads.length, 2);
+  await importInto(h, [ANY_GOOGLE]);
+  assert.equal(h.own.loads.length, 1, 'an import the user asked for may');
+});
+
+test('an import opens the login page again where its sign-in was sent from, and the agent sees a new document', async () => {
+  const h = await rig();
+  h.page.request('https://mail.google.com/mail/u/0/');
+  h.page.navigate('https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmail.google.com%2F');
+  h.page.form = { asks: true };
+  h.handedOver.capture('s', h.takeover);
+  await h.handedOver.open('s', h.takeover);
+  // Google's password step is the same document under a new address.
+  h.page.url = 'https://accounts.google.com/v3/signin/challenge/pwd';
+  const imported = () => importInto(h, [ANY_GOOGLE]);
+  const record = h.state.for(h.page);
+
+  record.userEdits = true;
+  h.page.form = { asks: true, edited: true };
+  await imported();
+  h.page.form = { asks: true };
+  const release = h.display.power.drive(h.page);
+  await imported();
+  release();
+  assert.deepEqual(h.page.loads, [], 'typed text and a running command keep the page');
+
+  const before = browserDocumentId(h.state, h.page);
+  await imported();
+  assert.deepEqual(h.page.loads, ['https://mail.google.com/mail/u/0/']);
+  assert.notEqual(browserDocumentId(h.state, h.page), before);
+  assert.deepEqual(h.last(), { id: 't1', opened: true });
+
+  // An agent's page with no hand-over; the user acts while the import looks at it.
+  h.handedOver.end('s', 't1', false);
+  h.page.navigate('https://accounts.google.com/v3/signin/identifier');
+  h.page.loads.length = 0;
+  const reading = imported();
+  h.state.personActed(h.page);
+  await reading;
+  assert.deepEqual(h.page.loads, []);
+  await imported();
+  assert.equal(h.page.loads.length, 1);
 });

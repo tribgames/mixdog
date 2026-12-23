@@ -2,6 +2,7 @@ import type { WebContents } from 'electron';
 
 import type { BrowserGuestCdp } from './cdp';
 import { type BrowserGuestStateStore, pushBounded } from './host-state';
+import { navigationCommitted, navigationRedirected, navigationRequested } from './imported-sign-in';
 import { watchPageFaults } from './page-faults';
 import { injectJsonViewerTweaks } from './page-json-viewer';
 import { injectPageScrollbarCss } from './page-scrollbar-css';
@@ -50,11 +51,19 @@ export function createBrowserGuestInitializer(host: BrowserGuestInitializerHost,
     const blockNavigation = blockUnsafeNavigation(state, urlPolicy, guest);
     guest.on('will-navigate', blockNavigation);
     guest.on('will-redirect', blockNavigation);
-    guest.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame) state.beginDocument(guest, isInPlace);
+    guest.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+      if (!isMainFrame) return;
+      if (!isInPlace) navigationRequested(state.for(guest), url);
+      state.beginDocument(guest, isInPlace);
+    });
+    guest.on('did-redirect-navigation', (_event, url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) navigationRedirected(state.for(guest), url);
     });
     // Emitted only once a main-frame navigation commits a new document.
-    guest.on('did-navigate', () => state.commitDocument(guest));
+    guest.on('did-navigate', (_event, url) => {
+      navigationCommitted(state.for(guest), url);
+      state.commitDocument(guest);
+    });
     handleWindowOpens(guest, popupOpening);
     watchPageFaults(state, guest);
     if (attach === 'restored') {

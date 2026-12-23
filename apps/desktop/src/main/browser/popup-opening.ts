@@ -19,7 +19,13 @@ export interface PopupOpeningHost {
   popupWindowOptions(nativeView: boolean): Electron.BrowserWindowConstructorOptions;
   createPage: typeof createBrowserPageWindow;
   adoptWindow: typeof adoptBrowserPageWindow;
-  adoptPopup(opener: WebContents, popup: { window: BaseWindow; guest: WebContents }, select: boolean): void;
+  /** `url`: the address the popup was opened for. */
+  adoptPopup(
+    opener: WebContents,
+    popup: { window: BaseWindow; guest: WebContents },
+    select: boolean,
+    url: string
+  ): void;
 }
 
 export function handleWindowOpens(guest: WebContents, host: PopupOpeningHost): void {
@@ -63,7 +69,7 @@ export function handleWindowOpens(guest: WebContents, host: PopupOpeningHost): v
             // Adopt synchronously before returning the guest to Electron so
             // agent suppression and the initial-document Fetch fence attach
             // before the popup's first document loads.
-            host.adoptPopup(guest, popup, select);
+            host.adoptPopup(guest, popup, select, url);
             return popup.guest;
           },
         };
@@ -83,6 +89,6 @@ export function handleWindowOpens(guest: WebContents, host: PopupOpeningHost): v
   guest.on('did-create-window', (child: BrowserWindow, { url }) => {
     const index = selections.findIndex((entry) => entry.url === url);
     const select = index >= 0 ? selections.splice(index, 1)[0].select : false;
-    host.adoptPopup(guest, { window: host.adoptWindow(child), guest: child.webContents }, select);
+    host.adoptPopup(guest, { window: host.adoptWindow(child), guest: child.webContents }, select, url);
   });
 }

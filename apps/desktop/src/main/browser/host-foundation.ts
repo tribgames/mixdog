@@ -27,7 +27,7 @@ import { createBrowserPartition } from './partition';
 import type { BrowserPermissionPolicyStore } from './permissions';
 import type { FillEngine } from './credential-autofill';
 import { CredentialVault } from './credential-vault';
-import { BrowserProfileImportService, defaultNativeBrowserImporterPath } from './profile-import';
+import { BrowserProfileImportService, defaultNativeBrowserImporterPath, type ImportedSignIns } from './profile-import';
 import { redactBrowserText } from './redaction';
 import { noteRemoteSiteChange } from './remote-page-pictures';
 import { BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
@@ -121,7 +121,8 @@ function createBrowserHostStorage(
   onDiagnostic?: Diagnostic,
   hidDevices?: () => boolean,
   permissionPolicy?: BrowserPermissionPolicyStore,
-  onPartitionReady?: () => void
+  onPartitionReady?: () => void,
+  onSignInsImported?: (imported: ImportedSignIns) => void
 ) {
   const vault = new CredentialVault({ userDataDirectory: app.getPath('userData') });
   const linkedSignInStore = new LinkedSignInStore({ userDataDirectory: app.getPath('userData') });
@@ -198,6 +199,7 @@ function createBrowserHostStorage(
     partition: () => ensure().partition.session,
     cookieJar: () => ensure().cookieJar,
     nativeImporterPath: defaultNativeBrowserImporterPath(),
+    onSignInsImported,
   });
 
   const lazyDelegate = <T extends object>(resolve: () => T, overrides?: Partial<Record<keyof T, unknown>>): T =>
@@ -398,6 +400,8 @@ export function createBrowserHostFoundation(
     permissionPolicy?: BrowserPermissionPolicyStore;
     /** Runs once when the browser partition is first created on demand. */
     onPartitionReady?: () => void;
+    /** An import from Chrome changed cookies here. */
+    onSignInsImported?: (imported: ImportedSignIns) => void;
   }
 ) {
   const state = new BrowserGuestStateStore(sameProcessGuests);
@@ -439,7 +443,8 @@ export function createBrowserHostFoundation(
     options.onDiagnostic,
     options.hidDevices,
     options.permissionPolicy,
-    options.onPartitionReady
+    options.onPartitionReady,
+    options.onSignInsImported
   );
   const devtools = createBrowserHostDevtools(state, urlPolicy, storage.partition.permissions.refused);
   const displayTextures = createBrowserHostTextures(window, state);

@@ -27,6 +27,7 @@ import {
   webContents,
 } from 'electron';
 
+import { secretInputs } from './secret-input';
 import { type CoreTakeoverState, takeoverGate } from './takeover-gate';
 import {
   allowsTaskbarFlash,
@@ -1466,7 +1467,10 @@ localProtocol.onEvent((event) => {
 // The core owns a takeover card as a server request: it starts the takeover here, and its resolution - an answer, or the
 // card's own 15-minute limit - ends it and the page it handed over. A session snapshot never does: it shows one card of a
 // chat, not every takeover open.
-const takeoverFeed = createTakeoverFeed((update) => takeovers.onState(update));
+const takeoverFeed = createTakeoverFeed(
+  (update) => takeovers.onState(update),
+  (bindingId) => secretInputs.discard(bindingId)
+);
 localProtocol.onEvent(takeoverFeed.onEvent);
 onProtocolAttached(localProtocol, () => {
   const followed = takeoverFeed.following();
@@ -2058,7 +2062,11 @@ function quitProcessSnapshot(withElectron: boolean): Record<string, unknown> {
       snapshot.appProcesses = app
         .getAppMetrics()
         .filter((metric) => metric.pid !== process.pid)
-        .map((metric) => ({ pid: metric.pid, type: metric.type, ...(metric.serviceName ? { service: metric.serviceName } : {}) }));
+        .map((metric) => ({
+          pid: metric.pid,
+          type: metric.type,
+          ...(metric.serviceName ? { service: metric.serviceName } : {}),
+        }));
     }
     snapshot.activeResources = process.getActiveResourcesInfo().reduce<Record<string, number>>((counts, type) => {
       counts[type] = (counts[type] ?? 0) + 1;
@@ -2082,13 +2090,19 @@ function traceQuitExit(): void {
   if (!log) return;
   const exitAt = Date.now();
   const since = () => Date.now() - exitAt;
-  log.writeSync('quit-exit-called', { listeners: { beforeQuit: app.listenerCount('before-quit'), willQuit: app.listenerCount('will-quit') } });
+  log.writeSync('quit-exit-called', {
+    listeners: { beforeQuit: app.listenerCount('before-quit'), willQuit: app.listenerCount('will-quit') },
+  });
   // Registered last, so each sees whether an earlier listener prevented the quit.
   app.once('before-quit', (event) => {
     log.writeSync('quit-before-quit', { sinceExitMs: since(), defaultPrevented: event.defaultPrevented });
   });
   app.once('will-quit', (event) => {
-    log.writeSync('quit-will-quit', { sinceExitMs: since(), defaultPrevented: event.defaultPrevented, ...quitProcessSnapshot(true) });
+    log.writeSync('quit-will-quit', {
+      sinceExitMs: since(),
+      defaultPrevented: event.defaultPrevented,
+      ...quitProcessSnapshot(true),
+    });
   });
   app.once('quit', (_event, exitCode) => {
     log.writeSync('quit-event', { sinceExitMs: since(), exitCode });

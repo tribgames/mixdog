@@ -193,6 +193,7 @@ export class BrowserGuestStateStore {
     const state = this.states.get(guest);
     if (!state) return;
     const ended = (owner: string | undefined) => sessionId === undefined || owner === sessionId;
+    state.requestTypes.forgetSubmits(sessionId);
     if (sessionId === undefined) {
       state.cdpSessions.clear();
       state.browserComponentContexts.clear();
@@ -315,6 +316,7 @@ export class BrowserGuestStateStore {
     // Only a committed replacement ends a flood: until then the flooding page is still the one running.
     state.consoleFlood = freshConsoleFlood();
     state.documentCommits += 1;
+    state.requestTypes.forgetSubmits();
     this.changed(guest, 'document');
   }
 

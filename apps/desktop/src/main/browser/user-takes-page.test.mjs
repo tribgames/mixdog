@@ -17,11 +17,15 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 function handoffFixture() {
   const sessions = new BrowserSessionRegistry();
   const state = new BrowserGuestStateStore();
-  const log = { loads: [], revealed: [], changed: [], reloads: [], lifted: [], retained: [] };
+  const log = { loads: [], revealed: [], changed: [], reloads: [], lifted: [], retained: [], offers: [] };
   const fenced = new Set();
   const held = new Set();
   const made = [];
-  const fixture = { liftFence: async () => {}, reload: async () => {}, icons: {}, onScreen: new Set() };
+  const fixture = {
+    ...{ liftFence: async () => {}, reload: async () => {}, icons: {}, onScreen: new Set() },
+    /** What a page says when an import reads it; `starts`: where its sign-in began. */
+    ...{ signIns: new Map(), starts: new Map() },
+  };
   const page = (url) => {
     const guest = Object.assign(new EventEmitter(), {
       id: made.length + 1,
@@ -104,7 +108,7 @@ function handoffFixture() {
     },
     onScreen: (guest) => fixture.onScreen.has(guest),
     retain: (guest) => log.retained.push(guest),
-    favicon: (url) => fixture.icons[new URL(url).origin],
+    favicon: (url) => fixture.icons[URL.parse(url)?.origin],
     address: (url) => url,
     reopen: async (_sessionId, pageId) => {
       const guest = page('about:blank');
@@ -119,12 +123,20 @@ function handoffFixture() {
       navigate(guest, url || guest.url);
       guest.emit('did-finish-load');
     },
+    offersFollow: (pageIds, guest) => log.offers.push([pageIds, state.pageId(guest)]),
     close,
     reveal: (sessionId, guest) => log.revealed.push([sessionId, guest]),
     reload: async (guest) => {
       log.reloads.push(guest);
       await fixture.reload();
     },
+    pages: () => made.filter((guest) => !guest.destroyed),
+    signInPage: async (guest) => {
+      const page = fixture.signIns.get(guest);
+      return page === null ? null : { asks: false, idle: () => true, ...page };
+    },
+    signInStarts: (guest) => fixture.starts.get(guest) ?? [guest.url],
+    agentWaits: () => false,
     changed: (sessionId, takeover) => log.changed.push([sessionId, takeover]),
   });
   state.onChange((guest, event) => {
@@ -466,22 +478,92 @@ test('a takeover that ends while its page opens is not shown', async () => {
   assert.deepEqual(f.log.revealed, []);
 });
 
+const cookiesOf = (...domains) => ({ cookies: domains.map((domain) => ({ domain, path: '/' })), automatic: false });
+const GOOGLE = cookiesOf('.google.com');
+const GOOGLE_STEP = 'https://accounts.google.com/v3/signin/identifier';
+const REFUSED = 'https://accounts.google.com/v3/signin/rejected';
+const OAUTH = 'https://accounts.google.com/o/oauth2/auth?client_id=1';
+
 test('a finished Chrome import takes a refused sign-in back to its address, and no other', async () => {
   const f = handoffFixture();
   f.handedOver.capture('s', f.signIn());
   await f.handedOver.open('s', f.signIn());
-  // Nothing was refused: an import started elsewhere leaves the page alone.
-  f.handedOver.importStarting()();
-  assert.deepEqual(f.log.loads, []);
-  const idp = f.popup(f.named, 'https://accounts.google.com/v3/signin/rejected');
-  f.navigate(idp, 'https://accounts.google.com/v3/signin/rejected');
-  const imported = f.handedOver.importStarting();
-  assert.deepEqual(f.log.loads, [], 'not before the sign-ins are over');
-  imported();
-  await flush();
+  // Nothing was refused: an import leaves the page alone.
+  await f.handedOver.signInsImported(cookiesOf('.google.com', 'login.test'));
+  const idp = f.popup(f.named, REFUSED);
+  f.navigate(idp, REFUSED);
+  await f.handedOver.signInsImported(cookiesOf('other.test'));
+  assert.deepEqual(f.log.loads, [], 'not by cookies of another site');
+  await f.handedOver.signInsImported(cookiesOf('.google.com', 'login.test'));
   assert.equal(idp.destroyed, true, 'the refused popup is closed');
   assert.deepEqual(f.log.loads, [[f.named, LOGIN]]);
   assert.deepEqual(f.last(), { id: 't1', opened: true });
+  const [[from, to]] = f.log.offers;
+  assert.ok(
+    from.includes(f.state.pageId(idp)),
+    'what a card offered for the closed popup is for the page opened again'
+  );
+  assert.equal(to, f.state.pageId(f.named));
+});
+
+test('an empty address gives way to the next one an imported cookie is sent to', async () => {
+  const f = handoffFixture();
+  f.handedOver.capture('s', f.signIn(f.named, { url: '' }));
+  f.navigate(f.named, REFUSED);
+  f.signIns.set(f.named, { asks: true });
+  f.starts.set(f.named, ['', OAUTH]);
+  await f.handedOver.signInsImported(GOOGLE);
+  assert.deepEqual(f.log.loads, [[f.named, OAUTH]]);
+});
+
+test('a refused popup starts again by itself over a page in use, or one no imported cookie is for', async () => {
+  for (const [imported, tab] of [
+    [cookiesOf('.google.com', 'login.test'), null],
+    [GOOGLE, { asks: true }],
+  ]) {
+    const f = handoffFixture();
+    f.handedOver.capture('s', f.signIn());
+    const idp = f.popup(f.named, REFUSED);
+    f.signIns.set(f.named, tab);
+    f.signIns.set(idp, { asks: true });
+    f.starts.set(idp, [OAUTH]);
+    await f.handedOver.signInsImported(imported);
+    assert.deepEqual(f.log.loads, [[idp, OAUTH]]);
+  }
+});
+
+test('an import opens every idle login page its cookies are sent to again where the sign-in started, once', async () => {
+  const f = handoffFixture();
+  f.navigate(f.named, GOOGLE_STEP);
+  f.navigate(f.agentDriven, GOOGLE_STEP);
+  f.navigate(f.selected, 'https://login.test/other');
+  for (const guest of [f.named, f.agentDriven, f.selected]) f.signIns.set(guest, { asks: true });
+  f.starts.set(f.named, ['https://mail.google.com/']);
+  f.starts.set(f.agentDriven, ['https://app.test/auth/google', OAUTH, GOOGLE_STEP]);
+  f.handedOver.capture('s', f.signIn());
+  await f.handedOver.open('s', f.signIn());
+  const before = f.state.for(f.named).documentCommits;
+  await f.handedOver.signInsImported(GOOGLE);
+  assert.deepEqual(f.log.loads, [
+    [f.agentDriven, OAUTH],
+    [f.named, 'https://mail.google.com/'],
+  ]);
+  assert.equal(f.state.for(f.named).documentCommits, before + 1);
+  assert.deepEqual(f.last(), { id: 't1', opened: true });
+  // The site sends the imported sign-in back to its login page: nothing reloads it until another import.
+  f.navigate(f.named, GOOGLE_STEP);
+  await flush();
+  assert.equal(f.log.loads.length, 2);
+});
+
+test('an import leaves a page that is busy, no login page, or whose sign-in goes on in its popup', async () => {
+  const f = handoffFixture();
+  for (const guest of [f.named, f.agentDriven, f.selected]) f.navigate(guest, GOOGLE_STEP);
+  f.signIns.set(f.named, null);
+  f.signIns.set(f.agentDriven, { asks: true });
+  f.signIns.set(f.popup(f.agentDriven, 'https://accounts.google.com/v3/signin/challenge/totp'), null);
+  await f.handedOver.signInsImported(GOOGLE);
+  assert.deepEqual(f.log.loads, []);
 });
 
 test('a finished sign-in reloads the page only when it happened outside it', async () => {

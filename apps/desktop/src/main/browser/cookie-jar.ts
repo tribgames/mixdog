@@ -1,5 +1,7 @@
 import type { WebContentsView, Cookie, CookiesSetDetails, Session } from 'electron';
 
+import { registrableHost } from './linked-sign-in';
+
 export interface BrowserCookiePartitionKey {
   topLevelSite: string;
   hasCrossSiteAncestor: boolean;
@@ -112,11 +114,11 @@ function samePartition(left?: BrowserCookiePartitionKey, right?: BrowserCookiePa
   return left?.topLevelSite === right?.topLevelSite && left?.hasCrossSiteAncestor === right?.hasCrossSiteAncestor;
 }
 
-function matches(cookie: BrowserCookie, filter: BrowserCookieFilter): boolean {
-  if (filter.name !== undefined && cookie.name !== filter.name) return false;
-  if (filter.partitionKey !== undefined && !samePartition(cookie.partitionKey, filter.partitionKey)) return false;
-  if (!filter.url) return true;
-  const url = new URL(filter.url);
+/** Where a cookie is sent: nothing of what it holds. */
+export type CookieScope = Pick<BrowserCookie, 'domain' | 'hostOnly' | 'path' | 'secure' | 'partitionKey'>;
+
+function covers(cookie: CookieScope, rawUrl: string): boolean {
+  const url = new URL(rawUrl);
   const domain = (cookie.domain || '').replace(/^\./, '');
   if (url.hostname !== domain && (cookie.hostOnly || !url.hostname.endsWith(`.${domain}`))) return false;
   if (cookie.secure && url.protocol !== 'https:') return false;
@@ -125,6 +127,23 @@ function matches(cookie: BrowserCookie, filter: BrowserCookieFilter): boolean {
     url.pathname === path ||
     (url.pathname.startsWith(path) && (path.endsWith('/') || url.pathname[path.length] === '/'))
   );
+}
+
+/** Whether opening `rawUrl` as a page of its own sends the cookie: a
+ *  partitioned one only where that page's site is its partition. No address
+ *  (a window opened blank) sends none. */
+export function sentToPage(cookie: CookieScope, rawUrl: string): boolean {
+  if (!URL.canParse(rawUrl) || !covers(cookie, rawUrl)) return false;
+  if (!cookie.partitionKey) return true;
+  const { protocol, hostname } = new URL(rawUrl);
+  const topLevelSite = `${protocol}//${registrableHost(hostname)}`;
+  return samePartition(cookie.partitionKey, { topLevelSite, hasCrossSiteAncestor: false });
+}
+
+function matches(cookie: BrowserCookie, filter: BrowserCookieFilter): boolean {
+  if (filter.name !== undefined && cookie.name !== filter.name) return false;
+  if (filter.partitionKey !== undefined && !samePartition(cookie.partitionKey, filter.partitionKey)) return false;
+  return !filter.url || covers(cookie, filter.url);
 }
 
 interface ProtocolCookie {

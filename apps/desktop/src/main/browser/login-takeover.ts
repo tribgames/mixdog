@@ -44,26 +44,32 @@ export function safeToReloadAfterSignIn(page: {
   return page.agentEdits ? !page.challenge : !page.editedFields;
 }
 
-/** Reloads the agent's page after a sign-in when that is safe; true when it
- *  did. A person's click alone keeps nothing: on a handed-over page it is how
- *  the sign-in in another window starts. */
-export async function reloadPageAfterSignIn(
-  guest: WebContents | null,
-  record:
-    | (Pick<BrowserGuestState, 'userEdits' | 'agentEdits'> & {
-        network: BrowserNetworkLedger;
-        requestTypes?: Pick<InflightRequestTypes, 'documentMethod'>;
-      })
-    | undefined
-): Promise<boolean> {
-  if (!guest || guest.isDestroyed()) return false;
-  const address = guest.getURL().split('#', 1)[0];
+type DocumentRequests = {
+  network: Pick<BrowserNetworkLedger, 'list'>;
+  requestTypes?: Pick<InflightRequestTypes, 'documentMethod'>;
+};
+
+/** How the page's own document at `url` was last requested; '' when that was not seen. */
+export function documentMethod(record: DocumentRequests | undefined, url: string): string {
+  const address = url.split('#', 1)[0];
   // The ledger lists newest first: the request behind the current document.
   // While the core drives the browser the ledger is the core's, and the page's
   // own record keeps the method.
   const document = record?.network
     .list({ resourceTypes: ['document'], limit: 200 })
     .requests.find((request) => request.sessionId === undefined && request.url.split('#', 1)[0] === address);
+  return document?.method ?? record?.requestTypes?.documentMethod(address) ?? '';
+}
+
+/** Reloads the agent's page after a sign-in when that is safe; true when it
+ *  did. A person's click alone keeps nothing: on a handed-over page it is how
+ *  the sign-in in another window starts. */
+export async function reloadPageAfterSignIn(
+  guest: WebContents | null,
+  record: (Pick<BrowserGuestState, 'userEdits' | 'agentEdits'> & DocumentRequests) | undefined
+): Promise<boolean> {
+  if (!guest || guest.isDestroyed()) return false;
+  const method = documentMethod(record, guest.getURL());
   const form = await readPageForm(guest);
   if (
     guest.isDestroyed() ||
@@ -71,7 +77,7 @@ export async function reloadPageAfterSignIn(
       ...form,
       userEdits: record?.userEdits === true,
       agentEdits: record?.agentEdits === true,
-      documentMethod: document?.method ?? record?.requestTypes?.documentMethod(address) ?? '',
+      documentMethod: method,
     })
   ) {
     return false;

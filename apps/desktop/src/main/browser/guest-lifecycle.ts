@@ -7,6 +7,7 @@ import { createBrowserBackgroundPages } from './guest-background-pages';
 import { createBrowserGuestInitializer } from './guest-initialize';
 import { createBrowserSessionRestore } from './guest-session-restore';
 import type { BrowserGuestStateStore } from './host-state';
+import { navigationRequested } from './imported-sign-in';
 import { createBrowserSurfaceRequests } from './guest-surface-requests';
 import { type BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
 import { createBrowserPageOwner } from './page-owner';
@@ -139,7 +140,10 @@ export function createBrowserGuestLifecycle(host: BrowserGuestLifecycleHost) {
     popupWindowOptions,
     createPage: createBrowserPageWindow,
     adoptWindow: adoptBrowserPageWindow,
-    adoptPopup: (opener, popup, select) => backgroundPages.adoptPopup(opener, popup, select),
+    adoptPopup: (opener, popup, select, url) => {
+      navigationRequested(state.for(popup.guest), url);
+      backgroundPages.adoptPopup(opener, popup, select);
+    },
   };
   const guests = createBrowserGuestInitializer(host, popupOpening);
   const surface = createBrowserSurfaceRequests(host);

@@ -33,6 +33,10 @@ export interface SecretBinding {
    *  backend node id and input type at request time. A login takeover's
    *  saved-login binding has none. */
   targets?: Array<{ node: number; type: string }>;
+  /** A login card's offer of saved logins, which waits for a press and holds
+   *  nothing. 'reopened': an import opened its page again, so the next press
+   *  binds the login page shown then. */
+  offer?: 'bound' | 'reopened';
 }
 
 /** The exact window and field a Computer Use secret request was bound to
@@ -73,6 +77,8 @@ export function createSecretRequests(options: { timeoutMs?: number; bindingTimeo
   const bindingTimeoutMs = options.bindingTimeoutMs ?? BINDING_TIMEOUT_MS;
   const slots = new Map<string, Held<string>>();
   const bindings = new Map<string, Held<SecretBinding | ComputerSecretBinding>>();
+  const fills = new Set<{ pageId: string }>();
+  const fillsBegun = new Map<string, number>();
 
   return {
     /** Bind `requestId` to its page at request time (no value involved), for
@@ -87,6 +93,31 @@ export function createSecretRequests(options: { timeoutMs?: number; bindingTimeo
       const held = bindings.get(requestId)?.value;
       return held && 'pageId' in held ? { ...held } : null;
     },
+    /** Every page binding of `pageId`: a card waits on that page. */
+    pageBindings(pageId: string): SecretBinding[] {
+      return [...bindings.values()].flatMap(({ value }) =>
+        'pageId' in value && value.pageId === pageId ? [{ ...value }] : []
+      );
+    },
+    /** The saved-login offers for `pageIds` are for `pageId` now, which an import opened again. */
+    reopenOffers(pageIds: string[], pageId: string): void {
+      for (const held of bindings.values()) {
+        const { value } = held;
+        if ('pageId' in value && value.offer && pageIds.includes(value.pageId)) {
+          held.value = { ...value, pageId, offer: 'reopened' };
+        }
+      }
+    },
+    /** A value is on its way into `pageId` until the returned release. */
+    fillOn(pageId: string): () => void {
+      const fill = { pageId };
+      fills.add(fill);
+      fillsBegun.set(pageId, (fillsBegun.get(pageId) ?? 0) + 1);
+      return () => fills.delete(fill);
+    },
+    filling: (pageId: string): boolean => [...fills].some((fill) => fill.pageId === pageId),
+    /** How many fills `pageId` was ever the target of. */
+    fillsBegun: (pageId: string): number => fillsBegun.get(pageId) ?? 0,
     /** Bind a Computer Use request to the exact window and field the agent
      *  named; false (nothing bound) unless both are plain tokens. */
     bindComputer(requestId: string, binding: ComputerSecretBinding): boolean {

@@ -219,6 +219,7 @@ test('a primary page is wired, in order, before its debugger comes up', async ()
     'will-navigate',
     'will-redirect',
     'did-start-navigation',
+    'did-redirect-navigation',
     'did-navigate',
     'did-create-window',
     'render-process-gone',

@@ -109,6 +109,12 @@ function responseData(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+/** A form or its script on its way to the site; a beacon (`ping`) is none. */
+const SUBMIT_TYPES = ['document', 'xhr', 'fetch'];
+const submits = (type: unknown, method: unknown): boolean =>
+  SUBMIT_TYPES.includes(String(type).toLowerCase()) &&
+  !['GET', 'HEAD', 'OPTIONS'].includes(String(method || 'GET').toUpperCase());
+
 /** Requests whose type is remembered at once; past it the oldest is dropped. */
 const MAX_INFLIGHT_REQUEST_TYPES = 2_000;
 /** Document addresses whose request method is remembered per page. */
@@ -127,6 +133,8 @@ const MAX_DOCUMENT_METHODS = 50;
 export class InflightRequestTypes {
   readonly #types = new Map<string, string>();
   readonly #documentMethods = new Map<string, string>();
+  /** The current document's own submits still unanswered. */
+  readonly #submits = new Set<string>();
 
   /** Follows one Network event of the page. */
   follow(method: string, params: Record<string, unknown>, sessionId?: string): void {
@@ -137,6 +145,8 @@ export class InflightRequestTypes {
       // A redirect sends the same request again: its entry moves to the newest end.
       this.#types.delete(key);
       this.#types.set(key, String(params.type || 'other').toLowerCase());
+      if (submits(params.type, responseData(params.request).method)) this.#submits.add(key);
+      else this.#submits.delete(key);
       if (this.#types.size > MAX_INFLIGHT_REQUEST_TYPES) {
         this.#types.delete(this.#types.keys().next().value as string);
       }
@@ -145,6 +155,7 @@ export class InflightRequestTypes {
       if (params.type && this.#types.has(key)) this.#types.set(key, String(params.type).toLowerCase());
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       this.#types.delete(key);
+      this.#submits.delete(key);
     }
   }
 
@@ -161,6 +172,19 @@ export class InflightRequestTypes {
   /** How the page's own document at `url` was last requested; '' when that was not seen. */
   documentMethod(url: string): string {
     return this.#documentMethods.get(withoutFragment(url)) ?? '';
+  }
+
+  /** Whether the page is sending a form, by navigation or by script. */
+  get submitting(): boolean {
+    return this.#submits.size > 0;
+  }
+
+  /** Nothing more is heard of these submits: a new document replaced the one
+   *  that sent them, or the target `sessionId` ended. */
+  forgetSubmits(sessionId?: string): void {
+    for (const key of this.#submits) {
+      if (sessionId === undefined || key.startsWith(scopedRequestId(sessionId, ''))) this.#submits.delete(key);
+    }
   }
 
   get(cdpRequestId: string, sessionId?: string): string | undefined {
@@ -411,6 +435,11 @@ export class BrowserNetworkLedger {
 
   recentInflight(now = Date.now(), maxAgeMs = 15_000): BrowserNetworkRequest[] {
     return [...this.#inflight.values()].filter((request) => now - request.startedAt < maxAgeMs);
+  }
+
+  /** Whether the page is sending a form, by navigation or by script. */
+  submitting(): boolean {
+    return this.recentInflight().some((request) => submits(request.resourceType, request.method));
   }
 
   get pendingCount(): number {

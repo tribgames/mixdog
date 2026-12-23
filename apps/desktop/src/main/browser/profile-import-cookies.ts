@@ -8,6 +8,7 @@ import {
   type BrowserCookie,
   type BrowserCookieJar,
   type BrowserCookieSetDetails,
+  type CookieScope,
 } from './cookie-jar';
 import { cookieKey, cookieMark, cookieSite, ownSignInGuard } from './profile-import-own-cookies';
 
@@ -223,6 +224,14 @@ function storableCookie(
 
 const sourceRow = ({ storedDomain, ...cookie }: StorableCookie) => ({ ...cookie, domain: storedDomain });
 
+const cookieScope = ({ domain, path, secure, partitionKey }: ReturnType<typeof sourceRow>): CookieScope => ({
+  domain,
+  hostOnly: !domain.startsWith('.'),
+  path,
+  secure,
+  partitionKey,
+});
+
 /** The sites whose cookies change here from now on. The import's own writes are
  *  reported too, known by Chrome's value: a page storing that same value changes
  *  nothing either. */
@@ -264,7 +273,8 @@ export function importBrowserCookies(
   backup: (cookies: BrowserCookie[]) => Promise<void>,
   sourceFailures?: NativeCookieImportFailures,
   stillSelected?: undefined,
-  marks?: Set<string>
+  marks?: Set<string>,
+  brought?: CookieScope[]
 ): Promise<CookieImportOutcome>;
 export function importBrowserCookies(
   partition: { cookies: BrowserCookieJar },
@@ -272,21 +282,25 @@ export function importBrowserCookies(
   backup: (cookies: BrowserCookie[]) => Promise<void>,
   sourceFailures: NativeCookieImportFailures,
   stillSelected: () => boolean,
-  marks?: Set<string>
+  marks?: Set<string>,
+  brought?: CookieScope[]
 ): Promise<CookieImportOutcome | undefined>;
 /** Preserve host-only identity, including Chromium's mandatory __Host- rules.
  * With a source lease (an automatic import), only write while selected, leave
  * every sign-in made here alone, before the run (ownSignInGuard) or during it
  * (watchChangedSites), and never run legacy cleanup: an existing domain cookie
  * may have been restored deliberately. `marks` (the cookies here that an import
- * wrote) is brought up to date in place. */
+ * wrote) is brought up to date in place; `brought` gains where each stored
+ * cookie is sent, however the import ends: for an automatic import only one
+ * that was new or had another value. */
 export async function importBrowserCookies(
   partition: { cookies: BrowserCookieJar },
   cookies: BrowserImportCookie[],
   backup: (cookies: BrowserCookie[]) => Promise<void>,
   sourceFailures?: NativeCookieImportFailures,
   stillSelected?: () => boolean,
-  marks: Set<string> = new Set()
+  marks: Set<string> = new Set(),
+  brought: CookieScope[] = []
 ): Promise<CookieImportOutcome | undefined> {
   const skipped: CookieImportOutcome['skipped'] = {
     encoding: sourceFailures?.invalidEncoding ?? 0,
@@ -308,7 +322,8 @@ export async function importBrowserCookies(
     if (stillSelected && !stillSelected()) return undefined;
     const held = new Set(existing.map(cookieMark));
     for (const mark of marks) if (!held.has(mark)) marks.delete(mark);
-    const existingKeys = new Set(existing.map(cookieKey));
+    const values = new Map(existing.map((cookie) => [cookieKey(cookie), cookie.value]));
+    const existingKeys = new Set(values.keys());
     const sourceKeys = new Set(storable.map((cookie) => cookieKey(sourceRow(cookie))));
     const keepsOwn = stillSelected ? ownSignInGuard(existing, storable.map(sourceRow), marks) : () => false;
     let imported = 0;
@@ -338,6 +353,7 @@ export async function importBrowserCookies(
         asked = true;
         await partition.cookies.set(details);
         marks.add(cookieMark(row));
+        if (!stillSelected || values.get(cookieKey(row)) !== row.value) brought.push(cookieScope(row));
         imported += 1;
       } catch (error) {
         // Raw Chromium errors may contain cookie values; report only counts.
