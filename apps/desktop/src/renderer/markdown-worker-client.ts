@@ -198,15 +198,61 @@ export function parseSettledMarkdownAstNow(text: string, maxUtf16Units: number):
   return parsedOnPage(value);
 }
 
-/** A settled block's AST for a row its transcript's entry shows: the cached tree, or a main-thread parse of any length
- *  outside the frame's allowance (the rows the entry shows bound it). Null when the main-thread parser cannot parse
- *  `text` (not loaded, its math plugins not loaded yet, or it threw on this text). */
+/** A settled block's AST for a row its transcript's entry shows: the cached tree, or a main-thread parse outside the
+ *  frame's allowance (the rows the entry shows bound it). Null only when the main-thread parser cannot parse `text`:
+ *  not loaded, its math plugins not loaded yet, or it threw on this text. */
 export function parseEntryMarkdownAstNow(text: string): MarkdownAstRoot | null {
   const value = String(text ?? '');
   const cached = readCachedStreamingMarkdownAst(value);
   if (cached) return cached;
   if (!value || !canSyncParseMarkdown(value)) return null;
   return parsedOnPage(value);
+}
+
+/** Whether a reply an entry shows is left to the parser worker: longer than a frame parses, with the worker up and no
+ *  other long text running on it. */
+export function entryParseLeavesPage(text: string): boolean {
+  const short = SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS;
+  return text.length > short && workerHost.reaches(text, short);
+}
+
+/** How long an entry waits for the worker to parse `units` of text before the page parses it: four times what the page
+ *  takes (1.25 ms per 1024 units, above), so a busy or silent worker costs the entry a bounded share of that parse. */
+export function entryParseWaitMs(units: number): number {
+  return (4 * 1.25 * units) / 1024;
+}
+
+/** The page's parse of a reply whose entry waited for the worker long enough. It always ends: a parser, or math, not
+ *  loaded yet is waited for, and a text the page cannot parse is plain text. */
+export async function parseLateEntryMarkdownAst(text: string): Promise<MarkdownAstRoot> {
+  const now = parseEntryMarkdownAstNow(text);
+  if (now) return now;
+  try {
+    const module = await loadRendererParser();
+    if (containsMarkdownMath(text)) await module.loadMarkdownMathSupport();
+  } catch {
+    // Parsed with what did load, below.
+  }
+  return parseEntryMarkdownAstNow(text) ?? rendererParser?.(text) ?? plainMarkdownAst(text);
+}
+
+/** The intent to open a session: the parser worker is up by the time its rows need it. */
+export function warmMarkdownWorker(): void {
+  ensureVisibilityListener();
+  syncWorkerIdlePolicy();
+  workerHost.warm();
+}
+
+/** The replies a session about to open shows first, in that order, parsed off the main thread ahead of its rows. The
+ *  first is sent at once ('high'), so the worker parses it while the page mounts the rows. */
+export function prepareMarkdownAsts(texts: readonly string[]): void {
+  if (!workerHost.available) return;
+  let priority: MarkdownParsePriority = 'high';
+  for (const text of texts) {
+    if (!text || text.length > AST_CACHE_MAX_ENTRY_CHARACTERS || astCache.peek(text)) continue;
+    void parseStreamingMarkdownAst(text, true, priority);
+    priority = 'normal';
+  }
 }
 
 /** The page's parse of `text`, kept as any parse is; a parse of it still queued for the worker takes it instead of

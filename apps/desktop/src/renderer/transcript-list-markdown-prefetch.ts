@@ -9,7 +9,7 @@ const PREFETCH_ROWS = 12;
 
 /** The exact text a settled reply's row parses (transcript-row's
  *  MarkdownResponse renders a settled reply as the parse of `item.text`). */
-function settledReplyText(row: TranscriptRowModel | undefined): string {
+export function settledReplyText(row: TranscriptRowModel | undefined): string {
   if (row?._tag !== 'AssistantPart') return '';
   const item = row.item;
   if (item.kind !== 'assistant' || item.streaming) return '';

@@ -93,7 +93,7 @@ import {
 } from './ComposerFooter';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useOneLineOverflow } from './composer-card-layout';
-import { ComposerTray, useEasedHeight } from './ComposerTray';
+import { ComposerTray, EASED_BOX_STYLE, useEasedHeight } from './ComposerTray';
 import { useSurfaceActive } from './surface-activity';
 import { useNativeImagePaste } from './native-image-paste';
 import { CapabilityIcon } from './CapabilityIcon';
@@ -955,7 +955,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const onTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
     sampleKeystrokePaint(composerPaintSamplePending);
-    if (typedInput((event.nativeEvent as InputEvent).inputType)) followTyping();
+    const { inputType, isComposing } = event.nativeEvent as InputEvent;
+    if (typedInput(inputType)) followTyping(!isComposing && !inputType.includes('Composition'));
     const value = event.currentTarget.value;
     draftRef.current = value;
     setDraft(value);
@@ -1219,7 +1220,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               </button>
             </span>
           )}
-          <div className="composer-text-field">
+          <div className="composer-text-field" style={EASED_BOX_STYLE}>
             {skillHighlight.layer}
             {/* Claude desktop's ghost: the textarea keeps the caret at the start, the guess reads under it on one line. */}
             {suggestion.text && (

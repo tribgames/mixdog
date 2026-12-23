@@ -8,7 +8,10 @@ import { type MathScan, scanMarkdownMath } from './markdown-math-detect';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import {
   canSyncParseMarkdown,
+  entryParseLeavesPage,
+  entryParseWaitMs,
   parseEntryMarkdownAstNow,
+  parseLateEntryMarkdownAst,
   parseSettledMarkdownAstNow,
   parseStreamingMarkdownAst,
   preloadMarkdownMath,
@@ -21,6 +24,7 @@ import { MarkdownDocumentView } from './MarkdownDocumentView';
 import { isMobileRemoteSurface } from './mobile-surface';
 import { CopyControl } from './transcript-primitives';
 import { noteStreamCommit } from './transcript-stream-metrics';
+import { bodyPendingInView } from './use-transcript-reveal';
 
 const EMPTY_AST: MarkdownAstRoot = { type: 'root', children: [] };
 
@@ -30,10 +34,14 @@ export { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode };
  *  that `ended` here parses synchronously up to SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS
  *  so short replies finish in the same commit; longer replies keep their
  *  streamed render while resolving off-thread. A row in view at its transcript's
- *  entry parses whole, whatever its length. */
+ *  entry parses whole in the commit too, unless it is long and the worker is
+ *  free for it: the entry stays hidden until that parse lands (entryParseWaitMs
+ *  bounds it). */
 function wholeParse(text: string, ended: boolean, offscreen: MarkdownParseOffscreenMode): MarkdownAstRoot | null {
   if (!text) return EMPTY_AST;
-  if (offscreen === 'entry') return parseEntryMarkdownAstNow(text);
+  if (offscreen === 'entry') {
+    return entryParseLeavesPage(text) ? readCachedStreamingMarkdownAst(text) : parseEntryMarkdownAstNow(text);
+  }
   if (!ended) {
     if (offscreen) return readCachedStreamingMarkdownAst(text);
     return parseSettledMarkdownAstNow(text, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS);
@@ -42,6 +50,28 @@ function wholeParse(text: string, ended: boolean, offscreen: MarkdownParseOffscr
   if (cached) return cached;
   if (text.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS) return null;
   return canSyncParseMarkdown(text) ? (syncMarkdownParser()?.(text) ?? null) : null;
+}
+
+/** A reply waiting for its parse in the transcript `viewport`. */
+interface WaitingReply {
+  readonly viewport: HTMLElement | null;
+  readonly text: string;
+  /** The page parses it `wait` ms from now if its transcript's entry still waits for it then. */
+  bound(wait: number): void;
+}
+
+const waitingReplies = new Set<WaitingReply>();
+
+const entering = (viewport: HTMLElement | null) => viewport?.style.visibility === 'hidden';
+
+/** A reply that held the entry of `viewport` no longer waits. The list looks for the next one only as its own layout
+ *  moves (TranscriptList.tsx `takeEntryRows`), so those still waiting there get the same bound here, for as much text as
+ *  the worker has to parse for all of them. */
+function boundWaitingReplies(viewport: HTMLElement | null): void {
+  if (!entering(viewport)) return;
+  const waiting = [...waitingReplies].filter((reply) => reply.viewport === viewport);
+  const wait = entryParseWaitMs(waiting.reduce((units, reply) => units + reply.text.length, 0));
+  for (const reply of waiting) reply.bound(wait);
 }
 
 /** A reply is Live while it streams and Finished after: Finished shows the
@@ -146,8 +176,8 @@ export const MarkdownResponse = memo(function MarkdownResponse({
   } else {
     const root =
       preparsedRoot ??
-      wholeParse(text, Boolean(state.live), offscreen) ??
-      (ended.current?.text === text ? ended.current.root : null);
+      (ended.current?.text === text ? ended.current.root : null) ??
+      wholeParse(text, Boolean(state.live), offscreen);
     if (root) {
       // Built from what shows, so what the parse keeps keeps its elements;
       // then nothing of the live reply is kept.
@@ -169,15 +199,43 @@ export const MarkdownResponse = memo(function MarkdownResponse({
   useEffect(() => {
     if (!awaitingWhole) return;
     let current = true;
-    const priority = offscreen === true ? 'normal' : 'high';
-    // Every parse ends, settled or failed: either way the reply stops waiting and shows what the parse gave.
-    void parseStreamingMarkdownAst(text, true, priority).then((root) => {
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const land = (root: MarkdownAstRoot) => {
       if (!current) return;
+      current = false;
+      clearTimeout(late);
       ended.current = { text, root };
       landed();
-    });
+    };
+    const priority = offscreen === true ? 'normal' : 'high';
+    // Every parse ends, settled or failed: either way the reply stops waiting and shows what the parse gave.
+    void parseStreamingMarkdownAst(text, true, priority).then(land);
+    let holdsEntry = offscreen === 'entry';
+    const viewport = markdownRef.current?.closest<HTMLElement>('.transcript') ?? null;
+    const waiting: WaitingReply = {
+      viewport,
+      text,
+      bound(wait) {
+        late ??= setTimeout(() => {
+          late = undefined;
+          // Out of view, or its transcript shown meanwhile, it waits for the worker as any row does.
+          const row = markdownRef.current?.closest<HTMLElement>('.transcript-virtual-row');
+          if (viewport && row && entering(viewport)) {
+            // Still hidden with nothing in view to parse, it waits for the rows below (use-conversation-timeline.ts
+            // `readerPlaced`).
+            holdsEntry ||= bodyPendingInView(viewport, row, !bodyPendingInView(viewport, viewport));
+          }
+          if (holdsEntry) void parseLateEntryMarkdownAst(text).then(land);
+        }, wait);
+      },
+    };
+    waitingReplies.add(waiting);
+    if (holdsEntry) waiting.bound(entryParseWaitMs(text.length));
     return () => {
       current = false;
+      clearTimeout(late);
+      waitingReplies.delete(waiting);
+      if (holdsEntry) boundWaitingReplies(viewport);
     };
   }, [awaitingWhole, offscreen, text]);
 

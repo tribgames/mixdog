@@ -441,12 +441,13 @@ export function owedLetters(text) {
   return owedCache.get(owed);
 }
 
-/** A live reply driven by hand: its parses off the render wait in `pending` until a test answers them, in any order.
+/** A live reply driven by hand: its parses off the render wait in `pending` until a test answers them, in any order
+ *  (`kind`: of a completed `block`, or of the `open` one).
  *  `onParse` runs inside each main-thread parse; `shape`: what each parse gives, of its tree. */
 export function heldLiveDocument(onParse = () => {}, shape = (root) => root) {
   const pending = [];
   const parsedNow = [];
-  const hold = (text) => new Promise((resolve) => pending.push({ text, resolve }));
+  const hold = (kind) => (text) => new Promise((resolve) => pending.push({ kind, text, resolve }));
   const sync = () => {
     const parse = syncMarkdownParser();
     return (
@@ -458,7 +459,7 @@ export function heldLiveDocument(onParse = () => {}, shape = (root) => root) {
       })
     );
   };
-  const doc = new LiveMarkdownDocument(() => {}, { block: hold, open: hold, sync });
+  const doc = new LiveMarkdownDocument(() => {}, { block: hold('block'), open: hold('open'), sync });
   const answer = async (entry) => {
     pending.splice(pending.indexOf(entry), 1);
     entry.resolve(shape(parseMarkdownToHast(entry.text)));

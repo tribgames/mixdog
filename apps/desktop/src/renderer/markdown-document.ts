@@ -16,7 +16,7 @@ import {
   resolveStreamingMarkdownChunks,
 } from './streaming-markdown';
 import { LOCAL_IMAGE_TAG } from './markdown-plugins';
-import { windowsPathEnd } from './markdown-windows-path';
+import { maskWindowsPaths, windowsPathEnd } from './markdown-windows-path';
 import { noteStreamSyncParse, noteStreamWorkerParse } from './transcript-stream-metrics';
 
 export type MarkdownAstChild = MarkdownAstRoot['children'][number];
@@ -221,7 +221,12 @@ function lastPathOf(node: MarkdownAstChild, step: (tag: string, parent: string) 
   for (let current = node; ; ) {
     const children = current.children ?? [];
     let at = children.length - 1;
-    while (at > 0 && isBlankText(children[at])) at -= 1;
+    // A row's cells without a place fill it up to its table's head: its text ends in the cell before them.
+    while (
+      at > 0 &&
+      (isBlankText(children[at]) || (children[at].tagName === 'td' && children[at].offset === undefined))
+    )
+      at -= 1;
     const last = children[at];
     if (last?.type !== 'element' || !step(String(last.tagName), String(current.tagName))) return path;
     path.push({ node: last, at });
@@ -507,20 +512,63 @@ type Range = readonly [number, number];
 
 /** What part of a rendering shows, as I2 compares it: where in the reply its characters outside code blocks sit (white
  *  space with them: whether Markdown keeps that is not compared), each code block, by where it starts, and its
- *  pictures, rules and task boxes, by kind and where they (or the element they sit in) start. */
+ *  pictures, rules and task boxes, by kind and where they (or the element they sit in) start. `formats`:
+ *  each element but a paragraph, by its tag and where it starts, with where its text sits and the character it starts
+ *  on. `written`: the characters shown as written, apart from `prose`: no parse placed them, so the elements they
+ *  stand in are not theirs. */
 interface Shown {
   readonly prose: Range[];
+  readonly written: Range[];
+  readonly formats: Map<string, Range[]>;
   readonly code: Map<number, MarkdownAstChild>;
   readonly objects: Map<string, number>;
 }
 
 const OBJECTS = new Set(['img', 'hr', 'input', LOCAL_IMAGE_TAG]);
 
-const showsNothing = (): Shown => ({ prose: [], code: new Map(), objects: new Map() });
+const showsNothing = (): Shown => ({
+  prose: [],
+  written: [],
+  formats: new Map(),
+  code: new Map(),
+  objects: new Map(),
+});
 
-/** Adds what `node` shows to `into`: its offsets count from `base`, and `place` is where the element it sits in starts.
- *  Text no parse placed (a plugin's) is not compared, nor a code block without a place. */
-function collect(into: Shown, node: MarkdownAstChild, base: number, place: number): void {
+function addFormat(into: Shown, format: string, range: Range): void {
+  const ranges = into.formats.get(format);
+  if (ranges) ranges.push(range);
+  else into.formats.set(format, [range]);
+}
+
+/** `within`, the formats `node` sits in (at `place`), and `node` itself when a reader sees it as one. */
+const formatsIn = (
+  within: readonly string[],
+  node: MarkdownAstChild,
+  base: number,
+  place: number
+): readonly string[] =>
+  node.tagName === 'p' || node.tagName === 'span'
+    ? within
+    : [...within, `${node.tagName}${node.offset === undefined ? `>${place}` : `@${base + node.offset}`}`];
+
+/** Adds what `node` shows to `into`: its offsets count from `base`, `place` is where the element it sits in starts, and
+ *  `within` the formats it sits in (null: it shows as written). Text no parse placed (a plugin's) is not compared, nor a
+ *  code block without a place. */
+function collect(
+  into: Shown,
+  node: MarkdownAstChild,
+  base: number,
+  place: number,
+  within: readonly string[] | null = []
+): void {
+  const show = (range: Range) => {
+    if (!within) {
+      into.written.push(range);
+      return;
+    }
+    into.prose.push(range);
+    for (const format of within) addFormat(into, format, range);
+  };
   if (node.type === 'text') {
     if (node.offset === undefined) return;
     const length = String(node.value ?? '').length;
@@ -529,7 +577,7 @@ function collect(into: Shown, node: MarkdownAstChild, base: number, place: numbe
     let at = base + node.offset;
     for (let jump = 0; index < length; jump += 2) {
       const until = jump < jumps.length ? jumps[jump] : length;
-      if (until > index) into.prose.push([at, at + until - index]);
+      if (until > index) show([at, at + until - index]);
       if (jump >= jumps.length) break;
       index = until;
       at = base + jumps[jump + 1];
@@ -546,7 +594,11 @@ function collect(into: Shown, node: MarkdownAstChild, base: number, place: numbe
     if (node.offset !== undefined) into.code.set(own, node);
     return;
   }
-  for (const child of node.children ?? []) collect(into, child, base, own);
+  const inner = within && !isSourceRun(node) ? formatsIn(within, node, base, place) : null;
+  if (inner && inner !== within && node.offset !== undefined) {
+    addFormat(into, inner[inner.length - 1], [own, own + 1]);
+  }
+  for (const child of node.children ?? []) collect(into, child, base, own, inner);
 }
 
 /** Whether `node` shows any text. */
@@ -567,14 +619,21 @@ function changed(before: readonly MarkdownUnit[], after: readonly MarkdownUnit[]
   const gone = showsNothing();
   const come = showsNothing();
   let codeKept = true;
-  const pair = (was: MarkdownAstChild, is: MarkdownAstChild, base: number, place: number): void => {
+  const pair = (
+    was: MarkdownAstChild,
+    is: MarkdownAstChild,
+    base: number,
+    place: number,
+    within: readonly string[] = []
+  ): void => {
     if (was === is) return;
     const same = was.type === is.type && was.tagName === is.tagName && was.offset === is.offset;
     if (same && was.type === 'text' && was.value === is.value && String(was.jumps) === String(is.jumps)) return;
-    if (!same || was.type !== 'element' || OBJECTS.has(String(was.tagName))) {
-      if (same && was.type === 'element') return;
-      collect(gone, was, base, place);
-      collect(come, is, base, place);
+    const written = isSourceRun(was) || isSourceRun(is);
+    if (!same || written || was.type !== 'element' || OBJECTS.has(String(was.tagName))) {
+      if (same && !written && was.type === 'element') return;
+      collect(gone, was, base, place, within);
+      collect(come, is, base, place, within);
       return;
     }
     const own = was.offset === undefined ? place : base + was.offset;
@@ -590,10 +649,11 @@ function changed(before: readonly MarkdownUnit[], after: readonly MarkdownUnit[]
     }
     const children = was.children ?? [];
     const nextChildren = is.children ?? [];
+    const inner = formatsIn(within, is, base, place);
     for (let index = 0; index < Math.max(children.length, nextChildren.length); index += 1) {
-      if (index >= nextChildren.length) collect(gone, children[index], base, own);
-      else if (index >= children.length) collect(come, nextChildren[index], base, own);
-      else pair(children[index], nextChildren[index], base, own);
+      if (index >= nextChildren.length) collect(gone, children[index], base, own, inner);
+      else if (index >= children.length) collect(come, nextChildren[index], base, own, inner);
+      else pair(children[index], nextChildren[index], base, own, inner);
     }
   };
   for (let index = 0; index < Math.max(before.length, after.length); index += 1) {
@@ -611,7 +671,7 @@ function changed(before: readonly MarkdownUnit[], after: readonly MarkdownUnit[]
 /** Adds what `unit` shows to `into`: text waiting for its parse shows where it stands. */
 function collectUnit(into: Shown, unit: MarkdownUnit): void {
   if (unit.node) collect(into, unit.node, unit.base, unit.from);
-  else into.prose.push([unit.from, unit.from + (unit.text ?? '').length]);
+  else into.written.push([unit.from, unit.from + (unit.text ?? '').length]);
 }
 
 /** `ranges` in order, those that touch or overlap joined. */
@@ -626,6 +686,24 @@ function merged(ranges: Range[]): Range[] {
   return out;
 }
 
+/** Whether some part of `ranges` outside `cover`, each merged, `counts`. */
+function uncovered(
+  ranges: readonly Range[],
+  cover: readonly Range[],
+  counts: (from: number, to: number) => boolean
+): boolean {
+  let next = 0;
+  for (const [from, to] of ranges) {
+    for (let at = from; at < to; ) {
+      while (next < cover.length && cover[next][1] <= at) next += 1;
+      const until = Math.min(to, cover[next]?.[0] ?? to);
+      if (counts(at, until)) return true;
+      at = Math.max(until, Math.min(to, cover[next]?.[1] ?? to));
+    }
+  }
+  return false;
+}
+
 /** I2, the one rule for replacing what shows of a block with another rendering of it. `after` replaces `before` only
  *  if it shows again every character `before` showed (outside code at its place in the reply, in a code block as the
  *  start of that block's text), and every picture, rule and task box. Characters may leave the screen only where
@@ -633,7 +711,10 @@ function merged(ranges: Range[]): Range[] {
  *  is now, read as one piece from the block's start, agrees with; what that parse does not show there is syntax of the
  *  reply's own Markdown (or white space it lays out). A parse of a piece of the block, or of older text, never stands
  *  for that: what it leaves out may be the reply's text. `reads`: the reply's code block reads (grownOn). `extra`: more
- *  of the reply's text that showed, apart from `before`'s rows. White space may go anywhere. */
+ *  of the reply's text that showed, apart from `before`'s rows. White space may go anywhere. Without
+ *  `whole`, what `before` showed formatted shows with the same formats in `after`: only a parse of the block's own text
+ *  can say it is not. What `before` showed as written no parse had placed: `after`, whose parses read the text up to
+ *  `read`, may leave out there what those parses do. */
 function keeps(
   before: readonly MarkdownUnit[],
   after: readonly MarkdownUnit[],
@@ -641,7 +722,8 @@ function keeps(
   text: string,
   textStart: number,
   reads: FenceReads,
-  extra: readonly Range[] = []
+  extra: readonly Range[] = [],
+  read: ReadUpTo | null = null
 ): boolean {
   const { gone, come, codeKept } = changed(before, after, reads);
   if (!codeKept) return false;
@@ -651,31 +733,31 @@ function keeps(
     if (!next || !textOf(next).startsWith(textOf(pre))) return false;
   }
   for (const [key, count] of gone.objects) if ((come.objects.get(key) ?? 0) < count) return false;
-  const showing = merged(come.prose);
-  let next = 0;
-  for (const [from, to] of merged([...gone.prose, ...extra])) {
-    // The parts of [from, to) nothing in `after` shows.
-    for (let at = from; at < to; ) {
-      while (next < showing.length && showing[next][1] <= at) next += 1;
-      const cover = showing[next];
-      if (cover && cover[0] <= at) {
-        at = cover[1];
-        continue;
-      }
-      const until = Math.min(to, cover ? cover[0] : to);
-      const left = whole ? [at, Math.min(until, whole[0])] : [at, until];
-      const right = whole ? [Math.max(at, whole[1]), until] : [until, until];
-      for (const [x, y] of [left, right]) {
-        if (
-          x < y &&
-          (x < textStart || y > textStart + text.length || text.slice(x - textStart, y - textStart).trim())
-        ) {
-          return false;
-        }
-      }
-      at = until;
+  const placed = (at: number, until: number) =>
+    at < until && Boolean(text.slice(Math.max(0, at - textStart), until - textStart).trim());
+  if (!whole) {
+    for (const [format, ranges] of gone.formats) {
+      if (uncovered(merged(ranges), merged(come.formats.get(format) ?? []), placed)) return false;
     }
   }
+  const textEnd = textStart + text.length;
+  const stays = (from: number, to: number) =>
+    from < to && (from < textStart || to > textEnd || Boolean(text.slice(from - textStart, to - textStart).trim()));
+  const showing = [...come.prose, ...come.written];
+  const owed = (from: number, to: number) =>
+    whole ? stays(from, Math.min(to, whole[0])) || stays(Math.max(from, whole[1]), to) : stays(from, to);
+  if (uncovered(merged([...gone.prose, ...extra]), merged(showing), owed)) return false;
+  // The lines a code block goes on with after its parse show in it.
+  for (const [at, pre] of come.code) {
+    const lines = reads.get(codeOf(pre) ?? pre);
+    if (lines) showing.push([at, lines.scanned]);
+  }
+  const owedWritten = (from: number, to: number) => {
+    if (whole || !read) return owed(from, to);
+    const last = text.slice(Math.max(from, read.lines) - textStart, Math.min(to, read.end) - textStart);
+    return /[\p{L}\p{N}[\]()]/u.test(last) || stays(Math.max(from, read.end), to);
+  };
+  if (uncovered(merged(gone.written), merged(showing), owedWritten)) return false;
   return true;
 }
 
@@ -683,7 +765,7 @@ function keeps(
 function shownFrom(rows: readonly MarkdownUnit[], extra: readonly Range[], from: number): Range[] {
   const shown = showsNothing();
   for (const unit of rows) collectUnit(shown, unit);
-  return merged([...shown.prose, ...extra])
+  return merged([...shown.prose, ...shown.written, ...extra])
     .filter(([, to]) => to > from)
     .map(([start, to]) => [Math.max(start, from), to] as const);
 }
@@ -973,13 +1055,28 @@ interface Floor {
 
 const NO_FLOOR: Floor = { rows: [], extra: [], through: 0, ahead: '' };
 
+/** How far into the reply the parses of a rendering read, and up to where what they leave out is syntax whatever comes
+ *  after: a last line that may turn out no definition, or no link, still shows its letters and brackets. */
+interface ReadUpTo {
+  readonly end: number;
+  readonly lines: number;
+}
+
+/** What parses of `text` (at `start` in the reply) up to `end` read, healing having added `ahead` to it there. */
+function readUpTo(text: string, start: number, end: number, ahead: string): ReadUpTo {
+  const line = lineStartIn(text, end - start);
+  const open = ahead.includes(')') || /\[[^\]]*\]:/.test(text.slice(line, end - start));
+  return { end, lines: open ? start + line : end };
+}
+
 /** A rendering of the open block (as Floor tells), with the part of the reply's text a parse of the block's text as it
- *  is now, from its start, read (`whole`; null: no such parse shows). */
+ *  is now, from its start, read (`whole`; null: no such parse shows), else how far its parses read (`read`). */
 interface TailRendering {
   readonly rows: readonly MarkdownUnit[];
   readonly through: number;
   readonly ahead: string;
   readonly whole: Range | null;
+  readonly read?: ReadUpTo;
 }
 
 interface RestParse {
@@ -988,11 +1085,44 @@ interface RestParse {
   readonly ahead: string;
 }
 
-/** Where in the reply `floor` accounts for the text of the block at `start`, `text`, up to. */
-function accountedThrough(floor: Floor, start: number, text: string): number {
-  let matched = 0;
-  while (matched < floor.ahead.length && text[floor.through - start + matched] === floor.ahead[matched]) matched += 1;
-  return floor.through + matched;
+/** What a link has after its `(`: a destination, a title and the `)` closing it. Read off text its Windows paths are
+ *  masked in. */
+const LINK_REST =
+  /\s*(?:<(?:[^<>\n\\]|\\.)*>|(?:[^\s()<\\]|\\.|\((?:[^\s()\\]|\\.)*\))(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))*)?(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/y;
+
+/** Whether the parenthesis opened before `from` of `text` closes in it. */
+function parenthesisCloses(text: string, from: number): boolean {
+  let depth = 1;
+  for (let at = from; at < text.length; at += 1) {
+    if (text[at] === '\\') at += 1;
+    else if (text[at] === '(') depth += 1;
+    else if (text[at] === ')' && --depth === 0) return true;
+  }
+  return false;
+}
+
+/** Where in the reply `floor` accounts for the text of the block at `start`, `text`, up to, and the closers healing
+ *  added that are still to come. The destination of a link healing closed is the link's: it shows with the parse that
+ *  reads it, not as written after the link. Parentheses no link closes with are the reply's text. */
+function accountedFor(floor: Floor, start: number, text: string): { through: number; ahead: string } {
+  let { through, ahead } = floor;
+  for (;;) {
+    let matched = 0;
+    while (matched < ahead.length && text[through - start + matched] === ahead[matched]) matched += 1;
+    through += matched;
+    ahead = ahead.slice(matched);
+    if (!ahead.startsWith(')') || through >= start + text.length) return { through, ahead };
+    const open = text.lastIndexOf('](', through - start);
+    if (open < 0) return { through, ahead };
+    const masked = maskWindowsPaths(text);
+    LINK_REST.lastIndex = open + 2;
+    if (!LINK_REST.test(masked)) {
+      return parenthesisCloses(masked, open + 2) ? { through: start + open + 1, ahead: '' } : { through, ahead };
+    }
+    if (LINK_REST.lastIndex <= through - start) return { through, ahead };
+    through = start + LINK_REST.lastIndex;
+    ahead = ahead.slice(1);
+  }
 }
 
 /** The last time a live reply's text was replaced rather than grown: `count` replacements so far, the last from `from`
@@ -1253,7 +1383,7 @@ export class LiveMarkdownDocument {
       const first = next;
       while (next < floor.rows.length && floor.rows[next].from < end) next += 1;
       const rows = floor.rows.slice(first, next);
-      const through = Math.min(accountedThrough(floor, start, blockText), end);
+      const through = Math.min(accountedFor(floor, start, blockText).through, end);
       let units = rows.length > 0 ? extended(rows, start, blockText, through, this.reads) : null;
       if (root) {
         const parsed = holdingUnits(rows, unitsOf(root, start, start, end));
@@ -1398,15 +1528,17 @@ export class LiveMarkdownDocument {
     // parsed row's slot.
     const parsedSlots = new Set(floor.rows.filter((unit) => unit.node).map((unit) => unit.slotKey ?? unit.key));
     const waits = next.rows.some((unit) => !unit.node && parsedSlots.has(unit.slotKey ?? unit.key));
-    if (!waits && keeps(floor.rows, next.rows, next.whole, this.tailText, this.tailStart, this.reads, floor.extra)) {
+    const { tailText: text, tailStart: start, reads } = this;
+    if (!waits && keeps(floor.rows, next.rows, next.whole, text, start, reads, floor.extra, next.read)) {
       this.floor = { rows: next.rows, extra: [], through: next.through, ahead: next.ahead };
       return next.rows;
     }
-    const through = accountedThrough(floor, this.tailStart, this.tailText);
-    const rows = extended(floor.rows, this.tailStart, this.tailText, through, this.reads);
     const end = this.tailStart + this.tailText.length;
-    const ahead = through === end ? floor.ahead.slice(through - floor.through) : '';
-    this.floor = { rows, extra: floor.extra, through: end, ahead };
+    const { through, ahead } = accountedFor(floor, this.tailStart, this.tailText);
+    // A link's destination still arriving waits, as in a parse.
+    if (through < end && ahead.startsWith(')')) return floor.rows;
+    const rows = extended(floor.rows, this.tailStart, this.tailText, through, this.reads);
+    this.floor = { rows, extra: floor.extra, through: end, ahead: through === end ? ahead : '' };
     return rows;
   }
 
@@ -1452,7 +1584,14 @@ export class LiveMarkdownDocument {
     const read = this.restAhead;
     const last = read && !this.tailText.slice(read.end - this.tailStart).trim() ? read : null;
     // A parse of older text, run on by parses of pieces of the block: none of them can say what is syntax.
-    const rendering = { rows, through: last?.through ?? end, ahead: last?.ahead ?? '', whole: null };
+    const reached = read && read.through > covered ? read : { through: covered, ahead };
+    const rendering = {
+      rows,
+      through: last?.through ?? end,
+      ahead: last?.ahead ?? '',
+      whole: null,
+      read: readUpTo(this.tailText, this.tailStart, reached.through, reached.ahead),
+    };
     this.tailRest = { units: this.tailUnits, text: this.tailText, rendering };
     return rendering;
   }

@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
+import { prepareMarkdownAsts, warmMarkdownWorker } from './markdown-worker-client';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
+import { settledReplyText } from './transcript-list-markdown-prefetch';
 import { transcriptRowHeightStore } from './transcript-row-estimates';
 import { projectSettledTranscriptRows, type TranscriptRowModel } from './transcript-rows';
 import { readTranscriptVirtualSnapshot, TRANSCRIPT_VIRTUAL_OVERSCAN } from './transcript-virtual-cache';
@@ -41,7 +43,9 @@ function prepareSessionRows(sessionId: string): void {
     turnKeys,
     failedTurns: new Set(lane.failedTurnKeys || []),
   });
-  for (const row of rowsMountedAtEnd(sessionId, rows)) {
+  const mounted = rowsMountedAtEnd(sessionId, rows);
+  prepareMarkdownAsts(mounted.map(settledReplyText));
+  for (const row of mounted) {
     if ((row._tag === 'AssistantPart' || row._tag === 'Error') && row.turnChanges) {
       prefetchTurnChanges(sessionId, row.turnChanges.checkpointId, row.turnChanges.boundary);
     }
@@ -87,6 +91,7 @@ export function prepareSessionOpen(sessionId: string): Promise<boolean> {
     return active.read;
   }
   if (intent) endIntent(intent);
+  warmMarkdownWorker();
   const visibleActivation = usesVisibleSessionActivation();
   // On core-direct visible activation, skip non-positioned preview reads that positioned
   // thread/resume immediately discards, and only subscribe for uncached lane delivery once

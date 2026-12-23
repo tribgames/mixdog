@@ -322,6 +322,11 @@ function tableCells(line) {
   return cells.length;
 }
 
+// A delimiter row with as many cells as the line it follows makes a table of the two.
+function formsTable(line, delimiter) {
+  return DELIMITER_ROW.test(delimiter) && hasCellPipe(line) && tableCells(delimiter) === tableCells(line);
+}
+
 function trimPendingTableHead(text) {
   let offset = 0;
   for (const blank of text.matchAll(/\n[ \t]*\r?\n/g)) offset = blank.index + blank[0].length;
@@ -333,8 +338,9 @@ function trimPendingTableHead(text) {
   if (last >= 1 && !lines[last].trim()) last -= 1;
   let head = last;
   if (last >= 1 && PARTIAL_DELIMITER_ROW.test(lines[last]) && hasCellPipe(lines[last - 1])) {
-    const delimiter = lines[last];
-    if (DELIMITER_ROW.test(delimiter) && tableCells(delimiter) === tableCells(lines[last - 1])) return text;
+    if (formsTable(lines[last - 1], lines[last])) return text;
+    // The start of a table's first row reads as a delimiter row under its delimiter row.
+    if (last >= 2 && formsTable(lines[last - 2], lines[last - 1])) return text;
     head = last - 1;
   }
   if (!(PIPE_ROW.test(lines[head]) || hasCellPipe(lines[head]))) return text;

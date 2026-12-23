@@ -61,6 +61,13 @@ export class MarkdownWorkerHost {
     return this.worker !== null;
   }
 
+  /** Whether the worker, up, is idle, on `text` already, or on a text of at most `short` units: it gets to `text` soon. */
+  reaches(text: string, short: number): boolean {
+    if (!this.worker) return false;
+    for (const running of this.pending.values()) return running.text === text || running.text.length <= short;
+    return true;
+  }
+
   parse(text: string, priority: MarkdownParsePriority = 'high'): Promise<MarkdownAstRoot> {
     this.clearIdleTimer();
     return new Promise((resolve, reject) => {
@@ -75,6 +82,17 @@ export class MarkdownWorkerHost {
         this.pump();
       }
     });
+  }
+
+  /** Starts the worker ahead of its first request; unused, it ends on the idle timeout as after any parse. */
+  warm(): void {
+    if (this.worker || this.failure || this.queued.length > 0) return;
+    try {
+      this.getWorker();
+    } catch {
+      return;
+    }
+    this.armIdleTimer();
   }
 
   /** Raises the priority of a queued request matching `text` (no-op if already in flight). */
