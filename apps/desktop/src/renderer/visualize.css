@@ -80,6 +80,11 @@
 .visualize-bodies > .visualize-body[data-kept="resting"] {
   transform: translateX(-200%);
 }
+/* An inline frame has the app's own origin: Chromium runs its animations out of the clip too, each step a frame of the
+   app's window. In this process it is drawn again in the frame that shows it, so it need not wait to rest. */
+.visualize-bodies > .visualize-body[data-kept] .visualize-zoom-layer:has(> iframe[data-visualize-inline]) {
+  content-visibility: hidden;
+}
 /* Too narrow for side by side: panes stack and split the height. */
 .visualize-body.is-stacked {
   flex-direction: column;
