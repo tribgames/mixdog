@@ -1,63 +1,10 @@
-// A remote page runs in an opaque-origin frame (page-fetch-bridge.ts) that takes Ctrl+wheel and Ctrl/Cmd + = / − / 0 for itself; the parent never sees them, so an injected script relays them.
+// A remote page runs in an opaque-origin frame (page-fetch-bridge.ts), as a moving picture does (VisualizeInline.tsx): the
+// zoom gestures made in it come as the messages of the script in it (frame-zoom-script.ts).
+import { FRAME_ZOOM_REQUEST, frameZoomBridgeScript } from '../shared/frame-zoom-script';
 import { withHeadScript } from '../shared/sandbox-storage-shim';
 import { pinchGeometry } from './touch-zoom';
 import { framePointInWindow } from './visualize-zoom';
-import { dispatchZoomAt, dispatchZoomKey, type ZoomKey } from './zoom-target';
-
-export const FRAME_ZOOM_REQUEST = 'mixdog-page-zoom';
-
-/** The in-page half (plain ES5, no `</script`). */
-export function frameZoomBridgeScript(): string {
-  return `(function () {
-  var parentWindow = window.parent;
-  if (!parentWindow || parentWindow === window) return;
-  function send(message) {
-    message.type = ${JSON.stringify(FRAME_ZOOM_REQUEST)};
-    parentWindow.postMessage(message, '*');
-  }
-  window.addEventListener('wheel', function (event) {
-    if (event.defaultPrevented || !event.ctrlKey) return;
-    event.preventDefault();
-    send({ zoom: event.deltaY > 0 ? 'out' : 'in', x: event.clientX, y: event.clientY, deltaY: event.deltaY, deltaMode: event.deltaMode });
-  }, { passive: false });
-  window.addEventListener('keydown', function (event) {
-    if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey)) return;
-    var key = event.key;
-    var zoom = key === '=' || key === '+' ? 'in' : key === '-' || key === '_' ? 'out' : key === '0' ? 'reset' : '';
-    if (!zoom) return;
-    event.preventDefault();
-    send({ zoom: zoom });
-  });
-  function fingers(phase, touches) {
-    var a = touches[0], b = touches[1];
-    send({ zoom: 'in', pinch: phase, x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, x1: a.clientX, y1: a.clientY, x2: b.clientX, y2: b.clientY });
-  }
-  // A page that turned off pinch-zoom where the fingers are (touch-action, as
-  // a 3D canvas's orbit controls do) handles the pinch itself.
-  function pagePinches(node) {
-    for (; node && node.nodeType === 1; node = node.parentNode) {
-      var action = getComputedStyle(node).getPropertyValue('touch-action');
-      if (action && action !== 'auto' && action !== 'manipulation' && action.indexOf('pinch-zoom') < 0) return true;
-    }
-    return false;
-  }
-  var owned = false;
-  // Two fingers down (or one lifted of three) starts a pinch from where they are.
-  function reset(event) {
-    if (event.touches.length !== 2) return;
-    owned = pagePinches(event.touches[0].target) || pagePinches(event.touches[1].target);
-    if (!owned) fingers('start', event.touches);
-  }
-  window.addEventListener('touchstart', reset, { passive: true });
-  window.addEventListener('touchend', reset, { passive: true });
-  window.addEventListener('touchcancel', reset, { passive: true });
-  window.addEventListener('touchmove', function (event) {
-    if (owned || event.defaultPrevented || event.touches.length !== 2) return;
-    event.preventDefault();
-    fingers('move', event.touches);
-  }, { passive: false });
-})();`;
-}
+import { dispatchZoomAt, dispatchZoomKey, type ZoomKey, type ZoomPoint } from './zoom-target';
 
 /** `html` with the bridge in its head. */
 export function withFrameZoomBridge(html: string): string {
@@ -67,26 +14,47 @@ export function withFrameZoomBridge(html: string): string {
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const isZoomKey = (value: unknown): value is ZoomKey => value === 'in' || value === 'out' || value === 'reset';
 
+/** The spread and midpoint of the two fingers a message gives as `keys`; null when it gives no such places. */
+function fingersOf(
+  data: Record<string, unknown>,
+  keys: readonly [string, string, string, string],
+  toWindow: Parameters<typeof pinchGeometry>[0] = (point) => point
+): ReturnType<typeof pinchGeometry> | null {
+  const places = keys.map((key) => data[key]);
+  if (!places.every(finite)) return null;
+  const [x1, y1, x2, y2] = places;
+  const fingers = pinchGeometry(toWindow, { clientX: x1, clientY: y1 }, { clientX: x2, clientY: y2 });
+  return fingers.spread > 0 ? fingers : null;
+}
+
 /** Applies `frame`'s relayed zoom gestures. A wheel's place is in the frame's
  *  own pixels; the panel may draw the frame scaled (its zoom), so the place is
  *  mapped through the frame's drawn size. Returns the cleanup. */
 export function serveFrameZoom(frame: HTMLIFrameElement): () => void {
-  // The pinch in progress: the fingers' last spread, in window px.
-  let spread = 0;
+  /** The pinch in progress: the fingers' last spread on the screen, and which place of the window the screen's `middle` is,
+   *  `scale` window px a screen px. A frame in a process of its own places its touches by a drawn size some frames old, so
+   *  once the pinch has zoomed the panel only the screen's places hold. */
+  let pinch: { spread: number; middle: ZoomPoint; at: ZoomPoint; scale: number } | null = null;
   const onPinch = (data: Record<string, unknown>): void => {
-    const { x1, y1, x2, y2 } = data;
-    if (!finite(x1) || !finite(y1) || !finite(x2) || !finite(y2)) return;
-    const next = pinchGeometry(
-      (point) => framePointInWindow(frame, point),
-      { clientX: x1, clientY: y1 },
-      { clientX: x2, clientY: y2 }
-    );
-    const ratio = data.pinch === 'move' && spread > 0 && next.spread > 0 ? next.spread / spread : 1;
-    spread = next.spread;
-    // A step is a bounded factor: a page cannot zoom by more per message.
-    if (Math.abs(ratio - 1) > 0.002 && ratio > 0.5 && ratio < 2) {
-      dispatchZoomAt(ratio > 1 ? 'in' : 'out', next.at, undefined, ratio);
+    const screen = fingersOf(data, ['sx1', 'sy1', 'sx2', 'sy2']);
+    if (data.pinch === 'start' || !pinch) {
+      const shown = fingersOf(data, ['x1', 'y1', 'x2', 'y2'], (point) => framePointInWindow(frame, point));
+      pinch =
+        screen && shown
+          ? { spread: screen.spread, middle: screen.at, at: shown.at, scale: shown.spread / screen.spread }
+          : null;
+      return;
     }
+    if (!screen) return;
+    const ratio = screen.spread / pinch.spread;
+    // Slower than a step (touch-zoom.ts): it waits for the next ones and adds up.
+    if (Math.abs(ratio - 1) <= 0.002) return;
+    pinch.spread = screen.spread;
+    // A step is a bounded factor: a page cannot zoom by more per message.
+    if (ratio <= 0.5 || ratio >= 2) return;
+    const { middle, at, scale } = pinch;
+    const place = { x: at.x + (screen.at.x - middle.x) * scale, y: at.y + (screen.at.y - middle.y) * scale };
+    dispatchZoomAt(ratio > 1 ? 'in' : 'out', place, undefined, ratio);
   };
   const onMessage = (event: MessageEvent): void => {
     const target = frame.contentWindow;

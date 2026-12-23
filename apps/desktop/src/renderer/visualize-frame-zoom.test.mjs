@@ -2,12 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import {
-  FRAME_ZOOM_REQUEST,
-  frameZoomBridgeScript,
-  serveFrameZoom,
-  withFrameZoomBridge,
-} from './visualize-frame-zoom.ts';
+import { FRAME_ZOOM_REQUEST, frameZoomBridgeScript } from '../shared/frame-zoom-script.ts';
+import { serveFrameZoom, withFrameZoomBridge } from './visualize-frame-zoom.ts';
 import { registerZoomTarget } from './zoom-target.ts';
 
 // A real parent document with a real iframe window: the bridge script runs in
@@ -122,7 +118,14 @@ test('a two-finger pinch inside a remote frame zooms the panel; one finger stays
   try {
     const touch = (type, points) => {
       const event = new inner.Event(type, { cancelable: true, bubbles: true });
-      Object.defineProperty(event, 'touches', { value: points.map(([clientX, clientY]) => ({ clientX, clientY })) });
+      const { left, top, width, height } = frame.getBoundingClientRect();
+      const touches = points.map(([clientX, clientY]) => ({
+        clientX,
+        clientY,
+        screenX: left + (clientX * width) / 400,
+        screenY: top + (clientY * height) / 300,
+      }));
+      Object.defineProperty(event, 'touches', { value: touches });
       inner.dispatchEvent(event);
       return event;
     };
@@ -156,6 +159,54 @@ test('a two-finger pinch inside a remote frame zooms the panel; one finger stays
     assert.deepEqual(received, [], 'fingers at rest on screen');
     touch('touchend', [[135, 20]]);
     assert.equal(touch('touchmove', [[135, 90]]).defaultPrevented, false, 'one finger again scrolls');
+  } finally {
+    done();
+  }
+});
+
+test('a frame that learns late how large the pinch has drawn it zooms by the fingers alone', () => {
+  const { frame, received, deliver, done } = remotePage();
+  try {
+    const pinch = (phase, [x1, x2], [sx1, sx2]) => {
+      const places = { x1, y1: 20, x2, y2: 20, sx1, sy1: 80, sx2, sy2: 80 };
+      deliver({ type: FRAME_ZOOM_REQUEST, zoom: 'in', pinch: phase, ...places });
+    };
+    pinch('start', [10, 110], [120, 320]);
+    pinch('move', [-15, 135], [70, 370]);
+    assert.deepEqual(received.splice(0), [['in', { x: 220, y: 80 }, undefined, 1.5]]);
+    frame.getBoundingClientRect = () => ({ left: -10, top: 40, width: 1200, height: 900 });
+    // The fingers rest, then move on, placed in the frame as if it were still as large as before.
+    pinch('move', [-15, 135], [70, 370]);
+    assert.deepEqual(received, []);
+    pinch('move', [-30, 150], [40, 400]);
+    assert.deepEqual(received, [['in', { x: 220, y: 80 }, undefined, 1.2]]);
+  } finally {
+    done();
+  }
+});
+
+test('a pinch slower than one step a message adds up, about the place between the fingers', () => {
+  const { received, deliver, done } = remotePage();
+  try {
+    // The frame's own places stay as they were: they come late. The fingers' middle walks 30px right on the screen.
+    const pinch = (phase, spread, middle) => {
+      const screen = { sx1: middle - spread / 2, sy1: 80, sx2: middle + spread / 2, sy2: 80 };
+      deliver({ type: FRAME_ZOOM_REQUEST, zoom: 'in', pinch: phase, x1: 10, y1: 20, x2: 110, y2: 20, ...screen });
+    };
+    pinch('start', 200, 220);
+    for (let step = 1; step <= 300; step += 1) pinch('move', 200 * 1.001 ** step, 220 + step / 10);
+    const zoomed = received.reduce((total, [, , , ratio]) => total * ratio, 1);
+    assert.ok(Math.abs(zoomed / 1.001 ** 300 - 1) <= 0.002, `zoomed ${zoomed} for ${1.001 ** 300}`);
+    const { x, y } = received.at(-1)[1];
+    assert.ok(Math.abs(x - 250) <= 0.5 && y === 80, `about ${x}, ${y}`);
+    received.length = 0;
+    pinch('move', 2000, 250);
+    pinch('move', 2200, 250);
+    assert.deepEqual(
+      received.map(([input, , , ratio]) => [input, Math.round(ratio * 100) / 100]),
+      [['in', 1.1]],
+      'a jump is no step, and the pinch goes on from it'
+    );
   } finally {
     done();
   }

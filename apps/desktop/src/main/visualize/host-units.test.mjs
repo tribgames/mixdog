@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 
+import { framePinchScript } from '../../shared/frame-zoom-script.ts';
+import { MOVING_PICTURE_FRAME, SMIL_START_SCRIPT } from '../../shared/moving-picture.ts';
 import { waitUntil } from '../bounded-wait.mjs';
 import { failedRequestLine, pageReadyScript } from './export-render.ts';
 import { exportTabBytes } from './host-export-path.ts';
@@ -303,6 +305,40 @@ test('zoom gestures inside a pane frame are forwarded to the renderer, once per 
   contents.focusedFrame = viewerPane;
   assert.equal(press(key('0')), false);
   assert.equal(sent.length, 0);
+});
+
+test('a moving picture gets the relay of its pinches and the start of its SMIL when it loads; a page’s frame of its name does not', async () => {
+  const ran = [];
+  const name = `${MOVING_PICTURE_FRAME}1`;
+  const document = { querySelectorAll: () => [{ name: '' }, { name }] };
+  const app = {
+    url: 'http://127.0.0.1:1/',
+    name: '',
+    parent: null,
+    executeJavaScript: async (script) => vm.runInNewContext(script, { document }),
+  };
+  const page = { url: 'http://127.0.0.1:1/tok/index.html', name, parent: app, executeJavaScript: async () => [name] };
+  const loaded = (frame) =>
+    preparePaneFrame(
+      { isDestroyed: () => false, executeJavaScript: async (script) => void ran.push(script), ...frame },
+      { isPaneFrame: () => false, marksForFrame: () => [] }
+    );
+  const picture = { url: 'about:srcdoc', name, parent: app };
+  for (const [what, frame] of Object.entries({
+    'another picture of the app': { ...picture, name: '' },
+    'a page that took the name': { url: page.url, name, parent: app },
+    'a page that took such a name and went to about:srcdoc': { ...picture, name: `${MOVING_PICTURE_FRAME}2` },
+    'a frame in a page, from elsewhere': { ...picture, url: 'https://bank.example/', parent: page },
+    'a srcdoc frame in a page': { ...picture, parent: page },
+    'the app itself': { ...picture, parent: null },
+  })) {
+    await loaded(frame);
+    assert.deepEqual(ran, [], what);
+  }
+  await loaded(picture);
+  assert.deepEqual(ran, [`${framePinchScript()}\n${SMIL_START_SCRIPT}`]);
+  // The wheel and the keys reach the main process itself (watchVisualizeZoomInput): relayed too, they would zoom twice.
+  assert.ok(ran[0].includes('touchmove') && !/wheel|keydown/.test(ran[0]));
 });
 
 test('a loaded pane page gets the app scrollbar as a layered constructed sheet; other frames get nothing', async () => {

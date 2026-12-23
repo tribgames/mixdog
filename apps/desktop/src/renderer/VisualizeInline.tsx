@@ -1,19 +1,41 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { MOVING_PICTURE_FRAME, SMIL_START_SCRIPT } from '../shared/moving-picture';
+import { withHeadScript } from '../shared/sandbox-storage-shim';
 import type { VisualizePaneView } from '../shared/visualize';
 import { t } from './i18n';
+import { loadSandboxedPage } from './sandboxed-page-preview';
 import {
   buildInlineDocument,
   INLINE_FRAME_SANDBOX,
+  inlineMarkupMoves,
   inlineThemeFromDocument,
+  MOVING_FRAME_SANDBOX,
   renderInlineContent,
 } from './visualize-inline';
 import { watchTouchZoom } from './touch-zoom';
+import { serveFrameZoom, withFrameZoomBridge } from './visualize-frame-zoom';
+import { enforceVisualizeFrameCap } from './visualize-live-frames';
 import { framePointInWindow } from './visualize-zoom';
 import { dispatchZoomAt } from './zoom-target';
 import { emptyStateHost } from './empty-state-host';
 
-type InlineState = { status: 'loading' } | { status: 'ready'; doc: string } | { status: 'error'; error: string };
+type InlineState =
+  | { status: 'loading' }
+  | { status: 'ready'; doc: string; apart: boolean }
+  | { status: 'error'; error: string };
+
+/** Present only on a paired remote client. */
+const isRemoteClient = () => Boolean(window.mixdogDesktop?.visualizePaneSource);
+
+/** Whether a frame without the app's origin gets a process of its own here. Chromium's do, the app's window included; an
+ *  Android WebView has one process for all its frames, and no other engine says. */
+function framesRunApart(): boolean {
+  if (!isRemoteClient()) return true;
+  const { userAgentData } = navigator as Navigator & { userAgentData?: { brands?: Array<{ brand: string }> } };
+  const brands = userAgentData?.brands?.map(({ brand }) => brand) ?? [];
+  return brands.includes('Chromium') && !brands.includes('Android WebView');
+}
 
 export function InlinePaneContent({
   pane,
@@ -38,8 +60,11 @@ export function InlinePaneContent({
     void renderInlineContent(content, theme).then((result) => {
       if (!alive) return;
       if (result.ok) {
-        setState({ status: 'ready', doc: buildInlineDocument(result.html, theme) });
-        onRendered?.();
+        const apart =
+          (content.kind === 'svg' || content.kind === 'html') && inlineMarkupMoves(result.html) && framesRunApart();
+        setState({ status: 'ready', doc: buildInlineDocument(result.html, theme), apart });
+        // A frame apart paints later than this window does: it tells once it has loaded.
+        if (!apart) onRendered?.();
       } else {
         setState({ status: 'error', error: result.error });
         onRendered?.(result.error);
@@ -49,6 +74,9 @@ export function InlinePaneContent({
       alive = false;
     };
   }, [kind, source]);
+  // The frame comes with the drawn content, after its tab was counted.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a drawn frame is the trigger
+  useLayoutEffect(enforceVisualizeFrameCap, [state]);
   if (!content)
     return (
       <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
@@ -71,6 +99,8 @@ export function InlinePaneContent({
       </div>
     );
   }
+  if (state.apart)
+    return <MovingPicture key={state.doc} doc={state.doc} title={pane.label} onLoaded={() => onRendered?.()} />;
   return (
     <iframe
       // A new render is a new frame: changing a loaded frame's srcdoc pushes
@@ -83,6 +113,42 @@ export function InlinePaneContent({
       srcDoc={state.doc}
       data-visualize-inline={content.kind}
       onLoad={(event) => watchInlinePinch(event.currentTarget)}
+    />
+  );
+}
+
+function MovingPicture({ doc, title, onLoaded }: { doc: string; title: string; onLoaded(): void }) {
+  const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+  const loaded = useRef(false);
+  const remote = isRemoteClient();
+  const [name] = useState(() => (remote ? undefined : `${MOVING_PICTURE_FRAME}${crypto.randomUUID()}`));
+  useEffect(() => {
+    if (!frame) return undefined;
+    const unserve = serveFrameZoom(frame);
+    // On the desktop the main process puts the app's scripts into the loaded frame (host-pane-frame.ts). The relay's app
+    // page lets no script into a srcdoc, so there the frame loads as a remote page's does, with the scripts in its head.
+    const unload = remote
+      ? loadSandboxedPage(frame, withHeadScript(withFrameZoomBridge(doc), SMIL_START_SCRIPT))
+      : undefined;
+    return () => {
+      unload?.();
+      unserve();
+    };
+  }, [frame, remote, doc]);
+  return (
+    <iframe
+      ref={setFrame}
+      name={name}
+      title={title}
+      sandbox={MOVING_FRAME_SANDBOX}
+      referrerPolicy="no-referrer"
+      allow="fullscreen"
+      srcDoc={remote ? undefined : doc}
+      onLoad={() => {
+        if (loaded.current) return;
+        loaded.current = true;
+        onLoaded();
+      }}
     />
   );
 }

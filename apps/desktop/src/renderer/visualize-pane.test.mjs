@@ -1284,6 +1284,75 @@ test('a static pane draws a new revision unseen, also once it went: the host wai
   assert.deepEqual(await drawn(3), ['r0', 'r1', 'r2']);
 });
 
+test('a picture that moves is drawn in a frame without the app’s origin, a still one and Markdown in the window', async (t) => {
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  t.after(() => delete globalThis.getComputedStyle);
+  const reports = [];
+  t.mock.method(window.mixdogDesktop, 'visualizeCommand', async (command) => {
+    if (command.action === 'render') reports.push(command.renderId);
+  });
+  const root = await mount();
+  t.after(() => act(async () => root.unmount()));
+  const show = async (renderId, kind, source) => {
+    const pane = { kind: 'inline', label: renderId, target: renderId, url: '', renderId, inline: { kind, source } };
+    await act(async () => putTab({ id: renderId, label: renderId, revision: 0, panes: [pane] }));
+    const frame = () => document.querySelector(`iframe[title="${renderId}"]`);
+    while (!frame()) await act(() => new Promise((resolve) => setImmediate(resolve)));
+    return frame();
+  };
+  const motion = '<style>@keyframes a{to{opacity:0}}*{animation:a 1s infinite}</style>';
+
+  const still = await show('still', 'svg', '<svg><path d="M0 0H9"/></svg>');
+  assert.equal(still.getAttribute('sandbox'), 'allow-same-origin');
+  assert.ok(still.hasAttribute('data-visualize-inline'));
+  assert.deepEqual(reports, ['still']);
+
+  const moving = await show('moving', 'svg', `<svg>${motion}<path d="M0 0H9"/></svg>`);
+  assert.equal(moving.getAttribute('sandbox'), 'allow-scripts');
+  // Its rest is the pages' one: hidden like a frame of this window, it would come back blank.
+  assert.equal(moving.hasAttribute('data-visualize-inline'), false);
+  assert.match(moving.getAttribute('srcdoc'), /default-src 'none'/);
+  await act(async () => moving.dispatchEvent(new window.Event('load')));
+  await act(async () => moving.dispatchEvent(new window.Event('load')));
+  assert.deepEqual(reports, ['still', 'moving'], 'one report, however often the frame loads');
+
+  const prose = await show('prose', 'markdown', `${motion}\n\n# Title`);
+  assert.equal(prose.getAttribute('sandbox'), 'allow-same-origin', 'Markdown stays where it is');
+});
+
+test('pictures drawn after their tab came up count toward the frames kept alive', async (t) => {
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  t.after(() => delete globalThis.getComputedStyle);
+  t.mock.method(window.mixdogDesktop, 'visualizeCommand', async () => {});
+  const root = await mount();
+  t.after(() => act(async () => root.unmount()));
+  const motion = '<style>@keyframes a{to{opacity:0}}*{animation:a 1s infinite}</style>';
+  for (const [kind, style] of [
+    ['moving', motion],
+    ['still', ''],
+  ]) {
+    const tabs = [1, 2, 3].map((n) => ({
+      id: `${kind}${n}`,
+      label: `${kind}${n}`,
+      revision: 0,
+      panes: ['a', 'b'].map((side) => {
+        const label = `${kind}${n}${side}`;
+        const inline = { kind: 'svg', source: `<svg>${style}<text>${label}</text></svg>` };
+        return { kind: 'inline', label, target: label, url: '', renderId: label, inline };
+      }),
+    }));
+    const frames = () => [...document.querySelectorAll('.visualize-body iframe')].map(({ title }) => title);
+    for (const { id: active } of tabs) {
+      await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
+      while (!frames().includes(`${active}a`) || !frames().includes(`${active}b`))
+        await act(() => new Promise((resolve) => setImmediate(resolve)));
+      assert.ok(frames().length <= 4, `${active}: ${frames()}`);
+    }
+    const latest = ['2a', '2b', '3a', '3b'].map((name) => kind + name);
+    assert.deepEqual(frames(), latest, 'the longest unseen went');
+  }
+});
+
 test('a file-change update marks a background tab with a dot and does not switch to it', async () => {
   const two = (n) => ({
     sessionId: 's1',

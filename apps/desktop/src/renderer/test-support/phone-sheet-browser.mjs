@@ -26,8 +26,15 @@ const noLazyChunks = {
 
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** `relay`: the shell is served from a relay origin that answers /preview-frame. */
-export async function openPhone(t, harness, name, { relay = false } = {}) {
+/** Chrome as people run it: Puppeteer turns off the process a frame without an origin has of its own. */
+async function launchIsolatingFrames(options) {
+  const defaults = await puppeteer.defaultArgs(options);
+  const disabled = defaults.filter((flag) => flag.startsWith('--disable-features=') && /IsolateSandbox/.test(flag));
+  return launchPuppeteerBrowser(puppeteer, { ...options, ignoreDefaultArgs: disabled });
+}
+
+/** `relay`: the shell is served from a relay origin that answers /preview-frame. `isolateFrames` holds for the whole test file. */
+export async function openPhone(t, harness, name, { relay = false, isolateFrames = false } = {}) {
   const resolveDir = fileURLToPath(new URL('..', import.meta.url));
   const assets = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' };
   const [bundle, styles] = await Promise.all([
@@ -58,7 +65,8 @@ export async function openPhone(t, harness, name, { relay = false } = {}) {
     }),
   ]);
   const css = [styles, bundle].flatMap((result) => result.outputFiles.filter((file) => file.path.endsWith('.css')));
-  const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
+  const launch = isolateFrames ? launchIsolatingFrames : (options) => launchPuppeteerBrowser(puppeteer, options);
+  const page = await freshPage(t, { launch });
   await page.emulate({
     userAgent:
       'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',

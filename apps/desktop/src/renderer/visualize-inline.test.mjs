@@ -10,6 +10,8 @@ import {
   fitDiagram,
   INLINE_FRAME_CSP,
   INLINE_FRAME_SANDBOX,
+  inlineMarkupMoves,
+  MOVING_FRAME_SANDBOX,
   renderInlineContent,
   useInlinePurifier,
 } from './visualize-inline.ts';
@@ -37,6 +39,8 @@ const light = {
 test('the frame is fully sandboxed under a no-network, no-script CSP', () => {
   // No allow-scripts (nothing runs); the app's origin only so the app can hear a pinch on it.
   assert.equal(INLINE_FRAME_SANDBOX, 'allow-same-origin');
+  // Never both: a frame that may run the app's relay has no origin to reach the app from.
+  assert.equal(MOVING_FRAME_SANDBOX, 'allow-scripts');
   assert.equal(INLINE_FRAME_CSP, "default-src 'none'; style-src 'unsafe-inline'; img-src data:");
   const doc = buildInlineDocument('<p>hi</p>', dark);
   assert.ok(doc.includes(`<meta http-equiv="Content-Security-Policy" content="${INLINE_FRAME_CSP}">`));
@@ -114,6 +118,37 @@ test('SVG is sanitized: scripts, handlers and external links are removed', async
   assert.match(result.html, /href="#sec"/);
   const notSvg = await renderInlineContent({ kind: 'svg', source: '<div>x</div>' }, dark);
   assert.equal(notSvg.ok, false);
+});
+
+test('a picture moves by its keyframes, SMIL or an image that holds either, as they stand after sanitizing', async () => {
+  const moves = async (kind, source) => {
+    const result = await renderInlineContent({ kind, source }, dark);
+    assert.equal(result.ok, true, result.error);
+    return inlineMarkupMoves(result.html);
+  };
+  const svg = (inner) => `<svg xmlns="http://www.w3.org/2000/svg">${inner}<circle r="4"/></svg>`;
+  const spin = '<style>@keyframes spin{to{rotate:1turn}}circle{animation:spin 1s linear infinite}</style>';
+  const turn = '<animateTransform attributeName="transform" type="rotate" values="0;360" dur="1s"/>';
+  const image = (inner) => svg(inner).replaceAll('"', "'");
+  for (const [name, kind, source] of [
+    ['keyframes', 'svg', svg(spin)],
+    ['prefixed keyframes', 'svg', svg(spin.replace('@keyframes', '@-webkit-keyframes'))],
+    ['SMIL', 'svg', svg(`<g>${turn}</g>`)],
+    ['keyframes of a sketch', 'html', `${spin}<p>x</p>`],
+    ['an SVG image', 'html', `<img src="data:image/svg+xml;base64,${btoa(svg('<animate/>'))}">`],
+    ['an escaped SVG image', 'html', `<img src="data:image/svg+xml,${encodeURIComponent(svg(spin))}">`],
+    ['a bare SVG image', 'html', `<img src="data:image/svg+xml,${image('<set/>')}">`],
+  ])
+    assert.equal(await moves(kind, source), true, name);
+  for (const [name, kind, source] of [
+    ['still', 'svg', svg('')],
+    ['a transition', 'svg', svg('<style>circle{transition:r 1s}circle:hover{r:9px}</style>')],
+    ['animation taken out', 'svg', svg('<animate attributeName="r" to="9" dur="1s"/><set attributeName="r" to="9"/>')],
+    ['a still SVG image', 'html', `<img src="data:image/svg+xml;base64,${btoa(svg(''))}">`],
+    ['a GIF', 'html', '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">'],
+    ['prose', 'html', '<p>settings of an animated set</p>'],
+  ])
+    assert.equal(await moves(kind, source), false, name);
 });
 
 test('HTML and Markdown render without scripts or off-page links', async () => {

@@ -1,5 +1,7 @@
 import type { WebFrameMain } from 'electron';
 
+import { framePinchScript } from '../../shared/frame-zoom-script';
+import { MOVING_PICTURE_FRAME, SMIL_START_SCRIPT } from '../../shared/moving-picture';
 import { visualizeOverlayScript } from './overlay-script';
 
 /** A cascade layer: any unlayered rule of the page beats a layered one
@@ -34,9 +36,24 @@ type PaneFrameSource = {
   marksForFrame(url: string): Array<{ selector: string; label: string }>;
 };
 
-/** A frame of the main window loaded: when it is a pane page, style its
- *  scrollbars and redraw the tab's marks (the overlay lives on the page's window). */
+const APP_FRAME_NAMES = `[...document.querySelectorAll('iframe')].map((frame) => frame.name)`;
+
+/** Whether the app made `frame` for a moving picture: a srcdoc frame right in its window whose name its own document gave
+ *  out. Nothing less will do: a page can take any name, and by going to about:srcdoc its frame gets that address too. */
+async function isMovingPicture(frame: WebFrameMain): Promise<boolean> {
+  const app = frame.parent;
+  if (!app || app.parent || frame.url !== 'about:srcdoc' || !frame.name.startsWith(MOVING_PICTURE_FRAME)) return false;
+  const names: unknown = await app.executeJavaScript(APP_FRAME_NAMES).catch(() => []);
+  return Array.isArray(names) && !frame.isDestroyed() && names.includes(frame.name);
+}
+
+/** A frame of the main window loaded: a moving picture gets the app's own two scripts (its policy runs none), the relay of
+ *  its pinches and the start of its SMIL; a pane page gets its scrollbars styled and the tab's marks redrawn (the overlay
+ *  lives on the page's window). */
 export async function preparePaneFrame(frame: WebFrameMain, source: PaneFrameSource): Promise<void> {
+  if (frame.isDestroyed()) return;
+  if (await isMovingPicture(frame))
+    await frame.executeJavaScript(`${framePinchScript()}\n${SMIL_START_SCRIPT}`).catch(() => undefined);
   if (frame.isDestroyed() || !source.isPaneFrame(frame.url)) return;
   const marks = source.marksForFrame(frame.url);
   await Promise.all([

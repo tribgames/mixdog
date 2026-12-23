@@ -1351,6 +1351,39 @@ test('a remote inline pane files its render report with the id the host issued i
   }
 });
 
+test('a moving picture of a paired device goes to the relay’s preview frame only where frames have processes of their own', async (t) => {
+  t.after(() => delete navigator.userAgentData);
+  const source = '<svg><style>@keyframes a{to{opacity:0}}*{animation:a 1s infinite}</style><path d="M0 0H9"/></svg>';
+  const cases = [
+    ['Chrome', ['Chromium', 'Google Chrome'], true],
+    ['the phone app', ['Chromium', 'Android WebView'], false],
+    ['Safari', null, false],
+  ];
+  for (const [browser, names, apart] of cases) {
+    const userAgentData = names && { brands: names.map((brand) => ({ brand })) };
+    Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: userAgentData ?? undefined });
+    putTab({
+      id: `moving ${browser}`,
+      label: 'flow',
+      revision: 0,
+      panes: [{ kind: 'inline', label: 'flow', target: 'flow', url: '', inline: { kind: 'svg', source } }],
+    });
+    const root = await mount();
+    try {
+      const frame = () => document.querySelector('.visualize-pane iframe');
+      while (!frame()) await act(() => new Promise((resolve) => setImmediate(resolve)));
+      const { src, srcdoc } = frame();
+      assert.deepEqual(
+        [src, frame().getAttribute('sandbox'), srcdoc.includes('@keyframes')],
+        apart ? ['https://relay.test/preview-frame', 'allow-scripts', false] : ['', 'allow-same-origin', true],
+        browser
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
+});
+
 test('a hidden kept remote live image revokes its blob URL when missing, does not refetch across return and switch-away, and reloads on recovery', async () => {
   const originalSource = remote.source;
   const originalRevoke = URL.revokeObjectURL;

@@ -2,6 +2,10 @@ import type { VisualizeInlineContent } from '../shared/visualize';
 
 export const INLINE_FRAME_SANDBOX = 'allow-same-origin';
 
+/** A moving picture's frame: no origin, so Chromium draws it in a process of its own and its frames cost the app's window
+ *  none. Its document still runs no script (INLINE_FRAME_CSP), only the app's own: the zoom relay and the SMIL start. */
+export const MOVING_FRAME_SANDBOX = 'allow-scripts';
+
 /** The frame document's CSP: no network, scripts, forms or frames. */
 export const INLINE_FRAME_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 
@@ -74,6 +78,23 @@ export function buildInlineDocument(body: string, theme: InlineTheme): string {
     `blockquote{margin-left:0;padding-left:12px;border-left:3px solid var(--mx-border);color:var(--mx-text-muted)}` +
     `</style></head><body>${body}</body></html>`
   );
+}
+
+const MOTION = /(?:@|%40)(?:-webkit-)?keyframes\b|(?:<|&lt;|%3c)(?:animate|set\b)/i;
+const BASE64_SVG = /data:image\/svg\+xml[^,"')]*;base64,([\w+/=]+)/gi;
+
+/** Whether sanitized `html` moves by itself: keyframes, SMIL, or an SVG image that holds either. A transition alone does not
+ *  (without scripts only the pointer starts one), nor does a GIF, WebP or APNG cost the page a frame: the compositor steps it. */
+export function inlineMarkupMoves(html: string): boolean {
+  if (MOTION.test(html)) return true;
+  for (const [, data] of html.matchAll(BASE64_SVG)) {
+    try {
+      if (MOTION.test(atob(data))) return true;
+    } catch {
+      // Not base64: no image either.
+    }
+  }
+  return false;
 }
 
 export type InlineRender = { ok: true; html: string } | { ok: false; error: string };
