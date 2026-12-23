@@ -15,7 +15,6 @@ import {
 } from './MarkdownLink';
 import { PromptNav } from './prompt-nav';
 import { ReplySelectionMenu } from './ReplySelectionMenu';
-import { TranscriptDevicesContext, TranscriptViewerDeviceContext } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
 import { useScrollProgress } from './scroll-progress';
 import { TranscriptList } from './TranscriptList';
@@ -88,8 +87,6 @@ function TranscriptRowContexts({
   sessionId,
   openFile,
   openFolder,
-  multiDevice,
-  viewerDevice,
   turnChangesSurface,
   rows,
   children,
@@ -98,8 +95,6 @@ function TranscriptRowContexts({
   sessionId: string;
   openFile?: OpenFile;
   openFolder?: OpenFolder;
-  multiDevice: boolean;
-  viewerDevice: string | null;
   turnChangesSurface: TurnChangesSurface | null;
   /** The transcript's rows: a turn's changes card reads its turn's own records from them. */
   rows: readonly TranscriptRowModel[];
@@ -123,19 +118,15 @@ function TranscriptRowContexts({
         <MarkdownMentionNamesContext.Provider value={mentionNames}>
           <MarkdownOpenFileContext.Provider value={openFile ?? null}>
             <MarkdownOpenFolderContext.Provider value={openFolder ?? null}>
-              <TranscriptDevicesContext.Provider value={multiDevice}>
-                <TranscriptViewerDeviceContext.Provider value={viewerDevice}>
-                  <TurnChangesContext.Provider value={turnChangesSurface}>
-                    <TurnRowsContext.Provider value={rowsOf}>
-                      <TrailingTurnKeyContext.Provider value={trailingTurnKey}>
-                        <TurnCardsWithheldContext.Provider value={withheldCards}>
-                          <TurnCardsDrawnContext.Provider value={drawnCards}>{children}</TurnCardsDrawnContext.Provider>
-                        </TurnCardsWithheldContext.Provider>
-                      </TrailingTurnKeyContext.Provider>
-                    </TurnRowsContext.Provider>
-                  </TurnChangesContext.Provider>
-                </TranscriptViewerDeviceContext.Provider>
-              </TranscriptDevicesContext.Provider>
+              <TurnChangesContext.Provider value={turnChangesSurface}>
+                <TurnRowsContext.Provider value={rowsOf}>
+                  <TrailingTurnKeyContext.Provider value={trailingTurnKey}>
+                    <TurnCardsWithheldContext.Provider value={withheldCards}>
+                      <TurnCardsDrawnContext.Provider value={drawnCards}>{children}</TurnCardsDrawnContext.Provider>
+                    </TurnCardsWithheldContext.Provider>
+                  </TrailingTurnKeyContext.Provider>
+                </TurnRowsContext.Provider>
+              </TurnChangesContext.Provider>
             </MarkdownOpenFolderContext.Provider>
           </MarkdownOpenFileContext.Provider>
         </MarkdownMentionNamesContext.Provider>
@@ -195,8 +186,6 @@ export function ConversationTranscript({
   pendingPromptCount,
   visibleWarmPaintHandoff,
   project,
-  multiDevice,
-  viewerDevice,
   renderRow,
   itemCount,
   cover,
@@ -240,8 +229,6 @@ export function ConversationTranscript({
   pendingPromptCount: number;
   visibleWarmPaintHandoff: boolean;
   project: string;
-  multiDevice: boolean;
-  viewerDevice: string | null;
   renderRow: (row: TranscriptRowModel, index: number, rows: readonly TranscriptRowModel[]) => ReactNode;
   itemCount: number;
   /** Loading cover over the viewport alone (never the composer dock). */
@@ -334,8 +321,6 @@ export function ConversationTranscript({
             sessionId={draftMode ? '' : routeSessionId}
             openFile={links.openFile}
             openFolder={links.openFolder}
-            multiDevice={multiDevice}
-            viewerDevice={viewerDevice}
             turnChangesSurface={links.turnChangesSurface}
             rows={timeline.transcriptRows}
           >

@@ -110,7 +110,9 @@ const measure = (page) =>
     const rect = (node) => node.getBoundingClientRect();
     const meets = (a, b) =>
       a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-    const others = [...document.querySelectorAll('.message-body, .mx-chat-time, .message-actions, .mx-chat-name')];
+    const others = [
+      ...document.querySelectorAll('.message-body, .mx-chat-time, .message-time, .message-actions, .mx-chat-name'),
+    ];
     const out = {};
     for (const id of ['footed', 'beside']) {
       const content = document.getElementById(id);

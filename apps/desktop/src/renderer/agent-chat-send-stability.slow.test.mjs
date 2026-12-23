@@ -142,9 +142,9 @@ const HARNESS = `
       const sent = document.querySelector('[data-timeline-key="' + SESSION + ':sent-1"]');
       out.push({
         row: rect(sent),
-        rowTimed: Boolean(sent && sent.querySelector('.mx-chat-time')),
+        rowTimed: Boolean(sent && sent.querySelector('.message-user-foot > .message-time')),
         last: rect(document.querySelector('[data-timeline-key="' + SESSION + ':h11"]')),
-        earlierTimed: Boolean(document.querySelector('[data-timeline-key="' + SESSION + ':running"] .mx-chat-time')),
+        earlierTimed: Boolean(document.querySelector('[data-timeline-key="' + SESSION + ':running"] .message-user-foot > .message-time')),
         gap: view.scrollHeight - view.clientHeight - view.scrollTop,
       });
       if (out.length >= frames) resolve(out);

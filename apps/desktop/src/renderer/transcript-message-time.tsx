@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useSyncExternalStore } from 'react';
 import { uiFormatLocale } from './i18n';
 import { getTimeFormat, subscribeTimeFormat, timeFormatOptions } from './time-format-preference';
 
@@ -33,6 +33,10 @@ export function messageDayText(at: number): string {
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
+
+/** Provided around a user bubble in a bot chat: the time that ends its foot line, waiting or sent (0: an earlier bubble
+ *  of its run, which shows none). null outside a chat. */
+export const ChatSentAtContext = createContext<number | null>(null);
 
 /** When a message was sent or its turn ended, in the message's own meta line. */
 export function MessageTime({ at, className }: { at: number; className: string }) {

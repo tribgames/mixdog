@@ -789,7 +789,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 /* The bots' reactions (message-reactions.tsx): small chips hanging off the
    bubble's bottom-left corner, as a messenger shows them on its own messages
-   (the article shrink-wraps the bubble in a chat). They stay in flow (negative
+   (in a chat the bubble's column holds them). They stay in flow (negative
    margins, not absolute), so the row's measured height still holds them. The
    ring in the sheet colour cuts them out of the bubble. */
 .message.user .message-reactions {
@@ -822,13 +822,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-micro);
   text-align: end;
 }
-.message.user .message-device {
-  margin: 3px 6px 0 0;
-  align-self: flex-end;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
-  opacity: 0.8;
-}
 /* The date above the first message of a local day (transcript-message-time.tsx): the bot chat's day pill
    (agent-chat.css .mx-chat-day). It is part of that message's row, so the row is measured, pinned and anchored
    with it. */
@@ -846,7 +839,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
 }
-/* A prompt's send time ends its foot line, always shown, on the bot chat's time ink (.mx-chat-time). */
+/* A prompt's send time in its foot line, always shown, on the bot chat's time ink (.mx-chat-time). */
 .message.user .message-time {
   flex: none;
   color: var(--mx-text-time);
@@ -857,9 +850,10 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   user-select: none;
 }
 /* The one 24px line under a user bubble: the actions (hidden at rest, revealed by the
-   .message hover/focus rule), the send time, then the steer line, which ends on the bubble's right edge. Taller
-   touch targets centre on it and hang past it, so it stays 24px. It mirrors a reply's footer (.response-footer): the
-   same gap, the status and time at the message's edge, the actions inward of them. */
+   .message hover/focus rule), the send time, then the steer line, which ends on the bubble's right edge; in a bot
+   chat the time ends it, after the steer line (agent-chat.css). Taller touch targets centre on it and hang past it, so
+   it stays 24px. It mirrors a reply's footer (.response-footer): the same gap, the status and time at the message's
+   edge, the actions inward of them. */
 .message.user .message-user-foot {
   height: 24px;
   max-width: 100%;
@@ -903,6 +897,12 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 .message-steer-note {
   padding: 0 4px;
+}
+/* Stands for "Not sent" where a bot chat's line has no room for the words (agent-chat.css). */
+.message-steer-mark {
+  display: none;
+  margin-inline-start: 4px;
+  color: var(--mx-danger);
 }
 /* The control's fixed box (✕ or empty): the same size in every state. */
 .message-steer-slot {

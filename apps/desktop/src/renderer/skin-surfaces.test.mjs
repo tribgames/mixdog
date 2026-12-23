@@ -50,12 +50,12 @@ const PAGE = `
           <div class="composer-island"><span class="composer-island-seg" id="island">main · 1 file · Create PR</span></div>
           <div class="composer-island-slot"><div class="composer-island" data-mode="approval"><div class="composer-island-approval">${approval('docked')}</div></div></div>
           <div style="width: 360px">${approval('floating')}</div>
-          <!-- agent-chat-row.tsx: row > column > line > the row's part (article) + time. -->
+          <!-- agent-chat-row.tsx: row > column > line > the row's part (article) + time; the user's time in its article's foot. -->
           <div class="mx-chat-row" data-side="agent" data-first="true" data-last="true">
             <div class="mx-chat-column"><div class="mx-chat-line"><article class="message assistant settled"><div class="message-body" id="agent-bubble">Done.</div></article><time class="mx-chat-time">11:18 AM</time></div></div>
           </div>
           <div class="mx-chat-row" data-side="user" data-first="true" data-last="true">
-            <div class="mx-chat-column"><div class="mx-chat-line"><article class="message user settled"><div class="message-body" id="agent-user">thanks</div></article><time class="mx-chat-time">11:19 AM</time></div></div>
+            <div class="mx-chat-column"><div class="mx-chat-line"><article class="message user settled"><div class="message-body" id="agent-user">thanks</div><div class="message-user-foot"><time class="message-time">11:19 AM</time></div></article></div></div>
           </div>
         </div>
       </main>

@@ -1804,7 +1804,7 @@ html[data-mixdog-mobile-tabs] .attachment-card-edit {
    the box grows for the finger, the mark stays a mark. A message's meta-line actions (a sent message's Copy and Undo,
    a reply's Copy response) are the same kind of mark, beside its time: at the row tier their glyphs sat 38px apart and
    drifted off the time they belong to, so they take this tier too, 30px apart. The lines keep their height; the boxes
-   hang past them (12-transcript.css), and a bot chat's time makes room for them (agent-chat.css). */
+   hang past them (12-transcript.css). */
 html[data-mixdog-mobile-tabs] .tool-detail-copy,
 html[data-mixdog-mobile-tabs] .markdown-code-copy,
 html[data-mixdog-mobile-tabs] .markdown-code-run,

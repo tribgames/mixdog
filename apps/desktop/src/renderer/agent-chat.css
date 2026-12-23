@@ -143,8 +143,8 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
 .mx-chat-row:is([data-side="aside"], :not([data-side])) .mx-chat-line {
   display: block;
 }
-/* The time is a caption under the bubble (and its steer line): left under
-   the bot's bubbles, right under the user's. */
+/* The time is a caption under the bot's bubble. The user's ends that bubble's foot line (12-transcript.css
+   .message-user-foot). */
 .mx-chat-time {
   margin: 0 2px;
   align-self: flex-start;
@@ -153,9 +153,6 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   font-variant-numeric: tabular-nums;
   line-height: var(--mx-line-meta);
   white-space: nowrap;
-}
-.mx-chat-row[data-side="user"] .mx-chat-time {
-  align-self: flex-end;
 }
 /* The bubbles: the same message rows, framed. */
 /* The row's wrapper (the live part's box) hugs its bubble. */
@@ -221,71 +218,86 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-copy {
 .mx-chat-row[data-side="agent"] .message.assistant > .message-body {
   background: var(--mx-bg-layer-1);
 }
+/* The bubble's column beside one that takes what its foot line is longer by: the message is as wide as that line, so a
+   mouse is on it all the way from a short bubble to each action, and what hangs off the bubble stays on it. */
 .mx-chat-row[data-side="user"] .message.user {
   position: relative;
-  max-width: 70%;
+  display: grid;
+  grid-template-columns: 1fr fit-content(70cqi);
+  justify-items: end;
+  max-width: 100%;
   margin-left: 0;
 }
-/* The time follows the bubble here, so a foot line with no steer line in it
-   (12-transcript.css .message-user-foot) takes no line of its own: its
-   actions sit beside the bubble's foot, and the row keeps the prompt's 24px
-   room under the time. */
-.mx-chat-row[data-side="user"] .message.user > .message-user-foot:not(:has(.message-steer)) {
-  position: absolute;
-  right: 100%;
-  bottom: 0;
-  margin-right: 4px;
+.mx-chat-row[data-side="user"] .message.user > * {
+  grid-column: 2;
+  min-width: 0;
 }
-/* A run's last bubble has the time under it: there the actions end the time's
-   line, on the bubble's right edge, and the time makes room while they show. */
-.mx-chat-row[data-side="user"][data-last] .message.user > .message-user-foot:not(:has(.message-steer)) {
-  top: calc(100% + 3px + (var(--mx-line-meta) - 24px) / 2);
-  right: 0;
-  bottom: auto;
-  margin-right: 0;
+.mx-chat-row[data-side="user"] .message.user > .message-reactions {
+  justify-self: start;
 }
-.mx-chat-row[data-side="user"][data-last] .mx-chat-time {
-  transition: transform var(--mx-motion-ink);
+.mx-chat-row[data-side="user"] .message.user > .message-user-foot {
+  grid-column: 1 / -1;
+  white-space: nowrap;
 }
-/* The room follows the actions shown: two 24px icons on hover, or resting shown under a touch pointer, on a phone two
-   compact-tier boxes (07-mobile-chrome.css), whatever its pointer. A tap leaves the touch room as it is. The hover's room
-   eases, so it is a transform: the row is not laid out again on every frame of it. */
-@media (hover: hover) and (pointer: fine) {
-  html:not([data-mixdog-mobile-tabs])
-    .mx-chat-row[data-side="user"][data-last]:has(.message.user:is(:hover, :focus-within) .message-user-actions)
-    .mx-chat-time {
-    transform: translateX(-28px);
+/* The time follows an action: the action's box keeps clear of it. */
+.mx-chat-row[data-side="user"] .message-steer:has(+ .message-time) > .message-steer-action {
+  margin-inline-end: 0;
+}
+/* A steer line with nothing to press (being sent, or a view that cannot act) stands in the ✓'s own place, so the read
+   mark moves nothing. */
+.mx-chat-row[data-side="user"] .message.user .message-user-actions + .message-steer:not(:has(button)) {
+  margin-inline-start: 0;
+}
+.mx-chat-row[data-side="user"] .message.user .message-steer:not(:has(button)) .message-steer-slot {
+  width: 14px;
+}
+/* Under 27 letters' width of its own type the line cannot hold "Not sent · Send again" in every language: the danger
+   mark says it, and the words stay for screen readers (.sr-only's recipe). */
+.mx-chat-row[data-side="user"] {
+  container: chat-sent / inline-size;
+  font-size: var(--mx-font-micro);
+}
+@container chat-sent (max-width: 27em) {
+  .message-steer-mark {
+    display: block;
   }
-  html:not([data-mixdog-mobile-tabs])
-    .mx-chat-row[data-side="user"][data-last]:has(
-      .message.user:is(:hover, :focus-within) .message-actions ~ .message-actions
-    )
-    .mx-chat-time {
-    transform: translateX(-54px);
+  .message-steer-note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+  .message-steer-dot {
+    display: none;
   }
 }
-@media (hover: none), (pointer: coarse) {
-  .mx-chat-row[data-side="user"][data-last]:has(.message-user-actions) .mx-chat-time {
-    margin-right: 30px;
+/* Under 18.4 a text action leaves no room for the time either: only screen readers keep it, and the action's words end on
+   the bubble's edge. */
+@container chat-sent (max-width: 18.4em) {
+  .message-steer:has(button) + .message-time {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
   }
-  .mx-chat-row[data-side="user"][data-last]:has(.message-actions ~ .message-actions) .mx-chat-time {
-    margin-right: 56px;
+  .mx-chat-row[data-side="user"] .message-steer:has(+ .message-time) > .message-steer-action {
+    margin-inline-end: -6px;
   }
 }
-html[data-mixdog-mobile-tabs] .mx-chat-row[data-side="user"][data-last]:has(.message-user-actions) .mx-chat-time {
-  margin-right: calc(var(--mx-touch-fixed-main) + 6px);
+/* An earlier bubble of a run has no time: with no steer line either, its actions sit beside the bubble's foot and the
+   row keeps 24px under it. */
+.mx-chat-row[data-side="user"]:not([data-last]) .message.user > .message-user-foot:not(:has(.message-steer)) {
+  grid-column: 1;
+  margin-block-start: -24px;
+  margin-inline-end: 4px;
 }
-html[data-mixdog-mobile-tabs]
-  .mx-chat-row[data-side="user"][data-last]:has(.message-actions ~ .message-actions)
-  .mx-chat-time {
-  margin-right: calc(2 * var(--mx-touch-fixed-main) + 8px);
-}
-.transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):not(:has(.message-steer)) {
+.transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):not(
+  :has(.mx-chat-row[data-side="user"][data-last], .message-steer)
+) {
   padding-bottom: 24px;
-}
-/* With a steer line the foot is in flow and is those 24px itself. */
-.transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):has(.message-steer) {
-  padding-bottom: 0;
 }
 .mx-chat-row[data-side="user"] .message.user > .message-body {
   /* The page ink: the wash is a light blue on paper, where white read 1.5:1. */

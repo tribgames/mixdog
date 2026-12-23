@@ -1,7 +1,6 @@
 import { ChevronDown, GitCommitHorizontal, GitPullRequest, SlidersHorizontal, Undo2, Upload } from 'lucide-react';
 import { parseIslandGitRequestText } from './island-git-request';
 import {
-  createContext,
   memo,
   type ReactNode,
   type RefObject,
@@ -17,9 +16,8 @@ import {
 import { useAttachmentContextMenu } from './attachment-context-menu';
 import { MarkdownOpenFileContext, MarkdownSessionContext, MarkdownTranscriptItemContext } from './MarkdownLink';
 import type { TranscriptItem } from './desktop-types';
-import { isOtherDevice } from '../shared/session-devices';
 import { t } from './i18n';
-import { MessageTime, TranscriptDayDivider } from './transcript-message-time';
+import { ChatSentAtContext, MessageTime, TranscriptDayDivider } from './transcript-message-time';
 import { useRoomContacts } from './agent-room-parts';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
@@ -284,14 +282,6 @@ function BotSourceLabel({ agentId }: { agentId: string }) {
   const { label } = useRoomContacts(true);
   return <small className="message-source">{label(agentId).name}</small>;
 }
-
-/** Whether the conversation was used from more than one device. Only then does
- *  a prompt row say which device sent it. */
-export const TranscriptDevicesContext = createContext(false);
-
-/** The name of the device viewing the transcript (null while unknown). A prompt
- *  sent from this device is never labelled "from <this device>". */
-export const TranscriptViewerDeviceContext = createContext<string | null>('');
 
 const streamingRowCounts = new Map<string, number>();
 const streamingRowListeners = new Map<string, Set<() => void>>();
@@ -618,7 +608,7 @@ export const TranscriptRow = memo(
     /** The message opens a local day: its date shown above it (transcriptDayDividerAt). */
     dayDividerAt?: number;
     /** A prompt shows when it was sent in its foot line, a reply when its turn ended in its footer (the coding
-     *  transcript; a chat times its bubbles itself). */
+     *  transcript; a chat gives its bubbles their times itself, a user's by ChatSentAtContext). */
     showTime?: boolean;
     /** The turn did no tool work (TranscriptResponseFooter `toolless`). */
     toolless?: boolean;
@@ -640,8 +630,7 @@ export const TranscriptRow = memo(
     attachedUser?: boolean;
     disclosureScope?: string;
   }) {
-    const multiDevice = useContext(TranscriptDevicesContext);
-    const viewerDevice = useContext(TranscriptViewerDeviceContext);
+    const chatSentAt = useContext(ChatSentAtContext);
     const sessionScope = useContext(MarkdownSessionContext);
     const { texts: pastedTexts, records: pastedTokenRecords } = useSentPastedTexts(item, sessionScope);
     const rowRef = useRef<HTMLElement>(null);
@@ -671,7 +660,8 @@ export const TranscriptRow = memo(
     if (!isVisibleTranscriptItem(item)) return null;
     const gitRequest = user ? parseIslandGitRequestText(text) : null;
     // A message still waiting to be sent, or not sent, is not in the conversation yet: it has no time.
-    const sentAt = user && showTime && !item.steer ? stampedAt(item.at) : 0;
+    const ownSentAt = user && showTime && !item.steer ? stampedAt(item.at) : 0;
+    const sentAt = chatSentAt ?? ownSentAt;
     const sentTime = sentAt ? <MessageTime at={sentAt} className="message-time" /> : null;
     if (gitRequest) {
       const RequestIcon = gitRequestIcon(gitRequest.action);
@@ -777,9 +767,6 @@ export const TranscriptRow = memo(
           )}
           {reactions.length > 0 && <MessageReactions reactions={reactions} />}
           {user && <AppliedSkills names={appliedSkills} />}
-          {user && multiDevice && isOtherDevice(item.device, viewerDevice) && (
-            <small className="message-device">{t('from {{device}}', { device: item.device })}</small>
-          )}
           {user && originalMissingNote ? (
             <small className="message-original-missing" role="status">
               {originalMissingNote}
@@ -788,8 +775,9 @@ export const TranscriptRow = memo(
           {user && (
             <div className="message-user-foot">
               <UserMessageActions item={item} copyText={userCopyText(sent, tweaksFold.lines, pastedTexts)} />
-              {sentTime}
+              {chatSentAt === null ? sentTime : null}
               <SteerStatus item={item} />
+              {chatSentAt === null ? null : sentTime}
             </div>
           )}
           {showFooter && completion && !footerAfterCards && (

@@ -1,4 +1,4 @@
-import { Check, X } from 'lucide-react';
+import { Check, CircleAlert, X } from 'lucide-react';
 import { useContext, type ReactNode } from 'react';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
@@ -42,6 +42,7 @@ export function SteerStatus({ item }: { item: TranscriptItem }) {
   if (item.steer === 'failed') {
     lead = (
       <>
+        <CircleAlert className="message-steer-mark" size={14} aria-hidden="true" />
         <span className="message-steer-note">{t('Not sent')}</span>
         <span className="message-steer-dot" aria-hidden="true">
           ·

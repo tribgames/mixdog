@@ -275,6 +275,66 @@ test('chat row: face and name on the first bubble, the time on the last, a day p
   assert.equal(row(4), '');
 });
 
+test('a user bubble in a bot chat has one line under it, its time last, in every state; the device it came from is not named', async (t) => {
+  const { SteerContext } = await import('./steer-actions.ts');
+  const { messageClockText } = await import('./transcript-message-time.tsx');
+  const render = rowHarness(t);
+  const actions = { sendNow() {}, cancel() {}, edit() {}, retry() {} };
+  const steer = { actions, draft: { current: null }, canSendNow: true };
+  const text = 'Colour the chart';
+  const states = {
+    sent: {},
+    waiting: { steer: 'pending' },
+    sending: { steer: 'sending' },
+    failed: { steer: 'failed' },
+    read: { steered: true },
+  };
+  for (const [state, extra] of Object.entries(states)) {
+    for (const canAct of [true, false]) {
+      const where = `${state}${canAct ? '' : ', read-only'}`;
+      const row = user('m1', DAY1);
+      row.item = { ...row.item, text, device: 'Pixel 9', ...extra };
+      await renderRows(render, rowOptions(HOME, { readOnly: !canAct }), [reply('a0', DAY1), row], {
+        wrap: (children) =>
+          React.createElement(
+            SteerContext.Provider,
+            { value: canAct ? steer : null },
+            React.createElement('div', null, children)
+          ),
+      });
+      const line = document.querySelector('main .mx-chat-row[data-side="user"] .mx-chat-line');
+      assert.equal(line.parentElement.children.length, 1, `${where}: nothing stands under the bubble's own part`);
+      const [bubble, foot, ...more] = line.querySelector('article.message.user').children;
+      assert.equal(bubble.textContent, text, where);
+      assert.equal(foot.className, 'message-user-foot', where);
+      assert.deepEqual(more, [], `${where}: one line`);
+      assert.equal(line.querySelectorAll('time').length, 1, where);
+      assert.equal(foot.lastElementChild.tagName, 'TIME', `${where}: the time ends the line`);
+      assert.equal(foot.lastElementChild.textContent, messageClockText(DAY1), where);
+      assert.doesNotMatch(line.textContent, /Pixel/, where);
+    }
+  }
+  // Two messages waiting within a minute: the earlier one of the run has its actions and no time.
+  const waiting = ['m1', 'm2'].map((id) => {
+    const row = user(id, DAY1);
+    return { ...row, item: { ...row.item, steer: 'pending' } };
+  });
+  await renderRows(render, rowOptions(HOME), waiting, {
+    wrap: (children) =>
+      React.createElement(SteerContext.Provider, { value: steer }, React.createElement('div', null, children)),
+  });
+  assert.deepEqual(
+    [...document.querySelectorAll('main .message-user-foot')].map((foot) => [
+      foot.querySelectorAll('.message-steer-action').length,
+      foot.querySelectorAll('time').length,
+    ]),
+    [
+      [1, 0],
+      [1, 1],
+    ]
+  );
+});
+
 test('routine card: head, folded older runs, latest summary, and the foot actions per status', () => {
   const card = renderToStaticMarkup(
     React.createElement(

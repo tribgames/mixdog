@@ -1,6 +1,6 @@
 // Every message in the coding transcript shows its stored time in its own meta line (a prompt's foot line, a reply's
 // footer), and a date stands above the first message of each local day. The bot chat keeps its own bubble times and day
-// pills. Rows go through the pane's row renderer.
+// pills, the user's in that same foot line. Rows go through the pane's row renderer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -213,11 +213,12 @@ test('switching the clock style redraws the times already shown, in the transcri
   await coding.show(rows);
   const chat = await mountRows(t);
   await chat.show(rows, { agentMode: true });
+  assert.equal(chat.sent('u1'), clock(at(11, 15, 42), { hourCycle: 'h12' }));
   assert.equal(coding.sent('u1'), clock(at(11, 15, 42), { hourCycle: 'h12' }));
   await act(async () => setTimeFormat('24h'));
   assert.equal(coding.sent('u1'), clock(at(11, 15, 42), { hourCycle: 'h23' }));
   assert.equal(coding.replied('a1'), clock(at(11, 15, 44), { hourCycle: 'h23' }));
-  assert.ok(chat.all('.mx-chat-time').includes(clock(at(11, 15, 42), { hourCycle: 'h23' })));
+  assert.equal(chat.sent('u1'), clock(at(11, 15, 42), { hourCycle: 'h23' }));
 });
 
 test('the top of a loaded page is not the start of the conversation: its date waits for what lies above', async (t) => {
@@ -275,7 +276,8 @@ test('a bot conversation keeps its bubble times and day pill, with no transcript
   const view = await mountRows(t);
   await view.show(project(turn(1, at(11, 15, 42), at(11, 15, 43))), { agentMode: true });
   assert.ok(view.painted('u1'));
-  assert.deepEqual(view.all('.message-time, .response-time, .transcript-day-divider'), []);
+  assert.deepEqual(view.all('.response-time, .transcript-day-divider'), []);
   assert.deepEqual(view.all('.mx-chat-day'), [date(at(11, 15, 42))]);
-  assert.ok(view.all('.mx-chat-time').includes(clock(at(11, 15, 42))));
+  assert.deepEqual(view.all('.message-time'), [clock(at(11, 15, 42))]);
+  assert.equal(view.sent('u1'), clock(at(11, 15, 42)));
 });

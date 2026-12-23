@@ -30,6 +30,8 @@ const { withSessionWork, workOf } = await import('./test-support/session-work.mj
 const { TurnLoopContext } = await import('./turn-loop.ts');
 const { MessageUndoProvider } = await import('./message-undo.tsx');
 const { AgentChatRow } = await import('./agent-chat-row.tsx');
+const { SUPPORTED_UI_LANGUAGES, UI_LANGUAGE_STORAGE_KEY, initUiLanguage } = await import('./i18n.ts');
+const { setTimeFormat } = await import('./time-format-preference.ts');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 
 const ROOM = 36;
@@ -51,8 +53,8 @@ const items = {
 const PHONE_WIDTH = 366;
 
 /** The rows as the app renders them, touch (coarse pointer, phone marker) or not; `chat`: as a bot chat's bubbles, each
- *  the last of its run (the time under it). */
-async function rowsMarkup(phone, rows = items, chat = false) {
+ *  the last of its run (the time under it) but those named in `earlier`. */
+async function rowsMarkup(phone, rows = items, chat = false, earlier = []) {
   window.matchMedia = (query) => ({
     matches: phone && (query === '(pointer: coarse)' || query === '(hover: none)'),
     addEventListener() {},
@@ -86,7 +88,14 @@ async function rowsMarkup(phone, rows = items, chat = false) {
                 ? React.createElement(
                     AgentChatRow,
                     {
-                      place: { side: 'user', speaker: '', first: true, last: true, at: item.at, newDay: false },
+                      place: {
+                        side: 'user',
+                        speaker: '',
+                        first: true,
+                        last: !earlier.includes(id),
+                        at: item.at,
+                        newDay: false,
+                      },
                       member: null,
                     },
                     row
@@ -239,7 +248,7 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
   }
 });
 
-test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a fold cover screen, at rest and tapped, at default and large text', async (t) => {
+test('a bot chat’s sent bubble ends its foot line with its time, clear of its copy and undo, on a fold cover screen, at rest and tapped, at default and large text', async (t) => {
   const css = await appStyles();
   const chatItems = { copyUndo: items.prompt, copyOnly: { kind: 'user', id: 'm2', text: 'Thanks', at: sentAt } };
   const browser = await launchPuppeteerBrowser(puppeteer, {
@@ -253,7 +262,8 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
     page.evaluate(async (id) => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const content = document.getElementById(id);
-      const time = content.querySelector('.mx-chat-time').getBoundingClientRect();
+      const bubble = content.querySelector('.message-body').getBoundingClientRect();
+      const time = content.querySelector('.message-user-foot > .message-time').getBoundingClientRect();
       const actions = [...content.querySelectorAll('.message-actions')];
       const boxes = actions.map((action) => action.getBoundingClientRect());
       const glyphs = actions.map((action) => action.querySelector('svg').getBoundingClientRect());
@@ -269,15 +279,17 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
         // Each action's tap target, width by height.
         targets: boxes.map((box) => `${box.width}x${box.height}`),
         oneLine: Math.abs(centre(time) - centre(first)) < 1,
-        // The time ends at least 4px short of the first action's box, and no box reaches over the next.
+        below: content.getBoundingClientRect().bottom - bubble.bottom,
+        timeOnEdge: Math.abs(time.right - bubble.right) < 0.5,
+        // The last action's box ends at least 4px short of the time, and no box reaches over the next.
         clear:
-          first.left - time.right >= 4 &&
+          time.left - last.right >= 4 &&
           boxes.every((box, index) => index === 0 || boxes[index - 1].right <= box.left + 0.5),
         glyphsApart: glyphs.slice(1).map((glyph, index) => round(middle(glyph) - middle(glyphs[index]))),
-        timeFromGlyph: round(glyphs[0].left - time.right),
+        timeFromGlyph: round(time.left - glyphs.at(-1).right),
         // A tap on each glyph reaches its own action.
         taps: actions.every((action, index) => hit(middle(glyphs[index]), centre(glyphs[index])) === action),
-        onScreen: time.left >= 0 && last.right <= innerWidth,
+        onScreen: first.left >= 0 && time.right <= innerWidth,
       };
     }, id);
   // A phone's actions take the compact tier (07-mobile-chrome.css: --mx-touch-fixed, 28dp), the tier of the other marks
@@ -288,6 +300,8 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
     shown: true,
     targets: Array(count).fill(`${size}x${size}`),
     oneLine: true,
+    below: ROOM,
+    timeOnEdge: true,
     clear: true,
     glyphsApart: Array(count - 1).fill(size + 2),
     timeFromGlyph: 6 + (size - 14) / 2,
@@ -332,14 +346,22 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
     );
     await page.addStyleTag({ content: css });
     const room = async (id) => {
-      const { actions, shown, oneLine, clear, onScreen } = await measure(id);
-      return { actions, shown, oneLine, clear, onScreen };
+      const { actions, shown, oneLine, below, timeOnEdge, clear, onScreen } = await measure(id);
+      return { actions, shown, oneLine, below, timeOnEdge, clear, onScreen };
     };
     for (const [id, count] of [
       ['copyUndo', 2],
       ['copyOnly', 1],
     ]) {
-      const fits = { actions: count, shown: true, oneLine: true, clear: true, onScreen: true };
+      const fits = {
+        actions: count,
+        shown: true,
+        oneLine: true,
+        below: ROOM,
+        timeOnEdge: true,
+        clear: true,
+        onScreen: true,
+      };
       await page.hover(`#${id} .message-body`);
       assert.deepEqual(await room(id), fits, `phone layout, fine pointer, ${id}: hovered`);
       await page.mouse.move(0, 690);
@@ -351,7 +373,7 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
     t.diagnostic('no hover-capable pointer on this runner: the phone layout under a mouse not checked');
   }
 
-  // A mouse: the actions rest hidden and the time makes room for them on hover.
+  // A mouse: the actions rest hidden in their own place, so showing them on hover moves nothing.
   await page.setViewport({ width: 900, height: 700 });
   if (!(await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches))) {
     t.diagnostic('no hover-capable pointer on this runner: the desktop hover room not checked');
@@ -368,10 +390,363 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
     ['copyOnly', 1],
   ]) {
     await page.mouse.move(0, 690);
-    assert.equal((await measure(id)).shown, false, `desktop ${id}: the actions rest hidden`);
+    assert.deepEqual(
+      await measure(id),
+      { ...expected(count, 24), shown: false, taps: false },
+      `desktop ${id}: at rest`
+    );
     await page.hover(`#${id} .message-body`);
     assert.deepEqual(await measure(id), expected(count, 24), `desktop ${id}: hovered`);
   }
+});
+
+/** Every state a user's message passes through in a bot chat. */
+const chatStates = Object.fromEntries(
+  Object.entries({
+    sent: {},
+    waiting: { steer: 'pending' },
+    unpublished: { steer: 'pending', steerLocal: true },
+    sending: { steer: 'sending' },
+    failed: { steer: 'failed' },
+    read: { steered: true },
+    readFromQueue: { fromQueue: true },
+  }).map(([id, state]) => [
+    id,
+    setHistoryPositions({ kind: 'user', id, text: 'a', at: sentAt, ...state }, `pos-${id}`, `pos-${id}`),
+  ])
+);
+const chatPage = (phone) =>
+  `<!doctype html><html data-mixdog-theme="dark"${phone ? ' data-mixdog-mobile-tabs="true"' : ''}
+    style='--mx-font-ui-user: Arial, "Liberation Sans",'><body>
+    <main class="workspace" style="display:block;height:1400px">
+      <section class="conversation" data-chat-mode="agent" style="height:1400px"><div class="transcript" style="height:1400px"></div></section>
+    </main>
+  </body></html>`;
+const fillChat = (page, html) =>
+  page.evaluate((html) => {
+    document.querySelector('.transcript').innerHTML = html;
+  }, html);
+/** How each named row's foot line stands, by what of it is painted. */
+const footLines = (page, ids) =>
+  page.evaluate(
+    (ids) =>
+      Object.fromEntries(
+        ids.map((id) => {
+          const content = document.getElementById(id);
+          const row = content.getBoundingClientRect();
+          const bubble = content.querySelector('.message-body').getBoundingClientRect();
+          const foot = content.querySelector('.message-user-foot');
+          const parts = [
+            ...foot.querySelectorAll(
+              '.message-actions, .message-steer-cancel, .message-steer-read, .message-steer-mark, .message-steer-note, .message-steer-dot, .message-steer-action, .message-time'
+            ),
+          ]
+            .map((node) => {
+              const words = document.createRange();
+              words.selectNodeContents(node);
+              const lines = new Set([...words.getClientRects()].map((rect) => Math.round(rect.top)));
+              return { node, box: node.getBoundingClientRect(), lines: node.textContent ? lines.size : 1 };
+            })
+            // The words read out alone (.sr-only's recipe) take 1px.
+            .filter(({ box }) => box.width > 1);
+          const middle = foot.getBoundingClientRect().top + 12;
+          const time = foot.querySelector('.message-time');
+          const shows = (name) => parts.some(({ node }) => node.matches(name));
+          return [
+            id,
+            {
+              below: row.bottom - bubble.bottom,
+              oneLine: parts.every(({ box, lines }) => lines === 1 && Math.abs(box.top + box.height / 2 - middle) < 1),
+              apart: parts.every(({ box }, at) => at === 0 || parts[at - 1].box.right <= box.left + 0.5),
+              underBubble: middle - 8 >= bubble.bottom,
+              onScreen: parts[0].box.left >= 0 && parts.at(-1).box.right <= innerWidth,
+              // Whatever hangs past the line stays in the message's own row.
+              inRow: parts.every(({ box }) => box.bottom <= row.bottom + 0.5),
+              time: shows('.message-time')
+                ? {
+                    last: parts.at(-1).node === time,
+                    onEdge: Math.abs(time.getBoundingClientRect().right - bubble.right) < 0.5,
+                  }
+                : null,
+              notSent: { words: shows('.message-steer-note'), mark: shows('.message-steer-mark') },
+              read: foot.querySelector('.message-steer-note')?.textContent ?? null,
+              readTime: time?.textContent ?? null,
+              reached: [...foot.querySelectorAll('button')].every((button) => {
+                const { left, right } = button.getBoundingClientRect();
+                return [left + 2, (left + right) / 2, right - 8].every((x) =>
+                  button.contains(document.elementFromPoint(x, middle))
+                );
+              }),
+            },
+          ];
+        })
+      ),
+    ids
+  );
+const timedLine = {
+  below: ROOM,
+  oneLine: true,
+  apart: true,
+  underBubble: true,
+  onScreen: true,
+  inRow: true,
+  time: { last: true, onEdge: true },
+};
+const lineOf = (seen) => Object.fromEntries(Object.keys(timedLine).map((key) => [key, seen[key]]));
+
+test('a one-letter bubble in a bot chat holds one line of one height in every state, language, clock and text size on a phone', async (t) => {
+  const css = await appStyles();
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  t.after(async () => {
+    setTimeFormat('system');
+    window.localStorage.removeItem(UI_LANGUAGE_STORAGE_KEY);
+    await initUiLanguage();
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 320, height: 1400, hasTouch: true });
+  await page.setContent(chatPage(true));
+  await page.addStyleTag({ content: css });
+  const ids = Object.keys(chatStates);
+  for (const { value: language } of SUPPORTED_UI_LANGUAGES) {
+    window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, language);
+    await initUiLanguage();
+    for (const clock of ['12h', '24h']) {
+      setTimeFormat(clock);
+      await fillChat(page, await rowsMarkup(true, chatStates, true));
+      for (const screen of [320, 360, 412]) {
+        await page.setViewport({ width: screen, height: 1400, hasTouch: true });
+        for (const [ui, chat] of [
+          ['1', '1'],
+          ['1', '1.3'],
+          ['1.5', '1.3'],
+        ]) {
+          await page.evaluate(
+            (ui, chat) => {
+              document.documentElement.style.setProperty('--mx-ui-scale', ui);
+              document.documentElement.style.setProperty('--mx-chat-scale', chat);
+            },
+            ui,
+            chat
+          );
+          for (const [id, seen] of Object.entries(await footLines(page, ids))) {
+            const { notSent, read, readTime, reached } = seen;
+            const where = `${language} ${clock} ${screen}px text ×${ui}×${chat}, ${id}`;
+            // The largest text leaves a line that holds a text action no room for its time; a reader still hears it.
+            const untimed = ui === '1.5' && ['waiting', 'unpublished', 'failed'].includes(id);
+            assert.deepEqual(lineOf(seen), untimed ? { ...timedLine, time: null } : timedLine, where);
+            assert.ok(readTime, where);
+            assert.equal(reached, true, `${where}: every action takes its tap`);
+            if (id !== 'failed') continue;
+            // The words, or on a line too short for them in every language the mark: a reader hears them either way.
+            const roomy = ui === '1' && chat === '1' && screen > 320;
+            assert.deepEqual(notSent, { words: roomy, mark: !roomy }, where);
+            assert.ok(read, where);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('a bot chat’s message keeps its row height and its time’s place from waiting to read, under a mouse, at rest and hovered', async (t) => {
+  const css = await appStyles();
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 900, height: 1400 });
+  await page.setContent(chatPage(false));
+  await page.addStyleTag({ content: css });
+  await fillChat(page, await rowsMarkup(false, chatStates, true));
+  const ids = Object.keys(chatStates);
+  const all = Object.fromEntries(ids.map((id) => [id, timedLine]));
+  const lines = async () =>
+    Object.fromEntries(Object.entries(await footLines(page, ids)).map(([id, seen]) => [id, lineOf(seen)]));
+  assert.deepEqual(await lines(), all, 'at rest');
+  for (const id of ids) {
+    await page.hover(`#${id} .message-body`);
+    assert.deepEqual(await lines(), all, `${id} hovered`);
+  }
+});
+
+test('under a mouse a one-letter bubble’s actions stay shown all the way from the bubble to each of them, and only there', async (t) => {
+  const css = await appStyles();
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+    // The pointer's every step waits for a frame, not for the screen's rate.
+    args: ['--disable-frame-rate-limit', '--run-all-compositor-stages-before-draw'],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 900, height: 1400 });
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  const hoverPointer = await page.evaluate(() => matchMedia('(hover: hover)').matches);
+  if (!hoverPointer) t.diagnostic('no hover-capable pointer on this runner: the actions rest shown');
+  await page.setContent(chatPage(false));
+  await page.addStyleTag({ content: css });
+  const joined = ['earlierSent', 'earlierWaiting'];
+  const rows = {
+    ...chatStates,
+    earlierSent: { ...chatStates.sent, id: 'earlierSent' },
+    earlierWaiting: { ...chatStates.waiting, id: 'earlierWaiting' },
+  };
+  await fillChat(page, await rowsMarkup(false, rows, true, joined));
+  await page.evaluate(() => {
+    window.pointer = { row: null, hidden: [] };
+    window.hiddenActions = (row) =>
+      [...row.querySelectorAll('.message-user-actions .message-actions, .message-steer-cancel')].filter(
+        (button) => getComputedStyle(button).opacity !== '1'
+      ).length;
+    document.addEventListener('mousemove', (event) => {
+      if (window.pointer.row && window.hiddenActions(window.pointer.row))
+        window.pointer.hidden.push(`${Math.round(event.clientX)},${Math.round(event.clientY)}`);
+    });
+  });
+  const settled = () =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  for (const dir of ['ltr', 'rtl']) {
+    await page.evaluate((dir) => {
+      document.documentElement.dir = dir;
+    }, dir);
+    for (const id of Object.keys(rows)) {
+      const at = await page.evaluate((id) => {
+        const row = document.getElementById(id);
+        const middle = (box) => [box.left + box.width / 2, box.top + box.height / 2];
+        const wide = row.getBoundingClientRect();
+        const bubble = row.querySelector('.message-body').getBoundingClientRect();
+        const foot = row.querySelector('.message-user-foot');
+        const buttons = [...foot.querySelectorAll('button')].map((button) => button.getBoundingClientRect());
+        const inward = wide.left + wide.right > bubble.left + bubble.right ? 1 : -1;
+        const inner = (box) => (inward > 0 ? box.right : box.left);
+        const line = middle(buttons[0])[1];
+        const end = buttons.map(inner).reduce((a, b) => (a * inward > b * inward ? a : b));
+        const time = foot.querySelector('.message-time')?.getBoundingClientRect();
+        return {
+          bubble: middle(bubble),
+          corner: [inner(bubble) - inward, bubble.top + 1],
+          buttons: buttons.map(middle),
+          time: time ? middle(time) : null,
+          beyond: [bubble.top + 1, middle(bubble)[1], line].flatMap((y) => [
+            [end + inward * 12, y],
+            [inner(wide) - inward * 12, y],
+          ]),
+        };
+      }, id);
+      // One walk without a stop: from the bubble's corner to the far action and along the line over every gap (its
+      // narrowest is 2px), then between the bubble and each action.
+      const buttons = at.buttons.map((button, index) => [`action ${index}`, button]);
+      const time = at.time ? [['the time', at.time]] : [];
+      const bubble = ['the bubble', at.bubble];
+      const walk = [
+        ['the bubble’s corner', at.corner, 6],
+        ...[...buttons, ...time].map(([name, point], index) => [name, point, index ? 2 : 6]),
+        [...bubble, 6],
+        ...buttons.flatMap((button, index) => (index % 2 ? [button, bubble] : [button])).map((stop) => [...stop, 6]),
+      ];
+      await page.mouse.move(...at.corner);
+      await settled();
+      await page.evaluate((id) => {
+        window.pointer = { row: document.getElementById(id), hidden: [] };
+      }, id);
+      for (const [index, [to, there, step]] of walk.entries()) {
+        if (!index) continue;
+        const [from, here] = walk[index - 1];
+        await page.mouse.move(...there, {
+          steps: Math.ceil(Math.hypot(there[0] - here[0], there[1] - here[1]) / step),
+        });
+        const seen = await page.evaluate(
+          ([x, y]) => ({
+            hidden: window.pointer.hidden.splice(0),
+            over: [...window.pointer.row.querySelectorAll('.message-user-foot button')].findIndex((button) =>
+              button.contains(document.elementFromPoint(x, y))
+            ),
+          }),
+          there
+        );
+        const where = `${dir} ${id}, from ${from} to ${to}`;
+        assert.deepEqual(seen.hidden, [], `${where}: the actions stay shown`);
+        assert.equal(seen.over, at.buttons.indexOf(there), `${where}: each action, and nothing else, takes the click`);
+      }
+      await page.evaluate(() => {
+        window.pointer.row = null;
+      });
+      if (!hoverPointer) continue;
+      for (const point of at.beyond) {
+        await page.mouse.move(...point);
+        await settled();
+        assert.ok(
+          await page.evaluate((id) => window.hiddenActions(document.getElementById(id)), id),
+          `${dir} ${id}: hidden from the row’s empty space at ${point}`
+        );
+      }
+    }
+  }
+});
+
+test('an earlier bubble of a run shows no time: a plain one keeps its actions beside it, a waiting one takes one line clear of the next bubble', async (t) => {
+  const css = await appStyles();
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 412, height: 1400, hasTouch: true });
+  await page.setContent(chatPage(true));
+  await page.addStyleTag({ content: css });
+  const reactions = [{ agentId: 'lead', emoji: '👍' }];
+  const { sent, waiting, read } = chatStates;
+  const run = {
+    sent,
+    waiting,
+    read,
+    reacted: { ...read, id: 'reacted', reactions },
+    last: { ...waiting, id: 'last', reactions },
+  };
+  await fillChat(page, await rowsMarkup(true, run, true, ['sent', 'waiting', 'read', 'reacted']));
+  const seen = await footLines(page, Object.keys(run));
+  assert.equal(seen.sent.time, null);
+  assert.equal(seen.sent.below, 24);
+  const beside = await page.evaluate(() => {
+    const bubble = document.querySelector('#sent .message-body').getBoundingClientRect();
+    const foot = document.querySelector('#sent .message-user-foot').getBoundingClientRect();
+    return { ends: bubble.left - foot.right, foot: bubble.bottom - foot.bottom };
+  });
+  assert.deepEqual(beside, { ends: 4, foot: 0 }, 'the actions sit beside the bubble’s foot');
+  for (const id of ['waiting', 'read']) {
+    // The row a last bubble has: joining a run and being read move nothing.
+    assert.deepEqual(lineOf(seen[id]), { ...timedLine, time: null }, id);
+  }
+  // What hangs off a one-letter bubble's corner stays on it, however far its foot line runs inward.
+  const corner = await page.evaluate(() =>
+    ['reacted', 'last'].map((id) => {
+      const row = document.getElementById(id);
+      const left = (name) => row.querySelector(name).getBoundingClientRect().left;
+      return left('.message-reactions') - left('.message-body');
+    })
+  );
+  assert.equal(corner[0], corner[1]);
+  assert.ok(Math.abs(corner[1]) <= 14, `reactions ${corner[1]}px from the bubble’s left edge`);
+  // A tap in the 44px band of "Send now" is its own, and the bubble under it keeps every tap on it.
+  const taps = await page.evaluate(() => {
+    const action = document.querySelector('#waiting .message-steer-action');
+    const box = action.getBoundingClientRect();
+    const next = document.querySelector('#read .message-body').getBoundingClientRect();
+    const at = (x, y) => document.elementFromPoint(x, y);
+    return {
+      height: box.height,
+      own: at(box.left + box.width / 2, box.bottom - 1) === action,
+      next: Boolean(at(next.left + next.width / 2, next.top + 1)?.closest('#read')),
+    };
+  });
+  assert.deepEqual(taps, { height: 44, own: true, next: true });
 });
 
 test('a reply footer at phone width keeps the changes, the time and copy on its one line; only the status gives way', async (t) => {
@@ -721,7 +1096,11 @@ test('a waiting message’s ✕ and “Send now” keep a sent message’s measu
   const same = (seen, where) => {
     assert.equal(seen.waitingApart, seen.sentApart, `${where}: the ✕ sits from the copy icon as the undo does`);
     assert.equal(seen.waitingTextFromGlyph, seen.sentTextFromGlyph, `${where}: “Send now” starts where the time would`);
-    assert.equal(seen.waitingTextEnd, seen.sentTextEnd, `${where}: “Send now” ends on the bubble’s edge as the time does`);
+    assert.equal(
+      seen.waitingTextEnd,
+      seen.sentTextEnd,
+      `${where}: “Send now” ends on the bubble’s edge as the time does`
+    );
     assert.equal(seen.waitingSize, seen.sentSize, `${where}: “Send now” is the time’s size`);
   };
 
