@@ -67,7 +67,7 @@ fn filters(directives: &str, asked_for: bool) -> (EnvFilter, WebRtcStack) {
 
 /// Keeps the stack's records out of the log. The stack logs through `log`, whose records the bridge turns into
 /// events of target `log`: the record's own target is in the normalized metadata.
-pub(crate) struct WebRtcStack {
+struct WebRtcStack {
     /// [`SWITCH`] is on: its records pass, except the driver's line for one datagram a socket
     /// refused. ICE checks every local interface against every candidate, and an interface that cannot reach one
     /// (a virtual adapter without a route out) has each check refused: one such line per packet for the life of

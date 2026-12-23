@@ -394,7 +394,7 @@ impl RunObserver for PortObserver {
                 self.sink.draft(false);
                 self.text(text, false);
             }
-            // `relayProgressUpdate`: shown as the reply's text is, in the same segment; the reply's own text does not hold it.
+            // `relayProgressUpdate`: shown as the reply's text is; the reply's own text does not hold it.
             // An interrupted request keeps it as text it had shown (Node relays it through the callback its interruption
             // snapshot records).
             RunEvent::ProgressDelta(text) => {

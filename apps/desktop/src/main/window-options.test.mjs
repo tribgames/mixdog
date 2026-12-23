@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -71,15 +71,8 @@ test('a full disk keeps the saved title bar theme, and a later change is still s
   const failed = Promise.withResolvers();
   const saved = Promise.withResolvers();
   let diskFull = true;
-  const { writeFile } = fs;
   const { open, rename } = fsp;
   const mocks = [
-    t.mock.method(fs, 'writeFile', (target, data, done) =>
-      writeFile(target, String(data).slice(0, 1), () => {
-        done(full());
-        failed.resolve();
-      })
-    ),
     t.mock.method(fsp, 'open', async (...args) => {
       const handle = await open(...args);
       const write = handle.writeFile.bind(handle);

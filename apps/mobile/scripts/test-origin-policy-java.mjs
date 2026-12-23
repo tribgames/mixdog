@@ -508,14 +508,14 @@ public class DictationCheck {
     return at;
   }
 
-  static DictationTake take(Mic mic, int delivered, Heard heard) throws Exception {
+  static DictationTake take(Mic mic, Heard heard) throws Exception {
     DictationTake take = new DictationTake(1, mic, STARTED, 500, heard);
     take.start();
     eq(heard.blocks.await(10, TimeUnit.SECONDS), true, "what was delivered is read");
     return take;
   }
   static int frames(Mic mic, int delivered, long end) throws Exception {
-    DictationTake take = take(mic, delivered, new Heard(delivered));
+    DictationTake take = take(mic, new Heard(delivered));
     FutureTask<byte[]> ending = new FutureTask<>(() -> take.end(end));
     Thread stop = new Thread(ending);
     stop.start();
@@ -543,14 +543,14 @@ public class DictationCheck {
     eq(flowsAt(1000), 38, "a microphone that delivers only zeros is taken as it is after 1.5 s");
 
     Mic discarded = new Mic(10, 100, null);
-    DictationTake dropped = take(discarded, 10, new Heard(10));
+    DictationTake dropped = take(discarded, new Heard(10));
     dropped.discard();
     dropped.discard();
     eq(discarded.released.get(), 1, "a discarded take releases the microphone once");
 
     Mic broken = new Mic(10, 0, null);
     Heard heard = new Heard(10);
-    DictationTake cut = take(broken, 10, heard);
+    DictationTake cut = take(broken, heard);
     broken.failing = true;
     broken.blocks.release();
     eq(heard.failed.await(10, TimeUnit.SECONDS), true, "a failed microphone is reported");
