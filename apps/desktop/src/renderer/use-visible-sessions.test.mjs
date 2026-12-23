@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React, { act } from 'react';
+import React, { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { useAppStartupRestore } from './use-app-startup-restore.ts';
 import { isVisibleSession, useVisibleSessions } from './use-visible-sessions.ts';
 
 test('the next tab registers before a slow old tab settles and retired failures cannot retry', async () => {
@@ -95,3 +96,70 @@ test('a removed instance withdraws only its own registration, never its replacem
     restore();
   }
 });
+
+for (const [stored, registered] of [
+  ['s-last', [['s-last']]],
+  ['', [[]]],
+]) {
+  test(`a phone's launch registers ${stored ? 'the conversation it restores, and no empty view before it' : 'the empty view of a new task once it settled'}`, async () => {
+    const { dom, restore } = installTestDom(null, {
+      html: '<!doctype html><div id="root"></div>',
+      jsdom: { url: 'http://localhost/' },
+      expose: ['Event'],
+    });
+    const calls = [];
+    dom.window.mixdogRemoteServer = 'https://relay.test';
+    dom.window.mixdogDesktop = {
+      setVisibleSessions: (ids) => {
+        calls.push(ids);
+        return Promise.resolve(true);
+      },
+    };
+    if (stored) dom.window.localStorage.setItem('last-session', stored);
+    const ref = (current) => ({ current });
+    const held = {
+      restoredFromStorage: false,
+      startupFocusedPaneSelection: null,
+      startupNavigationSelection: null,
+      projectCatalogReady: true,
+      // The conversation the PC has open: it is shown in the very call that settles the launch.
+      snapshot: { sessionId: stored },
+      snapshotReady: true,
+      sessionCatalogReady: true,
+      selectionRef: ref({ kind: 'new' }),
+      viewedSessionRef: ref(''),
+      unreadViewedSessionRef: ref(''),
+      setSelection() {},
+      setStartupSettled() {},
+      lastNewTaskPrefs: ref(null),
+      effectiveDraftProjectPath: (path) => path,
+      preferredDraftProjectPath: '',
+      setNewTaskDeferred() {},
+      resetNewTaskDraft() {},
+      lastSessionStorageKey: 'last-session',
+      lastProjectStorageKey: 'last-project',
+    };
+    const sessions = [{ id: 's-last' }];
+    function Launch({ listed }) {
+      const [shown, show] = useState([]);
+      useVisibleSessions(shown);
+      useAppStartupRestore({
+        ...held,
+        sessions: listed ? sessions : [],
+        sessionCatalogReady: listed,
+        activateSelection: (selection) => show(selection.kind === 'session' ? [selection.id] : []),
+        openSessionRef: ref(async () => assert.fail('nothing is resumed')),
+      });
+      return null;
+    }
+    const root = createRoot(document.getElementById('root'));
+    try {
+      await act(async () => root.render(React.createElement(Launch, { listed: false })));
+      await act(async () => root.render(React.createElement(Launch, { listed: true })));
+      assert.deepEqual(calls, registered);
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
+}

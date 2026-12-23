@@ -19,7 +19,6 @@ const VISUALIZE_PANEL_ACTIONS: ReadonlySet<unknown> = new Set([
 const PARALLEL_READS = new Set([
   'getSnapshot',
   'listProjects',
-  'listSessions',
   'listAgentPool',
   'listProjectDir',
   'listHostDirectories',
@@ -46,6 +45,8 @@ const PARALLEL_READS = new Set([
   // every in-flight read (a 3-6s usage sweep) and then ran one at a time,
   // holding the transcript's getSnapshot ~3s behind them.
   'readSettings',
+  // Two round trips of plain reads: as an unknown-method barrier it held every call behind it for them.
+  'getNotificationPreferences',
   'readActivityRailPins',
   'readHostDisplayPreferences',
   'getUpdaterState',
@@ -61,6 +62,11 @@ const PARALLEL_READS = new Set([
 
 // The model catalog is 140 KB and takes seconds while a provider is slow or offline; in the general lane one boot-time load held 14 calls for 3.7s.
 const CATALOG_READS = new Set(['listProviderModels']);
+
+// The session list is 400 KB for 2,000 sessions, in pages asked for one after the other: seconds on a slow link. In the general lane
+// every call that is no known read waited for all of it and held what came after, a restored conversation's rows included. What a call
+// changes meanwhile outranks the list (remote-roster-feed.ts `edges`).
+const SESSION_LIST_READS = new Set(['listSessions']);
 
 const SEARCH_READS = new Set(['searchProjectFiles']);
 
@@ -291,6 +297,7 @@ export function createRemoteCallQueue(
   const voice = createCallLane(voiceConcurrency);
   const side = createCallLane(2);
   const catalog = createCallLane(2);
+  const sessionList = createCallLane(2);
   const search = createCallLane(searchConcurrency);
   const terminal = createCallLane(1);
   const turnChanges = createCallLane(TURN_CHANGES_CONCURRENCY);
@@ -310,6 +317,7 @@ export function createRemoteCallQueue(
     voice,
     side,
     catalog,
+    sessionList,
     search,
     terminal,
     turnChanges,
@@ -357,6 +365,7 @@ export function createRemoteCallQueue(
       else if (VOICE_CALLS.has(method)) lane = voice;
       else if (SIDE_QUESTION_CALLS.has(method)) lane = side;
       else if (CATALOG_READS.has(method)) lane = catalog;
+      else if (SESSION_LIST_READS.has(method)) lane = sessionList;
       else if (SEARCH_READS.has(method)) lane = search;
       else if (DOWNLOAD_READS.has(method)) lane = download;
       else if (PREVIEW_RANGE_READS.has(method)) lane = previewRanges;
@@ -408,6 +417,7 @@ const isRead = (method: string): boolean =>
   method === TURN_CHANGES_CALL ||
   SLOW_READS.has(method) ||
   CATALOG_READS.has(method) ||
+  SESSION_LIST_READS.has(method) ||
   SEARCH_READS.has(method) ||
   VOICE_CALLS.has(method) ||
   SIDE_QUESTION_CALLS.has(method) ||
@@ -606,15 +616,19 @@ function searchLatestKey(method: string, params: unknown[]): string | undefined 
 export const replacesAttach = (method: string, params: readonly unknown[]): boolean =>
   method === 'prefetchSession' && (params[3] as { retry?: unknown } | null | undefined)?.retry === true;
 
+/** Shows the page a thread's state again from what this phone holds of it (one resume when it holds none). A conversation on screen
+ *  waits for it, and nothing a queued call does is in what it answers. */
+const SHOWN_STATE_CALL = 'refreshSessionState';
+
 /**
  * The one entry of a phone connection's calls into its queue, as Node's dispatch was (`remote-relay-client-calls.ts`, `callQueue.run`):
  * the router (remote-shim-protocol.ts) sends EVERY call of EVERY adapter through here, so a later chat mutation cannot overtake an
  * unfinished file mutation. The call's lane, its newest-wins search scope and its side-question session are read off the call itself,
  * as Node read them; `task` is the whole handler, its argument checks included, which run in the call's slot as Node's did.
  * A search or side question a newer one replaced before it started rejects with Node's text.
- * The one exception is the Retry of a transcript (`replacesAttach`), which runs beside the queue: any call ahead of it, a read
- * or a mutation, may hold its slot until the attach the Retry replaces is answered. It changes nothing on the core but the
- * thread's subscription.
+ * Two calls run beside the queue. The Retry of a transcript (`replacesAttach`): any call ahead of it, a read or a mutation, may hold
+ * its slot until the attach the Retry replaces is answered. It changes nothing on the core but the thread's subscription. And
+ * `SHOWN_STATE_CALL`: behind the reads of a launch, a conversation already here stayed blank for as long.
  */
 export function runQueued<T>(
   connection: object,
@@ -623,7 +637,7 @@ export function runQueued<T>(
   task: () => T | Promise<T>,
   signal?: AbortSignal
 ): Promise<T> {
-  if (replacesAttach(method, params)) return Promise.resolve().then(task);
+  if (method === SHOWN_STATE_CALL || replacesAttach(method, params)) return Promise.resolve().then(task);
   return new Promise<T>((resolve, reject) => {
     const run = async (): Promise<void> => {
       try {

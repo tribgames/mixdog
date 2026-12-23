@@ -1,4 +1,4 @@
-import { type Dispatch, type MutableRefObject, type SetStateAction, useEffect, useRef } from 'react';
+import { type Dispatch, type MutableRefObject, type SetStateAction, useEffect, useRef, useState } from 'react';
 
 import type { DesktopSessionSummary } from '../shared/contract';
 import { displaySessionTitle, sessionDisplayTitle } from './session-display-title';
@@ -93,13 +93,21 @@ export function useAppStartupRestore({
   lastProjectStorageKey: string;
 }) {
   const restoredStartupNavigation = useRef(false);
+  const [settled, setSettled] = useState(false);
+
+  // Told once the view the restore chose is committed: told before, the empty view of the launch was registered first, and a
+  // conversation the phone had already loaded was let go of and loaded again.
+  useEffect(() => {
+    if (!settled) return;
+    (window as { __mixdogStartupSettled?: boolean }).__mixdogStartupSettled = true;
+    markBootStage('startup-settled');
+    window.dispatchEvent(new Event('mixdog:startup-settled'));
+  }, [settled]);
 
   useEffect(() => {
     const settleStartup = () => {
-      (window as { __mixdogStartupSettled?: boolean }).__mixdogStartupSettled = true;
       setStartupSettled(true);
-      markBootStage('startup-settled');
-      window.dispatchEvent(new Event('mixdog:startup-settled'));
+      setSettled(true);
     };
     if (restoredStartupNavigation.current) return;
     // Overrides both the restored panes and the last-session/project fallback;

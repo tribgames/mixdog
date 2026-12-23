@@ -555,6 +555,50 @@ test('a message goes out while a file opens and a picture uploads; a file write 
   assert.equal(seen.at(-1), 'writeProjectFile');
 });
 
+test('the whole session list on its way holds no other call, and is asked for after the changes before it', async () => {
+  const connection = {};
+  const [rename, list] = [deferred(), deferred()];
+  const seen = [];
+  const run = (method, held) =>
+    runQueued(connection, method, [], async () => {
+      seen.push(method);
+      await held?.promise;
+    });
+  const renaming = run('renameSession', rename);
+  const listing = run('listSessions', list);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, ['renameSession'], 'the list is read with the change before it');
+  rename.resolve();
+  await renaming;
+  await run('getNotificationPreferences');
+  await run('markSessionRead');
+  await run('readSettings');
+  list.resolve();
+  await listing;
+  assert.deepEqual([...seen].sort(), [
+    'getNotificationPreferences',
+    'listSessions',
+    'markSessionRead',
+    'readSettings',
+    'renameSession',
+  ]);
+});
+
+test("a conversation the page already holds is shown beside a launch's reads and the settings behind them", async () => {
+  const connection = {};
+  const held = deferred();
+  const seen = [];
+  const run = (method, params = []) => runQueued(connection, method, params, async () => void seen.push(method));
+  const reads = ['readSettings', 'listProjects'].map((method) => runQueued(connection, method, [], () => held.promise));
+  const settings = run('getNotificationPreferences');
+  const write = run('markSessionRead');
+  await run('refreshSessionState', ['s1']);
+  await settings;
+  assert.deepEqual([...seen].sort(), ['getNotificationPreferences', 'refreshSessionState']);
+  held.resolve();
+  await Promise.all([...reads, write]);
+  assert.equal(seen.at(-1), 'markSessionRead', 'a call that changes something keeps its place behind the reads');
+});
 test('a project-list change is ordered with the file calls around it', async () => {
   const queue = createRemoteCallQueue();
   const seen = [];
