@@ -8,6 +8,9 @@
 //!
 //! Answers are the hosts' JSON, as `serde_json::Value`, with the transport's own failures in the same shape.
 
+// `eprintln!` panics when its write fails, and a panic ends the process.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod actions;
 mod cleanup;
 pub mod color;

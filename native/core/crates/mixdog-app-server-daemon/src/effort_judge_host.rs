@@ -13,7 +13,7 @@ pub fn run(dir: PathBuf, ort_library: PathBuf, explicit: bool) -> i32 {
     let (_executors, tokens) = match crate::boot_executors() {
         Ok(booted) => booted,
         Err(error) => {
-            eprintln!("mixdogd effort-judge-host: starting the executors: {error}");
+            mixdog_rt::node_stderr!("mixdogd effort-judge-host: starting the executors: {error}");
             return 1;
         }
     };

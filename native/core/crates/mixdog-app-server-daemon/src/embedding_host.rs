@@ -8,7 +8,7 @@ pub fn run(cache_dir: PathBuf, model_id: String, ort_library: PathBuf, dtype: Op
     let (executors, tokens) = match crate::boot_executors() {
         Ok(booted) => booted,
         Err(error) => {
-            eprintln!("embedding host executors: {error}");
+            mixdog_rt::node_stderr!("embedding host executors: {error}");
             return 1;
         }
     };

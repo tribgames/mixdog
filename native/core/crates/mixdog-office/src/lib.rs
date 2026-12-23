@@ -11,6 +11,9 @@
 //! [`author`] creates and authors a document, [`batch`] and [`transactions`] apply a batch of operations and keep its undo,
 //! [`actions`] is `qa`, `finalize`, `save` and `close`; [`dispatch`] answers one call of the tool; [`engine`] is the entry point a process calls.
 
+// `eprintln!` panics when its write fails, and a panic ends the process.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod bounded;
 pub mod capabilities;
 pub mod digest;

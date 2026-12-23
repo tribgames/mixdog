@@ -56,7 +56,7 @@ pub fn run_bridge() -> i32 {
     match mixdog_acp::mcp_bridge::run() {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("{error}");
+            mixdog_rt::node_stderr!("{error}");
             1
         }
     }

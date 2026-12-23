@@ -72,20 +72,20 @@ pub fn run_with(args: &[OsString], parts: Handlers) -> i32 {
     let (executors, tokens) = match mixdog_rt::exec::boot(RtConfig::for_cores(1)) {
         Ok(booted) => booted,
         Err(error) => {
-            eprintln!("mixdogd office-com-host: starting the executors: {error}");
+            mixdog_rt::node_stderr!("mixdogd office-com-host: starting the executors: {error}");
             return 1;
         }
     };
     let (sender, inbox) = match apartment::channel() {
         Ok(channel) => channel,
         Err(error) => {
-            eprintln!("mixdogd office-com-host: {error}");
+            mixdog_rt::node_stderr!("mixdogd office-com-host: {error}");
             return 1;
         }
     };
     let reader = std::thread::Builder::new().name("office-com-host-stdin".to_owned()).spawn(move || apartment::pump(session, std::io::stdin(), &sender));
     if let Err(error) = reader {
-        eprintln!("mixdogd office-com-host: starting the stdin reader: {error}");
+        mixdog_rt::node_stderr!("mixdogd office-com-host: starting the stdin reader: {error}");
         return 1;
     }
     let job = tokens.maintenance_io.submit(&CancellationToken::new(), move |lane| host(lane, session, data_dir.as_deref(), parts, &inbox));
@@ -93,12 +93,12 @@ pub fn run_with(args: &[OsString], parts: Handlers) -> i32 {
         Ok(handle) => match executors.handle(TaskClass::Work).block_on(handle) {
             Ok(code) => code,
             Err(error) => {
-                eprintln!("mixdogd office-com-host: the host thread ended without an exit code: {error}");
+                mixdog_rt::node_stderr!("mixdogd office-com-host: the host thread ended without an exit code: {error}");
                 1
             }
         },
         Err(full) => {
-            eprintln!("mixdogd office-com-host: {full}");
+            mixdog_rt::node_stderr!("mixdogd office-com-host: {full}");
             1
         }
     }

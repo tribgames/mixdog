@@ -79,14 +79,14 @@ pub fn ext_worker_main_with(extensions: &[Extension]) -> ExitCode {
     let (input, output) = match crate::run::stdio() {
         Ok(pipes) => pipes,
         Err(error) => {
-            eprintln!("ext-host: cannot take the frame pipes: {error}");
+            mixdog_rt::node_stderr!("ext-host: cannot take the frame pipes: {error}");
             return ExitCode::from(1);
         }
     };
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("ext-host: cannot start the runtime: {error}");
+            mixdog_rt::node_stderr!("ext-host: cannot start the runtime: {error}");
             return ExitCode::from(1);
         }
     };

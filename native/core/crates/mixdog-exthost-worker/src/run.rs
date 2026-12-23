@@ -77,13 +77,13 @@ where
                 Ok(Next::Continue) => {}
                 Ok(Next::Leave) => break 0,
                 Err(error) => {
-                    eprintln!("ext-host protocol error: {error}");
+                    mixdog_rt::node_stderr!("ext-host protocol error: {error}");
                     break PROTOCOL_ERROR_EXIT;
                 }
             },
             Event::Frame(Ok(None)) => break 0,
             Event::Frame(Err(error)) => {
-                eprintln!("ext-host protocol error: {error}");
+                mixdog_rt::node_stderr!("ext-host protocol error: {error}");
                 break PROTOCOL_ERROR_EXIT;
             }
         }

@@ -1,3 +1,6 @@
+// The core's stderr is a file: on a full disk `eprintln!` panics and ends the process.
+#![cfg_attr(not(any(test, feature = "test-support")), deny(clippy::print_stderr))]
+
 pub mod project;
 pub mod session;
 

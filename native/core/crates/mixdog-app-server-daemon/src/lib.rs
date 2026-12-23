@@ -1,6 +1,9 @@
 //! The daemon: composition root and lifecycle of the `mixdogd` process (SPEC §3.2). Module
 //! owners add their own `pub mod` line below.
 
+// The core's stderr is a file: on a full disk `eprintln!` panics and ends the process.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 #[cfg(all(test, not(all(feature = "replay-controls", feature = "test-hooks"))))]
 compile_error!(
     "mixdog-app-server-daemon's tests need its test features: run them through cargo-gate, or add `--features mixdog-app-server-daemon/replay-controls,mixdog-app-server-daemon/test-hooks`"

@@ -25,9 +25,12 @@ use crate::error::WsResult;
 use crate::ident::mtime_ms;
 use crate::ident::path_id;
 use crate::inplace::Opened;
+use crate::inplace::Rewritable;
 use crate::inplace::open_authorized_ro;
 use crate::inplace::open_authorized_rw;
 use crate::inplace::read_all;
+use crate::inplace::require_undo_room;
+use crate::inplace::restore;
 use crate::inplace::rewrite;
 use crate::inplace::rewrite_or_restore;
 use crate::nodeerr::AtPath;
@@ -253,13 +256,17 @@ fn checked_batch(writes: &[BatchFile]) -> WsResult<Vec<(String, &BatchFile)>> {
 
 /// Rewrites the staged files in order. A failure puts back the bytes of every file already attempted, the failing one
 /// included; the answer is that failure and the paths restored.
-fn rewrite_all_or_restore(opened: &mut [Opened], staged: &[Staged]) -> (Option<WsError>, HashSet<String>) {
+fn rewrite_all_or_restore<F: Rewritable>(files: &mut [&mut F], staged: &[Staged]) -> (Option<WsError>, HashSet<String>) {
+    let bytes = staged.iter().map(|file| file.before.len() + file.after.len()).sum();
+    if let Err(error) = files.iter().try_for_each(|file| require_undo_room(&**file, bytes, staged.len())) {
+        return (Some(error.into()), staged.iter().map(|file| file.rel.clone()).collect());
+    }
     let mut attempted: Vec<usize> = Vec::new();
     let mut restored: HashSet<String> = HashSet::new();
     let mut failure: Option<WsError> = None;
     for (index, file) in staged.iter().enumerate() {
         attempted.push(index);
-        if let Err(error) = rewrite(&mut opened[index].file, &file.after) {
+        if let Err(error) = rewrite(&mut *files[index], &file.after, &file.before) {
             failure = Some(error.into());
             break;
         }
@@ -268,7 +275,7 @@ fn rewrite_all_or_restore(opened: &mut [Opened], staged: &[Staged]) -> (Option<W
     let Some(error) = failure else { return (None, restored) };
     let mut unrestored = Vec::new();
     for &index in attempted.iter().rev() {
-        match rewrite(&mut opened[index].file, &staged[index].before) {
+        match restore(&mut *files[index], &staged[index].before) {
             Ok(()) => {
                 restored.insert(staged[index].rel.clone());
             }
@@ -347,7 +354,7 @@ impl ProjectFs {
             } else {
                 None
             };
-        let (failure, restored) = rewrite_all_or_restore(&mut opened, &staged);
+        let (failure, restored) = rewrite_all_or_restore(&mut opened.iter_mut().map(|file| &mut file.file).collect::<Vec<_>>(), &staged);
         let mut bookkeeping = Vec::new();
         let mut journal_id = None;
         if let Some(journal) = journal.as_mut() {
@@ -773,6 +780,34 @@ mod tests {
         assert_eq!(copy_entry(&root, "crlf.txt", "dir").unwrap(), "crlf copy.txt");
         let names: Vec<_> = list_dir(&root, "dir").unwrap().into_iter().map(|i| i.name).collect();
         assert_eq!(names, ["sub", "crlf copy.txt", "crlf.txt"]);
+    }
+
+    /// A batch whose second file fails at any step, and one a copy-on-write disk has no room to undo, leave both files as they were.
+    #[test]
+    fn a_batch_the_disk_refuses_leaves_every_file_its_old_text() {
+        use crate::inplace::tests::SmallDisk;
+        let staged = [("grows", "old", "new and longer"), ("shrinks", "old and longer", "new")].map(|(rel, before, after)| Staged {
+            rel: rel.into(),
+            before: before.into(),
+            after: after.into(),
+        });
+        let run = |fails_at: usize, copies: bool, free: u64| {
+            let mut first = SmallDisk::new(&staged[0].before);
+            let mut second = SmallDisk { fails_at, copies, free, ..SmallDisk::new(&staged[1].before) };
+            let (failure, restored) = rewrite_all_or_restore(&mut [&mut first, &mut second], &staged);
+            (failure, restored, first, second)
+        };
+        let (failure, _, _, second) = run(0, false, u64::MAX);
+        assert!(failure.is_none());
+        for fails_at in 1..=second.operation {
+            let (failure, restored, mut first, mut second) = run(fails_at, false, u64::MAX);
+            assert!(failure.is_some(), "step {fails_at}");
+            assert_eq!((first.holds(), second.holds()), (staged[0].before.clone(), staged[1].before.clone()), "step {fails_at}");
+            assert_eq!(restored.len(), 2, "step {fails_at}");
+        }
+        let (failure, restored, first, second) = run(0, true, 10);
+        assert!(failure.is_some() && !first.overwrote && !second.overwrote);
+        assert_eq!(restored.len(), 2);
     }
 
     #[test]

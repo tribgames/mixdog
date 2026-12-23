@@ -189,17 +189,17 @@ fn trace(proof: &impl WriteProof, args: &Value, started: Instant) {
     }
     let text = |key: &str| args.get(key).filter(|value| truthy(value)).map(value_to_string);
     let line = format!(
-        "{}\t{}\t{}\n",
+        "{}\t{}\t{}",
         text("action").unwrap_or_else(|| "?".to_owned()),
         (started.elapsed().as_secs_f64() * 1000.0).round(),
         text("path").or_else(|| text("session")).unwrap_or_default()
     );
     if target == "1" {
-        eprint!("[office-trace] {line}");
+        mixdog_rt::node_stderr!("[office-trace] {line}");
         return;
     }
     if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(proof, &target) {
-        let _ = file.write_all(line.as_bytes());
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
 

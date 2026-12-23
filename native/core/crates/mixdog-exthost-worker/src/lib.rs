@@ -10,6 +10,9 @@
 //! - Frames leave on a private duplicate of standard output ([`run::stdio`]); a handler never writes to the frame stream, and a
 //!   child it starts gets its standard output piped or null.
 
+// `eprintln!` panics when its write fails, and a panic ends the process.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod ctx;
 pub mod error;
 pub mod main_entry;

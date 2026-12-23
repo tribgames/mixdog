@@ -405,12 +405,7 @@ fn leave_console() {}
 fn serve(desktop_confirmation_pipe: bool, owner_stdin: bool) -> ExitCode {
     adopt_desktop_app_identity();
     leave_console();
-    {
-        use tracing_subscriber::layer::SubscriberExt;
-        use tracing_subscriber::util::SubscriberInitExt;
-        let (levels, webrtc_stack) = log_filter::from_env();
-        tracing_subscriber::registry().with(levels).with(webrtc_stack).with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr)).init();
-    }
+    log_filter::install();
     #[cfg(feature = "crash-gates")]
     boot_fault::wait_for_launcher();
     // Node installs its recorder at module load: a start that fails on its way up (no JS runtime, no executors) is recorded too.
