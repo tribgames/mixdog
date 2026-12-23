@@ -62,8 +62,10 @@ impl SessionActor {
             &super::super::transcript::RowCtx { turn: None, message: None, counts_prompt: false, source: None },
         );
         super::super::reads::mark_history_position(&mut card, &id, 0);
-        let note =
-            Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: TurnId::from(""), item: card.clone(), room_view: None });
+        let note = Note::new(
+            "item/completed",
+            &ItemNotificationParams { thread_id: self.id.clone(), turn_id: TurnId::from(""), item: card.clone(), room_view: None, texts: Vec::new() },
+        );
         let body = super::super::transcript::stored_extension(&completion, now);
         let amend = Record::Amend(AmendRecord { iid, op: None, refs: Vec::new().try_into().expect("empty list fits"), body: Slot::Inline(body) });
         let entry = self.accept_record_entry(amend, Class::Normal, Display::None, Vec::new(), Vec::new());

@@ -1221,6 +1221,13 @@
           ],
           "description": "A group room log's view as it stands once this row has landed: the row and the room's activity are one revision, so a client folds both before it tells anyone (the view is never sent separately from the row it landed with).\n\nAbsent: the view is unchanged. `null`: the room shows no activity now (the clear travels with its row)."
         },
+        "texts": {
+          "description": "On the first `item/completed` of a stored record: the streamed texts the record took that it tells no row of ([`TranscriptUnit::texts`]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "threadId": {
           "type": "string"
         },
@@ -7167,6 +7174,13 @@
         "position": {
           "description": "The occurrence: opaque, of one lineage of this thread, the one position its record has, and a `thread/items/list` cursor in either direction.",
           "type": "string"
+        },
+        "texts": {
+          "description": "The streamed texts the record took that `items` shows no row of, by the item ids they streamed under (`item/started`, `item/agentMessage/delta`): a blank one, or any of a message whose stored text its streamed parts no longer cut (a redacted one is a single row, under the first part's id). With the ids of `items` these are every text the record took: a client lets go of those and of no other. Absent when there is none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

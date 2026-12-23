@@ -3647,7 +3647,12 @@ export type ItemNotificationParams = { threadId: ThreadId, turnId: TurnId, item:
  *
  * Absent: the view is unchanged. `null`: the room shows no activity now (the clear travels with its row).
  */
-roomView?: ThreadRoomView | null, };
+roomView?: ThreadRoomView | null,
+/**
+ * On the first `item/completed` of a stored record: the streamed texts the record took that it tells no row of
+ * ([`TranscriptUnit::texts`]).
+ */
+texts?: Array<ItemId>, };
 
 export type ItemStatus = "inProgress" | "completed" | "failed" | "declined" | "interrupted";
 
@@ -7892,7 +7897,14 @@ position: string, items: Array<ThreadItem>,
  * position is not made of it, and positions are never parsed or compared for order. Absent from a unit that
  * states none.
  */
-ordinal?: number, };
+ordinal?: number,
+/**
+ * The streamed texts the record took that `items` shows no row of, by the item ids they streamed under
+ * (`item/started`, `item/agentMessage/delta`): a blank one, or any of a message whose stored text its streamed parts
+ * no longer cut (a redacted one is a single row, under the first part's id). With the ids of `items` these are every
+ * text the record took: a client lets go of those and of no other. Absent when there is none.
+ */
+texts?: Array<ItemId>, };
 
 /**
  * Params of `transfer/abort`.

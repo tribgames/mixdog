@@ -14,10 +14,14 @@
 use mixdog_js::slice_utf16;
 use mixdog_js::to_number;
 use mixdog_js::utf16_len;
+use mixdog_protocol::ItemId;
+use mixdog_protocol::ThreadItem;
 use mixdog_protocol::tool_visibility::call_display_identity;
 use mixdog_protocol::tool_visibility::is_task_wait;
 use mixdog_store::routine_result::is_routine_result_message;
 use mixdog_store::routine_result::routine_result_notice_text;
+use mixdog_store::schema::blob::Slot;
+use mixdog_store::schema::record::Form;
 use mixdog_store::schema::record::ItemRecord;
 use mixdog_store::schema::record::TurnEndForm;
 use serde_json::Map;
@@ -603,6 +607,24 @@ fn text_segments<'t>(message: &Value, content: &'t str) -> Option<Vec<(String, &
         at = end;
     }
     (at == content.len() && !parts.is_empty()).then_some(parts)
+}
+
+/// The streamed texts the message `row` took of which `shown`, the rows it shows, has none, by the item ids they streamed
+/// under: its `meta.segments` names them, and a text shown whole streamed under the record's own id. What its stored text
+/// became decides nothing: a redacted message is one row, and took every one of them.
+pub(crate) fn texts_unshown<'i>(row: &ItemRecord, shown: impl Iterator<Item = &'i ThreadItem> + Clone) -> Vec<ItemId> {
+    let Slot::Inline(message) = &row.body else { return Vec::new() };
+    if row.form != Form::Message || row.role.as_ref().is_none_or(|role| role.as_str() != "assistant") {
+        return Vec::new();
+    }
+    let unshown = |id: &str| !shown.clone().any(|item| item.id().as_str() == id);
+    match message.pointer("/meta/segments").and_then(Value::as_array) {
+        Some(segments) => segments.iter().filter_map(|segment| non_empty(segment, "id")).filter(|id| unshown(id)).map(ItemId::from).collect(),
+        None if unshown(row.iid.as_str()) && (message.pointer("/meta/shownText").is_some() || !content_text(message).is_empty()) => {
+            vec![ItemId::from(row.iid.as_str())]
+        }
+        None => Vec::new(),
+    }
 }
 
 /// The id of the row that shows the answer of the assistant record `iid`: the segment its row names (`meta.answerId`), else the
@@ -1392,6 +1414,49 @@ mod tests {
         assert_eq!(shown(&rewritten), [row("assistant", "itm_a", "[redacted] after")]);
         let one = json!({ "role": "assistant", "content": "only", "meta": { "segments": [{ "id": "itm_a", "len": 4, "after": 0 }] } });
         assert_eq!(shown(&one), [row("assistant", "itm_a", "only")]);
+    }
+
+    /// The ids of the rows the message `body` of the record `itm_a` shows, and of the texts it took and shows no row of.
+    fn shown_and_taken(mut body: Value) -> (Vec<String>, Vec<String>) {
+        body["role"] = json!("assistant");
+        let record: ItemRecord = serde_json::from_value(json!({
+            "iid": "itm_a", "form": "message", "role": "assistant", "model": true, "visible": true, "refs": [], "body": { "inline": body },
+        }))
+        .expect("record shape");
+        let shown: Vec<ThreadItem> = crate::session::transcript::transcript_convert::message_items_as(&record, &body, None)
+            .into_iter()
+            .filter_map(|shown| match shown {
+                crate::session::seams::Shown::Item(item) => Some(item),
+                crate::session::seams::Shown::Update(_) => None,
+            })
+            .collect();
+        let taken = texts_unshown(&record, shown.iter());
+        (shown.iter().map(|item| item.id().as_str().to_owned()).collect(), taken.iter().map(|id| id.as_str().to_owned()).collect())
+    }
+
+    /// Whatever became of its text, a message's rows and the texts it names beside them are every text it streamed, by id:
+    /// a redacted one and one of progress updates are one row and name the rest, a blank part is named and shows none, and
+    /// a message shown as it streamed, or that streamed no text, names none.
+    #[test]
+    fn a_message_names_the_texts_it_took_and_shows_no_row_of() {
+        let two = |second: usize| json!([{ "id": "itm_a", "len": 4, "after": 0 }, { "id": "itm_b", "len": second, "after": 0 }]);
+        for (label, body, shown, taken) in [
+            ("redacted", json!({ "content": "one [redacted]", "meta": { "segments": two(6) } }), vec!["itm_a"], vec!["itm_b"]),
+            (
+                "redacted, with an update among it",
+                json!({ "content": "[redacted]", "meta": { "shownText": "one [redacted]", "segments": two(6) } }),
+                vec!["itm_a"],
+                vec!["itm_b"],
+            ),
+            ("a blank part", json!({ "content": "one  \n", "meta": { "segments": two(2) } }), vec!["itm_a"], vec!["itm_b"]),
+            ("as it streamed", json!({ "content": "one two", "meta": { "segments": two(3) } }), vec!["itm_a", "itm_b"], vec![]),
+            ("one text", json!({ "content": "one" }), vec!["itm_a"], vec![]),
+            ("one blank text", json!({ "content": "\n" }), vec![], vec!["itm_a"]),
+            ("no text", json!({ "content": "" }), vec![], vec![]),
+        ] {
+            let names = |ids: Vec<&str>| -> Vec<String> { ids.into_iter().map(str::to_owned).collect() };
+            assert_eq!(shown_and_taken(body), (names(shown), names(taken)), "{label}");
+        }
     }
 
     #[test]

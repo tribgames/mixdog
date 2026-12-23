@@ -356,7 +356,7 @@ impl SessionActor {
                 }
                 let note = Note::new(
                     "item/started",
-                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None },
+                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None, texts: Vec::new() },
                 );
                 self.accept_view(Change::ItemStarted { turn, item, name: None }, vec![note]);
             }
@@ -373,7 +373,13 @@ impl SessionActor {
                     if self.pass_cards()
                         && let Some(live) = self.projected.live.iter().find(|live| *live.item.id() == item).cloned()
                     {
-                        let begun = ItemNotificationParams { thread_id: self.id.clone(), turn_id: live.turn.clone(), item: live.item.clone(), room_view: None };
+                        let begun = ItemNotificationParams {
+                            thread_id: self.id.clone(),
+                            turn_id: live.turn.clone(),
+                            item: live.item.clone(),
+                            room_view: None,
+                            texts: Vec::new(),
+                        };
                         self.accept_view(Change::ItemStarted { turn: live.turn, item: live.item, name: None }, vec![Note::new("item/started", &begun)]);
                     }
                 }
@@ -655,8 +661,10 @@ impl SessionActor {
         // The divider shows live where the compaction happened (`compactionDivider`), as it reads from its record:
         // the divider alone.
         let divider = super::super::transcript::divider_item(&cid, Some(compaction.at));
-        let note =
-            Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: divider.clone(), room_view: None });
+        let note = Note::new(
+            "item/completed",
+            &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: divider.clone(), room_view: None, texts: Vec::new() },
+        );
         let record = Record::Compacted(CompactedRecord {
             cid: id(&cid),
             summary_iid: None,

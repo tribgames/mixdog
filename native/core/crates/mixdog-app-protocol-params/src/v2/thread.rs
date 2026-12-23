@@ -1564,6 +1564,11 @@ pub struct ItemNotificationParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
     #[cfg_attr(feature = "codegen", ts(optional, type = "ThreadRoomView | null"))]
     pub room_view: Option<Option<ThreadRoomView>>,
+    /// On the first `item/completed` of a stored record: the streamed texts the record took that it tells no row of
+    /// ([`TranscriptUnit::texts`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(optional, as = "Option<Vec<ItemId>>"))]
+    pub texts: Vec<ItemId>,
 }
 
 /// A field that is present, `null` included, reads as `Some(..)`: with `default`, only an absent one reads `None`.
@@ -1588,6 +1593,13 @@ pub struct TranscriptUnit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(optional, type = "number"))]
     pub ordinal: Option<u64>,
+    /// The streamed texts the record took that `items` shows no row of, by the item ids they streamed under
+    /// (`item/started`, `item/agentMessage/delta`): a blank one, or any of a message whose stored text its streamed parts
+    /// no longer cut (a redacted one is a single row, under the first part's id). With the ids of `items` these are every
+    /// text the record took: a client lets go of those and of no other. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(optional, as = "Option<Vec<ItemId>>"))]
+    pub texts: Vec<ItemId>,
 }
 
 /// What a positioned transcript change does to the rows a subscription holds. There is no "replace, or append when

@@ -843,6 +843,53 @@ async fn each_part_of_a_two_part_response_reads_once_in_a_failed_turn() {
     each_part_of_a_response_reads_once(2, "fail").await;
 }
 
+/// A response of two parts, the second holding a value marked sensitive, is stored redacted: one row under the first part's
+/// id. Its unit names both parts, one as its row and the other beside it, to the window that saw them stream, to one
+/// attached later and after a reload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redacted_message_names_every_part_it_streamed() {
+    let mut world = Fenced::recorded().await;
+    let (handle, id) = (world.handle.clone(), world.handle.id.clone());
+    let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": MARKED_CODE } } });
+    assert!(world.rig.sensitive.remember(id.as_str(), &[fill]));
+    let (a, mut held) = positioned_window(&world.directory, &id, 1, "a").await;
+    world.ran("seg coded reply").await;
+    let log = at_fence(&handle, &a, &mut held, "a redacted message").await;
+    let message = log.iter().find(|unit| unit_kinds(unit).contains(&"agentMessage".to_owned())).expect("the message's unit");
+    assert_eq!(unit_kinds(message), ["agentMessage", "toolCall", "toolCall"], "{message}");
+    let row = &message["items"][0];
+    assert!(row["text"].as_str().is_some_and(|text| text.contains("[redacted]")), "{row}");
+    assert_eq!((&row["id"], &message["texts"]), (&json!("seg0"), &json!(["seg1"])), "{message}");
+    let (b, mut later) = positioned_window(&world.directory, &id, 2, "b").await;
+    assert_eq!(at_fence(&handle, &b, &mut later, "attached later").await, log);
+    world.directory.release(&id).await;
+    let (c, mut again) = positioned_window(&world.directory, &id, 3, "c").await;
+    let reloaded = world.directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+    assert_eq!(at_fence(&reloaded, &c, &mut again, "after a reload").await, log);
+}
+
+/// A response of two parts stored in words that are not theirs is one row under the first part's id, live too: the
+/// ordered path is told with it that it took the other part, whose row leaves the view and does not come back as the turn
+/// ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reworded_message_takes_every_part_it_streamed() {
+    let mut world = Fenced::recorded().await;
+    let handle = world.handle.clone();
+    let (a, mut held) = positioned_window(&world.directory, &handle.id, 1, "a").await;
+    let ordered = subscribed(&world.directory, &handle.id, 2, "o", false).await;
+    let _ = ordered.drain_text();
+    world.ran("seg seg reworded").await;
+    let frames = lane_frames(&ordered.drain_text_until(|frames| frames.iter().any(|frame| frame.contains("turn/completed"))).await);
+    let told: Vec<(&str, &Value)> = frames
+        .iter()
+        .filter(|frame| frame["method"] == "item/completed" && frame["params"]["item"]["type"] == "agentMessage")
+        .map(|frame| (frame["params"]["item"]["id"].as_str().unwrap_or_default(), &frame["params"]["texts"]))
+        .collect();
+    assert_eq!(told, [("seg0", &Value::Null), ("seg1", &Value::Null), ("seg0", &json!(["seg1"]))]);
+    let kinds = ["userMessage", "agentMessage", "toolCall", "toolCall", "turnEnd"];
+    reads_the_same_everywhere(&world, &a, &mut held, &kinds, "a reworded message").await;
+}
+
 /// A turn that fails before any reply, on the real store: its one end is the record written at its close, live and
 /// read back, though its prompt's row (written before the turn's `started` record) holds the failed completion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

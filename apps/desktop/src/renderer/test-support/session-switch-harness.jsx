@@ -150,7 +150,18 @@ function tell(t, ...notifications) {
   publish(t);
 }
 
-const unitOf = (record) => ({ position: pos(record.id), items: record.items, ordinal: record.ordinal });
+const unitOf = (record) => ({
+  position: pos(record.id),
+  items: record.items,
+  ordinal: record.ordinal,
+  ...(record.texts?.length ? { texts: record.texts } : {}),
+});
+/** The texts a response has streamed that the record of `items` takes and shows no row of (transcript_rows.rs
+ *  `texts_unshown`): a settled one, the live one. */
+const unshownTexts = (t, items) =>
+  [...t.loose.filter((held) => held.type === 'agentMessage'), ...(t.live ? [t.live] : [])]
+    .map((said) => said.id)
+    .filter((said) => !items.some((item) => item.id === said));
 /** A record stored: it takes the next ordinal of its thread's log, with room left as the records that show no row leave. */
 function store(t, record) {
   t.ordinal = (t.ordinal ?? 0) + 1 + (t.records.length % 3);
@@ -172,7 +183,7 @@ function resume(t) {
   const { readers, queue, moving, landing } = (t.lag && t.sub) || {};
   const from = tailOf(t, DESKTOP_TRANSCRIPT_TAIL_ITEMS);
   const tail = t.records.slice(from);
-  const loose = [...t.loose];
+  const loose = t.loose.filter((item) => item.type !== 'agentMessage' || item.meta.status === 'inProgress');
   if (t.live) loose.push({ type: 'agentMessage', id: t.live.id, text: t.live.text, meta: { status: 'inProgress' } });
   const fold = sessionReducer.initial({
     thread: { id: t.id },
@@ -488,7 +499,7 @@ const core = {
     const t = thread(id);
     const at = t.records.findIndex((candidate) => candidate.id === record);
     const items = t.records[at].items.map((item) => (item.type === 'agentMessage' ? { ...item, text: body } : item));
-    t.records[at] = { id: record, items, ordinal: t.records[at].ordinal };
+    t.records[at] = { ...t.records[at], items };
     if (t.sub?.fold.held?.units.has(pos(record))) {
       tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'replace', unit: unitOf(t.records[at]) } }]);
     }
@@ -585,7 +596,6 @@ const core = {
     const earlier = t.records.filter((held) => held.id === stem || held.id.startsWith(`${stem}.`)).length;
     const record = earlier ? `${stem}.${earlier}` : stem;
     const said = t.live ? [stored({ type: 'agentMessage', id: t.live.id, text: t.live.text }, record)] : [];
-    t.live = null;
     const calls = callIds.map((callId) => {
       const live = t.loose.find((held) => held.run?.callId === callId);
       const call = {
@@ -597,8 +607,10 @@ const core = {
       return stored({ ...call, run: { callId, count: 1, completedCount: 0 }, meta: {} }, record);
     });
     const items = [...said, ...calls];
-    t.loose = t.loose.filter((held) => !items.some((item) => item.id === held.id));
-    store(t, { id: record, items });
+    const texts = unshownTexts(t, items);
+    t.live = null;
+    t.loose = t.loose.filter((held) => !texts.includes(held.id) && !items.some((item) => item.id === held.id));
+    store(t, { id: record, items, texts });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
   /** Committed call `callId` is answered: its record is told again with the result. */
@@ -651,9 +663,11 @@ const core = {
     const live = t.live;
     const record = storedId ?? live?.id ?? `${id}-r${t.turn}`;
     const body = live?.text || given || `Reply ${t.turn}: ${text(t.turn + 3, 5)}`;
+    const items = [stored({ type: 'agentMessage', id: record, text: body }, record)];
+    const texts = unshownTexts(t, items);
     t.live = null;
-    const item = stored({ type: 'agentMessage', id: record, text: body }, record);
-    store(t, { id: record, items: [item] });
+    t.loose = t.loose.filter((held) => !texts.includes(held.id));
+    store(t, { id: record, items, texts });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
   /** Agent `tag`'s answer reaches the session, as the core shows it (transcript_response.rs): a card at the end of the
@@ -703,15 +717,16 @@ const core = {
     t.sub = sub;
     resume(t);
   },
-  /** The text streamed so far is a finished segment (a call begins after it; observer.rs `settle_text`): its row is final
-   *  before the message that holds it is stored. */
+  /** The text streamed so far is a finished segment (a call or another text begins after it; observer.rs `settle_text`):
+   *  final before the message that holds it is stored. A positioned subscription is told that the feed moved, and no row
+   *  (release.rs, `Change::Settled`); its snapshot lists none either (view.rs `in_progress_items`). */
   settleText(id) {
     const t = thread(id);
     if (!t.live) return;
     const item = { type: 'agentMessage', id: t.live.id, text: t.live.text, meta: { status: 'completed' } };
     t.live = null;
     t.loose.push(item);
-    tell(t, ['item/completed', { turnId: `turn${t.turn}`, item }]);
+    tell(t, ['thread/transcript/changed', { lineage: 1, turnId: `turn${t.turn}` }]);
   },
   /** A started call's result is there before the message that makes the call is stored (actor.rs `early_result`). */
   early(id, callId, output = 'ok') {
@@ -751,9 +766,10 @@ const core = {
       );
     });
     const withdrawn = t.loose.filter((held) => held.type === 'toolCall' && !items.some((item) => item.id === held.id));
+    const texts = unshownTexts(t, items);
     t.loose = [];
     t.cut = [];
-    store(t, { id: record, items });
+    store(t, { id: record, items, texts });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
     for (const item of withdrawn) {
       const gone = { ...item, meta: { status: 'interrupted', ext: { withdrawn: true } } };
@@ -835,7 +851,7 @@ const core = {
       },
       record.id
     );
-    t.records[t.records.length - 1] = { id: record.id, items: [...record.items, item], ordinal: record.ordinal };
+    t.records[t.records.length - 1] = { ...record, items: [...record.items, item] };
     t.runtime = { ...t.runtime, ...idle, busy: false };
     tell(
       t,

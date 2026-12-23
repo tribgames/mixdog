@@ -33,6 +33,7 @@ use super::super::read_trace::ReadTrace;
 use super::super::reads;
 use super::super::reads::StoredUnit;
 use super::super::seams::PageAt;
+use super::super::transcript::transcript_rows::texts_unshown;
 use super::super::window;
 use super::*;
 
@@ -132,10 +133,6 @@ async fn read_held(deps: &SessionDeps, id: &ThreadId, spans: Vec<(Arc<str>, u64)
     Ok((rev, units))
 }
 
-fn sized(ordinal: u64, position: String, items: Vec<Arc<ThreadItem>>) -> StoredUnit {
-    StoredUnit::new(ordinal, position, items)
-}
-
 impl SessionActor {
     /// Maximum stored units retained in `self.tail`, bounded by the loaded window size so positioned resumes honor
     /// `lastItems` above `window::TAIL_RECORDS` without an extra disk round-trip.
@@ -205,7 +202,8 @@ impl SessionActor {
                     self.unit_job(if by_compaction {
                         UnitJob::Record(row.iid.as_str().to_owned())
                     } else {
-                        UnitJob::Unit(Box::new(sized(ordinal, reads::record_position(row.iid.as_str()), unit)))
+                        let texts = texts_unshown(row, unit.iter().map(Arc::as_ref));
+                        UnitJob::Unit(Box::new(StoredUnit::new(ordinal, reads::record_position(row.iid.as_str()), unit).taking(texts)))
                     });
                 }
             }
@@ -253,7 +251,7 @@ impl SessionActor {
                 if compacted.silent != Some(true) {
                     let divider = super::super::transcript::divider_item(compacted.cid.as_str(), compacted.at);
                     let position = reads::record_position(divider.id().as_str());
-                    self.unit_job(UnitJob::Unit(Box::new(sized(ordinal, position, vec![Arc::new(divider)]))));
+                    self.unit_job(UnitJob::Unit(Box::new(StoredUnit::new(ordinal, position, vec![Arc::new(divider)]))));
                     // Nothing released after the compaction's record goes out before its divider.
                     self.closing_pending += 1;
                     self.unit_job(UnitJob::Closing);

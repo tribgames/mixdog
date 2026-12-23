@@ -328,8 +328,8 @@ fn archives_rows(change: &Change, ordinal: Option<u64>) -> bool {
 /// Where a completion's stored row names the card that stands for it.
 const CARD_ID: &str = "/meta/transcript/cardId";
 
-/// `item/completed` of an item a history row shows.
-fn item_completed(thread: &ThreadId, row: &ItemRecord, item: &ThreadItem) -> Note {
+/// `item/completed` of an item a history row shows. `texts`: the streamed texts the row's record took that it shows none of.
+fn item_completed(thread: &ThreadId, row: &ItemRecord, item: &ThreadItem, texts: Vec<mixdog_core_api::ids::ItemId>) -> Note {
     Note::new(
         "item/completed",
         &ItemNotificationParams {
@@ -337,6 +337,7 @@ fn item_completed(thread: &ThreadId, row: &ItemRecord, item: &ThreadItem) -> Not
             turn_id: TurnId::from(row.turn.as_ref().map_or("", |turn| turn.as_str())),
             item: item.clone(),
             room_view: None,
+            texts,
         },
     )
 }
@@ -3328,7 +3329,13 @@ impl SessionActor {
                         if note.method == "item/started" {
                             *note = Note::new(
                                 "item/started",
-                                &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None },
+                                &ItemNotificationParams {
+                                    thread_id: self.id.clone(),
+                                    turn_id: turn.clone(),
+                                    item: item.clone(),
+                                    room_view: None,
+                                    texts: Vec::new(),
+                                },
                             );
                         }
                     }
@@ -4558,14 +4565,20 @@ impl SessionActor {
                 self.tool_args.forget(live.item.id());
                 notes.push(Note::new(
                     "item/started",
-                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: live.turn.clone(), item: live.item.clone(), room_view: None },
+                    &ItemNotificationParams {
+                        thread_id: self.id.clone(),
+                        turn_id: live.turn.clone(),
+                        item: live.item.clone(),
+                        room_view: None,
+                        texts: Vec::new(),
+                    },
                 ));
             }
             self.early_results.insert(call, (row.clone(), update));
             return;
         }
         if let Some(closed) = self.fold_early(&update) {
-            notes.push(item_completed(&self.id, row, &closed));
+            notes.push(item_completed(&self.id, row, &closed, Vec::new()));
             self.track_active_tool(&closed);
         }
     }
@@ -4890,7 +4903,10 @@ impl SessionActor {
                 meta.status = Some(mixdog_protocol::ItemStatus::Interrupted);
                 meta.ext.insert("withdrawn".into(), Value::Bool(true));
             }
-            let note = Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None });
+            let note = Note::new(
+                "item/completed",
+                &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None, texts: Vec::new() },
+            );
             self.accept_view(Change::LiveEnded(id), vec![note]);
         }
     }
@@ -4904,7 +4920,10 @@ impl SessionActor {
 
     /// A live-only row of the run, before the row `before` when it is in view, else last.
     fn show_live(&mut self, turn: TurnId, item: ThreadItem, before: Option<mixdog_core_api::ids::ItemId>) {
-        let note = Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn, item: item.clone(), room_view: None });
+        let note = Note::new(
+            "item/completed",
+            &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn, item: item.clone(), room_view: None, texts: Vec::new() },
+        );
         self.accept_view(Change::Shown { item, before }, vec![note]);
     }
 

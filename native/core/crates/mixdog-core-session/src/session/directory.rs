@@ -371,7 +371,8 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
             }
         }
         if seed_tail && !unit_items.is_empty() {
-            tail_units.push(super::reads::StoredUnit::unmeasured(ordinal, super::reads::record_position(item.iid.as_str()), unit_items));
+            let texts = super::transcript::transcript_rows::texts_unshown(&item, unit_items.iter().map(Arc::as_ref));
+            tail_units.push(super::reads::StoredUnit::unmeasured(ordinal, super::reads::record_position(item.iid.as_str()), unit_items).taking(texts));
         }
         next_ordinal = next_ordinal.max(ordinal + 1);
         state.apply_record(&Record::Item(item), &Display::Shared(shared), Some(ordinal));

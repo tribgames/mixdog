@@ -265,6 +265,54 @@ test('a cut response that says something first when asked again: the row of its 
   assert.equal((await toolTitles(p)).at(-1), 'Run 1 command, Read file');
 });
 
+/** `names`, each a text's row or a call's, as `view` places them. */
+const placed = (view, names) =>
+  names.map((name) => (name.startsWith('c') ? callRow(view, name) : view.offsets[`A:${name}`]));
+for (const [label, names] of [
+  ['an update, the reply under it and a call', ['A-x1', 'A-x2', 'c1']],
+  ['a text on each side of a call', ['A-x1', 'c1', 'A-x2']],
+  ['texts and calls in turns', ['A-x1', 'A-x2', 'c1', 'A-x3', 'c2', 'A-x4']],
+])
+  test(`a response of ${label}, stored whole: each text stands as one row from its first frame on, and no row comes down`, async (t) => {
+    const { p, rest } = await ready(t, () => {}, takenIdle, ['go on']);
+    await p.run((order) => {
+      window.begin = (name) => {
+        const { core } = window.rig;
+        core.settleText('A');
+        if (name.startsWith('c')) core.started('A', name, { name: 'shell', input: { command: name } });
+        else core.stream('A', 'I look at how the rows are placed. '.repeat(1 + (name.at(-1) % 3)), undefined, name);
+      };
+      window.store = () => window.rig.core.step('A', order, (name) => ({ command: name }));
+      window.nodes = () => order.map((name) => document.querySelector(`[data-timeline-key="A:${name}"]`));
+    }, names);
+    const GAP = 40;
+    const steps = Object.fromEntries(names.map((name, n) => [10 + n * GAP, `() => window.begin('${name}')`]));
+    const stored = 10 + names.length * GAP;
+    steps[stored - 1] = () => {
+      window.streamed = window.nodes();
+    };
+    steps[stored] = () => window.store();
+    const frames = await sending(p, stored + 40, steps);
+    assertNeverDown(rest, frames, 'the response');
+    for (const [n, name] of names.entries()) {
+      const first = frames.findIndex((view) => placed(view, [name])[0] !== undefined);
+      assert.ok(first >= 0 && first < 10 + (n + 1) * GAP, `${name} is shown as it streams`);
+      for (const [at, view] of frames.entries())
+        if (at >= first) assert.notEqual(placed(view, [name])[0], undefined, `frame ${at + 1}: ${name} is gone`);
+    }
+    const before = placed(frames[stored - 2], names);
+    assert.deepEqual(
+      before,
+      before.toSorted((a, b) => a - b),
+      'the rows stand in the order of the message'
+    );
+    assert.deepEqual(placed(frames.at(-1), names), before, 'the message moves none of them');
+    assert.ok(
+      await p.run(() => window.nodes().every((node, n) => node === window.streamed[n])),
+      'nor mounts them again'
+    );
+  });
+
 /** Session A at its followed end, `lines` in its composer, and the room the closed strip left under the rows: its turn
  *  running after a message sent, or no turn (`idle`). */
 async function roomLeft(t, { lines = ['a short message'], idle = false } = {}) {

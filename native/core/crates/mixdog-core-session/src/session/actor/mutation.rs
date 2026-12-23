@@ -1128,7 +1128,10 @@ impl SessionActor {
         let notes = item
             .iter()
             .map(|item| {
-                Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None })
+                Note::new(
+                    "item/completed",
+                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None, texts: Vec::new() },
+                )
             })
             .collect();
         let display = match item {
@@ -1162,7 +1165,10 @@ impl SessionActor {
         let notes = items
             .iter()
             .map(|item| {
-                Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None })
+                Note::new(
+                    "item/completed",
+                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None, texts: Vec::new() },
+                )
             })
             .collect();
         let display = Display::Items(items.into_iter().map(Shown::Update).collect());

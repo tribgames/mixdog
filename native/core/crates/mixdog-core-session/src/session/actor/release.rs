@@ -233,13 +233,13 @@ impl SessionActor {
         let queue_rows = self.acked.queued_rows();
         let asked = |acked: &SessionState| acked.sections.approvals.as_ref().and_then(|approvals| approvals.handoff_questions.clone());
         let asked_before = asked(&self.acked);
-        // A settled segment shows only when no row of its item is in view now (`Change::Settled`): its note is told then.
+        // A settled segment shows only when no record or row holds it now (`Change::Settled`): its note is told then.
         // A positioned subscription is sent no row by it: the text is its reply's record's, which reaches it as that
         // record's unit, and until then it holds the text as it streamed.
         if let Change::Settled { turn, item } = &entry.change
-            && !self.acked.window.iter().any(|row| row.item.id() == item.id())
+            && !self.acked.holds_text(item.id())
         {
-            let told = ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None };
+            let told = ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None, texts: Vec::new() };
             notes.push(Note::new("item/completed", &told).of_record(self.acked.history_rev, &self.id, turn));
         }
         let header_before = self.acked.header.clone();

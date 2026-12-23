@@ -8,7 +8,8 @@ import { countMergedRows, heldInPlace, rowsOf } from './rows.ts';
 /** The range a followed tail makes (the core's `TAIL_RANGE`). */
 export const TAIL_RANGE = 'tail';
 
-/** One stored record's rows, and the core items they were folded from. */
+/** One stored record's rows, and the core items it holds: those its rows were folded from, and the streamed texts it took
+ *  and shows no row of (`TranscriptUnit.texts`). */
 export interface HeldUnit {
   readonly rows: readonly Obj[];
   readonly items: readonly string[];
@@ -142,6 +143,7 @@ export function unitOf(value: unknown, own: RowOwner): { position: string; unit:
     if (id !== undefined) items.push(id);
     for (const row of rowsOf(item)) rows.push((id !== undefined && own(row, id)) || row);
   }
+  for (const id of list(u.texts)) if (typeof id === 'string') items.push(id);
   return {
     position: u.position,
     unit: { rows, items, ...(typeof u.ordinal === 'number' ? { ordinal: u.ordinal } : {}) },

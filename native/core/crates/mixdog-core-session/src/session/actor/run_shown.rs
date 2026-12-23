@@ -64,7 +64,7 @@ impl SessionActor {
                             .map(|item| {
                                 Note::new(
                                     "item/completed",
-                                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None },
+                                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None, texts: Vec::new() },
                                 )
                             })
                             .into_iter()

@@ -750,9 +750,11 @@ fn worded(steps: Steps) -> Script {
                 match word {
                     // One response's text in parts, each final when the tool call after it starts; `reply` commits the
                     // response as the one message it is, under its first part's id, its row naming the parts, with a
-                    // call after each part and the calls' results.
-                    "seg" => {
-                        let (id, part) = (ItemId::from(format!("seg{k}")), format!("part {k}. "));
+                    // call after each part and the calls' results. A `coded` part holds [`MARKED_CODE`]; `reworded` commits it
+                    // with a text its parts are not.
+                    "seg" | "coded" => {
+                        let part = if word == "coded" { format!("part {k}: {MARKED_CODE}. ") } else { format!("part {k}. ") };
+                        let id = ItemId::from(format!("seg{k}"));
                         let item = ThreadItem::AgentMessage {
                             id: id.clone(),
                             text: mixdog_protocol::MaybeBlob::Inline(String::new()),
@@ -764,9 +766,9 @@ fn worded(steps: Steps) -> Script {
                         run.port.text_settled(id.clone()).await.expect("the call after it starts");
                         segments.push((id.as_str().to_owned(), part));
                     }
-                    "reply" => {
+                    "reply" | "reworded" => {
                         let parts = std::mem::take(&mut segments);
-                        let content: String = parts.iter().map(|(_, part)| part.as_str()).collect();
+                        let content: String = if word == "reworded" { "other words".into() } else { parts.iter().map(|(_, part)| part.as_str()).collect() };
                         let calls: Vec<Value> = (0..parts.len()).map(|n| json!({ "id": format!("c{k}-{n}"), "name": "read", "arguments": {} })).collect();
                         let named: Vec<Value> = parts.iter().enumerate().map(|(n, (id, part))| json!({ "id": id, "len": part.len(), "after": n })).collect();
                         let body = json!({ "role": "assistant", "content": content, "toolCalls": calls, "meta": { "segments": named } });

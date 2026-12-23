@@ -67,6 +67,7 @@ use super::seams::check_turn_read_cancel;
 use super::seams::turn_read_cancelled;
 use super::transcript::displayed_id;
 use super::transcript::position_of_id;
+use super::transcript::transcript_rows::texts_unshown;
 use super::view::meta;
 
 pub(super) const HISTORY_POSITION: &str = "historyPosition";
@@ -206,6 +207,8 @@ pub(super) struct Window {
     pub named: u64,
     /// The record id of each entry of `units`, in their order.
     pub iids: Vec<String>,
+    /// The streamed texts the record of each entry of `units` took that it shows no row of ([`texts_unshown`]).
+    pub texts: Vec<Vec<ItemId>>,
     /// The compaction boundaries of a page of occurrences, oldest first ([`PageRows::boundaries`](super::seams::PageRows)).
     pub boundaries: Vec<super::seams::PageBoundary>,
     /// The oldest and newest stored records in this window (including records that emitted no shown rows).
@@ -300,6 +303,8 @@ pub(crate) struct WireTranscriptUnit<'a> {
     items: SharedItems<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ordinal: Option<u64>,
+    #[serde(skip_serializing_if = "<[ItemId]>::is_empty")]
+    texts: &'a [ItemId],
 }
 
 /// One stored record as the positioned projection holds it: its rows as a page shows them (the archived mark and the
@@ -309,6 +314,8 @@ pub(crate) struct StoredUnit {
     pub ordinal: u64,
     pub position: Arc<str>,
     pub items: Vec<Arc<ThreadItem>>,
+    /// The streamed texts the record took that `items` shows no row of ([`texts_unshown`]).
+    pub texts: Vec<ItemId>,
     /// The unit's encoded length.
     pub bytes: usize,
 }
@@ -325,11 +332,20 @@ impl StoredUnit {
     }
 
     pub(crate) fn unmeasured(ordinal: u64, position: impl Into<Arc<str>>, items: Vec<Arc<ThreadItem>>) -> Self {
-        Self { ordinal, position: position.into(), items, bytes: 0 }
+        Self { ordinal, position: position.into(), items, texts: Vec::new(), bytes: 0 }
+    }
+
+    /// The unit of a record that took `texts` and shows no row of them.
+    pub(crate) fn taking(mut self, texts: Vec<ItemId>) -> Self {
+        if !texts.is_empty() {
+            self.texts = texts;
+            self.measure();
+        }
+        self
     }
 
     pub(crate) fn wire(&self) -> WireTranscriptUnit<'_> {
-        WireTranscriptUnit { position: &self.position, items: SharedItems(&self.items), ordinal: Some(self.ordinal) }
+        WireTranscriptUnit { position: &self.position, items: SharedItems(&self.items), ordinal: Some(self.ordinal), texts: &self.texts }
     }
 
     pub(crate) fn to_transcript_unit(&self) -> mixdog_app_protocol::v2::thread::TranscriptUnit {
@@ -337,6 +353,7 @@ impl StoredUnit {
             position: self.position.to_string(),
             items: self.items.iter().map(|item| (**item).clone()).collect(),
             ordinal: Some(self.ordinal),
+            texts: self.texts.clone(),
         }
     }
 
@@ -345,6 +362,7 @@ impl StoredUnit {
             position: self.position.to_string(),
             items: self.items.into_iter().map(Arc::unwrap_or_clone).collect(),
             ordinal: Some(self.ordinal),
+            texts: self.texts,
         }
     }
 
@@ -447,13 +465,13 @@ pub(super) async fn transcript_units(
         // Records and boundaries are one order by ordinal: a boundary stands where its compaction's record does.
         let mut boundaries = read.boundaries.iter().peekable();
         let mut row_slots: Vec<Option<ThreadItem>> = read.rows.into_iter().map(|(item, _)| Some(item)).collect();
-        for ((ordinal, rows), iid) in read.units.iter().zip(&read.iids) {
+        for (((ordinal, rows), iid), texts) in read.units.iter().zip(&read.iids).zip(read.texts) {
             job.check()?;
             while let Some(boundary) = boundaries.next_if(|boundary| boundary.ordinal < *ordinal) {
                 units.push(boundary_unit(boundary));
             }
             let items: Vec<Arc<ThreadItem>> = rows.clone().filter_map(|idx| row_slots[idx].take().map(Arc::new)).collect();
-            units.push(StoredUnit::new(*ordinal, record_position(iid), items));
+            units.push(StoredUnit::new(*ordinal, record_position(iid), items).taking(texts));
         }
         units.extend(boundaries.map(boundary_unit));
         Ok::<_, CoreError>(Units { rev: read.rev, units, reaches_start: read.reaches_start, reaches_end: read.reaches_end })
@@ -545,6 +563,7 @@ async fn page_shown(
         let mut rows: Vec<(ThreadItem, usize)> = Vec::new();
         let mut units = Vec::new();
         let mut iids = Vec::new();
+        let mut texts = Vec::new();
         let mut named_rows = 0..0;
         let mut first_rows = 0..0;
         let mut last_rows = 0..0;
@@ -580,6 +599,7 @@ async fn page_shown(
             if let Some(ordinal) = read.ordinals.get(at).filter(|_| rows.len() > from) {
                 units.push((*ordinal, from..rows.len()));
                 iids.push(record.iid.as_str().to_owned());
+                texts.push(texts_unshown(record, rows[from..].iter().map(|(item, _)| item)));
             }
             if named && at == if back { last } else { 0 } {
                 named_rows = from..rows.len();
@@ -603,6 +623,7 @@ async fn page_shown(
             reaches_end,
             named: read.named,
             iids,
+            texts,
             boundaries,
             oldest_edge,
             newest_edge,
@@ -2326,13 +2347,16 @@ mod occurrence_tests {
             imported_tool_runs: Vec::new(),
             meta: mixdog_protocol::ItemMeta::default(),
         };
-        let stored = StoredUnit::from_items(7, record_position("m1"), vec![msg]);
-        let owned = stored.to_transcript_unit();
-        let wire_bytes = serde_json::to_vec(&stored.wire()).expect("wire unit serializes");
-        let owned_bytes = serde_json::to_vec(&owned).expect("protocol unit serializes");
-        assert_eq!(wire_bytes, owned_bytes, "WireTranscriptUnit must match TranscriptUnit byte-for-byte");
-        assert_eq!(stored.bytes, owned_bytes.len(), "measured bytes match exact JSON byte length");
-        assert_eq!(stored.bytes, json_bytes(&owned));
-        assert_eq!(stored.into_transcript_unit(), owned, "owned conversion preserves exact TranscriptUnit");
+        for texts in [Vec::new(), vec![ItemId::from("m1-b")]] {
+            let stored = StoredUnit::from_items(7, record_position("m1"), vec![msg.clone()]).taking(texts.clone());
+            let owned = stored.to_transcript_unit();
+            let wire_bytes = serde_json::to_vec(&stored.wire()).expect("wire unit serializes");
+            let owned_bytes = serde_json::to_vec(&owned).expect("protocol unit serializes");
+            assert_eq!(wire_bytes, owned_bytes, "WireTranscriptUnit must match TranscriptUnit byte-for-byte");
+            assert_eq!(stored.bytes, owned_bytes.len(), "measured bytes match exact JSON byte length");
+            assert_eq!(stored.bytes, json_bytes(&owned));
+            assert_eq!(owned.texts, texts);
+            assert_eq!(stored.into_transcript_unit(), owned, "owned conversion preserves exact TranscriptUnit");
+        }
     }
 }

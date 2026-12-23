@@ -384,7 +384,7 @@ mod has_older_tests {
             imported_tool_runs: Vec::new(),
             meta: ItemMeta::default(),
         };
-        let unit = TranscriptUnit { position: super::super::reads::record_position(iid), items: vec![item.clone()], ordinal: Some(ordinal) };
+        let unit = TranscriptUnit { position: super::super::reads::record_position(iid), items: vec![item.clone()], ordinal: Some(ordinal), texts: Vec::new() };
         let exact = serde_json::to_vec(&unit).expect("unit serializes").len();
         assert_eq!(super::super::reads::json_bytes(&unit), exact, "allocation-free counter matches JSON byte length");
         let mut stored = StoredUnit::from_items(ordinal, unit.position, vec![item]);

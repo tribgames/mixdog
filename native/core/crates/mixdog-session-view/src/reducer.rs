@@ -764,7 +764,11 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
     } else {
         None
     };
-    if clear_live && let Some(slot) = map.get_mut("live") {
+    // The texts the item's record took and tells no row of go with it.
+    let taken = |id: Opt| matches!(fld(params, "texts"), Some(Value::Array(texts)) if texts.iter().any(|text| strict_eq(Some(text), id)));
+    if (clear_live || taken(map.get("live").and_then(|live| live.get("id"))))
+        && let Some(slot) = map.get_mut("live")
+    {
         *slot = Value::Null;
     }
     let (mut items, mut live_rows, mut stopped_rows) = take_rows(map);
@@ -772,6 +776,13 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
     upsert_row(&mut items, &mut live_rows, &mut stopped_rows, row, place);
     for (index, card) in batched.enumerate() {
         upsert_row(&mut items, &mut live_rows, &mut stopped_rows, card, place.map(|at| at + 1 + index));
+    }
+    for at in (0..items.len()).rev() {
+        if taken(items[at].get("id")) {
+            items.remove(at);
+            live_rows.remove(at);
+            stopped_rows.remove(at);
+        }
     }
     put_rows(map, items, &live_rows, &stopped_rows);
     // A room log's row and the view that landed with it are one revision: the view rides on the row's notification.
@@ -841,6 +852,24 @@ mod tests {
         state = reducer.apply(&state, &note("thread/promptHistory/updated", json!({ "value": { "kind": "added", "prompt": "new" } })));
         let list = fields(&state)["promptHistoryList"].as_array().unwrap().clone();
         assert_eq!((list.len(), list[0].clone(), list[49].clone()), (50, json!("new"), json!("p48")));
+    }
+
+    /// A stored message told as one row names the other texts it took: their rows and the live one go, and no other.
+    #[test]
+    fn a_message_takes_the_texts_it_names_and_no_other() {
+        let reducer = SessionReducer;
+        let mut state = reducer.initial(&snapshot(json!({}), false));
+        let text = |id: &str, said: &str| json!({ "type": "agentMessage", "id": id, "text": said, "meta": {} });
+        for id in ["a", "b", "e"] {
+            state = reducer.apply(&state, &note("item/completed", json!({ "threadId": "t", "turnId": "u", "item": text(id, id) })));
+        }
+        state = reducer.apply(&state, &note("item/agentMessage/delta", json!({ "threadId": "t", "turnId": "u", "itemId": "d", "delta": "d" })));
+        let stored = |texts: Value| note("item/completed", json!({ "threadId": "t", "turnId": "u", "item": text("a", "***"), "texts": texts }));
+        let shown = |state: &Json| state["items"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let taken = reducer.apply(&state, &stored(json!(["b", "d"])));
+        assert_eq!((shown(&taken), &taken["live"]), (vec!["a".to_owned(), "e".to_owned()], &Value::Null));
+        let live = reducer.apply(&state, &stored(json!(["b"])));
+        assert_eq!((shown(&live), &live["live"]["id"]), (vec!["a".to_owned(), "e".to_owned()], &json!("d")));
     }
 
     #[test]

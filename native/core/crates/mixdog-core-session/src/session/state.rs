@@ -41,6 +41,7 @@ use super::prompt_history;
 use super::seams::Shown;
 use super::seams::merge_update;
 use super::seams::updates;
+use super::transcript::transcript_rows::texts_unshown;
 
 /// One display item already wrapped for shared retention across states and positioned units.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +108,7 @@ impl Display {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum DisplayShownIter<'a> {
     Owned(std::slice::Iter<'a, Shown>),
     Shared(std::slice::Iter<'a, SharedShown>),
@@ -258,6 +260,8 @@ pub(crate) struct SessionState {
     /// The newest acked user row that shows no row (a kickoff): its iid and ordinal, so its turn's own rewind finds it.
     pub hidden_prompt: Option<(String, u64)>,
     pub live: Vec<LiveItem>,
+    /// The streamed texts of the running turns that a stored record took and shows no row of ([`texts_unshown`]).
+    pub taken_texts: Vec<ItemId>,
     pub sections: ThreadState,
     pub view_items: usize,
     /// Prompt history (`prompt_history`): session part, persisted part, published list.
@@ -739,7 +743,7 @@ impl SessionState {
                 self.trim_window();
             }
             Change::Settled { item, .. } => {
-                if !self.window.iter().any(|row| row.item.id() == item.id()) {
+                if !self.holds_text(item.id()) {
                     self.apply(&Change::Shown { item: item.clone(), before: None }, ordinal);
                 }
             }
@@ -749,6 +753,11 @@ impl SessionState {
                 }
             }
         }
+    }
+
+    /// The streamed text `id` has its row in view, or is a record's that shows none of it.
+    pub fn holds_text(&self, id: &ItemId) -> bool {
+        self.taken_texts.contains(id) || self.window.iter().any(|row| row.item.id() == id)
     }
 
     /// Applies an update to the item in view with its id (`merge_update`).
@@ -1006,6 +1015,13 @@ impl SessionState {
                 ShownRef::Update(update) => self.merge(update),
             }
         }
+        for text in texts_unshown(item, display.iter_shown().filter_map(ShownRef::into_item)) {
+            self.live.retain(|live| *live.item.id() != text);
+            self.window.retain(|row| row.ordinal.is_some() || *row.item.id() != text);
+            if item.turn.as_ref().is_some_and(|turn| self.runs.contains_key(turn.as_str())) {
+                self.taken_texts.push(text);
+            }
+        }
     }
 
     fn apply_run(&mut self, run: &RunRecord) {
@@ -1029,6 +1045,7 @@ impl SessionState {
             RunPhase::Completed | RunPhase::Failed | RunPhase::Interrupted => {
                 self.runs.remove(run.rid.as_str());
                 self.turn_ends.remove(run.rid.as_str());
+                self.taken_texts.clear();
                 self.live.retain(|live| live.turn.as_str() != run.rid.as_str());
                 self.sections.runtime = self.sections.runtime.take().map(|held| ThreadRuntime {
                     toasts: held.toasts,
