@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(host.called(), ["renderCheckpoint", "domQuiet"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_sequence_step_with_an_unconfirmed_checkpoint_runs_the_quiet_observation_without_failing() {
         let (probe, host) = rig(true);
         let confirmed = step_settle_result(&page(&host, &probe), &fast_policy(), &live()).await.expect("step");
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(host.called(), ["renderCheckpoint"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn settlement_still_waits_for_in_flight_requests_and_document_completion() {
         let (probe, host) = rig(true);
         probe.set(|state| {
@@ -829,7 +829,7 @@ mod tests {
         settle_after_action(&page(&host, &probe), &fast_policy(), &live(), None, &AfterAction::default()).await.expect("settled");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reload_settlement_waits_for_replacement_frames_before_its_rendering_checkpoint() {
         let (probe, host) = rig(true);
         probe.set(|state| state.loading = true);
@@ -844,7 +844,7 @@ mod tests {
         assert_eq!(host.count("renderCheckpoint"), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancellation_during_reload_settling_stops_the_page_without_inspecting_replaced_frames() {
         let (probe, host) = rig(true);
         probe.set(|state| state.loading = true);
@@ -862,7 +862,7 @@ mod tests {
         assert!(host.called().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cutoff_during_the_quiet_observation_ends_it_without_an_error() {
         let (probe, host) = rig(false);
         *host.dom_quiet_delay.lock().expect("lock") = Duration::from_secs(5);

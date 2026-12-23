@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(answered, Ok(7));
         assert!(!wait.is_waiting());
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_ceiling_runs_on_with_what_was_left() {
         let source = CancelSource::new();
         let wait = UserWait::new();
@@ -161,7 +161,7 @@ mod tests {
         let started = time::Instant::now();
         let error = bounded(work, Duration::from_millis(60), "browser click", &source.view(), Some(&wait)).await;
         assert!(matches!(error, Err(QueueError::TimedOut { .. })));
-        assert!(started.elapsed() >= Duration::from_millis(100), "the 50 ms of asking did not count");
+        assert_eq!(started.elapsed(), Duration::from_millis(110), "the 50 ms of asking did not count, the 30 ms before it did");
     }
     #[tokio::test]
     async fn a_cancelled_command_ends_at_once_even_while_asking() {

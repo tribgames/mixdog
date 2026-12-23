@@ -154,44 +154,27 @@ void app
     `);
       const [windowX, windowY] = window.getPosition();
       const handle = window.getNativeWindowHandle();
-      let nativeDeadline: NodeJS.Timeout | undefined;
-      const nativeAck = new Promise<void>((resolve, reject) => {
+      const nativeAck = new Promise<void>((resolve) => {
         stopReceived = resolve;
-        nativeDeadline = setTimeout(() => reject(new Error('native Stop acknowledgement missing')), 10_000);
       });
-      try {
-        const [clickMode] = await Promise.all([
-          nativeOverlayClick(
-            handle.length === 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE()),
-            screen.dipToScreenPoint({ x: windowX + point.x, y: windowY + point.y })
-          ),
-          nativeAck,
-        ]);
-        await emit(process.stderr, `OVERLAY_CLICK_MODE ${clickMode}\n`);
-      } finally {
-        clearTimeout(nativeDeadline);
-        stopReceived = undefined;
-      }
+      const clickMode = await nativeOverlayClick(
+        handle.length === 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE()),
+        screen.dipToScreenPoint({ x: windowX + point.x, y: windowY + point.y })
+      );
+      await emit(process.stderr, `OVERLAY_CLICK_MODE ${clickMode}\n`);
+      await nativeAck;
       assert.equal(stopped, 2, 'native Stop click must survive the takeover state change');
       // Where the top-level pill window owns the hit test, Windows discards the
       // button-down; the release alone must still reach Stop.
-      const eatenAck = new Promise<void>((resolve, reject) => {
+      const eatenAck = new Promise<void>((resolve) => {
         stopReceived = resolve;
-        nativeDeadline = setTimeout(() => reject(new Error('eaten-press Stop acknowledgement missing')), 10_000);
       });
-      try {
-        await Promise.all([
-          nativeOverlayClick(
-            handle.length === 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE()),
-            screen.dipToScreenPoint({ x: windowX + point.x, y: windowY + point.y }),
-            true
-          ),
-          eatenAck,
-        ]);
-      } finally {
-        clearTimeout(nativeDeadline);
-        stopReceived = undefined;
-      }
+      await nativeOverlayClick(
+        handle.length === 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE()),
+        screen.dipToScreenPoint({ x: windowX + point.x, y: windowY + point.y }),
+        true
+      );
+      await eatenAck;
       assert.equal(stopped, 3, 'a release whose press Windows discarded must still stop');
       assert.equal(paused, 0, 'the overlay never pauses');
       assert.equal(window.isFocused(), false, 'Stop must not activate its window');

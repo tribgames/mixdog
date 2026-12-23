@@ -1560,6 +1560,7 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         let (root_pid, helper_pid) = &trees[0];
         assert!(process_alive(root_pid) && process_alive(helper_pid));
 
+        let released = tokio::time::Instant::now();
         world.agents.release(&b);
         within("root exits promptly on EOF", async {
             while process_alive(root_pid) {
@@ -1577,7 +1578,8 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
             }
         })
         .await;
-        pass(grace).await;
+        // No further than the grace: the kill after it waits for real processes to end.
+        pass(grace.saturating_sub(released.elapsed())).await;
         within("graceful stop reaps hung helper after grace", conn.exited().cancelled()).await;
         assert!(!process_alive(helper_pid), "hung helper must be reaped after grace");
         assert!(!world.processes.tree_alive(conn.handle()), "job/containment must be empty after kill_tree");

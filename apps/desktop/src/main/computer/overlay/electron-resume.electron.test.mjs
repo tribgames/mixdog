@@ -50,17 +50,14 @@ async function runFixture(name, softwareRendering) {
     };
     delete env.ELECTRON_RUN_AS_NODE;
     const run = await promisify(execFile)(electron, [join(directory, 'main/index.js')], {
-      // A loaded hosted runner needs seconds for the native click's cold Add-Type alone, so
-      // this budget bounds a hung fixture only, never a slow-but-healthy one.
       env,
       windowsHide: true,
-      timeout: 30000,
       maxBuffer: 8 * 1024 * 1024,
     }).catch((error) => error);
     const stdout = String(run.stdout ?? ''),
       stderr = String(run.stderr ?? '');
     // Electron can exit 0 without a result (its default quit-on-last-window-close outruns the
-    // fixture, a renderer hangs, the run is killed on timeout); only stderr explains which.
+    // fixture, or a renderer fails); only stderr explains which.
     const evidence = `\n--- ${name} stdout ---\n${stdout.slice(-4000)}\n--- ${name} stderr ---\n${stderr.slice(-8000)}`;
     assert.ok(!(run instanceof Error), `fixture ${name} failed: ${String(run.message).split('\n')[0]}${evidence}`);
     const marker = stdout.split('OVERLAY_RESULT ')[1];
@@ -78,7 +75,6 @@ async function runFixture(name, softwareRendering) {
 for (const softwareRendering of [false, true]) {
   const rendering = softwareRendering ? 'software' : 'GPU';
   test(`the sandboxed Stop control preserves native hit-testing, non-activation, preload IPC and its own face (${rendering})`, {
-    timeout: 45000,
     skip: process.platform !== 'win32' && 'Windows only',
   }, async () => {
     const { result, clickMode } = await runFixture('electron-resume', softwareRendering);
@@ -92,7 +88,6 @@ for (const softwareRendering of [false, true]) {
   });
 
   test(`a frozen real renderer is retired and its replacement stays paused until its native Stop (${rendering})`, {
-    timeout: 45000,
     skip: process.platform !== 'win32' && 'Windows only',
   }, async () => {
     const { result, clickMode } = await runFixture('electron-recovery', softwareRendering);

@@ -877,8 +877,12 @@ test('linux: a locked item list is not cached as loaded; an unlock is picked up 
       // The internal detail never reaches the user-facing message.
       assert.doesNotMatch(keychain.keychainStatus().message, /attribute|snapshot|item\(s\)|passive|collection/);
       assert.throws(() => keychain.getSecret('acct'), /unlock it/);
+      const recovered = new Promise((resolve) => keychain.onKeychainRecovered(resolve));
       unlocked = true;
-      await new Promise((r) => setTimeout(r, 400));
+      // The retry's timer keeps no process alive.
+      const alive = setInterval(() => {}, 1000);
+      await recovered;
+      clearInterval(alive);
       assert.equal(keychain.getSecret('acct'), 's3cret');
       assert.equal(keychain.keychainStatus().state, 'ok');
     }

@@ -22,6 +22,10 @@ import {
   windowListeners,
 } from './phone-boot-fixtures.ts';
 
+const until = async (ready: () => boolean): Promise<void> => {
+  while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
 test('before the first connection the boot hands out the link being dialed, and its wake cuts the redial wait', async () => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
@@ -50,9 +54,8 @@ test('before the first connection the boot hands out the link being dialed, and 
     // The first redial of an outage leaves at once; the one after it waits out a backoff of hundreds of ms.
     await dial(2);
     assert.ok(boot.link, 'the link of the dial in progress');
-    await new Promise((r) => setTimeout(r, 5));
     // The page's connection line counts down to that redial.
-    assert.ok(Number(data.mixdogRemoteRedialAt) > Date.now(), 'the next redial time is published');
+    await until(() => Number(data.mixdogRemoteRedialAt) > Date.now());
     boot.link.wake();
     await dial(3);
     assert.equal(data.mixdogRemoteRedialAt, undefined, 'a dial under way has no countdown');
@@ -243,8 +246,8 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
   try {
     // Native Android background/screen-lock signal closes cleanly with 1000 background immediately.
     emit(windowListeners, NATIVE_BACKGROUND_EVENT);
-    await new Promise((r) => setTimeout(r, 15));
     assert.equal(ctx.backgroundSuspended, true);
+    await until(() => sockets[0].closes.length > 0);
     assert.deepEqual(sockets[0].closes, [[1000, 'background']]);
 
     // Returning from background wakes and redials straight away without probing.
@@ -258,8 +261,8 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
     page.navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14) MixdogApp/1.5.0' };
     doc.visibilityState = 'hidden';
     emit(documentListeners, 'visibilitychange');
-    await new Promise((r) => setTimeout(r, 15));
     assert.equal(ctx.backgroundSuspended, true);
+    await until(() => sockets[1].closes.length > 0);
     assert.deepEqual(sockets[1].closes, [[1000, 'background']]);
 
     // Returning via visibilitychange wakes again, and pagehide also suspends at once.
@@ -269,8 +272,8 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
     await boot.synced();
     delete page.navigator;
     emit(windowListeners, 'pagehide');
-    await new Promise((r) => setTimeout(r, 15));
     assert.equal(ctx.backgroundSuspended, true);
+    await until(() => sockets[2].closes.length > 0);
     assert.deepEqual(sockets[2].closes, [[1000, 'background']]);
   } finally {
     boot.resetPairing();
@@ -390,7 +393,7 @@ test('an installed app sent to the background with a send still out suspends whe
     assert.deepEqual(far.closes, [], 'the socket stays open for the send');
 
     send.abort();
-    await new Promise((r) => setTimeout(r, 15));
+    await until(() => far.closes.length > 0);
     assert.equal(ctx.backgroundSuspended, true);
     assert.deepEqual(far.closes, [[1000, 'background']]);
   } finally {
@@ -433,7 +436,7 @@ test('the network coming back does not cancel a suspension that waits for a send
     assert.deepEqual(far.closes, []);
 
     send.abort();
-    await new Promise((r) => setTimeout(r, 15));
+    await until(() => far.closes.length > 0);
     assert.equal(ctx.backgroundSuspended, true, 'the suspension followed the send');
     assert.deepEqual(far.closes, [[1000, 'background']]);
   } finally {
@@ -578,9 +581,8 @@ test('call-deadline wakeProbe does not reset offline backoff while user, foregro
   try {
     // First retry leaves at once; second waits in backoff (~750 ms).
     await dial(2);
-    await new Promise((r) => setTimeout(r, 15));
+    await until(() => Number(data.mixdogRemoteRedialAt) > Date.now());
     const scheduledBefore = Number(data.mixdogRemoteRedialAt);
-    assert.ok(scheduledBefore > Date.now(), 'backoff timer is armed');
 
     // A call deadline probe must neither cut the backoff wait nor reset it.
     boot.wakeProbe();
@@ -687,9 +689,8 @@ test('bootPhone shows PC offline as soon as a parked socket receives desktop-gon
   const starting = boot.start().catch(() => undefined);
   try {
     await opened;
-    await new Promise((r) => setTimeout(r, 10));
     assert.ok(openedWs);
-    assert.equal(doc.documentElement.dataset.mixdogRemoteDesktop, 'offline');
+    await until(() => doc.documentElement.dataset.mixdogRemoteDesktop === 'offline');
   } finally {
     boot.resetPairing();
     await starting;

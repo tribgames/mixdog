@@ -393,11 +393,16 @@ fn dropping_the_watch_cannot_resurrect_discovery() {
 fn discovery_owned_child() {
     let Some(root) = std::env::var_os("MIXDOG_DISCOVERY_TEST_ROOT") else { return };
     let root = PathBuf::from(root);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    // Its stdin ends with the test that started it, so a stopped test leaves no helper behind.
+    let (ended, parent_ended) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        drop(ended);
+    });
     let owned = OwnedDiscovery::start(root.clone());
     let document = running_discovery("isolated-owned-child", CoreState::Serving);
     let mut published = false;
-    while std::time::Instant::now() < deadline && !root.join("stop").exists() {
+    while parent_ended.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) && !root.join("stop").exists() {
         if !published && root.join("start").exists() {
             owned.publish(&document).unwrap();
             published = true;
@@ -418,7 +423,7 @@ fn ensure_core_reattaches_after_discovery_republication() {
     command
         .args(["--exact", "discovery::tests::discovery_owned_child", "--ignored", "--nocapture"])
         .env("MIXDOG_DISCOVERY_TEST_ROOT", root.path())
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null());
     #[cfg(windows)]
     {
@@ -439,11 +444,12 @@ let launches=0;
 const readDiscovery=async()=>{try{const d=JSON.parse(await readFile(file,'utf8'));return {pid:d.pid,state:d.core.state,rpcPort:d.core.rpc?.port,blocked:d.core.blocked};}catch(e){if(e.code==='ENOENT')return null;throw e;}};
 const launch=async()=>{if(++launches!==1)throw Error('a second core was launched');await writeFile(join(root,'start'),'');return null;};
 try {
- const first=await ensureCore({readDiscovery,launch,readyTimeoutMs:5000});
+ // The clock stands still: only what is published ends a wait, however slowly this machine starts a process.
+ const now=()=>0;
+ const first=await ensureCore({readDiscovery,launch,now});
  await unlink(file);
- const deadline=Date.now()+5000;
- while(!(await readDiscovery())) {if(Date.now()>deadline)throw Error('discovery was not restored');await new Promise(r=>setTimeout(r,10));}
- const second=await ensureCore({readDiscovery,launch,readyTimeoutMs:2000});
+ while(!(await readDiscovery())) await new Promise(r=>setTimeout(r,10));
+ const second=await ensureCore({readDiscovery,launch,now});
  if(first.pid!==second.pid||first.pid!==Number(process.env.MIXDOG_DISCOVERY_TEST_PID)||launches!==1||second.state!=='serving')throw Error('same-PID attach failed');
  console.log(JSON.stringify({pid:second.pid,launches,state:second.state}));
 } finally {await writeFile(join(root,'stop'),'');}

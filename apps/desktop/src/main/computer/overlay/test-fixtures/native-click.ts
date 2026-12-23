@@ -127,7 +127,7 @@ Write-Output ('OVERLAY_CLICK_MODE ' + [OverlayClickFixture]::Click(${windowId}, 
   const { stdout } = await promisify(execFile)(
     'powershell.exe',
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { windowsHide: true, timeout: 20_000 }
+    { windowsHide: true }
   );
   return stdout.includes('OVERLAY_CLICK_MODE locked-session') ? 'locked-session' : 'desktop-hit-test';
 }

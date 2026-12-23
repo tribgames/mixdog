@@ -257,26 +257,21 @@ async fn calls_made_together_on_one_session_all_find_it() {
     for round in 0..2 {
         let calls = [
             json!({"action": "issues", "session": session}),
-            json!({"action": "render", "session": session, "output": format!("x{round}.png")}),
+            json!({"action": "get", "session": session, "target": "/sheet[Sheet1]"}),
             json!({"action": "snapshot", "session": session}),
             json!({"action": "issues", "session": session}),
         ];
         let answers = futures_join(&pool, &root, &data, calls).await;
-        for (at, text) in answers.iter().enumerate() {
-            assert!(!text.contains("Unknown or closed Office Use session"), "round {round} call {at}: {text}");
+        for (at, value) in answers.iter().enumerate() {
+            assert!(value["result"]["isError"].is_null(), "round {round} call {at}: {value}");
         }
     }
     pool.close().await;
 }
 
-async fn futures_join(pool: &ExtHostPool, root: &Path, data: &Path, calls: [Value; 4]) -> Vec<String> {
+async fn futures_join(pool: &ExtHostPool, root: &Path, data: &Path, calls: [Value; 4]) -> Vec<Value> {
     let streams: Vec<_> = calls.into_iter().map(|args| finish(pool, office("t", root, data, args))).collect();
-    let mut texts = Vec::new();
-    for (_, outcome) in futures_util_join_all(streams).await {
-        let value = outcome.expect("the call is answered");
-        texts.push(value["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned());
-    }
-    texts
+    futures_util_join_all(streams).await.into_iter().map(|(_, outcome)| outcome.expect("the call is answered")).collect()
 }
 
 async fn futures_util_join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {

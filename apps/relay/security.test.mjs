@@ -1776,19 +1776,28 @@ test('an oversize frame is a payload error both phone kinds surface', async () =
     const registered = relay.store.registerClient(deviceId, 'bbbbbbbb', {});
     const desktop = await openDesktopLeg(relay, deviceId, sockets);
     const phone = await openPhoneSocket(relay, registered.token, sockets);
-    let forwarded = 0;
-    desktop.on('message', (raw) => {
-      const value = jsonOf(raw);
-      if (value === undefined) return;
-      if (value.type === 'frame') forwarded += 1;
+    const small = JSON.stringify({ small: 1 });
+    const forwarded = [];
+    const smallForwarded = new Promise((resolve) => {
+      desktop.on('message', (raw) => {
+        const value = jsonOf(raw);
+        if (value?.type !== 'frame') return;
+        forwarded.push(value.data);
+        if (value.data === small) resolve(value.clientId);
+      });
     });
     const received = [];
+    let answered;
+    const answer = new Promise((resolve) => {
+      answered = resolve;
+    });
     const refusal = new Promise((resolve) => {
       phone.on('message', (raw) => {
         const value = jsonOf(raw);
         if (value === undefined) return;
         received.push(value);
         if (value.error === 'frame-too-large') resolve(value);
+        if (value.answered) answered();
       });
     });
     phone.send(JSON.stringify({ big: 'x'.repeat(4096) }));
@@ -1799,9 +1808,12 @@ test('an oversize frame is a payload error both phone kinds surface', async () =
     assert.equal(shimCleartextBranch(error), 'resync');
     // The leg survives: cutting the socket would surface as "relay
     // disconnected" for the whole session over one bad frame.
-    phone.send(JSON.stringify({ small: 1 }));
-    await delay(150);
-    assert.equal(forwarded, 1);
+    phone.send(small);
+    const clientId = await smallForwarded;
+    assert.deepEqual(forwarded, [small]);
+    // The answer reaches the phone behind any second refusal of the bad frame.
+    desktop.send(JSON.stringify({ type: 'frame', clientId, data: JSON.stringify({ answered: 1 }) }));
+    await answer;
     assert.equal(phone.readyState, WebSocket.OPEN);
     assert.equal(desktop.readyState, WebSocket.OPEN);
     // Exactly one refusal for one bad frame.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -680,20 +681,39 @@ test('watchChromeLock reports the lock file being removed, once, and nothing els
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const lock = join(dir, 'lockfile');
   let exits = 0;
-  const stop = watchChromeLock(lock, () => {
-    exits += 1;
-  });
+  const reports = new EventEmitter();
+  const stop = watchChromeLock(
+    lock,
+    () => {
+      exits += 1;
+    },
+    undefined,
+    (path, options, listener) =>
+      watch(path, options, (event, name) => {
+        listener(event, name);
+        reports.emit(String(name));
+      })
+  );
   t.after(() => stop?.());
   assert.ok(stop);
+  // The watcher keeps no process alive.
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(alive));
+  // A folder reports its changes in order: once a new file is reported, so is every change before it.
+  const changesReported = async (marker) => {
+    const reported = once(reports, marker);
+    writeFileSync(join(dir, marker), '');
+    await reported;
+  };
   writeFileSync(lock, ''); // Chrome launched
   writeFileSync(join(dir, 'Local State'), '{}');
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await changesReported('launched');
   assert.equal(exits, 0);
   rmSync(lock); // Chrome exited
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await changesReported('exited');
   assert.equal(exits, 1);
   rmSync(join(dir, 'Local State'));
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await changesReported('after exit');
   assert.equal(exits, 1);
   assert.equal(
     watchChromeLock(join(dir, 'missing', 'lockfile'), () => {}),
