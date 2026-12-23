@@ -4,47 +4,23 @@ interface VideoPoster {
   duration: number;
 }
 
-/** Full-resolution stills held the grid in GPU memory and a repaint storm took the window down; tiles need ~420px. */
-export function thumbFromImage(dataUrl: string, maxEdge = 420, signal?: AbortSignal): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const cleanup = () => {
-      image.onload = null;
-      image.onerror = null;
-      signal?.removeEventListener('abort', abort);
-    };
-    const abort = () => {
-      cleanup();
-      image.src = '';
-      reject(new Error('thumbnail decode cancelled'));
-    };
-    if (signal?.aborted) {
-      abort();
-      return;
-    }
-    signal?.addEventListener('abort', abort, { once: true });
-    image.crossOrigin = 'anonymous';
-    image.onerror = () => {
-      cleanup();
-      reject(new Error('thumbnail decode failed'));
-    };
-    image.onload = () => {
-      cleanup();
-      try {
-        const scale = Math.min(1, maxEdge / Math.max(image.naturalWidth, image.naturalHeight));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('no 2d context');
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      } catch (reason) {
-        reject(reason);
-      }
-    };
-    image.src = dataUrl;
-  });
+/** Full-resolution stills held the grid in GPU memory and a repaint storm took the window down; tiles need ~420px.
+ *  Decoded from bytes: Chromium never frees the address and the file of a picture an image element loaded from a `data:`
+ *  URL, over twice the file's size for each. */
+export async function thumbFromImage(file: Blob, maxEdge = 420): Promise<string> {
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, maxEdge / Math.max(image.width, image.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('no 2d context');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.78);
+  } finally {
+    image.close();
+  }
 }
 
 /** A live <video> per tile kept a decoder alive and blacked out the window on Windows; a one-shot canvas grab leaves only images. */

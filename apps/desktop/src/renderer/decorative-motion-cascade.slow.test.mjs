@@ -48,6 +48,8 @@ const row = (attrs = '') =>
   `<div class="transcript-virtual-row" ${attrs}><div class="transcript-virtual-row-content" data-tag="Thinking">${band}${DOTS}</div></div>`;
 const dock = (active) =>
   `<aside class="utility-dock"><div class="utility-dock-pane stable-surface-layer" data-surface-active="${active}"><div class="agent-session-heading"><h2>${heading}</h2></div>${DOTS}</div></aside>`;
+const studio = (active) =>
+  `<div class="studio-root stable-surface-preserved" data-surface-active="${active}">${spinner}<div class="studio-tile studio-tile--pending" style="position:relative;width:200px;height:160px"><div class="studio-tile-open" style="position:relative;width:200px;height:160px"></div><div class="studio-pending-foot"><div class="studio-pending-bar studio-pending-bar--idle"><span></span></div></div></div></div>`;
 
 // Each context: its markup and whether its loops must run.
 const CONTEXTS = {
@@ -57,6 +59,8 @@ const CONTEXTS = {
   retained: { html: `<div data-retained="">${row()}</div>`, runs: false },
   'dock: open, agents view': { html: dock('true'), runs: true },
   'dock: closed or another view': { html: dock('false'), runs: false },
+  'Studio: shown': { html: studio('true'), runs: true },
+  'Studio: behind another tab': { html: studio('false'), runs: false },
 };
 const PAGE = Object.entries(CONTEXTS)
   .map(([name, context]) => `<section data-context="${name}">${context.html}</section>`)
@@ -77,6 +81,8 @@ function loopStates() {
     '.mx-bot-sent-dot',
     '.session-rail .sidebar-resource-icon::before',
     '.spin',
+    '.studio-tile--pending .studio-tile-open::after',
+    '.studio-pending-bar--idle > span',
   ];
   const result = {};
   for (const section of document.querySelectorAll('[data-context]')) {
@@ -727,7 +733,9 @@ test('a mark is on the shared clock from its first painted frame, however it cam
             const count = name.includes('dots') && !name.startsWith('phone') ? 3 : 1;
             const off = loops.filter(
               (loop) =>
-                loop.playState !== 'running' || loop.startTime !== 0 || loop.effect.getComputedTiming().progress === null
+                loop.playState !== 'running' ||
+                loop.startTime !== 0 ||
+                loop.effect.getComputedTiming().progress === null
             );
             if (loops.length !== count || off.length)
               late.push(`${name}, frame ${shown}: ${off.length} of ${loops.length} off the clock`);
@@ -767,7 +775,8 @@ test('an icon that starts turning from rest starts at its resting pose, and noth
     const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     // Read in a frame: between two the browser only estimates its timeline, and the next frame can be stamped before that.
-    const frameTime = () => new Promise((resolve) => requestAnimationFrame(() => resolve(document.timeline.currentTime)));
+    const frameTime = () =>
+      new Promise((resolve) => requestAnimationFrame(() => resolve(document.timeline.currentTime)));
     // The browser stamps a loop's start with the time of its own drawing frame, up to one frame before the one the page
     // reads. The jump looked for, to the shared clock's pose, is the hundreds of milliseconds the page has run.
     const FRAME_MS = 1000 / 60;
@@ -1218,9 +1227,7 @@ test('phone: every pause rule stops the writes and the resume lands on the beat'
   };
   // A frame has run whole, including the lock pass the change just made asked for.
   const frame = () =>
-    page.evaluate(
-      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-    );
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   // Every wake comes late by 1-25ms (a slow machine's timers), never on time.
   const LATE = [1, 7, 15, 3, 25, 11];
   const visibleRow = '[data-context="visible"] .transcript-virtual-row';

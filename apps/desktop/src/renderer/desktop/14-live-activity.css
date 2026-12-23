@@ -532,7 +532,7 @@ html[data-pet-over-transcript] .live-activity-tokens {
    app already has: a transcript row outside the virtualizer's visible range
    (per row: one still on screen keeps all its loops), a conversation parked under
    a utility tab, a retained pane surface, a dock pane that is not the open
-   dock's active view, the phone's conversation and title under an opaque
+   dock's active view, a Studio behind another tab, the phone's conversation and title under an opaque
    full-screen layer (conversation-cover.ts). The spinners, dots and pulses also hold with a hidden
    document (the mark drops to its static pose above). The session rail's
    agent dots are pseudo-elements, which :is() cannot hold. */
@@ -550,6 +550,7 @@ html[data-pet-over-transcript] .live-activity-tokens {
     [data-conversation-parked="true"],
     [data-retained],
     .utility-dock-pane[data-surface-active="false"],
+    .studio-root[data-surface-active="false"],
     [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
   )
   :is(

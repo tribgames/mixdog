@@ -1,3 +1,4 @@
+import { renderCount, resetRenderCount } from './test-support/react-render-count.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
@@ -66,15 +67,12 @@ for (const failure of ['rejected read', 'empty read', 'stalled read', 'failed de
   test(`Studio ends loading after ${failure} and loads the next thumbnail`, async () => {
     window.localStorage.clear();
     const originalTimeout = globalThis.setTimeout;
-    const originalImage = globalThis.Image;
+    const originalDecode = globalThis.createImageBitmap;
     // Exercise the production timeout path without waiting fifteen seconds.
     globalThis.setTimeout = (callback, delay, ...args) =>
       originalTimeout(callback, delay === STUDIO_THUMBNAIL_TIMEOUT_MS ? 20 : delay, ...args);
-    globalThis.Image = class {
-      set src(_value) {
-        if (failure === 'failed decode') queueMicrotask(() => this.onerror?.());
-      }
-    };
+    globalThis.createImageBitmap = () =>
+      failure === 'failed decode' ? Promise.reject(new Error('undecodable')) : new Promise(() => {});
     let finishRead;
     const reads = [];
     const api = {
@@ -130,10 +128,130 @@ for (const failure of ['rejected read', 'empty read', 'stalled read', 'failed de
       await act(async () => root.unmount());
       host.remove();
       globalThis.setTimeout = originalTimeout;
-      globalThis.Image = originalImage;
+      globalThis.createImageBitmap = originalDecode;
     }
   });
 }
+
+test('an original shrunk to a tile is decoded from its bytes and let go, never through an image element', async () => {
+  window.localStorage.clear();
+  const canvas = dom.window.HTMLCanvasElement.prototype;
+  const { getContext, toDataURL } = canvas;
+  const { createImageBitmap: originalDecode, Image: OriginalImage } = globalThis;
+  const addresses = [];
+  const decoded = [];
+  let closed = 0;
+  canvas.getContext = () => ({ drawImage() {} });
+  canvas.toDataURL = () => 'data:image/jpeg;base64,c21hbGw=';
+  globalThis.Image = class {
+    set src(value) {
+      addresses.push(value);
+    }
+  };
+  globalThis.createImageBitmap = async (file) => {
+    decoded.push([file.type, file.size]);
+    return {
+      width: 4_000,
+      height: 2_000,
+      close: () => {
+        closed += 1;
+      },
+    };
+  };
+  const api = {
+    mediaUrl: (id) => `https://mixdog.test/media/${id}`,
+    invokeCapability: async ({ capability, args = [] }) => {
+      let value = null;
+      if (capability === 'listMediaLanes') value = [];
+      if (capability === 'listMediaAssets') {
+        const rows = args[0].kind === 'image' ? [assets[0]] : [];
+        value = { assets: rows, total: rows.length };
+      }
+      if (capability === 'readMediaAsset') value = { ...payload, variant: 'original' };
+      return { value, snapshot: null };
+    },
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(StudioPane, { api })));
+    await waitFor(() => decoded.length + addresses.length > 0);
+    assert.deepEqual(addresses, []);
+    assert.deepEqual(decoded, [['image/png', 5]]);
+    const tile = () => host.querySelector('[data-studio-asset-id="first"] img')?.getAttribute('src');
+    await waitFor(() => tile() === 'data:image/jpeg;base64,c21hbGw=');
+    assert.equal(closed, 1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    Object.assign(canvas, { getContext, toDataURL });
+    globalThis.createImageBitmap = originalDecode;
+    globalThis.Image = OriginalImage;
+  }
+});
+
+test('a Studio kept behind another tab draws no tile again, and takes the current props as it is shown', async () => {
+  window.localStorage.clear();
+  const { ReadyStudioPane } = await import('./app-shell-components.tsx');
+  const { publishSessionRailSlot } = await import('./session-rail-layout.ts');
+  const { studioViewModule } = await import('./studio-loader.ts');
+  await studioViewModule.load();
+  const api = {
+    mediaUrl: (id) => `https://mixdog.test/media/${id}`,
+    invokeCapability: async ({ capability, args = [] }) => {
+      let value = null;
+      if (capability === 'listMediaLanes') value = [];
+      if (capability === 'listMediaAssets') {
+        const rows = args[0].kind === 'image' ? assets : [];
+        value = { assets: rows, total: rows.length };
+      }
+      if (capability === 'readMediaAsset') value = payload;
+      return { value, snapshot: null };
+    },
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const toggled = [];
+  /** One render of the app around the pane: every callback is a new one, as the app's own are. */
+  const draw = (active, name) =>
+    act(async () =>
+      root.render(
+        React.createElement(ReadyStudioPane, {
+          api,
+          active,
+          tabKey: 'studio:a',
+          paneLeafId: 'main',
+          sidebarOpen: name === 'shown',
+          onToggleSidebar: () => toggled.push(name),
+        })
+      )
+    );
+  try {
+    await draw(true, 'first');
+    await waitFor(() => host.querySelectorAll('[data-studio-asset-id] img').length === 2);
+    await draw(false, 'left');
+    resetRenderCount();
+    await draw(false, 'navigation 1');
+    await draw(false, 'navigation 2');
+    // The pane's session panel moves to the conversation shown there.
+    await act(async () =>
+      publishSessionRailSlot('main', { element: document.createElement('div'), sessionId: 'shown there', draftId: '' })
+    );
+    assert.deepEqual(renderCount().names, {});
+    await draw(true, 'shown');
+    assert.ok(renderCount().names.StudioAssetTile > 0);
+    const toggle = host.querySelector('.studio-header button');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    await act(async () => toggle.click());
+    assert.deepEqual(toggled, ['shown']);
+  } finally {
+    publishSessionRailSlot('main', null);
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
 
 test('thumbnail hydration cancels active work on unmount and skips already-cancelled work', async () => {
   const parent = new AbortController();

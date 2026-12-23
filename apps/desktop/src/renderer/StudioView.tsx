@@ -620,8 +620,8 @@ function StudioPaneSurface({
     referenceCount: shown.references.length,
   });
   // The pane's session panel holds the settings while it is open for this tab; a panel covered by
-  // another leaves them under the composer.
-  const railSlot = useSessionRailSlot(paneLeafId);
+  // another leaves them under the composer. Hidden, the Studio follows no panel: each navigation moves it.
+  const railSlot = useSessionRailSlot(active ? paneLeafId : '');
   const railHost = active && tabKey && railSlot.draftId === tabKey ? railSlot.element : null;
   const railTaken = Boolean(railHost) && !railSlot.covered;
 

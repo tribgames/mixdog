@@ -198,7 +198,7 @@ export function stepShimmerMask(glint: Element | null): (() => void) | undefined
 /** React listens on every root and portal for every event it knows, `animationiteration` included, which nothing here
  *  handles. Once a document has heard of one such listener, Chromium runs a main-thread frame at each screen refresh of the
  *  last 40 ms of every iteration of every loop, though the compositor draws them. */
-function declineIterationEvents(): () => void {
+export function declineIterationEvents(): () => void {
   const elements = HTMLElement.prototype;
   const { addEventListener } = elements;
   elements.addEventListener = function (

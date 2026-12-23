@@ -178,8 +178,11 @@ export function startStudioThumbnailHydration({
       ])) as MediaAssetRead | null;
       if (signal.aborted) return;
       if (!result?.base64) throw new Error('thumbnail data unavailable');
-      const raw = `data:${result.mime || asset.mime || 'image/png'};base64,${result.base64}`;
-      const thumbnail = result.variant === 'thumb' ? raw : await thumbFromImage(raw, 420, signal);
+      const mime = result.mime || asset.mime || 'image/png';
+      const thumbnail =
+        result.variant === 'thumb'
+          ? `data:${mime};base64,${result.base64}`
+          : await thumbFromImage(new Blob([base64Bytes(result.base64)], { type: mime }));
       if (signal.aborted) return;
       if (!thumbnail) throw new Error('thumbnail decode failed');
       rememberThumb(asset, thumbnail);

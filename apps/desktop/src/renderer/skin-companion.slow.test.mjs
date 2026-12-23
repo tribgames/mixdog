@@ -807,7 +807,13 @@ async function mountOverlay(t, { api = {}, query = '' } = {}) {
     expose: ['MouseEvent', 'KeyboardEvent', 'Event', 'HTMLElement'],
     actEnvironment: false,
   });
-  const calls = { interactive: [], focusInput: [] };
+  const calls = { interactive: [], focusInput: [], listened: new Set() };
+  const events = dom.window.EventTarget.prototype;
+  const { addEventListener } = events;
+  events.addEventListener = function (type, ...rest) {
+    if (this.id === 'root') calls.listened.add(type);
+    return addEventListener.call(this, type, ...rest);
+  };
   const noop = () => {};
   const page = { showView: null, readied: false };
   dom.window.mixdogPet = {
@@ -837,6 +843,13 @@ async function mountOverlay(t, { api = {}, query = '' } = {}) {
   const $ = (selector) => dom.document.querySelector(selector);
   return { dom, calls, page, $ };
 }
+
+test('the overlay root does not listen for animation iterations, which would wake the page near the end of each', async (t) => {
+  const { calls } = await mountOverlay(t, { query: `?listens=${Date.now()}` });
+  for (let wait = 0; wait < 200 && !calls.listened.size; wait += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(calls.listened.has('animationend'));
+  assert.equal(calls.listened.has('animationiteration'), false);
+});
 
 test('the overlay window claims the pointer over the bot only; a system focus hands the keys to the bot', async (t) => {
   const { dom, calls, page, $ } = await mountOverlay(t);

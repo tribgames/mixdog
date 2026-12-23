@@ -1,5 +1,5 @@
 import type React from 'react';
-import { type ComponentType, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ComponentType, lazy, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
 import { type DeferredModule, deferredModule, useDeferredModule } from './deferred-module';
 import { InitialSurface } from './InitialSurface';
@@ -234,7 +234,17 @@ export function ReadyEditorPane(props: EditorPaneProps) {
 
 const STUDIO_COVER_MAX_MS = 1_500;
 
-export function ReadyStudioPane(props: React.ComponentProps<typeof StudioPaneComponent>) {
+type StudioPaneProps = React.ComponentProps<typeof StudioPaneComponent>;
+
+/** A Studio kept mounted behind another tab is drawn from its last props: every navigation of the app would otherwise draw
+ *  its whole gallery again. It takes the current ones as it is shown. */
+const hiddenStudioStays = (previous: StudioPaneProps, next: StudioPaneProps): boolean =>
+  previous.active === false &&
+  next.active === false &&
+  previous.tabKey === next.tabKey &&
+  previous.paneLeafId === next.paneLeafId;
+
+export const ReadyStudioPane = memo(function ReadyStudioPane(props: StudioPaneProps) {
   const metricKey = 'studio';
   // Rendered synchronously once the idle lane (or a row hover) has loaded it.
   const studioModule = useDeferredModule(studioViewModule);
@@ -262,7 +272,7 @@ export function ReadyStudioPane(props: React.ComponentProps<typeof StudioPaneCom
       )}
     </PaneSurfaceGate>
   );
-}
+}, hiddenStudioStays);
 
 export function ReadyTerminalPane(props: React.ComponentProps<typeof TerminalPane>) {
   const metricKey = props.terminalId || 'bottom-terminal';

@@ -897,6 +897,13 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
     transform: translate3d(300%, 0, 0);
   }
 }
+/* A run goes on out of sight; its loops hold as the spinners there do (14-live-activity.css). */
+:is(:root[data-mixdog-motion="paused"], .studio-root[data-surface-active="false"])
+  .studio-tile--pending
+  .studio-tile-open::after,
+:is(:root[data-mixdog-motion="paused"], .studio-root[data-surface-active="false"]) .studio-pending-bar--idle > span {
+  animation-play-state: paused;
+}
 /* Failed run keeps its slot: the reason and the retry live on the tile. */
 .studio-tile--failed .studio-tile-open {
   animation: none;
