@@ -39,17 +39,19 @@ function withdrawn(row: TranscriptRowModel, shown: CarriedFacts<string, true>): 
   return !callIds(row).some((id) => shown.has(id));
 }
 
-/** A queued or steering prompt the turn takes away, the gap it stood under, a withdrawn tool row, or the band's room no
- *  turn came for: it eases shut where it stood instead of leaving in one step. */
+/** A queued or steering prompt the turn takes away, the gap it stood under, a withdrawn tool row, or the working band's
+ *  room, with no turn come for it or no row in its place (`followed`): it eases shut where it stood instead of leaving in
+ *  one step. */
 function leavesEased(
   previous: readonly TranscriptRowModel[],
   at: number,
   shown: CarriedFacts<string, true>,
-  gone: (key: Key) => boolean
+  gone: (key: Key) => boolean,
+  followed: boolean
 ): boolean {
   const row = previous[at];
   if (row?._tag === 'UserMessage') return Boolean(row.item.steer);
-  if (row?._tag === 'Thinking') return row.active === false;
+  if (row?._tag === 'Thinking') return row.active === false || !followed;
   if (row && withdrawn(row, shown)) return true;
   const next = previous[at + 1];
   return row?._tag === 'TurnGap' && next?._tag === 'UserMessage' && Boolean(next.item.steer) && gone(next.key);
@@ -61,10 +63,19 @@ function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly Tra
   const keys = rowPlaces(rows);
   const calls = callsShown(rows);
   const goneKey = (key: Key) => !keys.has(key);
-  const next = new Map([...leaving].filter(([key]) => !keys.has(key as Key)));
-  for (let at = keptFrom(rows, previous); at < previous.length; at += 1) {
+  const kept = keptFrom(rows, previous);
+  const last = rows.at(-1);
+  // A row new at the end takes the band's height over (transcript-list-arrivals.ts), that of one already leaving too.
+  const followed =
+    last !== undefined && rows.length > kept && !previous.slice(kept).some((row) => row.key === last.key);
+  const next = new Map(
+    [...leaving].filter(
+      ([key, { row }]) => !keys.has(key as Key) && !(followed && row._tag === 'Thinking' && row.active)
+    )
+  );
+  for (let at = kept; at < previous.length; at += 1) {
     const row = previous[at] as TranscriptRowModel;
-    if (keys.has(row.key) || !leavesEased(previous, at, calls, goneKey)) continue;
+    if (keys.has(row.key) || !leavesEased(previous, at, calls, goneKey, followed)) continue;
     const under: Key[] = [];
     for (let above = at - 1; above >= 0; above -= 1) {
       const key = previous[above]?.key as Key;

@@ -186,17 +186,17 @@ for (const [name, change] of Object.entries(SILENT)) {
   });
 }
 
-test('every row is measured on a screen of another pixel ratio', async (t) => {
+test('every row is measured on each screen of another pixel ratio the window goes to, at the size it had', async (t) => {
   const page = await openedNudged(t);
-  await page.setViewport({ width: 1100, height: 900, deviceScaleFactor: 1.5 });
-  const missed = await page.evaluate(async () => {
-    // Chrome sends it as the page's zoom changes with the screen's, which an emulated ratio leaves as it was.
-    window.dispatchEvent(new Event('resize'));
-    await window.fixture.settle();
-    return window.fixture.missed();
-  });
-  assert.equal(await page.evaluate(() => devicePixelRatio.toFixed(2)), '1.50');
-  assert.deepEqual(missed, []);
+  for (const ratio of [1.5, 1.1, 2]) {
+    await page.setViewport({ width: 1100, height: 900, deviceScaleFactor: ratio });
+    const got = await page.evaluate(async () => {
+      window.tellRatio();
+      await window.fixture.settle();
+      return { ratio: devicePixelRatio.toFixed(1), missed: window.fixture.missed() };
+    });
+    assert.deepEqual(got, { ratio: ratio.toFixed(1), missed: [] });
+  }
 });
 
 // Rows are parsed above the view after it is shown, and take their own heights for the ones they were counted at.

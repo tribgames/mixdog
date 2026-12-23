@@ -12,6 +12,8 @@ export const paintsNothing = (node: ReactNode) => node === null || node === unde
  *  committed window while keeping blank-neighbour facts. */
 export interface TranscriptRowNodes {
   nodeAt(index: number): ReactNode;
+  /** The rows the row at `index` is drawn among, and its place in them: those that stay, where it stays itself. */
+  among(index: number): { rows: readonly TranscriptRowModel[]; index: number };
   /** Whether the row at `index` paints anything. */
   paints(index: number): boolean;
   /** The nearest row above `index` that paints, or -1. */
@@ -22,19 +24,30 @@ export interface TranscriptRowNodes {
   retain(window: RetainedWindow): void;
 }
 
-/** `leaving`: keys of rows drawn while they ease shut; the rows around them already stand as without them. */
+/** `leaving`: keys of rows drawn while they ease shut; the rows around them already stand as without them, among the
+ *  `staying` ones. */
 export function createTranscriptRowNodes(
   rows: readonly TranscriptRowModel[],
   renderRow: RenderRow,
-  leaving: ReadonlySet<unknown> = new Set()
+  leaving: ReadonlySet<unknown> = new Set(),
+  staying: readonly TranscriptRowModel[] = rows.filter((row) => !leaving.has(row.key))
 ): TranscriptRowNodes {
   const nodes = new Map<number, ReactNode>();
   const painted = new Map<number, boolean>();
   const above = new Map<number, number>();
   const below = new Map<number, number>();
+  const leavingAt: number[] = [];
+  for (let at = rows.length - 1; at >= 0 && leavingAt.length < leaving.size; at -= 1) {
+    if (leaving.has(rows[at]?.key)) leavingAt.push(at);
+  }
+  const among = (index: number) =>
+    leavingAt.length === 0 || leavingAt.includes(index)
+      ? { rows, index }
+      : { rows: staying, index: index - leavingAt.filter((at) => at < index).length };
   const nodeAt = (index: number): ReactNode => {
     if (!nodes.has(index)) {
-      const node = renderRow(rows[index] as TranscriptRowModel, index, rows);
+      const place = among(index);
+      const node = renderRow(rows[index] as TranscriptRowModel, place.index, place.rows);
       nodes.set(index, node);
       painted.set(index, !paintsNothing(node));
     }
@@ -82,5 +95,5 @@ export function createTranscriptRowNodes(
       nodes.delete(index);
     }
   };
-  return { nodeAt, paints, paintedAbove, paintedBelow, retain };
+  return { nodeAt, among, paints, paintedAbove, paintedBelow, retain };
 }

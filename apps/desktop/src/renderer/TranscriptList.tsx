@@ -209,6 +209,8 @@ export function TranscriptList({
   const easingRowsRef = useRef(new Map<unknown, Set<HTMLElement>>());
   const easingBoxRowsRef = useRef(new Map<HTMLElement, unknown>());
   const easingPaintedRef = useRef(new Map<unknown, number>());
+  /** The height each row was last painted at, as the row observer told it before that paint. */
+  const paintedHeightsRef = useRef(new WeakMap<Element, number>());
   const domTop = useRef<number | null>(null);
   /** How far the reader's scrolling under way has gone so far, either way, and when it last moved. */
   const readerScrollRef = useRef({ px: 0, at: 0 });
@@ -1164,7 +1166,10 @@ export function TranscriptList({
   const settleOwedPlaceRef = useRef(() => {});
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: visibility starts a fresh node cache
-  const rowNodes = useMemo(() => createTranscriptRowNodes(rows, renderRow, leaving), [rows, renderRow, leaving, shown]);
+  const rowNodes = useMemo(
+    () => createTranscriptRowNodes(rows, renderRow, leaving, listedRows),
+    [rows, renderRow, leaving, listedRows, shown]
+  );
   // The rows that paint, for the reader's place as for the gaps between rows (`rowSteps`).
   const paintedRef = useRef<PaintedRows | null>(null);
   paintedRef.current = {
@@ -1837,10 +1842,20 @@ export function TranscriptList({
           const tagOf = (node: Element | null) => node?.querySelector(':scope > [data-tag]')?.getAttribute('data-tag');
           const tag = tagOf(row);
           if (tag === 'UserMessage' || tag === 'TurnGap') return true;
-          if (tag === 'Thinking' && tagOf(row.previousElementSibling) === 'UserMessage') return true;
+          if (
+            tag === 'Thinking' &&
+            !row.querySelector(':scope > [data-band-idle]') &&
+            tagOf(row.previousElementSibling) === 'UserMessage'
+          ) {
+            return true;
+          }
         }
         return Boolean(row && row.getBoundingClientRect().bottom <= view.getBoundingClientRect().top);
       },
+      // A row the observer has not told of yet stands as the list last measured it.
+      paintedHeight: (el) =>
+        paintedHeightsRef.current.get(el) ??
+        exactRowHeightsRef.current.get(rowsRef.current[Number((el as HTMLElement).dataset.index)]?.key),
     }),
     [arrivalsRef, dropEasingBox, viewport]
   );
@@ -1904,6 +1919,9 @@ export function TranscriptList({
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver((entries) => {
+        for (const { target, borderBoxSize } of entries) {
+          if (borderBoxSize?.[0]) paintedHeightsRef.current.set(target, borderBoxSize[0].blockSize);
+        }
         const h = latestViewportHandlers.current;
         if (!shownRef.current || !root.isConnected) {
           laidOutRef.current = false;
@@ -2208,13 +2226,18 @@ export function TranscriptList({
     space.addEventListener('load', onLoad, true);
     const { fonts } = root.ownerDocument;
     fonts?.addEventListener?.('loadingdone', rowsMayHaveMoved);
-    let ratio = window.devicePixelRatio;
-    const onWindowResize = () => {
-      if (window.devicePixelRatio === ratio) return;
-      ratio = window.devicePixelRatio;
+    // Heard as the ratio itself: a window that goes to another screen may keep its size. A query tells of one ratio left.
+    let ratioLeft: MediaQueryList | undefined;
+    const onRatio = () => {
+      watchRatio();
       rowsMayHaveMoved();
     };
-    window.addEventListener('resize', onWindowResize);
+    const watchRatio = () => {
+      ratioLeft?.removeEventListener?.('change', onRatio);
+      ratioLeft = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
+      ratioLeft?.addEventListener?.('change', onRatio);
+    };
+    watchRatio();
     const syncMutationObserver = () => {
       if (!mutationObserver) return;
       const shouldObserve = shownRef.current;
@@ -2301,7 +2324,7 @@ export function TranscriptList({
         mutationObserving = false;
         space.removeEventListener('load', onLoad, true);
         fonts?.removeEventListener?.('loadingdone', rowsMayHaveMoved);
-        window.removeEventListener('resize', onWindowResize);
+        ratioLeft?.removeEventListener?.('change', onRatio);
         root.removeEventListener('scroll', onScroll);
         releaseDisclosureAnchor();
         unregisterGeometry();

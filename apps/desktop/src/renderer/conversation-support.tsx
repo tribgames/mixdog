@@ -33,6 +33,7 @@ import { completionActivityKey, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { HeightSeat } from './transcript-height-motion';
+import { declareDrawnFromProps } from './transcript-list-row-equality';
 import {
   AskUserRecord,
   askUserCardKey,
@@ -46,6 +47,8 @@ import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
 import { turnRecordOf, type TurnChangesRef } from './turn-changes-model';
 import { desktopPromptDisplayText, pendingPromptImages, type PendingPromptItem } from './conversation-prompt-items';
 import { nextComposerSubmissionId, trackSendingPrompt } from './composer-draft';
+
+declareDrawnFromProps(ToolTurnProvider, TranscriptAssistantRow);
 
 /** The pane-local actions the composer is handed. They are wired once and
  *  address the pane's own route through refs, so a prop change never

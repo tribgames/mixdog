@@ -107,3 +107,19 @@ test('retain bounds cached nodes to the committed window and pins while preservi
   assert.equal(nodes.nodeAt(10), pin10);
   assert.notEqual(nodes.nodeAt(8), row8);
 });
+
+test('a row that stays is drawn among those that stay, one easing shut where it stands', () => {
+  const rows = rowsOf([true, true, true, true]);
+  const seen = [];
+  const nodes = createTranscriptRowNodes(
+    rows,
+    (row, index, among) => seen.push([row.key, index, among.map(({ key }) => key).join('')]),
+    new Set(['1'])
+  );
+  for (const index of [0, 1, 3]) nodes.nodeAt(index);
+  assert.deepEqual(seen, [
+    ['0', 0, '023'],
+    ['1', 1, '0123'],
+    ['3', 2, '023'],
+  ]);
+});

@@ -28,10 +28,12 @@ async function withList(run) {
   ]) {
     Object.defineProperty(viewport, name, { configurable: true, get: () => value });
   }
-  // Row box heights by row key; every other box is 40px.
+  // Row box heights by the row's text; every other box is 40px. A height a motion holds is the one painted.
   const heights = new Map();
   dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
-    const height = this === viewport ? 800 : (heights.get(this.textContent) ?? 40);
+    const held = Number.parseFloat(this.style.height);
+    const own = Number.isFinite(held) ? held : (heights.get(this.textContent) ?? 40);
+    const height = this === viewport ? 800 : own;
     return { top: 0, bottom: height, height, left: 0, right: 600, width: 600, x: 0, y: 0 };
   };
   for (const [key, value] of [
@@ -259,8 +261,9 @@ test('the reply that takes the leaving band slot is re-measured in the same comm
     const live = spacerHeight();
     assert.ok(live, 'the list wrote its extent');
 
-    heights.set('s:a2', 80);
-    await render([user, final]);
+    // The footer comes with the commit the band goes in.
+    heights.set('s:a2 done', 80);
+    await render([user, final], (row) => React.createElement('div', null, row === final ? 's:a2 done' : row.key));
     assert.equal(spacerHeight(), live, 'the footer replaces the band without changing the extent');
   });
 });

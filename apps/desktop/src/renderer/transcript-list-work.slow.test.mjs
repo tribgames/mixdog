@@ -28,12 +28,14 @@ for (const rows of [200, 5_000]) {
     oneRow('a frame of a fade', await cost('fade'));
     const piece = await cost('piece');
     oneRow('a streamed piece', piece);
+    assert.ok(piece.rendered <= 2, `a piece renders the reply and the working line, not ${piece.rendered} rows`);
     // The view, and what stands ready past it, above alone at the end.
     assert.ok(piece.mounted <= piece.inView * 3.75, `${piece.mounted} rows mounted, ${piece.inView} in view`);
     const tool = await cost('tool');
     inView('a tool event', tool);
     // Its rows ease in over a few frames, each reading the rows that move.
     assert.ok(tool.reads <= tool.inView * 12, `a tool event reads rows ${tool.reads} times`);
+    assert.ok(tool.rendered <= 16, `a tool event renders rows ${tool.rendered} times`);
 
     // The reader up in the history.
     await page.evaluate(() => window.fixture.leaveEnd(3000));
@@ -42,8 +44,10 @@ for (const rows of [200, 5_000]) {
     assert.ok(scrolled.mounted <= scrolled.inView * 6.5, `${scrolled.mounted} mounted, ${scrolled.inView} in view`);
     const below = await cost('piece');
     oneRow('a piece below the view', below);
+    assert.ok(below.rendered <= 2, `a piece below the view renders ${below.rendered} rows`);
     const toolBelow = await cost('tool');
     inView('a tool event below the view', toolBelow);
+    assert.ok(toolBelow.rendered <= 6, `a tool event below the view renders rows ${toolBelow.rendered} times`);
   });
 }
 

@@ -37,6 +37,8 @@ export interface HeightMotionHost {
   rowOf(box: HTMLElement): 'shown' | 'arrived' | null;
   /** Whether a change of `box` lands at once for where its row stands, at the start and on every frame. */
   landsAtOnce(box: HTMLElement): boolean;
+  /** The height `row` was last painted at; undefined for one not painted yet. */
+  paintedHeight(row: Element): number | undefined;
 }
 
 export const HeightMotionHostContext = createContext<HeightMotionHost | null>(null);
@@ -361,6 +363,15 @@ export class FootHandover extends Component<FootHandoverProps> {
   }
 }
 
+/** What the nearest row above `box`, itself a transcript row, takes beyond the height it was last painted at. */
+function gainedAbove(box: HTMLElement, host: HeightMotionHost): number {
+  for (let row = box.previousElementSibling; row; row = row.previousElementSibling) {
+    const { height } = row.getBoundingClientRect();
+    if (height > 0) return height - (host.paintedHeight(row) ?? height);
+  }
+  return 0;
+}
+
 export interface HeightSeatProps {
   /** The owner's state the content shows: a change eases the seat from the height it painted to the content's. */
   motionKey: unknown;
@@ -382,6 +393,9 @@ export interface HeightSeatProps {
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
+  /** While it shuts, what the row above gains between two paints (a turn's end line, a bubble's time) comes out of the
+   *  room it still takes. */
+  yields?: boolean;
   /** Holds a turn's end cards: a disclosure the reader opens here keeps its reading point. */
   turnEnd?: boolean;
   /** Called once a change has landed (at once under reduced motion). */
@@ -472,8 +486,15 @@ export class HeightSeat extends Component<HeightSeatProps> {
   }
 
   override componentDidUpdate(previous: HeightSeatProps, _state: unknown, from: number | null): void {
+    const box = this.box.current;
+    if (box && this.context && this.props.yields && this.props.collapsed) {
+      const gained = gainedAbove(box, this.context);
+      if (gained >= 0.5) {
+        from = Math.max(0, (this.context.paintedHeight(box) ?? box.getBoundingClientRect().height) - gained);
+      }
+    }
     // A height no longer held was let go of in this commit already (`FootHandover`).
-    if (from === null || !this.box.current?.style.height) return;
+    if (from === null || !box?.style.height) return;
     // A row a sent prompt comes to lead (the working line kept under it) lands with the prompt, as a mounted one does.
     this.ease(from, !previous.leads && Boolean(this.props.leads) && !this.props.collapsed);
   }

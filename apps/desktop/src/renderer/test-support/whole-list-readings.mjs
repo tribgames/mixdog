@@ -56,10 +56,10 @@ function withdrawn(row, rows) {
   return !callIds([row]).some((id) => shown.has(id));
 }
 
-function leavesEased(previous, at, rows, gone) {
+function leavesEased(previous, at, rows, gone, followed) {
   const row = previous[at];
   if (row?._tag === 'UserMessage') return Boolean(row.item.steer);
-  if (row?._tag === 'Thinking') return row.active === false;
+  if (row?._tag === 'Thinking') return row.active === false || !followed;
   if (row && withdrawn(row, rows)) return true;
   const next = previous[at + 1];
   return row?._tag === 'TurnGap' && next?._tag === 'UserMessage' && Boolean(next.item.steer) && gone(next.key);
@@ -68,9 +68,12 @@ function leavesEased(previous, at, rows, gone) {
 function nextLeaving(previous, rows, leaving) {
   const keys = new Set(rows.map((row) => row.key));
   const goneKey = (key) => !keys.has(key);
-  const next = new Map([...leaving].filter(([key]) => !keys.has(key)));
+  const followed = rows.length > 0 && !previous.some((row) => row.key === rows.at(-1).key);
+  const next = new Map(
+    [...leaving].filter(([key, { row }]) => !keys.has(key) && !(followed && row._tag === 'Thinking' && row.active))
+  );
   for (const [at, row] of previous.entries()) {
-    if (keys.has(row.key) || !leavesEased(previous, at, rows, goneKey)) continue;
+    if (keys.has(row.key) || !leavesEased(previous, at, rows, goneKey, followed)) continue;
     const under = [];
     for (let above = at - 1; above >= 0; above -= 1) {
       const key = previous[above]?.key;

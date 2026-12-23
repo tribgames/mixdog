@@ -278,6 +278,17 @@ const PROBE = `(() => {
     if (fiber.alternate && fiber.child === fiber.alternate.child) return;
     for (let child = fiber.child; child; child = child.sibling) visit(child);
   };
+  // Chrome's emulation puts a page on a screen of another ratio without telling the queries it leaves, as a real screen does.
+  const ratios = new Set();
+  for (const [name, note] of [['addEventListener', 'add'], ['removeEventListener', 'delete']])
+    MediaQueryList.prototype[name] = function (...args) {
+      if (this.media.includes('resolution')) ratios[note](this);
+      return EventTarget.prototype[name].apply(this, args);
+    };
+  window.tellRatio = () => {
+    for (const query of [...ratios])
+      if (!query.matches) query.dispatchEvent(new MediaQueryListEvent('change', { media: query.media, matches: false }));
+  };
   work.reset();
   window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
     supportsFiber: true, renderers: new Map(), inject: () => 1, checkDCE() {},
