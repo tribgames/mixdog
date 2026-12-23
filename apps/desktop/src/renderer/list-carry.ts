@@ -17,29 +17,38 @@ export function sharedPrefix(
   return at;
 }
 
-const carried = new WeakMap<readonly unknown[], { prior: WeakRef<readonly unknown[]>; kept: number }>();
+/** The lists each was made from, the one noted last first. */
+const carried = new WeakMap<readonly unknown[], { prior: WeakRef<readonly unknown[]>; kept: number }[]>();
 
-/** `next` was made from `prior` with (at least) its first `kept` entries left in place. */
+/** `next` was made from `prior` with (at least) its first `kept` entries left in place. A list can be the next of more than
+ *  one: of the list it was made from, and of another shown before it. */
 export function noteCarried(next: readonly unknown[], prior: readonly unknown[], kept: number): void {
-  if (next !== prior) carried.set(next, { prior: new WeakRef(prior), kept });
+  if (next === prior) return;
+  const others = (carried.get(next) ?? []).filter((note) => {
+    const held = note.prior.deref();
+    return held !== undefined && held !== prior;
+  });
+  carried.set(next, [{ prior: new WeakRef(prior), kept }, ...others]);
 }
 
 /** The list `next` was made from, and how many of its leading entries `next` left in place; undefined when none was noted
- *  or that list is gone. */
-export function carriedFrom(next: readonly unknown[]): { prior: readonly unknown[]; kept: number } | undefined {
-  const note = carried.get(next);
-  const prior = note?.prior.deref();
-  return note && prior ? { prior, kept: Math.min(note.kept, next.length, prior.length) } : undefined;
+ *  or that list is gone. `read`: whether a list is one the asker can carry on from. */
+export function carriedFrom(
+  next: readonly unknown[],
+  read?: (prior: readonly unknown[]) => boolean
+): { prior: readonly unknown[]; kept: number } | undefined {
+  for (const note of carried.get(next) ?? []) {
+    const prior = note.prior.deref();
+    if (prior && (!read || read(prior))) return { prior, kept: Math.min(note.kept, next.length, prior.length) };
+  }
+  return undefined;
 }
 
 /** The leading entries of `next` known to be `prior`'s, in place: what the list's maker noted, else found by comparison. */
 export function keptFrom(next: readonly unknown[], prior: readonly unknown[] | null | undefined): number {
   if (!prior) return 0;
   if (next === prior) return next.length;
-  const note = carried.get(next);
-  return note && note.prior.deref() === prior
-    ? Math.min(note.kept, next.length, prior.length)
-    : sharedPrefix(next, prior);
+  return carriedFrom(next, (held) => held === prior)?.kept ?? sharedPrefix(next, prior);
 }
 
 /** A count and a sum over the entries of a list that `numberOf` gives a number for, by the list. A list made from one
@@ -52,7 +61,7 @@ export function carriedSum<T>(
   return (list) => {
     const known = totals.get(list);
     if (known) return known;
-    const made = carriedFrom(list);
+    const made = carriedFrom(list, (prior) => totals.has(prior as readonly T[]));
     const prior = made?.prior as readonly T[] | undefined;
     const base = prior ? totals.get(prior) : undefined;
     const from = base && made ? made.kept : 0;
@@ -89,7 +98,7 @@ export function carriedLast<T>(matches: (entry: T) => boolean): (list: readonly 
   return (list) => {
     let last = found.get(list);
     if (last !== undefined) return last;
-    const made = carriedFrom(list);
+    const made = carriedFrom(list, (prior) => found.has(prior as readonly T[]));
     const held = made ? found.get(made.prior as readonly T[]) : undefined;
     if (made && held !== undefined) {
       last = before(list, list.length, made.kept);
@@ -114,7 +123,7 @@ export function carriedFirsts<T, K = T>(
   return (list) => {
     let index = indexes.get(list);
     if (index?.list === list) return index.firsts;
-    const made = carriedFrom(list);
+    const made = carriedFrom(list, (prior) => indexes.get(prior as readonly T[])?.list === prior);
     const held = made ? indexes.get(made.prior as readonly T[]) : undefined;
     let from = 0;
     if (made && held?.list === made.prior) {
@@ -137,23 +146,20 @@ export function carriedFirsts<T, K = T>(
   };
 }
 
-/** A value read from a list in order, by the list. `read` takes the entries from `from` on into the state, `rewind` takes
- *  back what the entries from `from` on gave, and `result` makes the value (`held`: the one made for the list before). A
- *  list made from one already read (`noteCarried`) carries that list's state on from the entries it left in place. The
- *  state is never handed out: a value made for a list is that list's for good, whatever is read after it. */
-export function carriedFold<T, S, R>(fold: {
+/** What a list was read into, by the list. `read` takes the entries from `from` on into the state, and `rewind` takes back
+ *  what the entries from `from` on gave. A list made from one already read (`noteCarried`) carries that list's state on from
+ *  the entries it left in place: the state is the same object, so it is asked for again with the list each time it is read. */
+export function carriedState<T, S>(fold: {
   make(): S;
   rewind(state: S, from: number): void;
   read(state: S, list: readonly T[], from: number): void;
-  result(state: S, list: readonly T[], held: R | undefined): R;
-}): (list: readonly T[]) => R {
-  type Slot = { list: readonly T[]; state: S; result: R | undefined };
+}): (list: readonly T[]) => S {
+  type Slot = { list: readonly T[]; state: S };
   const slots = new WeakMap<readonly T[], Slot>();
-  const results = new WeakMap<readonly T[], { value: R }>();
   return (list) => {
-    const known = results.get(list);
-    if (known) return known.value;
-    const made = carriedFrom(list);
+    const known = slots.get(list);
+    if (known?.list === list) return known.state;
+    const made = carriedFrom(list, (prior) => slots.get(prior as readonly T[])?.list === prior);
     const held = made ? slots.get(made.prior as readonly T[]) : undefined;
     let slot: Slot;
     let from = 0;
@@ -162,13 +168,36 @@ export function carriedFold<T, S, R>(fold: {
       from = made.kept;
       fold.rewind(slot.state, from);
     } else {
-      slot = { list, state: fold.make(), result: undefined };
+      slot = { list, state: fold.make() };
     }
     fold.read(slot.state, list, from);
     slot.list = list;
+    slots.set(list, slot);
+    return slot.state;
+  };
+}
+
+/** A value made from what a list was read into (`carriedState`), by the list: `result` makes it (`held`: the one made for
+ *  the list before). The state is never handed out: a value made for a list is that list's for good, whatever is read after
+ *  it. */
+export function carriedFold<T, S, R>(fold: {
+  make(): S;
+  rewind(state: S, from: number): void;
+  read(state: S, list: readonly T[], from: number): void;
+  result(state: S, list: readonly T[], held: R | undefined): R;
+}): (list: readonly T[]) => R {
+  const results = new WeakMap<readonly T[], { value: R }>();
+  const slotOf = carriedState<T, { state: S; result: R | undefined }>({
+    make: () => ({ state: fold.make(), result: undefined }),
+    rewind: (slot, from) => fold.rewind(slot.state, from),
+    read: (slot, list, from) => fold.read(slot.state, list, from),
+  });
+  return (list) => {
+    const known = results.get(list);
+    if (known) return known.value;
+    const slot = slotOf(list);
     const value = fold.result(slot.state, list, slot.result);
     slot.result = value;
-    slots.set(list, slot);
     results.set(list, { value });
     return value;
   };

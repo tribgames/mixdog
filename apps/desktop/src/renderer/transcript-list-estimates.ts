@@ -2,6 +2,7 @@ import { type MutableRefObject, type RefObject, useCallback, useEffect, useLayou
 import {
   handoffLinesAt,
   handoffPlaces,
+  handoffsMovedSince,
   roomPassIsQuiet,
   routineReplyIsQuiet,
   taskReportHidden,
@@ -52,15 +53,21 @@ export function transcriptVariantsChangedBefore(
   const before = handoffPlaces(prior);
   const after = handoffPlaces(rows);
   if (before === after) return kept;
+  const moved = handoffsMovedSince(after, before) ?? [
+    ...after.lines.keys(),
+    ...before.lines.keys(),
+    ...after.supersededWaits.keys(),
+    ...before.supersededWaits.keys(),
+  ];
   let first = kept;
-  for (const [at, lines] of after.lines) {
-    if (at < first && (before.lines.get(at)?.length ?? 0) !== lines.length) first = at;
+  for (const at of moved) {
+    if (at >= first) continue;
+    if (
+      (before.lines.get(at)?.length ?? 0) !== (after.lines.get(at)?.length ?? 0) ||
+      before.supersededWaits.has(at) !== after.supersededWaits.has(at)
+    )
+      first = at;
   }
-  for (const [at, lines] of before.lines) {
-    if (at < first && (after.lines.get(at)?.length ?? 0) !== lines.length) first = at;
-  }
-  for (const at of after.hiddenReports) if (at < first && !before.hiddenReports.has(at)) first = at;
-  for (const at of before.hiddenReports) if (at < first && !after.hiddenReports.has(at)) first = at;
   return first;
 }
 

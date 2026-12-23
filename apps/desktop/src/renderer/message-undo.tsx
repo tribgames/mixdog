@@ -119,9 +119,9 @@ export function useUndoLocked(sessionId: string, pendingUndo: DesktopPendingUndo
   return Boolean(pending && (!pending.receipt || pending.phase === 'needsAttention')) || local.running === true;
 }
 
-/** A committed, human, turn-starting prompt: not a steer into a running turn, a message still queued, a room or
- *  bot message, or a routine's wake. A prompt compaction archived is offered too: its preview says whether it can go. */
-export function isUndoTarget(item: TranscriptItem): boolean {
+/** A human, turn-starting prompt: not a steer into a running turn, a message still queued, a room or bot message, or a
+ *  routine's wake. */
+export function isTurnPromptItem(item: TranscriptItem): boolean {
   return (
     item.kind === 'user' &&
     item.pending !== true &&
@@ -130,9 +130,13 @@ export function isUndoTarget(item: TranscriptItem): boolean {
     !item.room &&
     !item.fromAgent &&
     !item.sender &&
-    !item.routineTrigger &&
-    Boolean(historyPositionOf(item))
+    !item.routineTrigger
   );
+}
+
+/** A committed such prompt. One that compaction archived is offered too: its preview says whether it can go. */
+export function isUndoTarget(item: TranscriptItem): boolean {
+  return isTurnPromptItem(item) && Boolean(historyPositionOf(item));
 }
 
 const UNAVAILABLE_CODES = new Set(['notImplemented', 'methodNotFound', 'capabilityUnavailable']);

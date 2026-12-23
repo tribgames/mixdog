@@ -717,6 +717,55 @@ test('the whole conversation is listed from the stored prompts, and one not held
   }
 });
 
+test('a prompt sent or taken back reads the stored prompts again only down to one known before', async (t) => {
+  // 450 stored prompts, oldest first, listed newest first in pages; the rows hold the last three.
+  let stored = Array.from({ length: 450 }, (_, i) => ({ position: `s${i}`, text: `stored ${i + 1}` }));
+  const asked = [];
+  window.mixdogDesktop = {
+    async listRewindTargets(_, { cursor, limit }) {
+      const end = cursor ? Number(cursor) : stored.length;
+      const start = Math.max(0, end - limit);
+      asked.push(end);
+      const data = stored.slice(start, end).reverse();
+      return start > 0 ? { data, nextCursor: String(start) } : { data };
+    },
+  };
+  t.after(() => {
+    window.mixdogDesktop = undefined;
+  });
+  const heldFrom = (first, count) =>
+    turns(
+      count,
+      (n) => `held ${first + n}`,
+      (i) => `s${first + i}`
+    );
+  const nav = await mount(heldFrom(447, 3), { sessionId: 'thread-1' });
+  const listsAt = async (index, count) => {
+    await nav.pointAt(index, count);
+    return [nav.numbers()[3], nav.labels()[3]];
+  };
+  try {
+    await act(async () => {});
+    assert.deepEqual(asked.splice(0), [450, 250, 50], 'opened: the whole conversation');
+    stored = [...stored, { position: 's450', text: 'stored 451' }];
+    await nav.update(heldFrom(447, 4));
+    await act(async () => {});
+    assert.deepEqual(asked.splice(0), [451], 'a prompt sent: the newest page');
+    assert.deepEqual(await listsAt(10, 451), [11, 'stored 11']);
+    assert.deepEqual(await listsAt(300, 451), [301, 'stored 301']);
+    assert.equal(nav.label(), 'Jump to message: stored 301');
+    // An undo of more than a page.
+    stored = stored.slice(0, 220);
+    await nav.update(heldFrom(217, 3));
+    await act(async () => {});
+    assert.deepEqual(asked.splice(0), [220], 'prompts taken back: the newest page left');
+    assert.deepEqual(await listsAt(10, 220), [11, 'stored 11']);
+    assert.deepEqual(await listsAt(200, 220), [201, 'stored 201']);
+  } finally {
+    await nav.unmount();
+  }
+});
+
 /** A scrolling viewport: content 5000px tall in a view 500px tall, its rows placed at content offsets. */
 function scroller({ view, space }, rowsAt) {
   let scrollTop = 0;

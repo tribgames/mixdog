@@ -11,7 +11,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 import './desktop/prompt-nav.css';
 import { t } from './i18n';
 import {
@@ -30,6 +29,7 @@ import {
   promptRailHeight,
   promptMarkTop,
   promptWindowStart,
+  rowOfPrompt,
   sameNavPrompts,
   type StoredPrompt,
 } from './prompt-nav-model';
@@ -115,39 +115,67 @@ const paneOf = (view: HTMLElement): HTMLElement | null =>
 
 type ListStoredPrompts = NonNullable<NonNullable<typeof window.mixdogDesktop>['listRewindTargets']>;
 
-/** The session's stored prompts, oldest first, a page after the other while they are `wanted`. */
+/** The session's stored prompts, oldest first, a page after the other while they are `wanted` (null once they are not).
+ *  Prompts are added and taken back at the end alone, so a page that reaches one of `known`, those read before, is
+ *  followed by the ones known before it. */
 async function readStoredPrompts(
   list: ListStoredPrompts,
   sessionId: string,
-  wanted: () => boolean
-): Promise<StoredPrompt[]> {
-  const prompts: StoredPrompt[] = [];
+  wanted: () => boolean,
+  known: readonly StoredPrompt[]
+): Promise<StoredPrompt[] | null> {
+  const newestFirst: StoredPrompt[] = [];
   let cursor: string | undefined;
   do {
     const page = await list(sessionId, cursor ? { cursor, limit: STORED_PAGE } : { limit: STORED_PAGE });
-    prompts.push(...page.data);
+    newestFirst.push(...page.data);
     cursor = page.nextCursor;
-  } while (cursor && wanted());
-  return prompts.reverse();
+    if (!cursor) break;
+    const oldest = page.data.at(-1)?.position;
+    const at = known.findLastIndex((prompt) => prompt.position === oldest);
+    if (at >= 0) return [...known.slice(0, at), ...newestFirst.reverse()];
+  } while (wanted());
+  return cursor ? null : newestFirst.reverse();
 }
 
 /** The newest stored prompt of the rows held: at the live end, another one says the stored prompts changed (a prompt
  *  sent, an undo). */
 const newestStored = (held: readonly NavPrompt[]): string =>
-  held.filter((prompt) => prompt.position !== undefined).at(-1)?.position ?? '';
+  held.findLast((prompt) => prompt.position !== undefined)?.position ?? '';
+
+/** The prompt last jumped to: where it is listed, the top it was put at, and the newest prompt then. */
+interface Jumped {
+  readonly id: string;
+  index: number;
+  readonly position: string | undefined;
+  readonly top: number;
+  readonly newest: string;
+}
+
+/** Where the prompt jumped to is listed now; -1 when it is not. */
+function jumpedIndex(list: readonly NavPrompt[], jumped: Jumped): number {
+  const known = list[jumped.index];
+  if (!known || identity(known) !== jumped.id) {
+    jumped.index = list.findIndex((prompt) => identity(prompt) === jumped.id);
+  }
+  return jumped.index;
+}
 
 /** The session's stored prompts, oldest first, read again when `refresh` changes; null when the host lists none. */
 function useStoredPrompts(sessionId: string, refresh: string): readonly StoredPrompt[] | null {
   const [stored, setStored] = useState<{ sessionId: string; prompts: StoredPrompt[] } | null>(null);
+  const known = useRef(stored);
+  known.current = stored;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `refresh` names when the stored prompts changed
   useEffect(() => {
     const list = window.mixdogDesktop?.listRewindTargets;
     if (!sessionId || !list) return undefined;
     let live = true;
+    const before = known.current?.sessionId === sessionId ? known.current.prompts : [];
     // A host that cannot list them leaves the rows held to stand alone.
-    readStoredPrompts(list, sessionId, () => live).then(
+    readStoredPrompts(list, sessionId, () => live, before).then(
       (prompts) => {
-        if (live) setStored({ sessionId, prompts });
+        if (live && prompts) setStored({ sessionId, prompts });
       },
       () => undefined
     );
@@ -186,7 +214,7 @@ function usePromptJumps(
   const currentRef = useRef(-1);
   // The prompt last jumped to and the top it was put at: the current one while the view stays where the jump left it
   // and no prompt has been added since (a send may move nothing when the jump sat at the view's end).
-  const anchor = useRef<{ id: string; position: string | undefined; top: number; newest: string } | null>(null);
+  const anchor = useRef<Jumped | null>(null);
   const liveEndRef = useRef(liveEnd);
   liveEndRef.current = liveEnd;
   const stopLanding = useRef<(() => void) | null>(null);
@@ -205,7 +233,7 @@ function usePromptJumps(
     if (!view || list.length === 0) return -1;
     const jumped = anchor.current;
     if (jumped) {
-      const kept = list.findIndex((prompt) => identity(prompt) === jumped.id);
+      const kept = jumpedIndex(list, jumped);
       const newest = list[list.length - 1];
       if (kept >= 0 && newest && identity(newest) === jumped.newest) return kept;
       anchor.current = null;
@@ -214,14 +242,12 @@ function usePromptJumps(
     return found >= 0 ? found : Math.min(currentRef.current, list.length - 1);
   }, [listed, viewport]);
 
+  /** Where the last prompt looked for was found among the rows. */
+  const foundRow = useRef(-1);
   /** The prompt's transcript row as drawn; null while the list has not drawn it. */
   const drawnRowOf = useCallback((view: HTMLElement, prompt: NavPrompt): HTMLElement | null => {
-    const row = rowsRef.current.findIndex(
-      (entry) =>
-        entry._tag === 'UserMessage' &&
-        (String(entry.key) === prompt.key ||
-          (prompt.position !== undefined && historyPositionOf(entry.item) === prompt.position))
-    );
+    const row = rowOfPrompt(rowsRef.current, prompt, foundRow.current);
+    foundRow.current = row;
     return row < 0 ? null : view.querySelector<HTMLElement>(`${ROW}[data-index="${row}"]`);
   }, []);
 
@@ -267,7 +293,7 @@ function usePromptJumps(
       const element = view ? drawnRowOf(view, prompt) : null;
       const top = landingTop(view, index, element);
       const newest = listed.current[listed.current.length - 1] ?? prompt;
-      anchor.current = { id: identity(prompt), position: prompt.position, top, newest: identity(newest) };
+      anchor.current = { id: identity(prompt), index, position: prompt.position, top, newest: identity(newest) };
       setCurrent(index);
       if (prompt.position === undefined) {
         toEnd();
@@ -298,7 +324,7 @@ function usePromptJumps(
         )
           return true;
       }
-      const prompt = listed.current.find((entry) => identity(entry) === jumped.id);
+      const prompt = listed.current[jumpedIndex(listed.current, jumped)];
       const element = prompt ? drawnRowOf(view, prompt) : null;
       const space = view.querySelector(SPACE);
       if (!element || !space) return false;
@@ -398,7 +424,13 @@ function PromptKeys(props: PromptNavProps) {
           read.prompts = prompts;
           if (wanted()) for (const each of read.owed.splice(0)) stepNow(each);
         };
-        readStoredPrompts(list, sessionId, wanted).then(answered, () => answered(null));
+        readStoredPrompts(list, sessionId, wanted, known?.prompts ?? []).then(
+          (prompts) => {
+            if (prompts) answered(prompts);
+            else if (stored.current === read) stored.current = null;
+          },
+          () => answered(null)
+        );
         return true;
       }
       if (known && known.prompts === undefined) {
@@ -438,8 +470,9 @@ function PromptRail(props: PromptNavProps) {
   const refreshRef = useRef('');
   if (liveEnd) refreshRef.current = newestStored(held);
   const stored = useStoredPrompts(sessionId, refreshRef.current);
-  // A prompt stored since the merge is merged with its record.
-  const sending = held.filter((prompt) => prompt.position === undefined).length;
+  // A prompt stored since the merge is merged with its record; one that has its record keeps it.
+  const unsent = useMemo(() => held.filter((prompt) => prompt.position === undefined), [held]);
+  const sending = unsent.filter((prompt) => prompt.position === undefined).length;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `sending` tells that a prompt of `held` got its record
   const prompts = useMemo(() => mergeStoredPrompts(held, stored), [held, stored, sending]);
   const count = prompts.length;

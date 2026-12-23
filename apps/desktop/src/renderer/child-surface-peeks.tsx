@@ -142,7 +142,7 @@ function firstRowAfter(rows: readonly TranscriptRowModel[], at: number): number 
   }
   let later = found.get(at);
   if (later !== undefined) return later;
-  const made = carriedFrom(rows);
+  const made = carriedFrom(rows, (prior) => laterRows.get(prior as readonly TranscriptRowModel[])?.has(at) === true);
   const before = made ? laterRows.get(made.prior as readonly TranscriptRowModel[])?.get(at) : undefined;
   if (made && before !== undefined && before >= 0 && before < made.kept) later = before;
   else {

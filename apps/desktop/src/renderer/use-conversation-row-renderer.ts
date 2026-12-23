@@ -77,8 +77,10 @@ import { type TranscriptRowModel, transcriptDayDividerAt } from './transcript-ro
 import { showsResponseFooter } from './transcript-row';
 import { backgroundWorkCounts } from './transcript-status';
 import {
+  joinedTurnLoop,
   type LiveLoop,
   liveLoopOf,
+  loopSettlementsKey,
   NO_LIVE_LOOP,
   sameLiveLoop,
   sameTurnLoop,
@@ -533,25 +535,19 @@ export function useConversationRowRenderer({
   const nextLiveLoop = liveLoopOf(snapshot, running);
   if (!sameLiveLoop(liveLoopRef.current, nextLiveLoop)) liveLoopRef.current = nextLiveLoop;
   const liveLoop = liveLoopRef.current;
-  const turnLoopRef = useRef<TurnLoop | null>(null);
+  // `read`: the loops as read last, compared first by the list they were read from; `shown`: the value that says the same.
+  const turnLoopRef = useRef<{ shown: TurnLoop; read: TurnLoop } | null>(null);
   const turnLoop = useMemo(() => {
     const live = turnLoopOf(liveItems, liveLoop);
-    const next =
-      settledItems === liveItems ? live : { ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]) };
-    const previous = turnLoopRef.current;
-    if (previous && sameTurnLoop(previous, next)) return previous;
-    turnLoopRef.current = next;
-    return next;
+    const read = settledItems === liveItems ? live : joinedTurnLoop(turnLoopOf(settledItems, liveLoop), live);
+    const held = turnLoopRef.current;
+    const shown = held && sameTurnLoop(held.read, read) ? held.shown : read;
+    turnLoopRef.current = { shown, read };
+    return shown;
   }, [settledItems, liveItems, liveLoop]);
   // The loop settlements a reply is dated by (replyEndedAt): the day dividers are drawn again when one comes, and not
   // as a loop's waiting counts change.
-  const loopSettledKey = useMemo(
-    () =>
-      [...turnLoop.ends]
-        .flatMap(([id, end]) => (end.settledAt && !end.continues ? [`${id}:${end.settledAt}`] : []))
-        .join('\0'),
-    [turnLoop]
-  );
+  const loopSettledKey = useMemo(() => loopSettlementsKey(turnLoop), [turnLoop]);
 
   const latestRef = useRef({
     snapshot,

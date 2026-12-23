@@ -1,7 +1,7 @@
 import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isTranscriptCancelledStatusText } from '../../../../packages/protocol-client/src/shared/tool-execution-contract.mjs';
-import { carriedFold } from './list-carry';
+import { carriedFold, carriedState, keptFrom, noteCarried } from './list-carry';
 import { isVisibleTranscriptItem, userTranscriptDisplayText } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
 
@@ -44,15 +44,14 @@ const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
  *  the ones it did not keep, and while none of those is a prompt the list is the one made before. */
 export const navPrompts = carriedFold<
   TranscriptRowModel,
-  { prompts: NavPrompt[]; changed: boolean },
+  /** `kept`: how many of the prompts are those of the list made before. */
+  { prompts: NavPrompt[]; kept: number },
   readonly NavPrompt[]
 >({
-  make: () => ({ prompts: [], changed: false }),
+  make: () => ({ prompts: [], kept: 0 }),
   rewind(state, from) {
-    while ((state.prompts.at(-1)?.rowIndex ?? -1) >= from) {
-      state.prompts.pop();
-      state.changed = true;
-    }
+    while ((state.prompts.at(-1)?.rowIndex ?? -1) >= from) state.prompts.pop();
+    state.kept = Math.min(state.kept, state.prompts.length);
   },
   read(state, rows, from) {
     for (let rowIndex = from; rowIndex < rows.length; rowIndex += 1) {
@@ -69,13 +68,14 @@ export const navPrompts = carriedFold<
           return historyPositionOf(item);
         },
       });
-      state.changed = true;
     }
   },
   result(state, _rows, held) {
-    if (held && !state.changed) return held;
-    state.changed = false;
-    return [...state.prompts];
+    if (held && state.kept === state.prompts.length && held.length === state.kept) return held;
+    const prompts = [...state.prompts];
+    if (held) noteCarried(prompts, held, state.kept);
+    state.kept = prompts.length;
+    return prompts;
   },
 });
 
@@ -83,20 +83,21 @@ export const navPrompts = carriedFold<
  *  gets the record. */
 export function sameNavPrompts(left: readonly NavPrompt[], right: readonly NavPrompt[]): boolean {
   if (left === right) return true;
-  return (
-    left.length === right.length &&
-    left.every((prompt, index) => {
-      const other = right[index] as NavPrompt;
-      return (
-        prompt === other ||
-        (prompt.key === other.key &&
-          prompt.rowIndex === other.rowIndex &&
-          prompt.position !== undefined &&
-          prompt.position === other.position &&
-          prompt.label === other.label)
-      );
-    })
-  );
+  if (left.length !== right.length) return false;
+  for (let index = keptFrom(right, left); index < left.length; index += 1) {
+    const prompt = left[index] as NavPrompt;
+    const other = right[index] as NavPrompt;
+    if (
+      prompt !== other &&
+      (prompt.key !== other.key ||
+        prompt.rowIndex !== other.rowIndex ||
+        prompt.position === undefined ||
+        prompt.position !== other.position ||
+        prompt.label !== other.label)
+    )
+      return false;
+  }
+  return true;
 }
 
 /** The conversation's prompts: the stored ones, oldest first, with the rows held standing in for those they show; a
@@ -167,21 +168,56 @@ export function promptWindowStart(index: number, count: number): number {
   return clamp(index - Math.floor(PROMPT_WINDOW / 2), 0, Math.max(0, count - PROMPT_WINDOW));
 }
 
+/** The indexes in a list of prompts of those the rows hold, in the order of their rows. */
+const heldPlaces = new WeakMap<readonly NavPrompt[], readonly number[]>();
+function heldPlacesOf(prompts: readonly NavPrompt[]): readonly number[] {
+  let places = heldPlaces.get(prompts);
+  if (!places) {
+    places = prompts.flatMap((prompt, index) => (prompt.rowIndex >= 0 ? [index] : []));
+    heldPlaces.set(prompts, places);
+  }
+  return places;
+}
+
 /** The prompt being read with row `rowIndex` at the view's top: the last held one at or above it, else the one before
  *  the first held (a stored prompt above the rows held). With no prompt held, the rows are one turn's: the latest's
  *  when they reach the live end, else unknown (-1). */
 export function promptAtRow(prompts: readonly NavPrompt[], rowIndex: number, liveEnd: boolean): number {
-  let found = -1;
-  let first = -1;
-  for (let index = 0; index < prompts.length; index += 1) {
-    const row = (prompts[index] as NavPrompt).rowIndex;
-    if (row < 0) continue;
-    if (first < 0) first = index;
-    if (row > rowIndex) break;
-    found = index;
+  const places = heldPlacesOf(prompts);
+  if (places.length === 0) return liveEnd ? prompts.length - 1 : -1;
+  let low = 0;
+  let high = places.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((prompts[places[middle] as number] as NavPrompt).rowIndex <= rowIndex) low = middle + 1;
+    else high = middle;
   }
-  if (first < 0) return liveEnd ? prompts.length - 1 : -1;
-  return found >= 0 ? found : Math.max(0, first - 1);
+  return low > 0 ? (places[low - 1] as number) : Math.max(0, (places[0] as number) - 1);
+}
+
+/** The places of the user's messages among the rows. */
+const messageRows = carriedState<TranscriptRowModel, number[]>({
+  make: () => [],
+  rewind(places, from) {
+    while ((places.at(-1) ?? -1) >= from) places.pop();
+  },
+  read(places, rows, from) {
+    for (let at = from; at < rows.length; at += 1) if (rows[at]?._tag === 'UserMessage') places.push(at);
+  },
+});
+
+/** The row that shows `prompt`, -1 when the rows hold none; `last`: where it was last found, asked first. */
+export function rowOfPrompt(rows: readonly TranscriptRowModel[], prompt: NavPrompt, last = -1): number {
+  const shows = (at: number): boolean => {
+    const row = rows[at];
+    return (
+      row?._tag === 'UserMessage' &&
+      (String(row.key) === prompt.key ||
+        (prompt.position !== undefined && historyPositionOf(row.item) === prompt.position))
+    );
+  };
+  for (const at of [prompt.rowIndex, last]) if (shows(at)) return at;
+  return messageRows(rows).find(shows) ?? -1;
 }
 
 export const clamp = (value: number, low: number, high: number): number => Math.max(low, Math.min(high, value));

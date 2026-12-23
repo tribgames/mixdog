@@ -888,7 +888,7 @@ test('an identity record of a long row does not keep the row text alive', async 
   identity.forget('long');
 });
 
-test('tool arrivals/completions and live streamingTail/spinner transitions notify synchronously while text/token ticks batch', async () => {
+test('live streamingTail/spinner transitions notify synchronously while tool arrivals/completions and text/token ticks batch', async () => {
   const store = createSessionLaneStore({ decorator });
   let notifications = 0;
   const off = store.subscribe('urgent-live', () => {
@@ -916,35 +916,34 @@ test('tool arrivals/completions and live streamingTail/spinner transitions notif
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: toolModeSnap });
   assert.equal(notifications, 3, 'spinner mode transition notifies synchronously');
 
-  // Tool item arrival at tail is urgent.
+  // Calls that start and end within a frame show with it, once.
   const toolStart = { id: 'tc1', kind: 'tool', name: 'read', count: 1, completedCount: 0 };
   const toolArrivedSnap = { ...toolModeSnap, items: [...toolModeSnap.items, toolStart] };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: toolArrivedSnap });
-  assert.equal(notifications, 4, 'tool arrival notifies synchronously');
-
-  // Tool item completion is urgent.
   const toolDone = { ...toolStart, completedCount: 1, result: 'ok' };
   const toolDoneSnap = { ...toolArrivedSnap, items: [toolArrivedSnap.items[0], toolDone] };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: toolDoneSnap });
-  assert.equal(notifications, 5, 'tool completion notifies synchronously');
+  assert.equal(notifications, 3, 'tool arrival and completion batch');
+  await nextFrame();
+  assert.equal(notifications, 4);
 
   // Live streamingTail start is urgent.
   const tailStart = { ...toolDoneSnap, streamingTail: { id: 'a1', kind: 'assistant', streaming: true, text: 'He' } };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: tailStart });
-  assert.equal(notifications, 6, 'streamingTail start notifies synchronously');
+  assert.equal(notifications, 5, 'streamingTail start notifies synchronously');
 
   // Pure text growth on same streamingTail id stays non-urgent (batched).
   const tailGrow = { ...tailStart, streamingTail: { id: 'a1', kind: 'assistant', streaming: true, text: 'Hello' } };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: tailGrow });
-  assert.equal(notifications, 6, 'same-id streaming text delta batches');
+  assert.equal(notifications, 5, 'same-id streaming text delta batches');
   await nextFrame();
-  assert.equal(notifications, 7);
+  assert.equal(notifications, 6);
 
   off();
   store.clear();
 });
 
-test('completing a long-running shell tool more than 16 items back notifies urgently', () => {
+test('completing a long-running shell tool more than 16 items back shows with the next frame', async () => {
   const store = createSessionLaneStore({ decorator });
   let notifications = 0;
   const off = store.subscribe('deep-shell', () => {
@@ -971,22 +970,88 @@ test('completing a long-running shell tool more than 16 items back notifies urge
     activeTools: {},
     items: [before.items[0], finishedShell, ...newerItems],
   };
-  assert.equal(laneUpdateIsUrgent(before, after), true, 'deep shell completion is urgent');
+  assert.equal(laneUpdateIsUrgent(before, after), false, 'a call that ends shows with the next frame');
   store.apply({ sessionId: 'deep-shell', frameSource: 'live', snapshot: after });
-  assert.equal(notifications, 2, 'subscriber notifies synchronously without waiting for next frame');
+  assert.equal(notifications, 1);
+  await nextFrame();
+  assert.equal(notifications, 2, 'the subscriber hears of it in that frame');
 
   off();
   store.clear();
 });
 
-test('older history read in above the window waits for the frame; a tool landing under it does not', () => {
-  const tool = (id) => ({ id, kind: 'tool', name: 'read', count: 1, completedCount: 1, result: 'ok' });
+test('a question answered more than 16 items back shows at once, whatever stands under it', () => {
   const text = (id) => ({ id, kind: 'assistant', text: id });
-  const window = { sessionId: 'older', busy: false, items: [text('a1'), tool('t1'), text('a2')] };
-  const older = { ...window, items: [text('a0'), tool('t0'), ...window.items] };
+  const asked = (id) => ({ id, kind: 'tool', name: 'ask_user', args: { questions: [] } });
+  const newer = Array.from({ length: 18 }, (_, index) => text(`m${index}`));
+  const under = {
+    replies: newer,
+    'a newer question': [...newer, asked('q2')],
+    "a turn's end": [...newer, { id: 'd1', kind: 'turndone', status: 'completed' }],
+  };
+  for (const [name, below] of Object.entries(under)) {
+    for (const above of [[], [{ id: 'd0', kind: 'turndone', status: 'completed' }, text('a0')]]) {
+      const store = createSessionLaneStore({ decorator });
+      let notifications = 0;
+      const off = store.subscribe('deep-question', () => {
+        notifications += 1;
+      });
+      const question = asked('q1');
+      const before = { sessionId: 'deep-question', busy: true, items: [...above, question, ...below] };
+      store.apply({ sessionId: 'deep-question', frameSource: 'live', snapshot: before });
+      assert.equal(notifications, 1);
+      const after = { ...before, items: [...above, { ...question, result: 'Yes' }, ...below] };
+      assert.equal(laneUpdateIsUrgent(before, after), true, `${name} under it`);
+      store.apply({ sessionId: 'deep-question', frameSource: 'live', snapshot: after });
+      assert.equal(notifications, 2, `${name} under it: the subscriber hears of it at once`);
+      off();
+      store.clear();
+    }
+  }
+});
+
+test('older history read in above the window waits for the frame; a turn end landing under it does not', () => {
+  const end = (id) => ({ id, kind: 'turndone', status: 'completed' });
+  const text = (id) => ({ id, kind: 'assistant', text: id });
+  const window = { sessionId: 'older', busy: false, items: [text('a1'), text('a2')] };
+  const older = { ...window, items: [text('a0'), end('d0'), ...window.items] };
   assert.equal(laneUpdateIsUrgent(window, older), false, 'a page above shifts the items, changing none');
-  const landed = { ...older, items: [...older.items, tool('t2')] };
-  assert.equal(laneUpdateIsUrgent(window, landed), true, 'a tool under the window is urgent');
+  const landed = { ...older, items: [...older.items, end('d1')] };
+  assert.equal(laneUpdateIsUrgent(older, landed), true, 'an end under the window is urgent');
+  assert.equal(laneUpdateIsUrgent(window, landed), true, 'and so with the page in one frame');
+});
+
+test("a question, an approval and a turn's end are shown at once, with the calls batched before them", () => {
+  const store = createSessionLaneStore({ decorator });
+  const shown = [];
+  const off = store.subscribe('due', () => shown.push(store.get('due').items.map((item) => item.id)));
+  const call = (id, extra) => ({ id, kind: 'tool', name: 'read', args: {}, ...extra });
+  let snapshot = { sessionId: 'due', busy: true, items: [{ id: 'u1', kind: 'user', text: 'go' }] };
+  const frame = (change) => {
+    snapshot = { ...snapshot, ...change };
+    shown.length = 0;
+    store.apply({ sessionId: 'due', frameSource: 'live', snapshot });
+  };
+  frame({});
+  for (const id of ['t1', 't2', 't3']) frame({ items: [...snapshot.items, call(id)] });
+  assert.deepEqual(shown, [], 'calls wait for the frame');
+
+  frame({ items: [...snapshot.items, call('q1', { name: 'ask_user', args: { questions: [] } })] });
+  assert.deepEqual(shown, [['u1', 't1', 't2', 't3', 'q1']], 'a question brings them all');
+  frame({ items: [...snapshot.items, call('t4')] });
+  assert.deepEqual(shown, []);
+  frame({ toolApproval: { id: 'approval-1', callId: 'q1' } });
+  assert.deepEqual(shown, [['u1', 't1', 't2', 't3', 'q1', 't4']], 'an approval');
+  const answered = snapshot.items.map((item) => (item.id === 'q1' ? { ...item, result: 'Yes' } : item));
+  frame({ items: answered });
+  assert.equal(shown.length, 1, 'an answer');
+  frame({ items: [...snapshot.items, call('t5')] });
+  assert.deepEqual(shown, []);
+  frame({ items: [...snapshot.items, { id: 'd1', kind: 'turndone', status: 'completed' }] });
+  assert.deepEqual(shown, [['u1', 't1', 't2', 't3', 'q1', 't4', 't5', 'd1']], "the turn's end");
+
+  off();
+  store.clear();
 });
 
 test('closing and unsubscribing a deleted lane still rejects late previews', () => {

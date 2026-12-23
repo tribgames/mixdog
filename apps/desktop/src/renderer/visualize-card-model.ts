@@ -13,6 +13,7 @@ import {
 } from '../shared/core-src/runtime/visualize-bridge/tool-meta.mjs';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
+import { carriedFold } from './list-carry';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { type SurfaceOwnerSources, surfaceOwnerChain } from './session-browser-policy';
 import { asRecord } from './text-format';
@@ -133,17 +134,35 @@ export function workerOpenOf(item: TranscriptItem | undefined): VisualizeOpener 
   return { callId: text(by.callId), tabs, launchCallId: text(by.launchCallId), ownerTurnId: text(by.ownerTurnId) };
 }
 
-/** The rows of other sessions' opens among `items`, by the list. */
-const workerOpenRows = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
-
-function workerOpensIn(items: readonly TranscriptItem[]): readonly TranscriptItem[] {
-  let opens = workerOpenRows.get(items);
-  if (!opens) {
-    opens = items.filter((item) => workerOpenOf(item) !== null);
-    workerOpenRows.set(items, opens);
-  }
-  return opens;
-}
+/** The rows of other sessions' opens among `items`: the same list while none came, went or changed. */
+const workerOpensIn = carriedFold<
+  TranscriptItem,
+  { places: number[]; opens: TranscriptItem[]; changed: boolean },
+  readonly TranscriptItem[]
+>({
+  make: () => ({ places: [], opens: [], changed: false }),
+  rewind(state, from) {
+    while ((state.places.at(-1) ?? -1) >= from) {
+      state.places.pop();
+      state.opens.pop();
+      state.changed = true;
+    }
+  },
+  read(state, items, from) {
+    for (let at = from; at < items.length; at += 1) {
+      const item = items[at] as TranscriptItem;
+      if (workerOpenOf(item) === null) continue;
+      state.places.push(at);
+      state.opens.push(item);
+      state.changed = true;
+    }
+  },
+  result(state, _items, held) {
+    if (held && !state.changed) return held;
+    state.changed = false;
+    return [...state.opens];
+  },
+});
 
 /** Whether `call` launched the work `opener` names: its call, in the turn the core names when both say one. */
 function launches(call: TranscriptItem, opener: VisualizeOpener): boolean {

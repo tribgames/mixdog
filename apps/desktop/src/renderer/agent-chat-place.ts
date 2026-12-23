@@ -1,7 +1,7 @@
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { splitAskUser, toolCallsOf } from './ask-user-record';
 import { turnOf } from './conversation-turn-index';
-import { carriedFold, carriedLatest } from './list-carry';
+import { CarriedFacts, carriedFold, carriedLatest } from './list-carry';
 import { asRecord } from './text-format';
 import { desktopToolDisplayIdentity } from './transcript-tool-core';
 import { toolActivityResultValue } from './transcript-tool-result';
@@ -212,17 +212,6 @@ function progressLineOf(record: Record<string, unknown>): string {
   return typeof line === 'string' ? line.trim() : '';
 }
 
-type SessionEnd = { status: TerminalTaskStatus; place: number };
-
-/** The terminal task report rows of one session: the nearest end after the
- *  walk's cursor, whether one names no send (an older report), and the sends
- *  the others name. */
-type SessionEnds = {
-  uncorrelated?: SessionEnd;
-  latest?: SessionEnd;
-  sendStatuses: Map<string, SessionEnd>;
-};
-
 /** The sends a terminal task report answers: one turn can answer several
  *  sends folded into it, and its report lists them all (`sendIds`, with
  *  `sendId` the first). null for any other record. */
@@ -238,153 +227,272 @@ function reportEnds(
   return { sessionId: record.sessionId, status: status as TerminalTaskStatus, sendIds };
 }
 
-function noteEnds(
-  ends: Map<string, SessionEnds>,
-  sessionId: string,
-  end: SessionEnd,
-  sendIds: readonly string[],
-  overwrite: boolean
-): void {
-  const session = ends.get(sessionId) ?? { sendStatuses: new Map<string, SessionEnd>() };
-  if (overwrite || !session.latest) session.latest = end;
-  if (!sendIds.length && (overwrite || !session.uncorrelated)) session.uncorrelated = end;
-  for (const id of sendIds) {
-    if (overwrite || !session.sendStatuses.has(id)) session.sendStatuses.set(id, end);
-  }
-  ends.set(sessionId, session);
-}
-
-function resolvedEnd(
-  answered: Map<string, SessionEnds>,
-  after: Map<string, SessionEnds>,
-  sessionId: string,
-  sendId: string
-): SessionEnd | undefined {
-  if (sendId) {
-    const matched = answered.get(sessionId)?.sendStatuses.get(sendId);
-    if (matched) return matched;
-  }
-  const later = after.get(sessionId);
-  if (!later) return undefined;
-  if (later.uncorrelated) return later.uncorrelated;
-  return !sendId ? later.latest : undefined;
-}
-
-function episodeKey(sessionId: string, end: SessionEnd | undefined): string {
-  return end ? `${sessionId}:${end.place}` : sessionId;
-}
-
+/** What a list's hand-offs paint, by row index. */
 type HandoffIndex = {
-  /** Row index → the hand-off lines that row paints, in call order. */
-  lines: Map<number, Handoff[]>;
-  /** Task report rows that paint nothing: a start or progress, or an older
-   *  wait report superseded by a later wait in the same episode. */
-  hiddenReports: Set<number>;
+  /** The hand-off lines the row paints, in call order. */
+  lines: ReadonlyMap<number, Handoff[]>;
+  /** The wait reports a later wait in the same episode supersedes: they paint nothing. */
+  supersededWaits: ReadonlyMap<number, true>;
   /** Visible wait rows whose session later ended: their terminal status so the
    *  line updates in place instead of vanishing. */
-  waitEnded: Map<number, TerminalTaskStatus>;
+  waitEnded: ReadonlyMap<number, TerminalTaskStatus>;
   /** Visible wait rows that carry their session's pending question card. */
-  waitPrompts: Set<number>;
+  waitPrompts: ReadonlyMap<number, true>;
 };
+type HandoffPlaces = Pick<HandoffIndex, 'lines' | 'supersededWaits'>;
+type ValueAt<M> = M extends ReadonlyMap<number, infer V> ? V : never;
 
 const NO_HANDOFFS: Handoff[] = [];
 const NO_HANDOFF_INDEX: HandoffIndex = {
   lines: new Map(),
-  hiddenReports: new Set(),
+  supersededWaits: new Map(),
   waitEnded: new Map(),
-  waitPrompts: new Set(),
+  waitPrompts: new Map(),
 };
 
-/** A row a hand-off index is made of: a tool round that handed work off, a task report. */
-function handsOffOrReports(row: TranscriptRowModel): boolean {
-  if (row._tag === 'ToolActivity') return handoffsOf(row.items).length > 0;
-  return row._tag === 'AssistantPart' && row.item.kind === 'notice' && asRecord(row.item.routine)?.kind === 'task';
+/** The task report a row holds; null for any other row. */
+function taskReportOf(row: TranscriptRowModel | undefined): Record<string, unknown> | null {
+  if (row?._tag !== 'AssistantPart' || row.item.kind !== 'notice') return null;
+  const record = asRecord(row.item.routine);
+  return record?.kind === 'task' ? record : null;
 }
 
-/** What the hand-off rounds and task reports of a row list leave open. */
-type HandoffWalk = Pick<HandoffIndex, 'hiddenReports' | 'waitEnded' | 'waitPrompts'> & {
-  /** Per turn, its rounds with hand-offs, oldest first: the row and its hand-offs. */
-  rounds: Map<string, [number, Handoff[]][]>;
-};
+/** The session a wait report is of; '' for any other report, and for one that names none. */
+const waitingSessionOf = (report: Record<string, unknown>): string =>
+  report.status === 'blocked' && typeof report.sessionId === 'string' ? report.sessionId : '';
 
-/** `places` and `placeRows`: the rows that hand work off or report on a task, oldest first. No other row is read. */
-function walkHandoffs(places: readonly number[], placeRows: readonly TranscriptRowModel[]): HandoffWalk {
-  const taskReport = (row: TranscriptRowModel) => (row._tag === 'AssistantPart' ? asRecord(row.item.routine) : null);
-  // Forward pre-pass: correlated terminal answers keyed by sendId.
-  const answered = new Map<string, SessionEnds>();
-  for (let place = 0; place < places.length; place += 1) {
-    const row = placeRows[place];
-    if (row._tag !== 'AssistantPart') continue;
-    const ends = reportEnds(taskReport(row));
-    if (ends?.sendIds.length) noteEnds(answered, ends.sessionId, { status: ends.status, place }, ends.sendIds, false);
+/** An index made from another with some places changed: a map none of them moved in is the one the other holds. */
+class HandoffPatch {
+  index: HandoffIndex;
+  private readonly moved = new Set<number>();
+  private readonly copied = new Set<keyof HandoffIndex>();
+
+  constructor(private readonly prior: HandoffIndex) {
+    this.index = prior;
   }
-  // Single backward pass: each episode's single line sits on its latest row
-  // (its latest blocked wait when one exists, else its hand-off), so loading
-  // older rows never moves a visible wait line or remounts its question card.
-  const after = new Map<string, SessionEnds>();
-  const progress = new Map<string, string>();
-  const episodeWaitSeen = new Set<string>();
-  const hiddenReports = new Set<number>();
-  const waitEnded = new Map<number, TerminalTaskStatus>();
-  const waitPrompts = new Set<number>();
-  const lineSessions = new Set<string>();
-  const rounds = new Map<string, [number, Handoff[]][]>();
-  for (let place = places.length - 1; place >= 0; place -= 1) {
-    const at = places[place];
-    const row = placeRows[place];
-    if (row._tag === 'AssistantPart') {
-      const record = taskReport(row);
-      if (record?.kind !== 'task') continue;
-      const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
-      const status = String(record.status);
-      const line = status === 'working' ? progressLineOf(record) : '';
-      if (line && sessionId && !progress.has(sessionId)) progress.set(sessionId, line);
-      if (status === 'blocked' && sessionId) {
-        const sendId = typeof record.sendId === 'string' ? record.sendId : '';
-        const ended = resolvedEnd(answered, after, sessionId, sendId);
-        const key = episodeKey(sessionId, ended);
-        if (episodeWaitSeen.has(key)) {
-          hiddenReports.add(at);
-        } else {
-          episodeWaitSeen.add(key);
-          if (ended) waitEnded.set(at, ended.status);
-          if (!lineSessions.has(sessionId)) {
-            lineSessions.add(sessionId);
-            waitPrompts.add(at);
-          }
-        }
-      } else if (!TASK_REPORT_ENDED.has(status)) {
-        // A start, progress, or a wait that names no session.
-        hiddenReports.add(at);
-      }
-      const ends = reportEnds(record);
-      if (ends) noteEnds(after, ends.sessionId, { status: ends.status, place }, ends.sendIds, true);
-      continue;
+
+  /** `at` holds `value`; undefined: nothing. */
+  put<N extends keyof HandoffIndex>(name: N, at: number, value: ValueAt<HandoffIndex[N]> | undefined): void {
+    if (this.index[name].get(at) === value) return;
+    if (this.index === this.prior) {
+      this.index = { ...this.prior };
+      movedFrom.set(this.index, { prior: new WeakRef(this.prior), moved: [] });
     }
-    if (row._tag !== 'ToolActivity') continue;
-    const items: Handoff[] = [];
-    for (const handoff of handoffsOf(row.items)) {
-      const ended = resolvedEnd(answered, after, handoff.sessionId, handoff.sendId);
-      if (episodeWaitSeen.has(episodeKey(handoff.sessionId, ended))) continue;
-      if (ended) {
-        items.push({ ...handoff, ended: ended.status });
-      } else {
-        const line = progress.get(handoff.sessionId);
-        items.push(line ? { ...handoff, progress: line } : handoff);
-      }
+    if (!this.copied.has(name)) {
+      this.copied.add(name);
+      this.index[name] = new Map(this.index[name] as Map<number, never>) as HandoffIndex[N];
     }
-    if (!items.length) continue;
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (lineSessions.has(items[i].sessionId)) continue;
-      lineSessions.add(items[i].sessionId);
-      items[i] = { ...items[i], prompt: true };
-    }
-    const turn = rounds.get(row.turnKey) ?? [];
-    turn.push([at, items]);
-    rounds.set(row.turnKey, turn);
+    const places = this.index[name] as Map<number, unknown>;
+    if (value === undefined) places.delete(at);
+    else places.set(at, value);
+    if ((name !== 'lines' && name !== 'supersededWaits') || this.moved.has(at)) return;
+    this.moved.add(at);
+    movedFrom.get(this.index)?.moved.push(at);
   }
-  for (const turn of rounds.values()) turn.reverse();
-  return { rounds, hiddenReports, waitEnded, waitPrompts };
+}
+
+/** The index each was made from, and the rows whose lines or wait it changed. */
+const movedFrom = new WeakMap<HandoffPlaces, { prior: WeakRef<HandoffIndex>; moved: number[] }>();
+
+/** A hand-off, or a wait report of a session (no `handoff`), at its row. */
+type HandoffEvent = {
+  readonly at: number;
+  readonly sessionId: string;
+  readonly sendId: string;
+  readonly handoff?: Handoff;
+  readonly turnKey?: string;
+  /** The line the hand-off paints as the reports read so far have it; null for none. */
+  line?: Handoff | null;
+};
+type SessionEnd = { status: TerminalTaskStatus; at: number };
+/** Events, newest first: one more leaves the ones before as they are. */
+type EventChain = { readonly event: HandoffEvent; readonly rest: EventChain | undefined };
+
+function* newestFirst(chain: EventChain | undefined): Generator<HandoffEvent> {
+  for (let link = chain; link; link = link.rest) yield link.event;
+}
+
+const chainOf = (events: readonly HandoffEvent[]): EventChain | undefined =>
+  events.reduceRight<EventChain | undefined>((rest, event) => ({ event, rest }), undefined);
+
+/** What a list's hand-offs and task reports say of one another, read in order; each fact is taken back with the row that
+ *  gave it.
+ *
+ *  A hand-off or wait ends with the first report that names its send, wherever that stands; else with the nearest report
+ *  after it that names no send; else, when it has no send id itself, with the nearest report after it. Those one report
+ *  ends are an episode, and so are a session's open ones: an episode's single line sits on its latest wait when it has
+ *  one, else on its hand-offs, so loading older rows never moves a visible wait line or remounts its question card. The
+ *  newest hand-off or wait of a session carries its question card. */
+class HandoffLedger {
+  private readonly named = new CarriedFacts<string, SessionEnd>();
+  private readonly sent = new CarriedFacts<string, EventChain | undefined>();
+  /** Per session, those no report named the send of and no unnamed end followed. */
+  private readonly unnamed = new CarriedFacts<string, EventChain | undefined>();
+  private readonly ends = new CarriedFacts<HandoffEvent, SessionEnd>();
+  private readonly episodes = new CarriedFacts<SessionEnd, EventChain | undefined>();
+  /** An episode's latest wait: by its end, a session's open one by the session. */
+  private readonly latestWait = new CarriedFacts<SessionEnd | string, HandoffEvent | undefined>();
+  private readonly newest = new CarriedFacts<string, HandoffEvent>();
+  private readonly updates = new CarriedFacts<string, { at: number; line: string }>();
+
+  private readonly changed = new Set<HandoffEvent>();
+  private readonly newestMoved = new Set<string>();
+  private readonly updated = new Set<string>();
+  /** The episodes whose latest wait moved, and the oldest place it had meanwhile. */
+  private readonly waitMoved = new Map<SessionEnd | string, number>();
+
+  endOf(event: HandoffEvent): TerminalTaskStatus | undefined {
+    return this.ends.get(event)?.status;
+  }
+
+  /** Whether the event has a line: no later wait of its episode took it. */
+  shows(event: HandoffEvent): boolean {
+    return this.waitPlace(this.episodeOf(event)) <= event.at;
+  }
+
+  isNewest(event: HandoffEvent): boolean {
+    return this.newest.get(event.sessionId) === event;
+  }
+
+  add(event: HandoffEvent): void {
+    const { at, sessionId, sendId } = event;
+    const last = this.newest.get(sessionId);
+    if (last) this.changed.add(last);
+    this.newest.set(at, sessionId, event);
+    this.changed.add(event);
+    const send = `${sessionId}\0${sendId}`;
+    if (sendId) this.sent.set(at, send, { event, rest: this.sent.get(send) });
+    const end = sendId ? this.named.get(send) : undefined;
+    if (end) {
+      this.ends.set(at, event, end);
+      this.episodes.set(at, end, { event, rest: this.episodes.get(end) });
+    } else {
+      this.unnamed.set(at, sessionId, { event, rest: this.unnamed.get(sessionId) });
+    }
+    if (!event.handoff) this.setLatestWait(at, end ?? sessionId, event);
+  }
+
+  progress(at: number, sessionId: string, line: string): void {
+    if (!sessionId) return;
+    this.updates.set(at, sessionId, { at, line });
+    this.updated.add(sessionId);
+  }
+
+  end(at: number, sessionId: string, status: TerminalTaskStatus, sendIds: readonly string[]): void {
+    const end: SessionEnd = { status, at };
+    const joining = new Set<HandoffEvent>();
+    for (const sendId of sendIds) {
+      const send = `${sessionId}\0${sendId}`;
+      if (this.named.has(send)) continue;
+      this.named.set(at, send, end);
+      for (const event of newestFirst(this.sent.get(send))) joining.add(event);
+    }
+    const unnamed = [...newestFirst(this.unnamed.get(sessionId))];
+    const left = sendIds.length ? unnamed.filter((event) => !joining.has(event)) : [];
+    for (const event of unnamed) {
+      if (!sendIds.length || (!event.sendId && !this.ends.has(event))) joining.add(event);
+    }
+    if (joining.size === 0) return;
+    if (left.length < unnamed.length) this.unnamed.set(at, sessionId, chainOf(left));
+    const parted = new Set([...joining].map((event) => this.episodeOf(event)));
+    for (const event of joining) {
+      this.ends.set(at, event, end);
+      this.changed.add(event);
+    }
+    for (const episode of parted) {
+      if (typeof episode !== 'string') {
+        const staying = [...newestFirst(this.episodes.get(episode))].filter((event) => !joining.has(event));
+        this.episodes.set(at, episode, chainOf(staying));
+      }
+      this.setLatestWait(at, episode, this.latestWaitAmong(episode));
+    }
+    this.episodes.set(at, end, chainOf([...joining].sort((a, b) => b.at - a.at)));
+    this.setLatestWait(at, end, this.latestWaitAmong(end));
+  }
+
+  rewind(from: number): void {
+    this.newest.rewind(from, (sessionId, held) => {
+      if (held) this.changed.add(held);
+      this.newestMoved.add(sessionId);
+    });
+    this.updates.rewind(from, (sessionId) => this.updated.add(sessionId));
+    this.ends.rewind(from, (event) => this.changed.add(event));
+    this.latestWait.rewind(from, (episode, held) => this.noteWait(episode, held));
+    this.named.rewind(from);
+    this.sent.rewind(from);
+    this.unnamed.rewind(from);
+    this.episodes.rewind(from);
+    for (const event of this.changed) if (event.at >= from) this.changed.delete(event);
+  }
+
+  /** The events that read otherwise than when this was last asked, each hand-off's line made again. */
+  takeChanged(): readonly HandoffEvent[] {
+    for (const sessionId of this.newestMoved) {
+      const event = this.newest.get(sessionId);
+      if (event) this.changed.add(event);
+    }
+    for (const sessionId of this.updated) {
+      for (const event of this.membersOf(sessionId)) {
+        // The ones before an open wait paint no line.
+        if (event.at < this.waitPlace(sessionId)) break;
+        this.changed.add(event);
+      }
+    }
+    for (const [episode, place] of this.waitMoved) {
+      const lowest = Math.min(place, this.waitPlace(episode));
+      for (const event of this.membersOf(episode)) {
+        if (event.at < lowest) break;
+        this.changed.add(event);
+      }
+    }
+    const changed = [...this.changed];
+    for (const event of changed) {
+      if (event.handoff) event.line = this.shows(event) ? this.lineOf(event.handoff, event) : null;
+    }
+    for (const noted of [this.changed, this.newestMoved, this.updated, this.waitMoved]) noted.clear();
+    return changed;
+  }
+
+  private lineOf(handoff: Handoff, event: HandoffEvent): Handoff {
+    const ended = this.endOf(event);
+    const update = ended ? undefined : this.updates.get(event.sessionId);
+    return {
+      ...handoff,
+      ...(ended ? { ended } : {}),
+      ...(update && update.at > event.at ? { progress: update.line } : {}),
+      ...(this.isNewest(event) ? { prompt: true } : {}),
+    };
+  }
+
+  private episodeOf(event: HandoffEvent): SessionEnd | string {
+    return this.ends.get(event) ?? event.sessionId;
+  }
+
+  /** An episode's events, newest first. */
+  private *membersOf(episode: SessionEnd | string): Generator<HandoffEvent> {
+    const events = typeof episode === 'string' ? this.unnamed.get(episode) : this.episodes.get(episode);
+    for (const event of newestFirst(events)) if (this.episodeOf(event) === episode) yield event;
+  }
+
+  private latestWaitAmong(episode: SessionEnd | string): HandoffEvent | undefined {
+    for (const event of this.membersOf(episode)) if (!event.handoff) return event;
+    return undefined;
+  }
+
+  private waitPlace(episode: SessionEnd | string): number {
+    return this.latestWait.get(episode)?.at ?? -1;
+  }
+
+  private noteWait(episode: SessionEnd | string, held: HandoffEvent | undefined): void {
+    this.waitMoved.set(episode, Math.min(this.waitMoved.get(episode) ?? Number.POSITIVE_INFINITY, held?.at ?? -1));
+  }
+
+  private setLatestWait(at: number, episode: SessionEnd | string, wait: HandoffEvent | undefined): void {
+    const held = this.latestWait.get(episode);
+    if (held === wait) return;
+    this.noteWait(episode, held);
+    this.latestWait.set(at, episode, wait);
+  }
 }
 
 /** The row a turn's hand-off lines sit at: its live reply, else its live band, else its last finished reply that paints;
@@ -409,147 +517,249 @@ function handoffAnchor(rows: readonly TranscriptRowModel[], turnKey: string): nu
   return undefined;
 }
 
-function isHandoffAnchorCandidate(row: TranscriptRowModel): boolean {
+/** Whether a turn's hand-off lines can sit at the row (`handoffAnchor`). */
+function canAnchor(row: TranscriptRowModel): boolean {
   return row._tag === 'Thinking' || (row._tag === 'AssistantPart' && row.item.kind === 'assistant');
+}
+
+/** A turn that handed work off, and where its lines stand. */
+interface HandoffTurn {
+  /** Its rounds with hand-offs, oldest first: the row and its hand-offs. */
+  rounds: { at: number; events: HandoffEvent[] }[];
+  /** The hand-offs of those rounds that paint a line. */
+  shown: [number, Handoff[]][];
+  /** The row all its lines sit at (undefined: each round carries its own), and the turn that row is of. */
+  anchor: number | undefined;
+  anchorTurn: string | undefined;
+  /** The rows its lines were put at. */
+  placed: number[];
 }
 
 /** What a hand-off index is carried on with. */
 interface HandoffCarry {
   /** The rows last read. */
   rows: readonly TranscriptRowModel[];
-  /** The rows that hand work off or report on a task, oldest first; `changed`: one came, went or changed since the walk. */
-  places: number[];
-  placeRows: TranscriptRowModel[];
-  /** Count of rows in `rows` that can anchor a turn's hand-off lines (Thinking or assistant reply). */
-  anchorCandidateCount: number;
-  changed: boolean;
-  walk: HandoffWalk | null;
-  /** The turns a row of which came, went or changed since the lines were placed. */
+  ledger: HandoffLedger;
+  /** The rows that handed work off (in `turnKey`) or wait for the user (`wait`), oldest first. */
+  places: { at: number; turnKey?: string; wait?: HandoffEvent }[];
+  waits: Map<number, HandoffEvent>;
+  turns: Map<string, HandoffTurn>;
+  /** The lines each turn puts at a row: a row two turns share shows those of the turn whose last round is the older. */
+  standing: Map<number, Map<string, Handoff[]>>;
+  /** The turns with hand-offs, by the turn of the row their lines sit at, and by the key of the turn index entry they
+   *  are read from (a message a turn took mid-run shares its entry). */
+  anchoredIn: Map<string, Set<string>>;
+  sharing: Map<string, Set<string>>;
+  /** Whether a row that can anchor lines ever came: none has an anchor before, and the turn index is not asked for. */
+  anchorCame: boolean;
+  /** Whether the turns with hand-offs were read for their anchors, and are kept in the two above. */
+  anchorsRead: boolean;
+  /** Since the index was made: the turns a row of which came, went or changed, those a round of which did, and the wait
+   *  rows that did. */
   touched: Set<string>;
-  /** Per turn with open hand-offs: the row its lines sit at (undefined: each round carries its own), and the rows that
-   *  carry them. */
-  anchors: Map<string, number | undefined>;
-  placed: Map<string, number[]>;
+  changedTurns: Set<string>;
+  changedWaits: Set<number>;
 }
 
-/** Places a turn's open hand-offs in `lines`: all at its anchor, or each round's at the round. */
-function placeHandoffs(
+const addTo = <K, V>(
+  sets: { get(key: K): Set<V> | undefined; set(key: K, value: Set<V>): unknown },
+  key: K,
+  value: V
+) => {
+  const set = sets.get(key);
+  if (set) set.add(value);
+  else sets.set(key, new Set([value]));
+};
+
+/** The turns whose anchor may have moved: a row of theirs changed, or one of the turn their lines sit in, or of a turn
+ *  that shares their index entry. */
+function turnsToAnchor(state: HandoffCarry, rows: readonly TranscriptRowModel[]): Set<string> {
+  const again = new Set<string>();
+  if (!state.anchorCame) return again;
+  if (!state.anchorsRead) {
+    state.anchorsRead = true;
+    return new Set(state.turns.keys());
+  }
+  for (const turnKey of state.touched) {
+    if (state.turns.has(turnKey)) again.add(turnKey);
+    for (const anchored of state.anchoredIn.get(turnKey) ?? []) again.add(anchored);
+    const entry = turnOf(rows, turnKey);
+    const sharers = entry && state.sharing.get(entry.key);
+    for (const sharer of sharers ?? []) {
+      if (state.turns.has(sharer) && turnOf(rows, sharer) === entry) again.add(sharer);
+      else sharers?.delete(sharer);
+    }
+  }
+  return again;
+}
+
+/** Finds the row a turn's lines sit at, and keeps what tells when it may move. */
+function anchorTurn(
   state: HandoffCarry,
-  lines: Map<number, Handoff[]>,
+  rows: readonly TranscriptRowModel[],
   turnKey: string,
-  rounds: readonly [number, Handoff[]][],
-  anchor: number | undefined
+  turn: HandoffTurn
 ): void {
-  state.anchors.set(turnKey, anchor);
-  if (anchor === undefined) {
-    for (const [at, open] of rounds) lines.set(at, open);
-    state.placed.set(
-      turnKey,
-      rounds.map(([at]) => at)
-    );
+  if (turn.anchorTurn !== undefined) state.anchoredIn.get(turn.anchorTurn)?.delete(turnKey);
+  turn.anchor = handoffAnchor(rows, turnKey);
+  turn.anchorTurn = turn.anchor === undefined ? undefined : rows[turn.anchor]?.turnKey;
+  if (turn.anchorTurn !== undefined) addTo(state.anchoredIn, turn.anchorTurn, turnKey);
+  // A turn with no row to anchor at yet gains one when a turn that shares its entry does.
+  const entry = turnOf(rows, turnKey);
+  if (entry) addTo(state.sharing, entry.key, turnKey);
+}
+
+/** Puts a turn's lines at its anchor, or each round's at the round; `moved` gains the rows it left and the ones it took. */
+function placeTurn(state: HandoffCarry, turnKey: string, turn: HandoffTurn, moved: Set<number>): void {
+  const { anchor, shown } = turn;
+  const lines: [number, Handoff[]][] =
+    anchor === undefined || shown.length === 0 ? shown : [[anchor, shown.flatMap(([, open]) => open)]];
+  for (const at of turn.placed) {
+    state.standing.get(at)?.delete(turnKey);
+    moved.add(at);
+  }
+  for (const [at, open] of lines) {
+    const there = state.standing.get(at) ?? new Map<string, Handoff[]>();
+    state.standing.set(at, there.set(turnKey, open));
+    moved.add(at);
+  }
+  turn.placed = lines.map(([at]) => at);
+}
+
+/** The lines row `at` shows; undefined when none stand there. */
+function linesStanding(state: HandoffCarry, at: number): Handoff[] | undefined {
+  const there = state.standing.get(at);
+  let first = Number.POSITIVE_INFINITY;
+  let lines: Handoff[] | undefined;
+  for (const [turnKey, open] of there ?? []) {
+    const last = state.turns.get(turnKey)?.shown.at(-1)?.[0] ?? -1;
+    if (last >= first) continue;
+    first = last;
+    lines = open;
+  }
+  if (!lines) state.standing.delete(at);
+  return lines;
+}
+
+const emptyCarry = (): HandoffCarry => ({
+  rows: [],
+  ledger: new HandoffLedger(),
+  places: [],
+  waits: new Map(),
+  turns: new Map(),
+  standing: new Map(),
+  anchoredIn: new Map(),
+  sharing: new Map(),
+  anchorCame: false,
+  anchorsRead: false,
+  touched: new Set(),
+  changedTurns: new Set(),
+  changedWaits: new Set(),
+});
+
+function readTaskReport(state: HandoffCarry, at: number, report: Record<string, unknown>): void {
+  const { ledger } = state;
+  const ends = reportEnds(report);
+  if (ends) {
+    ledger.end(at, ends.sessionId, ends.status, ends.sendIds);
     return;
   }
-  lines.set(
-    anchor,
-    rounds.flatMap(([, open]) => open)
-  );
-  state.placed.set(turnKey, [anchor]);
+  const line = report.status === 'working' ? progressLineOf(report) : '';
+  if (line && typeof report.sessionId === 'string') ledger.progress(at, report.sessionId, line);
+  const sessionId = waitingSessionOf(report);
+  if (!sessionId) return;
+  const wait: HandoffEvent = { at, sessionId, sendId: typeof report.sendId === 'string' ? report.sendId : '' };
+  ledger.add(wait);
+  state.waits.set(at, wait);
+  state.places.push({ at, wait });
+  state.changedWaits.add(at);
 }
 
 /** The hand-off index of a row list. Rows carried on from ones already indexed (list-carry.ts) are read from the first
- *  that changed. The hand-off rounds and task reports are walked again only when one of them came, went or changed; a
- *  turn's lines are placed again only when one of its rows did, and its anchor is read only then. A frame that moves no
- *  line is given the index made before. */
+ *  that changed, and what a hand-off or report among them says is noted on the ones of its session it bears on
+ *  (`HandoffLedger`): a turn's lines are made again only when one of its hand-offs reads otherwise, and its anchor is read
+ *  only when a row that can move it did. A frame that moves no line is given the index made before. */
 const handoffIndexOf = carriedFold<TranscriptRowModel, HandoffCarry, HandoffIndex>({
-  make: () => ({
-    rows: [],
-    places: [],
-    placeRows: [],
-    anchorCandidateCount: 0,
-    changed: false,
-    walk: null,
-    touched: new Set(),
-    anchors: new Map(),
-    placed: new Map(),
-  }),
+  make: emptyCarry,
   rewind(state, from) {
-    for (let at = from; at < state.rows.length; at += 1) {
-      const row = state.rows[at];
-      state.touched.add(row.turnKey);
-      if (isHandoffAnchorCandidate(row)) state.anchorCandidateCount -= 1;
+    for (let at = from; at < state.rows.length; at += 1) state.touched.add(state.rows[at].turnKey);
+    while ((state.places.at(-1)?.at ?? -1) >= from) {
+      const { at, turnKey } = state.places.pop() as HandoffCarry['places'][number];
+      if (turnKey === undefined) {
+        state.waits.delete(at);
+        state.changedWaits.add(at);
+        continue;
+      }
+      state.turns.get(turnKey)?.rounds.pop();
+      state.changedTurns.add(turnKey);
     }
-    while (state.places.length > 0 && (state.places.at(-1) as number) >= from) {
-      state.places.pop();
-      state.placeRows.pop();
-      state.changed = true;
-    }
+    state.ledger.rewind(from);
   },
   read(state, rows, from) {
     for (let at = from; at < rows.length; at += 1) {
       const row = rows[at];
-      state.touched.add(row.turnKey);
-      if (isHandoffAnchorCandidate(row)) state.anchorCandidateCount += 1;
-      if (!handsOffOrReports(row)) continue;
-      state.places.push(at);
-      state.placeRows.push(row);
-      state.changed = true;
+      const { turnKey } = row;
+      state.touched.add(turnKey);
+      state.anchorCame ||= canAnchor(row);
+      if (row._tag !== 'ToolActivity') {
+        const report = taskReportOf(row);
+        if (report) readTaskReport(state, at, report);
+        continue;
+      }
+      const events = handoffsOf(row.items).map(
+        (handoff): HandoffEvent => ({ at, sessionId: handoff.sessionId, sendId: handoff.sendId, handoff, turnKey })
+      );
+      if (events.length === 0) continue;
+      for (const event of events) state.ledger.add(event);
+      let turn = state.turns.get(turnKey);
+      if (!turn) {
+        turn = { rounds: [], shown: [], anchor: undefined, anchorTurn: undefined, placed: [] };
+        state.turns.set(turnKey, turn);
+      }
+      turn.rounds.push({ at, events });
+      state.places.push({ at, turnKey });
+      state.changedTurns.add(turnKey);
     }
     state.rows = rows;
   },
   result(state, rows, held) {
-    const touched = [...state.touched];
-    state.touched.clear();
-    if (state.places.length === 0) {
-      state.walk = null;
-      state.anchors.clear();
-      state.placed.clear();
-      return NO_HANDOFF_INDEX;
+    const { ledger, changedTurns, changedWaits } = state;
+    for (const event of ledger.takeChanged()) {
+      if (event.turnKey === undefined) changedWaits.add(event.at);
+      else changedTurns.add(event.turnKey);
     }
-    if (state.changed || !state.walk || !held) {
-      // The rounds were walked again: every open turn's lines are placed, at the anchor known for it unless one of its
-      // rows changed.
-      state.walk = walkHandoffs(state.places, state.placeRows);
-      state.changed = false;
-      for (const turnKey of touched) state.anchors.delete(turnKey);
-      const anchors = state.anchors;
-      state.anchors = new Map();
-      state.placed = new Map();
-      const lines = new Map<number, Handoff[]>();
-      for (const [turnKey, rounds] of state.walk.rounds) {
-        const anchor =
-          state.anchorCandidateCount === 0
-            ? undefined
-            : anchors.has(turnKey)
-              ? anchors.get(turnKey)
-              : handoffAnchor(rows, turnKey);
-        placeHandoffs(state, lines, turnKey, rounds, anchor);
+    const anchorAgain = state.turns.size > 0 ? turnsToAnchor(state, rows) : new Set<string>();
+    const movedLines = new Set<number>();
+    for (const turnKey of new Set([...changedTurns, ...anchorAgain])) {
+      const turn = state.turns.get(turnKey);
+      if (!turn) continue;
+      const before = turn.anchor;
+      if (changedTurns.has(turnKey)) {
+        turn.shown = turn.rounds.flatMap(({ at, events }): [number, Handoff[]][] => {
+          const open = events.flatMap((event) => event.line ?? []);
+          return open.length ? [[at, open]] : [];
+        });
       }
-      return {
-        lines,
-        hiddenReports: state.walk.hiddenReports,
-        waitEnded: state.walk.waitEnded,
-        waitPrompts: state.walk.waitPrompts,
-      };
+      if (anchorAgain.has(turnKey)) anchorTurn(state, rows, turnKey, turn);
+      if (changedTurns.has(turnKey) || turn.anchor !== before) placeTurn(state, turnKey, turn, movedLines);
+      if (turn.rounds.length > 0) continue;
+      if (turn.anchorTurn !== undefined) state.anchoredIn.get(turn.anchorTurn)?.delete(turnKey);
+      state.turns.delete(turnKey);
     }
-    // The same rounds: only a turn one of whose rows changed can have moved its anchor.
-    let lines: Map<number, Handoff[]> | null = null;
-    for (const turnKey of touched) {
-      const rounds = state.walk.rounds.get(turnKey);
-      if (!rounds) continue;
-      const anchor = state.anchorCandidateCount === 0 ? undefined : handoffAnchor(rows, turnKey);
-      if (anchor === state.anchors.get(turnKey)) continue;
-      lines ??= new Map(held.lines);
-      for (const at of state.placed.get(turnKey) ?? []) lines.delete(at);
-      placeHandoffs(state, lines, turnKey, rounds, anchor);
+    const next = new HandoffPatch(held ?? NO_HANDOFF_INDEX);
+    for (const at of movedLines) next.put('lines', at, linesStanding(state, at));
+    for (const at of changedWaits) {
+      const wait = state.waits.get(at);
+      const superseded = wait !== undefined && !ledger.shows(wait);
+      const open = wait !== undefined && !superseded;
+      next.put('supersededWaits', at, superseded || undefined);
+      next.put('waitEnded', at, open ? ledger.endOf(wait) : undefined);
+      next.put('waitPrompts', at, (open && ledger.isNewest(wait)) || undefined);
     }
-    return lines
-      ? {
-          lines,
-          hiddenReports: held.hiddenReports,
-          waitEnded: held.waitEnded,
-          waitPrompts: held.waitPrompts,
-        }
-      : held;
+    state.touched.clear();
+    changedTurns.clear();
+    changedWaits.clear();
+    return next.index;
   },
 });
 
@@ -559,13 +769,17 @@ export function handoffLinesAt(rows: readonly TranscriptRowModel[], index: numbe
   return handoffIndexOf(rows).lines.get(index) ?? NO_HANDOFFS;
 }
 
-/** The rows of a list that paint hand-off lines (`lines`) and the task reports that paint nothing (`hiddenReports`), by
- *  index: the same object for a list carried on from one whose lines and reports none of its rows moved. */
-export function handoffPlaces(rows: readonly TranscriptRowModel[]): {
-  readonly lines: ReadonlyMap<number, readonly Handoff[]>;
-  readonly hiddenReports: ReadonlySet<number>;
-} {
+/** The rows of a list that paint hand-off lines (`lines`) and the wait reports a later wait supersedes
+ *  (`supersededWaits`), by index: the same object for a list carried on from one whose lines and waits none of its rows
+ *  moved. */
+export function handoffPlaces(rows: readonly TranscriptRowModel[]): HandoffPlaces {
   return handoffIndexOf(rows);
+}
+
+/** The rows whose lines or wait differ between `prior` and `places`, which was made from it; undefined when it was not. */
+export function handoffsMovedSince(places: HandoffPlaces, prior: HandoffPlaces): readonly number[] | undefined {
+  const made = movedFrom.get(places);
+  return made?.prior.deref() === prior ? made.moved : undefined;
 }
 
 /** A hand-off line and the open hand-offs it stands for. */
@@ -611,7 +825,9 @@ export function taskReportHidden(
   index: number,
   _waiting?: ReadonlySet<string>
 ): boolean {
-  return handoffIndexOf(rows).hiddenReports.has(index);
+  const report = taskReportOf(rows[index]);
+  if (!report || TASK_REPORT_ENDED.has(String(report.status))) return false;
+  return !waitingSessionOf(report) || handoffIndexOf(rows).supersededWaits.has(index);
 }
 
 /** Terminal status for a visible task-wait report whose session later ended. */

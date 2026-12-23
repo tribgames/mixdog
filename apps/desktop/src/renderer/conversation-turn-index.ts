@@ -6,6 +6,8 @@ import { visualizeTurnEndAt } from './visualize-card-model';
 
 /** What the rows say about one turn. */
 export type TurnIndexEntry = {
+  /** The turn key of its first row: a message the turn took mid-run is read with it under a key of its own. */
+  key: string;
   /** The text of the turn's final reply part (what its previews look for). */
   replyText: string;
   /** When the turn's rows were last recorded (ms): its previews' time. */
@@ -90,6 +92,8 @@ class TurnRows implements TurnIndexEntry {
   readonly groups: (readonly TranscriptItem[])[] = [];
   trailing = false;
   private flat: readonly TranscriptItem[] | undefined;
+
+  constructor(readonly key: string) {}
 
   get replyText(): string {
     return this.replies.at(-1) ?? '';
@@ -274,7 +278,7 @@ export function createTurnIndexer() {
         } else if (checkpointTurn) {
           turn = checkpointTurn;
         } else {
-          turn = new TurnRows();
+          turn = new TurnRows(row.turnKey);
           registerCheckpoint(at, checkpointId, turn);
         }
         index.turns.set(row.turnKey, turn);
@@ -327,7 +331,7 @@ export function createTurnIndexer() {
   function turnIndexOf(rows: readonly TranscriptRowModel[]): ReadonlyMap<string, TurnIndexEntry> {
     let index = indexes.get(rows);
     if (index?.rows === rows) return index.turns;
-    const made = carriedFrom(rows);
+    const made = carriedFrom(rows, (prior) => indexes.get(prior as readonly TranscriptRowModel[])?.rows === prior);
     const before = made ? indexes.get(made.prior as readonly TranscriptRowModel[]) : undefined;
     if (made && before?.rows === made.prior) {
       index = before;

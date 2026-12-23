@@ -1,5 +1,5 @@
 import type { TranscriptItem } from './desktop-types';
-import { CarriedFacts, keptFrom, noteCarried } from './list-carry';
+import { CarriedFacts, carriedState, keptFrom, noteCarried } from './list-carry';
 import type { TurnChangesRef } from './turn-changes-model';
 import { completionTone, isTakenOverTurnEnd } from './transcript-primitives';
 import { isVisibleTranscriptItem } from './transcript-row';
@@ -952,7 +952,7 @@ export function appendLiveTranscriptRows({
   turnRunning?: boolean;
 }): TranscriptRowModel[] {
   const builder: TranscriptRowBuilder = {
-    rows: [...settled.rows],
+    rows: settled.rows.slice(),
     currentTurnKey: settled.currentTurnKey,
     previousRowWasUser: settled.previousRowWasUser,
     toolGroupKeys: new Set(),
@@ -963,6 +963,9 @@ export function appendLiveTranscriptRows({
   const itemCount = settled.itemCount;
   const waits = closing && endsTurnAlone(builder.rows.at(-1)) ? builder.rows.length - 1 : -1;
   if (waits >= 0) builder.rows.pop();
+  const settledCount = builder.rows.length;
+  // Read of every frame's settled rows, so the next is carried on from it, whether or not a band is shown now.
+  const settledRuns = settledRunsOf(settled.rows);
   pendingItems.forEach((item, index) => {
     pushBuilderItem(builder, sessionKey, item, itemCount + index, `pending:${String(item.id ?? index)}`);
   });
@@ -1013,7 +1016,9 @@ export function appendLiveTranscriptRows({
       steerItems.length ? builder.currentTurnKey : activeTurnKey,
       thinking || optimisticSubmission,
       prior?.at(-1),
-      steerItems.length && opening ? builder.currentTurnKey : runTurnKey(builder.rows, activeTurnKey)
+      steerItems.length && opening
+        ? builder.currentTurnKey
+        : runTurnKey(builder.rows, settledRuns, settledCount, activeTurnKey)
     );
   }
   settledUnder.set(builder.rows, { rows: settled.rows, opened, waits });
@@ -1065,18 +1070,46 @@ function pushLiveAssistantRow(
   builder.previousRowWasUser = false;
 }
 
-/** The turn the run began under: a message it took mid-run opens a turn of its own, the run goes on under the first. */
-function runTurnKey(rows: readonly TranscriptRowModel[], turnKey: string): string {
+/** Of the settled rows: where each run of rows of one turn begins, and, per turn, the turn the run it is of began under,
+ *  as its newest message says. */
+const settledRunsOf = carriedState<TranscriptRowModel, { starts: number[]; began: CarriedFacts<string, string> }>({
+  make: () => ({ starts: [], began: new CarriedFacts() }),
+  rewind(state, from) {
+    while ((state.starts.at(-1) ?? -1) >= from) state.starts.pop();
+    state.began.rewind(from);
+  },
+  read(state, rows, from) {
+    for (let at = from; at < rows.length; at += 1) {
+      const row = rows[at] as TranscriptRowModel;
+      if (at === 0 || rows[at - 1]?.turnKey !== row.turnKey) state.starts.push(at);
+      if (at === 0 || row._tag !== 'UserMessage') continue;
+      const before = row.item.steered ? rows[(state.starts.at(-1) as number) - 1] : undefined;
+      state.began.set(at, row.turnKey, before ? (state.began.get(before.turnKey) ?? before.turnKey) : row.turnKey);
+    }
+  },
+});
+
+/** The turn the run began under: a message it took mid-run opens a turn of its own, the run goes on under the first.
+ *  `settled`: the runs of the settled rows, the first `count` of which `rows` begins with. */
+function runTurnKey(
+  rows: readonly TranscriptRowModel[],
+  { starts, began }: ReturnType<typeof settledRunsOf>,
+  count: number,
+  turnKey: string
+): string {
   let key = turnKey;
-  for (let index = rows.length - 1; index > 0; index -= 1) {
-    const row = rows[index];
+  for (let index = rows.length - 1; index >= count && index > 0; index -= 1) {
+    const row = rows[index] as TranscriptRowModel;
     if (row.turnKey !== key || row._tag !== 'UserMessage') continue;
-    if (!row.item.steered) break;
-    const before = rows.findLast((other, at) => at < index && other.turnKey !== key);
-    if (!before) break;
+    if (!row.item.steered) return key;
+    let at = index - 1;
+    while (at >= count && rows[at]?.turnKey === key) at -= 1;
+    if (at < count && rows[at]?.turnKey === key) at = (starts.findLast((start) => start <= at) as number) - 1;
+    const before = rows[at];
+    if (!before) return key;
     key = before.turnKey;
   }
-  return key;
+  return began.get(key) ?? key;
 }
 
 /** The session's own band, where `last`, the row that ends a list, is one. */

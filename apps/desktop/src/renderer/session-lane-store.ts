@@ -13,7 +13,8 @@ import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-sche
 import { noteStreamLaneFrame, noteStreamPublish } from './transcript-stream-metrics';
 import { heldWindowGoesOn, transcriptWindowAlignment, windowAnchored } from './transcript-alignment';
 import { reconcileSessionProjection } from '../main/state-delta';
-import { noteCarried } from './list-carry';
+import { holdsWaitingAskUser } from './ask-user-record';
+import { carriedFold, noteCarried } from './list-carry';
 import { rowsHeldFrom, streamPositionReached } from '../../../../packages/protocol-client/src/index.ts';
 import { registerIdleReclaim } from './idle-reclaim';
 import { readEffortAuto } from './route-auto-effort';
@@ -171,63 +172,52 @@ function spinnerTransitioned(previous: Snapshot['spinner'], next: Snapshot['spin
   );
 }
 
-function toolItemStateKey(item: TranscriptItem): string {
-  const calls = Array.isArray(item.calls) ? item.calls : null;
-  let callsDone = 0;
-  if (calls) {
-    for (const call of calls) {
-      if (call && typeof call === 'object' && 'result' in call) callsDone += 1;
+/** The turn ends and waiting questions of a transcript, newest first. */
+type DueItems = { readonly item: TranscriptItem; readonly at: number; readonly older: DueItems | undefined };
+
+const dueItemsOf = carriedFold<TranscriptItem, { newest: DueItems | undefined }, DueItems | undefined>({
+  make: () => ({ newest: undefined }),
+  rewind(due, from) {
+    while (due.newest && due.newest.at >= from) due.newest = due.newest.older;
+  },
+  read(due, items, from) {
+    for (let at = from; at < items.length; at += 1) {
+      const item = items[at] as TranscriptItem;
+      if (item?.kind === 'turndone' || holdsWaitingAskUser(item)) due.newest = { item, at, older: due.newest };
     }
-  }
-  return [
-    String(item.id ?? ''),
-    String(item.count ?? ''),
-    String(item.completedCount ?? ''),
-    'result' in item ? '1' : '0',
-    item.isError ? '1' : '0',
-    item.stopped ? '1' : '0',
-    String(item.status ?? ''),
-    calls ? `${calls.length}:${callsDone}` : '',
-  ].join('\0');
-}
+  },
+  result: (due) => due.newest,
+});
 
-/** How many older items `next` holds above the first of `previous`: history read in above the window moves every item
- *  it held down without changing any of them. */
-function prependedCount(prevItems: readonly TranscriptItem[], nextItems: readonly TranscriptItem[]): number {
-  const first = prevItems[0];
-  if (!first || nextItems[0] === first || first.id === undefined || first.id === null) return 0;
-  const at = nextItems.findIndex((item) => item?.id === first.id);
-  return Math.max(at, 0);
-}
-
-function toolItemsTransitioned(previous: Snapshot['items'], next: Snapshot['items']): boolean {
+/** A turn's end or a question came, changed or went. An older page read in above the rows held brings ends that were
+ *  there, and a window that lets its oldest rows go takes ends with it. */
+function dueItemTransitioned(previous: Snapshot['items'], next: Snapshot['items']): boolean {
   if (previous === next) return false;
-  const prevItems = Array.isArray(previous) ? previous : [];
-  const nextItems = Array.isArray(next) ? next : [];
-  const shift = prependedCount(prevItems, nextItems);
-  for (let index = prevItems.length + shift; index < nextItems.length; index += 1) {
-    if (nextItems[index]?.kind === 'tool') return true;
+  const before = Array.isArray(previous) ? previous : [];
+  const after = Array.isArray(next) ? next : [];
+  let was = dueItemsOf(before);
+  let due = dueItemsOf(after);
+  while (was && due && was !== due) {
+    if (was.item !== due.item) return true;
+    was = was.older;
+    due = due.older;
   }
-  for (let index = nextItems.length - shift; index < prevItems.length; index += 1) {
-    if (prevItems[index]?.kind === 'tool') return true;
-  }
-  const overlap = Math.min(prevItems.length, nextItems.length - shift);
-  for (let index = 0; index < overlap; index += 1) {
-    const prevItem = prevItems[index];
-    const nextItem = nextItems[index + shift];
-    if (prevItem === nextItem) continue;
-    const prevTool = prevItem?.kind === 'tool';
-    const nextTool = nextItem?.kind === 'tool';
-    if (!prevTool && !nextTool) continue;
-    if (prevTool !== nextTool) return true;
-    if (prevItem && nextItem && toolItemStateKey(prevItem) !== toolItemStateKey(nextItem)) return true;
-  }
+  if (was === due) return false;
+  if (before.length === 0 || after[0] === before[0]) return true;
+  if (due) return due.at >= after.length - before.length;
+  for (; was; was = was.older) if (was.item.kind !== 'turndone') return true;
   return false;
 }
 
+/** Whether a frame is shown at once: what the user acts on or waits for (an approval, a question, a turn that starts,
+ *  changes phase or ends). Anything else, a call that starts or finishes included, waits for the next frame, with all that
+ *  comes until then. */
 export function laneUpdateIsUrgent(previous: Snapshot | null, next: Snapshot | null): boolean {
   if (!previous || !next) return true;
+  // Asked of every frame, whatever else it changed: they are carried on from the list before (list-carry.ts).
+  const dueTransitioned = dueItemTransitioned(previous.items, next.items);
   return (
+    dueTransitioned ||
     previous.sessionId !== next.sessionId ||
     previous.snapshotRevision !== next.snapshotRevision ||
     previous.catchUpRevision !== next.catchUpRevision ||
@@ -238,8 +228,7 @@ export function laneUpdateIsUrgent(previous: Snapshot | null, next: Snapshot | n
     previous.toolApproval !== next.toolApproval ||
     queuedIdentity(previous) !== queuedIdentity(next) ||
     streamingTailTransitioned(previous.streamingTail, next.streamingTail) ||
-    spinnerTransitioned(previous.spinner, next.spinner) ||
-    toolItemsTransitioned(previous.items, next.items)
+    spinnerTransitioned(previous.spinner, next.spinner)
   );
 }
 
