@@ -98,9 +98,12 @@
   background: var(--composer-island-bg, var(--approval-bg));
 }
 /* While a card waits it takes the composer's place; the composer, its draft
-   kept, is back once the card is answered or set aside. */
-.composer-region:has(> .composer-island-slot .composer-island-approval > .approval-prompt:not([data-settled]))
-  > :is(.composer, .composer-context-line) {
+   kept, is back once the card is answered or set aside. The slot is tested, not
+   the region: a :has() with a combinator after it, on an element around the
+   text field, restyles that whole element at every keystroke. */
+.composer-region
+  > .composer-island-slot:has(.composer-island-approval > .approval-prompt:not([data-settled]))
+  ~ :is(.composer, .composer-context-line) {
   display: none;
 }
 /* Short room (a phone with its keyboard up): the card's own spacing tightens.

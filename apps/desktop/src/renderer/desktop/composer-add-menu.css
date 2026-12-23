@@ -104,7 +104,7 @@ html[data-mixdog-mobile-tabs] .composer-add-menu [role="menuitem"] {
   min-width: 0;
   width: 100%;
 }
-.composer-input-row:has(.composer-selected-skill) textarea {
+.composer-selected-skill ~ .composer-text-field textarea {
   padding-left: 6px;
 }
 .composer-selected-skill {

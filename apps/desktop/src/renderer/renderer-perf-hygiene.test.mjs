@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import React, { act, useRef } from 'react';
+import { compounds, splitTopLevel } from '../../scripts/css-subject-buckets.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { mirrorTextareaBox, useComposerSkillHighlight } from './composer-skill-mentions.tsx';
 import { PaneDockDiffColumn } from './pane-dock-diff-column.tsx';
@@ -743,4 +745,48 @@ test('33-skin.css: on the phone the message plates and the prompt card take no b
     ['html[data-mixdog-skin] .pane-surface-cover'],
     'every plate blur goes through the phone-cleared tokens'
   );
+});
+
+// Every keystroke replaces the text field's child text. For each element around the field that carries a `:has()` with
+// a combinator after it, Chromium then restyles everything inside that element, whether or not the rule applies (a
+// phone's rule on the desktop too).
+const AROUND_THE_FIELD = /\.composer(?:-region|-input-row|-text-field)?(?![\w-])/;
+function restylesAtEachKey(selector) {
+  return compounds(selector)
+    .slice(0, -1)
+    .some(({ compound }) => {
+      const tested = compound.indexOf(':has(');
+      return tested >= 0 && AROUND_THE_FIELD.test(compound.slice(0, tested));
+    });
+}
+
+test('no stylesheet restyles the composer at each key through a :has() on an element around its text field', () => {
+  for (const costly of [
+    '.composer-region:has(.btw-card) .composer',
+    '.composer-region:has(> .composer-island-slot .composer-island-approval > .approval-prompt:not([data-settled])) > .composer',
+    '.composer-input-row:has(.composer-selected-skill) textarea',
+    'html[data-mixdog-mobile-tabs] .composer:has(.composer-mic.is-recording) .send-button:disabled',
+    ':is(.studio-dock, .composer-region):has(.btw-card) .composer',
+  ])
+    assert.ok(restylesAtEachKey(costly), costly);
+  for (const cheap of [
+    '.composer-tray:has(.btw-card) ~ .composer',
+    '.composer:has(.session-context-indicator[data-open="true"])',
+    '.composer-region > .composer-island-slot:has(.composer-island-approval) ~ .composer',
+  ])
+    assert.equal(restylesAtEachKey(cheap), false, cheap);
+
+  const found = [];
+  let tested = 0;
+  for (const name of fs.readdirSync(rendererDir, { recursive: true }).filter((file) => file.endsWith('.css'))) {
+    postcss.parse(fs.readFileSync(path.join(rendererDir, name), 'utf8')).walkRules((rule) => {
+      if (!rule.selector.includes(':has(')) return;
+      for (const selector of splitTopLevel(rule.selector)) {
+        tested += 1;
+        if (restylesAtEachKey(selector)) found.push(`${name}:${rule.source.start.line} ${selector}`);
+      }
+    });
+  }
+  assert.ok(tested > 200, `the renderer's stylesheets were read (${tested} selectors)`);
+  assert.deepEqual(found, []);
 });
