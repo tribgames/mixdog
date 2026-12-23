@@ -27,7 +27,6 @@ import {
   webContents,
 } from 'electron';
 
-import { secretInputs } from './secret-input';
 import { type CoreTakeoverState, takeoverGate } from './takeover-gate';
 import {
   allowsTaskbarFlash,
@@ -1469,7 +1468,7 @@ localProtocol.onEvent((event) => {
 // chat, not every takeover open.
 const takeoverFeed = createTakeoverFeed(
   (update) => takeovers.onState(update),
-  (bindingId) => secretInputs.discard(bindingId)
+  (bindingId) => void import('./secret-input').then(({ secretInputs }) => secretInputs.discard(bindingId))
 );
 localProtocol.onEvent(takeoverFeed.onEvent);
 onProtocolAttached(localProtocol, () => {
