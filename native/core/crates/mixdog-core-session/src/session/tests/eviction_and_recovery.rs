@@ -68,6 +68,30 @@ async fn no_wake_without_auto_wake_or_for_a_thread_opened_for_the_completion() {
     assert_eq!(runs_started(&rig, &parked.id), 0);
 }
 
+/// A thread whose agent still worked is unloaded for being quiet; the agent's report opens it and starts its turn, unless its
+/// completions wake nothing.
+#[tokio::test(start_paused = true)]
+async fn an_agents_report_wakes_the_unloaded_thread_it_opens() {
+    use mixdog_tools::exec::TaskNotifier;
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    for wakes in [true, false] {
+        let parked = start_with_session(&directory, json!({ "autoWakeCompletions": wakes })).await;
+        subscribe(&parked);
+        left_idle(&parked).await;
+        eventually_on!(&[&parked.cell.stepped, directory.left()], || directory.handle(&parked.id).is_none().then_some(())).await;
+        directory.finished(&parked.id, "agent", "task-a1", "completed", "task-a1 finished.".into()).await;
+        let reopened = directory.handle(&parked.id).expect("opened for the report");
+        if wakes {
+            eventually_on!(&[&reopened.cell.stepped, &rig.store.committed], || (runs_started(&rig, &parked.id) == 1).then_some(())).await;
+        } else {
+            eventually_on!(&[&reopened.cell.stepped], || (rig.wakes.notification_queued(&parked.id, "task-a1") == Some(true)).then_some(())).await;
+            assert_eq!(runs_started(&rig, &parked.id), 0, "kept for the next turn");
+        }
+    }
+}
+
 /// After a restart a completion is queued on a thread opened for it, not live, so it wakes nothing; the re-attached task report
 /// delivers the same completion again, live, to the loaded thread (`wake_for_owed`). The same queue id stays one entry, and that
 /// entry starts its turn.

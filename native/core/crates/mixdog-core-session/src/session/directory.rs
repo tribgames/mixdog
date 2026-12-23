@@ -916,7 +916,9 @@ impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
             meta["hop"] = json!(hop);
         }
         self.show_completion(owner, notification.clone(), meta).await;
-        self.queue_notice(owner, surface, task_id, status, notification, None, None, hop).await
+        // An agent's owner waits for the report with no turn running, and may have been unloaded meanwhile: the report wakes it
+        // all the same. A detached shell's end waits for the next turn of an owner nobody has loaded.
+        self.queue_notice(owner, surface, task_id, status, notification, None, None, hop, surface == "agent").await
     }
 
     /// Drops the queued notification of `execution_id` (a quiet check-in) from `owner`'s queue; a thread not loaded is opened
@@ -991,7 +993,7 @@ impl SessionDirectory {
     /// `enqueueCompletion`: the completion joins the owner's queue; a thread not loaded is
     /// opened for it (and, not live, is never woken by it).
     pub(crate) async fn queue_completion(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, text: String) {
-        self.queue_notice(owner, surface, task_id, status, text, None, None, 0).await;
+        self.queue_notice(owner, surface, task_id, status, text, None, None, 0, false).await;
     }
 
     /// [`Self::queue_completion`], answered once the queued entry is durable (`enqueuePendingMessage` then
@@ -999,7 +1001,7 @@ impl SessionDirectory {
     /// execution queued again is one entry, so a retry under the same id is told once.
     pub(crate) async fn queue_completion_durably(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, text: String) -> Result<(), String> {
         let (durable, stored) = tokio::sync::oneshot::channel();
-        if !self.queue_notice(owner, surface, task_id, status, text, None, Some(durable), 0).await {
+        if !self.queue_notice(owner, surface, task_id, status, text, None, Some(durable), 0, false).await {
             return Err(format!("the notification was refused by {}", owner.as_str()));
         }
         match stored.await {
@@ -1014,9 +1016,10 @@ impl SessionDirectory {
     /// same path as a completion. A submit starts its turn on a thread it had to open too.
     /// False when the thread could not be opened or is gone.
     pub async fn queue_channel_notification(&self, owner: &ThreadId, text: String) -> bool {
-        self.queue_notice(owner, "", "", "", text, Some(super::completions::ORIGIN_CHANNEL), None, 0).await
+        self.queue_notice(owner, "", "", "", text, Some(super::completions::ORIGIN_CHANNEL), None, 0, true).await
     }
 
+    /// `wakes_opened`: a thread opened for the notice starts its turn, as a loaded one does.
     #[allow(clippy::too_many_arguments)]
     async fn queue_notice(
         &self,
@@ -1028,6 +1031,7 @@ impl SessionDirectory {
         origin: Option<&'static str>,
         durable: Option<tokio::sync::oneshot::Sender<Result<(), super::run::RunError>>>,
         hop: u32,
+        wakes_opened: bool,
     ) -> bool {
         if self.completion_suppressed(owner, task_id) {
             if let Some(tx) = durable {
@@ -1051,7 +1055,7 @@ impl SessionDirectory {
         match self.inner.loaded(owner) {
             Some(handle) => handle.inbox.send(msg(true, durable)).await.is_ok(),
             None => match self.inner.open(owner, &CallContext::internal("task-notification")).await {
-                Ok(handle) => handle.inbox.send(msg(origin.is_some(), durable)).await.is_ok(),
+                Ok(handle) => handle.inbox.send(msg(wakes_opened, durable)).await.is_ok(),
                 Err(_) => false,
             },
         }

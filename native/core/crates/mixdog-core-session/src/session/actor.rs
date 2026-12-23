@@ -1165,8 +1165,8 @@ pub(crate) enum Inbox {
         origin: Option<&'static str>,
         /// The bot-chain hop of the turn that started the job (0: none): the entry carries it as `transcriptMeta.hop`.
         hop: u32,
-        /// The thread was loaded when the job finished (Node's owner is the runtime's live
-        /// session, `notification-bus.mjs:41`); one opened for the completion is never woken.
+        /// The notice starts a turn of an idle thread: the thread was loaded when the job finished, or was opened for one that
+        /// wakes it all the same (a channel's, an agent's report).
         live: bool,
         /// Answered once the queued entry is durable (Node's `settlePendingMessageWrites` after
         /// `enqueuePendingMessage`), or once the same entry, already queued, is.
