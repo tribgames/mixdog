@@ -678,6 +678,8 @@ struct LiveScopeResumedTools {
     started: Arc<Mutex<Vec<(String, String)>>>,
     discarded: Arc<Mutex<Vec<String>>>,
     discarded_notify: Arc<Notify>,
+    /// A cancelled refresh ends only once this is told, or its sender is gone.
+    unwinds_after: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 
 impl LiveScopeResumedTools {
@@ -692,6 +694,7 @@ impl LiveScopeResumedTools {
             started: Arc::new(Mutex::new(Vec::new())),
             discarded: Arc::new(Mutex::new(Vec::new())),
             discarded_notify: Arc::new(Notify::new()),
+            unwinds_after: Arc::default(),
         }
     }
 }
@@ -704,10 +707,14 @@ impl ResumedTools for LiveScopeResumedTools {
             discarded: Arc<Mutex<Vec<String>>>,
             discarded_notify: Arc<Notify>,
             scope: Option<String>,
+            unwinds_after: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
         }
         impl Drop for DropGuard {
             fn drop(&mut self) {
                 if let Some(scope) = self.scope.take() {
+                    if let Some(told) = lock(&self.unwinds_after).take() {
+                        let _ = tokio::task::block_in_place(|| told.recv());
+                    }
                     self.runtime.release_scope(&scope);
                     lock(&self.discarded).push(scope);
                     self.discarded_notify.notify_waiters();
@@ -724,6 +731,7 @@ impl ResumedTools for LiveScopeResumedTools {
             discarded: self.discarded.clone(),
             discarded_notify: self.discarded_notify.clone(),
             scope: Some(scope.clone()),
+            unwinds_after: self.unwinds_after.clone(),
         };
         self.entered.notify_one();
         self.gate.notified().await;
@@ -876,9 +884,20 @@ async fn failed_delete_rearms_resumed_tools_and_repairs_scope_before_next_turn()
         mixdog_rt::time::timeout(Duration::from_secs(5), live.entered.notified()).await.expect("first refresh entered");
         assert!(runtime.is_open("minted-cancelled-del"));
 
-        // A turn already waiting on the refresh the delete cancels: the reopened thread's re-armed gate must start it.
+        // The refresh the delete cancels ends after the reopen: a start that found it ended while the delete still held the
+        // thread would be refused.
+        let (reopened, unwinds_after) = std::sync::mpsc::channel();
+        *lock(&live.unwinds_after) = Some(unwinds_after);
+        // A turn already waiting on that refresh: the reopened thread's re-armed gate must start it.
         let handle_for_turn = opened.clone();
         let turn_task = tokio::spawn(async move { turn(&handle_for_turn, "hello across failed delete", "op-del-2").await });
+        mixdog_rt::time::timeout(Duration::from_secs(5), async {
+            while opened.cell.starting_turns.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("turn_start entered");
 
         rig.store.listed.store(true, Ordering::SeqCst);
         *lock(&rig.store.fail_when) = Some((
@@ -904,6 +923,7 @@ async fn failed_delete_rearms_resumed_tools_and_repairs_scope_before_next_turn()
         .expect("delete request");
         assert!(matches!(reply, mixdog_core_api::Reply::Value(serde_json::Value::Bool(false))));
         assert!(lock(&rig.store.fail_when).is_none(), "delete mark write must have been attempted and failed");
+        reopened.send(()).expect("the cancelled refresh waits");
         eventually_on!(&[&live.discarded_notify], || (!runtime.is_open("minted-cancelled-del")).then_some(())).await;
         assert!(hub.is_released("minted-cancelled-del"), "cancelled refresh's minted scope must be released without leaking");
         assert!(!runtime.is_open("minted-cancelled-del"));
