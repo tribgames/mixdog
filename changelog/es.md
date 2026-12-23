@@ -61,7 +61,7 @@ Esta versión te permite iniciar sesión en sitios web dentro de la aplicación 
 - «Esperando a agentes» contaba las solicitudes de seguimiento como agentes adicionales o permanecía tras un reinicio. También se corrigieron las etiquetas de estado de agentes que saltaban de línea y el parpadeo de la barra de desplazamiento del selector de modelos.
 - Antigravity llenaba el disco con un nuevo archivo de sesión cada vez que se leía su lista de modelos; los archivos sobrantes se limpian en segundo plano (#682).
 - Modelos habituales como GPT-6-Luna y GPT-6.1-Terra faltaban en la lista de modelos de OpenAI API una vez que se lanzaron sus versiones Healthcare (#683).
-- El proceso en segundo plano se cerraba e interrumpía todas las tareas en curso cuando el disco estaba lleno.
+- El proceso en segundo plano se cerraba e interrumpía todas las tareas en curso cuando el disco estaba lleno. Si se agota el espacio al guardar, un archivo abierto en el editor o una visualización en restauración conserva su contenido anterior en lugar de dañarse.
 - Aparecía la ventana «Es necesario recuperar la aplicación» mientras la aplicación funcionaba con normalidad cuando una página en Visualizar iba lenta.
 - Los botones Cancelar y Enviar ahora bajo los mensajes en espera aparecían desalineados. También se corrigió el tirón de la barra lateral móvil al cerrarse.
 - Se cerró una brecha que podía permitir leer contraseñas guardadas desde una ruta externa a la aplicación.

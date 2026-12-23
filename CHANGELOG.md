@@ -61,7 +61,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed “Waiting on agents” counting follow-ups as extra agents or lingering after a restart. Also fixed wrapping agent status labels and a flashing model picker scrollbar.
 - Fixed Antigravity filling the disk with a new session file each time its model list was read; leftovers are cleared in the background (#682).
 - Fixed ordinary models such as GPT-6-Luna and GPT-6.1-Terra missing from the OpenAI API model list once their Healthcare versions were released (#683).
-- Fixed the background process shutting down and interrupting every running task when the disk was full.
+- Fixed the background process shutting down and interrupting every running task when the disk was full. If space runs out while saving, a file open in the editor or a visualization being restored now keeps its previous content instead of being damaged.
 - Fixed the “Mixdog needs to recover” window appearing while the app was working, when a page in Visualize was slow.
 - Fixed misaligned Cancel and Send now buttons under waiting messages. Also fixed the phone sidebar stuttering while closing.
 - Fixed a gap that could let saved passwords be read by a path outside the app.

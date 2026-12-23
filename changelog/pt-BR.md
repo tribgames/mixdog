@@ -60,7 +60,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - “Aguardando agentes” contava mensagens de continuação como agentes extras ou permanecia após reiniciar. Também foram corrigidos a quebra de linha nos rótulos de status dos agentes e o piscar da barra de rolagem do seletor de modelos.
 - O Antigravity enchia o disco com um novo arquivo de sessão cada vez que sua lista de modelos era lida; os arquivos restantes são limpos em segundo plano (#682).
 - Modelos comuns como GPT-6-Luna e GPT-6.1-Terra ficavam ausentes da lista de modelos da OpenAI API assim que suas versões Healthcare eram lançadas (#683).
-- O processo em segundo plano encerrava e interrompia todas as tarefas em execução quando o disco ficava cheio.
+- O processo em segundo plano encerrava e interrompia todas as tarefas em execução quando o disco ficava cheio. Se o espaço acabar ao salvar, um arquivo aberto no editor ou uma visualização em restauração mantém o conteúdo anterior em vez de ser danificado.
 - A janela “Recuperação necessária” aparecia enquanto o aplicativo estava funcionando quando uma página em Visualizar ficava lenta.
 - Os botões Cancelar e Enviar agora sob mensagens em espera ficavam desalinhados. A barra lateral no celular também engasgava ao fechar.
 - Corrigida uma brecha que poderia permitir que senhas salvas fossem lidas por um caminho fora do aplicativo.

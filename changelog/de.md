@@ -60,7 +60,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - „Wartet auf Agenten“ zählte Folgeanfragen als zusätzliche Agenten oder blieb nach einem Neustart stehen. Außerdem wurden umbrochene Agenten-Statusbeschriftungen und eine flackernde Bildlaufleiste in der Modellauswahl behoben.
 - Antigravity füllte den Datenträger bei jedem Auslesen der Modellliste mit einer neuen Sitzungsdatei; übrig gebliebene Dateien werden im Hintergrund bereinigt (#682).
 - Reguläre Modelle wie GPT-6-Luna und GPT-6.1-Terra fehlten in der Modellliste der OpenAI API, sobald ihre Healthcare-Versionen veröffentlicht wurden (#683).
-- Wenn der Datenträger voll war, beendete sich der Hintergrundprozess und unterbrach alle laufenden Aufgaben.
+- Wenn der Datenträger voll war, beendete sich der Hintergrundprozess und unterbrach alle laufenden Aufgaben. Geht beim Speichern der Speicherplatz aus, behalten im Editor geöffnete Dateien und wiederhergestellte Visualisierungen ihren bisherigen Inhalt, statt beschädigt zu werden.
 - Das Fenster „Wiederherstellung erforderlich“ erschien trotz laufender App, wenn eine Seite in „Visualisieren“ langsam war.
 - Die Schaltflächen „Abbrechen“ und „Jetzt senden“ unter wartenden Nachrichten waren falsch ausgerichtet. Außerdem ruckelte die Seitenleiste auf Smartphones beim Schließen.
 - Eine Lücke wurde geschlossen, über die gespeicherte Passwörter von außerhalb der App ausgelesen werden konnten.

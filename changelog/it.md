@@ -60,7 +60,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - «In attesa di agenti» contava i messaggi successivi come agenti aggiuntivi o rimaneva dopo un riavvio. Risolti anche il ritorno a capo delle etichette di stato degli agenti e il lampeggiamento della barra di scorrimento del selettore modelli.
 - Antigravity riempiva il disco con un nuovo file di sessione a ogni lettura dell’elenco modelli; i file residui vengono rimossi in background (#682).
 - I modelli standard come GPT-6-Luna e GPT-6.1-Terra mancavano dall’elenco modelli di OpenAI API una volta rilasciate le rispettive versioni Healthcare (#683).
-- Il processo in background si arrestava interrompendo tutte le attività in corso quando il disco era pieno.
+- Il processo in background si arrestava interrompendo tutte le attività in corso quando il disco era pieno. Se lo spazio si esaurisce durante il salvataggio, un file aperto nell’editor o una visualizzazione in corso di ripristino mantiene il contenuto precedente anziché danneggiarsi.
 - La finestra «Ripristino necessario» compariva mentre l’app funzionava normalmente quando una pagina in Visualizza era lenta.
 - I pulsanti Annulla e Invia ora sotto i messaggi in attesa non erano allineati. Risolto anche lo scatto della barra laterale del telefono in chiusura.
 - Chiusa una falla che poteva consentire la lettura delle password salvate da un percorso esterno all’app.

@@ -60,7 +60,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi trạng thái “Đang chờ agent” đếm các yêu cầu nối tiếp như thêm agent mới hoặc vẫn còn lưu lại sau khi khởi động lại. Đồng thời sửa lỗi nhãn trạng thái agent bị xuống dòng và thanh cuộn của bộ chọn mô hình bị nhấp nháy.
 - Sửa lỗi Antigravity tạo tệp phiên mới làm đầy ổ đĩa mỗi lần đọc danh sách mô hình; các tệp tồn đọng nay được dọn trong nền (#682).
 - Sửa lỗi các mô hình thông thường như GPT-6-Luna và GPT-6.1-Terra bị thiếu khỏi danh sách mô hình của OpenAI API sau khi các phiên bản Healthcare của chúng được phát hành (#683).
-- Sửa lỗi tiến trình chạy nền tự tắt và làm gián đoạn mọi tác vụ đang chạy khi ổ đĩa đầy.
+- Sửa lỗi tiến trình chạy nền tự tắt và làm gián đoạn mọi tác vụ đang chạy khi ổ đĩa đầy. Nếu hết dung lượng khi đang lưu, tệp đang mở trong trình chỉnh sửa hoặc nội dung trực quan hóa đang khôi phục sẽ giữ nguyên nội dung trước đó thay vì bị hỏng.
 - Sửa lỗi cửa sổ “Cần khôi phục ứng dụng” hiện lên trong khi ứng dụng vẫn đang hoạt động bình thường khi một trang trong Trực quan hóa bị chậm.
 - Sửa lỗi nút “Hủy” và “Gửi ngay” dưới các tin nhắn đang chờ bị lệch hàng. Đồng thời sửa lỗi thanh bên trên điện thoại bị khựng khi đóng.
 - Sửa lỗ hổng có thể khiến mật khẩu đã lưu bị đọc qua một đường dẫn bên ngoài ứng dụng.
