@@ -27,7 +27,7 @@ pub fn todo_call_mutates(args: &Value) -> bool {
     arg_line(args, "op").to_lowercase() != "view"
 }
 /// A plan of more steps than this is a backlog, not the steps of one request. A list stored with more keeps them.
-pub const MAX_TODO_ITEMS: usize = 12;
+const MAX_TODO_ITEMS: usize = 12;
 /// An outside agent's own plan is not written for Mixdog's `todo` tool: its mirror takes this many steps.
 pub const MAX_MIRRORED_ITEMS: usize = 50;
 pub const MAX_TODO_TEXT_LENGTH: usize = 200;

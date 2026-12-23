@@ -235,7 +235,7 @@ impl Sender {
     }
 
     /// Bytes last handed to `carrier` that the peer has not said it holds.
-    pub fn unacked_on(&self, carrier: &str) -> usize {
+    pub(super) fn unacked_on(&self, carrier: &str) -> usize {
         self.retained
             .values()
             .filter(|entry| entry.carrier.as_deref() == Some(carrier) && !entry.pending && !entry.held)

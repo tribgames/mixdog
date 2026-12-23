@@ -93,7 +93,7 @@ impl TodoGuards {
     }
 
     /// A turn starts: `genuine` (a real user prompt) opens a new cycle.
-    pub fn begin_turn(&self, genuine: bool) {
+    fn begin_turn(&self, genuine: bool) {
         if genuine {
             self.view.turn_started();
             let mut check = lock(&self.check);

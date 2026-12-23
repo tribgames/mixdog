@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 /// Distinct records a value must rest on before it is shown in dollars.
-pub const MIN_VALUE_SAMPLES: usize = 10;
+pub(crate) const MIN_VALUE_SAMPLES: usize = 10;
 /// Points a window's value must rest on. The meter reads whole percents, so a rise over this many is off by about one
 /// point in twenty: 5 %.
 const MIN_VALUE_POINTS: f64 = 20.0;
@@ -59,7 +59,7 @@ pub fn is_value_evidence(row: &Interval) -> bool {
 /// fewer than [`MIN_VALUE_POINTS`] or [`MIN_VALUE_SAMPLES`], the `earlier` rises (newest first) stand in for the missing
 /// share only, so their weight falls to nothing as the window's own evidence becomes enough. `records` names the records
 /// behind a rise; `samples` is how many distinct ones the value rests on.
-pub fn quota_value(own: &[&Interval], earlier: &[&Interval], records: impl Fn(&Interval) -> Vec<usize>) -> Option<Estimate> {
+pub(crate) fn quota_value(own: &[&Interval], earlier: &[&Interval], records: impl Fn(&Interval) -> Vec<usize>) -> Option<Estimate> {
     let mut seen: HashSet<usize> = own.iter().flat_map(|rise| records(rise)).collect();
     let (own_cost, own_points) = own.iter().fold((0.0, 0.0), |(cost, points), rise| (cost + rise.cost_usd, points + rise.points));
     let held = own_points.min(MIN_VALUE_POINTS * (seen.len() as f64 / MIN_VALUE_SAMPLES as f64).min(1.0));

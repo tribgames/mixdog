@@ -18,7 +18,7 @@ pub(crate) struct Segments {
     /// A progress update is part of what was shown: the response's own text is then not what its segments cut.
     pub(super) updates: bool,
     /// The segment that last took text of the response's own: the answer's row, when the response is the turn's last.
-    pub(super) answer: Option<ItemId>,
+    answer: Option<ItemId>,
 }
 
 impl Segments {

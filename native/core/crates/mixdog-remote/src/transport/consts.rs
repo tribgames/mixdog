@@ -62,7 +62,7 @@ pub const CONTROL_RESERVE_BYTES: usize = BUFFER_LOW_BYTES;
 /// Unacknowledged record bytes on the relay past which the next record waits while a direct attempt still has candidates to
 /// signal: a candidate cannot pass what the relay already took, so it waits behind at most these and one record. With a part of
 /// a large message ([`PART_BYTES`]) that is 0.4 s at 1 MB/s, and a relay of 300 ms still moves about that rate meanwhile.
-pub const SIGNALING_WINDOW_BYTES: usize = PART_BYTES / 2;
+pub(super) const SIGNALING_WINDOW_BYTES: usize = PART_BYTES / 2;
 /// A phone leg counts as foreground only while its session showed liveness within this span.
 pub const FOREGROUND_STALE_MS: u64 = 25_000 + 10_000;
 /// Concurrent media adapter streams per session.

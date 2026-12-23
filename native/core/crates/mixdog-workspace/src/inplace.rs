@@ -89,7 +89,7 @@ fn verify_opened(file: &File, path: &Path, root: &Path) -> WsResult<FileId> {
     Ok(id)
 }
 
-pub fn read_all(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
+pub(crate) fn read_all(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
