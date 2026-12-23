@@ -151,6 +151,17 @@ fn late_attacher_sees_what_a_watcher_saw() {
     assert_eq!(watched, attached);
 }
 
+/// The writer of a phone's connection reads what a frame tells off its two ends (`latest_wins` of `mixdog-app-server-transport`).
+#[test]
+fn a_frame_starts_with_its_method_and_ends_with_its_stamp() {
+    let rig = Rig::new(MockLimits::default());
+    let frame = rig.state.frame("usage/updated", 12, |out| out.extend_from_slice(br#"{"section":"usage"}"#));
+    let epoch = json!(rig.feed.position().epoch);
+    assert_eq!(
+        std::str::from_utf8(&frame).unwrap(),
+        format!(r#"{{"method":"usage/updated","params":{{"section":"usage"}},"feed":{{"id":"app","epoch":{epoch},"seq":12}}}}"#)
+    );
+}
 #[test]
 fn revision_is_strictly_increasing_per_key_across_removal() {
     let rig = Rig::new(MockLimits::default());

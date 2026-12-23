@@ -905,6 +905,149 @@ async fn a_recovery_that_waits_for_the_phones_return_holds_up_no_other_lanes() {
     assert_eq!(thread_recovery.taken.load(Ordering::SeqCst), 1);
 }
 
+/// One frame of the app feed, as `SectionFeedState` writes them.
+fn app_frame(seq: u64, method: &str, params: serde_json::Value) -> Bytes {
+    Bytes::from(serde_json::json!({ "method": method, "params": params, "feed": { "id": "app", "epoch": "e", "seq": seq } }).to_string())
+}
+
+/// The app feed as a busy PC publishes it, from `*seq` on: each step is `row <thread> <turn>` (the conversation's list row), `usage <n>`
+/// (a section's value), `pool <n>` (a section's value with its patch form) or `gone <thread>` (an event).
+fn tell_app(lane: &dyn Lane, seq: &mut u64, steps: &[&str]) {
+    for step in steps {
+        *seq += 1;
+        let at = *seq;
+        let words: Vec<&str> = step.split(' ').collect();
+        let frame = match words[..] {
+            ["row", thread, turn] => {
+                FeedFrame::new(at, app_frame(at, "thread/summary/updated", serde_json::json!({ "thread": { "id": thread, "preview": turn } })))
+            }
+            ["gone", thread] => FeedFrame::new(at, app_frame(at, "thread/unlisted", serde_json::json!({ "threadId": thread }))),
+            ["usage", n] => {
+                FeedFrame::new(at, app_frame(at, "usage/updated", serde_json::json!({ "section": "usage", "key": "stats", "revision": at, "value": n })))
+            }
+            ["pool", n] => {
+                let agents =
+                    serde_json::json!({ "section": "agentPool", "key": null, "revision": at, "value": [n, "every other agent of the pool, told again"] });
+                let patch = serde_json::json!({ "section": "agentPool", "key": null, "revision": at, "patch": { "base": at - 1, "set": n } });
+                FeedFrame::patched(at, app_frame(at, "agent/pool/updated", agents), Some(app_frame(at, "agent/pool/updated", patch)))
+            }
+            _ => unreachable!("{step}"),
+        };
+        let frame = frame.for_lane(lane, None).clone();
+        lane.push(lane.try_reserve(frame.len()).expect("room"), frame);
+    }
+}
+
+/// What the peer was written by now, in the words of [`tell_app`] with the positions each frame stands for, and answers as they are.
+async fn app_so_far(peer: &mut Peer) -> Vec<String> {
+    settle().await;
+    let mut told = Vec::new();
+    while let Ok(Wire::Text(text)) = peer.wire.try_recv() {
+        let frame = parsed(&text);
+        if let Some(say) = frame["say"].as_str() {
+            told.push(say.to_owned());
+            continue;
+        }
+        let (params, feed) = (&frame["params"], &frame["feed"]);
+        let what = match frame["method"].as_str().expect("a notification") {
+            "thread/summary/updated" => format!("row {} {}", params["thread"]["id"].as_str().unwrap(), params["thread"]["preview"].as_str().unwrap()),
+            "thread/unlisted" => format!("gone {}", params["threadId"].as_str().unwrap()),
+            "usage/updated" => format!("usage {}", params["value"].as_str().unwrap()),
+            _ if params["patch"].is_object() => format!("pool patch {}", params["patch"]["set"].as_str().unwrap()),
+            _ => format!("pool {}", params["value"][0].as_str().unwrap()),
+        };
+        let seq = feed["seq"].as_u64().unwrap();
+        told.push(format!("{}..{seq} {what}", feed["from"].as_u64().unwrap_or(seq)));
+    }
+    told
+}
+
+/// A phone's app feed lane, its response written.
+async fn app_lane(phone: &mut Peer) -> Arc<dyn Lane> {
+    let (app, release) = phone.connection.sink.open_ordered_lane(SubscriptionId::from("app"), Arc::new(NoRecovery)).unwrap();
+    phone.connection.sink.send_control_release(said("app"), release).unwrap();
+    assert_eq!(so_far(phone).await, ["app"]);
+    app
+}
+
+/// A phone that comes back is told every conversation's row and every section once, as they are now, and every event; what it is
+/// written stands for every position it missed, in order. While it is there each frame is written as it comes.
+#[tokio::test]
+async fn a_phone_that_returns_is_told_the_last_of_each_row_and_section() {
+    install_rt();
+    let limits = small_limits();
+    let hub = ConnectionHub::new(limits.clone()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, true);
+    let sink = phone.connection.sink.clone();
+    sink.coalesce_appends();
+    sink.patch_sections();
+    let app = app_lane(&mut phone).await;
+    let mut seq = 0;
+    tell_app(app.as_ref(), &mut seq, &["row a 1", "row a 2", "pool 1"]);
+    assert_eq!(app_so_far(&mut phone).await, ["1..1 row a 1", "2..2 row a 2", "3..3 pool patch 1"]);
+
+    sink.set_away(true);
+    tell_app(app.as_ref(), &mut seq, &["row a 3", "row b 1", "pool 2", "row a 4", "gone b", "usage 1", "pool 3", "usage 2", "row a 5"]);
+    assert_eq!(app_so_far(&mut phone).await, Vec::<String>::new(), "nothing is written for a phone that is not there");
+    let held = sink.waiting_bytes();
+    tell_app(app.as_ref(), &mut seq, &["row a 6", "pool 4", "usage 3"]);
+    assert_eq!(sink.waiting_bytes(), held, "what waits grows with what changed, not with how often");
+    sink.set_away(false);
+    assert_eq!(app_so_far(&mut phone).await, ["4..5 row b 1", "6..8 gone b", "9..13 row a 6", "14..14 pool 4", "15..15 usage 3"]);
+    assert_eq!((sink.waiting_bytes(), sink.is_closed()), (0, false));
+
+    tell_app(app.as_ref(), &mut seq, &["pool 5", "row a 7", "row a 8"]);
+    assert_eq!(app_so_far(&mut phone).await, ["16..16 pool patch 5", "17..17 row a 7", "18..18 row a 8"]);
+}
+
+/// An answer queued while the phone is away keeps its place behind the rows told before it: the call that made them is answered after
+/// them, as on a phone that is there.
+#[tokio::test]
+async fn an_answer_stays_behind_the_rows_told_before_it_while_the_phone_is_away() {
+    install_rt();
+    let hub = ConnectionHub::new(small_limits()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, true);
+    let sink = phone.connection.sink.clone();
+    sink.coalesce_appends();
+    let app = app_lane(&mut phone).await;
+    let mut seq = 0;
+    sink.set_away(true);
+    tell_app(app.as_ref(), &mut seq, &["row a 1", "row a renamed"]);
+    sink.send_control(said("renamed")).unwrap();
+    tell_app(app.as_ref(), &mut seq, &["row a 3", "row a 4"]);
+    assert_eq!(app_so_far(&mut phone).await, ["1..2 row a renamed", "renamed"]);
+    sink.set_away(false);
+    assert_eq!(app_so_far(&mut phone).await, ["3..4 row a 4"]);
+}
+
+/// A phone back on a new connection is replayed the app feed it missed, cut down the same way before its response is written.
+#[tokio::test]
+async fn a_replay_of_the_app_feed_tells_the_last_of_each_row() {
+    install_rt();
+    let hub = ConnectionHub::new(small_limits()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, true);
+    let sink = phone.connection.sink.clone();
+    sink.coalesce_appends();
+    let (app, release) = sink.open_ordered_lane(SubscriptionId::from("app"), Arc::new(NoRecovery)).unwrap();
+    let mut seq = 0;
+    tell_app(app.as_ref(), &mut seq, &["row a 1", "row b 1", "row a 2", "row a 3"]);
+    sink.send_control_release(said("app"), release).unwrap();
+    assert_eq!(app_so_far(&mut phone).await, ["app", "1..2 row b 1", "3..4 row a 3"]);
+}
+
+/// A peer that did not announce `feedRanges` takes no frame that stands for several positions: it is written every one.
+#[tokio::test]
+async fn a_phone_without_feed_ranges_is_written_every_app_frame() {
+    install_rt();
+    let hub = ConnectionHub::new(small_limits()).unwrap();
+    let mut phone = connect(&hub, ConnectionOrigin::Relay { peer_id: "p1".into() }, true);
+    let sink = phone.connection.sink.clone();
+    let app = app_lane(&mut phone).await;
+    let mut seq = 0;
+    sink.set_away(true);
+    tell_app(app.as_ref(), &mut seq, &["row a 1", "row a 2"]);
+    assert_eq!(app_so_far(&mut phone).await, ["1..1 row a 1", "2..2 row a 2"]);
+}
 /// Two clients on one feed: the one that announced `sectionPatches` is written a list's change as its rows, live and on a replay,
 /// and its budget comes back whole; the other is written every value.
 #[tokio::test]

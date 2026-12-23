@@ -33,11 +33,18 @@
 //! again); after that a lag closes the connection.
 //!
 //! **An absent peer.** A phone that leaves keeps its session for its return ([`ConnectionWriter::set_away`]), and what is written
-//! meanwhile waits there, to be replayed frame by frame. So the lanes whose feed told the size of their snapshot
-//! ([`Lane::snapshot_is`]: the threads) wait here instead, while everything else is written on. Such a lane holds what the phone
-//! misses until that is more bytes than its last snapshot (at once, when it held more as the phone left); from there it lags. On the
-//! phone's return a lane that still holds its frames writes them all, in order, and a lagged one recovers by one snapshot: whichever
-//! is fewer bytes.
+//! meanwhile waits there, to be replayed frame by frame. So two kinds of lanes wait here instead, while everything else is written on:
+//! - the lanes whose feed told the size of their snapshot ([`Lane::snapshot_is`]: the threads). Such a lane holds what the phone
+//!   misses until that is more bytes than its last snapshot (at once, when it held more as the phone left); from there it lags. On the
+//!   phone's return a lane that still holds its frames writes them all, in order, and a lagged one recovers by one snapshot: whichever
+//!   is fewer bytes;
+//! - the app feed's, for a peer that announced `feedRanges`. Of a conversation's row and of a section's value only the last frame is
+//!   kept ([`crate::latest_wins`]), so what the phone is written at its return grows with what changed and not with how often. An
+//!   answer or a server request queued meanwhile takes the frames before it along, so it keeps its place behind them.
+//!
+//! The app feed's frames that wait for the response of their attach (a replay) are cut down to the last ones the same way. Only then
+//! is a frame read, and only one of the app feed: for a peer that is there it is queued as it came, and one still queued as the peer
+//! leaves is written on, not left out.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -75,6 +82,9 @@ use crate::append_batch::Appends;
 use crate::append_batch::Out;
 use crate::connection::ConnectionOrigin;
 use crate::hub::LineSink;
+use crate::latest_wins::Told;
+use crate::latest_wins::covering;
+use crate::latest_wins::told;
 use crate::socket::SocketWrite;
 
 /// Sizes the writer enforces, from `initialize.limits`.
@@ -388,13 +398,45 @@ impl LaneQueue {
     fn outgrown(&self) -> bool {
         self.snapshot.is_some_and(|snapshot| self.budget.held() > snapshot)
     }
+
+    /// Leaves out the queued frames that `told`, the next one, replaces; the frame after each stands for its position, and what is
+    /// answered is the first position the next one stands for, when that is not its own. A frame queued before a control frame
+    /// (`after_control`) stays: that one relies on its place behind it.
+    fn leave_out(&mut self, told: &Told, after_control: u64) -> Option<u64> {
+        if !told.whole() {
+            return None;
+        }
+        let mut left_out = None;
+        self.queue.retain_mut(|entry| match entry {
+            Entry::Frame { number, told: Some(held), from, .. } if *number >= after_control && told.replaces(held) => {
+                left_out = left_out.or(*from).or(Some(held.seq()));
+                false
+            }
+            Entry::Frame { from, .. } => {
+                *from = left_out.take().or(*from);
+                true
+            }
+            // A snapshot starts the positions anew.
+            Entry::Slot { .. } => {
+                left_out = None;
+                true
+            }
+        });
+        left_out
+    }
 }
 
+/// What a frame holds until the socket has taken it, and the first position it stands for when frames before it were left out.
+type Hold = (Reservation, Option<u64>);
 enum Entry {
     Frame {
         number: u64,
         frame: Bytes,
         reservation: Reservation,
+        /// Read of an app feed frame while frames are left out (module docs).
+        told: Option<Told>,
+        /// The first position it stands for when frames before it were left out.
+        from: Option<u64>,
     },
     Slot {
         id: u64,
@@ -444,6 +486,8 @@ struct State {
     pings: usize,
     /// The number the next queued text frame takes.
     next_number: u64,
+    /// The number after the last control frame queued.
+    after_control: u64,
     /// Lanes in open order.
     lanes: BTreeMap<u64, LaneQueue>,
     by_sub: HashMap<SubscriptionId, u64>,
@@ -451,13 +495,13 @@ struct State {
     /// Lagged lanes, oldest lag first.
     lagged: VecDeque<u64>,
     recovering: Option<u64>,
-    /// The peer is away, its session kept for its return (module docs).
-    away: bool,
+    /// The peer is away, its session kept for its return (module docs): [`Shared::away`], set under this lock.
+    away: Arc<AtomicBool>,
     next_slot: u64,
     /// A `feedRanges` peer's text appends being coalesced ([`crate::append_batch`]).
-    appends: Appends<Reservation>,
+    appends: Appends<Hold>,
     /// Frames out of the coalescing, in write order, ahead of anything picked after them.
-    ready: VecDeque<Out<Reservation>>,
+    ready: VecDeque<Out<Hold>>,
 }
 
 impl State {
@@ -526,6 +570,7 @@ impl State {
             }
             let mut entries = lane.queue.iter();
             match entries.next() {
+                Some(head) if self.keeps(head) => {}
                 Some(Entry::Frame { number, .. } | Entry::Slot { number, frame: Some(_), .. }) => {
                     if best.as_ref().is_none_or(|(lowest, _)| number < lowest) {
                         best = Some((*number, Pick::Lane(*serial)));
@@ -545,7 +590,12 @@ impl State {
 
     /// The lane waits for the peer's return (module docs).
     fn waits(&self, lane: &LaneQueue) -> bool {
-        self.away && lane.snapshot.is_some()
+        lane.snapshot.is_some() && self.away.load(Ordering::Acquire)
+    }
+
+    /// The frame waits for the peer's return (module docs), and with it what is queued behind it on its lane.
+    fn keeps(&self, entry: &Entry) -> bool {
+        matches!(entry, Entry::Frame { number, told: Some(_), .. } if *number >= self.after_control) && self.away.load(Ordering::Acquire)
     }
 
     /// The oldest lagged lane that may recover now, one at a time. A lane that waits for the peer neither takes the turn nor keeps it:
@@ -575,6 +625,8 @@ pub(crate) struct Shared {
     /// The ordered event room: frames of ordered lanes.
     ordered_room: Arc<OrderedReserve>,
     state: Mutex<State>,
+    /// [`State::away`], read without the lock.
+    away: Arc<AtomicBool>,
     clock: Arc<AtomicU64>,
     last_rx: AtomicU64,
     /// Tick of the outstanding ping, 0 when none.
@@ -602,7 +654,7 @@ enum Work {
     /// A text frame and the bytes it holds until the socket has taken it.
     Text(Bytes, Reservation),
     /// A frame out of the coalescing (one append, or the appends of a window joined) and what its frames held.
-    Batch(Bytes, Vec<Reservation>),
+    Batch(Bytes, Vec<Hold>),
     /// The picked frame was held by the coalescing: pick again.
     Held,
     Ping,
@@ -684,7 +736,7 @@ impl ConnectionWriter {
     pub fn set_away(&self, away: bool) {
         {
             let mut state = self.shared.lock();
-            state.away = away;
+            state.away.store(away, Ordering::Release);
             let outgrown: Vec<u64> = state.lanes.iter().filter(|(_, lane)| state.waits(lane) && lane.outgrown()).map(|(serial, _)| *serial).collect();
             for serial in outgrown {
                 state.lag(serial);
@@ -697,7 +749,8 @@ impl ConnectionWriter {
     /// The bytes held back for the return of a peer that is away (module docs).
     pub fn waiting_bytes(&self) -> usize {
         let state = self.shared.lock();
-        state.lanes.values().filter(|lane| state.waits(lane)).map(|lane| lane.budget.held()).sum()
+        let kept = |lane: &LaneQueue| lane.queue.iter().skip_while(|entry| !state.keeps(entry)).map(Entry::bytes).sum();
+        state.lanes.values().map(|lane| if state.waits(lane) { lane.budget.held() } else { kept(lane) }).sum()
     }
 }
 
@@ -790,29 +843,38 @@ pub struct WriterLane {
 }
 
 impl WriterLane {
+    /// Frames of this lane are left out for later ones now (module docs): the peer is away, or the attach is not answered yet.
+    fn leaves_out(&self) -> bool {
+        self.shared.appends_on.load(Ordering::Acquire)
+            && (self.shared.away.load(Ordering::Acquire) || self.shared.lock().lanes.get(&self.serial).is_some_and(|lane| !lane.released))
+    }
+
     /// Queues a frame of an ordered lane, holding the ordered reserve.
     fn push_ordered(&self, mut reservation: Reservation, frame: Bytes) {
         reservation.shrink_to(frame.len());
-        let wake = {
+        // Read before the lock is taken.
+        let told = if self.leaves_out() { told(&frame) } else { None };
+        let writable = {
             let mut guard = self.shared.lock();
             let state = &mut *guard;
             let number = state.next_number;
+            let (away, after_control) = (state.away.load(Ordering::Acquire), state.after_control);
             match state.lanes.get_mut(&self.serial) {
                 Some(lane) if !lane.lagged => {
-                    lane.queue.push_back(Entry::Frame { number, frame, reservation });
+                    let from = told.as_ref().filter(|_| away || !lane.released).and_then(|told| lane.leave_out(told, after_control));
+                    lane.queue.push_back(Entry::Frame { number, frame, reservation, told, from });
                     state.next_number += 1;
-                    lane.released
                 }
                 // A lane lagged before anything of it was written: its next snapshot holds this.
-                _ => false,
+                _ => return,
             }
+            state.lanes.get(&self.serial).is_some_and(|lane| lane.released && lane.queue.front().is_some_and(|head| !state.keeps(head)))
         };
-        if wake {
+        if writable {
             self.shared.wake();
         }
     }
 }
-
 impl Lane for WriterLane {
     fn sub(&self) -> SubscriptionId {
         self.sub.clone()
@@ -823,7 +885,9 @@ impl Lane for WriterLane {
     }
 
     fn folds_patches(&self) -> bool {
-        self.shared.patches_on.load(Ordering::Acquire)
+        // A value told whole replaces the ones kept before it for an absent peer; a patch would be kept beside them.
+        let kept_whole = self.ordered && self.shared.appends_on.load(Ordering::Acquire) && self.shared.away.load(Ordering::Acquire);
+        self.shared.patches_on.load(Ordering::Acquire) && !kept_whole
     }
 
     fn prefers_snapshot(&self) -> bool {
@@ -872,13 +936,13 @@ impl Lane for WriterLane {
             let mut outgrown = false;
             let share = self.shared.share(state);
             let number = state.next_number;
-            let away = state.away;
+            let away = state.away.load(Ordering::Acquire);
             let wake = match state.lanes.get_mut(&self.serial) {
                 Some(lane) if !lane.lagged => {
                     let len = frame.len();
                     match recharge(&lane.budget, reservation, len, share) {
                         Some(reservation) => {
-                            lane.queue.push_back(Entry::Frame { number, frame, reservation });
+                            lane.queue.push_back(Entry::Frame { number, frame, reservation, told: None, from: None });
                             state.next_number += 1;
                             let waits = away && lane.snapshot.is_some();
                             outgrown = waits && lane.outgrown();
@@ -1099,6 +1163,7 @@ mod budget_tests {
 impl Shared {
     pub(crate) fn new(id: ConnectionId, origin: ConnectionOrigin, limits: WriterLimits, clock: Arc<AtomicU64>, log: Arc<OnceLock<LineSink>>) -> Self {
         let now = clock.load(Ordering::Relaxed);
+        let state = State::default();
         Self {
             id,
             origin,
@@ -1114,7 +1179,8 @@ impl Shared {
             reserve: OrderedReserve::new(limits.control_reserve, true),
             answers_waiting: OrderedReserve::new(limits.control_reserve + limits.event_budget, true),
             ordered_room: OrderedReserve::new(limits.ordered_queue, true),
-            state: Mutex::new(State::default()),
+            away: Arc::clone(&state.away),
+            state: Mutex::new(state),
             clock,
             last_rx: AtomicU64::new(now),
             ping_since: AtomicU64::new(0),
@@ -1131,9 +1197,9 @@ impl Shared {
     }
 
     /// `frame` (of lane `lane`, none for a control frame) is next in write order: through the coalescing for a `feedRanges` peer.
-    fn through(&self, state: &mut State, lane: Option<u64>, frame: Bytes, hold: Reservation) -> Work {
+    fn through(&self, state: &mut State, lane: Option<u64>, frame: Bytes, hold: Hold) -> Work {
         if !self.appends_on.load(Ordering::Acquire) {
-            return Work::Text(frame, hold);
+            return Work::Text(frame, hold.0);
         }
         let out = state.appends.admit(lane, frame, hold, tokio::time::Instant::now());
         state.ready.extend(out);
@@ -1295,6 +1361,7 @@ impl Shared {
         let hold = self.reserve.try_take(frame.len())?;
         let number = state.number();
         state.control.push_back(Queued { number, frame: frame.clone(), release, hold });
+        state.after_control = number + 1;
         drop(state);
         self.wake();
         Some(Ok(()))
@@ -1480,16 +1547,16 @@ impl Shared {
                     lane.released = true;
                 }
                 // The reserve stays charged until the socket has taken the frame.
-                return self.through(state, None, queued.frame, queued.hold);
+                return self.through(state, None, queued.frame, (queued.hold, None));
             }
             Some(Pick::Lane(serial)) => serial,
         };
         let lane = state.lanes.get_mut(&serial).expect("the picked lane exists");
         lane.written = true;
         let ordered = lane.ordered;
-        let (frame, reservation, was_slot) = match lane.queue.pop_front() {
-            Some(Entry::Frame { frame, reservation, .. }) => (frame, reservation, false),
-            Some(Entry::Slot { frame: Some(frame), reservation, .. }) => (frame, reservation, true),
+        let (frame, reservation, from, was_slot) = match lane.queue.pop_front() {
+            Some(Entry::Frame { frame, reservation, from, .. }) => (frame, reservation, from, false),
+            Some(Entry::Slot { frame: Some(frame), reservation, .. }) => (frame, reservation, None, true),
             _ => unreachable!("next_in_order checked the head"),
         };
         drained(&mut lane.queue);
@@ -1499,7 +1566,7 @@ impl Shared {
         }
         if ordered && !was_slot {
             // An ordered frame holds the ordered reserve, which no lag can void.
-            return self.through(state, Some(serial), frame, reservation);
+            return self.through(state, Some(serial), frame, (reservation, from));
         }
         // From here the frame belongs to the writer, not to the lane: a lag cannot take it
         // back, and it stays charged until the socket has taken it.
@@ -1509,7 +1576,7 @@ impl Shared {
             self.budget.force_take(bytes);
         }
         let budget: Arc<dyn ByteBudget> = self.budget.clone();
-        self.through(state, Some(serial), frame, Reservation::new(bytes, budget))
+        self.through(state, Some(serial), frame, (Reservation::new(bytes, budget), None))
     }
 
     /// After a recovery attach returned: a lane that is still lagged and still the recovering
@@ -1537,6 +1604,11 @@ pub(crate) async fn write_loop<W: SocketWrite>(shared: Arc<Shared>, mut socket: 
                 sent
             }
             Work::Batch(frame, holds) => {
+                // Written anew here, with no lock held.
+                let frame = match holds.iter().find_map(|(_, from)| *from) {
+                    Some(first) => covering(&frame, first),
+                    None => frame,
+                };
                 let sent = write_text(&shared, &mut socket, shared.shown(frame)).await;
                 drop(holds);
                 sent
@@ -1610,6 +1682,150 @@ fn relay_frame(frame: Bytes) -> serde_json::Result<Bytes> {
             to_vec(&update).map(Bytes::from)
         }
         _ => Ok(frame),
+    }
+}
+
+#[cfg(test)]
+mod absent_peer_tests {
+    use futures::FutureExt;
+
+    use super::*;
+    use crate::latest_wins::reads;
+
+    struct NoRecovery;
+
+    impl LaneRecovery for NoRecovery {
+        fn recover(&self, _: SubscriptionId, _: Reservation) {}
+    }
+
+    /// A phone's connection whose socket is the test: it takes a frame only when asked to.
+    struct Phone {
+        shared: Arc<Shared>,
+        sink: ConnectionWriter,
+        seq: u64,
+    }
+
+    impl Phone {
+        fn new() -> Self {
+            let origin = ConnectionOrigin::Relay { peer_id: "p1".into() };
+            let shared = Arc::new(Shared::new(ConnectionId(1), origin, WriterLimits::new(&Limits::default()), Arc::new(AtomicU64::new(1)), Arc::default()));
+            let sink = ConnectionWriter::new(Arc::clone(&shared));
+            sink.coalesce_appends();
+            sink.patch_sections();
+            Self { shared, sink, seq: 0 }
+        }
+
+        /// An ordered lane whose response is written.
+        fn lane(&self, name: &str) -> Arc<dyn Lane> {
+            let (lane, release) = self.sink.open_ordered_lane(SubscriptionId::from(name), Arc::new(NoRecovery)).unwrap();
+            self.sink.send_control_release(Bytes::from_static(b"{}"), release).unwrap();
+            assert_eq!(self.take().unwrap().0, "{}");
+            lane
+        }
+
+        /// The next frame of `feed` on `lane`: conversation `thread`'s row.
+        fn row(&mut self, lane: &Arc<dyn Lane>, feed: &str, thread: &str) {
+            self.seq += 1;
+            let frame = Bytes::from(format!(
+                r#"{{"method":"thread/summary/updated","params":{{"thread":{{"id":"{thread}"}}}},"feed":{{"id":"{feed}","epoch":"e","seq":{}}}}}"#,
+                self.seq
+            ));
+            lane.push(lane.try_reserve(frame.len()).unwrap(), frame);
+        }
+
+        /// The next frame the socket takes, as the writer hands it over, and the first position it is to stand for.
+        fn take(&self) -> Option<(String, Option<u64>)> {
+            match self.shared.next_work() {
+                Work::Batch(frame, holds) => Some((String::from_utf8(frame.to_vec()).unwrap(), holds[0].1)),
+                Work::Idle => None,
+                _ => unreachable!("only frames are queued"),
+            }
+        }
+
+        /// Every app row the socket takes now: its conversation and the positions it stands for.
+        fn rows(&self) -> Vec<(String, u64, u64)> {
+            std::iter::from_fn(|| self.take())
+                .map(|(frame, from)| {
+                    let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                    assert!(frame["feed"].get("from").is_none(), "the frame is written anew by the write loop, not under the lock");
+                    let seq = frame["feed"]["seq"].as_u64().unwrap();
+                    (frame["params"]["thread"]["id"].as_str().unwrap().to_owned(), from.unwrap_or(seq), seq)
+                })
+                .collect()
+        }
+
+        /// Whether the writer was woken since this was last asked.
+        fn woken(&self) -> bool {
+            self.shared.budget.wake.notified().now_or_never().is_some()
+        }
+    }
+
+    fn row(thread: &str, from: u64, seq: u64) -> (String, u64, u64) {
+        (thread.to_owned(), from, seq)
+    }
+
+    /// A phone that is there costs a publisher no reading, however far behind its socket is, and a feed that is not the app's none
+    /// at any time.
+    #[test]
+    fn only_an_app_frame_for_an_absent_phone_is_read() {
+        let mut phone = Phone::new();
+        let feeds = ["app", "fs:C:/repo", "lsp:C:/repo"];
+        let lanes = feeds.map(|feed| phone.lane(feed));
+        let before = reads();
+        for away in [false, true, false] {
+            phone.sink.set_away(away);
+            for (feed, lane) in feeds.iter().zip(&lanes) {
+                let at = reads();
+                for _ in 0..3 {
+                    phone.row(lane, feed, "a");
+                }
+                assert_eq!(reads() - at, if away && *feed == "app" { 3 } else { 0 }, "{feed}, away: {away}");
+            }
+        }
+        assert_eq!(reads() - before, 3);
+    }
+
+    /// Frames the socket had not taken as the phone left were not read: they are written on, and what follows them is still cut down
+    /// to the last, every position covered once and in order.
+    #[test]
+    fn frames_still_queued_as_the_phone_leaves_are_written_and_the_later_ones_cut_down_behind_them() {
+        let mut phone = Phone::new();
+        let app = phone.lane("app");
+        for thread in ["a", "b"] {
+            phone.row(&app, "app", thread);
+        }
+        phone.sink.set_away(true);
+        for thread in ["a", "c", "a"] {
+            phone.row(&app, "app", thread);
+        }
+        assert_eq!(phone.rows(), [row("a", 1, 1), row("b", 2, 2)]);
+        // Back, and gone again before its socket took anything: a frame of the time it was there lies between.
+        phone.sink.set_away(false);
+        phone.row(&app, "app", "d");
+        phone.sink.set_away(true);
+        phone.row(&app, "app", "a");
+        assert_eq!(phone.rows(), Vec::new(), "it lies behind a frame that waits");
+        let held: usize = phone.shared.lock().lanes.values().flat_map(|lane| &lane.queue).map(Entry::bytes).sum();
+        assert_eq!(phone.sink.waiting_bytes(), held, "and is counted with it");
+        phone.sink.set_away(false);
+        assert_eq!(phone.rows(), [row("c", 3, 4), row("d", 5, 6), row("a", 7, 7)], "a frame that was not read stands for the one left out before it");
+    }
+
+    /// Publishing for an absent phone wakes the writer only for a frame it can write.
+    #[test]
+    fn a_frame_that_waits_for_the_return_wakes_nothing() {
+        let mut phone = Phone::new();
+        let (app, files) = (phone.lane("app"), phone.lane("fs:C:/repo"));
+        phone.sink.set_away(true);
+        phone.woken();
+        phone.row(&app, "app", "a");
+        assert!(!phone.woken());
+        phone.row(&files, "fs:C:/repo", "a");
+        assert!(phone.woken());
+        phone.sink.set_away(false);
+        assert!(phone.woken());
+        phone.row(&app, "app", "a");
+        assert!(phone.woken());
     }
 }
 

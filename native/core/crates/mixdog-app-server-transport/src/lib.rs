@@ -16,6 +16,7 @@ mod append_batch;
 mod connection;
 mod hub;
 mod inbound;
+mod latest_wins;
 pub mod relay;
 mod socket;
 pub mod stream_mailbox;

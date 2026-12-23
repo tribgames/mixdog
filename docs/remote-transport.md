@@ -1231,10 +1231,10 @@ the PC's 30 ms saved per 2 MiB stands either way.
      If a frame still finds no room in the bridge, the kept session is closed
      at once rather than leave the core waiting until the phone's return. The
      bridge answers the core's pings by reading.
-   - **Threads wait in the core's writer.** The in-process core connection is
+   - **Threads and the app feed wait in the core's writer.** The in-process core connection is
      told that its phone is away (`Upstream::away_core`,
      `ConnectionWriter::set_away`), and holds back the frames of the threads
-     the phone follows; everything else is written on. A thread's lane holds
+     the phone follows and of the app feed; everything else is written on. A thread's lane holds
      what the phone misses until that is more bytes than the thread's last
      snapshot (`Lane::snapshot_is`), at once when it already held more as the
      phone left, and from there nothing (it lags). What the lanes hold counts
@@ -1245,8 +1245,13 @@ the PC's 30 ms saved per 2 MiB stands either way.
      state, whichever is fewer bytes. A phone that comes back on a new
      connection is answered by the same rule (`CoreFeed::attach`: a replay
      from the ring, or a snapshot once the missed frames are more bytes than
-     the last one). A WebSocket to a server core has no such signal: its
-     kept session holds every frame.
+     the last one). The app feed never lags: of a conversation's list row and
+     of a section's value the writer keeps the last frame only
+     (`latest_wins.rs`), every other frame of the feed whole, and a frame kept
+     after others were left out covers their positions (`feed.from`, so only
+     for a phone that announced `feedRanges`). An answer queued meanwhile
+     takes the app frames before it along. A WebSocket to a server core has no
+     such signal: its kept session holds every frame.
    - **What a kept session keeps.** Its identity (credential, session id,
      resume key, open generation), its channel's keys and every sequence and
      control-lane high-water mark, the records retained unacknowledged, the
