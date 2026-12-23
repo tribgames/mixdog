@@ -133,7 +133,9 @@ export const VIRTUAL_CLOCK = `
       }
       return best;
     };
-    const nextFrameAt = () => (Math.floor(now / FRAME_MS + 1e-9) + 1) * FRAME_MS;
+    // A frame within a microsecond of now is the one now. Virtual days pass in seconds while the page waits for real work,
+    // and by then a frame count's rounding is wider than any smaller margin: the clock would stand still.
+    const nextFrameAt = () => (Math.floor((now + 1e-3) / FRAME_MS) + 1) * FRAME_MS;
     const report = (error) =>
       real.setTimeout(() => {
         throw error;

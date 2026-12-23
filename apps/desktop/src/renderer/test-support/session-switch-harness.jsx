@@ -761,6 +761,24 @@ const core = {
     t.live = null;
     tell(t, ['thread/historyReset', { reason: 'clear', hasOlder: false }]);
   },
+  /** Record `record` of protocol `items` is stored (or, stored already, told again), and `told` with it: notifications of
+   *  the same frame. For what the calls above do not draw: a room's speech, a hand-off, a task's report. */
+  record(id, record, items, ...told) {
+    const t = thread(id);
+    const held = { id: record, items: items.map((item) => stored(item, record)) };
+    const at = t.records.findIndex((candidate) => candidate.id === record);
+    if (at < 0) store(t, held);
+    else t.records[at] = { ...held, ordinal: t.records[at].ordinal };
+    if (items.some((item) => item.id === t.live?.id)) t.live = null;
+    t.loose = t.loose.filter((shown) => !items.some((item) => item.id === shown.id));
+    const unit = unitOf(t.records.at(at));
+    const change = { op: at < 0 ? 'insert' : 'replace', unit };
+    tell(t, ['thread/transcript/changed', { lineage: 1, change }], ...told);
+  },
+  /** Notifications `[method, params]` of the thread, folded and published as one frame. */
+  tell(id, ...told) {
+    tell(thread(id), ...told);
+  },
   /** A compaction is stored: its divider after the rows so far, which are read again, archived. */
   compacted(id) {
     const t = thread(id);

@@ -923,6 +923,7 @@ export function appendLiveTranscriptRows({
   opening = false,
   closing = false,
   turnRunning = false,
+  bandTaken,
   prior,
 }: {
   /** What runs has settled no row yet after a turn's end: its band and its arriving reply open a turn of their own
@@ -950,6 +951,8 @@ export function appendLiveTranscriptRows({
   room?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
+  /** Whether the row the band would stand under has its place already: a band that shows nothing is no row. */
+  bandTaken?: (above: TranscriptRowModel | undefined, turnKey: string) => boolean;
 }): TranscriptRowModel[] {
   const builder: TranscriptRowBuilder = {
     rows: settled.rows.slice(),
@@ -1009,11 +1012,12 @@ export function appendLiveTranscriptRows({
   const optimisticSubmission = pendingItems.some(
     (item) => item?.kind === 'user' && item.pending === true && !settled.hasSettledItem(item.id)
   );
-  if (thinking || optimisticSubmission || room) {
+  const bandTurnKey = steerItems.length ? builder.currentTurnKey : activeTurnKey;
+  if ((thinking || optimisticSubmission || room) && !bandTaken?.(builder.rows.at(-1), bandTurnKey)) {
     pushThinkingRow(
       builder,
       sessionKey,
-      steerItems.length ? builder.currentTurnKey : activeTurnKey,
+      bandTurnKey,
       thinking || optimisticSubmission,
       prior?.at(-1),
       steerItems.length && opening

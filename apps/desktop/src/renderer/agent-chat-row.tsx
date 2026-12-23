@@ -21,6 +21,7 @@ import type { TranscriptItem } from './desktop-types';
 import { showLocalizedErrorToast } from './desktop-toasts';
 import { registerIdleReclaim } from './idle-reclaim';
 import { t } from './i18n';
+import { FootHandover } from './transcript-height-motion';
 import { ChatSentAtContext, messageClockText, messageDayText, useClockStyle } from './transcript-message-time';
 import MarkdownBody from './MarkdownBody';
 import { CopyControl } from './transcript-primitives';
@@ -481,6 +482,7 @@ export function AgentChatRow({
   children?: ReactNode;
 }) {
   useClockStyle();
+  const row = useRef<HTMLDivElement>(null);
   if (place?.side === 'hidden') return null;
   const side = place?.side ?? 'aside';
   const lead = side === 'agent' && place?.first && member;
@@ -501,6 +503,7 @@ export function AgentChatRow({
         </div>
       )}
       <div
+        ref={row}
         className="mx-chat-row"
         data-side={side}
         data-first={place?.first ? 'true' : undefined}
@@ -538,6 +541,8 @@ export function AgentChatRow({
           {sharesTime ? null : after}
         </div>
       </div>
+      {/* The agent's next bubble takes the time off this one as it comes. */}
+      {side === 'agent' && <FootHandover within={row} to={place?.next} />}
     </>
   );
 }

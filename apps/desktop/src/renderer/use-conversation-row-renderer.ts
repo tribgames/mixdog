@@ -21,9 +21,7 @@ import {
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import {
   agentChatPlace,
-  agentReplyUnfinished,
   agentTypingLead,
-  agentTypingShown,
   chatRoutineOf,
   chatRoutineTriggerOf,
   handoffLinesAt,
@@ -360,10 +358,9 @@ function thinkingBand(
       after: block,
     });
   }
-  // A turn waiting on the user's answer is not typing; nothing to show (the
-  // reply right above is whole) gives no row content, so the list gives the
-  // band no room (TranscriptList.tsx).
-  if (questionCard || !agentTypingShown(rows, index)) return alone;
+  // A turn waiting on the user's answer is not typing; the list gives a band with no content no room
+  // (TranscriptList.tsx). A band whose reply stands is no row at all (agentReplyStands).
+  if (questionCard) return alone;
   return createElement(AgentTypingRow, {
     member: label(homeAgent),
     lead: agentTypingLead(rows, index, ''),
@@ -806,14 +803,6 @@ function agentChatRow(
     return thinkingBand(rows, index, { inRoom, roomTyping, questionCard, label, homeAgent, block });
   }
   const item = row._tag === 'AssistantPart' ? row.item : undefined;
-  if (row._tag === 'AssistantPart' && agentReplyUnfinished(row.live, row.item)) {
-    if (!block) return null;
-    return createElement(AgentTypingRow, {
-      member: label(homeAgent),
-      lead: agentTypingLead(rows, index, ''),
-      after: block,
-    });
-  }
   if (item?.kind === 'notice' && item.room?.kind === 'typing') {
     const speaker = item.room.speaker || '';
     const member = label(speaker);

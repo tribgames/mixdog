@@ -7,6 +7,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from 'react';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { laidOutLength, roundToDevicePixel } from './transcript-list-geometry';
@@ -310,6 +311,56 @@ export function landHostMotions(host: HeightMotionHost): void {
     scheduled = null;
   }
 }
+
+/** The room a row's box arrives with, beside the working band's (`initialHeight`): what the row before it gave up to it
+ *  in the same commit (`FootHandover`). */
+const roomHanded = new WeakMap<Element, number>();
+
+export interface FootHandoverProps {
+  /** An element of the row giving. */
+  within: RefObject<HTMLElement | null>;
+  /** The key of the row taking over what stood at this one's foot; undefined while none does. */
+  to: string | undefined;
+}
+
+/** In a transcript row whose foot (a chat run's time) goes to the run's next row as that one arrives: the height this
+ *  row's box loses by it in that commit is what the arriving row's starts from, so nothing above them moves. */
+export class FootHandover extends Component<FootHandoverProps> {
+  static override contextType = HeightMotionHostContext;
+  declare context: ContextType<typeof HeightMotionHostContext>;
+
+  private row(): HTMLElement | null {
+    return this.props.within.current?.closest<HTMLElement>('.transcript-virtual-row') ?? null;
+  }
+
+  override getSnapshotBeforeUpdate(previous: FootHandoverProps): number | null {
+    if (previous.to !== undefined || this.props.to === undefined) return null;
+    return this.row()?.getBoundingClientRect().height ?? null;
+  }
+
+  override componentDidUpdate(_previous: FootHandoverProps, _state: unknown, painted: number | null): void {
+    const row = this.row();
+    const content = row?.firstElementChild as HTMLElement | null | undefined;
+    if (painted === null || !row || !content) return;
+    const gives = painted > content.getBoundingClientRect().height;
+    const motion = motions.get(row);
+    if (!gives && !motion) return;
+    // A row still easing in goes on from the height it painted: read against its new, lower landing height from where it
+    // began, it would drop.
+    const instant = gives || this.context?.landsAtOnce(row);
+    easeHeight(row, content, { from: painted, host: this.context, instant, onLand: motion?.onLand });
+    if (!gives) return;
+    const taker = [...(row.parentElement?.children ?? [])].find(
+      (other) => (other as HTMLElement).dataset.timelineKey === this.props.to
+    );
+    if (taker) roomHanded.set(taker, painted - row.getBoundingClientRect().height);
+  }
+
+  override render(): ReactNode {
+    return null;
+  }
+}
+
 export interface HeightSeatProps {
   /** The owner's state the content shows: a change eases the seat from the height it painted to the content's. */
   motionKey: unknown;
@@ -375,7 +426,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (!appears) return;
     // Mounted by a trial: once kept, it grows from nothing.
     if (this.props.trial) this.beforeTrial = 0;
-    else this.ease(this.props.initialHeight ?? 0, this.props.leads);
+    else this.ease((this.props.initialHeight ?? 0) + (roomHanded.get(box) ?? 0), this.props.leads);
   }
 
   /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or
@@ -421,8 +472,10 @@ export class HeightSeat extends Component<HeightSeatProps> {
   }
 
   override componentDidUpdate(previous: HeightSeatProps, _state: unknown, from: number | null): void {
+    // A height no longer held was let go of in this commit already (`FootHandover`).
+    if (from === null || !this.box.current?.style.height) return;
     // A row a sent prompt comes to lead (the working line kept under it) lands with the prompt, as a mounted one does.
-    if (from !== null) this.ease(from, !previous.leads && Boolean(this.props.leads) && !this.props.collapsed);
+    this.ease(from, !previous.leads && Boolean(this.props.leads) && !this.props.collapsed);
   }
 
   override componentWillUnmount(): void {

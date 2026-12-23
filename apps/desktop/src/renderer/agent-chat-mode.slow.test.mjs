@@ -506,13 +506,52 @@ const streamingTail = (text, streaming) => ({
   live: true,
   item: { kind: 'assistant', id: 'a2', text, streaming, at: DAY1 },
 });
+/** A running chat drawn from its session's settled items and the reply being written, one `[data-row]` per row. */
+async function mountRunningChat(t, session) {
+  const { useTranscriptRows } = await import('./use-conversation-rows.ts');
+  const render = rowHarness(t);
+  function Chat({ items, liveItem }) {
+    const { settledTurnKeys, transcriptRows } = useTranscriptRows({
+      identity: session,
+      sessionKey: session,
+      settledItems: items,
+      settledRowItems: items,
+      failedTurnKeys: undefined,
+      precomputedTurnKeys: undefined,
+      pendingItems: [],
+      liveItem,
+      busy: true,
+      commandBusy: false,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+      room: session === ROOM,
+    });
+    const { renderTranscriptRow } = useConversationRowRenderer(
+      rowOptions(session, {
+        snapshot: { sessionId: session, busy: true },
+        readOnly: true,
+        settledItems: items,
+        settledTurnKeys,
+      })
+    );
+    return transcriptRows.map((row, index) =>
+      React.createElement(
+        'div',
+        { key: row.key, 'data-row': row._tag },
+        renderTranscriptRow(row, index, transcriptRows)
+      )
+    );
+  }
+  return (items, liveItem = null) => render(React.createElement(Chat, { items, liveItem }));
+}
+const drawnRows = (html) => [...html.matchAll(/data-row="(\w+)"/g)].map((match) => match[1]);
 const dots = (html) => html.match(/class="mx-chat-dots"/g)?.length ?? 0;
 const agentBubbles = (html) => html.match(/class="mx-chat-row" data-side="agent"/g)?.length ?? 0;
 
 test('a bot chat shows one typing bubble and none of the words while a reply streams', async (t) => {
-  const render = rowHarness(t);
+  const show = await mountRunningChat(t, HOME);
   for (const partial of ['Hel', 'Hello there, how are']) {
-    const html = await showRows(render, HOME, [user('u1', DAY1), streamingTail(partial, true), THINKING]);
+    const html = await show([user('u1', DAY1).item], streamingTail(partial, true).item);
     assert.equal(dots(html), 1, 'the typing indicator');
     assert.equal(agentBubbles(html), 1, 'in the bot’s bubble position, one bubble');
     assert.doesNotMatch(html, new RegExp(partial));
@@ -611,17 +650,17 @@ test("a turn's earlier message stays whole above the next one's typing bubble", 
   // A settled reply is drawn parsed in the commit that mounts it once the page's parser is loaded, as the app loads
   // it at boot (lazy-widgets.ts). Unloaded, the reply stands pending for as long as the import takes.
   await preloadSyncMarkdownParser();
-  const render = rowHarness(t);
-  const first = { ...reply('a1', DAY1), item: { ...reply('a1', DAY1).item, text: 'Checking first', streaming: false } };
-  const second = await showRows(render, HOME, [user('u1', DAY1), first, streamingTail('Then', true), THINKING]);
+  const show = await mountRunningChat(t, HOME);
+  const first = { ...reply('a1', DAY1).item, text: 'Checking first', streaming: false };
+  const second = await show([user('u1', DAY1).item, first], streamingTail('Then', true).item);
   assert.match(second, /Checking first/);
   assert.doesNotMatch(second, />Then</);
   assert.equal(dots(second), 1);
 });
 
 test("a room's chat holds back a streaming reply too", async (t) => {
-  const render = rowHarness(t);
-  const inRoom = await showRows(render, ROOM, [user('u1', DAY1), streamingTail('Partial words', true), THINKING]);
+  const show = await mountRunningChat(t, ROOM);
+  const inRoom = await show([user('u1', DAY1).item], streamingTail('Partial words', true).item);
   assert.doesNotMatch(inRoom, /Partial words/);
 });
 
@@ -639,8 +678,6 @@ test('coding mode keeps streaming into its own live bubble, no dots', async (t) 
 
 test('a bot chat row that shows nothing renders no node, so the list gives it no room or step', async (t) => {
   const render = rowHarness(t);
-  const whole = { ...reply('a1', DAY1), live: true };
-  const streaming = { ...reply('a2', DAY1), live: true, item: { ...reply('a2', DAY1).item, streaming: true } };
   const options = rowOptions(HOME, {
     snapshot: { sessionId: HOME, busy: true },
     readOnly: true,
@@ -656,9 +693,21 @@ test('a bot chat row that shows nothing renders no node, so the list gives it no
     }
     return render(React.createElement(Rows)).then(() => out);
   };
-  assert.deepEqual(await nodes([user('u1', DAY1), streaming, shellToolRow, THINKING]), [true, false, false, true]);
-  assert.deepEqual(await nodes([user('u1', DAY1), whole, THINKING]), [true, true, false]);
+  assert.deepEqual(await nodes([user('u1', DAY1), shellToolRow, THINKING]), [true, false, true]);
   assert.deepEqual(await nodes([user('u1', DAY1), reply('a1', DAY1), turnDoneRow]), [true, true, false]);
+});
+
+test('a bot chat holds the typing bubble or the reply standing in its place, never a row of both', async (t) => {
+  await preloadSyncMarkdownParser();
+  const show = await mountRunningChat(t, HOME);
+  const prompt = user('u1', DAY1).item;
+  const whole = { ...reply('a1', DAY1).item, text: 'Done.' };
+  const rowsOf = async (...state) => drawnRows(await show(...state));
+  assert.deepEqual(await rowsOf([prompt], streamingTail('Don', true).item), ['UserMessage', 'Thinking']);
+  assert.deepEqual(await rowsOf([prompt], streamingTail('Done.', false).item), ['UserMessage', 'AssistantPart']);
+  assert.deepEqual(await rowsOf([prompt, { ...whole, turnFinal: true }]), ['UserMessage', 'AssistantPart']);
+  // A message of the turn that is not its last word: more is being typed.
+  assert.deepEqual(await rowsOf([prompt, whole]), ['UserMessage', 'AssistantPart', 'Thinking']);
 });
 
 const taskSessionRow = (id, status, extra = {}) => ({
@@ -832,8 +881,8 @@ test("a typing bubble right after the user's message carries the agent's face an
 });
 
 test('a reply part opened before its first text paints no empty bubble: the typing bubble keeps its face and name', async (t) => {
-  const render = rowHarness(t);
-  const beforeText = await showRows(render, HOME, [user('u1', DAY1), streamingTail('', true), THINKING]);
+  const show = await mountRunningChat(t, HOME);
+  const beforeText = await show([user('u1', DAY1).item], streamingTail('', true).item);
   assert.equal(beforeText.match(/class="message assistant/g)?.length, 1, 'only the typing bubble');
   assert.ok(typingRowOf(beforeText).querySelector('.mx-chat-face'));
   assert.equal(typingRowOf(beforeText).querySelector('.mx-chat-name')?.textContent, 'github-watcher');
@@ -2395,17 +2444,13 @@ const handedTaskWait = (key) =>
   handedReport(key, { name: 'Fence fix', status: 'blocked', summary: '', sessionId: TASK });
 const handedStarted = handedReport('started', { name: 'Fence fix', status: 'started', summary: '', sessionId: TASK });
 const HANDED_THINKING = { _tag: 'Thinking', key: 'think', turnKey: 't1', active: true };
-const handedStreaming = {
+const handedLanded = {
   _tag: 'AssistantPart',
   key: 'a1',
   turnKey: 't1',
   live: true,
   active: true,
-  item: { kind: 'assistant', id: 'a1', text: 'Sent i', streaming: true, at: DAY1 },
-};
-const handedLanded = {
-  ...handedStreaming,
-  item: { ...handedStreaming.item, text: 'Handed it over', streaming: false },
+  item: { kind: 'assistant', id: 'a1', text: 'Handed it over', streaming: false, at: DAY1 },
 };
 const handedReplied = {
   _tag: 'AssistantPart',
@@ -2446,19 +2491,17 @@ async function mountHandoff(t) {
 
 test('work handed to a session: while the turn runs the block stands under the typing bubble, not at the round', async (t) => {
   const { show, main, lines, linesRow } = await mountHandoff(t);
-  for (const rest of [[HANDED_THINKING], [handedStreaming, HANDED_THINKING]]) {
-    await show([user('u1', DAY1), handedSent, ...rest]);
-    assert.deepEqual(lines(), [SENT_LINE], `${rest.map((row) => row.key)}`);
-    const run = main().querySelector('.mx-chat-row[data-side="agent"]');
-    assert.ok(run.querySelector('.mx-chat-typing'), 'the typing bubble');
-    const column = [...run.querySelector('.mx-chat-column').children];
-    const at = (selector) => column.findIndex((node) => node.matches(selector));
-    assert.ok(at('.mx-chat-line') < at('.mx-handoff-block'), 'below the typing bubble');
-    assert.equal(linesRow(), 2, 'at the live band or the streaming part, not the round');
-    assert.equal(main().querySelectorAll('.mx-chat-typing').length, 1, 'one typing bubble');
-    assert.equal(main().querySelector('.mx-handoff-line').getAttribute('role'), 'status');
-    assert.ok(main().querySelector('.mx-handoff-line .mx-bot-sent-dot'), 'the dot');
-  }
+  await show([user('u1', DAY1), handedSent, HANDED_THINKING]);
+  assert.deepEqual(lines(), [SENT_LINE]);
+  const run = main().querySelector('.mx-chat-row[data-side="agent"]');
+  assert.ok(run.querySelector('.mx-chat-typing'), 'the typing bubble');
+  const column = [...run.querySelector('.mx-chat-column').children];
+  const at = (selector) => column.findIndex((node) => node.matches(selector));
+  assert.ok(at('.mx-chat-line') < at('.mx-handoff-block'), 'below the typing bubble');
+  assert.equal(linesRow(), 2, 'at the live band, not the round');
+  assert.equal(main().querySelectorAll('.mx-chat-typing').length, 1, 'one typing bubble');
+  assert.equal(main().querySelector('.mx-handoff-line').getAttribute('role'), 'status');
+  assert.ok(main().querySelector('.mx-handoff-line .mx-bot-sent-dot'), 'the dot');
 });
 
 test('work handed to a session: once the reply lands the block sits under the reply bubble and its time, and Open opens the session', async (t) => {
@@ -2480,11 +2523,11 @@ test('work handed to a session: once the reply lands the block sits under the re
   assert.equal(opened.at(-1), DEV);
 });
 
-test('work handed to a session: one carrier row holds the block from streaming through the turn’s end', async (t) => {
+test('work handed to a session: one row holds the block, the typing bubble and then the reply in its place', async (t) => {
   const { show, lines, linesRow } = await mountHandoff(t);
   const carriers = [];
-  for (const rest of [[handedStreaming, HANDED_THINKING], [handedLanded, HANDED_THINKING], [handedReplied]]) {
-    const rows = [user('u1', DAY1), handedSent, ...rest];
+  for (const last of [HANDED_THINKING, handedLanded, handedReplied]) {
+    const rows = [user('u1', DAY1), handedSent, last];
     await show(rows);
     const at = linesRow();
     carriers.push([rows[at].key, transcriptRowVariant(rows, at, new Set())]);
@@ -2496,7 +2539,7 @@ test('work handed to a session: one carrier row holds the block from streaming t
     assert.deepEqual(lines(), [SENT_LINE]);
   }
   assert.deepEqual(carriers, [
-    ['a1', 'lines:1'],
+    ['think', 'lines:1'],
     ['a1', 'lines:1'],
     ['a1', 'lines:1'],
   ]);

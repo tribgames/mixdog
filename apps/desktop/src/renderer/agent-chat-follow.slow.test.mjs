@@ -293,13 +293,12 @@ for (const surface of ['agent', 'room', 'coding']) {
 }
 
 for (const surface of ['agent', 'room']) {
-  test(`${surface}: an unfinished reply hidden behind the typing bubble, then shown whole, stays pinned`, async () => {
+  test(`${surface}: a reply taking the typing bubble's place, then the next typing bubble, stays pinned`, async () => {
     const chat = await mountChat({ surface });
     try {
       await chat.render([...history, prompt]);
       await chat.render([...history, prompt, typing], { [typing.key]: 62 });
-      await chat.render([...history, prompt, { ...reply, live: true }, typing], { [reply.key]: 0, [typing.key]: 62 });
-      assert.equal(chat.top(), chat.maxTop(), 'unfinished + typing');
+      assert.equal(chat.top(), chat.maxTop(), 'typing');
       await chat.render([...history, prompt, reply], { [reply.key]: 90 });
       assert.equal(chat.top(), chat.maxTop(), 'whole small');
       await chat.render([...history, prompt, reply, typing2], { [typing2.key]: 62 });

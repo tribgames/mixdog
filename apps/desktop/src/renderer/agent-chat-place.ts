@@ -24,6 +24,8 @@ export interface AgentChatPlace {
   bot?: boolean;
   first: boolean;
   last: boolean;
+  /** The key of the run's next bubble; none on its last. */
+  next?: string;
   /** The row's own time (0 when it has none). */
   at: number;
   /** A date divider goes above this row. */
@@ -869,8 +871,6 @@ function rowSender(rows: readonly TranscriptRowModel[], index: number, cardKey?:
   }
   const item = rowItem(row);
   if (row._tag === 'AssistantPart' && item) {
-    // An unfinished reply part paints nothing (agentReplyUnfinished).
-    if (agentReplyUnfinished(row.live, item)) return null;
     if (item.kind === 'assistant') return routineReplyIsQuiet(item) ? null : { side: 'agent', speaker: '' };
     // A schedule's or webhook's result is a routine card under the agent's
     // face, consecutive runs of one routine in one card (routineGroupStart);
@@ -917,25 +917,20 @@ export function agentTypingLead(
   return true;
 }
 
-/** Whether the live band at `rows[index]` shows the typing bubble: not once
- *  its turn's final reply right above it is complete (that bubble is the
- *  reply, whole), nor while that reply part carries the turn's hand-off lines
- *  (it shows the typing bubble itself, above them, and the reply replaces it in
- *  place). For a settled same-turn message, only the one the core committed as
- *  the turn's last word (`turnFinal`) hides the bubble; unmarked means unknown
- *  and keeps it. An earlier turn's reply above a turn that opened with no
+/** Whether `above`, the row turn `turnKey`'s typing bubble would stand under, is
+ *  the turn's reply, whole: it stands in the bubble's place and the chat has no
+ *  bubble any more. Of the turn's stored messages only the one the core
+ *  committed as its last word (`turnFinal`) is; unmarked means unknown and
+ *  keeps the bubble. An earlier turn's reply above a turn that opened with no
  *  prompt stands for nothing of this one. */
-export function agentTypingShown(rows: readonly TranscriptRowModel[], index: number): boolean {
-  const above = rows[index - 1];
-  if (above?._tag !== 'AssistantPart' || above.item.kind !== 'assistant' || above.turnKey !== rows[index].turnKey)
-    return true;
-  if (handoffLinesAt(rows, index - 1).length) return false;
-  return above.live ? agentReplyUnfinished(above.live, above.item) : above.item.turnFinal !== true;
+export function agentReplyStands(above: TranscriptRowModel | undefined, turnKey: string): boolean {
+  if (above?._tag !== 'AssistantPart' || above.item.kind !== 'assistant' || above.turnKey !== turnKey) return false;
+  return above.live ? !agentReplyUnfinished(above.live, above.item) : above.item.turnFinal === true;
 }
 
 /** A live reply part that is not complete yet: still streaming, or with no
- *  text. Until complete the typing bubble stands for it and the part paints
- *  nothing. */
+ *  text. Until complete the typing bubble stands for it and a chat has no row
+ *  of it (use-conversation-rows.ts). */
 export function agentReplyUnfinished(live: boolean | undefined, item: TranscriptItem): boolean {
   return (
     Boolean(live) && item.kind === 'assistant' && (Boolean(item.streaming) || String(item.text || '').trim() === '')
@@ -982,14 +977,15 @@ export function agentChatPlace(
     const other = rowTime(row);
     return !at || !other || minuteOf(other) === minuteOf(at);
   };
-  const waits = (row: TranscriptRowModel) => Boolean(rowItem(row)?.steer);
+  // Waiting or already taken in by the running turn: being read, it takes no time line off the bubble it stands under.
+  const sentMeanwhile = (row: TranscriptRowModel) => Boolean(rowItem(row)?.steer || rowItem(row)?.steered);
   const grouped = (hit: { sender: Sender; row: TranscriptRowModel } | null) =>
     (own.side === 'agent' || own.side === 'user') &&
     hit?.sender.side === own.side &&
     hit.sender.speaker === own.speaker &&
     Boolean(hit.sender.bot) === Boolean(own.bot) &&
     (hit.sender.source ?? '') === (own.source ?? '') &&
-    waits(hit.row) === waits(rows[index]) &&
+    sentMeanwhile(hit.row) === sentMeanwhile(rows[index]) &&
     together(hit.row);
   let newDay = false;
   if (at) {
@@ -997,5 +993,7 @@ export function agentChatPlace(
     for (let back = index - 1; back >= 0 && !previous; back -= 1) previous = rowTime(rows[back]);
     newDay = !previous || dayOf(previous) !== dayOf(at);
   }
-  return { ...own, first: newDay || !grouped(neighbour(-1)), last: !grouped(neighbour(1)), at, newDay };
+  const below = neighbour(1);
+  const next = below && grouped(below) ? String(below.row.key) : undefined;
+  return { ...own, first: newDay || !grouped(neighbour(-1)), last: next === undefined, next, at, newDay };
 }

@@ -16,6 +16,9 @@ const TO = [0, 0, 255];
 const rgb = ([r, g, b]) => `rgb(${r}, ${g}, ${b})`;
 /** The spinner's delay (18-surface-states.css): before it a switch shows no loading state. */
 const BOUND_MS = 400;
+/** The frames a switch may take past the one its last transcript read is answered in. The core answers by frames, and how
+ *  long those take is the machine's: how soon a session is shown is counted in them, never in ms. */
+const SLACK_FRAMES = 1;
 // A colour run smaller than this is anti-aliasing at a glyph's edge, not a row.
 const STRAY = 60;
 // The share of a region that may differ from its frame and still be that frame (a caret, a scrollbar's fade).
@@ -95,15 +98,14 @@ async function paintedSwitch(p, { from, to, act, at = {}, count = 40, held = tru
 }
 
 /** Every composited frame from the switch on shows one conversation as described above; a loading frame only past the
- *  spinner's delay (`loading`: it may show one at all). `settles`: the incoming one changes after it is shown (a dock
- *  band opening under it), so its frames are not compared with the one it rests at. */
-function assertPaintedOne(t, painted, label, { loading = false, settles = false } = {}) {
+ *  spinner's delay, which slow frames can take any switch past. `settles`: the incoming one changes after it is shown (a
+ *  dock band opening under it), so its frames are not compared with the one it rests at. */
+function assertPaintedOne(t, painted, label, { settles = false } = {}) {
   t.diagnostic(`${label}: ${painted.map((frame) => frame.label).join('; ')}`);
   for (const frame of painted) {
     assert.deepEqual(frame.problems, [], `${label}: the frame painted at ${frame.label}`);
     if (!settles) assert.equal(frame.unrested, false, `${label}: the frame painted at ${frame.label}`);
-    if (frame.shows === 'loading')
-      assert.ok(loading && frame.ms >= BOUND_MS - 20, `${label}: a loading frame at ${frame.label}`);
+    if (frame.shows === 'loading') assert.ok(frame.ms >= BOUND_MS - 20, `${label}: a loading frame at ${frame.label}`);
   }
 }
 
@@ -156,14 +158,14 @@ test('under a skin, a session read past the spinner’s delay: A as it was, then
     heldFor: BOUND_MS + 300,
   });
   assertDrawnOne(frames, 'B read late');
-  assertPaintedOne(t, painted, 'B read late', { loading: true });
+  assertPaintedOne(t, painted, 'B read late');
   assert.ok(
     painted.some((frame) => frame.shows === 'loading'),
     'past the delay the loading state is painted'
   );
 });
 
-test('a session whose tail does not fill the pane: A as it was until B is shown filling it, at rest, no loading frame', async (t) => {
+test('a session whose tail does not fill the pane: A as it was until B is shown filling it, at rest, in the frame after the page above is answered', async (t) => {
   const p = await docked(t);
   await p.act(() => {
     window.rig.core.seed('A', 30, { tools: 1 });
@@ -185,6 +187,7 @@ test('a session whose tail does not fill the pane: A as it was until B is shown 
   assertPaintedOne(t, painted, 'B filled from above');
   const seen = movesAfterShown(frames, 'B');
   assert.deepEqual(seen.moves, [], `B from the frame it is shown (${seen.shown})`);
+  assert.ok(seen.shown <= 12 + SLACK_FRAMES, `shown in frame ${seen.shown}, the page above answered in frame 12`);
 });
 
 // The dock's reads of the core (the session's changes, its Git state, its branch) are no part of the entry: the session
@@ -233,7 +236,7 @@ test('a cold session with rich rows, its dock reads answered well after its rows
     count: 60,
   });
   assertDrawnOne(frames, 'cold B');
-  assertPaintedOne(t, painted, 'cold B', { loading: true, settles: true });
+  assertPaintedOne(t, painted, 'cold B', { settles: true });
   const seen = endMovesAfterShown(frames, 'B');
   t.diagnostic(`cold B: shown in frame ${seen.shown}, its dock reads answered in frame ${ANSWER_FRAME}`);
   assert.ok(seen.shown > 0 && seen.shown < ANSWER_FRAME, `B does not wait for its dock reads (frame ${seen.shown})`);
@@ -318,6 +321,7 @@ test('a session opened cold at a record outside its tail: from the first frame i
     'the record is in view in the first frame'
   );
   assert.deepEqual(seen.moves, [], 'nothing of B moves once it is shown');
+  assert.ok(seen.shown <= 6 + SLACK_FRAMES, `shown in frame ${seen.shown}, the record's window answered in frame 6`);
 });
 
 test('a return to a kept session: shown at rest in the frame of the switch, with nothing of the other', async (t) => {
@@ -349,7 +353,6 @@ test('a return to a kept session: shown at rest in the frame of the switch, with
 // to frame 4 (12 files, or 243) is not waited for.
 const BASELINE = { warm: 1, cold: 1, read: 3, dock: 1, large: 1 };
 const ANSWERED = { cold: 1, read: 3, dock: 4, large: 4 };
-const SLACK_FRAMES = 1;
 test('switch latency: a kept session in the frame of the switch; a cold one within a frame of its last transcript read answering, its dock reads not waited for', async (t) => {
   const p = await docked(t);
   await p.act(() => {

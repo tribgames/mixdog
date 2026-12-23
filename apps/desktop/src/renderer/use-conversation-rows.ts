@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { deliveryUncertain, itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
 import { noteTurnRowsReveal, turnCardsRevealed, turnOf } from './conversation-turn-index';
 import type { TranscriptItem } from './desktop-types';
-import { isRoomTypingItem } from './agent-chat-place';
+import { useAgentChatSession } from './agent-chat-mode';
+import { agentReplyStands, agentReplyUnfinished, isRoomTypingItem } from './agent-chat-place';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { transcriptTurnKeys, turnKeysTakenOver } from './renderer-logic.mjs';
 import { isCompactionDivider, isTakenOverTurnEnd } from './transcript-primitives';
@@ -222,6 +223,7 @@ export function useTranscriptRows({
   optimisticActivityStartedAt: number;
   room?: boolean;
 }) {
+  const chat = useAgentChatSession(sessionKey);
   const failedTurns = useMemo(() => new Set(failedTurnKeys || []), [failedTurnKeys]);
   const turnKeys = Array.isArray(precomputedTurnKeys) ? (precomputedTurnKeys as string[]) : null;
   const matchedTurnKeys = turnKeys?.length === settledItems.length ? turnKeys : null;
@@ -265,9 +267,12 @@ export function useTranscriptRows({
   // show after it now instead of above it, and the rows do not change places when it settles. The feed names the row
   // the text began after, so any view of the turn, opened at its start or in its middle, places them alike. A text that
   // paints nothing yet has no row for them to follow.
+  // A chat's reply still being written is its typing bubble (the band) and no row of its own: whole, it arrives in the
+  // band's place, at the band's height, as a row that had stood there showing nothing could not.
+  const liveRowItem = chat && liveItem && agentReplyUnfinished(true, liveItem) ? null : liveItem;
   const callsFrom =
-    liveItem?.kind === 'assistant' && streamingTextPaints(String(liveItem.text || ''))
-      ? callsAfterLiveText(settledRowItems, liveItem.follows)
+    liveRowItem?.kind === 'assistant' && streamingTextPaints(String(liveRowItem.text || ''))
+      ? callsAfterLiveText(settledRowItems, liveRowItem.follows)
       : settledRowItems.length;
   const heldRowItems = useRef<{ from: readonly TranscriptItem[]; items: TranscriptItem[] } | null>(null);
   const rowItems = useMemo(() => {
@@ -464,7 +469,7 @@ export function useTranscriptRows({
       settled: settledProjection,
       pendingItems,
       steerItems,
-      liveItem,
+      liveItem: liveRowItem,
       callsAfterLive,
       afterLiveTurnKeys,
       thinking,
@@ -472,6 +477,7 @@ export function useTranscriptRows({
       opening,
       closing: closingRowStreaming,
       turnRunning: Boolean(busy),
+      bandTaken: chat ? agentReplyStands : undefined,
       prior: shownRows.current,
     });
     noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
@@ -487,9 +493,10 @@ export function useTranscriptRows({
     bandRoom,
     opening,
     closingRowStreaming,
-    liveItem,
+    liveRowItem,
     callsAfterLive,
     afterLiveTurnKeys,
+    chat,
     trailingTurnRunning,
     trailingCheckpointShown,
   ]);
