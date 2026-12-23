@@ -17,6 +17,10 @@ export const VIEW_WINDOW = { lastItems: 50 } as const;
 export const STRAY_FOLLOW_RELEASE_MS = 60_000;
 
 const APP_FEED = 'app';
+/** The pauses between a wake's questions, and how much of them a feed may take without moving: as long as a call may go unanswered. */
+const OWED_PAUSE_MS = 250;
+const OWED_PAUSE_MAX_MS = 4_000;
+const OWED_LOST_MS = 20_000;
 
 /** Opened once; or shut, which rejects what waits on it (its own rejection is never left unhandled). */
 function newGate() {
@@ -50,7 +54,7 @@ function threadGone(error: unknown): boolean {
 
 export type ViewClient = Pick<
   ProtocolClient<SessionFold>,
-  'resumeThread' | 'unsubscribeThread' | 'subscribeApp' | 'confirmFeeds' | 'status' | 'on'
+  'resumeThread' | 'unsubscribeThread' | 'subscribeApp' | 'confirmFeeds' | 'feedPosition' | 'arrivals' | 'status' | 'on'
 > & {
   readonly store: Pick<ProtocolClient<SessionFold>['store'], 'subscribe'>;
 };
@@ -135,6 +139,33 @@ function releaseStrays(
   };
 }
 
+/** The pause before a wake asks again for the feeds the core was ahead on (`behind`), or undefined once one of them counts as lost.
+ *  What was sent before a question is here before its answer, so the first is asked again at once; what the core has yet to send (the
+ *  snapshot of a thread that fell behind) is asked for after pauses that grow while none of it comes. */
+function owedPauses(client: Pick<ViewClient, 'feedPosition'>): (behind: readonly string[]) => number | undefined {
+  const feeds = new Map<string, { at: string; waited: number }>();
+  let pause: number | undefined;
+  return (behind) => {
+    let moved = false;
+    for (const id of behind) {
+      const position = client.feedPosition(id);
+      const at = `${position?.epoch} ${position?.seq}`;
+      const before = feeds.get(id);
+      if (before?.at !== at) {
+        moved = true;
+        feeds.set(id, { at, waited: 0 });
+        continue;
+      }
+      before.waited += pause ?? 0;
+      // Only a scoped feed's (`<kind>:<key>`) output is ever dropped on the way.
+      if (before.waited >= (id.includes(':') ? OWED_PAUSE_MS : OWED_LOST_MS)) return undefined;
+    }
+    if (pause === undefined) pause = 0;
+    else pause = moved || pause === 0 ? OWED_PAUSE_MS : Math.min(pause * 2, OWED_PAUSE_MAX_MS);
+    return pause;
+  };
+}
+
 export function createViewManager(
   client: ViewClient,
   options: {
@@ -172,6 +203,8 @@ export function createViewManager(
   // A connection is live for the view once its sync is open, not merely once the client is ready (the first sync opens a turn later).
   let opened = false;
   let stopped = false;
+  // A wake's check ends with the next one's start.
+  let wakes = 0;
   const live = (): boolean => opened;
   const readyWaiters = new Set<() => void>();
   const target = (): Set<string> => new Set([...wanted, ...restored].filter((id) => !gone.has(id)));
@@ -266,7 +299,11 @@ export function createViewManager(
     clearTimeout: (handle: number) => clearTimeout(handle as unknown as ReturnType<typeof setTimeout>),
   };
   // The sync request is a call like any other: its deadline starts when it is sent, and an overdue one probes the connection before it times out.
-  const underDeadline = <T>(run: (c: ViewClient, signal: AbortSignal) => Promise<T>): Promise<T> =>
+  // With `arrivals`, one that is overdue while they still rise waits another deadline.
+  const underDeadline = <T>(
+    run: (c: ViewClient, signal: AbortSignal) => Promise<T>,
+    arrivals?: () => number
+  ): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const id = ++syncId;
       inFlight.set(id, true);
@@ -276,7 +313,18 @@ export function createViewManager(
         ended.abort(error);
         reject(error);
       };
-      const watch = armCallWatch(inFlight, id, failed, options.probe, options.silentSince, timers);
+      let seen = arrivals?.();
+      const overdue = (error: Error): void => {
+        const now = arrivals?.();
+        if (now === seen) {
+          failed(error);
+          return;
+        }
+        seen = now;
+        inFlight.set(id, true);
+        watch.progressed();
+      };
+      const watch = armCallWatch(inFlight, id, overdue, options.probe, options.silentSince, timers);
       // This sync's own claim, carried by its own frames (the first one it writes): a reconnect between the claim and the write cannot hand the
       // frame to another sync.
       const own = scopeClient(
@@ -407,20 +455,42 @@ export function createViewManager(
       if (!live() && connection === 0 && client.status.state === 'ready') await connected();
       if (!live()) return true;
       const mine = connection;
+      const turn = ++wakes;
+      const over = (): boolean => mine !== connection || turn !== wakes || stopped;
+      const pauseFor = owedPauses(client);
+      // The first answer showed these subscribed; the page may let one go before the next.
+      let expected = expectedFeeds;
       try {
         await sync.ready();
-        if (mine !== connection) return true;
-        // Under the watch of the sync it checks: an unanswered check fails as that watch does, which recovers the leg.
-        const confirmed = await underDeadline((c, signal) =>
-          c.confirmFeeds([APP_FEED, ...open, ...expectedFeeds], (id) => {
-            if (!signal.aborted && mine === connection && !stopped) folded?.(id);
-          })
-        );
-        if (mine !== connection) return true;
-        if (confirmed) onConfirmed?.();
-        return confirmed;
+        while (!over()) {
+          let behind: readonly string[] = [];
+          // Under the watch of the sync it checks, for as long as the core sends: the answer comes behind all that is on its way.
+          const confirmed = await underDeadline(
+            (c, signal) =>
+              c.confirmFeeds(
+                [APP_FEED, ...open, ...expected],
+                (id) => {
+                  if (!signal.aborted && !over()) folded?.(id);
+                },
+                (ids) => {
+                  behind = ids;
+                }
+              ),
+            () => client.arrivals()
+          );
+          if (over()) break;
+          if (confirmed) {
+            onConfirmed?.();
+            return true;
+          }
+          const pause = behind.length > 0 ? pauseFor(behind) : undefined;
+          if (pause === undefined) return false;
+          expected = [];
+          if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+        }
+        return true;
       } catch (error) {
-        if (mine !== connection) return true;
+        if (over()) return true;
         throw error;
       }
     },

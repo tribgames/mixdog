@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { connect } from '../src/client.ts';
 import { type MockConn, MockNetwork } from '../src/mock.ts';
-import type { ConnectOptions } from '../src/api.ts';
+import type { ConnectOptions, TransportSink } from '../src/api.ts';
 
 const options = JSON.parse(readFileSync(new URL('../conformance/options.json', import.meta.url), 'utf8'));
 const INTERVAL = 10_000;
@@ -160,6 +160,59 @@ test('progress during the window clears the suspicion; a reply to the probe is p
   assert.equal(conn.clientClose, undefined);
   await client.close();
 });
+
+/** How a transport hands over a message: as a frame, or, over authenticated records, each one reported as it opens, the one that
+ *  completes the message too. */
+const HANDED: Record<string, (conn: MockConn, value: unknown) => void> = {
+  frames: (conn, value) => conn.serverSend(value),
+  records: (conn, value) => {
+    conn.serverProgress();
+    (conn as unknown as { sink: TransportSink }).sink.message?.(value);
+  },
+};
+for (const [transport, hand] of Object.entries(HANDED))
+  test(`arrivals move with what the core sends, a part of a message too, and not with the answers to the link's own checks: ${transport}`, async () => {
+    const r = rig();
+    const conn = await r.handshake();
+    const client = await r.connecting;
+    const pending = read(client);
+    const request = JSON.parse(await conn.nextSent());
+    let seen = client.arrivals();
+    const moved = (what: string): void => {
+      const now = client.arrivals();
+      assert.notEqual(now, seen, what);
+      seen = now;
+    };
+    // The link is asked again and again only while more than one request waits.
+    read(client).catch(() => undefined);
+    const probed = async (): Promise<number> => {
+      const before = probes(conn).length;
+      for (let passed = 0; probes(conn).length === before && passed < INTERVAL * 2; passed += 1_000)
+        await r.timers.advance(1_000);
+      assert.equal(probes(conn).length, before + 1, 'a quiet link with requests out is asked');
+      return probes(conn).at(-1)!.id;
+    };
+    for (const answer of [{ result: {} }, { error: { code: -32000, message: 'no thread' } }, { result: {} }]) {
+      hand(conn, { id: await probed(), ...answer });
+      assert.equal(client.arrivals(), seen);
+      await settle();
+      assert.equal(client.arrivals(), seen);
+    }
+    for (const part of [1, 2, 3]) {
+      conn.serverProgress();
+      moved(`part ${part}`);
+    }
+    hand(conn, { id: request.id, result: { thread: { id: 't1' } } });
+    await pending;
+    moved('the whole message');
+
+    // A check the link's end left unanswered brought nothing either.
+    await probed();
+    conn.serverClose(1006);
+    await settle();
+    assert.equal(client.arrivals(), seen);
+    await client.close();
+  });
 
 test('a connection that is quiet with nothing pending is never probed', async () => {
   const r = rig();

@@ -524,8 +524,11 @@ class Engine implements ProtocolClient<Json> {
   /** Requests retired past their caller's deadline, still owed an answer on this connection, with their class. */
   private readonly retired = new Map<RequestId, RequestClass | undefined>();
   private generation = 0;
-  /** How many pending requests are the health machine's own probes. */
-  private probesOut = 0;
+  /** The pending requests that are the health machine's own probes. */
+  private readonly probing = new Set<RequestId>();
+  /** What `arrivals` tells. `recorded`: a record was counted since the last message, which makes it the next one's own. */
+  private arrived = 0;
+  private recorded = false;
   private readonly listeners = new Set<(e: ClientEvent) => void>();
   private readonly subs = new Map<string, ResumeWindow>();
   /** A refused restore can drop the subscription without dropping the reader's requested window. */
@@ -620,7 +623,7 @@ class Engine implements ProtocolClient<Json> {
     this.health = new LinkHealth(
       {
         ready: () => this.status.state === 'ready' && this.writer !== null,
-        pending: () => this.pending.size - this.probesOut,
+        pending: () => this.pending.size - this.probing.size,
         connection: () => this.connSeq,
         probe: (sent) => this.probe(sent),
         // The transport's own receive chain: authentication and assembly already accepted.
@@ -780,7 +783,10 @@ class Engine implements ProtocolClient<Json> {
         this.arrive(conn, value);
       },
       progress: () => {
-        if (conn === this.connSeq) this.health.progress();
+        if (conn !== this.connSeq) return;
+        this.arrived++;
+        this.recorded = true;
+        this.health.progress();
       },
       closed: (code, reason) => {
         if (conn !== this.connSeq) return;
@@ -1274,10 +1280,11 @@ class Engine implements ProtocolClient<Json> {
 
   /** The question the core answers at once: any answer, an error included, is progress from it. */
   private probe(sent: SentClaim): void {
-    this.probesOut++;
+    const id = this.nextRequestId;
+    this.probing.add(id);
     this.rpc('thread/unsubscribe', { threadId: 'link-check' } as unknown as Json, 'C0', undefined, sent)
       .catch(() => {})
-      .finally(() => this.probesOut--);
+      .finally(() => this.probing.delete(id));
   }
 
   private readonly health: LinkHealth;
@@ -1288,11 +1295,17 @@ class Engine implements ProtocolClient<Json> {
   checkLink(): Promise<boolean> {
     return this.health.check();
   }
+  arrivals(): number {
+    return this.arrived;
+  }
 
   /** A frame from the transport. It is handled at once while the turn's budget lasts; after that it waits, in arrival order, for
    *  a later turn, as a fold does: a socket read that delivers many frames cannot hold the thread for all of them. */
   private arrive(conn: number, text: unknown): void {
     this.health.progress();
+    // Its own record counts only with the message, which `onFrame` can tell from a probe's answer.
+    if (this.recorded) this.arrived--;
+    this.recorded = false;
     // The frame that opens a turn is its first unit, which every turn runs whatever the budget.
     const opens = this.turnOpen === 0;
     this.openTurn();
@@ -1351,6 +1364,8 @@ class Engine implements ProtocolClient<Json> {
       this.violation(1007, 'frame is not an object');
       return;
     }
+    // By two: over the record `arrive` took back, or a look before the message and one after it would see the same number.
+    if (typeof m.method === 'string' || !this.probing.has(m.id as RequestId)) this.arrived += 2;
     if (typeof m.method === 'string') {
       if ('id' in m) {
         this.onServerRequest({
@@ -2329,7 +2344,11 @@ class Engine implements ProtocolClient<Json> {
       this.unsubscribed.delete(onLeft);
     }
   }
-  async confirmFeeds(feedIds: readonly string[], folded?: (threadId: string) => void): Promise<boolean> {
+  async confirmFeeds(
+    feedIds: readonly string[],
+    folded?: (threadId: string) => void,
+    behind?: (feedIds: readonly string[]) => void
+  ): Promise<boolean> {
     const generation = this.generation;
     // Capture the prefix at the reply's place in the inbox. A received position precedes blob reads,
     // and a positioned window can have several folds at that same position.
@@ -2338,7 +2357,8 @@ class Engine implements ProtocolClient<Json> {
       if (this.terminal) throw fail(this.terminal);
       return generation === this.generation;
     };
-    let confirmed = false;
+    let answered = false;
+    const late: string[] = [];
     const confirm = (reply: Json): void => {
       const { feedIds: active, positions } = reply as unknown as FeedHeadsResponse;
       if (!active || active.length !== positions.length) return;
@@ -2346,15 +2366,17 @@ class Engine implements ProtocolClient<Json> {
       if (!feedIds.every((id) => live.has(id))) return;
       for (const [i, head] of positions.entries()) {
         const id = active[i];
-        if (id === undefined) return;
+        if (id === undefined || !head) return;
         const received = this.recv.get(id);
-        if (!head || this.awaitingSnapshot.has(id) || received?.epoch !== head.epoch || received.seq < head.seq) return;
+        const owed = this.awaitingSnapshot.has(id) || (received?.epoch === head.epoch && received.seq < head.seq);
+        if (owed && behind) late.push(id);
+        else if (owed || received?.epoch !== head.epoch) return;
       }
-      confirmed = true;
+      answered = true;
       if (!folded) return;
       const listeners = new Set([folded]);
       for (const id of active) {
-        if (!this.subs.has(id)) continue;
+        if (!this.subs.has(id) || late.includes(id)) continue;
         const token = this.subToken.get(id);
         // Release this thread after the prefix (including approval resolutions), before any later
         // live fold, independently of a slow blob on another thread.
@@ -2370,15 +2392,22 @@ class Engine implements ProtocolClient<Json> {
         const left = new Promise<boolean>((resolve) => (leave = () => resolve(true)));
         const done = Promise.race([prefix, left]);
         this.orderApproval(id, done);
-        this.feedChains.set(id, done.then(() => undefined));
+        this.feedChains.set(
+          id,
+          done.then(() => undefined)
+        );
         folds.set(id, { done, leave });
       }
     };
     await this.bounded('feed/heads', undefined, null, (limit) =>
       this.run('feed/heads', {}, INTERNAL, confirm, true, undefined, limit)
     );
-    if (!current() || !confirmed) return false;
-    if (!folds.size) return true;
+    const verdict = (whole: boolean): boolean => {
+      if (whole && late.length > 0) behind?.(late);
+      return whole && late.length === 0;
+    };
+    if (!current() || !answered) return false;
+    if (!folds.size) return verdict(true);
     // A removed subscription's pending read may never be answered.
     const leave = (id: string): void => folds.get(id)?.leave();
     this.unsubscribed.add(leave);
@@ -2391,7 +2420,7 @@ class Engine implements ProtocolClient<Json> {
     try {
       for (const id of folds.keys()) if (!this.subs.has(id)) leave(id);
       const results = await Promise.all([...folds.values()].map((fold) => fold.done));
-      return current() && results.every(Boolean);
+      return verdict(current() && results.every(Boolean));
     } finally {
       this.unsubscribed.delete(leave);
       off();

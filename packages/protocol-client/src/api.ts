@@ -419,8 +419,15 @@ export interface ProtocolClient<S = Json> {
   threadSubscription(threadId: string): ThreadSubscription;
   /** Checks every live subscription owned by this connection, including that it still has the expected view feeds.
    *  With `folded`, a successful check also waits for each followed thread's folds through the ordered reply. It calls
-   *  `folded` at that boundary, before the thread's next live fold; dropped subscriptions are not awaited or called. */
-  confirmFeeds(feedIds: readonly string[], folded?: (threadId: string) => void): Promise<boolean>;
+   *  `folded` at that boundary, before the thread's next live fold; dropped subscriptions are not awaited or called.
+   *  With `behind`, a feed the core is ahead on, whose frames or snapshot the reply may have passed, is told apart from one that
+   *  is lost: when nothing is lost, `behind` is called with those feeds before the check resolves false, and `folded` for the
+   *  threads that owe nothing. Asking again once they arrived is what confirms them. */
+  confirmFeeds(
+    feedIds: readonly string[],
+    folded?: (threadId: string) => void,
+    behind?: (feedIds: readonly string[]) => void
+  ): Promise<boolean>;
   /** `thread/unsubscribe`; drops the folded thread. Never stops work (X10). */
   unsubscribeThread(threadId: string, options?: Pick<CallOptions, 'sent'>): Promise<void>;
   /** `app/subscribe`, restored on reconnect with `resumeFrom`. */
@@ -456,6 +463,9 @@ export interface ProtocolClient<S = Json> {
   /** Whether the core sends any frame within `timeoutMs` of the check (it is asked a question it answers at once). None drops the link and the ladder opens a new one (a link that
    * died unseen, as after a machine's sleep). False when no connection was ready to ask. */
   checkLink(): Promise<boolean>;
+  /** A number that moves when anything new came from the core, a part of a message still arriving included, but not for an answer to
+   *  the link's own checks: the same number twice means nothing came in between. */
+  arrivals(): number;
   /** Closes the socket with 1000 and stops the ladder. Pending calls reject `clientClosed`. Idempotent. */
   close(): Promise<void>;
 }

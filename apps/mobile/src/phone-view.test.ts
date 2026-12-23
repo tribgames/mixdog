@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test, { mock } from 'node:test';
-import type { ClientEvent, ConnectionStatus, StoreChange } from '../../../packages/protocol-client/src/index.ts';
+import {
+  connect,
+  MockNetwork,
+  type ClientEvent,
+  type ConnectionStatus,
+  type StoreChange,
+  type TransportSink,
+} from '../../../packages/protocol-client/src/index.ts';
 import { createViewManager, STRAY_FOLLOW_RELEASE_MS, type ViewClient } from './phone-view.ts';
 import { createLaneFeeds, type LaneClient } from './phone-lanes.ts';
 
@@ -34,6 +42,7 @@ function rig(hold = false, restored: string[] = []) {
       asked.confirms++;
       return asked.answer;
     },
+    arrivals: () => 0,
     subscribeApp: async () => void calls.push('app'),
     resumeThread: async (id: string) => {
       calls.push(`resume:${id}`);
@@ -302,6 +311,246 @@ test('a wake check the core never answers fails as its watch does', async () => 
     mock.timers.reset();
     manager.stop();
   }
+});
+
+type Confirm = ViewClient['confirmFeeds'];
+/** The rig's client as a wake asks it: `answer` gives each question's answer, with the feeds still owed. */
+function owing(client: ViewClient, answer: (n: number, feeds: readonly string[]) => string[] | boolean) {
+  const at = new Map<string, number>();
+  const asked: Array<{ feeds: readonly string[] }> = [];
+  const wake = client as unknown as { confirmFeeds: Confirm; feedPosition(id: string): unknown; arrivals(): number };
+  wake.feedPosition = (id) => ({ epoch: 'e', seq: at.get(id) ?? 0 });
+  wake.arrivals = () => 0;
+  wake.confirmFeeds = async (feeds, _folded, behind) => {
+    asked.push({ feeds });
+    const owed = answer(asked.length, feeds);
+    if (typeof owed === 'boolean') return owed;
+    behind?.(owed);
+    return false;
+  };
+  return { at, asked };
+}
+/** Lets `ms` pass in steps of 250 ms and returns when, from the start, each question was asked. */
+async function askedAt(asked: readonly unknown[], ms: number): Promise<number[]> {
+  const times: number[] = [];
+  for (let passed = 0; passed <= ms; passed += 250) {
+    if (passed > 0) mock.timers.tick(250);
+    await tick();
+    while (times.length < asked.length) times.push(passed);
+  }
+  return times;
+}
+
+test('a wake whose answer comes behind a long backlog waits as long as the core sends, and no longer', async (t) => {
+  const { client, manager } = rig();
+  t.after(() => manager.stop());
+  await manager.synced();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  let arrived = 0;
+  Object.assign(client, { confirmFeeds: () => new Promise<boolean>(() => undefined), arrivals: () => arrived });
+  let outcome = 'waiting';
+  void manager.wake().then(
+    () => (outcome = 'answered'),
+    (error: Error) => (outcome = error.message)
+  );
+  await tick();
+  for (let passed = 0; passed < 200; passed += 25) {
+    arrived += 1;
+    mock.timers.tick(20_000);
+    mock.timers.tick(5_000);
+    await tick();
+    assert.equal(outcome, 'waiting', `${passed + 25} s, and data still came`);
+  }
+  mock.timers.tick(20_000);
+  mock.timers.tick(5_000);
+  await tick();
+  assert.equal(outcome, 'mixdog remote call timed out.', '25 s without anything');
+});
+
+const conformance = JSON.parse(
+  readFileSync(new URL('../../../packages/protocol-client/conformance/options.json', import.meta.url), 'utf8')
+);
+/** The view over the whole client and the record transport, which reports each record as it opens, the one that completes a message too.
+ *  `core` gives each call's result; undefined leaves it unanswered. */
+async function recordRig(t: test.TestContext, core: (method: string) => unknown) {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.after(() => mock.timers.reset());
+  const net = new MockNetwork();
+  const connecting = connect({
+    target: { id: 'pc' },
+    connector: net,
+    clientInfo: conformance.clientInfo,
+    capabilities: conformance.capabilities,
+    clock: { sleep: () => Promise.resolve() },
+    random: () => 0,
+  });
+  const conn = await net.accept();
+  const send = (value: unknown): void => {
+    conn.serverProgress();
+    (conn as unknown as { sink: TransportSink }).sink.message?.(value);
+  };
+  const asked: string[] = [];
+  /** All that can happen at this moment of the clock. */
+  const turn = async (): Promise<void> => {
+    for (let quiet = 0; quiet < 5; quiet += 1) {
+      await tick();
+      for (const text of conn.sent.splice(0)) {
+        const { id, method, params } = JSON.parse(text);
+        if (id === undefined) continue;
+        quiet = 0;
+        asked.push(method);
+        const result = core(method);
+        if (result === undefined) continue;
+        send({ id, result });
+        const feed = method === 'app/subscribe' ? 'app' : method === 'thread/resume' ? params.threadId : undefined;
+        if (feed)
+          send({
+            method: feed === 'app' ? 'app/snapshot' : 'thread/snapshot',
+            params: feed === 'app' ? { sections: [] } : {},
+            feed: { id: feed, epoch: 'e', seq: 0 },
+          });
+      }
+    }
+  };
+  const pass = async (ms: number, done: () => boolean): Promise<number> => {
+    let passed = 0;
+    for (; passed < ms && !done(); passed += 250) {
+      mock.timers.tick(250);
+      await turn();
+    }
+    return passed;
+  };
+  await turn();
+  const client = await connecting;
+  const manager = createViewManager(client as unknown as ViewClient, {
+    restored: [],
+    wanted: ['t1'],
+    onSynced: () => undefined,
+    syncing: () => undefined,
+    error: () => undefined,
+    recycle: () => undefined,
+    probe: () => undefined,
+    silentSince: () => false,
+  });
+  t.after(async () => {
+    manager.stop();
+    await client.close();
+  });
+  let synced = false;
+  void manager.synced().then(() => {
+    synced = true;
+  });
+  await pass(5_000, () => synced);
+  assert.ok(synced);
+  return { client, manager, send, asked, pass };
+}
+
+for (const [owed, heads, bound] of [
+  ['answer to its question', undefined, 25_000],
+  // The answer is the last thing that comes: the first look finds it, the second nothing since.
+  [
+    'stored text of a fold',
+    {
+      feedIds: ['app', 't1'],
+      positions: [
+        { epoch: 'e', seq: 0 },
+        { epoch: 'e', seq: 1 },
+      ],
+    },
+    50_000,
+  ],
+] as const) {
+  test(`a wake whose ${owed} never comes ends in time, though the core answers every check of the link`, async (t) => {
+    const { client, manager, send, asked, pass } = await recordRig(t, (method) => {
+      if (method === 'initialize') return conformance.initializeResult;
+      if (method === 'feed/heads') return heads;
+      if (method === 'blob/read' || method === 'thread/read') return undefined;
+      return { subscription: { id: `s-${method}`, mode: 'snapshot', epoch: 'e', startSeq: 1, liveSeq: 1 } };
+    });
+    if (heads)
+      send({
+        method: 'thread/name/updated',
+        params: { threadId: 't1', title: { blob: { digest: 'd1', bytes: 4, mediaType: 'text/plain' } } },
+        feed: { id: 't1', epoch: 'e', seq: 1 },
+      });
+    // Another call waits too, so the link is asked again and again.
+    void client.call('thread/read', { threadId: 't2' } as never).catch(() => undefined);
+    let outcome = 'waiting';
+    void manager.wake().then(
+      (whole) => (outcome = `answered ${whole}`),
+      (error: Error) => (outcome = error.message)
+    );
+    await tick();
+    const took = await pass(200_000, () => outcome !== 'waiting');
+    assert.deepEqual([outcome, took], ['mixdog remote call timed out.', bound]);
+    assert.ok(asked.includes('thread/unsubscribe'), 'the link was checked');
+    assert.equal(asked.filter((method) => method === 'blob/read').length, heads ? 1 : 0);
+  });
+}
+
+test('what a wake is still owed is asked for at once, then after growing pauses, and counts as lost after 24 s without any of it', async (t) => {
+  const { client, manager } = rig();
+  t.after(() => manager.stop());
+  await manager.synced();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { at, asked } = owing(client, () => ['t1']);
+  const woke = manager.wake();
+  const still = [0, 0, 250, 750, 1_750, 3_750, 7_750, 11_750, 15_750, 19_750, 23_750];
+  assert.deepEqual(await askedAt(asked, 40_000), still);
+  assert.equal(await woke, false);
+
+  // Each move of it starts the count again.
+  asked.length = 0;
+  at.set('t1', 1);
+  const again = manager.wake();
+  assert.deepEqual(await askedAt(asked, 19_750), still.slice(0, -1));
+  at.set('t1', 2);
+  await askedAt(asked, 23_750);
+  assert.equal(await settled(again), 'shut', 'the snapshot moved it on');
+  await askedAt(asked, 40_000);
+  assert.equal(await again, false);
+});
+
+test('a terminal that lost its last output ends the wait at the third answer, whatever a conversation streams meanwhile', async (t) => {
+  const { client, manager } = rig();
+  t.after(() => manager.stop());
+  await manager.synced();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { at, asked } = owing(client, (n) => {
+    at.set('t1', n);
+    return ['t1', 'process:relay'];
+  });
+  const woke = manager.wake(['process:relay']);
+  assert.deepEqual(await askedAt(asked, 5_000), [0, 0, 250]);
+  assert.equal(await woke, false);
+});
+
+test('a wake that a later one replaced asks no more, and a terminal the page let go meanwhile is not missed', async (t) => {
+  const { client, manager } = rig();
+  t.after(() => manager.stop());
+  await manager.synced();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  let owed = true;
+  const { asked } = owing(client, (n, feeds) => {
+    if (n > 1 && feeds.includes('process:relay')) return false;
+    return owed ? ['t1'] : true;
+  });
+  const confirmed: string[] = [];
+  const first = manager.wake(['process:relay'], () => confirmed.push('first'));
+  await askedAt(asked, 1_000);
+  const before = asked.length;
+  assert.equal(before, 4);
+  const second = manager.wake([], () => confirmed.push('second'));
+  await askedAt(asked, 250);
+  assert.equal(await settled(first), 'shut', 'its pause runs');
+  owed = false;
+  await askedAt(asked, 5_000);
+  assert.deepEqual([await first, await second, confirmed], [true, true, ['second']]);
+  assert.equal(asked.length, before + 4, 'the second alone asked on');
 });
 
 test('subscription events never open the gate: only the machine finishing a sync does', async () => {

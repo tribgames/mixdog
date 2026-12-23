@@ -1315,6 +1315,22 @@ the PC's 30 ms saved per 2 MiB stands either way.
      the records it kept, and until its candidates are complete or the path is
      open it keeps at most `SIGNALING_WINDOW_BYTES` unacknowledged on the
      relay, so a late candidate does not wait behind a backlog.
+   - **What is still owed.** Back in front, the phone asks the core where its
+     feeds stand (`feed/heads`) and keeps the session once it has them all
+     (`phone-view.ts` `wake`, `client.ts` `confirmFeeds`). The answer's place
+     among what arrives decides: what came before it counts. A feed that is
+     gone, or at another epoch than the core's, is lost, and the session is
+     given up. One the core is only ahead on is still owed (the answer may
+     pass the snapshot of a thread that fell behind): the phone asks again, at
+     once and then after pauses of 250 ms doubling to 4 s, while the threads
+     that owe nothing already show. An owed feed counts as lost once it did
+     not move for 20 s of such pauses, and a scoped one (a terminal's output,
+     which alone may be dropped) after the first pause. A question fails
+     once 25 s pass (the 20 s a call has, and 5 s) in which nothing new came
+     from the core, so a backlog may take as long as its line needs. A dead
+     link is therefore given up at most 50 s after the last thing it brought,
+     plus the pause it died in; on the relay leg, whose silence is watched as
+     below, that is the leg's allowance and 2.5 s, plus the pause.
    - **Keys and sequences.** No key is derived, used again or restarted. The
      record sequences and the control lanes' high-water marks go on from where
      they were, so no nonce repeats. The resume key only makes the two proofs.
@@ -1384,11 +1400,6 @@ the PC's 30 ms saved per 2 MiB stands either way.
      way the pair reconnects exactly as before.
 
 **Fallback order:** direct → TURN (reported as `turn`/relayed) → relay carrier.
-
-## 6. Rollout
-
-1. **Relay.** No protocol change; it must never drop transport frames.
-2. **Phone page.** `helloFields` and `confirmHandshake` are wired. The phone has
 TURN is not final: while the selected pair is a relayed one, the PC checks the
 direct pairs and moves to the first that answers, on the same DTLS transport,
 without an offer and without a new allocation (the log names it
@@ -1400,6 +1411,11 @@ network change) starts the checks again, and each check of the phone's own on
 the pair is answered with one of the PC's, at most one a second. The
 PC takes at most 32 candidates of one connection and ignores the rest
 (`native/core/vendor/rtc-ice/MIXDOG.md`).
+
+## 6. Rollout
+
+1. **Relay.** No protocol change; it must never drop transport frames.
+2. **Phone page.** `helloFields` and `confirmHandshake` are wired. The phone has
    no switch of its own: it opts in (`remoteTransportOptIn`,
    `renderer/remote-transport-peer.ts`) only when the challenge it received
    offers `transportWebrtc` with `binaryFrames` and the page has

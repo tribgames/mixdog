@@ -244,8 +244,9 @@ test('back after the PC let its session go, on a leg that dies under the restore
 
 const FAST_BYTES_PER_SECOND = 1_000_000;
 
-/** A page connected over legs that are paced lines, with the app's router in front of it; its clock moves only by `pass`. */
-async function pacedPage(t: test.TestContext) {
+/** A page connected over legs that are paced lines, with the app's router in front of it; its clock moves only by `pass`. `core` may
+ *  answer a call in place of `answersOf`. */
+async function pacedPage(t: test.TestContext, core: (asked: Asked) => unknown[] | undefined = () => undefined) {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
   const { createProtocolRouter } = await import('../../desktop/src/renderer/remote-shim-protocol.ts');
@@ -263,9 +264,10 @@ async function pacedPage(t: test.TestContext) {
     while (answered < far.delivered.length) {
       const asked = far.delivered[answered++] as Asked & { params?: { threadId?: string } };
       const frames =
-        asked.method === 'thread/read'
+        core(asked) ??
+        (asked.method === 'thread/read'
           ? [{ id: asked.id, result: { text: randomBytes(150_000).toString('base64') } }]
-          : answersOf(asked, 20, asked.params?.threadId);
+          : answersOf(asked, 20, asked.params?.threadId));
       for (const frame of frames) await far.send(far.leg(), frame);
     }
     await turn();
@@ -335,6 +337,7 @@ async function pacedPage(t: test.TestContext) {
   await pass(10_000, () => connection() === 'connected');
   assert.equal(connection(), 'connected');
   return {
+    boot,
     far,
     sockets,
     pass,
@@ -388,4 +391,79 @@ test('two legs that die in a row under one call end neither the session nor the 
   page.far.lose(page.sockets.at(-1)!);
   await page.pass(60_000, () => page.waiting() === 0);
   page.allAnswered(3);
+});
+
+/** The page left with `t1` at 20 and is back while the core is at 30, over a line that takes 2 s per frame. `core` gives what the core
+ *  writes when the page asks for the heads the `nth` time, out of its answer and what `t1` missed. */
+async function backBehind(
+  t: test.TestContext,
+  core: (nth: number, answer: unknown, missed: unknown) => unknown[]
+): Promise<Awaited<ReturnType<typeof pacedPage>> & { seq(): number | undefined; asked(method: string): number }> {
+  let questions = 0;
+  const missed = {
+    method: 'thread/snapshot',
+    params: {
+      thread: { ...row('t1'), preview: randomBytes(REMOTE_TRANSPORT_MAX_MESSAGE_BYTES * 20).toString('base64') },
+      items: [],
+      state: { title: 'T' },
+    },
+    feed: { id: 't1', epoch: 'e1', seq: 30 },
+  };
+  const back = await pacedPage(t, ({ id, method }) => {
+    if (method !== 'feed/heads') return undefined;
+    const positions = [
+      { epoch: 'e1', seq: 0 },
+      { epoch: 'e1', seq: 30 },
+    ];
+    return core(++questions, { id, result: { feedIds: ['app', 't1'], positions } }, missed);
+  });
+  page.navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14) MixdogApp/1.5.8' };
+  doc.visibilityState = 'hidden';
+  emit(documentListeners, 'visibilitychange');
+  await back.pass(5_000, () => back.sockets[0]!.closes.length > 0);
+  assert.deepEqual(back.sockets[0]!.closes, [[1000, 'background']]);
+  await back.pass(60_000);
+  assert.equal(questions, 0);
+  back.line(REMOTE_TRANSPORT_MAX_MESSAGE_BYTES / 2);
+  doc.visibilityState = 'visible';
+  emit(documentListeners, 'visibilitychange');
+  return {
+    ...back,
+    seq: () => back.boot.client()!.store.thread('t1')?.feed.seq,
+    asked: (method) => (back.far.delivered as Asked[]).filter((call) => call.method === method).length,
+  };
+}
+
+for (const [order, first] of [
+  ['behind the answer', (answer: unknown, missed: unknown) => [answer, missed]],
+  ['ahead of it', (answer: unknown, missed: unknown) => [missed, answer]],
+] as const) {
+  test(`back while what it missed is still on its way, ${order}: the session is kept for as long as that takes`, async (t) => {
+    const back = await backBehind(t, (nth, answer, missed) => (nth === 1 ? first(answer, missed) : [answer]));
+    const took = await back.pass(120_000, () => back.seq() === 30);
+    assert.ok(took > 30_000 && took < 60_000, `the conversation came after ${took} ms`);
+    await back.pass(30_000);
+    assert.deepEqual(back.sockets[1]!.closes, []);
+    assert.equal(back.sockets.length, 2);
+    assert.equal(connection(), 'connected');
+    assert.deepEqual(['initialize', 'app/subscribe', 'thread/resume'].map(back.asked), [1, 1, 1], 'one session');
+    await back.boot.synced();
+  });
+}
+
+test('back on a leg that dies right after the answer that said what is owed: it is replaced within seconds, and the session kept', async (t) => {
+  const back = await backBehind(t, (nth, answer, missed) => {
+    // Nothing the core writes from the second question on, nor what is still on the line, reaches the page.
+    if (nth === 2) back.far.lose(back.sockets[1]!);
+    return nth === 1 ? [answer, missed] : [answer];
+  });
+  await back.pass(10_000, () => back.asked('feed/heads') === 2);
+  const noticed = await back.pass(60_000, () => back.sockets.length === 3);
+  assert.ok(noticed <= 8_000, `the dead leg was replaced after ${noticed} ms`);
+  assert.deepEqual(back.sockets[1]!.closes, [[4000, 'wake probe unanswered']]);
+  await back.pass(120_000, () => back.seq() === 30);
+  await back.pass(30_000);
+  assert.deepEqual([back.seq(), back.sockets.length, back.sockets[2]!.closes], [30, 3, []]);
+  assert.equal(connection(), 'connected');
+  assert.deepEqual(['initialize', 'app/subscribe', 'thread/resume'].map(back.asked), [1, 1, 1], 'one session');
 });

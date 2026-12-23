@@ -879,6 +879,123 @@ test('a thread that missed its final update and then went quiet is not confirmed
   await client.close();
 });
 
+/** A wake that tells what is behind from what is lost: its answer, what it released and what it said is owed. */
+function wakeOf(client: Awaited<ReturnType<typeof attachedFeeds>>['client'], feeds: string[]) {
+  const events: string[] = [];
+  const behind: string[][] = [];
+  const ask = () =>
+    client.confirmFeeds(
+      feeds,
+      (id) =>
+        events.push(`${id}@${client.store.thread(id)?.feed.seq} [${client.pendingServerRequests().map((r) => r.id)}]`),
+      (ids) => behind.push([...ids])
+    );
+  return { events, behind, ask };
+}
+
+test('a thread the core is ahead on is behind, not lost: the others are released, and it is once asked again, before all that came after', async (t) => {
+  const { conn, client } = await attachedFeeds();
+  t.after(() => client.close());
+  const side = client.resumeThread('t2', { lastItems: 50 });
+  conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot', 'other'));
+  await side;
+  conn.serverSend({ method: 'thread/snapshot', params: {}, feed: { id: 't2', epoch: 'other', seq: 0 } });
+  conn.serverSend({
+    id: 'a',
+    method: 'item/tool/requestApproval',
+    params: { threadId: 't2', surfaceThreadId: 't2' },
+  });
+  await tick();
+  const feeds = ['app', 't1', 't2'];
+  const heads = (t2: number) => [
+    { epoch: 'ae', seq: 0 },
+    { epoch: 'te', seq: 0 },
+    { epoch: 'other', seq: t2 },
+  ];
+  const { events, behind, ask } = wakeOf(client, feeds);
+  client.on((event) => {
+    if (event.type === 'serverRequestResolved') events.push(`resolved ${event.params.requestId}`);
+  });
+  const first = ask();
+  await answerHeads(conn, heads(7), feeds);
+  assert.equal(await first, false);
+  assert.deepEqual(behind, [['t2']]);
+  assert.deepEqual(events, ['t1@0 [a]'], 'what owes nothing does not wait for what does');
+
+  // The snapshot, whose fold waits on a read, and at once behind it the answer, a resolution and the next live frame.
+  events.length = 0;
+  const second = ask();
+  const asked = JSON.parse(await conn.nextSent());
+  conn.serverSend({
+    method: 'thread/snapshot',
+    params: { title: { blob: { digest: 'd1', bytes: 4, mediaType: 'text/plain' } } },
+    feed: { id: 't2', epoch: 'other', seq: 7 },
+  });
+  conn.serverSend({ id: asked.id, result: { feedIds: feeds, positions: heads(7) } });
+  conn.serverSend(resolved('t2', 'a'));
+  conn.serverSend({ method: 'thread/frame', params: {}, feed: { id: 't2', epoch: 'other', seq: 8 } });
+  const read = JSON.parse(await conn.nextSent());
+  assert.equal(read.method, 'blob/read');
+  await tick();
+  assert.deepEqual(events, ['t1@0 [a]']);
+  conn.serverSend({ id: read.id, result: { bytesB64: 'dGVzdA==' } });
+  assert.equal(await second, true);
+  await tick();
+  assert.deepEqual(events, ['t1@0 [a]', 't2@7 [a]', 'resolved a']);
+  assert.equal(client.store.thread('t2')?.feed.seq, 8);
+  assert.equal(behind.length, 1);
+});
+
+test('a lost feed, or one at another epoch than the core, is never only behind', async (t) => {
+  const { conn, client } = await attachedFeeds();
+  t.after(() => client.close());
+  const { events, behind, ask } = wakeOf(client, ['app']);
+  const app = { epoch: 'ae', seq: 0 };
+  const other = ask();
+  await answerHeads(conn, [app, { epoch: 'te2', seq: 3 }]);
+  assert.equal(await other, false);
+  const gone = ask();
+  await answerHeads(conn, [app, null]);
+  assert.equal(await gone, false);
+  assert.deepEqual(behind, []);
+
+  // A snapshot is owed whatever the epochs say; the one that came decides.
+  const again = client.resumeThread('t1', { lastItems: 50 }, { force: true });
+  conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot', 'te', 1));
+  await again;
+  const owed = ask();
+  await answerHeads(conn, [app, { epoch: 'te2', seq: 3 }]);
+  assert.equal(await owed, false);
+  assert.deepEqual(behind, [['t1']]);
+  conn.serverSend({ method: 'thread/snapshot', params: {}, feed: { id: 't1', epoch: 'te', seq: 0 } });
+  const older = ask();
+  await answerHeads(conn, [app, { epoch: 'te2', seq: 3 }]);
+  assert.equal(await older, false);
+
+  // The client gives the thread up under the question; the core still counts it.
+  const after = ask();
+  client.reopenThread('t1', { lastItems: 50 }).catch(() => undefined);
+  assert.equal(client.feedPosition('t1'), undefined, 'lost here');
+  await answerHeads(conn, [app, { epoch: 'te', seq: 3 }]);
+  assert.equal(await after, false);
+  assert.equal(behind.length, 1, 'only the snapshot on its way was owed');
+  assert.deepEqual(events, []);
+});
+
+test('a caller that does not ask what is behind gets the plain answer: no, and nothing released', async (t) => {
+  const { conn, client } = await attachedFeeds();
+  t.after(() => client.close());
+  const folded: string[] = [];
+  const confirming = client.confirmFeeds(['app', 't1'], (id) => folded.push(id));
+  await answerHeads(conn, [
+    { epoch: 'ae', seq: 4 },
+    { epoch: 'te', seq: 0 },
+  ]);
+  assert.equal(await confirming, false);
+  await tick();
+  assert.deepEqual(folded, []);
+});
+
 test('an epoch change or a missing subscription prevents confirmation', async () => {
   const { conn, client } = await attachedFeeds();
   const confirming = client.confirmFeeds(['app', 't1']);
