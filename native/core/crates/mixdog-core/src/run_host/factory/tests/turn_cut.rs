@@ -153,6 +153,18 @@ async fn start_cut_turn(script: Vec<(Vec<StreamEvent>, Option<CutFault>)>, holds
     start_cut_turn_with_policy(script, holds, policy).await
 }
 
+/// A process over the store of `rig` whose runs ask `provider`.
+fn cut_deps(rig: &Rig, provider: &Arc<CutScripted>, workspace: &std::path::Path) -> mixdog_core_session::session::SessionDeps {
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(mixdog_core_session::session::testing::RecordTranscript::new());
+    deps.runs = Arc::new(RunHostFactory::new(
+        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+        mixdog_tools::web::NativeSearchUsageSinks::new(),
+        Arc::new(Parts { provider: provider.clone(), workspace: workspace.to_path_buf(), more: Vec::new(), settle: None, effort: None }),
+    ));
+    deps
+}
+
 async fn start_cut_turn_with_policy(
     script: Vec<(Vec<StreamEvent>, Option<CutFault>)>,
     holds: Vec<(usize, Arc<tokio::sync::Notify>)>,
@@ -169,14 +181,7 @@ async fn start_cut_turn_with_policy(
     });
     let workspace = tempfile::tempdir().unwrap();
     let rig = Rig::new();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.transcript = Arc::new(mixdog_core_session::session::testing::RecordTranscript::new());
-    deps.runs = Arc::new(RunHostFactory::new(
-        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
-        mixdog_tools::web::NativeSearchUsageSinks::new(),
-        Arc::new(Parts { provider: provider.clone(), workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None }),
-    ));
-    let directory = SessionDirectory::new(Arc::new(deps));
+    let directory = SessionDirectory::new(Arc::new(cut_deps(&rig, &provider, workspace.path())));
     let reply = directory
         .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
         .await
@@ -821,5 +826,152 @@ async fn a_stop_while_the_settle_is_on_its_way_keeps_the_question_it_did_not_han
     assert!(!rig.store.records(id).iter().any(|(_, record)| matches!(record, Record::Rewind(_))), "nothing is rewound: {:?}", rig.store.records(id));
     let questions = turn.handle.view_items().iter().filter(|item| matches!(item.as_ref(), ThreadItem::UserMessage { .. })).count();
     assert_eq!(questions, 1, "the question stays: {:?}", turn.handle.view_items());
+    turn.directory.shutdown().await;
+}
+
+fn begins(id: &str) -> StreamEvent {
+    StreamEvent::ToolCallStart { id: id.into(), name: "echo".into() }
+}
+
+/// A call the connection cut: its card stays as it is over the wait, and over the commit of the text the attempt said first,
+/// and the retry's call shows on it. No client is told to take it away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_card_of_a_cut_call_is_the_retried_calls_card() {
+    for said in [Some("Reading both files."), None] {
+        let mut cut: Vec<StreamEvent> = said.map(|text| StreamEvent::TextDelta(text.into())).into_iter().collect();
+        cut.push(begins("c1"));
+        let script = vec![
+            (cut, Some(CutFault::tool_input())),
+            (vec![begins("c2"), tool_call("c2", "echo"), tool_use()], None),
+            (vec![StreamEvent::TextDelta("all done".into()), done()], None),
+        ];
+        let turn = start_cut_turn(script, Vec::new()).await;
+        until_settled(&turn.handle).await;
+        let mut told: Vec<(String, String, String)> = Vec::new();
+        for (_, method, params) in turn.rig.feeds.frames(turn.id.as_str()) {
+            let item = &params["item"];
+            if item["type"] == "toolCall" {
+                assert_ne!(item["meta"]["ext"]["withdrawn"], true, "{said:?}: {params}");
+                let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+                told.push((method, word(&item["id"]), word(&item["run"]["callId"])));
+            }
+        }
+        told.dedup();
+        let id = told[0].1.clone();
+        let card = |method: &str, call: &str| (method.to_owned(), id.clone(), call.to_owned());
+        assert_eq!(told, [card("item/started", "c1"), card("item/started", "c2"), card("item/completed", "c2")], "{said:?}");
+        let mut expected: Vec<&str> = said.into_iter().collect();
+        expected.extend(["card c2", "all done"]);
+        assert_eq!(shown_rows(&turn.handle.view_items()), expected);
+        assert_eq!(reopened_rows(turn).await, expected, "{said:?}: the reopened rows are the rows shown");
+    }
+}
+
+/// A call cut twice, its first card withdrawn with the text said after it: the retry shows it on the card the second cut left,
+/// and the withdrawn row does not come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_whose_card_went_shows_on_the_card_that_waits() {
+    let script = vec![
+        (vec![begins("c1")], Some(CutFault::tool_input())),
+        (vec![begins("c2"), StreamEvent::TextDelta("One more.".into()), begins("c3")], Some(CutFault::tool_input())),
+        (vec![begins("c2"), tool_call("c2", "echo"), tool_use()], None),
+        (vec![StreamEvent::TextDelta("all done".into()), done()], None),
+    ];
+    let turn = start_cut_turn(script, Vec::new()).await;
+    until_settled(&turn.handle).await;
+    let (mut gone, mut told) = (Vec::new(), Vec::new());
+    for (_, _, params) in turn.rig.feeds.frames(turn.id.as_str()) {
+        let item = &params["item"];
+        if item["type"] == "toolCall" {
+            let id = item["id"].clone();
+            assert!(!gone.contains(&id), "a row that left came back: {params}");
+            if item["meta"]["ext"]["withdrawn"] == true {
+                gone.push(id);
+            } else {
+                told.push((item["run"]["callId"].clone(), id));
+            }
+        }
+    }
+    told.dedup();
+    let calls: Vec<&Value> = told.iter().map(|(call, _)| call).collect();
+    assert_eq!(calls, ["c1", "c2", "c3", "c2"]);
+    assert_eq!((&told[0].1, &told[2].1), (&told[1].1, &told[3].1), "{told:?}");
+    assert_eq!(gone, [told[0].1.clone()]);
+    assert_eq!(shown_rows(&turn.handle.view_items()), ["One more.", "card c2", "all done"]);
+    turn.directory.shutdown().await;
+}
+
+/// A provider that counts its calls anew gives the id of a cut call, which no message holds, to a call of a later process: its
+/// row is not the one the retry's call was stored on, though that one is past the rows in view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_id_given_again_after_a_restart_is_a_row_of_its_own() {
+    let script = vec![
+        (vec![begins("c1")], Some(CutFault::tool_input())),
+        (vec![begins("c2"), tool_call("c2", "echo"), tool_use()], None),
+        (vec![StreamEvent::TextDelta("read once".into()), done()], None),
+        (vec![begins("c1"), tool_call("c1", "echo"), tool_use()], None),
+        (vec![StreamEvent::TextDelta("read twice".into()), done()], None),
+    ];
+    let CutTurn { rig, directory, id, handle, provider, _workspace: workspace } = start_cut_turn(script, Vec::new()).await;
+    until_settled(&handle).await;
+    directory.shutdown().await;
+    let mut deps = cut_deps(&rig, &provider, workspace.path());
+    deps.limits.view_items = 2;
+    let reopened = SessionDirectory::new(Arc::new(deps));
+    let handle = reopened.open_handle(&id, &CallContext::internal("test")).await.expect("reopen");
+    eventually_on_awaiting(|| "the reopen".to_owned(), &[handle.stepped()], || handle.recovered().then_some(())).await;
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "again" } }), "op-2")).await.expect("turn/start");
+    eventually_on_awaiting(
+        || "the second turn's answer".to_owned(),
+        &[handle.stepped()],
+        || (handle.header_snapshot()["lastHandoff"] == json!("read twice") && !handle.turn_busy()).then_some(()),
+    )
+    .await;
+    let cards: Vec<(String, Value)> = rig
+        .store
+        .records(&id)
+        .iter()
+        .filter_map(|(_, record)| match record {
+            Record::Item(item) => match &item.body {
+                Slot::Inline(body) => body.pointer("/meta/transcript/provisionalToolCalls").and_then(Value::as_object).cloned(),
+                Slot::Blob(_) => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .map(|(call, card)| (call, card["itemId"].clone()))
+        .collect();
+    let calls: Vec<&str> = cards.iter().map(|(call, _)| call.as_str()).collect();
+    assert_eq!(calls, ["c2", "c1"]);
+    assert!(cards.iter().all(|(_, card)| card.is_string()) && cards[0].1 != cards[1].1, "one id for two rows: {cards:?}");
+    reopened.shutdown().await;
+}
+
+/// What a call shows of the arguments it streams reaches its card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_arguments_of_a_streaming_call_show_on_its_card() {
+    let args = |delta: &str| StreamEvent::ToolCallArgsDelta { id: "c1".into(), delta: delta.into() };
+    let start = StreamEvent::ToolCallStart { id: "c1".into(), name: "read".into() };
+    let script = vec![
+        (vec![start, args(r#"{"file_path":"src/a.rs","#), args(r#""limit":"#)], Some(CutFault::tool_input())),
+        (vec![StreamEvent::TextDelta("all done".into()), done()], None),
+    ];
+    let release = Arc::new(tokio::sync::Notify::new());
+    let turn = start_cut_turn(script, vec![(0, release.clone())]).await;
+    let cards = || -> Vec<(Value, Value)> {
+        let frames = turn.rig.feeds.frames(turn.id.as_str());
+        let items = frames.into_iter().map(|(_, _, params)| params["item"].clone()).filter(|item| item["type"] == "toolCall");
+        items.map(|item| (item["id"].clone(), item["input"].clone())).collect()
+    };
+    let told = eventually_on_awaiting(
+        || format!("the arguments on the card: {:?}", cards()),
+        &[&turn.rig.feeds.published, turn.handle.stepped()],
+        || Some(cards()).filter(|cards| cards.iter().any(|(_, input)| *input != json!({}))),
+    )
+    .await;
+    assert_eq!(told.first().map(|(id, _)| id), told.last().map(|(id, _)| id));
+    assert_eq!(told.last().map(|(_, input)| &input["file_path"]), Some(&json!("src/a.rs")));
+    release.notify_one();
+    until_settled(&turn.handle).await;
     turn.directory.shutdown().await;
 }

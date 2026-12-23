@@ -44,6 +44,7 @@ impl ModelTime {
             | CallMark::ThinkingUpdates(_)
             | CallMark::ToolArgs(_)
             | CallMark::Attempt
+            | CallMark::AttemptCallsCut
             | CallMark::AttemptDiscarded(_) => {}
         }
     }

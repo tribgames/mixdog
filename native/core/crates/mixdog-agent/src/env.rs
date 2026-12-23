@@ -395,6 +395,8 @@ pub enum RunEvent {
     /// the loop decides so and before any wait, replay or end of the send: closes its open segments and reasoning, none of
     /// it entering model history.
     AttemptDisplaySettled,
+    /// A cut attempt whose text is kept: the calls it was still streaming go no further, and that text is committed next.
+    AttemptCallsCut,
     /// Mid-turn assistant text surfaced before a tool card, or a kept answer.
     AssistantText {
         text: String,

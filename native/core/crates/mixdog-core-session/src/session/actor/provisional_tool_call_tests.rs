@@ -1037,7 +1037,7 @@ async fn provisional_tool_compat_rename_alias_keeps_single_card_across_commit() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn provisional_tool_reused_id_after_withdrawal_gets_fresh_timestamp() {
+async fn a_retried_call_that_repeats_the_id_of_the_cut_one_gets_a_fresh_timestamp() {
     let rig = Rig::new();
     rig.clock.0.store(30_000, SeqCst);
     let (stage_tx, mut stage_rx) = mpsc::unbounded_channel::<&'static str>();
@@ -1051,16 +1051,16 @@ async fn provisional_tool_reused_id_after_withdrawal_gets_fresh_timestamp() {
             let Some((stage, mut go)) = steps.lock().unwrap().take() else {
                 return RunOutcome::Completed(Default::default());
             };
-            // Attempt 1 emits a provisional start that is withdrawn before commit.
+            // Attempt 1 streams a provisional start and is cut.
             run.port.item_started(provisional_call("call:retry1", "retry1", "read", json!({}))).await.expect("attempt 1 start");
             let _ = stage.send("first_started");
             go.recv().await;
 
-            run.port.queue_display_settled(Vec::new(), None).await.expect("withdraw uncommitted");
-            let _ = stage.send("withdrawn");
+            run.port.queue_display_settled(Vec::new(), None).await.expect("the attempt settles");
+            let _ = stage.send("cut");
             go.recv().await;
 
-            // Attempt 2 reuses the same call_id after withdrawal: must get a fresh start timestamp.
+            // Attempt 2 reuses the same call_id: it must get a fresh start timestamp.
             run.port.item_started(provisional_call("call:retry1", "retry1", "read", json!({ "file_path": "r.rs" }))).await.expect("attempt 2 start");
             let _ = stage.send("retry_started");
             go.recv().await;
@@ -1097,16 +1097,18 @@ async fn provisional_tool_reused_id_after_withdrawal_gets_fresh_timestamp() {
     assert_eq!(meta.at, Some(30_000));
 
     go_tx.send(()).unwrap();
-    assert_eq!(stage_rx.recv().await, Some("withdrawn"));
-    crate::eventually_on!(&[&handle.cell.stepped], || tool_cards(&handle).is_empty().then_some(())).await;
+    assert_eq!(stage_rx.recv().await, Some("cut"));
+    crate::session::tests::caught_up(&handle).await;
+    assert_eq!(tool_cards(&handle).len(), 1, "the card waits for the retry");
 
     rig.clock.0.store(35_000, SeqCst);
     go_tx.send(()).unwrap();
     assert_eq!(stage_rx.recv().await, Some("retry_started"));
-    crate::eventually_on!(&[&handle.cell.stepped], || (tool_cards(&handle).len() == 1).then_some(())).await;
+    crate::session::tests::caught_up(&handle).await;
+    assert_eq!(tool_cards(&handle).len(), 1);
     let ThreadItem::ToolCall { run, meta, .. } = &tool_cards(&handle)[0] else { panic!("tool call") };
-    assert_eq!(run.started_at, Some(35_000), "reused id after withdrawal must get fresh started_at");
-    assert_eq!(meta.at, Some(35_000), "reused id after withdrawal must get fresh meta.at");
+    assert_eq!(run.started_at, Some(35_000), "a reused id must get a fresh started_at");
+    assert_eq!(meta.at, Some(35_000), "a reused id must get a fresh meta.at");
 
     rig.clock.0.store(36_000, SeqCst);
     go_tx.send(()).unwrap();

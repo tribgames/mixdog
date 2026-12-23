@@ -1622,7 +1622,11 @@ impl Run {
     async fn commit_kept(&mut self, mut partial: ModelResponse, cards_shown: bool) -> Result<(), AgentError> {
         strip_thinking_only_replay(&mut partial);
         let text = partial.content.clone();
+        let cards_shown = cards_shown && self.eager.is_empty();
         if let Some(mut message) = crate::response::intermediate_message(&partial) {
+            if cards_shown {
+                self.emit(RunEvent::AttemptCallsCut);
+            }
             message.turn_reminder = self.last_reminder.clone();
             self.push(message).await?;
             self.attempt_kept_units = mixdog_js::utf16_len(&text) as u64;
@@ -1631,7 +1635,7 @@ impl Run {
                 self.compaction_guard.record_progress();
             }
         }
-        if cards_shown && self.eager.is_empty() {
+        if cards_shown {
             self.emit(RunEvent::AttemptDisplaySettled);
         }
         Ok(())

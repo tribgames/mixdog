@@ -402,6 +402,8 @@ pub enum CallMark {
     ToolArgs(u64),
     /// An attempt of the model call starts: a thinking block it streams counts from here.
     Attempt,
+    /// The attempt was cut in its calls, and the text it said before them is committed next: their cards wait for the retry.
+    AttemptCallsCut,
     /// The attempt failed and will not be kept: what it streamed is streamed again or not at all, save the text it kept
     /// (its length in UTF-16 units).
     AttemptDiscarded(u64),

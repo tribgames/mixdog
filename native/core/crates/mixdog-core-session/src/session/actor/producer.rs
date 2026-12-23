@@ -335,7 +335,13 @@ impl SessionActor {
                     self.schedule_goal_continuation();
                 }
             }
-            ProducerMsg::Section(section) => self.accept_view(Change::Section(section), Vec::new()),
+            ProducerMsg::Section(section) => {
+                // The run goes on with another model: its calls are not the ones shown so far.
+                if matches!(&section, Section::Route(route) if route.session_model.is_some()) {
+                    self.pass_cards();
+                }
+                self.accept_view(Change::Section(section), Vec::new());
+            }
             ProducerMsg::ItemStarted { turn, item } => {
                 if !self.active(&turn) {
                     return;
@@ -352,7 +358,7 @@ impl SessionActor {
                     "item/started",
                     &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None },
                 );
-                self.accept_view(Change::ItemStarted { turn, item }, vec![note]);
+                self.accept_view(Change::ItemStarted { turn, item, name: None }, vec![note]);
             }
             ProducerMsg::Delta { item, text, method, params } => {
                 // Text or reasoning: visible output (`isVisibleStreamProgress`).
@@ -362,6 +368,14 @@ impl SessionActor {
                 // Whitespace is not output (`onTextDelta` marks the prompt committed only for text that trims to something).
                 if method == "item/agentMessage/delta" && !mixdog_js::js_trim(&text).is_empty() {
                     self.prompt_shown();
+                    // The retry says something first: its calls come below that text, and none takes a card above it. The text
+                    // begins again where those cards stood, which clients place it after.
+                    if self.pass_cards()
+                        && let Some(live) = self.projected.live.iter().find(|live| *live.item.id() == item).cloned()
+                    {
+                        let begun = ItemNotificationParams { thread_id: self.id.clone(), turn_id: live.turn.clone(), item: live.item.clone(), room_view: None };
+                        self.accept_view(Change::ItemStarted { turn: live.turn, item: live.item, name: None }, vec![Note::new("item/started", &begun)]);
+                    }
                 }
                 let mut figure = None;
                 let mut output = None;

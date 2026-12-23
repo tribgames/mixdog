@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { mergeToolRows, rowOf } from '../../../../packages/protocol-client/src/rows.ts';
+import { callRowsOf, mergeToolRows, rowOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { flattenedToolActivityItems, toolCallOutcome } from './transcript-tool-core.ts';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 
@@ -42,6 +42,37 @@ test('a stored call with a result is done, an empty one too; a call still open i
   });
 });
 
+for (const [state, status, run] of [
+  ['finished', 'completed', { result: 'b.txt' }],
+  ['failed', 'failed', { result: 'Error: gone', isError: true }],
+  ['running', undefined, { completedCount: 0 }],
+])
+  test(`a card made again from the calls it showed and a last call ${state} since is the card the whole list makes`, () => {
+    const row = (id, ...call) => rowOf({ ...stored(...call), id, input: { command: `ls ${id}` } });
+    const exited = 'exit code: 2\nno such folder';
+    const done = [
+      ['a', 'completed', { result: 'a.txt' }],
+      ['b', 'completed', { result: exited, rawResult: exited }],
+      ['c', 'failed', { result: 'Error: denied', isError: true }],
+    ];
+    const last = row('d', status, run);
+    const whole = mergeToolRows([...done.map((call) => row(...call)), last]);
+    const live = done.map(([id, how, said]) => row(id, how, { ...said, live: true }));
+    for (const shown of [
+      mergeToolRows([...done.map((call) => row(...call)), row('d', 'completed', { result: 'was' })])[0],
+      mergeToolRows([...live, row('d', undefined, { live: true, completedCount: 0 })])[0],
+    ]) {
+      assert.equal(shown.toolMembers.length, 4);
+      for (const kept of [3, 2]) {
+        const under = mergeToolRows([...done.slice(kept).map((call) => row(...call)), last]);
+        const again = mergeToolRows([...callRowsOf(shown).slice(0, kept), ...under.flatMap(callRowsOf)]);
+        assert.deepEqual(again.map(toolCallOutcome), whole.map(toolCallOutcome));
+        // A live card names no time of its record.
+        const timeless = (cards) => cards.map(({ at, ...card }) => card);
+        assert.deepEqual(timeless(again), timeless(whole));
+      }
+    }
+  });
 const missing = 'No result was saved before the restart. Changes may already have taken effect.';
 for (const [name, input] of [
   ['shell', { command: 'echo once >> a.txt' }],

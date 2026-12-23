@@ -762,7 +762,7 @@ mod provisional_tool_call_tests {
         let settle_idx = events
             .iter()
             .position(|e| matches!(e, RunEvent::AttemptDisplaySettled))
-            .expect("tool-only cut retry must emit AttemptDisplaySettled to withdraw stale provisional card");
+            .expect("tool-only cut retry must emit AttemptDisplaySettled to settle the cut call's provisional card");
         let retry_text_idx = events.iter().position(|e| matches!(e, RunEvent::TextDelta(t) if t == "recovered")).expect("attempt 2 emitted recovered text");
         assert!(start_idx < settle_idx && settle_idx < retry_text_idx, "AttemptDisplaySettled must fire between attempt 1 cut and attempt 2 output");
     }

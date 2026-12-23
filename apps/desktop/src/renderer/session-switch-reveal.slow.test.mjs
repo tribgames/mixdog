@@ -301,50 +301,105 @@ test('a session whose reply is streaming: shown while it streams, and no row of 
   assert.equal(frames[seen.revealed - 1].busy, true, 'the reply still streams when the session is shown');
 });
 
-test('phone: rereading a tail folded into one tool group keeps the filled view while history returns', async (t) => {
-  const p = await rig(t, { width: 360, height: 800, phone: true });
-  const [before] = await p.act(() => {
-    const { core, ws } = window.rig;
-    core.seed('A', 100, { tools: 1 });
-    core.prompt('A');
-    for (let i = 0; i < 60; i++) core.tool('A', `read-${i}`);
-    ws.open(ws.session('A'));
-  });
-  assert.ok(before.first.offset <= 0, 'the conversation fills the phone');
-  const held = paneFrames(
-    await p.frames(
-      ({ core }) => {
-        core.hold();
-        core.reread('A');
-      },
-      { count: 18, rest: false }
-    )
-  );
-  assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'the page above the group is in flight');
-  const landed = paneFrames(await p.frames(({ core }) => core.release()));
-  assertStill([...held, ...landed], before, 'reread with no new messages');
+/** The ways the core gives the tail anew, from its newest records alone, by the harness call. */
+const ANEW = {
+  'a tail read again': 'reread',
+  'a snapshot in place of the frames a slow reader is behind on': 'resync',
+};
+/** The tail given anew while every page asked of the core waits. */
+const givenAnew = (way) => new Function('rig', `rig.watch('A:A-r101'); rig.core.hold(); rig.core.${way}('A');`);
+for (const phone of [true, false])
+  for (const [label, way] of Object.entries(ANEW))
+    test(`${phone ? 'phone' : 'desktop'}: ${label}, folded into one tool group, keeps the filled view while history returns`, async (t) => {
+      const p = await rig(t, phone ? { width: 360, height: 800, phone: true } : {});
+      const [before] = await p.act(() => {
+        const { core, ws } = window.rig;
+        core.seed('A', 100, { tools: 1 });
+        core.prompt('A');
+        for (let i = 0; i < 60; i++) core.tool('A', `read-${i}`);
+        ws.open(ws.session('A'));
+      });
+      assert.ok(before.first.offset <= 0, 'the conversation fills the pane');
+      const title = () => p.run(() => [...document.querySelectorAll('.tool-activity-title')].at(-1).textContent);
+      assert.equal(await title(), 'Read 60 files');
+      const held = paneFrames(await p.frames(givenAnew(way), { count: 18, rest: false }));
+      assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'the page above the group is in flight');
+      assert.equal(await title(), 'Read 60 files', 'the group keeps the calls the page holds');
+      const landed = paneFrames(await p.frames(({ core }) => core.release()));
+      assertStill([...held, ...landed], before, `${label} with no new messages`);
 
-  const live = paneFrames(
-    await p.frames(
-      ({ core, watch }) => {
-        watch('A:A-r101');
-        core.hold();
-        core.reread('A');
-      },
-      { count: 18, rest: false, at: { 5: ({ core }) => core.stream('A', 'Here') } }
-    )
-  );
-  assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'history is still held');
-  assert.ok(
-    live.every((view) => view.shown && view.first.offset <= 0),
-    'history still fills the phone'
-  );
-  assert.ok(
-    live.some((view) => 'A:A-r101' in view.offsets && view.watched?.includes('H')),
-    'the new reply shows'
-  );
-  await p.act(() => window.rig.core.release());
-});
+      const live = paneFrames(
+        await p.frames(givenAnew(way), {
+          count: 18,
+          rest: false,
+          at: { 5: ({ core }) => core.stream('A', 'Here') },
+        })
+      );
+      assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'history is still held');
+      assert.ok(
+        live.every((view) => view.shown && view.first.offset <= 0),
+        'history still fills the pane'
+      );
+      assert.ok(
+        live.some((view) => 'A:A-r101' in view.offsets && view.watched?.includes('H')),
+        'the new reply shows'
+      );
+      await p.act(() => window.rig.core.release());
+    });
+
+const LAST_CALL = {
+  finished: { output: 'the whole file' },
+  failed: { output: 'Error: no such file', error: true },
+  'still running': null,
+};
+for (const [state, answer] of Object.entries(LAST_CALL))
+  test(`a snapshot that begins on the last call of a group, ${state} by then, shows the group as the page above will`, async (t) => {
+    const p = await rig(t);
+    await p.act(() => {
+      const { core, ws } = window.rig;
+      window.localStorage.setItem('mixdog.desktop.tool-activity-expansion.v1', 'all');
+      window.dispatchEvent(new CustomEvent('mixdog:tool-activity-expansion'));
+      core.seed('A', 100, { tools: 1 });
+      core.prompt('A');
+      ws.open(ws.session('A'));
+    });
+    await p.act(() => {
+      for (let i = 0; i < 5; i++) window.rig.core.started('A', `c${i}`);
+    });
+    await p.act(() => {
+      for (let i = 0; i < 5; i++) window.rig.core.started('A', `c${i}`, { input: { path: `src/${i}.ts` } });
+    });
+    const group = () =>
+      p.run(() => ({
+        title: [...document.querySelectorAll('.tool-activity-title')].at(-1).textContent,
+        calls: [...[...document.querySelectorAll('.tool-activity')].at(-1).querySelectorAll('.tool-activity-item')].map(
+          (row) => [row.className, row.textContent]
+        ),
+      }));
+    const running = await group();
+    assert.deepEqual([running.title, running.calls.length], ['Read 5 files', 5]);
+    await p.act((last) => {
+      const { core } = window.rig;
+      core.hold();
+      core.resync('A', () => {
+        for (let i = 0; i < 5; i++) {
+          core.commit('A', [`c${i}`], () => ({ path: `src/${i}.ts` }));
+          if (i < 4) core.answered('A', `c${i}`);
+          else if (last) core.answered('A', 'c4', last);
+        }
+        // Behind it a reply, and records that draw nothing: the snapshot holds the newest 32.
+        for (let i = 0; i < 30; i++) core.tool('A', `todo-${i}`, { name: 'todo', input: {} });
+        core.reply('A', { body: 'The files are read.' });
+      });
+    }, answer);
+    assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'the page above the snapshot is in flight');
+    const waiting = await group();
+    await p.act(() => window.rig.core.release());
+    const landed = await group();
+    assert.equal(waiting.title, landed.title);
+    assert.deepEqual(waiting.calls.slice(0, 4), running.calls.slice(0, 4), 'the calls above as they were shown last');
+    assert.deepEqual(waiting.calls.slice(4), landed.calls.slice(4), 'the last call as the snapshot has it');
+  });
 
 test('phone: a long live table opens at its parsed position without waiting for the stream to end', async (t) => {
   const p = await rig(t, { width: 360, height: 800, phone: true });

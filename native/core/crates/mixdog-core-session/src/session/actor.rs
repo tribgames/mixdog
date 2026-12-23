@@ -156,6 +156,8 @@ const REFUSAL_NOTICE: &str = "The model refused to respond (safety refusal) — 
 
 mod approvals;
 mod compaction_reminder;
+#[cfg(test)]
+mod cut_call_tests;
 mod display_rows;
 mod draft;
 #[cfg(test)]
@@ -1981,6 +1983,10 @@ pub(crate) struct SessionActor {
     /// Provisional tool-call identities (`call_id -> ProvisionalToolIdentity`) preserved across assistant
     /// commits and later stored-record rereads (`UnitJob::Record` on tool results, `Tail`, `Held`, `Demand`).
     provisional_tool_identities: std::collections::HashMap<String, ProvisionalToolIdentity>,
+    /// The cards no call of a retry takes when the running attempt is cut in them ([`Self::pass_cards`]).
+    passed_cards: Vec<mixdog_core_api::ids::ItemId>,
+    /// The text of a cut attempt is committed next: no message of its retry, so the cards it was cut in stay.
+    cut_text_due: bool,
     /// The arguments the model is streaming for provisional cards, shown on them once a frame ([`Self::push_frame`]).
     tool_args: super::tool_args_preview::ToolArgsPreviews,
     /// Tool call IDs whose assistant record has been durably stored, mapping to `(ordinal, assistant_iid)`,
@@ -2554,6 +2560,8 @@ impl SessionActor {
             tail_next: acked_end,
             calls: Arc::default(),
             provisional_tool_identities: Default::default(),
+            passed_cards: Vec::new(),
+            cut_text_due: false,
             tool_args: Default::default(),
             committed_tool_calls: Default::default(),
             committed_tool_calls_prune_at: 0,
@@ -3006,6 +3014,14 @@ impl SessionActor {
         }
         let shown = !matches!(display, Display::Suppressed);
         let moves = HeaderMoves::of(&record, &self.projected.header);
+        // What comes between a cut attempt and its retry and is no part of either: the cards it was cut in do not outlast it.
+        if rows_leave
+            || moves.route
+            || matches!(&*record, Record::ModelSwitch(_))
+            || matches!(&*record, Record::Item(item) if shown && item.visible && item.role.as_ref().is_some_and(|role| role.as_str() == "user"))
+        {
+            self.pass_cards();
+        }
         let window_before = (self.projected.header.get("contextWindow").cloned(), self.projected.header.get("rawContextWindow").cloned());
         let change = Change::Record { record: record.clone(), display };
         let queue_len_before = self.projected.queue.len();
@@ -3251,10 +3267,8 @@ impl SessionActor {
             Change::Section(Section::Workspace(workspace)) => {
                 Change::Section(Section::Workspace(super::thread_settings::with_project_move(workspace, &self.projected.header)))
             }
-            Change::ItemStarted { turn, mut item } => {
+            Change::ItemStarted { turn, mut item, mut name } => {
                 if let ThreadItem::ToolCall { id, run, meta, .. } = &mut item {
-                    // The card now carries the subject of the arguments the model completed: a preview would only go back.
-                    self.tool_args.forget(id);
                     if let Some(call_id) = run.call_id.as_deref()
                         && (self.early_results.contains_key(call_id)
                             || self.tool_call_committed_or_in_flight(call_id)
@@ -3271,13 +3285,20 @@ impl SessionActor {
                     {
                         return;
                     }
+                    if run.call_id.is_some() {
+                        let shown = self.shown_card(id);
+                        name = Some(std::mem::replace(id, shown));
+                    }
+                    // The card now carries the subject of the arguments the model completed: a preview would only go back.
+                    self.tool_args.forget(id);
                     let mut replaced_call_id: Option<String> = None;
+                    // A card a cut attempt left is told with the times of the call that takes it.
                     let existing = self
                         .projected
                         .live
                         .iter()
                         .find_map(|live| match &live.item {
-                            ThreadItem::ToolCall { id: live_id, run: live_run, meta: live_meta, .. } if live_id == id => {
+                            ThreadItem::ToolCall { id: live_id, run: live_run, meta: live_meta, .. } if live_id == id && !is_cut_card(&live.item) => {
                                 if live_run.call_id != run.call_id {
                                     replaced_call_id = live_run.call_id.clone();
                                 }
@@ -3312,7 +3333,7 @@ impl SessionActor {
                         }
                     }
                 }
-                Change::ItemStarted { turn, item }
+                Change::ItemStarted { turn, item, name }
             }
             change => change,
         };
@@ -4267,7 +4288,7 @@ impl SessionActor {
                 if let Some(call) = drafted {
                     self.draft_results.insert(entry, (turn.as_str().to_owned(), call));
                 }
-                if is_assistant {
+                if is_assistant && !std::mem::take(&mut self.cut_text_due) {
                     self.withdraw_live_tool_calls(&turn);
                 }
             }
@@ -4790,30 +4811,81 @@ impl SessionActor {
         }
     }
 
-    /// Emits `item/completed` with `meta.status = Interrupted` and `meta.ext.withdrawn = true` for every
-    /// uncommitted provisional `ThreadItem::ToolCall` still live for `turn`, removing it from `live`.
+    /// The cards of `turn` whose calls no message holds: its uncommitted provisional ones and those a cut attempt left.
+    fn uncommitted_cards(&self, turn: &TurnId) -> Vec<super::state::LiveItem> {
+        let uncommitted = |live: &&super::state::LiveItem| {
+            live.turn == *turn
+                && matches!(
+                    &live.item,
+                    ThreadItem::ToolCall { run, .. }
+                        if !run.call_id.as_deref().is_some_and(|call_id| self.tool_call_committed_or_in_flight(call_id))
+                )
+        };
+        self.projected.live.iter().filter(uncommitted).cloned().collect()
+    }
+
+    /// An attempt was cut in its calls: their cards are no call's from here, and stand where they are for the calls of the
+    /// retry ([`Self::shown_card`]) until something settles that none takes them ([`Self::pass_cards`]). Those passed already
+    /// go now.
+    pub(super) fn hold_cut_cards(&mut self, turn: &TurnId) {
+        let passed = std::mem::take(&mut self.passed_cards);
+        let (above, cards) = self.uncommitted_cards(turn).into_iter().partition(|live| passed.contains(live.item.id()));
+        self.withdraw_cards(above);
+        let mut cut = Vec::new();
+        for live in cards {
+            if let ThreadItem::ToolCall { id, run, .. } = live.item
+                && let Some(call_id) = run.call_id
+            {
+                self.provisional_tool_identities.remove(&call_id);
+                cut.push(id);
+            }
+        }
+        if !cut.is_empty() {
+            self.accept_view(Change::CallsCut(cut), Vec::new());
+        }
+    }
+
+    /// The card the call shows on that the run names `name`: the one it has, else the first a cut attempt left, whose place is
+    /// where the retry's next call comes, else one of that name. The run gives no name again in a later attempt or run
+    /// (`PortObserver::card`), so no card that left, and none stored, is shown again.
+    fn shown_card(&self, name: &mixdog_core_api::ids::ItemId) -> mixdog_core_api::ids::ItemId {
+        let live = &self.projected.live;
+        let card = live.iter().find(|live| live.name.as_ref() == Some(name)).or_else(|| live.iter().find(|live| is_cut_card(&live.item)));
+        card.map_or_else(|| name.clone(), |live| live.item.id().clone())
+    }
+
+    /// Something comes that ends what the cards shown so far wait for (a text the calls after it stand below, another model, a
+    /// user's message, a compaction): no call of a retry takes any of them. Those a cut attempt left go now, `true` when there
+    /// were any; those of the attempt still running go when it is cut ([`Self::hold_cut_cards`]).
+    pub(super) fn pass_cards(&mut self) -> bool {
+        let cards: Vec<_> = self.projected.live.iter().filter(|live| is_cut_card(&live.item)).cloned().collect();
+        let any = !cards.is_empty();
+        self.withdraw_cards(cards);
+        let cards = self.projected.live.iter().filter(|live| matches!(live.item, ThreadItem::ToolCall { .. }));
+        self.passed_cards = cards.map(|live| live.item.id().clone()).collect();
+        any
+    }
+    /// Withdraws every card of `turn` whose call no message holds.
     pub(super) fn withdraw_live_tool_calls(&mut self, turn: &TurnId) {
-        let dead_calls: Vec<ThreadItem> = self
-            .projected
-            .live
-            .iter()
-            .filter(|live| {
-                live.turn == *turn
-                    && matches!(
-                        &live.item,
-                        ThreadItem::ToolCall { run, .. }
-                            if !run.call_id.as_deref().is_some_and(|call_id| self.tool_call_committed_or_in_flight(call_id))
-                    )
-            })
-            .map(|live| live.item.clone())
-            .collect();
-        for mut item in dead_calls {
+        let cards = self.uncommitted_cards(turn);
+        self.withdraw_cards(cards);
+        self.passed_cards.clear();
+        self.cut_text_due = false;
+    }
+
+    /// Emits `item/completed` with `meta.status = Interrupted` and `meta.ext.withdrawn = true` for each of `cards`, removing it
+    /// from `live`.
+    fn withdraw_cards(&mut self, cards: Vec<super::state::LiveItem>) {
+        for super::state::LiveItem { turn, mut item, .. } in cards {
             let id = item.id().clone();
             if let ThreadItem::ToolCall { run, meta, .. } = &mut item {
-                if let Some(call_id) = run.call_id.as_deref()
-                    && !self.tool_call_committed_or_in_flight(call_id)
-                {
-                    self.provisional_tool_identities.remove(call_id);
+                match run.call_id.as_deref() {
+                    Some(call_id) if !self.tool_call_committed_or_in_flight(call_id) => {
+                        self.provisional_tool_identities.remove(call_id);
+                    }
+                    Some(_) => {}
+                    // The call the card was told with.
+                    None => run.call_id = meta.ext.remove("callId").and_then(|call| call.as_str().map(str::to_owned)),
                 }
                 meta.status = Some(mixdog_protocol::ItemStatus::Interrupted);
                 meta.ext.insert("withdrawn".into(), Value::Bool(true));
@@ -5223,6 +5295,21 @@ fn provisional_card<'a>(live: &'a [super::state::LiveItem], item: &mixdog_core_a
         matches!(&live.item, ThreadItem::ToolCall { id, output: None, run, meta, .. }
             if id == item && run.result.is_none() && meta.ext.get("provisional") == Some(&Value::Bool(true)))
     })
+}
+
+/// A live card no call holds any more: the attempt that streamed its call was cut (`Change::CallsCut`).
+fn is_cut_card(item: &ThreadItem) -> bool {
+    matches!(item, ThreadItem::ToolCall { run, meta, .. } if run.call_id.is_none() && meta.ext.get("provisional") == Some(&Value::Bool(true)))
+}
+
+/// The card of `item` clients were told last, for a preview of its call: not while they were told it as another call's.
+fn previewed_card<'a>(
+    live: &[super::state::LiveItem],
+    told: &'a [super::state::LiveItem],
+    item: &mixdog_core_api::ids::ItemId,
+) -> Option<&'a super::state::LiveItem> {
+    let told = provisional_card(told, item)?;
+    provisional_card(live, item).is_none_or(|held| held.name == told.name).then_some(told)
 }
 
 fn assistant_record_has_call_id(record: &Record, call_id: &str) -> bool {

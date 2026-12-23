@@ -387,7 +387,7 @@ impl SessionActor {
     /// own start is still in the outbox waits for it: told first, it would stand above the text released before it.
     pub(super) fn tool_args_shown(&mut self) -> Vec<Note> {
         let (live, told) = (&self.projected.live, &self.acked.live);
-        let changed = self.tool_args.take_changed(|item| provisional_card(live, item).is_some(), |item| provisional_card(told, item).is_some());
+        let changed = self.tool_args.take_changed(|item| provisional_card(live, item).is_some(), |item| previewed_card(live, told, item).is_some());
         changed
             .into_iter()
             .filter_map(|(item, preview)| {
@@ -404,6 +404,7 @@ impl SessionActor {
 
     /// What a started call shows of its streaming arguments, for its card while it is a provisional one the session shows.
     pub(super) fn on_tool_args(&mut self, turn: &TurnId, item: mixdog_core_api::ids::ItemId, preview: Value) {
+        let item = self.projected.live.iter().find(|live| live.name.as_ref() == Some(&item)).map_or(item, |live| live.item.id().clone());
         if !self.active(turn) || provisional_card(&self.projected.live, &item).is_none() {
             return;
         }
@@ -422,7 +423,7 @@ impl SessionActor {
             items
                 .iter()
                 .map(|item| match self.tool_args.current(item.id()) {
-                    Some(preview) if provisional_card(&self.acked.live, item.id()).is_some() => {
+                    Some(preview) if previewed_card(&self.projected.live, &self.acked.live, item.id()).is_some() => {
                         let mut shown = (**item).clone();
                         if let ThreadItem::ToolCall { input, .. } = &mut shown {
                             *input = preview.clone();

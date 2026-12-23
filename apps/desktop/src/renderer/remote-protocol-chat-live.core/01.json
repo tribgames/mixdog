@@ -1,15 +1,15 @@
 {
   "manifest": {
     "binary": "mixdogd.exe",
-    "binarySha256": "88b89387302efde78dd5602c553e09b485589dfeb22a05e2ff3cd51a71b680b8",
-    "binaryBuilt": "2026-12-22T02:15:45.532Z",
+    "binarySha256": "52e738a8580dc657f2f71cb2817a477a4eeec7c8b04141970b371b79fb1e6c07",
+    "binaryBuilt": "2026-12-23T14:14:35.633Z",
     "builtFrom": {
-      "sources": 4403,
-      "sourceSha256": "e75b5fc934bf2c9322dd8a9a3eec17e23c684b1376da5d7846543ba881105923"
+      "sources": 4407,
+      "sourceSha256": "1d752778a6a53b5908a30d05b30b528dd884613c648f0f2a422d408d4dd9f812"
     },
     "recorder": {
       "remote-protocol-chat-live.record.mjs": "17193108423398fa664b3eeaa2bd0b389c39ceb4e6c7980aeccea49cc2e6e827",
-      "../../../../packages/protocol-client/src/client.ts": "dd1ae8b023b876e8667a22911c3ebe8f898791625d23898a14c7ca3ae409e2b0",
+      "../../../../packages/protocol-client/src/client.ts": "b558050f0fa6334a9e01eec35a8026a654babaec8b983feccfacca203503996f",
       "remote-protocol-chat-abort-live.mjs": "ab8a94b2f2ec6617be3b96fda8102176b67c1d4ab4345e1a0063517fc1728b7b",
       "remote-protocol-chat-record-core.mjs": "e20cdfa2f5c6125d05888c0c490a29d80d1cdfb69cfb24c5b9321477172c961e",
       "remote-protocol-chat-fixtures.mjs": "c67478bda66c9f0b37aed5587fab66233811257e80b7561976a15fd452800043",
@@ -26,25 +26,25 @@
     },
     "clientVersion": "1.5.8",
     "server": null,
-    "taskWorkspace": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+    "taskWorkspace": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
     "source": "running mixdogd serve, isolated env (the public harness remote-protocol-chat-harness/lib, pinned above), driven over the WebSocket JSON-RPC protocol"
   },
   "made": {
-    "sess_0": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-    "sess_1": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
-    "sess_3": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
-    "sess_4": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
-    "sess_2": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
-    "sess_5": "sess_23664_1797905784755_1797905790169_f03b6edde08c403bb11a42e047bb3dcd",
+    "sess_0": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+    "sess_1": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
+    "sess_3": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
+    "sess_4": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
+    "sess_2": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
+    "sess_5": "sess_38492_1798035359498_1798035364748_104a867d10cc47f3aba8ba241909a5a2",
     "botOne": "bot-one",
     "botTwo": "bot-two",
     "botOneHome": "sess_home_bot-one",
-    "room": "mxy2orri5d87ecc6",
-    "roomLog": "sess_room_mxy2orri5d87ecc6"
+    "room": "my07u03r33d8d4b7",
+    "roomLog": "sess_room_my07u03r33d8d4b7"
   },
   "projects": {
-    "a": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-    "b": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b"
+    "a": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+    "b": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b"
   },
   "steps": [
     {
@@ -52,88 +52,88 @@
       "listed": {
         "data": [
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905786492,
+            "updatedAt": 1798035361211,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905786492,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361211,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905785664,
+            "updatedAt": 1798035360371,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905785664,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035360371,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           }
         ]
       },
@@ -142,22 +142,22 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "",
-              "updatedAt": 1797905784924,
+              "updatedAt": 1798035359636,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905784750,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035359493,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_0",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -165,22 +165,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "",
-              "updatedAt": 1797905785215,
+              "updatedAt": 1798035359922,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905784750,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035359493,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_0",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -188,22 +188,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "hello sess_0",
-              "updatedAt": 1797905785215,
+              "updatedAt": 1798035359922,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905784750,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035359493,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_0",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -211,20 +211,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "ok",
-              "updatedAt": 1797905785215,
+              "updatedAt": 1798035359922,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905784750,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035359493,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -232,20 +232,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "ok",
-              "updatedAt": 1797905785664,
+              "updatedAt": 1798035360371,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905785664,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035360371,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -253,20 +253,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "Title 0",
-              "updatedAt": 1797905785664,
+              "updatedAt": 1798035360371,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905785664,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035360371,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -274,22 +274,22 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "",
-              "updatedAt": 1797905785892,
+              "updatedAt": 1798035360619,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905785786,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035360497,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_1",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -297,22 +297,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "hello sess_1",
-              "updatedAt": 1797905785892,
+              "updatedAt": 1798035360619,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905785786,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035360497,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_1",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -320,20 +320,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "ok",
-              "updatedAt": 1797905786492,
+              "updatedAt": 1798035361211,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786492,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361211,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -341,20 +341,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "Title 1",
-              "updatedAt": 1797905786492,
+              "updatedAt": 1798035361211,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786492,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361211,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -362,22 +362,22 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+              "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
               "preview": "hello sess_3",
               "title": "",
-              "updatedAt": 1797905786638,
+              "updatedAt": 1798035361363,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786534,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361257,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_3",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905786534
+              "createdAt": 1798035361257
             }
           }
         },
@@ -385,22 +385,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+              "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
               "preview": "hello sess_3",
               "title": "hello sess_3",
-              "updatedAt": 1797905786638,
+              "updatedAt": 1798035361363,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786534,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361257,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_3",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905786534
+              "createdAt": 1798035361257
             }
           }
         },
@@ -408,20 +408,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+              "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
               "preview": "hello sess_3",
               "title": "ok",
-              "updatedAt": 1797905787289,
+              "updatedAt": 1798035361960,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905787289,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361960,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905786534
+              "createdAt": 1798035361257
             }
           }
         },
@@ -429,20 +429,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+              "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
               "preview": "hello sess_3",
               "title": "Title 3",
-              "updatedAt": 1797905787289,
+              "updatedAt": 1798035361960,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905787289,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361960,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905786534
+              "createdAt": 1798035361257
             }
           }
         },
@@ -450,22 +450,22 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+              "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
               "preview": "hello sess_4",
               "title": "",
-              "updatedAt": 1797905787443,
+              "updatedAt": 1798035362117,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905787335,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035362007,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_4",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905787335
+              "createdAt": 1798035362007
             }
           }
         },
@@ -473,22 +473,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+              "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
               "preview": "hello sess_4",
               "title": "hello sess_4",
-              "updatedAt": 1797905787443,
+              "updatedAt": 1798035362117,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905787335,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035362007,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_4",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905787335
+              "createdAt": 1798035362007
             }
           }
         },
@@ -496,20 +496,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+              "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
               "preview": "hello sess_4",
               "title": "ok",
-              "updatedAt": 1797905787987,
+              "updatedAt": 1798035362723,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905787335,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035362723,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905787335
+              "createdAt": 1798035362007
             }
           }
         },
@@ -517,41 +517,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
-              "preview": "hello sess_4",
-              "title": "ok",
-              "updatedAt": 1797905788048,
-              "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905788048,
-              "compactCount": 0,
-              "lastMessagePreview": "ok",
-              "provider": "custom-harness",
-              "model": "harness-model",
-              "createdAt": 1797905787335
-            }
-          }
-        },
-        {
-          "method": "thread/summary/updated",
-          "params": {
-            "thread": {
-              "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+              "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
               "preview": "hello sess_4",
               "title": "Title 4",
-              "updatedAt": 1797905788048,
+              "updatedAt": 1798035362723,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905788048,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035362723,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905787335
+              "createdAt": 1798035362007
             }
           }
         },
@@ -559,21 +538,21 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+              "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
               "preview": "hello sess_0",
               "title": "Title 2",
-              "updatedAt": 1797905788590,
+              "updatedAt": 1798035363179,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-              "activityAt": 1797905788185,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+              "activityAt": 1798035362761,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905788185
+              "createdAt": 1798035362761
             }
           }
         },
@@ -581,22 +560,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+              "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
               "preview": "hello sess_0",
               "title": "Title 2",
-              "updatedAt": 1797905788590,
+              "updatedAt": 1798035363179,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-              "activityAt": 1797905788185,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+              "activityAt": 1798035362761,
               "compactCount": 0,
               "favorite": true,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905788185
+              "createdAt": 1798035362761
             }
           }
         },
@@ -604,22 +583,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "Title 1",
-              "updatedAt": 1797905786492,
+              "updatedAt": 1798035361211,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786492,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361211,
               "compactCount": 0,
               "readMessageCount": 0,
               "readRevision": 1,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         }
@@ -630,88 +609,88 @@
       "listed": {
         "data": [
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -720,15 +699,15 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "Title 1",
-              "updatedAt": 1797905786492,
+              "updatedAt": 1798035361211,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786492,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361211,
               "compactCount": 0,
               "readMessageCount": 0,
               "readRevision": 1,
@@ -737,7 +716,7 @@
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -745,15 +724,15 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "Title 1",
-              "updatedAt": 1797905786492,
+              "updatedAt": 1798035361211,
               "messageCount": 3,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786492,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361211,
               "compactCount": 0,
               "readMessageCount": 0,
               "readRevision": 1,
@@ -762,7 +741,7 @@
               "lastMessagePreview": "again sess_1",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -770,22 +749,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+              "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
               "preview": "hello sess_1",
               "title": "Title 1",
-              "updatedAt": 1797905789294,
+              "updatedAt": 1798035363914,
               "messageCount": 4,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905786492,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035363914,
               "compactCount": 0,
               "readMessageCount": 0,
               "readRevision": 1,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905785786
+              "createdAt": 1798035360497
             }
           }
         },
@@ -793,45 +772,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
-              "preview": "hello sess_1",
-              "title": "Title 1",
-              "updatedAt": 1797905789335,
-              "messageCount": 4,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905789335,
-              "compactCount": 0,
-              "readMessageCount": 0,
-              "readRevision": 1,
-              "lastMessagePreview": "ok",
-              "provider": "custom-harness",
-              "model": "harness-model",
-              "createdAt": 1797905785786
-            }
-          }
-        },
-        {
-          "method": "thread/summary/updated",
-          "params": {
-            "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "Title 0",
-              "updatedAt": 1797905785664,
+              "updatedAt": 1798035360371,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905785664,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035360371,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -839,22 +795,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "Title 0",
-              "updatedAt": 1797905785664,
+              "updatedAt": 1798035360371,
               "messageCount": 3,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905785664,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035360371,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "again sess_0",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
             }
           }
         },
@@ -862,20 +818,64 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
               "preview": "hello sess_0",
               "title": "Title 0",
-              "updatedAt": 1797905789701,
-              "messageCount": 4,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+              "updatedAt": 1798035360371,
+              "messageCount": 3,
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-              "activityAt": 1797905789701,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035360371,
+              "compactCount": 0,
+              "working": true,
+              "leadWorking": true,
+              "lastMessagePreview": "ok",
+              "provider": "custom-harness",
+              "model": "harness-model",
+              "createdAt": 1798035359493
+            }
+          }
+        },
+        {
+          "method": "thread/summary/updated",
+          "params": {
+            "thread": {
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+              "preview": "hello sess_0",
+              "title": "Title 0",
+              "updatedAt": 1798035360371,
+              "messageCount": 4,
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "classification": "project",
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035360371,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905784750
+              "createdAt": 1798035359493
+            }
+          }
+        },
+        {
+          "method": "thread/summary/updated",
+          "params": {
+            "thread": {
+              "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+              "preview": "hello sess_0",
+              "title": "Title 0",
+              "updatedAt": 1798035364164,
+              "messageCount": 4,
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "classification": "project",
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+              "activityAt": 1798035364164,
+              "compactCount": 0,
+              "lastMessagePreview": "ok",
+              "provider": "custom-harness",
+              "model": "harness-model",
+              "createdAt": 1798035359493
             }
           }
         }
@@ -886,89 +886,89 @@
       "listed": {
         "data": [
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "archived": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -976,7 +976,7 @@
         {
           "method": "thread/archived",
           "params": {
-            "threadId": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c"
+            "threadId": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8"
           }
         }
       ]
@@ -986,88 +986,88 @@
       "listed": {
         "data": [
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -1075,7 +1075,7 @@
         {
           "method": "thread/unarchived",
           "params": {
-            "threadId": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c"
+            "threadId": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8"
           }
         }
       ]
@@ -1085,89 +1085,89 @@
       "listed": {
         "data": [
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "archived": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -1175,7 +1175,7 @@
         {
           "method": "thread/archived",
           "params": {
-            "threadId": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c"
+            "threadId": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8"
           }
         }
       ]
@@ -1185,89 +1185,89 @@
       "listed": {
         "data": [
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "archived": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -1276,22 +1276,22 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784755_1797905790169_f03b6edde08c403bb11a42e047bb3dcd",
+              "id": "sess_38492_1798035359498_1798035364748_104a867d10cc47f3aba8ba241909a5a2",
               "preview": "hello sess_5",
               "title": "",
-              "updatedAt": 1797905790278,
+              "updatedAt": 1798035364896,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905790169,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035364748,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_5",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905790169
+              "createdAt": 1798035364748
             }
           }
         },
@@ -1299,22 +1299,22 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784755_1797905790169_f03b6edde08c403bb11a42e047bb3dcd",
+              "id": "sess_38492_1798035359498_1798035364748_104a867d10cc47f3aba8ba241909a5a2",
               "preview": "hello sess_5",
               "title": "hello sess_5",
-              "updatedAt": 1797905790278,
+              "updatedAt": 1798035364896,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905790169,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035364748,
               "compactCount": 0,
               "working": true,
               "leadWorking": true,
               "lastMessagePreview": "hello sess_5",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905790169
+              "createdAt": 1798035364748
             }
           }
         },
@@ -1322,20 +1322,20 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784755_1797905790169_f03b6edde08c403bb11a42e047bb3dcd",
+              "id": "sess_38492_1798035359498_1798035364748_104a867d10cc47f3aba8ba241909a5a2",
               "preview": "hello sess_5",
               "title": "ok",
-              "updatedAt": 1797905790877,
+              "updatedAt": 1798035365488,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905790877,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035365488,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905790169
+              "createdAt": 1798035364748
             }
           }
         },
@@ -1343,27 +1343,27 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784755_1797905790169_f03b6edde08c403bb11a42e047bb3dcd",
+              "id": "sess_38492_1798035359498_1798035364748_104a867d10cc47f3aba8ba241909a5a2",
               "preview": "hello sess_5",
               "title": "Title 5",
-              "updatedAt": 1797905790909,
+              "updatedAt": 1798035365531,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905790877,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035365488,
               "compactCount": 0,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905790169
+              "createdAt": 1798035364748
             }
           }
         },
         {
           "method": "thread/deleted",
           "params": {
-            "threadId": "sess_23664_1797905784755_1797905790169_f03b6edde08c403bb11a42e047bb3dcd"
+            "threadId": "sess_38492_1798035359498_1798035364748_104a867d10cc47f3aba8ba241909a5a2"
           }
         }
       ]
@@ -1376,12 +1376,12 @@
             "id": "sess_home_bot-one",
             "preview": "hello Bot One",
             "title": "ok",
-            "updatedAt": 1797905791990,
+            "updatedAt": 1798035366617,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
             "classification": "task",
             "projectPath": null,
-            "activityAt": 1797905791990,
+            "activityAt": 1798035366617,
             "incomingTail": [
               2
             ],
@@ -1391,92 +1391,92 @@
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905791275
+            "createdAt": 1798035365900
           },
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "archived": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -1488,12 +1488,12 @@
               "id": "sess_home_bot-one",
               "preview": "hello Bot One",
               "title": "",
-              "updatedAt": 1797905791488,
+              "updatedAt": 1798035366112,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905791331,
+              "activityAt": 1798035365956,
               "incomingTail": [],
               "compactCount": 0,
               "working": true,
@@ -1503,7 +1503,7 @@
               "lastMessagePreview": "hello Bot One",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905791275
+              "createdAt": 1798035365900
             }
           }
         },
@@ -1514,12 +1514,12 @@
               "id": "sess_home_bot-one",
               "preview": "hello Bot One",
               "title": "hello Bot One",
-              "updatedAt": 1797905791488,
+              "updatedAt": 1798035366112,
               "messageCount": 1,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905791331,
+              "activityAt": 1798035365956,
               "incomingTail": [],
               "compactCount": 0,
               "working": true,
@@ -1529,7 +1529,7 @@
               "lastMessagePreview": "hello Bot One",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905791275
+              "createdAt": 1798035365900
             }
           }
         },
@@ -1540,12 +1540,12 @@
               "id": "sess_home_bot-one",
               "preview": "hello Bot One",
               "title": "ok",
-              "updatedAt": 1797905791933,
+              "updatedAt": 1798035366617,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905791331,
+              "activityAt": 1798035366617,
               "incomingTail": [
                 2
               ],
@@ -1555,33 +1555,7 @@
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905791275
-            }
-          }
-        },
-        {
-          "method": "thread/summary/updated",
-          "params": {
-            "thread": {
-              "id": "sess_home_bot-one",
-              "preview": "hello Bot One",
-              "title": "ok",
-              "updatedAt": 1797905791990,
-              "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
-              "classification": "task",
-              "projectPath": null,
-              "activityAt": 1797905791990,
-              "incomingTail": [
-                2
-              ],
-              "compactCount": 0,
-              "agentHome": "bot-one",
-              "sessionMode": "agent",
-              "lastMessagePreview": "ok",
-              "provider": "custom-harness",
-              "model": "harness-model",
-              "createdAt": 1797905791275
+              "createdAt": 1798035365900
             }
           }
         }
@@ -1592,19 +1566,19 @@
       "listed": {
         "data": [
           {
-            "id": "sess_room_mxy2orri5d87ecc6",
+            "id": "sess_room_my07u03r33d8d4b7",
             "preview": "",
             "title": "Room One",
-            "updatedAt": 1797905792356,
+            "updatedAt": 1798035366869,
             "messageCount": 0,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
             "classification": "task",
             "projectPath": null,
-            "activityAt": 1797905792356,
+            "activityAt": 1798035366869,
             "incomingTail": [],
             "compactCount": 0,
             "agentRoom": {
-              "id": "mxy2orri5d87ecc6",
+              "id": "my07u03r33d8d4b7",
               "name": "Room One",
               "members": [
                 "bot-one",
@@ -1620,18 +1594,18 @@
             },
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905792142
+            "createdAt": 1798035366664
           },
           {
             "id": "sess_home_bot-one",
             "preview": "hello Bot One",
             "title": "ok",
-            "updatedAt": 1797905791990,
+            "updatedAt": 1798035366617,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
             "classification": "task",
             "projectPath": null,
-            "activityAt": 1797905791990,
+            "activityAt": 1798035366617,
             "incomingTail": [
               2
             ],
@@ -1641,92 +1615,92 @@
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905791275
+            "createdAt": 1798035365900
           },
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "archived": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -1735,19 +1709,19 @@
           "method": "thread/started",
           "params": {
             "thread": {
-              "id": "sess_room_mxy2orri5d87ecc6",
+              "id": "sess_room_my07u03r33d8d4b7",
               "preview": "",
               "title": "Room One",
-              "updatedAt": 1797905792356,
+              "updatedAt": 1798035366869,
               "messageCount": 0,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905792356,
+              "activityAt": 1798035366869,
               "incomingTail": [],
               "compactCount": 0,
               "agentRoom": {
-                "id": "mxy2orri5d87ecc6",
+                "id": "my07u03r33d8d4b7",
                 "name": "Room One",
                 "members": [
                   "bot-one",
@@ -1763,7 +1737,7 @@
               },
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905792142
+              "createdAt": 1798035366664
             }
           }
         },
@@ -1771,21 +1745,21 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+              "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
               "preview": "hello sess_3",
               "title": "Title 3",
-              "updatedAt": 1797905787289,
+              "updatedAt": 1798035361960,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
               "classification": "project",
-              "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-              "activityAt": 1797905787289,
+              "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+              "activityAt": 1798035361960,
               "compactCount": 0,
               "archived": true,
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905786534
+              "createdAt": 1798035361257
             }
           }
         }
@@ -1796,19 +1770,19 @@
       "listed": {
         "data": [
           {
-            "id": "sess_room_mxy2orri5d87ecc6",
+            "id": "sess_room_my07u03r33d8d4b7",
             "preview": "",
             "title": "Room One",
-            "updatedAt": 1797905792356,
+            "updatedAt": 1798035366869,
             "messageCount": 0,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
             "classification": "task",
             "projectPath": null,
-            "activityAt": 1797905792356,
+            "activityAt": 1798035366869,
             "incomingTail": [],
             "compactCount": 0,
             "agentRoom": {
-              "id": "mxy2orri5d87ecc6",
+              "id": "my07u03r33d8d4b7",
               "name": "Room One",
               "members": [
                 "bot-two"
@@ -1822,18 +1796,18 @@
             },
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905792142
+            "createdAt": 1798035366664
           },
           {
             "id": "sess_home_bot-one",
             "preview": "hello Bot One",
             "title": "Bot One",
-            "updatedAt": 1797905791990,
+            "updatedAt": 1798035366617,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
             "classification": "task",
             "projectPath": null,
-            "activityAt": 1797905791990,
+            "activityAt": 1798035366617,
             "incomingTail": [
               2
             ],
@@ -1845,92 +1819,92 @@
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905791275
+            "createdAt": 1798035365900
           },
           {
-            "id": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
+            "id": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
             "preview": "hello sess_0",
             "title": "Title 0",
-            "updatedAt": 1797905789701,
+            "updatedAt": 1798035364164,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905789701,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035364164,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905784750
+            "createdAt": 1798035359493
           },
           {
-            "id": "sess_23664_1797905784751_1797905785786_8972c4c79d514c9d85e82e8efabdb449",
+            "id": "sess_38492_1798035359494_1798035360497_6bb99f14fefe4b2e9ba407406887108c",
             "preview": "hello sess_1",
             "title": "Title 1",
-            "updatedAt": 1797905789335,
+            "updatedAt": 1798035363914,
             "messageCount": 4,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905789335,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035363914,
             "compactCount": 0,
             "readMessageCount": 0,
             "readRevision": 1,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905785786
+            "createdAt": 1798035360497
           },
           {
-            "id": "sess_23664_1797905784754_1797905788185_c7065f671f5d484893ed3f9b0789eda6",
+            "id": "sess_38492_1798035359497_1798035362761_5946b1af03ca44f2ad6bec128d22e69c",
             "preview": "hello sess_0",
             "title": "Title 2",
-            "updatedAt": 1797905788590,
+            "updatedAt": 1798035363179,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "forkedFromId": "sess_23664_1797905784750_1797905784750_b91bc58870784be3be119ceb7029d510",
-            "activityAt": 1797905788185,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "forkedFromId": "sess_38492_1798035359493_1798035359493_ae37740c45984007a0fc488dc242c614",
+            "activityAt": 1798035362761,
             "compactCount": 0,
             "favorite": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905788185
+            "createdAt": 1798035362761
           },
           {
-            "id": "sess_23664_1797905784753_1797905787335_00424f4a167c4d08a752370f35b4c22d",
+            "id": "sess_38492_1798035359496_1798035362007_3a0e94d1a61641d2a768fb77f0d3013c",
             "preview": "hello sess_4",
             "title": "Title 4",
-            "updatedAt": 1797905788048,
+            "updatedAt": 1798035362723,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\b",
-            "activityAt": 1797905788048,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\b",
+            "activityAt": 1798035362723,
             "compactCount": 0,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905787335
+            "createdAt": 1798035362007
           },
           {
-            "id": "sess_23664_1797905784752_1797905786534_31520f52e8af4a0a83ccb2d8696f6d0c",
+            "id": "sess_38492_1798035359495_1798035361257_10bd69df4c4449df94687648c2038be8",
             "preview": "hello sess_3",
             "title": "Title 3",
-            "updatedAt": 1797905787289,
+            "updatedAt": 1798035361960,
             "messageCount": 2,
-            "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
+            "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
             "classification": "project",
-            "projectPath": "C:\\mixdog-chat-record\\live-DGZMuf\\ws\\a",
-            "activityAt": 1797905787289,
+            "projectPath": "C:\\mixdog-chat-record\\live-zO7AeI\\ws\\a",
+            "activityAt": 1798035361960,
             "compactCount": 0,
             "archived": true,
             "lastMessagePreview": "ok",
             "provider": "custom-harness",
             "model": "harness-model",
-            "createdAt": 1797905786534
+            "createdAt": 1798035361257
           }
         ]
       },
@@ -1942,12 +1916,12 @@
               "id": "sess_home_bot-one",
               "preview": "hello Bot One",
               "title": "Bot One",
-              "updatedAt": 1797905791990,
+              "updatedAt": 1798035366617,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905791990,
+              "activityAt": 1798035366617,
               "incomingTail": [
                 2
               ],
@@ -1958,7 +1932,7 @@
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905791275
+              "createdAt": 1798035365900
             }
           }
         },
@@ -1969,12 +1943,12 @@
               "id": "sess_home_bot-one",
               "preview": "hello Bot One",
               "title": "Bot One",
-              "updatedAt": 1797905791990,
+              "updatedAt": 1798035366617,
               "messageCount": 2,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905791990,
+              "activityAt": 1798035366617,
               "incomingTail": [
                 2
               ],
@@ -1986,7 +1960,7 @@
               "lastMessagePreview": "ok",
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905791275
+              "createdAt": 1798035365900
             }
           }
         },
@@ -1994,19 +1968,19 @@
           "method": "thread/summary/updated",
           "params": {
             "thread": {
-              "id": "sess_room_mxy2orri5d87ecc6",
+              "id": "sess_room_my07u03r33d8d4b7",
               "preview": "",
               "title": "Room One",
-              "updatedAt": 1797905792356,
+              "updatedAt": 1798035366869,
               "messageCount": 0,
-              "cwd": "C:\\mixdog-chat-record\\live-DGZMuf\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
+              "cwd": "C:\\mixdog-chat-record\\live-zO7AeI\\home\\.mixdog\\data\\userdata\\workspace\\unclassified",
               "classification": "task",
               "projectPath": null,
-              "activityAt": 1797905792356,
+              "activityAt": 1798035366869,
               "incomingTail": [],
               "compactCount": 0,
               "agentRoom": {
-                "id": "mxy2orri5d87ecc6",
+                "id": "my07u03r33d8d4b7",
                 "name": "Room One",
                 "members": [
                   "bot-two"
@@ -2020,7 +1994,7 @@
               },
               "provider": "custom-harness",
               "model": "harness-model",
-              "createdAt": 1797905792142
+              "createdAt": 1798035366664
             }
           }
         }

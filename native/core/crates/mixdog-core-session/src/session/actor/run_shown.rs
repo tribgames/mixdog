@@ -54,6 +54,7 @@ impl SessionActor {
                     Some(ended) => self.accept_view_with(Change::Barrier, Vec::new(), vec![Effect::Draft(ended, Some(ack))]),
                     None => drop(ack.send(Ok(()))),
                 }
+                self.hold_cut_cards(&turn);
                 for (id, text) in segments {
                     // Blank text is no row, as at a settle before a tool call: its item ends with nothing stored, and a client's
                     // live row of it ends on its completion, which folds to no row.
@@ -78,7 +79,6 @@ impl SessionActor {
                 if let Some((id, text)) = reasoning {
                     self.show_reasoning(&turn, id.as_str(), &[text]);
                 }
-                self.withdraw_live_tool_calls(&turn);
             }
             RunShown::Usage(report) => self.shown_usage(turn, report),
             RunShown::Call(mark) => self.shown_call(mark),
@@ -372,6 +372,12 @@ impl SessionActor {
                     run.live.request(now);
                 }
                 self.publish_live(None);
+            }
+            super::super::run::CallMark::AttemptCallsCut => {
+                if let Some(turn) = self.run.as_ref().map(|run| run.turn.clone()) {
+                    self.hold_cut_cards(&turn);
+                    self.cut_text_due = true;
+                }
             }
             super::super::run::CallMark::AttemptDiscarded(kept_units) => {
                 if let Some(run) = self.run.as_mut() {

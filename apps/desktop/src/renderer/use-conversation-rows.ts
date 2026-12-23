@@ -38,6 +38,7 @@ import {
 import type { TurnChangesRef } from './turn-changes-model';
 import { streamingTextPaints } from './use-transcript-text-reveal';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
+import { callRowsOf, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
 
 export { _transcriptLifecycleStatsForTest, releaseTranscriptRowLifecycle } from './transcript-turn-lifecycle';
 
@@ -101,6 +102,34 @@ function callsAfterLiveText(items: readonly TranscriptItem[], follows: unknown):
     if (item?.kind === 'tool' && !isTaskReportCard(item)) return at;
   }
   return items.length;
+}
+
+const callsOf = (item: TranscriptItem | undefined): readonly { rowId?: unknown }[] =>
+  Array.isArray(item?.toolMembers) ? item.toolMembers : [];
+
+/** Where the record `item` begins with stands in `items`: its item, and how many calls of that item's card come before
+ *  it. A card is told by its first call: its own id may be the one an earlier card was shown under. */
+export function placeOfFirstRecord(
+  items: readonly TranscriptItem[],
+  item: TranscriptItem
+): { at: number; calls: number } | undefined {
+  const first = String(callsOf(item)[0]?.rowId ?? item.id);
+  const callsBefore = (at: number): number => callsOf(items[at]).findIndex((call) => String(call.rowId) === first);
+  const own = itemPlacesById(items).get(String(item.id));
+  if (own !== undefined) return { at: own, calls: Math.max(0, callsBefore(own)) };
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const calls = callsBefore(at);
+    if (calls >= 0) return { at, calls };
+  }
+  return undefined;
+}
+
+/** The card `item` begins inside of, whole: the first `count` calls of `shown`, the card as it was, and `item`'s own, merged
+ *  as the page above will merge them. A call still running stands beside the card of the finished ones. */
+export function cardsWithCallsAbove(shown: TranscriptItem, count: number, item: TranscriptItem): TranscriptItem[] {
+  const above = callRowsOf(shown as never).slice(0, count);
+  const [first, ...rest] = mergeToolRows([...above, ...callRowsOf(item as never)]);
+  return [{ ...first, id: shown.id }, ...rest] as TranscriptItem[];
 }
 
 export function useStreamingTail(streamingTail: TranscriptItem | null | undefined, settledItems: TranscriptItem[]) {

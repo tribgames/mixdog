@@ -143,6 +143,8 @@ pub(crate) enum Change {
     ItemStarted {
         turn: TurnId,
         item: ThreadItem,
+        /// [`LiveItem::name`].
+        name: Option<ItemId>,
     },
     /// An `item/agentMessage/delta` (not persisted).
     Delta {
@@ -151,6 +153,9 @@ pub(crate) enum Change {
     },
     /// An in-progress item that ends with no row (a cut attempt's blank text): it leaves the live items.
     LiveEnded(ItemId),
+    /// The attempt that streamed the calls of these live cards was cut: the cards stand, and are no call's. The client field
+    /// `ext.callId` names the call each was told with.
+    CallsCut(Vec<ItemId>),
     /// The session part of the prompt history, recomputed over the remaining lineage after a
     /// history mutation. `publish: false` (rewind) keeps the published list: today's rewind
     /// only drops the restored prompt from it (`replaceItems(.., {preserveSpill})`), and the
@@ -206,6 +211,9 @@ pub(crate) struct WindowItem {
 pub(crate) struct LiveItem {
     pub turn: TurnId,
     pub item: ThreadItem,
+    /// The id the run gives a call's card: not the item's own where the call took a card a cut attempt left. None once the attempt
+    /// that streamed the call is cut, and for an item that is no call.
+    pub name: Option<ItemId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -678,9 +686,13 @@ impl SessionState {
                 }
             }
             Change::Section(section) => self.apply_section(section.clone()),
-            Change::ItemStarted { turn, item } => {
-                self.live.retain(|live| live.item.id() != item.id());
-                self.live.push(LiveItem { turn: turn.clone(), item: item.clone() });
+            Change::ItemStarted { turn, item, name } => {
+                // An item told again stays where it stands, as every client keeps it.
+                let told = LiveItem { turn: turn.clone(), item: item.clone(), name: name.clone() };
+                match self.live.iter_mut().find(|live| live.item.id() == item.id()) {
+                    Some(live) => *live = told,
+                    None => self.live.push(told),
+                }
             }
             Change::Delta { item, text } => match self.live.iter_mut().find(|live| live.item.id() == item).map(|live| &mut live.item) {
                 Some(ThreadItem::AgentMessage { text: MaybeBlob::Inline(body), .. }) => body.push_str(text),
@@ -692,6 +704,16 @@ impl SessionState {
                 _ => {}
             },
             Change::LiveEnded(item) => self.live.retain(|live| live.item.id() != item),
+            Change::CallsCut(cards) => {
+                for live in self.live.iter_mut().filter(|live| cards.contains(live.item.id())) {
+                    live.name = None;
+                    if let ThreadItem::ToolCall { run, meta, .. } = &mut live.item
+                        && let Some(call) = run.call_id.take()
+                    {
+                        meta.ext.insert("callId".into(), Value::String(call));
+                    }
+                }
+            }
             Change::PromptSession { session, publish } => {
                 self.prompt_session = session.clone();
                 self.remerge_prompts(*publish);

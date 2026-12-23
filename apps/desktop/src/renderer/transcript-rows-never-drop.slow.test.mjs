@@ -195,6 +195,76 @@ test('an agent reports while a reply streams, then its calls run and join one li
   assert.match(order[1], /^I keep that one line and try a few places for it\./);
 });
 
+/** The tool row whose first call is `callId`, as `view` paints it. */
+const callRow = (view, callId) => view.offsets[`A:call:${callId}:tool-activity`];
+const toolTitles = (p) =>
+  p.run(() =>
+    [...document.querySelectorAll('.transcript-virtual-row .tool-activity-title')].map((title) => title.textContent)
+  );
+/** A response starts two calls, is cut in them and asked again. */
+const cutAfter = {
+  18: ({ core }) => core.started('A', 'c1', { name: 'shell', input: { command: 'npm test' } }),
+  22: ({ core }) => core.started('A', 'c2', { name: 'read', input: { path: 'src/app.ts' } }),
+  40: ({ core }) => {
+    core.failedAttempt('A');
+    core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'reconnecting' } });
+  },
+};
+/** The calls of the retry, stored in the message `order` names, and answered. */
+const askedAgain = {
+  84: ({ core }) => core.started('A', 'c3', { name: 'shell' }),
+  88: ({ core }) => {
+    core.started('A', 'c3', { name: 'shell', input: { command: 'npm test' } });
+    core.started('A', 'c4', { name: 'read', input: { path: 'src/app.ts' } });
+  },
+  110: ({ core }) =>
+    core.step('A', window.asked, (id) => (id === 'c3' ? { command: 'npm test' } : { path: 'src/app.ts' })),
+  116: ({ core }) => core.answered('A', 'c3'),
+  122: ({ core }) => core.answered('A', 'c4'),
+};
+const asking = (p, order) =>
+  p.run((names) => {
+    window.asked = names;
+  }, order);
+
+for (const said of [false, true])
+  test(`a response is cut in its calls${said ? ' under a text' : ''} and asked again: the calls keep their row from the first frame to the stored message, and no row moves`, async (t) => {
+    const { p, rest } = await ready(t, () => {}, takenIdle, ['go on']);
+    await asking(p, ['c3', 'c4']);
+    const text = {
+      10: ({ core }) => core.stream('A', 'I run the tests.', undefined, 'A-x1'),
+      17: ({ core }) => core.settleText('A'),
+    };
+    const frames = await sending(p, 150, { ...(said ? text : {}), ...cutAfter, ...askedAgain });
+    const first = frames.findIndex((view) => callRow(view, 'c1') !== undefined);
+    assert.ok(first > 0 && first < 24, `the calls are shown as they start (frame ${first + 1})`);
+    for (const [at, view] of frames.entries())
+      if (at >= first) assert.notEqual(callRow(view, 'c1'), undefined, `frame ${at + 1}: the calls are gone`);
+    assert.equal((await toolTitles(p)).at(-1), 'Run 1 command, Read file', 'one row, for the calls that ran');
+    assertNeverDown(rest, frames, 'the retry');
+  });
+
+test('a cut response that says something first when asked again: the row of its calls leaves once, and theirs comes below the text', async (t) => {
+  const { p } = await ready(t, () => {}, takenIdle, ['go on']);
+  await asking(p, ['A-x2', 'c3', 'c4']);
+  const frames = await sending(p, 150, {
+    ...cutAfter,
+    60: ({ core }) => core.stream('A', 'I run the tests now.', undefined, 'A-x2'),
+    83: ({ core }) => core.settleText('A'),
+    ...askedAgain,
+  });
+  const steps = (callId) =>
+    frames.flatMap((view, at) => {
+      const shown = callRow(view, callId) !== undefined;
+      return shown === (callRow(frames[at - 1] ?? { offsets: {} }, callId) !== undefined) ? [] : [[shown, at + 1]];
+    });
+  const [came, went, ...more] = steps('c1');
+  assert.deepEqual([came[0], went[0], more], [true, false, []], 'the first row comes once and leaves once');
+  assert.ok(went[1] >= 60 && went[1] < 84, `it leaves with the text, before the calls are back (frame ${went[1]})`);
+  assert.equal(steps('c3').length, 1, 'the row of the retry comes once');
+  assert.equal((await toolTitles(p)).at(-1), 'Run 1 command, Read file');
+});
+
 /** Session A at its followed end, `lines` in its composer, and the room the closed strip left under the rows: its turn
  *  running after a message sent, or no turn (`idle`). */
 async function roomLeft(t, { lines = ['a short message'], idle = false } = {}) {

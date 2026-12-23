@@ -957,6 +957,7 @@ fn uncompared(event: &RunEvent) -> bool {
             | RunEvent::ToolCallArgsPreview { .. }
             | RunEvent::ToolArgsStreamed(_)
             | RunEvent::AttemptDiscarded { .. }
+            | RunEvent::AttemptCallsCut
             | RunEvent::ExecutionCalls(_)
             | RunEvent::TurnEffort(None)
     )

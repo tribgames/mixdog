@@ -1091,6 +1091,24 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
   };
 }
 
+/** The rows the calls of `card` were merged from, as far as it tells them, for a merge that makes their cards again; a row
+ *  that is no card of several calls as it is. */
+export function callRowsOf(card: Obj): Obj[] {
+  if (card.aggregate !== true || !Array.isArray(card.toolMembers)) return [card];
+  // Only a live turn's card says it is ready: its members are named by their provider ids and hold their output as shown.
+  const live = card.deferredDisplayReady === true;
+  const members = card.toolMembers as Obj[];
+  const named = Array.isArray(card.callIds) && card.callIds.length === members.length ? card.callIds : [];
+  return members.map(({ rowId, id, result, ...member }, at) => ({
+    ...member,
+    id: (rowId ?? id) as Json,
+    ...present('callId', live ? id : named[at]),
+    ...present('turnId', card.turnId),
+    ...(finite(card.at) ? { at: card.at } : {}),
+    ...(member.completedCount === 0 ? {} : { result: (live ? member.rawResult : result) as Json }),
+  }));
+}
+
 const ATTACHMENT_ID = /^[a-f0-9]{64}$/;
 const ATTACHMENT_KINDS = new Set(['image', 'file', 'text']);
 const bare = (digest: unknown): string => text(digest).replace(/^sha256:/, '');
