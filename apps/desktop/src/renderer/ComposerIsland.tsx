@@ -6,6 +6,7 @@ import {
   ComposerIslandContext,
   type ComposerIslandMode,
   type ComposerIslandTab,
+  type IslandReservedSegment,
   type IslandSegmentReserves,
 } from './composer-island-state';
 import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
@@ -312,11 +313,16 @@ export const ComposerIsland = memo(function ComposerIsland({
     }
     setExpanded('');
   });
-  const [reserves] = useState<IslandSegmentReserves>(() => {
-    const known = rememberedSegmentAdvances(routeSessionId) ?? carriedAdvances;
-    return { branch: known?.branch ?? [], files: known?.files ?? [], git: known?.git ?? [] };
-  });
-  const context = useMemo(() => ({ expanded, mode: drawn, setExpanded, reserves }), [expanded, drawn, reserves]);
+  const [mountReserves] = useState<Partial<IslandSegmentReserves>>(
+    () => rememberedSegmentAdvances(routeSessionId) ?? carriedAdvances ?? {}
+  );
+  // What this island has measured since it mounted comes first: a segment it shows may go undecided again (its
+  // checkout changes) under the same mount.
+  const reserveOf = useCallback(
+    (kind: IslandReservedSegment) => rememberedSegmentAdvances(routeSessionId)?.[kind] ?? mountReserves[kind] ?? [],
+    [routeSessionId, mountReserves]
+  );
+  const context = useMemo(() => ({ expanded, mode: drawn, setExpanded, reserveOf }), [expanded, drawn, reserveOf]);
 
   return (
     <ComposerIslandContext.Provider value={context}>

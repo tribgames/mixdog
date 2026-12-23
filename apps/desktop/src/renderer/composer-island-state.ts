@@ -21,10 +21,9 @@ export const ComposerIslandContext = createContext<{
   expanded: ComposerIslandTab;
   mode: ComposerIslandMode;
   setExpanded: Dispatch<SetStateAction<ComposerIslandTab>>;
-  /** The pill advance (width plus separator margin) reserved for each
-   *  late-reading segment that has not decided yet, one per form of the fit;
-   *  empty when none is known. */
-  reserves: IslandSegmentReserves;
+  /** The pill advance (width plus separator margin) a late-reading segment
+   *  last had, one per form of the fit; empty when none is known. */
+  reserveOf(kind: IslandReservedSegment): readonly number[];
 } | null>(null);
 
 /** Segments whose presence waits on a read (the session's branch menu, its
@@ -41,7 +40,8 @@ export function IslandSegmentPending({
   kind: IslandReservedSegment;
   holdEntry?: boolean;
 }) {
-  const widths = useContext(ComposerIslandContext)?.reserves[kind] ?? [];
+  const island = useContext(ComposerIslandContext);
+  const [widths] = useState(() => island?.reserveOf(kind) ?? []);
   const marks = { 'data-island-pending': kind, ...(holdEntry ? { 'data-entry-pending': '' } : {}) };
   if (!widths.some((width) => width > 0)) return createElement('span', { hidden: true, ...marks });
   return createElement('span', {

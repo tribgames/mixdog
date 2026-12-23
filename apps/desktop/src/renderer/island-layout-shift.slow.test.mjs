@@ -299,6 +299,13 @@ function moved(a, b, keys = Object.keys(a)) {
     .map((key) => `${key} ${a[key].map(Math.round)} -> ${b[key].map(Math.round)}`);
 }
 
+/** The pill's width through the frames, to half a pixel, each run of equal ones once. */
+function widthRuns(frames) {
+  return frames
+    .map((frame) => Math.round(frame.island.width * 2) / 2)
+    .filter((width, index, all) => index === 0 || width !== all[index - 1]);
+}
+
 let shared = null;
 function sharedBrowser() {
   shared ??= (async () => {
@@ -415,9 +422,7 @@ for (const surface of SURFACES) {
     assert.ok(!frames.at(-1).files, 'the changed files have left');
     const gone = frames.filter((frame) => !frame.git).length;
     assert.equal(gone, 0, `the Git segment left for ${gone} of ${frames.length} frames`);
-    const widths = frames
-      .map((frame) => Math.round(frame.island.width * 2) / 2)
-      .filter((w, i, all) => i === 0 || w !== all[i - 1]);
+    const widths = widthRuns(frames);
     assert.ok(widths.length <= 2, `the pill moved more than once: ${widths.join(' -> ')}`);
     const pushed = await page.evaluate(() =>
       window.__watch(
@@ -653,6 +658,8 @@ test('Git segment: a switch to a clean folder never shows the Git segment of the
   assert.ok(frames[0].git, 'the Git segment is shown in the folder with changes');
   const kept = frames.slice(1).filter((frame) => frame.git).length;
   assert.equal(kept, 0, `the clean folder showed a Git segment for ${kept} frames`);
+  const widths = widthRuns(frames);
+  assert.ok(widths.length === 2 && widths[1] < widths[0], `the pill did not close up once: ${widths.join(' -> ')}`);
 });
 
 test('Git segment: a switch to a folder with only commits to push keeps its room until its Git segment shows', async (t) => {
@@ -690,6 +697,8 @@ test('Git segment: a switch to a folder with only commits to push keeps its room
   assert.ok(frames.at(-1).git, 'the folder with a commit to push shows the Git segment');
   const lost = frames.filter((frame) => !frame.gitRoom).length;
   assert.equal(lost, 0, `the Git segment and its room left for ${lost} of ${frames.length} frames`);
+  const widths = widthRuns(frames);
+  assert.equal(widths.length, 1, `the pill's width moved: ${widths.join(' -> ')}`);
 });
 
 test('Git segment: a commit while the Git tab is open keeps the segment and its tab in every frame', async (t) => {
