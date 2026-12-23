@@ -4,6 +4,7 @@ import { t } from './i18n';
 import type { WorkspaceTab } from './navigation';
 import { desktopFeatureEnabled, hasDesktopUtilityDockFeature } from './desktop-feature-config';
 import type { getEditorCommandCapabilities } from './editor-language-store';
+import { getSessionTabMode } from './session-tab-mode';
 import type { UtilityDockTab } from './UtilityDock';
 import type { WorkbenchCommand, WorkbenchQuickAccessMode } from './WorkbenchOverlays';
 
@@ -143,7 +144,7 @@ export function buildAppWorkbenchCommands({
       id: 'workbench.action.closeActiveEditor',
       category: 'File',
       label: 'Close Editor',
-      shortcut: 'Ctrl+W',
+      shortcut: getSessionTabMode() === 'single' ? undefined : 'Ctrl+W',
       enabled: focusedLeafTabs.length > 0,
       run: () => {
         window.dispatchEvent(new CustomEvent('mixdog:close-active-tab'));

@@ -17,6 +17,7 @@ const { PANE_SPLIT_SHORTCUT, WORKSPACE_SHORTCUT_SPECS, useWorkspaceShortcuts } =
   './app-workspace-shortcuts.ts'
 );
 const { registerMonacoChordProbe } = await import('./monaco-chord-state.ts');
+const { setSessionTabMode } = await import('./session-tab-mode.ts');
 const { SHORTCUT_GROUPS } = await import('./settings/capability-panels.tsx');
 
 function Harness({ actions }) {
@@ -116,6 +117,28 @@ test('Ctrl+T and Ctrl+` remain unclaimed', async (t) => {
     events.map((event) => event.defaultPrevented),
     [false, false]
   );
+});
+
+test('with a single tab Ctrl+W and Ctrl+Q close nothing, neither the tab nor, unhandled, the window', async (t) => {
+  await mountKeymap(t);
+  let closes = 0;
+  const onClose = () => {
+    closes += 1;
+  };
+  window.addEventListener('mixdog:close-active-tab', onClose);
+  t.after(() => {
+    window.removeEventListener('mixdog:close-active-tab', onClose);
+    setSessionTabMode('multiple');
+  });
+  const press = (key) => {
+    const event = new window.KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  setSessionTabMode('single');
+  assert.deepEqual([press('w'), press('q'), closes], [true, true, 0]);
+  setSessionTabMode('multiple');
+  assert.deepEqual([press('w'), press('q'), closes], [true, true, 2]);
 });
 
 async function mountAppKeys(t) {

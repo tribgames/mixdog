@@ -4,6 +4,7 @@ import { stepUiScale } from './appearance/font-settings';
 import { isMonacoChordPending } from './monaco-chord-state';
 import type { WorkspaceTab } from './navigation';
 import { openSessionSearch } from './session-search';
+import { getSessionTabMode } from './session-tab-mode';
 import { isTextNavigationTarget, modalDialogPresented } from './surface-input-focus';
 import { toggleToolActivityExpandAll } from './tool-activity-expansion';
 import { zoomTargetClaimsKey } from './zoom-target';
@@ -113,7 +114,11 @@ export const WORKSPACE_SHORTCUT_SPECS: readonly WorkspaceShortcutSpec[] = [
     group: 'Tasks and tabs',
     keys: ['Ctrl+W', 'Ctrl+Q'],
     label: 'Close tab',
-    resolve: ({ mod, plain, key }) => (mod && plain && (key === 'w' || key === 'q') ? closeActiveTab : null),
+    resolve: ({ mod, plain, key }) => {
+      if (!mod || !plain || (key !== 'w' && key !== 'q')) return null;
+      // A single tab shows nothing to close. Still taken: left alone, Ctrl+W is the window menu's own Close.
+      return getSessionTabMode() === 'single' ? () => undefined : closeActiveTab;
+    },
   },
   {
     id: 'tabSwitcher',

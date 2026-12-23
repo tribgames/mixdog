@@ -8,6 +8,7 @@ import { customProviderDisplayNames, resolveProviderDisplayName } from '../model
 import { record } from '../record-utils';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
+import { useSessionTabMode } from '../session-tab-mode';
 import { updaterBusyNotice } from '../use-desktop-updater';
 import { AboutPanel } from './about-panel';
 import { AuthPanel } from './auth-panel';
@@ -134,24 +135,28 @@ export const SHORTCUT_GROUPS: ReadonlyArray<
 ];
 
 function ShortcutsPanel() {
+  // The keymap closes no tab in single-tab mode.
+  const unbound = useSessionTabMode() === 'single' ? 'Close tab' : '';
   return (
     <>
       {SHORTCUT_GROUPS.map(([title, shortcuts]) => (
         <Group key={title} title={t(title)}>
           <div className="settings-shortcut-list">
-            {shortcuts.map(([keys, action]) => (
-              <div className="settings-shortcut-row" key={action}>
-                <span>{t(action)}</span>
-                <span className="settings-shortcut-keys">
-                  {keys.map((key, index) => (
-                    <Fragment key={key}>
-                      {index > 0 && <span className="settings-shortcut-or">{t('or')}</span>}
-                      <kbd>{key}</kbd>
-                    </Fragment>
-                  ))}
-                </span>
-              </div>
-            ))}
+            {shortcuts
+              .filter(([, action]) => action !== unbound)
+              .map(([keys, action]) => (
+                <div className="settings-shortcut-row" key={action}>
+                  <span>{t(action)}</span>
+                  <span className="settings-shortcut-keys">
+                    {keys.map((key, index) => (
+                      <Fragment key={key}>
+                        {index > 0 && <span className="settings-shortcut-or">{t('or')}</span>}
+                        <kbd>{key}</kbd>
+                      </Fragment>
+                    ))}
+                  </span>
+                </div>
+              ))}
           </div>
         </Group>
       ))}
