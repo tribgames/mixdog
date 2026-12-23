@@ -6,6 +6,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
+import { leftOutLibraries } from './test-support/left-out-libraries.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
@@ -260,7 +261,7 @@ const PANELS_PAGE = `
   // Another checkout's status as git reads it.
   window.__folderStatus = (folder, patch) => { statuses[folder] = { ...statusOf(folder), ...patch }; };
   // Every frame as it is about to be painted (read in its animation frame), from before act() until settled() has
-  // held for 40 frames.
+  // held for 40 frames; one that never does is an error.
   window.__watch = async (act, settled) => {
     for (let i = 0; i < 10; i += 1) await frame();
     const read = () => ({
@@ -285,6 +286,7 @@ const PANELS_PAGE = `
     const start = performance.now();
     while (rest < 40 && performance.now() - start < 15_000) await frame();
     stop = true;
+    if (rest < 40) throw new Error('the island never settled: ' + JSON.stringify(frames.at(-1)));
     return frames;
   };
 `;
@@ -308,6 +310,7 @@ function sharedBrowser() {
           builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({ contents: 'export default class {};' }));
         },
       },
+      leftOutLibraries,
     ];
     const loader = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' };
     const bundle = (contents, kind) =>
@@ -657,19 +660,20 @@ test('Git segment: a switch to a folder with only commits to push keeps its room
   await page.waitForSelector('.composer-island-pill > .composer-island-git');
   const ahead = '/repo/wt-ahead';
   await page.evaluate((folder) => window.__folderStatus(folder, { ahead: 1 }), ahead);
-  // There and back once, so the folder's changes (none) and its status are known when the switch is made again.
+  // There and back once, so the folder's changes (none) and its status are known when the switch is made again. The
+  // changed files' segment is the project's, not the checkout's: it stays through every switch.
   await page.evaluate(
     (folder) =>
       window.__watch(
         () => window.__checkout(folder),
-        (at) => at.git && !at.files
+        (at) => at.git
       ),
     ahead
   );
   await page.evaluate(() =>
     window.__watch(
       () => window.__checkout('/repo/wt'),
-      (at) => at.git && at.files
+      (at) => at.git
     )
   );
   const frames = await page.evaluate(
@@ -679,7 +683,7 @@ test('Git segment: a switch to a folder with only commits to push keeps its room
           window.__statusLatency(120);
           window.__checkout(folder);
         },
-        (at) => at.git && !at.files
+        (at) => at.git
       ),
     ahead
   );

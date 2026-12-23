@@ -5,6 +5,7 @@ import { build } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
+import { LEFT_OUT, leftOutLibraries } from './left-out-libraries.mjs';
 import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
@@ -22,7 +23,6 @@ const assets = {
 
 /** The phone app's own sheet (bootstrap-styles.ts), which no other surface's rules read. */
 const PHONE_SHEET = new URL('../mobile-web-runtime.css', import.meta.url);
-const LEFT_OUT = 'is left out of the session-switch rig';
 
 let built;
 function bundle() {
@@ -54,21 +54,9 @@ function bundle() {
               contents: 'export default class {};',
               loader: 'js',
             }));
-            // The editor, terminal, diagram, chart and PDF libraries, which only panes and cards no case here opens load:
-            // left out, they would be most of the script every page parses. A case that reaches one fails at once with a
-            // page error naming it.
-            builder.onResolve({ filter: /^(monaco-editor|mermaid|echarts|unpdf|@xterm\/[^/]+)(\/|$)/ }, (args) => ({
-              path: args.path,
-              namespace: 'left-out',
-            }));
-            builder.onLoad({ filter: /.*/, namespace: 'left-out' }, (args) => ({
-              contents: `const error = new Error(${JSON.stringify(`${args.path} ${LEFT_OUT}`)});
-                setTimeout(() => { throw error; });
-                throw error;`,
-              loader: 'js',
-            }));
           },
         },
+        leftOutLibraries,
       ],
     }).then((result) => ({
       script: result.outputFiles.find((file) => file.path.endsWith('.js')).text,
