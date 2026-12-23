@@ -86,6 +86,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed voice input in the Android app cutting off the end of a recording. Recording now starts the moment your finger touches the button so the first word is cut off less, music pauses while recording, and what you said so far is still transcribed if a call comes in or you leave the app.
 - Fixed long running commands above the message box wrapping onto two lines and running together in a narrow window or on phones; each command now stays on one line.
 - Fixed compaction dropping older content without writing a summary, especially for agents that had read many files.
+- Fixed the conversation shifting up and dropping back down right after sending a message or when a sub-agent’s report arrived during a reply.
 
 ## v1.5.8 - 2026-12-20
 

@@ -86,6 +86,7 @@ Esta versión te permite iniciar sesión en sitios web dentro de la aplicación 
 - El dictado por voz en la aplicación para Android ya no corta el final de la grabación. Ahora empieza a grabar en el momento en que el dedo toca el botón para que la primera palabra se corte menos, la música se pausa al grabar y, si entra una llamada o sales de la aplicación, lo dicho hasta ese momento sigue transcribiéndose.
 - En una ventana estrecha o en el teléfono, la lista de comandos en ejecución sobre el cuadro de mensaje dividía los comandos largos en dos líneas y juntaba los elementos contiguos; ahora cada comando ocupa una sola línea.
 - Al compactar una conversación, especialmente en agentes que habían leído muchos archivos, el contenido anterior podía desaparecer sin que se escribiera un resumen.
+- Justo después de enviar un mensaje, o cuando llegaba el informe de un subagente mientras se escribía una respuesta, la conversación subía y volvía a bajar.
 
 ## v1.5.8 - 2026-12-20
 

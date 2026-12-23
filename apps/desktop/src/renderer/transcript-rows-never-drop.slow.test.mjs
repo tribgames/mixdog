@@ -1,0 +1,392 @@
+// At the followed end of a session the rows only ever go up, or stand: nothing that comes with a message sent or a turn's
+// work raises them and then brings them down again. The strip above the composer closes once the finished step list or job
+// it carried is gone, a failed turn's card gives up its Retry, an agent's report lands while a reply streams. Read as
+// painted, frame by frame, in Chrome over the real workspace.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { launchSwitchBrowser, openSwitchPage, paneFrames } from './test-support/session-switch-rig.mjs';
+
+let browser;
+test.before(async () => {
+  browser = await launchSwitchBrowser({ virtualTime: true });
+});
+test.after(() => browser?.close());
+
+/** Under this a row stands: a device pixel is one here. */
+const SAME = 0.5;
+
+/** Session A at its followed end in a desktop window, `before(rig)` run once it is shown, `lines` typed in its composer.
+ *  `taken(rig, sent)` is what the core does with a message sent, a moment later. */
+async function ready(t, before, taken, lines) {
+  const p = await openSwitchPage(browser, { virtualTime: true });
+  t.after(async () => {
+    const { errors } = p;
+    await p.close();
+    assert.deepEqual(errors, []);
+  });
+  await p.act(({ rig } = window) => {
+    rig.core.seed('A', 20, { tools: 2 });
+    rig.core.seed('B', 3);
+    rig.ws.open(rig.ws.session('A'));
+    rig.onSubmit(async (content, options) => {
+      await new Promise((stored) => setTimeout(stored, 45));
+      const sent = { id: options.id, text: String(content), at: options.submittedAt ?? Date.now() };
+      window.taken(rig, sent);
+      return true;
+    });
+    window.send = () =>
+      document
+        .querySelector('.persistent-pane-surface:not([data-retained]) form.composer textarea')
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })
+        );
+  });
+  await p.act(
+    (source, answer) => {
+      window.taken = new Function(`return (${answer})`)();
+      new Function(`return (${source})`)()(window.rig);
+    },
+    before.toString(),
+    taken.toString()
+  );
+  await p.page.focus('form.composer textarea');
+  for (const [at, line] of lines.entries()) {
+    if (at) {
+      await p.page.keyboard.down('Shift');
+      await p.page.keyboard.press('Enter');
+      await p.page.keyboard.up('Shift');
+    }
+    await p.page.keyboard.type(line);
+  }
+  // The strip has eased open.
+  await p.run(async () => {
+    const slot = document.querySelector('.persistent-pane-surface:not([data-retained]) .composer-island-slot');
+    for (let frame = 0; frame < 30 || slot.getAnimations().length > 0; frame += 1)
+      await new Promise(requestAnimationFrame);
+  });
+  const [rest] = await p.act(() => {});
+  return { p, rest };
+}
+
+/** From `rest` on, no row in view but the working line's comes down in any of `frames`, and each frame ends at the end;
+ *  how far up `key` went. */
+function assertNeverDown(rest, frames, label, key = 'A:A-r20') {
+  let last = rest;
+  let up = 0;
+  for (const [at, view] of frames.entries()) {
+    assert.ok(view.following && Math.abs(view.gap) <= 1, `${label}: frame ${at + 1} is at the end (${view.gap}px off)`);
+    for (const [row, top] of Object.entries(view.offsets)) {
+      const by = top - (last.offsets[row] ?? top);
+      if (row === key) up -= by;
+      if (!row.startsWith('A:thinking:'))
+        assert.ok(by <= SAME, `${label}: ${row} came down ${by.toFixed(1)}px in frame ${at + 1}`);
+    }
+    last = view;
+  }
+  return up;
+}
+
+const FIVE = ['first line of it', 'second line', 'third line', 'fourth line', 'fifth line'];
+
+/** The room between the last row and the dock. */
+const room = (view) => view.dock - view.last.bottom;
+
+/** The idle session takes the message in: its turn runs, and the finished step list goes. */
+const takenIdle = (rig, sent) => {
+  rig.core.prompt('A', sent);
+  rig.core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'requesting' } });
+  rig.core.todo('A', 0, 0);
+};
+const finishedList = (rig) => rig.core.todo('A', 5, 5);
+/** `count` frames of the pane from the send on. */
+const sending = async (p, count, at) => paneFrames(await p.frames(() => window.send(), { count, at }));
+
+for (const [label, lines] of [
+  ['one line', ['a short message']],
+  ['five lines', FIVE],
+])
+  test(`${label} sent while no turn runs: the strip the finished step list leaves empty closes, and the rows stay where the message raised them`, async (t) => {
+    const { p, rest } = await ready(t, finishedList, takenIdle, lines);
+    const frames = await sending(p, 90);
+    assert.ok(assertNeverDown(rest, frames, 'the send') > 40, 'the message raised the rows');
+    // The reply takes the room the strip left before it moves a row.
+    const left = room(frames.at(-1)) - room(rest);
+    assert.ok(left > 40, `the strip's room is left under the rows (${left}px)`);
+    const said = paneFrames(
+      await p.frames((rig) => rig.core.stream('A', 'Here is what I found in it. '.repeat(30)), { count: 90 })
+    );
+    const up = assertNeverDown(frames.at(-1), said, 'the reply');
+    const grown = said.at(-1).height - frames.at(-1).height;
+    assert.ok(up > 0 && Math.abs(up - grown) <= 1, `the rows went up by what the view grew (${up}px, ${grown}px)`);
+    assert.equal(room(said.at(-1)), room(rest), 'no room is left');
+  });
+
+test('a message sent while a turn runs: the strip its last background job leaves empty closes, and no row comes down', async (t) => {
+  const running = (rig) => {
+    rig.core.prompt('A');
+    rig.core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'responding' } });
+    rig.core.stream('A', 'I start with the files. '.repeat(12));
+    rig.core.shells('A', 1);
+  };
+  const { p, rest } = await ready(t, running, (rig, sent) => rig.core.queue('A', [sent]), ['a short message']);
+  // The job's row outlives it by two seconds, the empty strip by half of one.
+  const frames = await sending(p, 220, { 10: (rig) => rig.core.shells('A', 0) });
+  assert.ok(frames.at(-1).dock - rest.dock > 40, 'the strip closed');
+  assert.ok(assertNeverDown(rest, frames, 'the send') > 20, 'the message raised the rows');
+});
+
+test('the strip coming back takes its room again, and for a reader above the end the room goes unseen', async (t) => {
+  const { p } = await ready(t, finishedList, takenIdle, ['a short message']);
+  const sent = (await sending(p, 90)).at(-1);
+  const list = paneFrames(await p.frames((rig) => rig.core.todo('A', 5, 1), { count: 40 }));
+  assert.ok(sent.dock - list.at(-1).dock > 40, 'the strip is back');
+  assert.deepEqual(list.at(-1).offsets, sent.offsets, 'no row moved for it');
+  const gone = paneFrames(await p.frames((rig) => rig.core.todo('A', 0, 0), { count: 90 })).at(-1);
+  assert.deepEqual(gone.offsets, sent.offsets, 'nor as it went again');
+  const [read] = await p.act(() => window.rig.wheel('pane-1', -300));
+  const by = read.offsets['A:A-r20'] - gone.offsets['A:A-r20'];
+  assert.equal(by, 300, 'the rows moved by the wheel alone');
+  assert.ok(gone.height - read.height > 40, `the room is gone under the reader (${gone.height - read.height}px)`);
+});
+
+test('a message sent after a turn failed: its card gives up its Retry with the send, and no row comes down', async (t) => {
+  const failed = (rig) => {
+    rig.core.prompt('A');
+    rig.core.reply('A');
+    rig.core.end('A', { status: 'failed' });
+  };
+  const { p, rest } = await ready(t, failed, takenIdle, ['a short message']);
+  assertNeverDown(rest, await sending(p, 40), 'the send');
+});
+
+test('an agent reports while a reply streams, then its calls run and join one line, and the strip closes: no row comes down', async (t) => {
+  const { p, rest } = await ready(t, () => {}, takenIdle, ['go on']);
+  // Each step in a frame of its own, in the order a session's log kept.
+  const steps = {
+    12: ({ core }) => core.agentReply('A', 'one'),
+    30: ({ core }) => core.stream('A', 'I keep that one line and ', undefined, 'A-m1'),
+    42: ({ core }) => core.agentReply('A', 'two'),
+    54: ({ core }) => core.stream('A', 'try a few places for it.'),
+    60: ({ core }) => core.started('A', 'c1', { name: 'shell', input: { command: 'npm test' } }),
+    66: ({ core }) => core.started('A', 'c2', { name: 'read', input: { path: 'src/app.ts' } }),
+    90: ({ core }) =>
+      core.commit('A', ['c1', 'c2'], (id) => (id === 'c1' ? { command: 'npm test' } : { path: 'src/app.ts' })),
+    96: ({ core }) => {
+      core.answered('A', 'c1', { output: 'background task' });
+      core.shells('A', 1);
+    },
+    102: ({ core }) => core.answered('A', 'c2'),
+    120: ({ core }) => core.started('A', 'c3', { name: 'read', input: { path: 'src/next.ts' } }),
+    132: ({ core }) => core.commit('A', ['c3'], () => ({ path: 'src/next.ts' })),
+    138: ({ core }) => core.answered('A', 'c3'),
+    144: ({ core }) => core.shells('A', 0),
+    150: ({ core }) => core.agentReply('A', 'three'),
+  };
+  const frames = await sending(p, 340, steps);
+  const strip = rest.dock - Math.min(...frames.map((view) => view.dock));
+  assert.ok(strip > 40 && frames.at(-1).dock === rest.dock, `the strip opened and closed (${strip}px)`);
+  assertNeverDown(rest, frames, 'the turn');
+  const order = await p.run(() =>
+    [...document.querySelectorAll('.transcript-virtual-row')]
+      .slice(-4)
+      .map((row) => (row.querySelector('.tool-activity-title') ?? row).textContent)
+  );
+  assert.match(order[0], /^Agent responses/, `the reports stand on one line above the text: ${order.join(' | ')}`);
+  assert.match(order[1], /^I keep that one line and try a few places for it\./);
+});
+
+/** Session A at its followed end, `lines` in its composer, and the room the closed strip left under the rows: its turn
+ *  running after a message sent, or no turn (`idle`). */
+async function roomLeft(t, { lines = ['a short message'], idle = false } = {}) {
+  const { p, rest } = await ready(t, finishedList, takenIdle, lines);
+  const frames = idle
+    ? paneFrames(await p.frames((rig) => rig.core.todo('A', 0, 0), { count: 90 }))
+    : await sending(p, 90);
+  const left = frames.at(-1);
+  assert.ok(room(left) - room(rest) > 40, `the strip's room is left (${room(left) - room(rest)}px)`);
+  return { p, rest, left };
+}
+
+/** `count` frames with nothing done in them: the windows a reader's input stays open for pass. */
+const later = async (p, count = 60) => paneFrames(await p.frames(() => {}, { count }));
+/** Runs `input` of the browser's own with the page's clock held: its scroll takes real frames. */
+async function readerInput(p, input) {
+  await p.page.evaluate(() => {
+    window.virtualClock.hold();
+    window.readerScrolled = new Promise((resolve) =>
+      document.addEventListener('scrollend', resolve, { capture: true, once: true })
+    );
+  });
+  await input();
+  await p.page.evaluate(() => window.readerScrolled);
+}
+
+const WAYS = {
+  ArrowUp: async (p) => {
+    await p.page.focus('.persistent-pane-surface:not([data-retained]) .transcript');
+    await readerInput(p, () => p.page.keyboard.press('ArrowUp'));
+  },
+  'a wheel': async (p) => {
+    await p.page.mouse.move(500, 300);
+    await readerInput(p, () => p.page.mouse.wheel({ deltaY: -36 }));
+  },
+  'a finger': async (p) => {
+    const cdp = await p.page.createCDPSession();
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    let time = 1_000;
+    const touch = (type, y) => {
+      time += 0.05;
+      const touchPoints = y === undefined ? [] : [{ x: 500, y }];
+      return cdp.send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: time });
+    };
+    await readerInput(p, async () => {
+      await touch('touchStart', 300);
+      for (let y = 305; y <= 350; y += 5) await touch('touchMove', y);
+      // Held still before it lifts: no fling.
+      for (let rest = 0; rest < 6; rest += 1) await touch('touchMove', 350);
+      await touch('touchEnd');
+    });
+    await cdp.detach();
+  },
+};
+for (const [way, scroll] of Object.entries(WAYS))
+  test(`${way} a little up from the end, within the strip's room: the reader has left the end, and what comes next does not take them back`, async (t) => {
+    const { p, left } = await roomLeft(t);
+    await scroll(p);
+    const read = (await later(p)).at(-1);
+    const up = left.top - read.top;
+    assert.ok(up > 24 && up < 48, `the reader went ${up}px up`);
+    const jump = () => p.run(() => Boolean(document.querySelector('.jump-to-latest')));
+    assert.deepEqual(
+      [read.following, read.gap, await jump()],
+      [false, up, true],
+      'they stand where they went, off the end'
+    );
+    const said = paneFrames(
+      await p.frames((rig) => rig.core.stream('A', 'Here is what I found in it. '.repeat(30)), { count: 90 })
+    );
+    for (const [at, view] of said.entries()) {
+      assert.equal(view.following, false, `frame ${at + 1} of the reply does not follow`);
+      assert.equal(view.offsets['A:A-r20'], read.offsets['A:A-r20'], `frame ${at + 1} of the reply leaves the rows`);
+    }
+    // Back at the end by their own move.
+    await p.act(() => window.rig.wheel('pane-1', 5_000));
+    assert.equal((await later(p)).at(-1).following, true, 'the end reached again is followed');
+  });
+
+/** The room under the rows beside what the dock covers and the list's own. */
+const endRoom = (p) =>
+  p.run(() => {
+    const view = document.querySelector('.persistent-pane-surface:not([data-retained]) .transcript');
+    const spacer = view.querySelector('.transcript-virtual-spacer-bottom').getBoundingClientRect().height;
+    return Math.round(spacer - view.closest('.conversation').querySelector('.composer-region').offsetHeight - 24);
+  });
+
+/** The message box gets `count` lines more, or less (below 0). */
+async function boxLines(p, count) {
+  await p.page.focus('form.composer textarea');
+  if (count > 0) await p.page.keyboard.down('Shift');
+  for (let line = 0; line < Math.abs(count); line += 1) await p.page.keyboard.press(count > 0 ? 'Enter' : 'Backspace');
+  if (count > 0) await p.page.keyboard.up('Shift');
+}
+
+const grows = (p) => boxLines(p, 5);
+const shrinks = (p) => boxLines(p, -5);
+for (const [label, steps] of [
+  ['the message box grows and shrinks again', [grows, shrinks]],
+  [
+    'the message box grows, a waiting message comes, the box shrinks and the message goes',
+    [
+      grows,
+      (p) => p.act(() => window.rig.core.queue('A', ['one more thing'])),
+      shrinks,
+      (p) => p.act(() => window.rig.core.queue('A', [])),
+    ],
+  ],
+  [
+    'the window gets lower and as high as before',
+    [(p) => p.page.setViewport({ width: 1180, height: 620 }), (p) => p.page.setViewport({ width: 1180, height: 820 })],
+  ],
+])
+  test(`a reader a little up from the end, within the strip's room: ${label}, and their rows stand, unfollowed`, async (t) => {
+    const { p } = await roomLeft(t);
+    await WAYS.ArrowUp(p);
+    const read = (await later(p)).at(-1);
+    const left = await endRoom(p);
+    assert.ok(read.gap > 24 && read.gap < left, `the reader is ${read.gap}px up in a room of ${left}px`);
+    for (const [at, step] of steps.entries()) {
+      await step(p);
+      for (const view of await later(p)) {
+        assert.deepEqual(
+          [view.following, view.offsets['A:A-r20']],
+          [false, read.offsets['A:A-r20']],
+          `after step ${at + 1} the reader is where they were (${view.gap}px off the end)`
+        );
+      }
+    }
+    assert.equal((await later(p)).at(-1).gap, read.gap, 'as far from the end as before');
+  });
+
+test('a reader a little up from the end scrolls on while the message box is taller: it shrinks, and their rows stand, unfollowed', async (t) => {
+  const { p } = await roomLeft(t);
+  await WAYS.ArrowUp(p);
+  await grows(p);
+  await later(p);
+  await p.act(() => window.rig.wheel('pane-1', 10));
+  const read = (await later(p)).at(-1);
+  await shrinks(p);
+  for (const view of await later(p))
+    assert.deepEqual([view.following, view.offsets['A:A-r20']], [false, read.offsets['A:A-r20']]);
+});
+
+test('the end asked for from above a reply that came meanwhile has no room of a closed strip', async (t) => {
+  const { p, rest } = await roomLeft(t);
+  await WAYS.ArrowUp(p);
+  await p.frames((rig) => rig.core.stream('A', 'Here is what I found in it. '.repeat(30)), { count: 90 });
+  await p.act(() => document.querySelector('.jump-to-latest').click());
+  const view = (await later(p)).at(-1);
+  assert.deepEqual([view.following, view.gap, room(view)], [true, 0, room(rest)]);
+});
+
+test('a conversation shown again has no room of a strip closed before it was left', async (t) => {
+  const { p, rest } = await roomLeft(t);
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  const [back] = await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));
+  assert.equal(back.session, 'A');
+  assert.deepEqual([back.following, back.gap, room(back)], [true, 0, room(rest)]);
+});
+
+for (const [side, size] of [
+  ['narrower', { width: 1100, height: 820 }],
+  ['lower', { width: 1180, height: 760 }],
+])
+  test(`the window made ${side} takes the room of a closed strip`, async (t) => {
+    const { p, rest } = await roomLeft(t);
+    await p.page.setViewport(size);
+    const view = (await later(p)).at(-1);
+    assert.deepEqual([view.following, view.gap, room(view)], [true, 0, room(rest)]);
+  });
+
+test('the message box made smaller takes the room of a closed strip', async (t) => {
+  const { p, rest, left } = await roomLeft(t, { lines: FIVE, idle: true });
+  await p.page.keyboard.type('x');
+  assert.equal(room((await later(p)).at(-1)), room(left), 'a box of the same height leaves it');
+  // The caret stands at the start of the last line: the letter goes, then the line.
+  await p.page.keyboard.press('Backspace');
+  await p.page.keyboard.press('Backspace');
+  const view = (await later(p)).at(-1);
+  assert.ok(view.dock > left.dock, 'the box is smaller');
+  assert.deepEqual([view.following, view.gap, room(view)], [true, 0, room(rest)]);
+});
+
+for (const [when, idle] of [
+  ['no turn runs', true],
+  ['its turn runs', false],
+])
+  test(`a conversation emptied while ${when} has no room of a closed strip, nor does its first message`, async (t) => {
+    const { p } = await roomLeft(t, { idle });
+    assert.ok((await endRoom(p)) > 40);
+    await p.act(() => window.rig.core.clear('A'));
+    await p.act(() => window.rig.core.prompt('A'));
+    assert.equal(await endRoom(p), 0);
+  });

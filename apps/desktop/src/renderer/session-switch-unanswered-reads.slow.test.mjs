@@ -561,9 +561,9 @@ function assertReadingKept(frames, before, atEnd, label) {
 }
 
 // A band that opens, changes height or closes after the conversation is shown moves the list's inset under its reader: a
-// reader at the end keeps the end in view over the dock, one scrolled up keeps the rows where they are. The band opens
-// from a late dock read (the session's changed files), grows and shrinks back with an approval card in the composer's
-// place, and closes from a later read listing nothing.
+// reader at the end keeps the end in view over the dock, one scrolled up keeps the rows where they are, and the band
+// closing leaves the rows where they are for both. The band opens from a late dock read (the session's changed files),
+// grows and shrinks back with an approval card in the composer's place, and closes from a later read listing nothing.
 for (const panes of ['one pane', 'split panes'])
   for (const entry of ['cold', 'warm'])
     for (const place of ['at the end', 'scrolled up'])
@@ -624,7 +624,8 @@ for (const panes of ['one pane', 'split panes'])
         await p.run(() => window.rig.core.sessionChanges('B', 0));
         // The emptied band keeps its room through the island's grace before it closes (ISLAND_COLLAPSE_GRACE_MS).
         const closed = paneFrames(await p.frames(({ mutated }) => mutated('B'), { count: 120 }), leaf);
-        assertReadingKept(closed, before, atEnd, 'the band closing');
+        assertReadingKept(closed, before, false, 'the band closing');
+        assert.equal(closed.at(-1).following, atEnd, 'the reader is where they were');
         assert.ok(closed.at(-1).dock > before.dock, `the band closed (${before.dock}\u2192${closed.at(-1).dock})`);
       });
 

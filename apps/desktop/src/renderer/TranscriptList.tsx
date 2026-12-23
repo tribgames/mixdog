@@ -24,6 +24,7 @@ import {
 import { END_TOLERANCE_PX } from './transcript-follow-rules';
 import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
 import type { MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
+import { useEndRoom } from './transcript-list-end-room';
 import { useTranscriptRowEstimates } from './transcript-list-estimates';
 import {
   ceilRowHeight,
@@ -343,15 +344,36 @@ export function TranscriptList({
     return scrollInsetRef.current;
   }, []);
 
+  const {
+    roomRef: endRoomRef,
+    giveEndRoom,
+    dropEndRoom,
+    scrollFromEnd,
+    leaveEndRoom,
+    fillEndRoom,
+  } = useEndRoom({
+    model,
+    rowsRef,
+    windowRef,
+    viewport,
+    bottomInset,
+    followingRef,
+    widthRef: lastWidthRef,
+    heightRef: lastHeightRef,
+    topRef: domTop,
+    readScrollInset,
+    shown,
+  });
   // The spacers bring the rows, and the end of the scrolled content, to whole device pixels: the browser rounds that
   // end to one, and an end halfway between two would go to either.
   const topRoom = useCallback((win: FlowWindow): number => ceilRowHeight(model.topSpacerHeight(win.start)), [model]);
   const bottomRoom = useCallback(
     (win: FlowWindow): number => {
       const inset = scrollInsetRef.current;
-      return ceilRowHeight(inset + model.bottomSpacerHeight(win.end, bottomInset.current)) - inset;
+      const under = bottomInset.current + endRoomRef.current;
+      return ceilRowHeight(inset + model.bottomSpacerHeight(win.end, under)) - inset;
     },
-    [model]
+    [endRoomRef, model]
   );
 
   // Capture a shrink clamp before a spacer grows in the same pass and hides `nativeTop === nativeMaxTop`.
@@ -377,6 +399,7 @@ export function TranscriptList({
 
   const applySpacers = useCallback(
     (win: FlowWindow = windowRef.current) => {
+      fillEndRoom();
       const topEl = topSpacerRef.current;
       const bottomEl = bottomSpacerRef.current;
       const topHeight = topRoom(win);
@@ -413,7 +436,7 @@ export function TranscriptList({
         }
       }
     },
-    [bottomRoom, model, noteScrollClamp, topRoom]
+    [bottomRoom, fillEndRoom, model, noteScrollClamp, topRoom]
   );
 
   const motionHostRef = useRef<HeightMotionHost | null>(null);
@@ -976,6 +999,14 @@ export function TranscriptList({
     viewport,
     spacer,
     bottomInset,
+    onInset: (change, stripClosed) => {
+      if (change > 0) giveEndRoom(-change);
+      else {
+        // Under a pixel is rounding: a shrink that is the strip's alone.
+        if (-change - stripClosed >= 1) dropEndRoom();
+        if (viewport.current?.style.visibility !== 'hidden') giveEndRoom(Math.min(-change, stripClosed));
+      }
+    },
     onChange: () => {
       applySpacers();
       if (followingRef.current) pinEndNow(false);
@@ -1948,6 +1979,8 @@ export function TranscriptList({
         settleOwedPlaceRef.current();
       }
       if (hasScrollGestureRef.current()) yieldedKeyRef.current = null;
+      scrollFromEnd(before - top);
+      if (!followingRef.current && deviation.amount() === 0 && leaveEndRoom()) h.applySpacers();
       if (!followingRef.current && !h.pendingPlace) {
         if (top !== before && widthPending(root)) {
           // The lines go back to where they stood at the width before, less what the reader scrolled since. A content
@@ -2170,6 +2203,7 @@ export function TranscriptList({
       if (bottom && !wasFollowing) {
         scrollClampedTopRef.current = null;
         anchorRef.current = [];
+        if (deviation.amount() === 0 && leaveEndRoom()) applySpacers();
         requestEndPin();
       } else if (!bottom) {
         scrollClampedTopRef.current = null;
@@ -2185,7 +2219,16 @@ export function TranscriptList({
         setAnchorBottomRef.current = () => {};
       }
     };
-  }, [cancelEndPin, captureLiveAnchor, clearAllStreamingShrinkHolds, requestEndPin, setAnchorBottomRef]);
+  }, [
+    applySpacers,
+    cancelEndPin,
+    captureLiveAnchor,
+    clearAllStreamingShrinkHolds,
+    deviation,
+    leaveEndRoom,
+    requestEndPin,
+    setAnchorBottomRef,
+  ]);
 
   // Save width-bucketed measurements on unmount or session swap (only when laid out at a real width).
   useLayoutEffect(

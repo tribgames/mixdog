@@ -386,7 +386,9 @@ function assertDockHeight(label, kind, before, after, frames) {
 /** While following: the viewport keeps its height under the dock, what shows
  *  of it ends where the dock starts, and the tail sits
  *  TRANSCRIPT_BOTTOM_SPACER (24px) above the dock on every resized and painted
- *  frame, through the slot's whole easing. */
+ *  frame, through the slot's whole easing. Only the strip closing after its
+ *  grace leaves the tail where it stands, and the dock grows into the room it
+ *  left before it lifts the tail. */
 async function assertFollowedChange(page, label, change, kind, instant = false) {
   const result = await framesOf(page, change);
   const { before, after, frames } = result;
@@ -402,9 +404,11 @@ async function assertFollowedChange(page, label, change, kind, instant = false) 
       Math.abs(frame.viewportHeight - before.viewportHeight) < 0.5,
       `${label}: the dock never resizes the viewport`
     );
+    const grown = frame.dockHeight - before.dockHeight;
+    const gap = kind === ISLAND_GRACE ? before.gap - grown : Math.max(24, before.gap - Math.max(0, grown));
     assert.ok(
-      Math.abs(frame.gap - 24) < 0.5,
-      `${label}: the tail sits 24px above the dock (was ${frame.gap?.toFixed(2)})`
+      Math.abs(frame.gap - gap) < 0.5,
+      `${label}: the tail sits ${gap}px above the dock (was ${frame.gap?.toFixed(2)})`
     );
   }
   return after;
@@ -574,7 +578,7 @@ test('dock changes and delayed rich rows preserve real browser geometry', async 
     const restingFade = await checkScrollFade(page);
 
     // Following: every dock member growing and shrinking moves the dock over
-    // the viewport and keeps the tail exactly 24px above it on every frame.
+    // the viewport, and the tail with it.
     for (const [label, change, kind] of dockChanges(page)) await assertFollowedChange(page, label, change, kind);
     assert.equal((await geometry(page)).dockHeight, emptyDock, 'the last item leaving leaves no island footprint');
     assert.equal((await geometry(page)).slotHeight, 0, 'nothing holds the emptied slot open');

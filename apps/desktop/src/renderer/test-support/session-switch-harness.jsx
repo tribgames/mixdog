@@ -589,6 +589,33 @@ const core = {
     store(t, { id: record, items: [item] });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
+  /** Agent `tag`'s answer reaches the session, as the core shows it (transcript_response.rs): a card at the end of the
+   *  transcript, or, right after another agent's, one more response on that card. */
+  agentReply(id, tag) {
+    const t = thread(id);
+    const last = t.records.at(-1);
+    const held = last?.items.at(-1);
+    const joins = held?.input?.surface === 'agent' && !t.live && t.loose.length === 0;
+    const count = joins ? held.run.count + 1 : 1;
+    const record = joins ? last.id : `${id}-w${tag}`;
+    const item = stored(
+      {
+        type: 'toolCall',
+        id: record,
+        name: 'agent',
+        input: { type: 'result', status: 'completed', task_id: `${id}-${tag}`, surface: 'agent' },
+        meta: { at: Date.now(), status: 'completed', ext: { agentDirection: 'inbound', agentResponseHasBody: true } },
+        run: { result: `${tag} is done`, rawResult: `${tag} is done`, count, completedCount: count },
+      },
+      record
+    );
+    if (joins) t.records[t.records.length - 1] = { ...last, items: [item] };
+    else store(t, { id: record, items: [item] });
+    tell(t, [
+      'thread/transcript/changed',
+      { lineage: 1, change: { op: joins ? 'replace' : 'insert', unit: unitOf(t.records.at(-1)) } },
+    ]);
+  },
   /** The turn ends: its end is stored with the reply's record and the session goes idle.
    *  `changes: true` carries the sealed `TurnEndChanges` derived from `core.changes(checkpointId, ...)` in core shape;
    *  an object passes explicit `TurnEndChanges` verbatim. `status`: how it ended (`cancelled`, `failed`). */
@@ -726,12 +753,23 @@ const core = {
     if (result !== undefined && t.sub) t.sub.fold = { ...t.sub.fold, heldQuestions: [{ callId, result }] };
     publish(t);
   },
+  /** The conversation is cleared: none of its records is left. */
+  clear(id) {
+    const t = thread(id);
+    t.records = [];
+    t.loose = [];
+    t.live = null;
+    tell(t, ['thread/historyReset', { reason: 'clear', hasOlder: false }]);
+  },
   /** A compaction is stored: its divider after the rows so far, which are read again, archived. */
   compacted(id) {
     const t = thread(id);
     t.records = t.records.map((held) => ({
       ...held,
-      items: held.items.map((item) => ({ ...item, meta: { ...item.meta, ext: { ...item.meta?.ext, archived: true } } })),
+      items: held.items.map((item) => ({
+        ...item,
+        meta: { ...item.meta, ext: { ...item.meta?.ext, archived: true } },
+      })),
     }));
     const divider = `divider:${id}-k${++stamp}`;
     store(t, { id: divider, items: [stored({ type: 'contextCompaction', id: divider }, divider)] });

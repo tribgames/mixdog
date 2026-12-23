@@ -85,6 +85,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - O ditado por voz no aplicativo para Android não corta mais o final da gravação. Agora a gravação começa no instante em que o dedo toca o botão, reduzindo os cortes na primeira palavra; a música pausa durante a gravação e, se chegar uma chamada ou você sair do aplicativo, o que já foi dito continua sendo transcrito.
 - Em uma janela estreita ou no celular, a lista de comandos em execução acima da caixa de mensagem quebrava comandos longos em duas linhas, misturando itens vizinhos; agora cada comando ocupa uma única linha.
 - Ao compactar uma conversa, especialmente em agentes que haviam lido muitos arquivos, o conteúdo anterior podia desaparecer sem gerar um resumo.
+- Logo após enviar uma mensagem, ou quando o relatório de um subagente chegava enquanto uma resposta era escrita, a conversa subia e voltava a descer.
 
 ## v1.5.8 - 2026-12-20
 

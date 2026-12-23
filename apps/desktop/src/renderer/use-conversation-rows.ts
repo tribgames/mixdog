@@ -11,6 +11,7 @@ import {
   closingEnd,
   createSettledProjector,
   endBeforeTrailingReports,
+  isTaskReportCard,
   standingBand,
   type TranscriptRowModel,
 } from './transcript-rows';
@@ -83,7 +84,8 @@ function hasVisiblePromptAfter(items: readonly TranscriptItem[], from: number): 
 const NO_ITEMS: readonly TranscriptItem[] = [];
 
 /** Where the calls a streaming reply announced after its text begin in `items`: the first call after `follows`, the row the
- *  text began after (null: it began on an empty transcript), alone or as a call of a card. The length when none has come, or
+ *  text began after (null: it began on an empty transcript), alone or as a call of a card. A background task's report that
+ *  landed since is stored before the reply is, so it stands above the text from the start. The length when none has come, or
  *  the text names no row. */
 function callsAfterLiveText(items: readonly TranscriptItem[], follows: unknown): number {
   if (follows === undefined) return items.length;
@@ -94,7 +96,8 @@ function callsAfterLiveText(items: readonly TranscriptItem[], follows: unknown):
   const anchor = follows === null ? -1 : items.findLastIndex(holds);
   if (follows !== null && anchor < 0) return items.length;
   for (let at = anchor + 1; at < items.length; at += 1) {
-    if (items[at]?.kind === 'tool') return at;
+    const item = items[at];
+    if (item?.kind === 'tool' && !isTaskReportCard(item)) return at;
   }
   return items.length;
 }

@@ -1377,6 +1377,39 @@ test('a call a streaming reply announces after its text stays under that text, b
   assertSteadyFrames(view.frames);
 });
 
+// The core stores the report as it lands, ahead of the reply still streaming: the reply's record comes after it.
+test('an agent’s report that lands while a reply streams stands above its text, before and after the text settles', async (t) => {
+  const view = await mountPane(t);
+  const text = { kind: 'assistant', id: 'say', text: 'Let me check the files.', at: 2_000 };
+  const live = { ...text, streaming: true, follows: 'first' };
+  const report = (id) => ({
+    kind: 'tool',
+    id,
+    name: 'agent',
+    args: { type: 'result', surface: 'agent' },
+    result: 'Done.',
+  });
+  const call = { kind: 'tool', id: 'call', name: 'shell', args: { command: 'ls' }, startedAt: 1_990 };
+  const order = () =>
+    view.rows
+      .filter((row) => row._tag === 'AssistantPart' || row._tag === 'ToolActivity')
+      .map((row) => (row._tag === 'ToolActivity' ? row.items.map((item) => item.id).join('+') : row.item.id));
+  await view.render({ items: [prompt, report('first')], busy: true, liveItem: live, activityAt: 1_000 });
+  await view.render({
+    items: [prompt, report('first'), report('late')],
+    busy: true,
+    liveItem: live,
+    activityAt: 1_000,
+  });
+  assert.deepEqual(order(), ['first+late', 'say'], 'the report joins the one above the text');
+  const announced = [prompt, report('first'), report('late'), call];
+  await view.render({ items: announced, busy: true, liveItem: live, activityAt: 1_000 });
+  assert.deepEqual(order(), ['first+late', 'say', 'call'], 'a call the text announced stands under it');
+  await view.render({ items: [prompt, report('first'), report('late'), text, call], busy: true, activityAt: 1_000 });
+  assert.deepEqual(order(), ['first+late', 'say', 'call'], 'and nothing changes places once the text settles');
+  assertSteadyFrames(view.frames);
+});
+
 // Only calls group under the text still arriving: a prompt steered in after a call keeps a row of its own.
 test('a steered prompt written after a call the streaming reply announced keeps its own row, not the call group', async (t) => {
   const view = await mountPane(t);

@@ -504,6 +504,7 @@ function errorRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'Error' }>,
   {
     readOnly,
+    submitting,
     retryDisabled,
     settledItems,
     settledTurnKeys,
@@ -516,6 +517,8 @@ function errorRowNode(
     /** The session whose conversation the failure belongs to: the image fixes are made on it. */
     sessionId: string;
     readOnly: boolean;
+    /** A prompt sent while no turn ran is on its way: the turn it opens follows every failure shown. */
+    submitting: boolean;
     retryDisabled: boolean;
     settledItems: readonly TranscriptItem[];
     settledTurnKeys: readonly string[];
@@ -548,7 +551,7 @@ function errorRowNode(
   const failureKind = presentation.kind;
   // A refused image send names the images and offers the local fixes beside it (never a retry of the same refusal).
   const imageRefusal = imageRefusalOf(lastItem?.errorKind);
-  const superseded = laterTurnFollows(settledItems, row.item);
+  const superseded = submitting || laterTurnFollows(settledItems, row.item);
   const stopLabel = composerStopLabel(failureKind);
   const quota = stopQuota(row.item);
   let notice: ReactNode;
@@ -889,6 +892,7 @@ export function transcriptRowNode(
   if (row._tag === 'Error') {
     return errorRowNode(row, {
       readOnly,
+      submitting: optimisticActivityStartedAt > 0,
       retryDisabled,
       settledItems,
       settledTurnKeys,
