@@ -5,6 +5,14 @@ import { formatElapsed } from './text-format';
 import { timeMs } from './transcript-primitives';
 import { uiTimeUnit } from './ui-format';
 
+/** When the turn an agent row counts from began (ms); 0 while the row shows no running time. */
+export function agentClockStart(
+  state: DesktopAgentActivityState,
+  agent: Pick<DesktopAgentPoolRow, 'turnStartedAt'>
+): number {
+  return state === 'running' || state === 'waiting' ? timeMs(agent.turnStartedAt) : 0;
+}
+
 /** The right-column text of an agent row, shared by the Agents pane and the
  *  composer island: time while running (in `format`), otherwise the state in
  *  words. */
@@ -16,11 +24,9 @@ export function agentElapsedText(
 ): string {
   // Idle duration carries no information: a resting agent says only that it
   // rests. Time belongs to work.
-  if (state === 'running' || state === 'waiting') {
-    const base = timeMs(agent.turnStartedAt);
-    if (base) return format(clock - base) || uiTimeUnit(0, 'second');
-    return state === 'waiting' ? agentStateWord(state) : '';
-  }
+  const start = agentClockStart(state, agent);
+  if (start) return format(clock - start) || uiTimeUnit(0, 'second');
+  if (state === 'running') return '';
   // Blocked on the user: what it waits for, never a running timer.
   return agentStateWord(state);
 }

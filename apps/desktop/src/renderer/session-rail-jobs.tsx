@@ -8,7 +8,6 @@ import {
   AgentGroupList,
   agentsHeadMark,
   agentsInProgress,
-  islandAgentCounts,
   AgentsSummary,
   dismissShellRows,
   jobsTabMark,
@@ -20,7 +19,7 @@ import { t } from './i18n';
 import { RailSection } from './session-rail-parts';
 import { useShellStops } from './shell-job-controls';
 import { ShellJobOutputView } from './ShellJobOutputView';
-import { useClock } from './use-clock';
+import { useStableCallback } from './use-stable-callback';
 
 const shellTerminalStateWords = () => [
   ...new Set([{ status: 'cancelled' as const }, { exitCode: 0 }, { exitCode: 1 }].map(shellFinishedLabel)),
@@ -82,10 +81,7 @@ export function AgentsSection({
 }) {
   const shown = open && agents.length > 0;
   const usage = useAgentsUsage({ sessionId, agentRows: agents, poolRows, busy, open: shown });
-  const { running } = islandAgentCounts(agents);
   const inProgress = agentsInProgress(agents);
-  // Only an agent at work has a clock that moves.
-  const clock = useClock(shown && running > 0);
   if (agents.length === 0) return null;
   return (
     <RailSection
@@ -108,7 +104,6 @@ export function AgentsSection({
         sessionId={sessionId}
         agents={agents}
         usage={usage}
-        clock={clock}
         className="composer-island-jobs composer-island-agents schedules-list agent-pool-list"
         sizer={<StateColumnSizer words={agentStateWords()} />}
         kindsOpen={false}
@@ -132,7 +127,7 @@ export function ShellsSection({
   onToggle(): void;
 }) {
   const running = shells.filter((row) => !row.finished).length;
-  const clock = useClock(open && running > 0);
+  const dismiss = useStableCallback((row: JobRow) => dismissShellRows(sessionId, [row], shellKeys));
   const { stopOf, releasingOf, stop } = useShellStops(sessionId);
   const [selectedJob, setSelectedJob] = useState<JobRow | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId resets the selected shell job
@@ -165,12 +160,11 @@ export function ShellsSection({
         <ShellJobOutputView
           sessionId={sessionId}
           row={activeJob}
-          clock={clock}
           stop={stopOf(activeJob)}
           releasing={releasingOf(activeJob)}
           onBack={() => setSelectedJob(null)}
           onStop={stop}
-          onDismiss={(dismissed) => dismissShellRows(sessionId, [dismissed], shellKeys)}
+          onDismiss={dismiss}
         />
       ) : (
         <ul className="composer-island-jobs">
@@ -178,11 +172,10 @@ export function ShellsSection({
             <ShellJobItem
               key={row.key}
               row={row}
-              clock={clock}
               stop={stopOf(row)}
               releasing={releasingOf(row)}
               onStop={stop}
-              onDismiss={(dismissed) => dismissShellRows(sessionId, [dismissed], shellKeys)}
+              onDismiss={dismiss}
               onSelect={setSelectedJob}
             />
           ))}

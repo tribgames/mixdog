@@ -159,7 +159,6 @@ test('ShellJobOutputView streams live output, stays pinned to bottom, and expose
       React.createElement(ShellJobOutputView, {
         sessionId: 'sess-1',
         row,
-        clock: Date.now(),
         stop: { phase: 'idle' },
         releasing: false,
         onBack: () => {
@@ -261,7 +260,6 @@ test('a failed read keeps a running job open: no re-read until the link recovers
       React.createElement(ShellJobOutputView, {
         sessionId: 'sess-1',
         row,
-        clock: Date.now(),
         stop: { phase: 'idle' },
         releasing: false,
         onBack: () => {},
@@ -322,7 +320,6 @@ test('a read that fails with the link up offers Retry, which reads again from th
       React.createElement(ShellJobOutputView, {
         sessionId: 'sess-1',
         row,
-        clock: Date.now(),
         stop: { phase: 'idle' },
         releasing: false,
         onBack: () => {},
@@ -433,7 +430,6 @@ test('ShellJobOutputView rewrites progress lines on incremental lone CR deltas w
       React.createElement(ShellJobOutputView, {
         sessionId: 'sess-1',
         row,
-        clock: Date.now(),
         stop: { phase: 'idle' },
         releasing: false,
         onBack: () => {},
@@ -501,7 +497,6 @@ test('without the Clipboard API, Copy goes through the copy command and says Cop
       React.createElement(ShellJobOutputView, {
         sessionId: 'sess-1',
         row,
-        clock: Date.now(),
         stop: { phase: 'idle' },
         releasing: false,
         onBack: () => {},

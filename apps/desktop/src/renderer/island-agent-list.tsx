@@ -27,7 +27,7 @@ import { usageMoney } from './usage-format';
 import { t } from './i18n';
 import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
 import { MxIcon } from './MxIcon';
-import { useClock } from './use-clock';
+import { useStableCallback } from './use-stable-callback';
 import { releasePointerFocus, useSessionRailFolds } from './session-rail-folds';
 import { agentsHeadMark, agentsInProgress, HeadFigures, jobsTabMark, widestClocks } from './island-marks';
 
@@ -118,7 +118,6 @@ export function AgentGroupList({
   sessionId,
   agents,
   usage,
-  clock,
   listRef,
   className,
   sizer,
@@ -130,7 +129,6 @@ export function AgentGroupList({
   /** A kind's fold before the user sets it: open on the island, folded in the session panel. */
   kindsOpen?: boolean;
   usage: Pick<IslandUsageSummary, 'agentRowTokens' | 'agentRowFloors'>;
-  clock: number;
   listRef?: RefObject<HTMLDivElement | null>;
   className: string;
   sizer: ReactNode;
@@ -138,6 +136,9 @@ export function AgentGroupList({
 }) {
   const folds = useSessionRailFolds(sessionId);
   const groups = agentKindGroups(sessionId, agents);
+  const openSession = useStableCallback((agentSessionId: string, title: string, ownerSessionId: string) =>
+    onOpenSession?.(agentSessionId, title, ownerSessionId)
+  );
   return (
     <div ref={listRef} className={className} role="tree" aria-label={t('Agents')}>
       {groups.map((group) => {
@@ -157,16 +158,17 @@ export function AgentGroupList({
               rows.map(({ node, state, finished }, index) => (
                 <div key={poolRowKey(node.agent, index)} className="composer-island-agent-item" role="none">
                   <AgentIslandRow
-                    node={node}
+                    agent={node.agent}
+                    depth={node.depth}
+                    parentSessionId={node.parentSessionId}
                     state={state}
                     finished={finished}
-                    clock={clock}
                     tokens={usage.agentRowTokens.get(node.sessionId)}
                     tokensFloor={usage.agentRowFloors.has(node.sessionId)}
                     posInSet={index + 1}
                     setSize={rows.length}
                     ownerSessionId={sessionId}
-                    onOpenSession={onOpenSession}
+                    onOpenSession={openSession}
                   />
                 </div>
               ))}
@@ -227,7 +229,6 @@ export function AgentsPanel({
   onClose(): void;
   onOpenSession?(sessionId: string, title: string, ownerSessionId: string): void;
 }) {
-  const clock = useClock(true);
   const list = useRef<HTMLDivElement>(null);
   useWholeRowList(list);
   return (
@@ -246,7 +247,6 @@ export function AgentsPanel({
         sessionId={sessionId}
         agents={agents}
         usage={usage}
-        clock={clock}
         listRef={list}
         className="composer-island-pbody composer-island-jobs composer-island-agents schedules-list agent-pool-list"
         sizer={<IslandColumnSizer labels={agentStateLabels()} />}

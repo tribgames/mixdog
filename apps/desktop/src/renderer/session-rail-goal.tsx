@@ -6,11 +6,12 @@ import { ComposerGoalDialog } from './ComposerGoalDialog';
 import { ErrorNotice } from './ErrorNotice';
 import type { GoalSnapshot } from './desktop-types';
 import { t } from './i18n';
-import { todoStateKind } from './session-goal-presentation';
+import { goalDrawerElapsedLabel, todoStateKind } from './session-goal-presentation';
 import type { useSessionRailFolds } from './session-rail-folds';
 import { RailFold, RailSection } from './session-rail-parts';
 import { useSurfaceActive } from './surface-activity';
 import {
+  GoalClock,
   GoalRing,
   phaseName,
   TodoGlyph,
@@ -31,11 +32,15 @@ function GoalState({ model }: { model: GoalModel }) {
         {model.kind === 'complete' ? <Check size={12} aria-hidden="true" /> : <span aria-hidden="true" />}
         {model.stateLabel}
       </span>
-      {model.elapsedLabel && (
-        <span className="session-rail-goal-elapsed">
-          <span aria-hidden="true">·</span>
-          {t('{{time}} elapsed', { time: model.elapsedLabel })}
-        </span>
+      {model.goal && (
+        <GoalClock goal={model.goal}>
+          {(clock, goal) => (
+            <span className="session-rail-goal-elapsed">
+              <span aria-hidden="true">·</span>
+              {t('{{time}} elapsed', { time: goalDrawerElapsedLabel(goal, clock) })}
+            </span>
+          )}
+        </GoalClock>
       )}
     </>
   );

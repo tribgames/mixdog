@@ -503,6 +503,51 @@ for (const surface of SURFACES) {
     );
   });
 
+  test(`agents panel (${surface.name}): the times in sight tick, those scrolled out wait, and are right once scrolled to`, async (t) => {
+    const page = await islandPage(t, surface);
+    await page.evaluate(() => window.__pool(Array.from({ length: 40 }, (_, index) => window.__agent(`w${index}`))));
+    await page.click('.composer-island-seg-agents');
+    const [opened, ticked, scrolled] = await page.evaluate(async () => {
+      const pass = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      const list = document.querySelector('.composer-island-agents');
+      // Each row's time in seconds, whether it stands in the list's box, and the seconds since the first reading.
+      const start = Date.now();
+      const read = () => {
+        const box = list.getBoundingClientRect();
+        const times = [...list.querySelectorAll('.agent-pool-row time')].map((time) => {
+          const { top, bottom } = time.getBoundingClientRect();
+          const [minutes, seconds] = time.textContent.split(':').map(Number);
+          return { seen: bottom > box.top && top < box.bottom, seconds: minutes * 60 + seconds };
+        });
+        return { times, passed: (Date.now() - start) / 1000 };
+      };
+      const readings = [read()];
+      await pass(5_000);
+      readings.push(read());
+      list.scrollTop = list.scrollHeight;
+      await frame();
+      await frame();
+      await frame();
+      readings.push(read());
+      return readings;
+    });
+    const present = (at, index) => {
+      const late = opened.times[index].seconds + at.passed - at.times[index].seconds;
+      return Math.abs(late) <= 1.5;
+    };
+    const seen = ticked.times.filter((time) => time.seen).length;
+    assert.ok(seen > 3 && seen < 40, `${seen} of 40 rows in sight`);
+    for (const [index, time] of ticked.times.entries()) {
+      if (time.seen) assert.ok(present(ticked, index), `row ${index}, in sight, ticks`);
+      else assert.equal(time.seconds, opened.times[index].seconds, `row ${index}, out of sight, waits`);
+    }
+    assert.ok(scrolled.times[39].seen && !ticked.times[39].seen, 'the last row came into sight');
+    for (const [index, time] of scrolled.times.entries()) {
+      if (time.seen) assert.ok(present(scrolled, index), `row ${index}, scrolled to, is right`);
+    }
+  });
+
   test(`agents panel (${surface.name}): folding or unfolding a kind moves only the body's room: the foot and head ride the island's edges, the foot and the later kinds' rows never move`, async (t) => {
     const page = await islandPage(t, surface);
     await page.evaluate(() =>

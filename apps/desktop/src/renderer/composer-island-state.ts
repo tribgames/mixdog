@@ -14,8 +14,12 @@ export type ComposerIslandTab =
   | 'git'
   | 'resume';
 
+/** What the island draws: its pill of segments, the open tab, or a card or notice in the place of both. */
+export type ComposerIslandMode = 'pill' | 'panel' | 'approval' | 'flash';
+
 export const ComposerIslandContext = createContext<{
   expanded: ComposerIslandTab;
+  mode: ComposerIslandMode;
   setExpanded: Dispatch<SetStateAction<ComposerIslandTab>>;
   /** The pill advance (width plus separator margin) reserved for each
    *  late-reading segment that has not decided yet, one per form of the fit;
@@ -72,6 +76,12 @@ export function petIslandReserveFor(island: Element): number {
 export function subscribePetIslandReserve(listener: () => void): () => void {
   petReserveListeners.add(listener);
   return () => petReserveListeners.delete(listener);
+}
+
+/** Whether a segment's button and its open tab are drawn: an approval or a notice hides both, any open tab the button. */
+export function useIslandSegmentShown(open: boolean): { button: boolean; tab: boolean } {
+  const mode = useContext(ComposerIslandContext)?.mode ?? (open ? 'panel' : 'pill');
+  return { button: mode === 'pill', tab: open && mode === 'panel' };
 }
 
 /** Open state of one island tab. Inside the composer island the island owns

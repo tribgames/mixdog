@@ -1,8 +1,8 @@
-import { useId } from 'react';
+import { memo, useId } from 'react';
 import type { DesktopAgentActivityState } from '../shared/agent-activity';
 import type { DesktopAgentPoolRow } from '../shared/contract';
 import { AgentRowElapsed, AgentRowFrame } from './agent-activity-groups';
-import { type AgentActivityNode, agentRoleLabel } from './agent-activity-model';
+import { agentRoleLabel, poolSessionId } from './agent-activity-model';
 import { useAgentRouteText } from './agent-row-parts';
 import { AgentTodoRing, type StepGlyph, agentTodoFigure, agentTodoLabel } from './AgentTodoMark';
 import { formatCompactTokens, tokensReadoutItem } from './composer-usage-readout';
@@ -38,12 +38,15 @@ function workedMs(agent: DesktopAgentPoolRow): number {
  *  trailing meta cluster combining its step figure (when present) and state.
  *  An agent at work is marked data-working; its name stays a row name. Its
  *  tooltip and description say the rest: the model, the step in hand, a
- *  finished agent's worked time and the ledger total. */
-export function AgentIslandRow({
-  node,
+ *  finished agent's worked time and the ledger total. A pool update gives every
+ *  row a new node but keeps an unchanged agent's own object, so the row takes
+ *  that and renders only when its agent changes. */
+export const AgentIslandRow = memo(function AgentIslandRow({
+  agent,
+  depth,
+  parentSessionId,
   state,
   finished,
-  clock,
   tokens,
   tokensFloor,
   posInSet,
@@ -51,12 +54,14 @@ export function AgentIslandRow({
   ownerSessionId,
   onOpenSession,
 }: {
-  node: AgentActivityNode;
+  agent: DesktopAgentPoolRow;
+  /** Its generation in the pool, and the session it was spawned from. */
+  depth: number;
+  parentSessionId: string;
   /** The lifecycle state the island resolved (it merges worker and job entries). */
   state: DesktopAgentActivityState;
   /** Idle, done or cancelled. */
   finished: boolean;
-  clock: number;
   /** The row's ledger total; undefined while the ledger has no figure for it. */
   tokens: number | undefined;
   /** `tokens` counts only the calls whose usage was reported. */
@@ -66,7 +71,6 @@ export function AgentIslandRow({
   ownerSessionId: string;
   onOpenSession?(sessionId: string, title: string, ownerSessionId: string): void;
 }) {
-  const { agent } = node;
   const statusId = useId();
   const detailId = useId();
   const worked = finished ? workedMs(agent) : 0;
@@ -85,9 +89,9 @@ export function AgentIslandRow({
   return (
     <AgentRowFrame
       agent={agent}
-      depth={node.depth}
+      depth={depth}
       level={2}
-      parentSessionId={node.parentSessionId}
+      parentSessionId={parentSessionId}
       posInSet={posInSet}
       setSize={setSize}
       ownerSessionId={ownerSessionId}
@@ -101,7 +105,7 @@ export function AgentIslandRow({
         <AgentTodoRing todo={agent.todo} glyph={stepGlyph(state, finished)} size={12} />
       </span>
       <span className="schedules-row-copy agent-pool-heading">
-        <b className="agent-pool-name">{agentOwnName(agent, node.sessionId === ownerSessionId)}</b>
+        <b className="agent-pool-name">{agentOwnName(agent, poolSessionId(agent) === ownerSessionId)}</b>
         {problem && <i className="route-account-dot" role="img" aria-label={problem} />}
       </span>
       <span className="agent-activity-status" id={statusId}>
@@ -121,7 +125,7 @@ export function AgentIslandRow({
             </span>
           </>
         )}
-        <AgentRowElapsed state={state} agent={agent} clock={clock} format={formatCompactElapsed} />
+        <AgentRowElapsed state={state} agent={agent} format={formatCompactElapsed} />
       </span>
       {detail && (
         <span id={detailId} hidden>
@@ -130,7 +134,7 @@ export function AgentIslandRow({
       )}
     </AgentRowFrame>
   );
-}
+});
 
 /** An agent row's ledger total in words ("1.6k tokens"), a floor's note on a line of its own; empty while the
  *  ledger has no figure for it. */

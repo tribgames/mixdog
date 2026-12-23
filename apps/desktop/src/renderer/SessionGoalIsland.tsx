@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { liveAgentRows } from './AgentActivityPane';
 import type { GoalSnapshot, Snapshot, TodoSnapshot, TodoStatus, TodoTask } from './desktop-types';
@@ -6,7 +6,7 @@ import { errorMessageText, errorSummary, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { StepRing } from './AgentTodoMark';
 import { MxIcon } from './MxIcon';
-import { useComposerIslandTab } from './composer-island-state';
+import { useComposerIslandTab, useIslandSegmentShown } from './composer-island-state';
 import { useMobileBack } from './mobile-back';
 import { useSurfaceActive } from './surface-activity';
 import { useGoalAfterSubmission } from './session-goal-submission';
@@ -446,13 +446,26 @@ function useDismissOnOutsideInteraction(
   }, [armed, rootRef]);
 }
 
+/** What reads a goal's time (`children`), drawn anew each second while the goal runs and `shown`, and nothing around
+ *  it. */
+export function GoalClock({
+  goal,
+  shown = true,
+  children,
+}: {
+  goal: GoalSnapshot;
+  shown?: boolean;
+  children(clock: number, goal: GoalSnapshot): ReactNode;
+}) {
+  return children(useClock(shown && goal.status === 'active'), goal);
+}
+
 /** A session's Goal and step list as the island and the session panel show
  *  them, and the goal controls (pause, resume, edit, stop, dismiss) both send. */
 export function useSessionGoal(snapshot: Snapshot) {
   const goal = useGoalAfterSubmission(snapshot.goal || null, String(snapshot.sessionId || ''));
   const todo = todoPresent(snapshot.todo) ? (snapshot.todo as TodoSnapshot) : null;
   const active = goal?.status === 'active';
-  const clock = useClock(active);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>('');
   const sessionId = String(snapshot.sessionId || '');
@@ -506,7 +519,6 @@ export function useSessionGoal(snapshot: Snapshot) {
     todo,
     sessionId,
     active,
-    clock,
     pending,
     error,
     control,
@@ -517,7 +529,6 @@ export function useSessionGoal(snapshot: Snapshot) {
     stateLabel,
     objective,
     title: String(goal?.title || objective || t('Goal')),
-    elapsedLabel: goal ? goalDrawerElapsedLabel(goal, clock) : '',
     terminal: goal?.status === 'complete' || goal?.status === 'stopped',
     // A stalled Goal (paused, blocked, usage limited, time budget reached)
     // waits for the user and clears like a finished one.
@@ -534,7 +545,6 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
     todo,
     sessionId,
     active,
-    clock,
     pending,
     error,
     control: sendControl,
@@ -546,13 +556,13 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
     objective,
     cutObjective,
     title,
-    elapsedLabel,
     terminal,
     dismissible,
     exhausted,
     noteTone,
   } = useSessionGoal(snapshot);
   const [open, setOpen] = useComposerIslandTab('goal');
+  const shown = useIslandSegmentShown(open);
   const [editing, setEditing] = useState<GoalSnapshot | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [objectiveExpanded, setObjectiveExpanded] = useState(false);
@@ -609,10 +619,8 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
   // A Goal without a step list has no count to show; the ring stays empty.
   // A list whose steps were all dropped still shows its 0/0.
   const progressLabel = todo ? `${progress.completed}/${progress.total}` : '';
-  const segmentTime = goal ? goalSegmentTimeLabel(goal, clock) : '';
   // Without a distinct short title the objective is the title itself.
   const showObjective = Boolean(objective) && Boolean(goal?.title) && title !== objective && !cutObjective;
-  const budget = goal ? goalBudgetFraction(goal, clock) : null;
   const confirming = confirmStop && !terminal;
   const primary = active ? 'pause' : 'resume';
   const primaryLabel = t(active ? 'Pause' : 'Resume');
@@ -648,7 +656,14 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
         <GoalRing kind={kind} progress={progress} label={stateLabel} />
         <span className="session-goal-meta">
           {progressLabel && <span className="session-goal-progress">{progressLabel}</span>}
-          {segmentTime && <span className="session-goal-trigger-time">{segmentTime}</span>}
+          {goal && (
+            <GoalClock goal={goal} shown={shown.button}>
+              {(clock) => {
+                const time = goalSegmentTimeLabel(goal, clock);
+                return time && <span className="session-goal-trigger-time">{time}</span>;
+              }}
+            </GoalClock>
+          )}
         </span>
       </button>
       {/* A finished or stalled Goal lets go of its segment in one click; a
@@ -684,9 +699,13 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
               </>
             }
             meta={
-              goal && elapsedLabel ? (
+              goal ? (
                 <span className="session-goal-meta-time">
-                  <span className="session-goal-time">{elapsedLabel}</span>
+                  <span className="session-goal-time">
+                    <GoalClock goal={goal} shown={shown.tab}>
+                      {(clock) => goalDrawerElapsedLabel(goal, clock)}
+                    </GoalClock>
+                  </span>
                 </span>
               ) : undefined
             }
@@ -725,16 +744,25 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
                     )}
                   </div>
                   <div className="session-goal-status" role="status">
-                    <span className="session-goal-statusline">
-                      <span className="session-goal-statusline-state">{goalStatusLabel(goal)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{goalDrawerTimeLabel(goal, clock)}</span>
-                    </span>
-                    {budget !== null && (
-                      <span className="session-goal-budget" aria-hidden="true">
-                        <i style={{ width: `${Math.round(budget * 100)}%` }} />
-                      </span>
-                    )}
+                    <GoalClock goal={goal} shown={shown.tab}>
+                      {(clock) => {
+                        const budget = goalBudgetFraction(goal, clock);
+                        return (
+                          <>
+                            <span className="session-goal-statusline">
+                              <span className="session-goal-statusline-state">{goalStatusLabel(goal)}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{goalDrawerTimeLabel(goal, clock)}</span>
+                            </span>
+                            {budget !== null && (
+                              <span className="session-goal-budget" aria-hidden="true">
+                                <i style={{ width: `${Math.round(budget * 100)}%` }} />
+                              </span>
+                            )}
+                          </>
+                        );
+                      }}
+                    </GoalClock>
                   </div>
                   {error ? (
                     <p

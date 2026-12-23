@@ -3,8 +3,8 @@ import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'r
 import { type JobRow, shellFinishedOk, type ShellStopState } from './background-jobs-model';
 import { CONNECTION_REATTACHED_EVENT } from './desktop-connection';
 import { t } from './i18n';
-import { ShellRowButton } from './shell-job-controls';
-import { copyTextToClipboard, formatCompactElapsed } from './text-format';
+import { ShellElapsed, ShellRowButton } from './shell-job-controls';
+import { copyTextToClipboard } from './text-format';
 
 const POLL_WAIT_MS = 2_000;
 const FAST_EMPTY_BACKOFF_MS = 50;
@@ -155,7 +155,6 @@ function isAtEnd(el: HTMLElement): boolean {
 interface ShellJobOutputViewProps {
   sessionId: string;
   row: JobRow;
-  clock: number;
   stop: ShellStopState;
   releasing: boolean;
   onBack(): void;
@@ -166,7 +165,6 @@ interface ShellJobOutputViewProps {
 export function ShellJobOutputView({
   sessionId,
   row,
-  clock,
   stop,
   releasing,
   onBack,
@@ -340,7 +338,6 @@ export function ShellJobOutputView({
   }, [text]);
 
   const isRunning = running && !row.finished;
-  const elapsed = formatCompactElapsed(row.startedAt > 0 ? clock - row.startedAt : 0);
   const effectiveRow: JobRow = {
     ...row,
     finished: !isRunning,
@@ -373,13 +370,7 @@ export function ShellJobOutputView({
           </span>
         ) : (
           <>
-            <time
-              className="agent-activity-elapsed composer-island-output-state"
-              data-state="running"
-              title={t('Island: Running')}
-            >
-              {elapsed}
-            </time>
+            <ShellElapsed startedAt={row.startedAt} className="agent-activity-elapsed composer-island-output-state" />
             <span className="composer-island-row-actions">
               <ShellRowButton
                 row={effectiveRow}

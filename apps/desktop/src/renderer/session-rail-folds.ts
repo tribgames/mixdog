@@ -1,8 +1,17 @@
 // The session panel's folds, remembered per session (which categories and
 // to-do groups the user folded or opened against their default), and the
 // order of its categories.
-import { type MouseEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { OPEN_MODEL_PICKER_EVENT, requestOpenModelPicker } from './model-picker-event';
+import { catchUpClocks } from './use-clock';
 
 /** The panel's categories, in the order a panel nobody arranged shows them. */
 export const SESSION_RAIL_CATEGORIES = [
@@ -235,6 +244,9 @@ export function useSessionRailFolds(sessionId: string) {
     () => foldsOf(sessionId),
     () => foldsOf(sessionId)
   );
+  // A fold moves what stands below it into sight.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the folds are the trigger
+  useLayoutEffect(catchUpClocks, [folds]);
   const update = useCallback(
     (change: (current: SessionFolds) => SessionFolds) => changeFolds(sessionId, change),
     [sessionId]

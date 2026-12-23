@@ -2,7 +2,12 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObj
 import type { IslandAgentRow } from './agent-activity-model';
 import type { JobRow } from './background-jobs-model';
 import { useMobileBack } from './mobile-back';
-import { ComposerIslandContext, type ComposerIslandTab, type IslandSegmentReserves } from './composer-island-state';
+import {
+  ComposerIslandContext,
+  type ComposerIslandMode,
+  type ComposerIslandTab,
+  type IslandSegmentReserves,
+} from './composer-island-state';
 import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
@@ -282,7 +287,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   }, [sessionId]);
   useIslandTabDismiss(expanded, setExpanded, islandRef);
 
-  let mode = 'pill';
+  let mode: ComposerIslandMode = 'pill';
   if (approval) mode = 'approval';
   else if (visibleFlash) mode = 'flash';
   else if (expanded) mode = 'panel';
@@ -290,6 +295,9 @@ export const ComposerIsland = memo(function ComposerIsland({
   const agentsPanel = mode === 'panel' && expanded === 'agents' && agentRows.length > 0;
   const shellsPanel = mode === 'panel' && expanded === 'shells' && (shellTotal > 0 || selectedShellJob !== null);
   const ownPanel = resumePanel || agentsPanel || shellsPanel;
+  // An own tab whose content went away shows the pill already, before the effect above closes it.
+  const emptied = !ownPanel && (expanded === 'resume' || expanded === 'agents' || expanded === 'shells');
+  const drawn = mode === 'panel' && emptied ? 'pill' : mode;
   useMobileBack(ownPanel, () => {
     if (expanded === 'shells' && selectedShellJob) {
       setSelectedShellJob(null);
@@ -302,7 +310,7 @@ export const ComposerIsland = memo(function ComposerIsland({
     const known = rememberedSegmentAdvances(routeSessionId) ?? carriedAdvances;
     return { branch: known?.branch ?? [], files: known?.files ?? [], git: known?.git ?? [] };
   });
-  const context = useMemo(() => ({ expanded, setExpanded, reserves }), [expanded, reserves]);
+  const context = useMemo(() => ({ expanded, mode: drawn, setExpanded, reserves }), [expanded, drawn, reserves]);
 
   return (
     <ComposerIslandContext.Provider value={context}>

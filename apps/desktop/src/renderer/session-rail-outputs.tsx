@@ -17,7 +17,7 @@ import {
 import type { VisualizeSessionState, VisualizeTabView } from '../shared/visualize';
 import { t, uiFormatLocale } from './i18n';
 import { RailSection } from './session-rail-parts';
-import { useClock } from './use-clock';
+import { useClockForNext } from './use-clock';
 import { type VisualizeCardKind, visualizeCardKind } from './visualize-card-model';
 import {
   closeVisualizeTab,
@@ -77,12 +77,31 @@ export function sessionOutputAge(at: number, now: number): string {
   return new Date(at).toLocaleDateString(uiFormatLocale(), { month: 'short', day: 'numeric' });
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** When sessionOutputAge reads otherwise than it does at `now`; null once it names the day. */
+function nextOutputAge(at: number, now: number): number | null {
+  const age = Math.max(0, now - at);
+  if (age >= 24 * HOUR_MS) return null;
+  const unit = age < HOUR_MS ? MINUTE_MS : HOUR_MS;
+  return at + (Math.floor(age / unit) + 1) * unit;
+}
+
+function OutputAge({ at }: { at: number }) {
+  const now = useClockForNext(true, (clock) => nextOutputAge(at, clock));
+  return (
+    <time className="session-rail-num" dateTime={new Date(at).toISOString()}>
+      {sessionOutputAge(at, now)}
+    </time>
+  );
+}
+
 export function OutputsSection({ sessionId, open, onToggle }: { sessionId: string; open: boolean; onToggle(): void }) {
   const state = useVisualizeState(sessionId);
   const updated = useVisualizeUpdatedTabs(sessionId);
   const panelOnScreen = useVisualizePanelOnScreen(sessionId);
   const outputs = sessionOutputs(state);
-  const now = useClock(open && outputs.length > 0);
   if (!outputs.length) return null;
   const shownId = panelOnScreen ? state.active : null;
   const unseen = (id: string) => updated.has(id) && id !== shownId;
@@ -123,11 +142,7 @@ export function OutputsSection({ sessionId, open, onToggle }: { sessionId: strin
               {version !== null && <span className="session-rail-num session-outputs-version">v{version}</span>}
               <span className="session-outputs-state">
                 {unseen(tab.id) && dot}
-                {at > 0 && (
-                  <time className="session-rail-num" dateTime={new Date(at).toISOString()}>
-                    {sessionOutputAge(at, now)}
-                  </time>
-                )}
+                {at > 0 && <OutputAge at={at} />}
               </span>
             </button>
             <button

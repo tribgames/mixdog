@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   shellCommandTitle,
   shellFinishedLabel,
@@ -13,6 +13,7 @@ import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
 import { formatCompactElapsed } from './text-format';
+import { useClock } from './use-clock';
 
 type ShellKind = 'stop' | 'release';
 // `held`: the stop was asked of a row already reported unconfirmed (it ends
@@ -89,19 +90,33 @@ function finishedState(row: JobRow): 'done' | 'cancelled' | 'failed' {
   return shellFinishedOk(row) ? 'done' : 'failed';
 }
 
+/** A running shell's time; it ticks here, so a second re-renders neither its row nor its list. */
+export function ShellElapsed({
+  startedAt,
+  className = 'agent-activity-elapsed',
+}: {
+  startedAt: number;
+  className?: string;
+}) {
+  const place = useRef<HTMLTimeElement>(null);
+  const clock = useClock(startedAt > 0, place);
+  return (
+    <time ref={place} className={className} data-state="running" title={t('Island: Running')}>
+      {formatCompactElapsed(startedAt > 0 ? clock - startedAt : 0)}
+    </time>
+  );
+}
+
 /** A shell row's icon, command title (a stop error under it) and status. */
 export function ShellJobContent({
   row,
-  clock,
   stop,
   releasing = row.terminationUnconfirmed === true,
 }: {
   row: JobRow;
-  clock: number;
   stop: ShellStopState;
   releasing?: boolean;
 }) {
-  const elapsed = formatCompactElapsed(row.startedAt > 0 ? clock - row.startedAt : 0);
   return (
     <>
       <span className="sidebar-resource-icon" aria-hidden="true">
@@ -137,9 +152,7 @@ export function ShellJobContent({
             {t('Termination unconfirmed')}
           </span>
         ) : (
-          <time className="agent-activity-elapsed" data-state="running" title={t('Island: Running')}>
-            {elapsed}
-          </time>
+          <ShellElapsed startedAt={row.startedAt} />
         )}
       </span>
     </>

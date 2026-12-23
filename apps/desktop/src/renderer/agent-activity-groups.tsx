@@ -12,7 +12,7 @@ import {
 import { RowOverflowMenu, rowOverflowHostProps } from './RowOverflowMenu';
 import { sessionDisplayTitle } from './session-display-title';
 import { t } from './i18n';
-import { agentElapsedText } from './agent-row-meta';
+import { agentClockStart, agentElapsedText } from './agent-row-meta';
 import { useClock } from './use-clock';
 import { AgentTodoMark } from './AgentTodoMark';
 import { clearableAgentTreeRows, dismissFinishedAgentRows } from './agent-dismiss';
@@ -33,31 +33,24 @@ import {
 } from './agent-activity-model';
 import type { AgentActivityNode } from './agent-activity-model';
 
-/** A running row's clock: the caller's when it supplies one, otherwise a
- *  one-second tick owned by the leaf that reads it, so only that leaf
- *  re-renders each second, not its row or pane. */
-function useRowClock(state: DesktopAgentActivityState, clock: number | undefined): number {
-  const now = useClock(state === 'running' && clock === undefined);
-  return clock ?? now;
-}
-
-/** The row's right-column text. */
+/** The row's right-column text; a running time ticks here, so a second re-renders neither its row nor its list. */
 export function AgentRowElapsed({
   state,
   agent,
-  clock,
   format,
 }: {
   state: DesktopAgentActivityState;
   agent: DesktopAgentPoolRow;
-  clock?: number;
   /** How the running clock reads; the Agents pane's full clock by default. */
   format?: (elapsed: number) => string;
 }): React.ReactElement {
-  const elapsed = agentElapsedText(state, agent, useRowClock(state, clock), format);
+  const place = useRef<HTMLTimeElement>(null);
+  const clock = useClock(agentClockStart(state, agent) > 0, place);
+  const elapsed = agentElapsedText(state, agent, clock, format);
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label on <time> gives the elapsed duration an explicit accessible name
     <time
+      ref={place}
       className="agent-activity-elapsed"
       aria-label={elapsed || undefined}
       title={state === 'cancel-unconfirmed' ? t('Cancel unconfirmed') : undefined}
@@ -173,7 +166,6 @@ export function AgentRowFrame({
 }
 
 export const AgentPoolRow = memo(function AgentPoolRow({
-  clock,
   unread = false,
   waitingForTasks = false,
   descendantCount = 0,
@@ -182,8 +174,6 @@ export const AgentPoolRow = memo(function AgentPoolRow({
 }: AgentRowFrameProps & {
   /** The Lead row's brand when the pool row names none: its session's route. */
   fallbackProvider?: string;
-  /** A caller-owned clock; omitted, a running row ticks on its own. */
-  clock?: number;
   /** Unseen activity is a completion only after descendant work has settled. */
   unread?: boolean;
   waitingForTasks?: boolean;
@@ -209,7 +199,7 @@ export const AgentPoolRow = memo(function AgentPoolRow({
         <AgentTodoMark todo={agent.todo} />
       </span>
       <span className="agent-activity-status" id={statusId}>
-        <AgentRowElapsed state={state} agent={agent} clock={clock} />
+        <AgentRowElapsed state={state} agent={agent} />
       </span>
     </AgentRowFrame>
   );
