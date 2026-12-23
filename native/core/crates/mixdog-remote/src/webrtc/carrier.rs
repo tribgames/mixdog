@@ -31,6 +31,7 @@ use super::config::BUFFER_HIGH_BYTES;
 use super::config::BUFFER_LOW_BYTES;
 use super::config::Candidate;
 use super::config::CandidatePair;
+use super::config::CandidatePath;
 use super::config::PeerConfig;
 use super::config::PeerFailure;
 use super::config::PeerFault;
@@ -116,6 +117,11 @@ pub enum CarrierEvent {
     PairRtt {
         rtt_ms: Option<f64>,
         sctp: Option<SctpStats>,
+    },
+    /// The connection runs over another kind of path than the one last reported, `Open`'s first: ICE left a relayed pair
+    /// for a direct one (or the other way). The channels and what they carry are unchanged.
+    Moved {
+        pair: CandidatePair,
     },
     /// What bulk may now leave queued on the connection ([`PathDrain::bound`] of the app channel), reported when it
     /// changes; a `Buffered` of the app channel follows, since a bound that rose above the buffered amount fires no drain.
@@ -224,6 +230,8 @@ struct Gate {
     drain: PathDrain,
     /// The last [`CarrierEvent::Window`] reported, and the app channel's drain signal.
     bulk_bound: Option<usize>,
+    /// The kind of path last reported.
+    path: Option<CandidatePath>,
 }
 
 impl Gate {
@@ -322,9 +330,13 @@ async fn run(config: PeerConfig, mut commands: mpsc::UnboundedReceiver<Command>,
                 fail(&mut gate, &emit, PeerFault::new(reason, "setup timed out"));
             }
             _ = pair_rtt.tick(), if gate.opened && !gate.failed => {
-                let read = async { (peer::selected_pair_rtt_ms(pc.as_ref()).await, peer::sctp_stats(pc.as_ref()).await) };
-                if let Ok((rtt_ms, sctp)) = budget.step("pair rtt", read).await {
-                    emit(CarrierEvent::PairRtt { rtt_ms, sctp });
+                let read = async { (peer::selected_pair(pc.as_ref()).await, peer::sctp_stats(pc.as_ref()).await) };
+                if let Ok((pair, sctp)) = budget.step("pair rtt", read).await {
+                    if let Some(pair) = pair.filter(|pair| gate.path != Some(pair.path())) {
+                        gate.path = Some(pair.path());
+                        emit(CarrierEvent::Moved { pair });
+                    }
+                    emit(CarrierEvent::PairRtt { rtt_ms: pair.and_then(|pair| pair.current_round_trip_time_ms), sctp });
                 }
                 if let Err(fault) = budget.step("window", read_window(&pc, &channels, &mut gate, &emit)).await {
                     fail(&mut gate, &emit, fault);
@@ -419,6 +431,8 @@ async fn maybe_open(pc: &Arc<dyn PeerConnection>, channels: &Channels, gate: &mu
     // The owner admits bulk as soon as it hears `Open`: the bound comes first.
     gate.opened_at = Some(std::time::Instant::now());
     read_window(pc, channels, gate, emit).await;
+    // A pair the stats did not name counts as direct, as the owner takes it.
+    gate.path = Some(pair.map_or(CandidatePath::Direct, |pair| pair.path()));
     emit(CarrierEvent::Open { max_message_size, pair });
     gate.opened = true;
     gate.held_bytes = 0;

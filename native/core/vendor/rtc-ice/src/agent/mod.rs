@@ -471,6 +471,15 @@ impl Agent {
             return Ok(false);
         }
 
+        // mixdog: what a peer names past the limit is ignored; the connection stands.
+        if self.remote_candidates.len() + self.mdns_queries.len() >= MAX_REMOTE_CANDIDATES {
+            debug!(
+                "Ignoring remote candidate past the limit of {MAX_REMOTE_CANDIDATES}: {}",
+                c.address()
+            );
+            return Ok(false);
+        }
+
         // If we have a mDNS Candidate lets fully resolve it before adding it locally
         if c.candidate_type() == CandidateType::Host && c.address().ends_with(".local") {
             if self.mdns_mode == MulticastDnsMode::Disabled {
@@ -967,6 +976,91 @@ impl Agent {
 
         for (local, remote) in pairs {
             self.ping_candidate(now, local, remote);
+        }
+    }
+
+    /// mixdog: whether the pair runs through a TURN server at either end. A remote address the
+    /// peer's own check taught (peer-reflexive) counts as relayed once the peer names it as one.
+    pub(crate) fn is_relayed(&self, pair_index: usize) -> bool {
+        let pair = &self.candidate_pairs[pair_index];
+        let remote = self.remote_candidates[pair.remote_index].addr();
+        self.local_candidates[pair.local_index].candidate_type() == CandidateType::Relay
+            || self
+                .remote_candidates
+                .iter()
+                .any(|c| c.candidate_type() == CandidateType::Relay && c.addr() == remote)
+    }
+
+    /// mixdog: whether the selected pair is a relayed one.
+    pub(crate) fn on_relayed_pair(&self) -> bool {
+        self.selected_pair
+            .is_some_and(|selected| self.is_relayed(selected))
+    }
+
+    /// mixdog: while a relayed pair is selected, checks the pairs that need no relay: a new one at
+    /// once, and each as long as `direct_check_wait` names a next check. One that answers is
+    /// nominated and selected in the relayed one's place
+    /// (`ControllingSelector::handle_success_response`), within the same connection.
+    pub(crate) fn seek_direct_pair(&mut self, now: Instant) {
+        if !self.on_relayed_pair() {
+            return;
+        }
+        let since_check = |pair: &CandidatePair| {
+            pair.last_direct_check
+                .map_or(Duration::MAX, |at| now.saturating_duration_since(at))
+        };
+        // A nomination that went unanswered this long holds no other pair back.
+        if self.nominated_pair.is_some_and(|nominated| {
+            since_check(&self.candidate_pairs[nominated]) >= DIRECT_PAIR_CHECK_INTERVAL
+        }) {
+            self.nominated_pair = self.selected_pair;
+        }
+        for index in 0..self.candidate_pairs.len() {
+            let pair = &self.candidate_pairs[index];
+            let due = pair.state == CandidatePairState::Waiting
+                || direct_check_wait(pair.direct_checks)
+                    .is_some_and(|wait| since_check(pair) >= wait);
+            if !due || self.is_relayed(index) {
+                continue;
+            }
+            let pair = &mut self.candidate_pairs[index];
+            pair.direct_checks += 1;
+            pair.last_direct_check = Some(now);
+            // A pair whose last check went unanswered stays given up until one is answered: should
+            // the relayed pair be lost meanwhile, it is nothing to wait for.
+            pair.state = match pair.state {
+                CandidatePairState::Waiting => CandidatePairState::InProgress,
+                CandidatePairState::InProgress => CandidatePairState::Failed,
+                state => state,
+            };
+            let (local_index, remote_index) = (pair.local_index, pair.remote_index);
+            self.ping_candidate(now, local_index, remote_index);
+        }
+    }
+
+    /// mixdog: the peer's check reached this agent on the pair, so the way between the two may be
+    /// open now. A pair that could take a relayed one's place is checked in return (RFC 8445
+    /// §7.3.1.4), at most once every `DIRECT_PAIR_CHECK_INTERVAL` and without starting its own
+    /// checks again: on a way that is open one way only, the peer's checks never end that. Any
+    /// other pair that was given up is checked again.
+    pub(crate) fn revive_pair(&mut self, now: Instant, pair_index: usize) {
+        let could_replace = self.on_relayed_pair() && !self.is_relayed(pair_index);
+        let pair = &mut self.candidate_pairs[pair_index];
+        if !could_replace {
+            if pair.state == CandidatePairState::Failed {
+                pair.state = CandidatePairState::Waiting;
+                pair.binding_request_count = 0;
+                pair.direct_checks = 0;
+            }
+            return;
+        }
+        let rested = pair
+            .last_direct_check
+            .is_none_or(|at| now.saturating_duration_since(at) >= DIRECT_PAIR_CHECK_INTERVAL);
+        if pair.state != CandidatePairState::Succeeded && rested {
+            pair.last_direct_check = Some(now);
+            let (local_index, remote_index) = (pair.local_index, pair.remote_index);
+            self.ping_candidate(now, local_index, remote_index);
         }
     }
 

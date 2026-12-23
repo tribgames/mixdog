@@ -59,6 +59,10 @@ pub const BUFFER_LOW_BYTES: usize = 1024 * 1024;
 pub const BUFFER_HIGH_BYTES: usize = RELAY_LEG_QUEUE_BYTES;
 /// Room on a direct carrier that app records leave free for the control lane.
 pub const CONTROL_RESERVE_BYTES: usize = BUFFER_LOW_BYTES;
+/// Unacknowledged record bytes on the relay past which the next record waits while a direct attempt still has candidates to
+/// signal: a candidate cannot pass what the relay already took, so it waits behind at most these and one record. With a part of
+/// a large message ([`PART_BYTES`]) that is 0.4 s at 1 MB/s, and a relay of 300 ms still moves about that rate meanwhile.
+pub const SIGNALING_WINDOW_BYTES: usize = PART_BYTES / 2;
 /// A phone leg counts as foreground only while its session showed liveness within this span.
 pub const FOREGROUND_STALE_MS: u64 = 25_000 + 10_000;
 /// Concurrent media adapter streams per session.

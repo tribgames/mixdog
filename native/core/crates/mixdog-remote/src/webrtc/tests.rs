@@ -398,6 +398,7 @@ async fn carrier_connects_orders_events_and_moves_binary_both_ways() {
                     }
                     CarrierEvent::Sent { .. } | CarrierEvent::Buffered { .. } => log.push("report"),
                     CarrierEvent::PairRtt { .. } | CarrierEvent::Window { .. } => {}
+                    CarrierEvent::Moved { pair } => panic!("a direct path moved: {pair:?}"),
                     CarrierEvent::Failed(fault) => panic!("carrier failed: {fault}"),
                 },
                 Some(event) = phone.events.recv() => match event {

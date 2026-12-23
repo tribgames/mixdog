@@ -223,11 +223,6 @@ fn selected_entry(report: &RTCStatsReport) -> Option<&RTCIceCandidatePairStats> 
     }
 }
 
-/// The selected pair's latest round trip in milliseconds: `None` before a check of it was answered.
-pub(crate) async fn selected_pair_rtt_ms(pc: &dyn PeerConnection) -> Option<f64> {
-    selected_entry(&report(pc).await).and_then(round_trip_ms)
-}
-
 /// The SCTP association's counters and congestion state: `None` before the association exists.
 pub(crate) async fn sctp_stats(pc: &dyn PeerConnection) -> Option<SctpStats> {
     let (stats, congestion) = pc.sctp().await?.association_stats().await.ok()??;
@@ -324,13 +319,14 @@ fn open_mdns_socket(config: &PeerConfig) -> std::io::Result<std::net::UdpSocket>
 /// How often the agent looks at its pairs while it connects: it checks the ones still unanswered and nominates the best
 /// answered one. 50 ms is RFC 8445's interval between checks (§14.2); the stack's own tick is 200 ms.
 const ICE_CHECK_INTERVAL: Duration = Duration::from_millis(50);
-/// Checks of one pair before it is given up: the stack's own 1.4 s of trying (7 checks of 200 ms) at this tick.
-const ICE_BINDING_REQUESTS: u16 = 28;
+/// Checks of one pair before it is given up: enough at this tick to last until a relayed pair may be nominated (two
+/// seconds from the answer), so a relayed pair is never chosen while a better one has stopped being tried.
+const ICE_BINDING_REQUESTS: u16 = 40;
 /// A pair is nominated once it answered, whatever kind the phone's address is. The stack holds a pair whose remote
 /// address it learned from the phone's own check (before the phone's candidate arrived over the relay) for a second
 /// from the answer, and one through the phone's NAT for half a second, in case a better kind answers; the relay
 /// carries the session meanwhile. A relayed (TURN) pair keeps its two seconds: it runs through the relay's host and
-/// buys nothing over it.
+/// buys nothing over it. Once chosen it is left for the first direct pair that answers (`rtc-ice`'s `MIXDOG.md`).
 const ICE_REFLEXIVE_ACCEPTANCE_WAIT: Duration = Duration::ZERO;
 
 async fn build(

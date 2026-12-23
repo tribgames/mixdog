@@ -839,6 +839,7 @@ impl TransportSession {
                 c.peer_pair_rtt(connection_id, rtt_ms);
                 c.peer_sctp_stats(connection_id, sctp);
             }
+            CarrierEvent::Moved { pair } => c.peer_moved(connection_id, pair),
             CarrierEvent::Window { bulk_bound } => c.peer_window(connection_id, bulk_bound),
             // The fault's detail can quote the peer's SDP (its addresses): only its category is logged.
             CarrierEvent::Failed(fault) => c.peer_failed(connection_id, close_reason(fault.reason), Some(fault.reason.wire_name())),

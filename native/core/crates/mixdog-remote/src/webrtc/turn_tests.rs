@@ -79,6 +79,7 @@ use super::carrier::CarrierConnection;
 use super::carrier::CarrierEvent;
 use super::carrier::CarrierItem;
 use super::config::CandidatePair;
+use super::config::CandidatePath;
 use super::config::CandidateType;
 use super::config::IceServer;
 use super::config::PeerConfig;
@@ -761,6 +762,8 @@ struct Seen {
     carrier_ended: bool,
     /// The pair selected at open; the outer `None` is not open yet.
     open: Option<Option<CandidatePair>>,
+    /// Each other kind of path it ran over since.
+    moved: Vec<CandidatePair>,
     open_at_end_of_candidates: bool,
     failed: Option<String>,
     phone_channels: usize,
@@ -883,6 +886,7 @@ impl Rig {
                 self.seen.open_at_end_of_candidates = self.seen.open.is_some();
             }
             CarrierEvent::Open { pair, .. } => self.seen.open = Some(pair),
+            CarrierEvent::Moved { pair } => self.seen.moved.push(pair),
             CarrierEvent::Message { data, .. } => self.seen.at_desktop.push(data.to_vec()),
             CarrierEvent::Failed(fault) => self.seen.failed = Some(fault.to_string()),
             CarrierEvent::Connected { .. } => self.seen.connected = true,
@@ -1393,17 +1397,19 @@ async fn a_configuration_change_takes_the_released_relay_candidate_back() {
     assert!(!offer.contains(&released), "and not the released one{released}: {offer}");
 }
 
-/// The crate's Tokio runtime whose UDP sockets fail every receive, for good, once told to.
+/// The crate's Tokio runtime whose UDP sockets fail every receive, for good, once told to, and lose what they send while told to.
 #[derive(Debug)]
 struct BreakableUdp {
     inner: webrtc::runtime::TokioRuntime,
     broken: Arc<std::sync::atomic::AtomicBool>,
+    muted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug)]
 struct BreakableSocket {
     inner: Arc<dyn webrtc::runtime::AsyncUdpSocket>,
     broken: Arc<std::sync::atomic::AtomicBool>,
+    muted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl webrtc::runtime::AsyncUdpSocket for BreakableSocket {
@@ -1412,6 +1418,9 @@ impl webrtc::runtime::AsyncUdpSocket for BreakableSocket {
     }
 
     fn poll_send(&self, cx: &mut std::task::Context<'_>, transmit: &webrtc::runtime::Transmit<'_>) -> std::task::Poll<std::io::Result<usize>> {
+        if self.muted.load(Ordering::SeqCst) {
+            return std::task::Poll::Ready(Ok(transmit.contents.len()));
+        }
         self.inner.poll_send(cx, transmit)
     }
 
@@ -1439,7 +1448,7 @@ impl webrtc::runtime::Runtime for BreakableUdp {
     }
 
     fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> std::io::Result<Arc<dyn webrtc::runtime::AsyncUdpSocket>> {
-        Ok(Arc::new(BreakableSocket { inner: self.inner.wrap_udp_socket(socket)?, broken: Arc::clone(&self.broken) }))
+        Ok(Arc::new(BreakableSocket { inner: self.inner.wrap_udp_socket(socket)?, broken: Arc::clone(&self.broken), muted: Arc::clone(&self.muted) }))
     }
 
     fn wrap_tcp_listener(&self, listener: std::net::TcpListener) -> std::io::Result<Arc<dyn webrtc::runtime::AsyncTcpListener>> {
@@ -1493,7 +1502,7 @@ async fn a_lost_udp_socket_retires_its_relay_and_the_desktop_moves_to_the_tcp_re
     let mut config = server.desktop(&[&server.udp_url, &server.tcp_url]);
     // The stack's own wait lets both relays answer before the better one, over UDP, is nominated.
     config.hooks.relay_acceptance_wait = None;
-    config.hooks.runtime = Some(Arc::new(BreakableUdp { inner: webrtc::runtime::TokioRuntime, broken: Arc::clone(&broken) }));
+    config.hooks.runtime = Some(Arc::new(BreakableUdp { inner: webrtc::runtime::TokioRuntime, broken: Arc::clone(&broken), muted: Arc::default() }));
     let mut rig = Rig::start(config).await;
     rig.opened().await;
     rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
@@ -1524,6 +1533,53 @@ async fn a_lost_udp_socket_retires_its_relay_and_the_desktop_moves_to_the_tcp_re
     .await;
     assert!(arrived.is_ok(), "the desktop reaches the phone again: {:?}", rig.seen);
     assert_eq!(rig.seen.failed, None);
+}
+
+/// The path opens over TURN because nothing the desktop sends by UDP arrives, and its direct pair works later: the desktop moves to
+/// it on the connection it has. The channels stay open, no other allocation is asked for, and what is sent while it moves arrives
+/// once and in order in both directions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_opened_over_turn_moves_to_its_direct_pair_and_loses_and_doubles_nothing() {
+    let server = TurnServer::start(Script::default()).await;
+    let muted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut config = server.desktop(&[&server.tcp_url]);
+    config.hooks.relay_only = false;
+    config.include_loopback = true;
+    config.hooks.stats_interval = Some(Duration::from_millis(20));
+    config.hooks.runtime = Some(Arc::new(BreakableUdp { inner: webrtc::runtime::TokioRuntime, broken: Arc::default(), muted: Arc::clone(&muted) }));
+    let mut rig = Rig::start(config).await;
+    rig.opened().await;
+    assert_eq!(rig.seen.selected().path(), CandidatePath::Relay);
+    rig.exchange(1).await;
+
+    muted.store(false, Ordering::SeqCst);
+    let numbered = |from: u32, to: u32| (from..to).map(|n| [&n.to_be_bytes()[..], &[7; 1000]].concat()).collect::<Vec<_>>();
+    let app = rig.app.clone().expect("the phone has the application channel");
+    let (phone_had, desktop_had) = (rig.seen.at_phone.len(), rig.seen.at_desktop.len());
+    let mut sent = 0;
+    let moved = mixdog_rt::time::timeout(BOUND, async {
+        while rig.seen.moved.is_empty() {
+            let batch = numbered(sent, sent + 4);
+            rig.carrier.send(batch.iter().map(|data| CarrierItem { channel: CarrierChannel::App, data: Bytes::from(data.clone()) }).collect());
+            for data in &batch {
+                app.send(BytesMut::from(&data[..])).await.expect("the phone sends");
+            }
+            sent += 4;
+            rig.run_for(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(moved.is_ok(), "the desktop stayed on TURN: {:?}", rig.seen.open);
+    assert_eq!(rig.seen.moved.iter().map(CandidatePair::path).collect::<Vec<_>>(), [CandidatePath::Direct]);
+    let expected = numbered(0, sent);
+    rig.until("everything sent while it moved arrives", BOUND, |seen| {
+        seen.at_phone.len() >= phone_had + expected.len() && seen.at_desktop.len() >= desktop_had + expected.len()
+    })
+    .await;
+    assert!(rig.seen.at_phone[phone_had..] == expected[..], "desktop to phone, once and in order");
+    assert!(rig.seen.at_desktop[desktop_had..] == expected[..], "phone to desktop, once and in order");
+    rig.exchange(2).await;
+    assert_eq!((rig.seen.failed.clone(), rig.seen.phone_channels, count(&server.stats().allocations)), (None, 2, 1));
 }
 
 // ---- a candidate taken back -------------------------------------------------------------------

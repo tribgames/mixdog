@@ -9,7 +9,7 @@
 //! media.
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Represent the ICE candidate pair state.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +97,12 @@ pub struct CandidatePair {
     pub(crate) total_round_trip_time: Duration,
     /// Latest round trip time measured.
     pub(crate) current_round_trip_time: Duration,
+
+    /// mixdog: checks sent while a relayed pair was selected (`Agent::seek_direct_pair`), since the
+    /// pair was new, given another try or first answered.
+    pub(crate) direct_checks: u32,
+    /// mixdog: when the last of them was sent.
+    pub(crate) last_direct_check: Option<Instant>,
 }
 
 impl fmt::Debug for CandidatePair {
@@ -163,6 +169,8 @@ impl CandidatePair {
             // RTT tracking
             total_round_trip_time: Duration::ZERO,
             current_round_trip_time: Duration::ZERO,
+            direct_checks: 0,
+            last_direct_check: None,
         }
     }
 

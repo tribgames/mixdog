@@ -234,6 +234,15 @@ impl Sender {
         through
     }
 
+    /// Bytes last handed to `carrier` that the peer has not said it holds.
+    pub fn unacked_on(&self, carrier: &str) -> usize {
+        self.retained
+            .values()
+            .filter(|entry| entry.carrier.as_deref() == Some(carrier) && !entry.pending && !entry.held)
+            .map(|entry| entry.box_bytes.len())
+            .sum()
+    }
+
     /// A carrier was demoted or closed, or a faster one took over: what was last handed to it and
     /// not acknowledged becomes a re-send for the next carrier, held for `hold_ms` (one PTO of the
     /// surviving carrier; 0 for a take-over) or until an ack newer than every control message

@@ -80,7 +80,7 @@ impl Agent {
         now.saturating_duration_since(self.start_time) > min_wait
     }
 
-    fn nominate_pair(&mut self, now: Instant) {
+    pub(crate) fn nominate_pair(&mut self, now: Instant) {
         let result = {
             let Some(remote_credentials) = &self.ufrag_pwd.remote_credentials else {
                 error!("ufrag_pwd.remote_credentials is none");
@@ -225,6 +225,7 @@ impl ControllingSelector for Agent {
         if self.get_selected_pair().is_some() {
             if self.validate_selected_pair(now) {
                 self.check_keepalive(now);
+                self.seek_direct_pair(now);
             }
         } else if nominated_pair_is_some {
             self.nominate_pair(now);
@@ -319,6 +320,13 @@ impl ControllingSelector for Agent {
 
             if let Some(pair_index) = self.find_pair(local_index, remote_index) {
                 let p = &mut self.candidate_pairs[pair_index];
+                if p.state != CandidatePairState::Succeeded {
+                    // mixdog: the way just opened. Its nomination has as many tries, each after a
+                    // check that is answered, the next without a wait: a peer may answer none
+                    // before its own check of the pair was.
+                    p.direct_checks = 0;
+                    p.last_direct_check = None;
+                }
                 p.state = CandidatePairState::Succeeded;
 
                 // Calculate RTT and track response received
@@ -337,6 +345,17 @@ impl ControllingSelector for Agent {
                 );
                 if pending_request.is_use_candidate && selected_pair_is_none {
                     self.set_selected_pair(Some(now), Some(pair_index));
+                } else if self.on_relayed_pair() && !self.is_relayed(pair_index) {
+                    // mixdog: a direct pair answered while a relayed one is selected.
+                    if pending_request.is_use_candidate {
+                        self.set_selected_pair(Some(now), Some(pair_index));
+                    } else if self
+                        .nominated_pair
+                        .is_none_or(|nominated| self.is_relayed(nominated))
+                    {
+                        self.nominated_pair = Some(pair_index);
+                        self.nominate_pair(now);
+                    }
                 }
             } else {
                 // This shouldn't happen
@@ -363,6 +382,7 @@ impl ControllingSelector for Agent {
         if let Some(pair_index) = self.find_pair(local_index, remote_index) {
             // Track request received on the candidate pair
             self.candidate_pairs[pair_index].on_request_received();
+            self.revive_pair(now, pair_index);
 
             let p = &self.candidate_pairs[pair_index];
             let nominated_pair_is_none = self.nominated_pair.is_none();

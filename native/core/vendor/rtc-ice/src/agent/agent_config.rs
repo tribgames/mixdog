@@ -39,6 +39,29 @@ pub(crate) const MAX_BUFFER_SIZE: usize = 1000 * 1000; // 1MB
 /// Wait time before binding requests can be deleted.
 pub(crate) const MAX_BINDING_REQUEST_TIMEOUT: Duration = Duration::from_millis(4000);
 
+/// mixdog: how often a pair without a relay is checked at first while a relayed one is selected.
+pub(crate) const DIRECT_PAIR_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// mixdog: waits of `DIRECT_PAIR_CHECK_INTERVAL` before each next one is twice the last: the ten
+/// seconds in which a phone that just woke has its network.
+pub(crate) const DIRECT_PAIR_STEADY_WAITS: u32 = 10;
+
+/// mixdog: checks of such a pair in all, the last 136 s after the first. A way that opens later
+/// shows itself: by a new candidate, or by the peer's own check.
+pub(crate) const DIRECT_PAIR_MAX_CHECKS: u32 = 17;
+
+/// mixdog: how long after the last of `sent` checks of such a pair the next one is due, if any is.
+pub(crate) fn direct_check_wait(sent: u32) -> Option<Duration> {
+    (sent < DIRECT_PAIR_MAX_CHECKS)
+        .then(|| DIRECT_PAIR_CHECK_INTERVAL * (1 << sent.saturating_sub(DIRECT_PAIR_STEADY_WAITS)))
+}
+
+/// mixdog: remote candidates of one connection, the ones whose name is still looked up included.
+/// A phone on two networks with an IPv4 and an IPv6 address on each has 24: every address brings
+/// itself, the one its NAT gives it and up to four relayed ones. Eight more are for addresses only
+/// its checks show.
+pub(crate) const MAX_REMOTE_CANDIDATES: usize = 32;
+
 pub(crate) fn default_candidate_types() -> Vec<CandidateType> {
     vec![
         CandidateType::Host,

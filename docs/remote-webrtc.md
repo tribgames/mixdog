@@ -98,6 +98,11 @@ prefers and moves to a direct pair (webrtc.googlesource.com/src, main):
   considered as it arrives (`NEW_CONNECTION_FROM_REMOTE_CANDIDATE`). Continual
   gathering is not needed for the initial choice.
 
+This describes a PC whose peer is libwebrtc (the live view). The transport's
+peer on the PC is the Rust stack, whose ICE agent does not do this by itself:
+there the relayed pair waits 2 s for a direct one, and the patched agent leaves
+it later (`native/core/vendor/rtc-ice/MIXDOG.md`).
+
 A separate-transport race (a relay connection held back for a few seconds while
 a direct attempt runs) only matters when the fallback is a different transport
 that would otherwise win; here the fallback is inside ICE, and the out-of-band

@@ -253,8 +253,8 @@ async function session({ confirm = true, holdSignals, createPeer } = {}) {
     if (ready) await until(ready, 'the fed frames to take effect');
   };
   let barrierId = 1_000;
-  /** Everything fed so far (on any carrier) has been processed: frames are
-   *  handled in arrival order, so the answer to a later relay ping proves it. */
+  /** Everything fed so far (on any carrier) has been processed: control boxes are opened in arrival order, so the answer to a
+   *  later relay ping proves them, and the records are done once the peer has settled. */
   const barrier = async () => {
     barrierId += 1;
     const id = barrierId;
@@ -266,6 +266,7 @@ async function session({ confirm = true, holdSignals, createPeer } = {}) {
       (d) => d.controls.some((c) => c.t === 'pong' && c.id === id),
       'barrier'
     );
+    await peer.settled();
   };
   const s = { peer, desk, relay, clock, timers, view, delivered, fatal, progress, feed, barrier, server, client };
   if (confirm) {
@@ -975,6 +976,44 @@ test('settled: resolves once the receive work already accepted has been processe
   for (const raw of wire) s.peer.receiveRelay(raw);
   await s.peer.settled();
   assert.equal(s.delivered.at(-1).id, 25, 'everything accepted before the call has been delivered when it resolves');
+});
+
+test('an offer and its candidate are taken up while the records received before them are still being opened', async () => {
+  const s = await session();
+  const previous = FakePeer.last;
+  let open;
+  const opening = new Promise((resolve) => (open = resolve));
+  const { channel } = s.client;
+  const decrypt = channel.decryptJson.bind(channel);
+  channel.decryptJson = (box) => opening.then(() => decrypt(box));
+
+  const kept = [];
+  for (let id = 30; id < 34; id += 1) kept.push(await s.desk.records({ id }));
+  s.desk.server.registerControlLane(LANE);
+  const candidate = { candidate: 'candidate:1 1 udp 1 192.168.0.2 4000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+  await s.feed([
+    kept,
+    await s.desk.control({
+      ...s.desk.ref(),
+      t: 'offer',
+      sdp: sdpWith(FP),
+      fingerprints: [{ algorithm: 'sha-256', value: FP }],
+      iceServers: [],
+    }),
+    await s.desk.control({ ...s.desk.ref(), t: 'candidate', candidate }),
+  ]);
+  await until(() => FakePeer.last !== previous && FakePeer.last.added.length === 1, 'the offer and its candidate');
+  await expectOn(s, s.relay.sent, relayLane, (d) => d.controls.some((c) => c.t === 'answer'), 'the answer');
+  assert.equal(s.delivered.length, 1, 'none of the records is open yet');
+
+  open();
+  await s.peer.settled();
+  assert.deepEqual(
+    s.delivered.slice(1).map((payload) => payload.id),
+    [30, 31, 32, 33],
+    'the records follow, once and in order'
+  );
+  assert.deepEqual(s.fatal, []);
 });
 
 test('departure: admission is not departure — the receipt waits for the carrier to be handed the records and to report nothing buffered', async () => {

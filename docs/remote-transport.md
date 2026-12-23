@@ -1310,7 +1310,11 @@ the PC's 30 ms saved per 2 MiB stands either way.
      ack at once, and unacknowledged records go again from it (or one PTO).
      Each message, in both directions, is delivered once and in order. The
      client never re-initializes or re-subscribes, so only what changed during
-     the gap is sent. The direct path is negotiated again in the background.
+     the gap is sent. The direct path is negotiated again in the background:
+     the PC writes its offer and its first candidates on the relay ahead of
+     the records it kept, and until its candidates are complete or the path is
+     open it keeps at most `SIGNALING_WINDOW_BYTES` unacknowledged on the
+     relay, so a late candidate does not wait behind a backlog.
    - **Keys and sequences.** No key is derived, used again or restarted. The
      record sequences and the control lanes' high-water marks go on from where
      they were, so no nonce repeats. The resume key only makes the two proofs.
@@ -1385,6 +1389,17 @@ the PC's 30 ms saved per 2 MiB stands either way.
 
 1. **Relay.** No protocol change; it must never drop transport frames.
 2. **Phone page.** `helloFields` and `confirmHandshake` are wired. The phone has
+TURN is not final: while the selected pair is a relayed one, the PC checks the
+direct pairs and moves to the first that answers, on the same DTLS transport,
+without an offer and without a new allocation (the log names it
+`path=direct reason=pair-moved`). It checks each pair once a second for ten
+seconds, then half as often each time, and after 136 s no more: a path that
+opens within the ten seconds is taken within about a second, a later one before
+as much time again has passed. After that only a new candidate or a new offer (a
+network change) starts the checks again, and each check of the phone's own on
+the pair is answered with one of the PC's, at most one a second. The
+PC takes at most 32 candidates of one connection and ignores the rest
+(`native/core/vendor/rtc-ice/MIXDOG.md`).
    no switch of its own: it opts in (`remoteTransportOptIn`,
    `renderer/remote-transport-peer.ts`) only when the challenge it received
    offers `transportWebrtc` with `binaryFrames` and the page has

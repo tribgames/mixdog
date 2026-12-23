@@ -24,12 +24,14 @@ use super::consts::BUFFER_LOW_BYTES;
 use super::consts::CHUNK_BYTES;
 use super::consts::CHUNK_HEADER_BYTES;
 use super::consts::CONTROL_RESERVE_BYTES;
+use super::consts::MAX_ACK_DELAY_MS;
 use super::consts::MAX_APPLICATION_MESSAGE_BYTES;
 use super::consts::MAX_RECORD_PLAINTEXT_BYTES;
 use super::consts::MAX_RECORDS_IN_FLIGHT;
 use super::consts::NEGOTIATION_TIMEOUT_MS;
 use super::consts::PING_MS;
 use super::consts::PREFIX_BYTES;
+use super::consts::SIGNALING_WINDOW_BYTES;
 use super::consts::carrier_fits;
 use super::control::Control;
 use super::control::ack_json;
@@ -399,6 +401,8 @@ struct Direct {
     ice_servers: Vec<IceServer>,
     local: Tally,
     remote: Tally,
+    /// This side has named every candidate it has: nothing of the attempt is left to signal but its end.
+    gathered: bool,
     /// This side's relay candidates by the transport their TURN allocation uses.
     local_relay: RelayTally,
     /// The pair selected when the path opened; `None` until it opens.
@@ -429,6 +433,8 @@ struct Steps {
     open: Option<u64>,
     /// The validation ping came back and the path took the traffic.
     promoted: Option<u64>,
+    /// A path that opened over TURN moved to a direct pair.
+    left_turn: Option<u64>,
 }
 
 impl std::fmt::Display for Steps {
@@ -440,6 +446,7 @@ impl std::fmt::Display for Steps {
             ("connected", self.connected),
             ("open", self.open),
             ("promoted", self.promoted),
+            ("left-turn", self.left_turn),
         ];
         for (index, (name, at)) in steps.into_iter().enumerate() {
             if index > 0 {
@@ -467,19 +474,37 @@ struct Tally {
     srflx: u32,
     prflx: u32,
     relay: u32,
+    /// The addresses its network's NAT gave it: compared with the other side's, never logged.
+    mapped: Vec<String>,
 }
 
 impl Tally {
     fn add(&mut self, candidate: &Option<Candidate>) {
         let Some(candidate) = candidate else { return };
-        let count = match candidate.candidate.split_ascii_whitespace().skip_while(|word| *word != "typ").nth(1) {
+        let words: Vec<&str> = candidate.candidate.split_ascii_whitespace().collect();
+        let count = match words.iter().position(|word| *word == "typ").and_then(|at| words.get(at + 1)).copied() {
             Some("host") => &mut self.host,
-            Some("srflx") => &mut self.srflx,
+            Some("srflx") => {
+                self.mapped.extend(words.get(4).map(|address| (*address).to_owned()));
+                &mut self.srflx
+            }
             Some("prflx") => &mut self.prflx,
             Some("relay") => &mut self.relay,
             _ => return,
         };
         *count += 1;
+    }
+}
+
+/// Whether both ends stood behind the same NAT, for the close line: `yes` is the phone on this PC's own network, `no`
+/// another one (a mobile network). `-` when either side named no such address.
+fn shared_nat(local: &Tally, remote: &Tally) -> &'static str {
+    if local.mapped.is_empty() || remote.mapped.is_empty() {
+        "-"
+    } else if local.mapped.iter().any(|address| remote.mapped.contains(address)) {
+        "yes"
+    } else {
+        "no"
     }
 }
 
@@ -710,12 +735,15 @@ pub struct Coordinator<C: StreamChannel, H: Host> {
     kept_in_transit: usize,
     /// The last record of a message handed over while the session was kept: nothing is dropped until the phone acknowledged it.
     kept_through: u64,
-    /// Records wait for the session's first offer to be on the relay. The phone asks for nothing
-    /// before record 1, so every reply is a round trip behind the offer and the host candidates
-    /// gathered with it, in each first-in first-out queue between here and the phone. Only while
-    /// making the offer is local work: set when the ICE set is in hand at the open, cleared as
-    /// soon as the set has to be asked for.
+    /// Records wait for the first offer of the session, or of its resume, to be on the relay. The phone
+    /// of a new session asks for nothing before record 1, so every reply is a round trip behind the offer
+    /// and the host candidates gathered with it, in each first-in first-out queue between here and the
+    /// phone. Only while making the offer is local work: set when the ICE set is in hand at the open or the
+    /// resume, cleared as soon as the set has to be asked for.
     offer_first: bool,
+    /// [`Self::offer_first`] of a resume: its records are at hand already, so they also let the host candidates, which follow the
+    /// offer within a tick, go first.
+    resuming: bool,
     reason: Option<PathReason>,
     turn_allocations: u64,
     fragment_id: u64,
@@ -812,6 +840,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             kept_in_transit: 0,
             kept_through: 0,
             offer_first,
+            resuming: false,
             reason: None,
             turn_allocations: 0,
             fragment_id: 0,
@@ -937,6 +966,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
 
     fn release_records(&mut self) {
         self.offer_first = false;
+        self.resuming = false;
         self.wake();
     }
 
@@ -1088,7 +1118,10 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         let carrier = self.current_carrier();
         let key = carrier.id();
         let limit = if carrier == Carrier::Relay { BUFFER_HIGH_BYTES } else { BUFFER_HIGH_BYTES - CONTROL_RESERVE_BYTES };
-        let budget = limit as f64 - self.buffered_of(&carrier) as f64;
+        let mut budget = limit as f64 - self.buffered_of(&carrier) as f64;
+        if carrier == Carrier::Relay && self.direct.as_ref().is_some_and(|direct| !direct.open && !direct.gathered) {
+            budget = budget.min(SIGNALING_WINDOW_BYTES as f64 - self.sender.unacked_on(RELAY_ID) as f64);
+        }
         for record in self.sender.due(at, budget) {
             let Ok(messages) = encode_record(&record.box_bytes) else { break };
             if carrier != Carrier::Relay {
@@ -1244,7 +1277,8 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
 
     /// A new relay leg of the same phone carries the kept session: as at any carrier change, the receiver sends its resume point at
     /// once and what is unacknowledged goes again from the phone's resume ack (or one relay PTO); the timers count from now (but a
-    /// large message assembling keeps its own clock), and a direct path is negotiated again in the background.
+    /// large message assembling keeps its own clock), and a direct path is negotiated again. Its offer goes ahead of the records kept
+    /// meanwhile ([`Self::offer_first`]): behind them it would wait the longer, the longer the phone was away.
     pub fn relay_attached(&mut self) {
         if self.closed || !self.relay_parked {
             return;
@@ -1260,6 +1294,8 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.last_ping_at.remove(RELAY_ID);
         self.direct_failures = 0;
         self.next_attempt_at = at;
+        self.offer_first = self.host.peer_host_attached() && self.host.ice_in_hand();
+        self.resuming = self.offer_first;
         let line = format!("{} path=relay reason=resumed", self.label);
         self.host.log(&line);
         self.receiver.carrier_changed(at);
@@ -1358,13 +1394,14 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.next_attempt_at = at.max(state.started_at + retry_window(self.direct_failures));
         let tail = detail_field(detail);
         let summary = format!(
-            "{} direct-closed reason={}{tail} generation={} opened={} local={} remote={} local-relay={} selected-at-open={} steps-ms={} {} srtt-ms={} pair-rtt-ms={}",
+            "{} direct-closed reason={}{tail} generation={} opened={} local={} remote={} shared-nat={} local-relay={} selected-at-open={} steps-ms={} {} srtt-ms={} pair-rtt-ms={}",
             self.label,
             close_reason.wire_name(),
             state.generation,
             state.open,
             state.local,
             state.remote,
+            shared_nat(&state.local, &state.remote),
             state.local_relay,
             state.selected_at_open.as_deref().unwrap_or("none"),
             state.steps,
@@ -1400,10 +1437,14 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         if let Some(direct) = self.direct.as_mut() {
             direct.local.add(&candidate);
             direct.local_relay.add(relay_protocol);
+            direct.gathered |= candidate.is_none();
         }
         if let Some(direct) = self.direct.as_ref() {
             let message = self.signal_value(direct, json!({ "t": "candidate", "candidate": candidate_json(&candidate) }));
             self.send_control(&message, &Carrier::Relay);
+        }
+        if candidate.is_none() {
+            self.wake();
         }
     }
 
@@ -1445,6 +1486,31 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         }
         self.clear_pings(&key);
         self.ping(&Carrier::Direct(connection_id.to_owned()), at);
+    }
+
+    /// ICE moved the open path between a relayed pair and a direct one. The connection, its channels and what they carry stay as
+    /// they are, so nothing goes again; from here the path is named for what it runs over.
+    pub fn peer_moved(&mut self, connection_id: &str, pair: CandidatePair) {
+        let relayed = pair.path() == CandidatePath::Relay;
+        if !self.live(connection_id) || self.direct.as_ref().is_none_or(|direct| !direct.open || direct.relayed == relayed) {
+            return;
+        }
+        let at = self.host.now();
+        let Some(direct) = self.direct.as_mut() else { return };
+        direct.relayed = relayed;
+        direct.pair_rtt_ms = pair.current_round_trip_time_ms;
+        let after = at.saturating_sub(direct.started_at);
+        if !relayed {
+            direct.steps.left_turn.get_or_insert(after);
+        }
+        let generation = direct.generation;
+        let line = format!(
+            "{} path={} reason=pair-moved generation={generation} remote={} after-ms={after}",
+            self.label,
+            if relayed { "turn" } else { "direct" },
+            candidate_type_name(pair.remote_type)
+        );
+        self.host.log(&line);
     }
 
     /// The selected pair's latest round trip, for the close line; `None` (no check answered yet) keeps the last one.
@@ -1525,6 +1591,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             ice_servers: Vec::new(),
             local: Tally::default(),
             remote: Tally::default(),
+            gathered: false,
             local_relay: RelayTally::default(),
             selected_at_open: None,
             pair_rtt_ms: None,
@@ -1602,7 +1669,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.last_offer = Some(OfferRef { connection_id: connection_id.to_owned(), generation, closed_at: None });
         self.send_control(&offer.to_json(), &Carrier::Relay);
         self.reached(|steps| &mut steps.offer);
-        if self.offer_first {
+        if self.offer_first && !self.resuming {
             self.jobs.push_back(Job::OfferOut);
         }
     }
@@ -2428,6 +2495,10 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         let in_flight = self.relay_in_flight;
         self.relay_monitor.buffered(in_flight, at);
         self.maybe_start_peer(at);
+        let host_candidates_out = |direct: &Direct| direct.steps.offer.is_some_and(|offer| at >= direct.started_at + offer + MAX_ACK_DELAY_MS);
+        if self.resuming && self.direct.as_ref().is_some_and(host_candidates_out) {
+            self.release_records();
+        }
         if self.held.is_some() {
             self.drain_inbound();
         }

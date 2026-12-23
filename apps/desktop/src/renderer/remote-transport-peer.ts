@@ -222,7 +222,7 @@ export type RemoteTransportPeerDiagnostics = RemoteTransportDiagnostics & {
 export interface RemoteTransportPeer {
   /** One binary relay frame of this session. */
   receiveRelay(data: unknown): void;
-  /** Resolves once the receive work already accepted (authentication, assembly: the peer's own promise chain) has been processed;
+  /** Resolves once the receive work already accepted (authentication, assembly: the peer's own promise chains) has been processed;
    *  work that arrives meanwhile is waited for too. */
   settled(): Promise<void>;
   /** The host's `e2ee-ready` passed `confirmHandshake`: sending may start. */
@@ -440,7 +440,10 @@ interface PeerState {
   generation: number;
   confirmed: boolean;
   ended: boolean;
+  /** The records received, being opened and delivered in order. */
   inbound: Promise<void>;
+  /** The control boxes received, being opened in the order they came. */
+  controls: Promise<void>;
   sending: Promise<unknown>;
   fragmentId: number;
   /** An opened payload the process pool could not take yet (`wait`). */
@@ -504,6 +507,7 @@ const createPeerState = (options: RemoteTransportPeerOptions): PeerState => {
     confirmed: false,
     ended: false,
     inbound: Promise.resolve(),
+    controls: Promise.resolve(),
     sending: Promise.resolve(),
     fragmentId: 0,
     held: null,
@@ -1116,6 +1120,10 @@ const onControl = async (s: PeerState, box: Uint8Array, carrier: RemoteTransport
   }
 };
 
+const openControls = (s: PeerState, box: Uint8Array, carrier: RemoteTransportCarrierId): void => {
+  s.controls = s.controls.then(() => onControl(s, box, carrier)).catch((e) => end(s, e));
+};
+
 /** The box bytes of a large message once `bytes` more complete it. */
 const assembledBytes = (s: PeerState, bytes: number): number => {
   const whole = s.partialBytes + bytes;
@@ -1171,7 +1179,10 @@ const pump = async (s: PeerState, carrier: RemoteTransportCarrierId): Promise<vo
   }
 };
 
-const handle = async (s: PeerState, raw: unknown, carrier: RemoteTransportCarrierId): Promise<void> => {
+/** Takes apart what arrived, as it arrives. A record goes into the receiver at once and is opened and delivered in the records'
+ *  chain; a control box is opened in a chain of its own, in arrival order: an offer, a candidate or an ack is acted on while the
+ *  records before it are still being opened. */
+const receive = (s: PeerState, raw: unknown, carrier: RemoteTransportCarrierId): void => {
   if (s.ended || (carrier !== RELAY && s.direct?.carrier !== carrier)) return;
   const bytes = bytesOf(raw);
   if (!bytes) return;
@@ -1181,7 +1192,8 @@ const handle = async (s: PeerState, raw: unknown, carrier: RemoteTransportCarrie
   // comes through the receiver as `MXT`. A bare E2EE box here is a legacy
   // frame on a transport session: the session ends.
   if (MXE.every((byte, index) => bytes[index] === byte)) {
-    throw new Error('Relay sent a bare box on a transport session.');
+    end(s, new Error('Relay sent a bare box on a transport session.'));
+    return;
   }
   let message: RemoteTransportMessage;
   try {
@@ -1191,17 +1203,15 @@ const handle = async (s: PeerState, raw: unknown, carrier: RemoteTransportCarrie
     return;
   }
   if (message.kind === 'control') {
-    if (s.confirmed) await onControl(s, message.box, carrier);
+    if (s.confirmed) openControls(s, message.box, carrier);
     else if (s.early.length < MAX_EARLY_CONTROL) s.early.push([message.box, carrier]);
     return;
   }
   s.receiver.accept(message, s.clock());
-  await pump(s, carrier);
-  schedule(s);
-};
-
-const receive = (s: PeerState, raw: unknown, carrier: RemoteTransportCarrierId): void => {
-  s.inbound = s.inbound.then(() => handle(s, raw, carrier)).catch((e) => end(s, e));
+  s.inbound = s.inbound
+    .then(() => pump(s, carrier))
+    .then(() => schedule(s))
+    .catch((e) => end(s, e));
 };
 
 // --- Timer tick ---
@@ -1423,9 +1433,7 @@ function closeSession(s: PeerState, told: RemoteTransportSignalRef | null = null
 const confirm = (s: PeerState): void => {
   if (s.confirmed || s.ended) return;
   s.confirmed = true;
-  for (const [box, carrier] of s.early.splice(0)) {
-    s.inbound = s.inbound.then(() => onControl(s, box, carrier)).catch((e) => end(s, e));
-  }
+  for (const [box, carrier] of s.early.splice(0)) openControls(s, box, carrier);
   ack(s, s.clock());
   flush(s);
 };
@@ -1507,9 +1515,10 @@ const resumeRelay = (s: PeerState): void => {
 };
 
 const settled = async (s: PeerState): Promise<void> => {
-  for (let chain = s.inbound; ; chain = s.inbound) {
-    await chain;
-    if (chain === s.inbound) return;
+  for (;;) {
+    const { inbound, controls } = s;
+    await Promise.all([inbound, controls]);
+    if (inbound === s.inbound && controls === s.controls) return;
   }
 };
 
@@ -1538,7 +1547,7 @@ export function createRemoteTransportPeer(options: RemoteTransportPeerOptions): 
     void options.holdSignals
       .catch(() => undefined)
       .then(() => {
-        s.inbound = s.inbound
+        s.controls = s.controls
           .then(() => {
             const held = s.heldSignals ?? [];
             s.heldSignals = null;
