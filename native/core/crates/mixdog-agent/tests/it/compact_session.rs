@@ -340,26 +340,77 @@ async fn only_a_pass_inside_a_turn_adds_the_active_turn_continuation() {
     assert_eq!(inside.messages.last().and_then(|m| m.source.clone()), Some(mixdog_agent::message::Source::ActiveTurnContinuation));
 }
 
-#[tokio::test]
-async fn a_read_heavy_conversation_under_the_cheap_threshold_stays_rule_only() {
-    use mixdog_agent::message::ToolKind;
-    use mixdog_core_api::domain::provider::ToolCall;
-    let asked = Arc::new(Asked::default());
-    // Cheap projection keeps 200/300 units per call (~150 tokens total for 4 calls), whereas the
-    // isolated summary projection keeps 5,000 units per call (~5,000+ tokens). A 2,000-token
-    // threshold must stay under-threshold and never invoke the summary writer.
-    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(2_000), asked.clone())).expect("a compactor");
-    let mut messages = vec![AgentMessage::user("inspect the four files".to_owned())];
-    for i in 0..4 {
-        let id = format!("r{i}");
-        messages.push(AgentMessage::assistant(
-            String::new(),
-            vec![ToolCall { id: id.clone(), name: "read".into(), arguments: serde_json::json!({ "path": format!("src/f{i}.rs") }), native_type: None }],
-        ));
-        messages.push(AgentMessage::tool_text(&id, "let finding_line = 42;\n".repeat(200), ToolKind::Normal));
+/// One request and `rounds` tool rounds, each with this reasoning and this result.
+fn tool_work(rounds: usize, reasoning: &str, result: &str) -> Vec<AgentMessage> {
+    let mut messages = vec![AgentMessage::user("inspect the crate".to_owned())];
+    for id in (0..rounds).map(|n| format!("r{n}")) {
+        let mut step = signed(&id);
+        step.message.thinking_blocks = Some(serde_json::json!([{ "type": "thinking", "thinking": reasoning, "signature": "sig" }]));
+        messages.push(step);
+        messages.push(AgentMessage::tool_text(&id, result.to_owned(), mixdog_agent::message::ToolKind::Normal));
     }
-    compactor.compact(request(&messages)).await.expect("rules-only compaction");
-    assert!(asked.0.lock().unwrap().is_empty(), "cheap threshold projection unchanged: no summary route asked");
+    messages
+}
+
+/// About 1,200 tokens.
+fn page() -> String {
+    "let finding_line = 42;\n".repeat(200)
+}
+
+/// Regression (live): agents that read files up to 500,000 tokens with hardly a word of dialogue were compacted without a
+/// summary, because the threshold measured each call at its first few hundred characters.
+#[tokio::test]
+async fn a_pass_that_drops_much_tool_work_or_reasoning_is_summarized() {
+    let page = page();
+    for (reasoning, result) in [("t", page.as_str()), (page.as_str(), "ok")] {
+        let asked = Arc::new(Asked::default());
+        let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), None, asked.clone())).expect("a compactor");
+        let messages = tool_work(40, reasoning, result);
+        assert!(compactor.reduces(&request(&messages)).await);
+        let error = compactor.compact(request(&messages)).await.err().expect("no route is available");
+        assert!(matches!(error, CompactError::Failed(ref m) if m == "compact summary route unavailable"), "{error:?}");
+        assert_eq!(*asked.0.lock().unwrap(), vec![RouteStep::Session]);
+    }
+}
+
+/// The tail keeps four rounds whole; of twelve it leaves out five, less than the threshold (5% of the window).
+#[tokio::test]
+async fn a_pass_that_drops_little_tool_work_asks_no_model() {
+    for (rounds, drops) in [(4, false), (12, true)] {
+        let asked = Arc::new(Asked::default());
+        let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), None, asked.clone())).expect("a compactor");
+        let messages = tool_work(rounds, "t", &page());
+        let output = compactor.compact(request(&messages)).await.expect("rules-only compaction");
+        assert!(asked.0.lock().unwrap().is_empty(), "{rounds} rounds");
+        let kept = output.messages.iter().filter(|m| m.tool_call_id().is_some()).count();
+        assert_eq!(kept < rounds, drops, "{kept} of {rounds} rounds kept");
+    }
+}
+
+/// Regression: the rounds a pass keeps lose their signed reasoning after the tail is built, and only what the tail left out
+/// was counted: tens of thousands of tokens of reasoning went unsummarized.
+#[tokio::test]
+async fn reasoning_lost_from_the_rounds_a_pass_keeps_is_counted() {
+    let asked = Arc::new(Asked::default());
+    let compactor = FreshCompactor::for_session(session(settings(Some(1_000_000)), None, asked.clone())).expect("a compactor");
+    let messages = tool_work(12, &page().repeat(3), "ok");
+    let error = compactor.compact(CompactRequest { budget_tokens: 150_000, ..request(&messages) }).await.err().expect("no route is available");
+    assert!(matches!(error, CompactError::Failed(ref m) if m == "compact summary route unavailable"), "{error:?}");
+    assert_eq!(*asked.0.lock().unwrap(), vec![RouteStep::Session]);
+}
+
+/// Regression: a manual pass (threshold 1) over a reply that carries no text asked for a summary of nothing, and failed.
+#[tokio::test]
+async fn a_conversation_with_nothing_to_summarize_is_rebuilt_by_rules_alone() {
+    let mut only_thinking = signed("a");
+    only_thinking.message.tool_calls.clear();
+    for reply in [AgentMessage::assistant(String::new(), Vec::new()), only_thinking] {
+        let asked = Arc::new(Asked::default());
+        let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(1), asked.clone())).expect("a compactor");
+        let messages = vec![AgentMessage::user("is the code accepted?".to_owned()), reply];
+        compactor.compact(CompactRequest { active_turn: false, ..request(&messages) }).await.expect("rules-only compaction");
+        assert!(asked.0.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -402,7 +453,7 @@ async fn acp_auto_clear_enforces_completed_handoff_room_floor_without_blocking_m
             *self.failed_room.lock().unwrap() = None;
         }
 
-        async fn triggered(&self, _messages: &[AgentMessage]) -> bool {
+        fn triggered(&self, _: u64) -> bool {
             self.triggered
         }
 

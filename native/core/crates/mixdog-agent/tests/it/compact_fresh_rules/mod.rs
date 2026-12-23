@@ -448,7 +448,7 @@ struct Writes {
 
 #[async_trait]
 impl HandoffSource for Writes {
-    async fn triggered(&self, _: &[AgentMessage]) -> bool {
+    fn triggered(&self, _: u64) -> bool {
         !self.text.is_empty()
     }
     async fn handoff(&self, _: &[AgentMessage], _: u64, _: Option<&mixdog_agent::env::SummarySpendLog>) -> Result<Handoff, CompactError> {

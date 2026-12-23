@@ -1529,7 +1529,7 @@ pub struct SummarizeContext<'a> {
     pub hard_budget_tokens: u64,
     /// The session's window, bounding the summary's output.
     pub context_window: u64,
-    /// What the summary is written from (`conversation_compaction_input`).
+    /// What the summary is written from (`conversation_summary_input`).
     pub conversation_input: &'a [AgentMessage],
     /// The active user request passed as orientation in the isolated request.
     pub active_request: Option<&'a str>,

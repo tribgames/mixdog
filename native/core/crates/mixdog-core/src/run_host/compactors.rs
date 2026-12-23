@@ -383,7 +383,7 @@ mod tests {
             let (compactors, rows) = (&compactors, &rows);
             async move {
                 let compactor = compactors.fresh(&thread(), &header("openai", compaction), &[], input(Some(200_000), rows)).await.unwrap();
-                compactor.summary.as_ref().unwrap().triggered(&short()).await
+                compactor.summary.as_ref().unwrap().triggered(compactor.estimate_tokens(&short()))
             }
         };
         assert!(triggered(json!({ "conversationThresholdTokens": 1 })).await);

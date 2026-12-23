@@ -807,7 +807,8 @@ async fn acp_antigravity_coding_mode_live_session_sends_valid_suffix_when_only_f
         "total transcript tokens ({}) must exceed auto threshold ({AUTO_LIMIT})",
         compactor.estimate_tokens(&turn2_messages)
     );
-    assert!(!handoff.triggered(&turn2_messages).await, "~20KB prior plain conversation must stay under normal summary threshold");
+    let prior = &turn2_messages[..turn2_messages.len() - 1];
+    assert!(!handoff.triggered(compactor.estimate_tokens(prior)), "~20KB prior plain conversation must stay under normal summary threshold");
 
     let mut h2 = Harness::with_adapter(adapter.clone());
     h2.real_compactor = Some(compactor);

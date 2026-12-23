@@ -1919,13 +1919,6 @@ fn cache_thread_header(owner: Option<&str>) -> Value {
 /// clock moved by `wait_ms` while the second turn's tool runs. Returns the endpoint's model request bodies and the thread.
 async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) {
     let endpoint = Arc::new(CacheEndpoint::with_input_tokens(opts.base_input_tokens));
-    let mut config = mixdog_ai::providers::anthropic::AnthropicConfig::new(Arc::new(|_: &str| {
-        Some(mixdog_ai::providers::anthropic::ModelCaps { max_output_tokens: Some(4096), ..Default::default() })
-    }));
-    // Not the official URL: the body goes out plain.
-    config.base_url = "http://anthropic.test".into();
-    let adapter =
-        mixdog_ai::providers::anthropic::AnthropicAdapter::api_key(config, endpoint.clone(), Arc::new(TestKey), mixdog_rt::testing::tokens().cpu_bulk);
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
     let (waiting, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
     let spec = |name: &str| named_spec(name);
@@ -1937,7 +1930,7 @@ async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) 
         named("Skill"),
     ];
     let world = turn_world_at(
-        Arc::new(adapter),
+        cache_adapter(&endpoint),
         Arc::new(NoMcp),
         Vec::new(),
         false,
@@ -1973,9 +1966,15 @@ async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) 
 }
 
 fn cache_adapter(endpoint: &Arc<CacheEndpoint>) -> Arc<dyn ProviderAdapter> {
-    let mut config = mixdog_ai::providers::anthropic::AnthropicConfig::new(Arc::new(|_: &str| {
-        Some(mixdog_ai::providers::anthropic::ModelCaps { max_output_tokens: Some(4096), ..Default::default() })
-    }));
+    // What the catalog answers for a Claude model it does not list: adaptive thinking with effort, no manual budget.
+    let caps = mixdog_ai::providers::anthropic::ModelCaps {
+        adaptive_thinking: true,
+        effort_levels: ["low", "medium", "high", "xhigh", "max"].map(str::to_owned).to_vec(),
+        max_output_tokens: Some(4096),
+        ..Default::default()
+    };
+    let mut config = mixdog_ai::providers::anthropic::AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone())));
+    // Not the official URL: the body goes out plain.
     config.base_url = "http://anthropic.test".into();
     Arc::new(mixdog_ai::providers::anthropic::AnthropicAdapter::api_key(config, endpoint.clone(), Arc::new(TestKey), mixdog_rt::testing::tokens().cpu_bulk))
 }

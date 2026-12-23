@@ -248,7 +248,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
         fn clear_acp_handoff_overflow(&self) {
             *self.failed_room.lock().unwrap() = None;
         }
-        async fn triggered(&self, _: &[AgentMessage]) -> bool {
+        fn triggered(&self, _: u64) -> bool {
             self.triggered
         }
         async fn handoff(&self, _: &[AgentMessage], _: u64, _: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {

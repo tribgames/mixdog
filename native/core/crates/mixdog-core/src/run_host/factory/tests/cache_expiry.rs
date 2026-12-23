@@ -19,9 +19,8 @@ async fn cache_expiry_a_tool_wait_past_the_tail_lifetime_compacts_the_next_reque
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
     // read the log → grep; its answer; now wait → list; after the wait; the immediate round after it.
     assert_eq!(bodies.len(), 5, "{text:#?}");
-    // The old output is tool history, not conversation: the compaction moves it out by reference without a model summary,
-    // and the round after it asks for none either.
-    assert_eq!(summaries, json!(0), "no summary request");
+    // The old output is 8% of the window: its compaction moves it out by reference and has it summarized, once.
+    assert_eq!(summaries, json!(1), "one summary request");
     let (a, b, c) = (&text[2], &text[3], &text[4]);
     assert!(a.contains(OLD_PAYLOAD), "request A carries the old tool output");
     assert!(!b.contains(OLD_PAYLOAD), "request B was compacted before dispatch: {b}");

@@ -1028,8 +1028,8 @@ impl HandoffSource for FoldHandoff {
         self.store.clear_acp_handoff_overflow(&self.thread);
     }
 
-    async fn triggered(&self, messages: &[AgentMessage]) -> bool {
-        self.planned.triggered(messages).await
+    fn triggered(&self, dropped_tokens: u64) -> bool {
+        self.planned.triggered(dropped_tokens)
     }
 
     /// A model fallback moved the run: the summary routes resolve from the seated route, and the budgets are its own.

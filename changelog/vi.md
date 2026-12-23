@@ -84,6 +84,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi thông báo cảnh báo và lỗi không có nền khi nằm trên ảnh giao diện. Ở nền sáng, ảnh giao diện nay hiển thị trên cả Windows 10, Windows 11 bản cũ hơn, macOS và Linux.
 - Sửa lỗi nhập liệu bằng giọng nói trên ứng dụng Android bị cắt mất phần cuối bản ghi. Bản ghi nay bắt đầu ngay khi ngón tay chạm vào nút để giảm tình trạng mất từ đầu tiên; nhạc tạm dừng khi ghi âm, và nếu có cuộc gọi đến hoặc bạn rời khỏi ứng dụng, phần đã nói trước đó vẫn được chuyển thành văn bản.
 - Sửa lỗi trong cửa sổ hẹp hoặc trên điện thoại, các lệnh dài trong danh sách lệnh đang chạy phía trên ô nhập tin nhắn bị xuống hai dòng khiến các mục liền kề dính vào nhau; mỗi lệnh nay chỉ chiếm một dòng.
+- Sửa lỗi khi nén cuộc trò chuyện, đặc biệt với các agent đã đọc nhiều tệp, nội dung cũ có thể biến mất mà không tạo bản tóm tắt.
 
 ## v1.5.8 - 2026-12-20
 

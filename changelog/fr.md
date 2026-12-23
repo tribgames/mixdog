@@ -85,6 +85,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Les avis d’avertissement et d’erreur manquaient d’un fond sur une image d’habillage. Avec un thème clair, l’image d’habillage apparaît désormais aussi sur Windows 10, les anciennes versions de Windows 11, macOS et Linux.
 - La dictée vocale dans l’application Android ne coupe plus la fin de l’enregistrement. L’enregistrement démarre désormais dès que le doigt touche le bouton afin que le premier mot soit moins souvent coupé, la musique se met en pause pendant l’enregistrement et, si un appel arrive ou que vous quittez l’application, ce qui a déjà été dit reste transcrit.
 - Dans une fenêtre étroite ou sur téléphone, la liste des commandes en cours au-dessus du champ de message renvoyait les commandes longues sur deux lignes jusqu’à coller les éléments voisins ; chaque commande tient désormais sur une seule ligne.
+- Lors du compactage d’une discussion, en particulier pour les agents ayant lu de nombreux fichiers, le contenu plus ancien pouvait disparaître sans qu’un résumé soit rédigé.
 
 ## v1.5.8 - 2026-12-20
 

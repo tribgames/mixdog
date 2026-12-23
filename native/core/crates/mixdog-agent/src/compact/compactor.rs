@@ -1,6 +1,6 @@
 //! The loop's [`Compactor`]: the rule-only rebuild, with a model-written
-//! handoff replacing the conversation when the conversation is large enough to
-//! need one.
+//! handoff replacing the conversation when a pass drops enough of it to need
+//! one.
 
 use std::sync::Arc;
 
@@ -10,8 +10,9 @@ use mixdog_core_api::domain::provider::Usage;
 use mixdog_protocol::ProviderId;
 use mixdog_protocol::message_class::user_text::UserText;
 
-use super::conversation::conversation_compaction_input;
+use super::conversation::Replaceable;
 use super::conversation::conversation_summary_input;
+use super::conversation::replaceable;
 use super::dropped::Redactor;
 use super::dropped::dropped_summary;
 use super::estimate::MediaMeter;
@@ -60,8 +61,10 @@ pub use super::summary_run::SUMMARY_OUTPUT_TOKENS;
 /// Floor of the post-compact target (`COMPACT_TARGET_MIN_TOKENS`).
 const COMPACT_TARGET_MIN_TOKENS: u64 = 4_000;
 /// Conversation summarization triggers independently of the post-compact
-/// target: at 5% of the window, capped so a large window does not carry tens
-/// of thousands of tokens of verbatim dialogue through every compaction.
+/// target: once a pass drops 5% of the window, tool results and reasoning
+/// included, capped so a large window neither loses tens of thousands of
+/// tokens of work unsummarized nor carries as much verbatim dialogue through
+/// every compaction.
 const CONVERSATION_COMPACT_TRIGGER_RATIO: f64 = 0.05;
 const CONVERSATION_COMPACT_TRIGGER_MAX_TOKENS: u64 = 20_000;
 
@@ -77,12 +80,13 @@ pub struct Handoff {
     pub route: Option<SummaryRouteUsed>,
 }
 
-/// The conversation summary: whether the conversation is large enough to
-/// need one, and the summary itself.
+/// The conversation summary: whether the pass drops enough to need one, and
+/// the summary itself.
 #[async_trait]
 pub trait HandoffSource: Send + Sync {
-    /// Whether the conversation reaches the summary threshold.
-    async fn triggered(&self, messages: &[AgentMessage]) -> bool;
+    /// Whether a pass that drops this much of the conversation needs a summary. Asked only of a conversation that holds
+    /// something to summarize.
+    fn triggered(&self, dropped_tokens: u64) -> bool;
 
     /// Cancel-safe. Called only when [`triggered`](Self::triggered). Each billed summary request is entered in `spent`
     /// as it is answered.
@@ -291,58 +295,75 @@ impl FreshCompactor {
         }
     }
 
-    /// Runs a zero-write preview and decides whether summarization is required, promoting an
-    /// under-threshold ACP conversation only when unsummarized history overflows the byte limit
-    /// while a summarized rebuild fits at least the source's minimum valid handoff text.
-    async fn plan_preview(&self, request: &CompactRequest<'_>, meter: &MessageMeter<'_>) -> (bool, Result<PlannedFresh, FreshError>) {
-        let ctx = self.parts.context(meter, true);
-        let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
-        let mut should_summarize = match self.summary.as_ref() {
-            Some(summary) => summary.triggered(request.messages).await,
-            None => false,
-        };
-        let preview_handoff = |summarize: bool| -> String {
-            if summarize && max_replay_bytes.is_some() {
-                self.summary.as_deref().and_then(|s| s.minimum_handoff_text()).unwrap_or_default()
-            } else {
-                String::new()
-            }
-        };
-        let min_handoff_room = |summarize: bool| -> Option<usize> {
-            if summarize && enforces_acp_handoff_room_floor(request) && max_replay_bytes.is_some() {
-                self.summary.as_deref().and_then(HandoffSource::acp_handoff_room_floor)
-            } else {
-                None
-            }
-        };
-        let mut outcome = fresh_context_compact_messages_with_skills_and_room(
-            &ctx,
+    /// A zero-write rebuild; `summarize` lays it out beside a summary with this handoff text, leaving at least
+    /// `handoff_room` bytes for it in a byte-limited replay.
+    async fn preview(
+        &self,
+        ctx: &FreshContext<'_>,
+        request: &CompactRequest<'_>,
+        summarize: bool,
+        handoff_text: String,
+        handoff_room: Option<usize>,
+    ) -> Result<PlannedFresh, FreshError> {
+        fresh_context_compact_messages_with_skills_and_room(
+            ctx,
             request.messages,
             request.budget_tokens,
-            &self.options(request, preview_handoff(should_summarize), true, should_summarize),
+            &self.options(request, handoff_text, true, summarize),
             self.parts.skills.as_deref(),
             self.parts.file_restore.as_deref(),
-            min_handoff_room(should_summarize),
+            handoff_room,
         )
-        .await;
-        // A live or restored session can send just the suffix. Only the wire can tell us it needs a full replay.
-        let speculative = request.active_turn && request.require_reduction && request.trigger != CompactTrigger::Reactive;
-        if !should_summarize && !speculative && max_replay_bytes.is_some() && self.summary.is_some() && matches!(outcome, Err(FreshError::LatestTurnExceeds(_)))
-        {
-            should_summarize = true;
-            outcome = fresh_context_compact_messages_with_skills_and_room(
-                &ctx,
-                request.messages,
-                request.budget_tokens,
-                &self.options(request, preview_handoff(true), true, true),
-                self.parts.skills.as_deref(),
-                self.parts.file_restore.as_deref(),
-                min_handoff_room(true),
-            )
-            .await;
-        }
-        (should_summarize, outcome)
+        .await
     }
+
+    /// Whether `planned` no longer holds so much of `before` that a summary has to stand in for it; with `before` unread the
+    /// summary decides, its own read of the store failing the pass.
+    async fn drops_enough(
+        ctx: &FreshContext<'_>,
+        source: &dyn HandoffSource,
+        before: Option<&Replaceable>,
+        planned: &Result<PlannedFresh, FreshError>,
+        keeps_summary: bool,
+    ) -> bool {
+        let Some(before) = before else { return true };
+        let Ok(planned) = planned else { return false };
+        let Ok(after) = replaceable(ctx, &planned.result.messages).await else { return true };
+        let kept = after.conversation + if keeps_summary { after.summary } else { 0 };
+        source.triggered((before.summary + before.conversation).saturating_sub(kept))
+    }
+
+    /// Decides whether the pass needs a summary, and previews the pass. The measure is what the finished rebuild no longer
+    /// holds of the conversation, so whatever a step takes counts (the tail, unbound reasoning, a byte limit): beside a
+    /// summary, which the dialogue moves into, or by rules alone, which can cut more tool rounds. Below the threshold an ACP
+    /// conversation is still promoted when only a summarized rebuild fits the byte limit.
+    async fn plan_preview(&self, request: &CompactRequest<'_>, meter: &MessageMeter<'_>) -> (bool, Result<PlannedFresh, FreshError>) {
+        let ctx = self.parts.context(meter, true);
+        let by_rules = || self.preview(&ctx, request, false, String::new(), None);
+        let Some(source) = self.summary.as_deref() else { return (false, by_rules().await) };
+        let before = replaceable(&ctx, request.messages).await.ok();
+        if before.as_ref().is_some_and(|before| !before.readable) {
+            return (false, by_rules().await);
+        }
+        let byte_limited = antigravity_fresh_replay_limit(meter.replay_owner.as_str()).is_some();
+        let summarized = self.preview(&ctx, request, true, String::new(), None).await;
+        if !Self::drops_enough(&ctx, source, before.as_ref(), &summarized, false).await {
+            let ruled = by_rules().await;
+            // A live or restored session can send just the suffix. Only the wire can tell us it needs a full replay.
+            let speculative = request.active_turn && request.require_reduction && request.trigger != CompactTrigger::Reactive;
+            let promoted = byte_limited && !speculative && matches!(ruled, Err(FreshError::LatestTurnExceeds(_)));
+            if !promoted && !Self::drops_enough(&ctx, source, before.as_ref(), &ruled, true).await {
+                // Where neither fits, the error names the smaller rebuild.
+                return (false, if ruled.is_err() && summarized.is_err() { summarized } else { ruled });
+            }
+        }
+        if !byte_limited {
+            return (true, summarized);
+        }
+        let handoff_room = if enforces_acp_handoff_room_floor(request) { source.acp_handoff_room_floor() } else { None };
+        (true, self.preview(&ctx, request, true, source.minimum_handoff_text().unwrap_or_default(), handoff_room).await)
+    }
+
     async fn prepare_checked(&self, messages: &[AgentMessage]) -> bool {
         if messages.iter().any(|m| matches!(m.message.content, mixdog_core_api::domain::provider::Content::Parts(_))) {
             self.parts.media.prepare(messages).await.is_ok()
@@ -430,15 +451,12 @@ impl Compactor for FreshCompactor {
         let meter = self.parts.replay_meter(&request.trigger);
         let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
         let copy = matches!(request.trigger, CompactTrigger::Heir(_));
-        let should_summarize = if max_replay_bytes.is_some() && self.summary.is_some() {
+        let should_summarize = if self.summary.is_some() {
             let (summarize, preview) = self.plan_preview(&request, &meter).await;
             preview.map_err(failure)?;
             summarize
         } else {
-            match self.summary.as_ref() {
-                Some(summary) => summary.triggered(request.messages).await,
-                None => false,
-            }
+            false
         };
         let mut usage = None;
         let mut input_excludes_cache = false;
@@ -668,13 +686,9 @@ impl HandoffSource for PlannedHandoff {
         Some(Arc::new(self.sized(seated)?))
     }
 
-    async fn triggered(&self, messages: &[AgentMessage]) -> bool {
-        let meter = self.parts.meter();
-        let ctx = self.parts.context(&meter, true);
-        // A store that cannot be read now leaves the summary to decide: its own read fails the pass.
-        let Ok(input) = conversation_compaction_input(&ctx, messages, false).await else { return true };
-        let tokens = (meter.messages(&input) as f64 * self.calibration()).ceil() as u64;
-        tokens >= self.threshold()
+    fn triggered(&self, dropped_tokens: u64) -> bool {
+        // A threshold of 1 asks for a summary whatever the size, so also where the rebuild keeps every message.
+        ((dropped_tokens as f64 * self.calibration()).ceil() as u64).max(1) >= self.threshold()
     }
 
     async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {

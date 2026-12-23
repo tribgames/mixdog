@@ -365,7 +365,10 @@ async fn acp_antigravity_under_threshold_preview_requires_minimum_valid_summary_
     }]));
     let tight_compactor =
         acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, NEON_WINDOW, 0, tight_resolver, Arc::new(RecordingArchive::new()), None);
-    assert!(!tight_compactor.summary.as_ref().unwrap().triggered(&tight_msgs).await, "fixture must stay under default threshold");
+    assert!(
+        !tight_compactor.summary.as_ref().unwrap().triggered(tight_compactor.estimate_tokens(&tight_msgs[1..3])),
+        "fixture must stay under default threshold"
+    );
     assert!(!tight_compactor.reduces(&make_req(&tight_msgs)).await, "cannot promote when minimum valid headings overflow");
     assert!(tight_compactor.compact(make_req(&tight_msgs)).await.is_err(), "must fail cleanly when minimum valid headings cannot fit");
     assert!(tight_sender.prompts().is_empty(), "must not spend a futile summary call");
@@ -384,7 +387,10 @@ async fn acp_antigravity_under_threshold_preview_requires_minimum_valid_summary_
     }]));
     let fit_compactor =
         acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, NEON_WINDOW, 0, fit_resolver, Arc::new(RecordingArchive::new()), None);
-    assert!(!fit_compactor.summary.as_ref().unwrap().triggered(&fitting_msgs).await, "fitting fixture must stay under default threshold");
+    assert!(
+        !fit_compactor.summary.as_ref().unwrap().triggered(fit_compactor.estimate_tokens(&fitting_msgs[1..3])),
+        "fitting fixture must stay under default threshold"
+    );
     assert!(fit_compactor.reduces(&make_req(&fitting_msgs)).await, "actual fitting under-threshold ACP case must report reduces=true");
     let fit_out = fit_compactor.compact(make_req(&fitting_msgs)).await.expect("concise valid summary must fit");
     assert!(!fit_out.skipped);
@@ -396,7 +402,7 @@ async fn acp_antigravity_under_threshold_preview_requires_minimum_valid_summary_
     struct TinyCustomHandoff(AtomicUsize);
     #[async_trait]
     impl HandoffSource for TinyCustomHandoff {
-        async fn triggered(&self, _: &[AgentMessage]) -> bool {
+        fn triggered(&self, _: u64) -> bool {
             false
         }
         async fn handoff(&self, _: &[AgentMessage], _: u64, _: Option<&mixdog_agent::env::SummarySpendLog>) -> Result<Handoff, CompactError> {
@@ -447,8 +453,8 @@ async fn acp_antigravity_retry_room_sizing_handles_tiny_tools_and_ignores_non_ov
         fn clear_acp_handoff_overflow(&self) {
             *self.failed_room.lock().unwrap() = None;
         }
-        async fn triggered(&self, messages: &[AgentMessage]) -> bool {
-            self.inner.triggered(messages).await
+        fn triggered(&self, dropped_tokens: u64) -> bool {
+            self.inner.triggered(dropped_tokens)
         }
         async fn handoff(
             &self,
@@ -563,7 +569,7 @@ async fn acp_antigravity_retry_room_sizing_handles_tiny_tools_and_ignores_non_ov
 
     // 1. Summary-route error before completion must not arm the room floor.
     let c0 = build_compactor();
-    assert!(!c0.summary.as_ref().unwrap().triggered(&active_tight).await, "fixture stays under default 20k threshold");
+    assert!(!c0.summary.as_ref().unwrap().triggered(c0.estimate_tokens(&active_tight[1..3])), "fixture stays under default 20k threshold");
     let proactive = CompactRequest { trigger: CompactTrigger::Auto, require_reduction: true, reference_latest_attachments: false, ..recovery(&active_tight) };
     assert!(!c0.reduces(&proactive).await, "wait for a wire refusal before promoting a speculative replay");
     assert!(c0.compact(recovery(&active_tight)).await.is_err());
@@ -684,4 +690,32 @@ async fn acp_antigravity_under_limit_auto_clear_does_not_double_count_preview_he
     assert!(compactor.estimate_tokens(&output.messages) < reserve_boundary + 1);
     assert!(acp_fresh_replay_bytes(&output.messages) <= PROMPT_TEXT_LIMIT);
     assert!(output.messages.iter().any(|m| m.source == Some(Source::CompactSummary) && m.text().contains(&short_summary)));
+}
+
+/// Regression: the tail holds every tool round by tokens, and the byte limit then cuts most of them; only the first was
+/// counted, so about 24,000 tokens of tool work went unsummarized.
+#[tokio::test]
+async fn acp_antigravity_tool_work_cut_by_the_byte_limit_is_summarized() {
+    use mixdog_agent::compact::summary_run::RouteStep;
+    use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
+    use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
+
+    let mut messages = vec![system("Session rules."), AgentMessage::user("x".repeat(110_000))];
+    for i in 0..12 {
+        messages.extend(group(&format!("c{i}"), &"ab ".repeat(3_000)));
+    }
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("acp-bytes")]));
+    let resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Maintainer,
+        provider: "openai",
+        model: "gpt-5-mini",
+        context_window: 200_000,
+        calibration: 1.0,
+        sender: sender.clone(),
+    }]));
+    let compactor = acp_planned_compactor(ACP_ANTIGRAVITY, 1_048_576, 0, resolver, Arc::new(RecordingArchive::new()), None);
+    let output = compactor.compact(CompactRequest { budget_tokens: 157_286, active_turn: true, ..request(&messages, true) }).await.expect("the pass fits");
+    assert!(acp_fresh_replay_bytes(&output.messages) <= PROMPT_TEXT_LIMIT);
+    assert!(call_ids(&output.messages).len() < 6, "{:?}", call_ids(&output.messages));
+    assert_eq!(sender.prompts().len(), 1);
 }
