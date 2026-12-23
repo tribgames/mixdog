@@ -16,7 +16,21 @@ export const visualizeTweakVersion = (tab: VisualizeTabView, pane: VisualizePane
 
 let defs = new Map<string, VisualizeTweakDefs>();
 let values = new Map<string, Record<string, string>>();
+/** Panes whose declared controls are remembered, the least recently declared going first: a page declares them again as it
+ *  loads. */
+export const TWEAK_DEFS_LIMIT = 64;
+/** Versions of panes whose changed values are remembered: the user's own choices, a few short texts each. */
+export const TWEAK_VALUES_LIMIT = 256;
 let revision = 0;
+
+/** A copy of `map` with `key` last, without its oldest entries past `limit`. */
+function withRecent<V>(map: ReadonlyMap<string, V>, key: string, value: V, limit: number): Map<string, V> {
+  const next = new Map(map);
+  next.delete(key);
+  next.set(key, value);
+  while (next.size > limit) next.delete(next.keys().next().value as string);
+  return next;
+}
 const listeners = new Set<() => void>();
 
 function changed(): void {
@@ -47,10 +61,11 @@ export function setVisualizeTweakDefs(
 ): VisualizeTweakDefs | null {
   const key = paneKey(sessionId, tabId, pane);
   const next = raw === null ? null : parseVisualizeTweaks(raw);
-  const map = new Map(defs);
-  if (next) map.set(key, next);
-  else map.delete(key);
-  defs = map;
+  if (next) defs = withRecent(defs, key, next, TWEAK_DEFS_LIMIT);
+  else {
+    defs = new Map(defs);
+    defs.delete(key);
+  }
   changed();
   return next;
 }
@@ -86,10 +101,11 @@ export function setVisualizeTweakValue(
   const next = { ...(values.get(key) ?? {}) };
   if (value === tweak.default) delete next[tweak.id];
   else next[tweak.id] = value;
-  const map = new Map(values);
-  if (Object.keys(next).length) map.set(key, next);
-  else map.delete(key);
-  values = map;
+  if (Object.keys(next).length) values = withRecent(values, key, next, TWEAK_VALUES_LIMIT);
+  else {
+    values = new Map(values);
+    values.delete(key);
+  }
   changed();
   return true;
 }
@@ -133,6 +149,18 @@ export function releaseVisualizeTweaks(sessionId: string, tabId?: string, fromPa
     if (session !== sessionId) return false;
     return tabId === undefined || (tab === tabId && Number(pane) >= fromPane);
   });
+}
+
+/** Forgets what the pages of the named sessions declared; their values stay. */
+export function dropVisualizeTweakDefs(drops: (sessionId: string) => boolean): void {
+  const next = new Map([...defs].filter(([key]) => !drops(key.slice(0, key.indexOf('\0')))));
+  if (next.size === defs.size) return;
+  defs = next;
+  changed();
+}
+
+export function visualizeTweakStats(): { defs: number; values: number } {
+  return { defs: defs.size, values: values.size };
 }
 
 /** Reconcile a session's stored tweaks against its surviving `tabs`: drops any

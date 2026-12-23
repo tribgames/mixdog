@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
@@ -1041,4 +1042,95 @@ test('the page answers inspect with a bounded reading and highlights an element 
   api.apply({ type: 'highlight', selector: null });
   await frames();
   assert.equal(overlay().querySelectorAll('.hover').length, 0);
+});
+
+// jsdom marks every script-dispatched event untrusted; the user's own input stands in through its internals.
+const jsdomUtils = createRequire(import.meta.url)('jsdom/lib/jsdom/living/generated/utils.js');
+function userInput(window, node, change) {
+  change(node);
+  const event = jsdomUtils.implForWrapper(new window.Event('input', { bubbles: true, composed: true }));
+  event.isTrusted = true;
+  jsdomUtils.implForWrapper(node)._dispatch(event);
+}
+const settled = () => new Promise((resolve) => setTimeout(resolve, 140));
+const FORM = `<form>
+  <input id="name" value="made by the page"><textarea id="letter"></textarea>
+  <input id="agree" type="checkbox"><select id="plan"><option>a</option><option>b</option></select>
+  <input id="pw" type="password">
+</form>`;
+
+test('what the user filled in is told as it changes, and given to a page that loads again', async (t) => {
+  const first = page(t, FORM);
+  const { window, document, sent } = first;
+  const get = (id) => document.getElementById(id);
+  userInput(window, get('letter'), (node) => (node.value = 'half a letter'));
+  userInput(window, get('agree'), (node) => (node.checked = true));
+  userInput(window, get('plan'), (node) => (node.selectedIndex = 1));
+  await settled();
+  const last = () => visualizeFeedbackPageMessage(sent.filter(({ type }) => type === 'filled').at(-1));
+  const told = last();
+  assert.deepEqual([told.held, told.untold, told.fields.length], [true, false, 3]);
+
+  const second = page(t, FORM);
+  const heard = [];
+  second.document.addEventListener('input', ({ target }) => heard.push(target.id));
+  second.window.dispatchEvent(
+    new second.window.MessageEvent('message', {
+      data: { type: 'fill', fields: told.fields, ...tag },
+      source: second.window.__panel,
+    })
+  );
+  const again = (id) => second.document.getElementById(id);
+  assert.deepEqual(
+    [again('letter').value, again('agree').checked, again('plan').selectedIndex, again('name').value],
+    ['half a letter', true, 1, 'made by the page']
+  );
+  assert.ok(heard.includes('letter') && heard.includes('plan'), 'the page hears it as typed');
+
+  for (const change of [
+    () => userInput(window, get('letter'), (node) => (node.value = '')),
+    () => userInput(window, get('agree'), (node) => (node.checked = false)),
+    () => userInput(window, get('plan'), (node) => (node.selectedIndex = 0)),
+  ])
+    change();
+  await settled();
+  assert.equal(last().held, false, 'emptied again, nothing holds the page');
+});
+
+test('a password is held, never told; a page that sets its own fields holds nothing', async (t) => {
+  const { window, document, sent } = page(t, FORM);
+  document.getElementById('letter').value = 'by the page';
+  document.getElementById('letter').dispatchEvent(new window.Event('input', { bubbles: true }));
+  await settled();
+  assert.equal(
+    sent.some(({ type }) => type === 'filled'),
+    false
+  );
+  userInput(window, document.getElementById('pw'), (node) => (node.value = 'hunter2-secret'));
+  await settled();
+  const told = sent.filter(({ type }) => type === 'filled').at(-1);
+  assert.deepEqual([told.held, told.untold, told.fields], [true, true, []]);
+  assert.doesNotMatch(JSON.stringify(sent), /hunter2/);
+});
+
+test('sound and a video the user started are told; a muted loop is not', async (t) => {
+  const { window, document, sent } = page(t, '<audio id="song"></audio><video id="loop" muted autoplay loop></video>');
+  const play = (id, muted) => {
+    const node = document.getElementById(id);
+    let paused = false;
+    Object.defineProperty(node, 'paused', { configurable: true, get: () => paused });
+    node.muted = muted;
+    node.dispatchEvent(new window.Event('play'));
+    return () => {
+      paused = true;
+      node.dispatchEvent(new window.Event('pause'));
+    };
+  };
+  const told = () => sent.filter(({ type }) => type === 'playing').map(({ on }) => on);
+  play('loop', true);
+  assert.deepEqual(told(), []);
+  const stop = play('song', false);
+  assert.deepEqual(told(), [true]);
+  stop();
+  assert.deepEqual(told(), [true, false]);
 });

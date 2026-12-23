@@ -19,10 +19,11 @@ import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-ca
 import { estimateRetainedChars } from './renderer-value-weight';
 import { useSurfaceActive } from './surface-activity';
 import { timeFormatOptions } from './time-format-preference';
-import { livePanes, releaseVisualizeSessionCards, sameTarget } from './visualize-card-model';
+import { livePanes, releaseVisualizeSessionCards, sameTarget, trimVisualizeCardMemory } from './visualize-card-model';
 import { pruneVisualizeProposals, releaseVisualizeProposals } from './visualize-feedback-gate';
 import { pruneVisualizeInlineBodies } from './visualize-inline-body';
-import { pruneVisualizeTweaks, releaseVisualizeTweaks } from './visualize-tweaks-store';
+import { dropVisualizeTweakDefs, pruneVisualizeTweaks, releaseVisualizeTweaks } from './visualize-tweaks-store';
+import { pruneVisualizePages } from './visualize-page-memory';
 import { emitVisualizeZoomInput } from './visualize-zoom';
 
 type Listener = () => void;
@@ -230,6 +231,7 @@ function pruneSessionPaneState(sessionId: string, state: VisualizeSessionState |
   pruneVisualizeInlineBodies(sessionId, tabs);
   pruneVisualizeTweaks(sessionId, tabs);
   pruneVisualizeProposals(sessionId, tabs);
+  pruneVisualizePages(sessionId, tabs);
 }
 
 function isActiveSession(sessionId: string): boolean {
@@ -595,7 +597,12 @@ registerBudgetedCache({
   pinned: pinnedStateChars,
   trim: evictUnpinnedStates,
 });
-registerIdleReclaim(() => evictUnpinnedStates(0));
+registerIdleReclaim(() => {
+  evictUnpinnedStates(0);
+  // What cards and pages of conversations nobody shows said is noted again as they are drawn or loaded.
+  trimVisualizeCardMemory(isPinnedSession);
+  dropVisualizeTweakDefs((sessionId) => !isPinnedSession(sessionId));
+});
 
 /** Test seam: forget the in-memory panel memory so storage is re-read. */
 export function resetVisualizePanelMemory(): void {
@@ -665,6 +672,7 @@ export function releaseVisualizeSession(sessionId: string): void {
   }
   releaseVisualizeTweaks(sessionId);
   releaseVisualizeProposals(sessionId);
+  pruneVisualizePages(sessionId, []);
   releaseVisualizeSessionCards(sessionId);
 }
 

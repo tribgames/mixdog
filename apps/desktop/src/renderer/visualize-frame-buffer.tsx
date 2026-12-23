@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { VisualizePaneView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
 import { useMediaResume } from './media-resume';
+import { enforceVisualizeFrameCap, noteVisualizeFrame, noteVisualizePageMessage } from './visualize-live-frames';
+import { rememberVisualizePage, visualizePageFields, visualizePageRecord } from './visualize-page-memory';
 
 /** How long a reloaded page may take to run its page script before it is
  *  shown without its scroll position restored. */
@@ -12,19 +14,24 @@ const SCROLL_RESTORE_SETTLE_MS = 60;
 export interface FrameBufferSpec {
   /** Same value = same document (the file), so its scroll position carries over. */
   doc: string;
+  /** The file's revision: the same one is the same page, under another address when its session was parked. */
+  revision?: number;
 }
 
 /** A pane frame's double buffer: new content (a `spec` that is not `same` as
  *  the shown one) loads in a hidden frame over the shown one, which it
  *  replaces once `backLoaded` is called and its page has taken the restored
  *  scroll. `spec` changes identity only when its content does; one that
- *  `retires` the shown page replaces it at once, unbuffered. */
+ *  `retires` the shown page replaces it at once, unbuffered.
+ *  `memory` names the pane whose pages are remembered (`visualizePageKey` without the document): a page let go while
+ *  nobody saw it is put back where it was, with what the user had filled in; `onPlaced` says when it is. */
 export function useFrameBuffer<S extends FrameBufferSpec>(
   spec: S,
   same: (left: S, right: S) => boolean,
   page: boolean,
   retires?: (shown: S, next: S) => boolean,
-  swapOnPageReady = false
+  swapOnPageReady = false,
+  memory?: { pane: string; onPlaced?(): void }
 ) {
   type Spec = S & { id: number };
   const ids = useRef(0);
@@ -33,7 +40,9 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
   const [loadedId, setLoadedId] = useState(-1);
   const frontFrame = useRef<HTMLIFrameElement>(null);
   const backFrame = useRef<HTMLIFrameElement>(null);
-  const scroll = useRef<{ x: number; y: number } | null>(null);
+  const pageKey = (shown: Spec) => (page && memory ? `${memory.pane}\0${shown.doc}` : '');
+  const [returning] = useState(() => visualizePageRecord(pageKey(front)));
+  const scroll = useRef<{ x: number; y: number } | null>(returning ?? null);
   const pageReady = useRef(false);
   const swapping = useRef(false);
   const onReady = useRef<(() => void) | null>(null);
@@ -67,6 +76,48 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
   const frontIdRef = useRef(front.id);
   frontIdRef.current = front.id;
   const backLoadedRef = useRef<() => void>(() => {});
+  const frontKeyRef = useRef('');
+  frontKeyRef.current = pageKey(front);
+  const frontRevisionRef = useRef(front.revision);
+  frontRevisionRef.current = front.revision;
+  const [placed, setPlaced] = useState(!returning);
+  const putBack = useRef(returning);
+  const placeTimer = useRef<number | undefined>(undefined);
+  const settlePlace = (after: number) => {
+    clearTimeout(placeTimer.current);
+    placeTimer.current = window.setTimeout(() => setPlaced(true), after);
+  };
+  /** Gives `frame` what the user had filled in, when it shows the very revision he did it on. */
+  const fillAgain = (shown: Spec, frame: HTMLIFrameElement) => {
+    const fields = visualizePageFields(pageKey(shown), shown.revision);
+    if (fields.length) postToPage(frame, { type: 'fill', fields: [...fields] });
+  };
+  const placeFront = useRef(() => {});
+  placeFront.current = () => {
+    const record = putBack.current;
+    const frame = frontFrame.current;
+    if (!record || !frame) return;
+    putBack.current = undefined;
+    fillAgain(front, frame);
+    postToPage(frame, { type: 'scroll-to', x: record.x, y: record.y });
+    settlePlace(SCROLL_RESTORE_SETTLE_MS);
+  };
+  useEffect(() => () => clearTimeout(placeTimer.current), []);
+  const frontPainted = page && placed && loadedId === front.id;
+  const onPlacedRef = useRef(memory?.onPlaced);
+  onPlacedRef.current = memory?.onPlaced;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another shown page paints of its own
+  useEffect(() => {
+    if (!frontPainted) return undefined;
+    noteVisualizeFrame(frontFrame.current, { changed: true });
+    if (frontKeyRef.current) rememberVisualizePage(frontKeyRef.current, {});
+    let handle = requestAnimationFrame(() => {
+      handle = requestAnimationFrame(() => onPlacedRef.current?.());
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [frontPainted, front.id]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a second frame is the trigger
+  useEffect(enforceVisualizeFrameCap, [back?.id]);
 
   // The shown page's scroll, as its page script reports it; the pending
   // page's `ready` says its script is there to take the restored scroll (and
@@ -77,12 +128,26 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
       if (!event.source) return;
       const message = visualizeFeedbackPageMessage(event.data);
       if (!message) return;
-      if (message.type === 'scrolled' && event.source === frontFrame.current?.contentWindow) {
+      const fromFront = event.source === frontFrame.current?.contentWindow;
+      if (fromFront) {
+        noteVisualizePageMessage(frontFrame.current, message);
+        const key = frontKeyRef.current;
+        if (message.type === 'ready') placeFront.current();
+        // Until it is put back, what the page says is not yet the user's.
+        else if (key && !putBack.current && message.type === 'filled')
+          rememberVisualizePage(key, { fields: message.fields, revision: frontRevisionRef.current });
+        else if (key && !putBack.current && message.type === 'scrolled')
+          rememberVisualizePage(key, { x: message.x, y: message.y });
+      }
+      if (message.type === 'scrolled' && fromFront) {
         scroll.current = { x: message.x, y: message.y };
       } else if (swapOnPageReady && message.type === 'ready' && event.source === frontFrame.current?.contentWindow) {
         setLoadedId(frontIdRef.current);
       } else if (
-        (message.type === 'ready' || message.type === 'tweaks') &&
+        (message.type === 'ready' ||
+          message.type === 'tweaks' ||
+          message.type === 'filled' ||
+          message.type === 'playing') &&
         event.source === backFrame.current?.contentWindow
       ) {
         // Elements, Comment and Tweaks bind to the shown frame, which this one
@@ -121,11 +186,17 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     clearTimers();
     swapping.current = false;
     if (shown.doc !== front.doc) scroll.current = null;
+    putBack.current = undefined;
+    setPlaced(true);
     setFront(shown);
     setBack(null);
     setLoadedId(shown.id);
   };
-  const frontLoaded = (id: number) => setLoadedId(id);
+  const frontLoaded = (id: number) => {
+    setLoadedId(id);
+    // The page script attaches after the load; one that never does is shown where it is.
+    if (putBack.current) settlePlace(SCROLL_RESTORE_WAIT_MS);
+  };
   const backLoaded = () => {
     const pending = back;
     const frame = backFrame.current;
@@ -140,6 +211,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     // document back where it was, give that a moment, then show the page.
     const place = () => {
       onReady.current = null;
+      fillAgain(pending, frame);
       postToPage(frame, { type: 'scroll-to', x: restore.x, y: restore.y });
       timers.current.push(window.setTimeout(() => swap(pending), SCROLL_RESTORE_SETTLE_MS));
     };
@@ -173,6 +245,7 @@ function BufferedFrame({
   referrerPolicy,
   networkAllowed = false,
   onReady,
+  memory,
 }: {
   src: string;
   revision: number;
@@ -185,6 +258,7 @@ function BufferedFrame({
   sandbox?: string;
   referrerPolicy?: 'no-referrer';
   onReady?(revision: number): void;
+  memory?: { pane: string; onPlaced?(): void };
 }) {
   const spec = useMemo(() => ({ src, revision, doc, networkAllowed }), [src, revision, doc, networkAllowed]);
   const { front, back, loadedId, frontFrame, backFrame, frontLoaded, backLoaded } = useFrameBuffer(
@@ -192,7 +266,8 @@ function BufferedFrame({
     sameFrameSource,
     page,
     revokesNetwork,
-    true
+    true,
+    memory
   );
   const reported = useRef<number | null>(null);
   const onReadyRef = useRef(onReady);
@@ -237,12 +312,15 @@ export function PaneContent({
   revision = 0,
   networkAllowed = false,
   onReady,
+  memory,
   media,
 }: {
   pane: VisualizePaneView;
   revision?: number;
   networkAllowed?: boolean;
   onReady?(revision: number): void;
+  /** See `useFrameBuffer`. */
+  memory?: { pane: string; onPlaced?(): void };
   /** A paired device's audio or video: which pane it is, how its URL is resolved again (a stream whose lease ended), and what
    *  shows a failure nothing renewed. */
   media?: { identity: string; renew(): Promise<unknown>; onError(): void };
@@ -252,6 +330,7 @@ export function PaneContent({
   const resume = useMediaResume(media?.identity ?? `${pane.target}\0${pane.url}`, {
     renew: media?.renew,
     onError: media?.onError,
+    keepPosition: true,
   });
   if (pane.kind === 'html') {
     // A project page from the tokenized loopback page server: its own origin,
@@ -267,6 +346,7 @@ export function PaneContent({
         sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
         referrerPolicy="no-referrer"
         onReady={onReady}
+        memory={memory}
       />
     );
   }

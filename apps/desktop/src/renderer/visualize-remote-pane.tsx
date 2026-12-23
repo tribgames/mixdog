@@ -27,6 +27,7 @@ import { InlinePaneContent } from './VisualizeInline';
 import { remoteInlinePageSource } from './visualize-inline-remote';
 import { reportVisualizeBlockedNetwork } from './visualize-store';
 import { emptyStateHost } from './empty-state-host';
+import { rememberVisualizePage, visualizePageKey, visualizePageRecord } from './visualize-page-memory';
 import { type FrameBufferSpec, PaneContent, revokesNetwork, useFrameBuffer } from './visualize-frame-buffer';
 
 const DOCUMENT_PAGE_BATCH = 4;
@@ -60,11 +61,16 @@ function RemoteDocumentPages({
   label,
   read,
   onFail,
+  memory,
 }: {
   label: string;
   read(pages: number[], maxWidth: number): Promise<DesktopDocumentPreviewPages>;
   onFail(): void;
+  /** Where the reader's place in the document is remembered (visualize-page-memory.ts). */
+  memory: string;
 }) {
+  // Pages are read down to the place the reader left, then shown there.
+  const returnTo = useRef(visualizePageRecord(memory)?.y ?? 0);
   const [state, setState] = useState<{ pages: DocumentPages; count: number | null; error: string }>({
     pages: [],
     count: null,
@@ -81,6 +87,13 @@ function RemoteDocumentPages({
     };
   }, []);
   const box = useRef<HTMLDivElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new batch is the trigger
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (!node || !returnTo.current) return;
+    node.scrollTop = returnTo.current;
+    if (node.scrollTop >= returnTo.current - 1) returnTo.current = 0;
+  }, [state.pages.length]);
   const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
   const load = useCallback(() => {
     const current = live.current;
@@ -130,7 +143,7 @@ function RemoteDocumentPages({
     if (!sentinel) return undefined;
     const scroller = scrollParent(sentinel);
     const check = () => {
-      if (shownInView(sentinel, scroller)) load();
+      if (returnTo.current || shownInView(sentinel, scroller)) load();
     };
     check();
     document.addEventListener('scroll', check, { capture: true, passive: true });
@@ -146,7 +159,15 @@ function RemoteDocumentPages({
   }, [sentinel, load, state.pages.length]);
   const finished = state.count !== null && state.pages.length >= state.count;
   return (
-    <div ref={box} className="visualize-document-pages" role="document" aria-label={label}>
+    <div
+      ref={box}
+      className="visualize-document-pages"
+      role="document"
+      aria-label={label}
+      onScroll={(event) => {
+        if (!returnTo.current) rememberVisualizePage(memory, { y: event.currentTarget.scrollTop });
+      }}
+    >
       {state.pages.map((page) => (
         <img
           key={page.page}
@@ -371,20 +392,24 @@ function RemoteBufferedPage({
   sourceRef,
   report,
   onResourceFailure,
+  memory,
   ...content
 }: Omit<RemotePageSpec, 'marksKey'> & {
   title: string;
   sourceRef: RefObject<VisualizePaneSource | null>;
   report(url: string, resource: string): void;
   onResourceFailure?(failure: VisualizeResourceFailure): void;
+  /** See `useFrameBuffer`. */
+  memory: { pane: string; onPlaced?(): void };
 }) {
-  const { doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, networkAllowed, drawn } = content;
+  const { doc, revision, srcdoc, pageId, pagePath, servesFetches, loadsLate, networkAllowed, drawn } = content;
   // Marks change with the tab state; the page reloads to show the new set.
   const marksKey = JSON.stringify(content.marks);
   // biome-ignore lint/correctness/useExhaustiveDependencies: marksKey stands for marks
   const spec = useMemo(
     () => ({
       doc,
+      revision,
       srcdoc,
       pageId,
       pagePath,
@@ -395,13 +420,27 @@ function RemoteBufferedPage({
       networkAllowed,
       drawn,
     }),
-    [doc, srcdoc, pageId, pagePath, servesFetches, loadsLate, marksKey, networkAllowed, drawn]
+    [doc, revision, srcdoc, pageId, pagePath, servesFetches, loadsLate, marksKey, networkAllowed, drawn]
   );
-  const { front, back, frontFrame, backFrame, backLoaded } = useFrameBuffer(spec, sameRemotePage, true, revokesNetwork);
+  const { front, back, frontFrame, backFrame, frontLoaded, backLoaded } = useFrameBuffer(
+    spec,
+    sameRemotePage,
+    true,
+    revokesNetwork,
+    false,
+    memory
+  );
   const frameProps = { title, sourceRef, report, onResourceFailure };
   return (
     <div className="visualize-frame-stack">
-      <RemotePageFrame key={front.id} spec={front} pending={false} frameRef={frontFrame} {...frameProps} />
+      <RemotePageFrame
+        key={front.id}
+        spec={front}
+        pending={false}
+        frameRef={frontFrame}
+        onShown={() => frontLoaded(front.id)}
+        {...frameProps}
+      />
       {back ? (
         <RemotePageFrame key={back.id} spec={back} pending frameRef={backFrame} onShown={backLoaded} {...frameProps} />
       ) : null}
@@ -420,6 +459,7 @@ export function RemotePaneContent({
   revision = 0,
   asPages,
   onPagesUnavailable,
+  onPlaced,
 }: {
   pane: VisualizePaneView;
   sessionId: string;
@@ -436,6 +476,8 @@ export function RemotePaneContent({
   /** Whether this PDF / Office pane renders as rasterized page images rather than Chromium's viewer frame. */
   asPages: boolean;
   onPagesUnavailable(): void;
+  /** The pane shows its page at its place, or why it cannot. */
+  onPlaced?(): void;
 }) {
   const [source, setSource] = useState<VisualizePaneSource | null>(null);
   // The failed load's message ('' when it carried none); null while no load failed.
@@ -590,6 +632,12 @@ export function RemotePaneContent({
   }, [load, sessionId, tabId, index, asPages, attempt, revision]);
   const pageComing = !source && error === null && !asPages && (pane.kind === 'html' || !!pane.inline);
   useEffect(() => (pageComing ? warmPreviewFrame() : undefined), [pageComing]);
+  const failed = error !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the failure is the trigger
+  useEffect(() => {
+    if (failed) onPlaced?.();
+  }, [failed]);
+  const memoryPane = `${sessionId}\0${tabId}\0${index}`;
   const mediaIdentity = `${sessionId}\0${tabId}\0${index}\0${pane.target}`;
   const retry = (
     <button
@@ -611,7 +659,16 @@ export function RemotePaneContent({
   // fetches go to the latest load.
   const sourceRef = useRef(source);
   sourceRef.current = source;
-  if (asPages) return <RemoteDocumentPages label={pane.label} read={pages} onFail={onPagesUnavailable} />;
+  if (asPages) {
+    return (
+      <RemoteDocumentPages
+        label={pane.label}
+        read={pages}
+        onFail={onPagesUnavailable}
+        memory={visualizePageKey(sessionId, tabId, index, pane)}
+      />
+    );
+  }
   // A failed reload (a relay reconnect mid-read) keeps the page it had.
   if (error !== null && !source && pane.inline) {
     // The interactive page could not be built here: the static render stands in.
@@ -683,6 +740,7 @@ export function RemotePaneContent({
         <RemoteBufferedPage
           title={pane.label}
           doc={`${pane.target}\0${pane.version ?? ''}`}
+          revision={revision}
           srcdoc={source.srcdoc}
           pageId={source.contentId}
           pagePath={source.page}
@@ -694,6 +752,7 @@ export function RemotePaneContent({
           sourceRef={sourceRef}
           report={(url, resource) => reportVisualizeBlockedNetwork(sessionId, tabId, index, url, resource)}
           onResourceFailure={onResourceFailure}
+          memory={{ pane: memoryPane, onPlaced }}
         />
       </div>
     );

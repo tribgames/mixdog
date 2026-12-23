@@ -714,6 +714,39 @@ function hostPlaces<T>(byHost: WeakMap<object, Map<string, T>>, fallback: Map<st
   return places;
 }
 
+/** Conversations whose agents keep their places, the least recently listed going first, whole. A place cannot be worked out
+ *  again (it is the order the rows are shown in), so no idle reclaim drops one; a conversation's are a few KB. */
+export const AGENT_PLACE_OWNERS_LIMIT = 64;
+const HOST_PLACE_OWNERS = new WeakMap<object, Map<string, true>>();
+const FALLBACK_PLACE_OWNERS = new Map<string, true>();
+
+function touchPlaceOwner(ownerSessionId: string): void {
+  const owners = hostPlaces(HOST_PLACE_OWNERS, FALLBACK_PLACE_OWNERS);
+  owners.delete(ownerSessionId);
+  owners.set(ownerSessionId, true);
+  while (owners.size > AGENT_PLACE_OWNERS_LIMIT) {
+    const oldest = owners.keys().next().value as string;
+    owners.delete(oldest);
+    dropOwnedPlaces(oldest);
+  }
+}
+
+function dropOwnedPlaces(ownerSessionId: string): void {
+  const prefix = `${ownerSessionId}\0`;
+  for (const places of [agentPlacesMap(), kindPlacesMap()]) {
+    for (const key of [...places.keys()]) if (key.startsWith(prefix)) places.delete(key);
+  }
+}
+
+export function agentPlaceStats(): { owners: number; places: number; kinds: number; clears: number } {
+  return {
+    owners: hostPlaces(HOST_PLACE_OWNERS, FALLBACK_PLACE_OWNERS).size,
+    places: agentPlacesMap().size,
+    kinds: kindPlacesMap().size,
+    clears: CLEARS_SEEN.size,
+  };
+}
+
 const agentPlacesMap = () => hostPlaces(HOST_AGENT_PLACES, FALLBACK_AGENT_PLACES);
 const kindPlacesMap = () => hostPlaces(HOST_KIND_PLACES, FALLBACK_KIND_PLACES);
 
@@ -722,16 +755,11 @@ export function releaseAgentPlaces(sessionId: string): void {
   const clean = String(sessionId || '').trim();
   if (!clean) return;
   CLEARS_SEEN.delete(clean);
+  hostPlaces(HOST_PLACE_OWNERS, FALLBACK_PLACE_OWNERS).delete(clean);
+  dropOwnedPlaces(clean);
   const places = agentPlacesMap();
-  const prefix = `${clean}\0`;
   const suffix = `\0${clean}`;
-  for (const key of [...places.keys()]) {
-    if (key.startsWith(prefix) || key.endsWith(suffix)) places.delete(key);
-  }
-  const kinds = kindPlacesMap();
-  for (const key of [...kinds.keys()]) {
-    if (key.startsWith(prefix)) kinds.delete(key);
-  }
+  for (const key of [...places.keys()]) if (key.endsWith(suffix)) places.delete(key);
 }
 
 const CLEARS_SEEN = new Map<string, number>();
@@ -741,7 +769,10 @@ const CLEARS_SEEN = new Map<string, number>();
 export function noteSessionClears(sessionId: string, clears: number): void {
   const seen = CLEARS_SEEN.get(sessionId);
   if (seen !== undefined && clears > seen) releaseAgentPlaces(sessionId);
+  CLEARS_SEEN.delete(sessionId);
   CLEARS_SEEN.set(sessionId, clears);
+  // Its places go with it: a clear missed from then on would leave them standing.
+  while (CLEARS_SEEN.size > AGENT_PLACE_OWNERS_LIMIT) releaseAgentPlaces(CLEARS_SEEN.keys().next().value as string);
 }
 
 function agentPlaceKey(ownerSessionId: string, agent: DesktopAgentPoolRow): string {
@@ -750,6 +781,7 @@ function agentPlaceKey(ownerSessionId: string, agent: DesktopAgentPoolRow): stri
 
 /** The place of `agent` among the agents of `ownerSessionId`, by its tag. */
 export function agentPlace(ownerSessionId: string, agent: DesktopAgentPoolRow): AgentPlace {
+  touchPlaceOwner(ownerSessionId);
   const places = agentPlacesMap();
   const key = agentPlaceKey(ownerSessionId, agent);
   const kind = agentRoleLabel(agent.agent || agent.tag);
@@ -799,6 +831,7 @@ function placeNewAgents(ownerSessionId: string, agents: readonly DesktopAgentPoo
 /** Where `kind` stands among the kinds of `ownerSessionId`'s agents: the order the kinds were first listed in, which
  *  agents starting, ending or being cleared never change. */
 export function agentKindPlace(ownerSessionId: string, kind: string): number {
+  touchPlaceOwner(ownerSessionId);
   const places = kindPlacesMap();
   const key = `${ownerSessionId}\0${kind}`;
   let seq = places.get(key);

@@ -19,6 +19,7 @@ import { pageMediaPause, pageMediaSeek } from './media-resume';
 import type { CommentDraft } from './visualize-comment-draft';
 import { mediaArea, type PaneMedia, paneMedia } from './visualize-comment-pane';
 import {
+  beginVisualizeCapture,
   claimVisualizeCapture,
   endVisualizeCapture,
   visualizeFreshCrop,
@@ -73,16 +74,64 @@ function encodeCrop(
   return { data: url.slice(url.indexOf(',') + 1), mimeType: 'image/png', width: canvas.width, height: canvas.height };
 }
 
+async function shootWindow(
+  area: VisualizeFeedbackRect
+): Promise<{ image: HTMLImageElement; clipped: VisualizeFeedbackRect } | null> {
+  const capture = window.mixdogDesktop?.visualizeCaptureRect;
+  const clipped = intersectRect(area, { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight });
+  if (!capture || !clipped) return null;
+  const image = await loadImage(`data:image/png;base64,${await capture(clipped)}`, 'the crop could not be decoded');
+  return { image, clipped };
+}
+
+/** The last picture's long edge and quality: about 50 KB, and it stands in for the page for a moment only. */
+const PAGE_PICTURE_EDGE = 800;
+const PAGE_PICTURE_QUALITY = 0.7;
+
+/** Desktop only: the picture of `frame`'s page as `area` (CSS px of this window) shows it now, for the moment it takes to
+ *  load again; null when the page may not be pictured (visualize-feedback.ts `picture`) or left the screen meanwhile. */
+export async function captureVisualizePagePicture(
+  frame: HTMLIFrameElement,
+  area: () => VisualizeFeedbackRect | null
+): Promise<string | null> {
+  const box = area();
+  if (!window.mixdogDesktop?.visualizeCaptureRect || !box || !beginVisualizeCapture()) return null;
+  try {
+    const picturable = () =>
+      askPage(
+        frame,
+        (id) => ({ type: 'picture', id }),
+        (message, id) => (message.type === 'pictured' && message.id === id ? { ok: message.ok } : null)
+      );
+    if (!(await picturable())?.ok) return null;
+    const shot = await shootWindow(box);
+    const after = area();
+    if (!shot || !after || !sameRect(after, box) || !(await picturable())?.ok) return null;
+    const { image } = shot;
+    const scale = Math.min(1, PAGE_PICTURE_EDGE / Math.max(image.naturalWidth, image.naturalHeight, 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/webp', PAGE_PICTURE_QUALITY);
+  } catch {
+    return null;
+  } finally {
+    endVisualizeCapture();
+  }
+}
+
 /** Desktop only: a screenshot of `area` (CSS px of this window) with the
  *  secret fields in `masks` (same space) painted over; null elsewhere. */
 async function captureWindowArea(
   area: VisualizeFeedbackRect,
   masks: VisualizeFeedbackRect[] = []
 ): Promise<VisualizePinImage | null> {
-  const capture = window.mixdogDesktop?.visualizeCaptureRect;
-  const clipped = intersectRect(area, { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight });
-  if (!capture || !clipped) return null;
-  const image = await loadImage(`data:image/png;base64,${await capture(clipped)}`, 'the crop could not be decoded');
+  const shot = await shootWindow(area);
+  if (!shot) return null;
+  const { image, clipped } = shot;
   const ratio = image.naturalWidth / clipped.width;
   return encodeCrop(
     image,

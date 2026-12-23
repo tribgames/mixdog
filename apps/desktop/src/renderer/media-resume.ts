@@ -18,6 +18,8 @@ interface MediaResumeOptions {
   renew?: () => Promise<unknown> | void;
   /** A failure that is the item's own: not a media session that ended, and not recovered automatically. */
   onError?: () => void;
+  /** A player that leaves with the page in front keeps its position too: its surface lets it go while nobody sees it. */
+  keepPosition?: boolean;
 }
 
 const MAX_POSITIONS = 32;
@@ -265,7 +267,7 @@ export function useMediaResume(
       if (left > 0) held.set(identity, left);
       else held.delete(identity);
       // Closed with the page in front: the next open starts over. Dropped with the page away: kept for its return.
-      if (!pageInFront()) return;
+      if (!pageInFront() || optionsRef.current.keepPosition) return;
       queueMicrotask(() => {
         if (held.has(identity)) return;
         positions.delete(identity);

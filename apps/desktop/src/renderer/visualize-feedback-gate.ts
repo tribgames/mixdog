@@ -113,6 +113,11 @@ export function endVisualizeCapture(): void {
   for (const wake of waiting) wake();
 }
 
+/** A crop or thumbnail of a page is being taken. */
+export function visualizeCaptureRunning(): boolean {
+  return capturesInFlight > 0;
+}
+
 /** Wait for a capture slot and claim it. */
 export async function claimVisualizeCapture(): Promise<void> {
   while (!beginVisualizeCapture()) await new Promise<void>((resolve) => slotWaiters.add(resolve));
@@ -153,6 +158,8 @@ export function proposeVisualizeChoice(
   now: number
 ): boolean {
   if (now - (proposedAt.get(key) ?? Number.NEGATIVE_INFINITY) < VISUALIZE_PROPOSAL_MIN_INTERVAL_MS) return false;
+  // Past the interval a pane's last time decides nothing.
+  for (const [pane, at] of proposedAt) if (now - at >= VISUALIZE_PROPOSAL_MIN_INTERVAL_MS) proposedAt.delete(pane);
   proposedAt.set(key, now);
   proposalSequence += 1;
   proposals = new Map(proposals).set(key, { ...proposal, id: proposalSequence });

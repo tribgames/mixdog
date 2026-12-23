@@ -1,4 +1,6 @@
 import { getChatTextScale } from './chat-text-size-preference';
+import { registerIdleReclaim } from './idle-reclaim';
+import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 
 export interface TranscriptVirtualMeasurement {
   readonly key: string | number | bigint;
@@ -27,6 +29,11 @@ export const TRANSCRIPT_DIVIDER_STEP_PX = 24;
 export const TRANSCRIPT_BOTTOM_SPACER = 24;
 const TRANSCRIPT_VIRTUAL_CACHE_LIMIT = 16;
 const WIDTH_BUCKETS_PER_SESSION = 3;
+/** Rows whose sizes are remembered over all sessions and widths: some twenty long conversations, about 3 MB. The least
+ *  recently left go first; of one longer than that alone, its last rows stay, where it is opened. */
+export const TRANSCRIPT_VIRTUAL_ROWS_LIMIT = 20_000;
+/** What a remembered row is counted as in the cache budget, beside its key: five fields of an object. */
+const ROW_CHARS = 32;
 const WIDTH_MATCH_TOLERANCE_PX = 2;
 /** Set on the viewport while the list owes a re-estimate of its unmeasured
  *  rows (transcript-list-estimates.ts): its geometry is not final yet. */
@@ -44,10 +51,49 @@ export interface TranscriptVirtualSnapshot {
 interface SessionWidthBuckets {
   scale: number;
   /** Most recently used width bucket last. */
-  buckets: { width: number; measurements: TranscriptVirtualMeasurement[] }[];
+  buckets: { width: number; measurements: TranscriptVirtualMeasurement[]; chars: number }[];
 }
 
 const snapshots = new Map<string, SessionWidthBuckets>();
+let snapshotRows = 0;
+let snapshotChars = 0;
+
+const measurementChars = (measurements: readonly TranscriptVirtualMeasurement[]): number =>
+  measurements.reduce((sum, { key }) => sum + ROW_CHARS + (typeof key === 'string' ? key.length : 0), 0);
+
+function countSnapshots(): void {
+  snapshotRows = 0;
+  snapshotChars = 0;
+  for (const { buckets } of snapshots.values()) {
+    for (const { measurements, chars } of buckets) {
+      snapshotRows += measurements.length;
+      snapshotChars += chars;
+    }
+  }
+}
+
+/** Drops the least recently used widths, oldest session first, while `over` says so. */
+function trimSnapshots(over: () => boolean): void {
+  for (const [sessionKey, entry] of [...snapshots]) {
+    while (over() && entry.buckets.length > 0) {
+      entry.buckets = entry.buckets.slice(1);
+      if (entry.buckets.length === 0) snapshots.delete(sessionKey);
+      countSnapshots();
+    }
+  }
+}
+
+registerBudgetedCache({
+  name: 'transcript-row-sizes',
+  chars: () => snapshotChars,
+  trim: (target) => trimSnapshots(() => snapshotChars > target),
+});
+// A mounted list has its own sizes, and the reader's place is a row (transcript-list-reader-place.ts): a list opened
+// without these measures its rows as a conversation opened for the first time does.
+registerIdleReclaim(() => {
+  snapshots.clear();
+  countSnapshots();
+});
 // A materialized draft keeps the row-key namespace it painted with.
 const namespaces = new Map<string, string>();
 let draftNamespaces = 0;
@@ -115,21 +161,25 @@ export function rememberTranscriptVirtualMeasurements(
     qWidth === 0 ? bucket.width === 0 : Math.abs(bucket.width - qWidth) <= WIDTH_MATCH_TOLERANCE_PX
   );
   if (matchIndex >= 0) buckets.splice(matchIndex, 1);
-  buckets.push({ width: qWidth, measurements });
+  const kept =
+    measurements.length > TRANSCRIPT_VIRTUAL_ROWS_LIMIT
+      ? measurements.slice(-TRANSCRIPT_VIRTUAL_ROWS_LIMIT)
+      : measurements;
+  buckets.push({ width: qWidth, measurements: kept, chars: measurementChars(kept) });
   while (buckets.length > WIDTH_BUCKETS_PER_SESSION) buckets.shift();
   touchRecent(snapshots, sessionKey, { scale, buckets });
+  countSnapshots();
+  trimSnapshots(() => snapshotRows > TRANSCRIPT_VIRTUAL_ROWS_LIMIT);
+  enforceRendererCacheBudget();
 }
 
 /** Lets go of everything remembered of the session's list. */
 export function forgetTranscriptVirtualSnapshot(sessionKey: string): void {
   snapshots.delete(sessionKey);
+  countSnapshots();
 }
 
 /** The rows whose sizes are remembered, over every session: what the cache holds. */
 export function transcriptVirtualCacheStats(): { sessions: number; rows: number } {
-  let rows = 0;
-  for (const entry of snapshots.values()) {
-    for (const bucket of entry.buckets) rows += bucket.measurements.length;
-  }
-  return { sessions: snapshots.size, rows };
+  return { sessions: snapshots.size, rows: snapshotRows };
 }

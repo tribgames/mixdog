@@ -31,6 +31,7 @@ import {
   useVisualizePictureRelayout,
   VisualizeCommentMediaBar,
 } from './visualize-comment-media';
+import { keepCommentDraft, keptCommentDraft } from './visualize-page-memory';
 import { fractionStyle, layerBox, liveRegion, paneFrame, paneVideo, regionUnder } from './visualize-comment-pane';
 import { useVisualizePickAnswers, type VisualizePickReason } from './visualize-comment-picks';
 import {
@@ -146,8 +147,14 @@ export function VisualizeCommentLayer({
   const hoverFrame = useRef(0);
   const [pickGate] = useState(() => createVisualizePickGate());
   const [drag, setDrag] = useState<VisualizeFeedbackRect | null>(null);
-  const [draft, setDraft] = useState<CommentDraft | null>(null);
-  const [note, setNote] = useState('');
+  const [kept] = useState(() => keptCommentDraft(sessionId, tab.id, index));
+  const [draft, setDraft] = useState<CommentDraft | null>(kept?.draft ?? null);
+  const [note, setNote] = useState(kept?.note ?? '');
+  // A comment with text outlives its page's frame (another tab or conversation shown meanwhile).
+  useEffect(() => {
+    keepCommentDraft(sessionId, tab.id, index, draft && note.trim() ? { draft, note } : null);
+  }, [sessionId, tab.id, index, draft, note]);
+  const commented = useRef(comment);
   const [capturing, setCapturing] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
   /** The mounted layer (it renders only while it has something to show). */
@@ -200,7 +207,9 @@ export function VisualizeCommentLayer({
   keys.current = { step, close, describePinOpen };
 
   useEffect(() => {
-    if (comment) return;
+    const ended = commented.current && !comment;
+    commented.current = comment;
+    if (!ended) return;
     start.current = null;
     pickGate.cancel();
     setDrag(null);

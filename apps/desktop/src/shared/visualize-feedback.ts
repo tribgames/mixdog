@@ -124,7 +124,20 @@ export type VisualizeFeedbackPageMessage =
   | { type: 'tweaks'; raw: string | null }
   /** The page's document scroll position (settled), so a reload of the same file can restore it,
    *  and the viewport height it was read at. */
-  | { type: 'scrolled'; x: number; y: number; height: number };
+  | { type: 'scrolled'; x: number; y: number; height: number }
+  /** What the user has filled in: `held` while anything is, `fields` those the page can be given back. */
+  | { type: 'filled'; held: boolean; untold: boolean; fields: VisualizePageField[] }
+  /** Whether the page plays sound, or a video the user started. */
+  | { type: 'playing'; on: boolean }
+  /** The answer to `picture`: whether a picture of the page may be kept (it shows no secret field and no other page). */
+  | { type: 'pictured'; id: string; ok: boolean };
+
+/** A form field as the user left it. */
+export type VisualizePageField = { selector: string } & (
+  | { value: string }
+  | { checked: boolean }
+  | { picked: number[] }
+);
 
 /** Renderer → page. `choices` (the pane's queued picks) is sent only in
  *  answer to `ready`, so a reloaded page shows them again. Points are in the
@@ -157,6 +170,10 @@ export type VisualizeFeedbackParentMessage =
   | { type: 'scroll'; dx: number; dy: number }
   /** Put the document at an absolute scroll position (a reloaded page, before it is shown). */
   | { type: 'scroll-to'; x: number; y: number }
+  /** Fill in what the user had filled in a page that was let go. */
+  | { type: 'fill'; fields: VisualizePageField[] }
+  /** Ask whether a picture of the page may be kept; answered as `pictured`. */
+  | { type: 'picture'; id: string }
   /** Set (or, value: null, remove) the tweak overrides on the page root. */
   | { type: 'tweaks'; ops: VisualizeTweakOp[] }
   /** The page's mx-tweaks block is malformed: the page logs it as a console error. */
@@ -174,6 +191,9 @@ export const MAX_VISUALIZE_PATH = 4;
 /** Most secret-field masks one crop carries; more and the crop is dropped. */
 export const MAX_VISUALIZE_MASKS = 16;
 const MAX_MEASURE_COUNT = 10_000;
+/** Most fields a page is given back, and the longest text of one: with more, the page is held but nothing is copied. */
+export const MAX_VISUALIZE_FIELDS = 64;
+export const MAX_VISUALIZE_FIELD_CHARS = 4_000;
 /** Distinct elements a mark's sample points (5×5) can see. */
 const MAX_VISUALIZE_SEEN = 25;
 
@@ -221,6 +241,15 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
   if (data.type === 'ready' || data.type === 'exit-comment') return { type: data.type };
   if (data.type === 'scrolled') {
     return { type: 'scrolled', x: finite(data.x), y: finite(data.y), height: finite(data.height) };
+  }
+  if (data.type === 'filled') {
+    const raw = Array.isArray(data.fields) ? data.fields.slice(0, MAX_VISUALIZE_FIELDS) : [];
+    return { type: 'filled', held: data.held === true, untold: data.untold === true, fields: raw.flatMap(pageField) };
+  }
+  if (data.type === 'playing') return { type: 'playing', on: data.on === true };
+  if (data.type === 'pictured') {
+    const id = clip(data.id, 64);
+    return id ? { type: 'pictured', id, ok: data.ok === true } : null;
   }
   if (data.type === 'link') {
     const url = webUrl(data.url);
@@ -290,6 +319,21 @@ function pickedMessage(data: Record<string, unknown>): VisualizeFeedbackPageMess
       child: pageNode(pick.child),
     },
   };
+}
+
+function pageField(value: unknown): VisualizePageField[] {
+  if (!value || typeof value !== 'object') return [];
+  const raw = value as Record<string, unknown>;
+  const selector = clip(raw.selector, MAX_SELECTOR);
+  if (!selector) return [];
+  if (typeof raw.checked === 'boolean') return [{ selector, checked: raw.checked }];
+  if (Array.isArray(raw.picked)) {
+    const picked = raw.picked.slice(0, MAX_VISUALIZE_FIELDS).filter((n): n is number => Number.isInteger(n));
+    return [{ selector, picked }];
+  }
+  return typeof raw.value === 'string' && raw.value.length <= MAX_VISUALIZE_FIELD_CHARS
+    ? [{ selector, value: raw.value }]
+    : [];
 }
 
 /** `seen` selectors, bounded; nothing when there are none. */
@@ -935,6 +979,153 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
   }
 
+  // What the user filled in is told as it changes: a page let go while nobody
+  // sees it is given it back. A secret-looking field or value, a file and an
+  // editable box are only said to be held, never told.
+  var MAX_FIELDS = ${MAX_VISUALIZE_FIELDS};
+  var MAX_FIELD = ${MAX_VISUALIZE_FIELD_CHARS};
+  var touched = [];
+  var fillTimer = 0;
+  function pickedOf(node, byDefault) {
+    var out = [];
+    for (var i = 0; i < node.options.length; i++) if (byDefault ? node.options[i].defaultSelected : node.options[i].selected) out.push(i);
+    if (byDefault && !out.length && !node.multiple && node.options.length) out.push(0);
+    return out;
+  }
+  // Null: as the page made it. {}: held, but not to be told.
+  function fieldOf(node) {
+    if (!node.isConnected) return null;
+    var tag = node.tagName.toLowerCase();
+    var type = tag === 'input' ? node.type : '';
+    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') return {};
+    if (type === 'checkbox' || type === 'radio') {
+      if (node.checked === node.defaultChecked) return null;
+      return node.getRootNode() === document ? { selector: selectorFor(node), checked: node.checked } : {};
+    }
+    if (tag === 'select') {
+      var picked = pickedOf(node, false);
+      if (picked.join() === pickedOf(node, true).join()) return null;
+      return node.getRootNode() === document ? { selector: selectorFor(node), picked: picked } : {};
+    }
+    if (node.value === node.defaultValue) return null;
+    if (type === 'file' || secretField(node) || node.getRootNode() !== document || node.value.length > MAX_FIELD) return {};
+    return redact(node.value) === node.value ? { selector: selectorFor(node), value: node.value } : {};
+  }
+  function tellFilled() {
+    fillTimer = 0;
+    var fields = [];
+    var left = [];
+    for (var i = 0; i < touched.length; i++) {
+      var field = fieldOf(touched[i]);
+      if (!field) continue;
+      left.push(touched[i]);
+      if (field.selector) fields.push(field);
+    }
+    touched = left;
+    if (left.length > MAX_FIELDS) fields = [];
+    post({ type: 'filled', held: left.length > 0, untold: fields.length < left.length, fields: fields });
+  }
+  function touch(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (touched.indexOf(node) < 0) touched.push(node);
+    if (!fillTimer) fillTimer = setTimeout(tellFilled, 100);
+  }
+  function onFill(event) {
+    if (!event.isTrusted) return;
+    touch(event.composedPath ? event.composedPath()[0] : event.target);
+  }
+  addEventListener('input', onFill, true);
+  addEventListener('change', onFill, true);
+  addEventListener('reset', function () { if (!fillTimer) fillTimer = setTimeout(tellFilled, 100); }, true);
+  // Through the element's own setter, with its events: a page that keeps its
+  // fields' values itself takes them as typed.
+  function setNative(node, name, value) {
+    var own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), name);
+    if (own && own.set) own.set.call(node, value);
+    else node[name] = value;
+  }
+  function fill(fields) {
+    for (var i = 0; i < fields.length && i < MAX_FIELDS; i++) {
+      var field = fields[i];
+      var node = field && typeof field.selector === 'string' ? find(field.selector) : null;
+      var tag = node ? node.tagName.toLowerCase() : '';
+      if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+      try {
+        if (typeof field.checked === 'boolean') {
+          // A click is what a page listens to for these; it flips the state itself.
+          if (node.checked !== field.checked) node.click();
+        } else {
+          if (Array.isArray(field.picked) && node.options) {
+            for (var o = 0; o < node.options.length; o++) node.options[o].selected = field.picked.indexOf(o) >= 0;
+          } else if (typeof field.value === 'string') setNative(node, 'value', field.value);
+          node.dispatchEvent(new Event('input', { bubbles: true }));
+          node.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } catch (error) { continue; }
+      touch(node);
+    }
+  }
+
+  // Whether the page plays something the user would miss: sound, or a video
+  // he started. A muted loop that starts by itself is decoration.
+  var players = [];
+  var sources = [];
+  var playing = false;
+  function heard(player) {
+    var node = player.node;
+    return !node.paused && !node.ended && (player.asked || (!node.muted && node.volume > 0));
+  }
+  function tellPlaying() {
+    var now = false;
+    players = players.filter(function (player) { return !player.node.paused && !player.node.ended; });
+    for (var i = 0; i < players.length; i++) if (heard(players[i])) now = true;
+    for (var s = 0; s < sources.length; s++) if (sources[s].context.state === 'running') now = true;
+    if (now === playing) return;
+    playing = now;
+    post({ type: 'playing', on: now });
+  }
+  function onPlay(node) {
+    for (var i = 0; i < players.length; i++) if (players[i].node === node) return tellPlaying();
+    players.push({ node: node, asked: Boolean(navigator.userActivation && navigator.userActivation.isActive) });
+    var events = ['playing', 'pause', 'ended', 'volumechange', 'emptied'];
+    for (var e = 0; e < events.length; e++) node.addEventListener(events[e], tellPlaying);
+    tellPlaying();
+  }
+  addEventListener('play', function (event) { if (event.target && event.target.nodeType === 1) onPlay(event.target); }, true);
+  // An element never put in the document, and Web Audio, tell no event here.
+  function wrap(owner, name, before) {
+    var original = owner && owner.prototype[name];
+    if (typeof original !== 'function') return;
+    owner.prototype[name] = function () {
+      var result = original.apply(this, arguments);
+      try { before(this); } catch (error) {}
+      return result;
+    };
+  }
+  wrap(window.HTMLMediaElement, 'play', onPlay);
+  wrap(window.AudioScheduledSourceNode, 'start', function (node) {
+    sources.push(node);
+    node.addEventListener('ended', function () { sources = sources.filter(function (one) { return one !== node; }); tellPlaying(); });
+    node.context.addEventListener('statechange', tellPlaying);
+    tellPlaying();
+  });
+
+  // A picture of the page is kept only when nothing in it is secret: no
+  // secret-looking field in view, and no other page inside, which this one cannot read.
+  function picturable(scope) {
+    var all = scope.querySelectorAll('*');
+    for (var i = 0; i < all.length; i++) {
+      var node = all[i];
+      if (/^(iframe|frame|object|embed)$/i.test(node.tagName)) return false;
+      if (secretField(node)) {
+        var box = node.getBoundingClientRect();
+        if (box.width && box.height) return false;
+      }
+      if (node.shadowRoot && !picturable(node.shadowRoot)) return false;
+    }
+    return true;
+  }
+
   // Comment mode lays the panel's own layer over the pane, so a page click
   // here is always an ordinary click (a choice, or the page's own). The panel
   // takes a choice only with live user activation (visualize-feedback-gate).
@@ -1054,6 +1245,14 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
       if (typeof message.x === 'number' && typeof message.y === 'number') window.scrollTo(message.x, message.y);
       return;
     }
+    if (message.type === 'fill') {
+      if (Array.isArray(message.fields)) fill(message.fields);
+      return;
+    }
+    if (message.type === 'picture') {
+      if (typeof message.id === 'string') post({ type: 'pictured', id: message.id, ok: picturable(document) });
+      return;
+    }
     if (message.type !== 'state') return;
     state.comment = message.comment === true;
     if (!state.comment) { state.hover = null; state.lifted = null; }
@@ -1095,6 +1294,9 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
     post({ type: 'ready' });
     post({ type: 'tweaks', raw: readTweaks() });
+    // One that started before this script was there.
+    var started = document.querySelectorAll('audio, video');
+    for (var m = 0; m < started.length; m++) if (!started[m].paused) onPlay(started[m]);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install);
   else install();

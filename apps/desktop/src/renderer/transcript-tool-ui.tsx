@@ -54,6 +54,7 @@ import {
   type ToolActivityTerminalRun,
 } from './transcript-tool-core';
 import { t } from './i18n';
+import { registerIdleReclaim } from './idle-reclaim';
 import { localizeToolHeaderFailure } from './transcript-tool-result';
 import { preloadMarkdownBody } from './markdown-body-loader';
 import { LocalPathMention, openWebLinkInSystemBrowser, webLinkMenu } from './MarkdownLink';
@@ -163,6 +164,33 @@ export function resetToolDisclosureScope(scope: string): void {
 function toolActivityDisclosureKey(items: readonly TranscriptItem[], scope: string, viewKey: string): string {
   const id = String(items[0]?.id ?? '').trim();
   return id ? `${scope}:${viewKey}:tool-activity:${id}` : '';
+}
+
+/** Conversations on screen or kept mounted, by how many views hold them, and those the last view has left since the last
+ *  idle reclaim. A new visit starts from the defaults anyway, so what a left one opened is kept for nothing. */
+const disclosureHolders = new Map<string, number>();
+const leftDisclosureScopes = new Set<string>();
+
+export function holdToolDisclosureScope(scope: string): () => void {
+  disclosureHolders.set(scope, (disclosureHolders.get(scope) ?? 0) + 1);
+  leftDisclosureScopes.delete(scope);
+  return () => {
+    const left = (disclosureHolders.get(scope) ?? 1) - 1;
+    if (left > 0) disclosureHolders.set(scope, left);
+    else {
+      disclosureHolders.delete(scope);
+      leftDisclosureScopes.add(scope);
+    }
+  };
+}
+
+registerIdleReclaim(() => {
+  for (const scope of leftDisclosureScopes) resetToolDisclosureScope(scope);
+  leftDisclosureScopes.clear();
+});
+
+export function toolDisclosureCount(): number {
+  return toolDisclosureStates.size;
 }
 
 /** Open state remembered per disclosure key across virtualized remounts. The

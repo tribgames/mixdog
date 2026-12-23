@@ -98,6 +98,22 @@
   flex-direction: column;
   background: var(--mx-bg-base);
 }
+/* A page let go while nobody saw it, as it was last seen, until its frame is back at its place (VisualizeLastPicture). */
+.visualize-last-picture {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  background: var(--mx-bg-base);
+  pointer-events: none;
+}
+.visualize-last-picture > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 0 0;
+}
 /* A split pane: a click shows it alone (visualize-solo-pane.ts). */
 .visualize-pane-cell.is-zoomable {
   cursor: zoom-in;

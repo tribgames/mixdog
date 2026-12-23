@@ -31,6 +31,7 @@ const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = awa
   './visualize-feedback-store.ts'
 );
 const { IDLE_RELEASE_MS } = await import('../main/browser/tab-policy.ts');
+const { VISUALIZE_UNSEEN_MS } = await import('./visualize-live-frames.ts');
 const { readZoomBarVisible, setZoomBarVisible } = await import('./zoom-bar-pref.ts');
 const { BrowserZoomPill } = await import('./BrowserZoomPill.tsx');
 
@@ -1152,16 +1153,16 @@ test('a kept page whose file changes goes instead of loading it, and loads it wh
   );
 });
 
-test('a kept page goes after five minutes unseen; a return before that keeps it and starts them over', async (t) => {
+test('a kept page goes after a short while unseen; a return before that keeps it and starts it over', async (t) => {
   const pane = await keptPage(t);
   const [page] = pane.frames('q1');
   await pane.publish('q2');
-  await pane.tick(IDLE_RELEASE_MS - 1);
+  await pane.tick(VISUALIZE_UNSEEN_MS - 1);
   assert.deepEqual(pane.frames('q1'), [page]);
   await pane.publish('q1');
   assert.deepEqual(pane.frames('q1'), [page], 'the same page, not a reload');
   await pane.publish('q2');
-  await pane.tick(IDLE_RELEASE_MS - 1);
+  await pane.tick(VISUALIZE_UNSEEN_MS - 1);
   assert.deepEqual(pane.frames('q1'), [page]);
   await pane.tick(1);
   assert.deepEqual(pane.frames('q1'), []);
@@ -1170,16 +1171,16 @@ test('a kept page goes after five minutes unseen; a return before that keeps it 
   assert.equal(pane.frames('q1').length, 1);
 });
 
-test('the shown page goes once the pane was off screen for five minutes, and loads again with it', async (t) => {
+test('the shown page goes once the pane was off screen for a short while, and loads again with it', async (t) => {
   const pane = await keptPage(t);
   const [page] = pane.frames('q1');
   await pane.render(false);
-  await pane.tick(IDLE_RELEASE_MS - 1);
+  await pane.tick(VISUALIZE_UNSEEN_MS - 1);
   await pane.render(true);
-  await pane.tick(IDLE_RELEASE_MS);
+  await pane.tick(VISUALIZE_UNSEEN_MS);
   assert.deepEqual(pane.frames('q1'), [page], 'back in time: the same page');
   await pane.render(false);
-  await pane.tick(IDLE_RELEASE_MS);
+  await pane.tick(VISUALIZE_UNSEEN_MS);
   assert.deepEqual(pane.frames('q1'), []);
   await pane.render(true);
   assert.equal(pane.frames('q1').length, 1);

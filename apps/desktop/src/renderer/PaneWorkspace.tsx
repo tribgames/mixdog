@@ -496,7 +496,8 @@ export function PaneWorkspace({
                 inert={focused ? undefined : true}
                 aria-hidden={focused ? undefined : true}
               >
-                {paneCellBody(leaf, focused)}
+                {/* A cell out of the carousel is not drawn: what its dock shows is not seen either. */}
+                <EntryOnScreenContext.Provider value={focused}>{paneCellBody(leaf, focused)}</EntryOnScreenContext.Provider>
               </div>
             );
           })}

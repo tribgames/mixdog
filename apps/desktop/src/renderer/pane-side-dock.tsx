@@ -10,6 +10,7 @@ import {
 import { FolderTree } from 'lucide-react';
 import type { SideFileChrome } from './side-surface-strip';
 import { useConversationCover } from './conversation-cover';
+import { useExpandedDock } from './expanded-surface-flag';
 import { DockHeaderRow, PaneDockExpandContext } from './pane-dock-chrome';
 import { useDockPanelActions } from './dock-panel-actions';
 import { PaneDockDiffColumn } from './pane-dock-diff-column';
@@ -72,6 +73,7 @@ import { openEditorFileExternally } from './editor-external-file';
 import { DownloadSessionContext } from './project-file-download';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { DesktopLoadingSurface } from './RendererRecovery';
+import { EntryOnScreenContext } from './use-session-entry-trace';
 import { useMobileRemoteSurface } from './mobile-surface';
 import {
   WorkbenchSidePanel,
@@ -586,6 +588,12 @@ function renderPaneDockSurfaces(
   return surfaces;
 }
 
+/** An open view that a surface of the dock may cover: nothing in it is on screen then. */
+function CoverableView({ covered, children }: { covered: boolean; children: ReactNode }) {
+  const onScreen = useContext(EntryOnScreenContext) && !covered;
+  return <EntryOnScreenContext.Provider value={onScreen}>{children}</EntryOnScreenContext.Provider>;
+}
+
 /** The [diff | panel] row under the header: the paired diff column and the
  *  embedded right-side panel that hosts the views and the stacked surfaces. */
 function renderPaneDockMain(
@@ -639,11 +647,13 @@ function renderPaneDockMain(
         onWidthDrag={panelWidthDrag}
         widthRange={widthRange}
         resizable={widthResizable}
-        // A sub-agent's conversation under a surface is not shown, so it runs nothing until uncovered; the other views
-        // keep what they show under it (a Changes list's turn behind its stacked diff).
+        // A sub-agent's conversation under a surface is not shown, so it runs nothing until uncovered; Visualize stays
+        // open under it, and its pages count as unseen; the other views keep what they show (a Changes list's turn
+        // behind its stacked diff).
         renderView={(id, active, titleDragProps) => {
           if (!dockBodyMounted) return null;
-          return renderView(id, id === 'agent-session' ? active && !surfacesActive : active, titleDragProps);
+          const view = renderView(id, id === 'agent-session' ? active && !surfacesActive : active, titleDragProps);
+          return id === 'visualize' ? <CoverableView covered={surfacesActive}>{view}</CoverableView> : view;
         }}
         hiddenKey={dockBodyMounted ? 'body' : ''}
       />
@@ -838,6 +848,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     openNow
   );
   const dockExpanded = expanded && openNow && !mobileSheet;
+  useExpandedDock(dockExpanded);
   const hostStyle =
     expandedHostStyle(dockExpanded, expandedRect) ?? (bottom && openNow ? { height: dockHeight } : undefined);
   const heightDrag = useDockHeightDrag({

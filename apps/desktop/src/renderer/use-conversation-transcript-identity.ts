@@ -1,11 +1,11 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   nextDraftTranscriptNamespace,
   readTranscriptVirtualSnapshot,
   rememberTranscriptRowNamespace,
   transcriptRowNamespace,
 } from './transcript-virtual-cache';
-import { resetToolDisclosureScope } from './transcript-tool-ui';
+import { holdToolDisclosureScope, resetToolDisclosureScope } from './transcript-tool-ui';
 
 /** Render-time identity of the transcript timeline for one pane: the row
  *  namespace (stable across the pane's own draft -> session promotion), the
@@ -53,5 +53,6 @@ export function useConversationTranscriptIdentity({
     disclosureVisitKey.current = transcriptSessionKey;
     resetToolDisclosureScope(transcriptSessionKey);
   }
+  useEffect(() => holdToolDisclosureScope(transcriptSessionKey), [transcriptSessionKey]);
   return { transcriptIdentity, promotedOwnDraft, showTranscriptTimeline };
 }

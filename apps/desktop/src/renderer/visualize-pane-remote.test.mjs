@@ -1405,12 +1405,11 @@ test('a hidden kept remote live image revokes its blob URL when missing, does no
 
     const recoveredA = tabA({ revision: 1 });
     await show([recoveredA, tabB, tabC], 'rm-b');
-    assert.equal(loadsByTab.get('rm-a'), 2, 'recovering on a new revision fetches once');
-    assert.ok(document.querySelector('img[src="blob:test/rm-a-2"]'), 'recovered image renders');
-    assert.deepEqual(revoked, ['blob:test/rm-a-1'], 'recovered blob URL stays alive');
+    assert.equal(loadsByTab.get('rm-a'), 1, 'a new revision nobody sees is not fetched');
+    assert.deepEqual(revoked, ['blob:test/rm-a-1']);
 
     await show([recoveredA, tabB, tabC], 'rm-a');
-    assert.equal(loadsByTab.get('rm-a'), 2, 'switching to recovered tab reuses the loaded image');
+    assert.equal(loadsByTab.get('rm-a'), 2, 'switching to the recovered tab fetches it once');
     assert.ok(document.querySelector('[data-visualize-body][data-visualize-tab="rm-a"] img[src="blob:test/rm-a-2"]'));
     assert.equal(document.querySelector('[data-visualize-body] [role="status"]'), null);
   } finally {
