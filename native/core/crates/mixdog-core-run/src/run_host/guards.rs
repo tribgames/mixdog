@@ -1,19 +1,17 @@
 //! The host half of the todo/goal turn guards (Node `session/loop/no-tool-turn/todo-check.mjs`
-//! and `shared/background-wait.mjs`). The reminder logic is `mixdog_agent::todo::TodoGuards`;
-//! this supplies what it reads — the list and the Goal through the session actor's stores, the
-//! background work a turn waits on, and which calls count as work — and the turn-start step.
+//! and `shared/background-wait.mjs`). The logic is `mixdog_agent::todo::TodoGuards`; this
+//! supplies what it reads — the list and the Goal through the session actor's stores and the
+//! background work a turn waits on — and the turn-start step.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::flow::seams::RunningTask;
 use mixdog_agent::env::TurnGuards;
-use mixdog_agent::todo::{TodoGuards, TodoPhase, TodoStatus, TodoTask, TodoView};
-use mixdog_core_api::domain::provider::ToolCall;
+use mixdog_agent::todo::{TodoGuards, TodoView};
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
 use mixdog_tools::state::goal::GoalPort;
-use mixdog_tools::state::todo as store;
 use mixdog_tools::state::todo::{TodoList, TodoStore};
 
 /// The running background work of the process (`hasActiveBackgroundTasks`).
@@ -94,7 +92,7 @@ impl SessionGuards {
         self.guards.clone()
     }
 
-    /// `beginTodoTurn`: a turn starts; `genuine` (a real user prompt) opens a new reminder cycle.
+    /// `beginTodoTurn`: a turn starts; `genuine` (a real user prompt) opens a new cycle.
     /// A finished list stays on screen until the user moves on, then goes the way a finished Goal
     /// does; an active Goal keeps it for its audit.
     pub async fn begin_turn(&self, genuine: bool) {
@@ -104,17 +102,6 @@ impl SessionGuards {
 
 const TODO_START_TEXT: &str = "Apply the Plan rule to this brief now, before your first tool call. Do not mention this reminder.";
 
-fn todo_start_block() -> String {
-    format!("<system-reminder>\n{TODO_START_TEXT}\n</system-reminder>")
-}
-
-/// Whether the runtime itself put the start reminder on this user message: it sits in the message's runtime-owned
-/// reminder suffix (`meta.runtimeUserContext.suffix`, which the runtime writes and a retried message keeps), never in
-/// the words the user typed. A message stored without that suffix counts as not told.
-pub fn carries_todo_start(message: &JsonValue) -> bool {
-    message.pointer("/meta/runtimeUserContext/suffix").and_then(JsonValue::as_str).is_some_and(|suffix| suffix.contains(&todo_start_block()))
-}
-
 /// `todoStartReminder`: a delegated agent received a new brief with no open list — the hidden
 /// reminder trailing that prompt, once per prompt. `has_todo_tool` is whether its tools include
 /// the todo tool; `hidden_agent` whether its role is a hidden one.
@@ -122,7 +109,7 @@ pub fn todo_start_reminder(delegated: bool, hidden_agent: bool, has_todo_tool: b
     if !delegated || hidden_agent || !has_todo_tool || open_items > 0 {
         return None;
     }
-    Some(todo_start_block())
+    Some(format!("<system-reminder>\n{TODO_START_TEXT}\n</system-reminder>"))
 }
 
 const MCP_TOOL_PREFIX: &str = "mcp__plugin_mixdog_mixdog__";
@@ -142,18 +129,6 @@ pub fn is_git_mutation(name: &str, args: &JsonValue) -> bool {
         "worktree" => mixdog_tools::git::worktree_call_mutates(args),
         _ => false,
     }
-}
-
-fn is_agent_work(name: &str, args: &JsonValue) -> bool {
-    strip_mcp(name).eq_ignore_ascii_case("agent")
-        && mixdog_tools::orch::agent::resolve_agent_action(args).is_some_and(|a| a.eq_ignore_ascii_case("spawn") || a.eq_ignore_ascii_case("send"))
-}
-
-/// `_isMutationTool(name, args) || _isShellTool(name)`: the work a todo list tracks — file
-/// edits, command execution, managed-worktree changes and delegated agent work.
-pub fn is_mutating_call(name: &str, args: &JsonValue) -> bool {
-    let lowered = strip_mcp(name).to_lowercase();
-    lowered == "apply_patch" || lowered == "edit" || is_git_mutation(name, args) || is_shell_tool(name) || is_agent_work(name, args)
 }
 
 #[cfg(test)]
@@ -241,26 +216,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_completion_reminder_waits_out_a_background_job_across_the_users_next_prompts() {
+    async fn the_goal_audit_waits_out_a_background_job_across_the_users_next_prompts() {
         // A running shell job is waited on however many prompts the user sent since it started;
         // a detached one never is; a running agent always is.
-        let work = Work(vec![("s1", "shell", false)]);
-        let (g, _) = guards(list("pending"), None, work);
+        let closed = |work| guards(list("completed"), Some("active"), Work(work)).0;
+        let g = closed(vec![("s1", "shell", false)]);
         g.begin_turn(true).await;
         assert!(g.guards().completion_reminder(false).await.is_none());
         g.begin_turn(true).await;
         assert!(g.guards().completion_reminder(false).await.is_none(), "a question asked meanwhile does not end the wait");
-        let work = Work(vec![("s1", "shell", true)]);
-        let (g, _) = guards(list("pending"), None, work);
-        g.begin_turn(true).await;
-        let text = g.guards().completion_reminder(false).await.expect("a detached process is not awaited");
-        assert!(text.contains("1 open todo item(s)") && text.contains("(Reminder 1/3)"), "{text}");
-        let work = Work(vec![("s1", "agent", false)]);
-        let (g, _) = guards(list("pending"), None, work);
-        assert!(g.guards().completion_reminder(false).await.is_none());
-        let work = Work(vec![("other", "agent", false)]);
-        let (g, _) = guards(list("pending"), None, work);
-        assert!(g.guards().completion_reminder(false).await.is_some(), "another session's agent is not ours");
+        assert!(closed(vec![("s1", "shell", true)]).guards().completion_reminder(false).await.is_some(), "a detached process is not awaited");
+        assert!(closed(vec![("s1", "agent", false)]).guards().completion_reminder(false).await.is_none());
+        assert!(closed(vec![("other", "agent", false)]).guards().completion_reminder(false).await.is_some(), "another session's agent is not ours");
+    }
+
+    #[tokio::test]
+    async fn a_list_with_open_steps_asks_for_nothing_and_keeps_its_state() {
+        for status in ["pending", "in_progress"] {
+            for goal in [None, Some("active")] {
+                let (g, todos) = guards(list(status), goal, Work(vec![]));
+                g.begin_turn(true).await;
+                assert!(g.guards().completion_reminder(false).await.is_none(), "{status} {goal:?}");
+                assert_eq!(*todos.list.lock().unwrap(), list(status));
+            }
+        }
     }
 
     #[tokio::test]
@@ -273,19 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn a_message_is_told_only_by_the_runtimes_own_suffix() {
-        let reminder = todo_start_reminder(true, false, true, 0).unwrap();
-        let sent = json!({ "role": "user", "content": format!("brief\n\n{reminder}"), "meta": { "runtimeUserContext": { "prefix": "", "suffix": format!("\n\n{reminder}") } } });
-        assert!(carries_todo_start(&sent));
-        let quoted = json!({ "role": "user", "content": format!("what does this mean: {reminder}") });
-        assert!(!carries_todo_start(&quoted), "the user's own words never count");
-        let quoted_with_suffix =
-            json!({ "role": "user", "content": format!("{reminder}\n\nnote"), "meta": { "runtimeUserContext": { "prefix": "", "suffix": "\n\nnote" } } });
-        assert!(!carries_todo_start(&quoted_with_suffix));
-        assert!(!carries_todo_start(&json!({ "role": "user", "content": "brief" })), "a message stored before the fact existed");
-    }
-
-    #[test]
     fn the_start_reminder_only_trails_a_brief_of_an_agent_with_no_open_list() {
         assert!(todo_start_reminder(true, false, true, 0).unwrap().starts_with("<system-reminder>\nApply the Plan rule"));
         for (delegated, hidden, tool, open) in [(false, false, true, 0), (true, true, true, 0), (true, false, false, 0), (true, false, true, 2)] {
@@ -293,26 +259,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn agent_spawn_and_send_count_as_mutating_work() {
-        assert!(is_mutating_call("agent", &json!({ "action": "spawn", "agent": "worker", "prompt": "do it" })));
-        assert!(is_mutating_call("agent", &json!({ "action": "send", "tag": "w1", "message": "more" })));
-        assert!(is_mutating_call("agent", &json!({ "type": "spawn", "agent": "worker", "prompt": "do it" })));
-        assert!(is_mutating_call("agent", &json!({ "agent": "worker", "prompt": "do it" })));
-        assert!(is_mutating_call("mcp__plugin_mixdog_mixdog__agent", &json!({ "action": "spawn" })));
-        for non_mutating in ["status", "list", "read", "close", "cancel", "cleanup"] {
-            assert!(!is_mutating_call("agent", &json!({ "action": non_mutating })), "{non_mutating} should not count as mutating");
-            assert!(!is_mutating_call("agent", &json!({ "type": non_mutating })), "legacy {non_mutating} should not count as mutating");
-        }
-    }
-
     #[tokio::test]
-    async fn only_a_user_turn_clears_ask_user_wait_and_reminds_on_open_items() {
+    async fn only_a_user_turn_clears_ask_user_wait_and_lets_the_audit_come() {
         let thread = ThreadId::from("t-wait");
-        let todos = Arc::new(Todos::new(list("pending")));
-        let view = Arc::new(HostTodoView::new(thread.clone(), todos.clone(), Arc::new(Goal(None)), Arc::new(Work(vec![]))));
+        let todos = Arc::new(Todos::new(list("completed")));
+        let view = Arc::new(HostTodoView::new(thread.clone(), todos.clone(), Arc::new(Goal(Some("active"))), Arc::new(Work(vec![]))));
 
-        // Dismissed ask_user marks the thread as waiting on the user, silencing reminders for that turn.
+        // Dismissed ask_user marks the thread as waiting on the user, holding the audit back for that turn.
         todos.note_user_wait(&thread);
         let dismissed_turn = TodoGuards::new(view.clone(), false);
         assert!(dismissed_turn.completion_reminder(false).await.is_none());
@@ -325,24 +278,7 @@ mod tests {
         let next_turn = TodoGuards::new(view, false);
         next_turn.start_turn(true).await;
         assert!(!todos.user_waiting(&thread));
-        let reminder = next_turn.completion_reminder(false).await.expect("open-items reminder fires on the next turn");
-        assert!(reminder.contains("1 open todo item(s)"), "{reminder}");
-    }
-
-    #[tokio::test]
-    async fn advancing_the_list_rearms_a_reminder_but_repeating_it_does_not() {
-        let (session, todos) = guards(list("pending"), None, Work(vec![]));
-        let guards = session.guards();
-        assert!(guards.completion_reminder(false).await.is_some());
-        let call = ToolCall { id: "c".into(), name: "todo".into(), arguments: json!({"op": "set"}), native_type: None };
-        let result = mixdog_agent::message::AgentMessage::tool_text("c", "ok", mixdog_agent::message::ToolKind::Normal);
-        for changed in [false, true] {
-            if changed {
-                *todos.list.lock().unwrap() = list("in_progress");
-            }
-            guards.stale_reminder(std::slice::from_ref(&call), std::slice::from_ref(&result)).await;
-            assert_eq!(guards.completion_reminder(false).await.is_some(), changed);
-        }
+        assert!(next_turn.completion_reminder(false).await.is_some(), "the audit comes on the next turn");
     }
 
     #[async_trait]
@@ -350,7 +286,7 @@ mod tests {
         async fn read(&self, _: &ThreadId) -> TodoList {
             self.list.lock().unwrap().clone()
         }
-        async fn update(&self, _: &ThreadId, f: &mut store::TodoEdit<'_>) -> Result<(), String> {
+        async fn update(&self, _: &ThreadId, f: &mut mixdog_tools::state::todo::TodoEdit<'_>) -> Result<(), String> {
             let current = self.list.lock().unwrap().clone();
             let next = f(&current)?;
             *self.list.lock().unwrap() = next;
@@ -368,30 +304,10 @@ mod tests {
     }
 }
 
-fn phases_of(list: &TodoList) -> Vec<TodoPhase> {
-    list.phases
-        .iter()
-        .map(|phase| TodoPhase {
-            tasks: phase
-                .tasks
-                .iter()
-                .map(|task| TodoTask {
-                    content: task.content.clone(),
-                    status: match task.status {
-                        store::TodoStatus::Pending => TodoStatus::Pending,
-                        store::TodoStatus::InProgress => TodoStatus::InProgress,
-                        store::TodoStatus::Completed => TodoStatus::Completed,
-                        store::TodoStatus::Abandoned => TodoStatus::Abandoned,
-                    },
-                })
-                .collect(),
-        })
-        .collect()
-}
 #[async_trait]
 impl TodoView for HostTodoView {
-    async fn phases(&self) -> Vec<TodoPhase> {
-        phases_of(&self.todos.read(&self.thread).await)
+    async fn all_closed(&self) -> bool {
+        self.todos.read(&self.thread).await.all_closed()
     }
 
     async fn goal_active(&self) -> bool {
@@ -410,10 +326,6 @@ impl TodoView for HostTodoView {
 
     async fn user_waiting(&self) -> bool {
         self.todos.user_waiting(&self.thread)
-    }
-
-    fn is_mutation(&self, call: &ToolCall) -> bool {
-        is_mutating_call(&call.name, &call.arguments)
     }
 
     fn turn_started(&self) {

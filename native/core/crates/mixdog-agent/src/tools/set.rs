@@ -97,10 +97,6 @@ impl ToolSet {
         self
     }
 
-    pub fn is_agent(&self) -> bool {
-        self.agent
-    }
-
     /// A tool of the surface.
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.index.get(name).or_else(|| self.folded.get(&name.to_lowercase())).map(|i| &self.tools[*i])

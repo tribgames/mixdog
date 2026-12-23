@@ -70,9 +70,6 @@ impl TurnGuards for Guards {
     fn saved(&self) -> Option<serde_json::Value> {
         None
     }
-    async fn stale_reminder(&self, _: &[mixdog_core_api::domain::provider::ToolCall], _: &[mixdog_agent::message::AgentMessage]) -> Option<String> {
-        None
-    }
     async fn completion_reminder(&self, _turn_limited: bool) -> Option<String> {
         None
     }

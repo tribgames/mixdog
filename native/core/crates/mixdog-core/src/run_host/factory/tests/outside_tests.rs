@@ -74,8 +74,6 @@ struct Agent {
     mid_turn_compacted: Mutex<Vec<Result<Option<String>, String>>>,
     /// Per-round assistant texts deferred into `turn.report.pending_final`, matching ACP's `end_text_close`.
     defer_replies: Mutex<VecDeque<String>>,
-    /// Invoked when the second round runs (e.g. to clear a todo completion reminder).
-    on_round2: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// When true, returns `RunOutcome::Failed` after storing the deferred reply in `pending_final`.
     fail_after_defer: bool,
     /// Captures the turn's cancel token so a hook fixture can cancel the turn deterministically.
@@ -404,10 +402,6 @@ impl OutsideAgents for Agent {
         }
         let next_reply = lock(&self.defer_replies).pop_front();
         if let Some(text) = next_reply {
-            let on_round2 = if round >= 2 { lock(&self.on_round2).take() } else { None };
-            if let Some(callback) = on_round2 {
-                callback();
-            }
             let commit = mixdog_core_session::session::ItemCommit {
                 iid: new_item_id(),
                 role: Some("assistant".into()),
@@ -585,9 +579,6 @@ impl ProviderAdapter for OutFrom {
     }
 }
 
-/// The completion reminder `TodoGuards` builds for the first time a turn ends with the one open item "finish migration".
-const FINISH_MIGRATION_REMINDER: &str = "<system-reminder>\nYou ended the turn with 1 open todo item(s):\n- finish migration\nContinue them. Mark finished steps done; drop a step only if its requirement was withdrawn or is covered elsewhere; leave blocked steps open.\n(Reminder 1/3)\n</system-reminder>";
-
 /// `ConfigSeams` mirroring `run_seams::compact_settings_with` by populating `CompactSettings` from the session header.
 struct HeaderCompactConfig;
 
@@ -711,6 +702,12 @@ impl mixdog_core_api::domain::process::ProcessManager for ScriptedHookProcesses 
     fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
         Vec::new()
     }
+}
+
+/// A Stop hook that blocks the end of the next world's turn once; its config is [`write_stop_hook_config`]'s.
+fn block_one_stop() {
+    let block = r#"{"decision":"block","reason":"keep going"}"#.to_owned();
+    HOOK_PROCESSES.with(|slot| *slot.borrow_mut() = Some(Arc::new(ScriptedHookProcesses::new([block], None))));
 }
 
 #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup: Stop hooks configuration file.")]

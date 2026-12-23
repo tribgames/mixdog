@@ -92,36 +92,49 @@ async fn outside_turn_preloads_explicit_skills_records_applied_and_places_body()
     assert!(stored.contains("# Current Time"), "the stored input row keeps the turn's reminders: {stored}");
 }
 
-/// Outside-agent turns run the Todo completion audit (`guards.completion_reminder`) when unfinished todos remain at
-/// turn completion, injecting a continuation round until the agent finishes or the guard stops reminding.
+fn one_step(status: mixdog_tools::state::todo::TodoStatus) -> mixdog_tools::state::todo::TodoList {
+    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoTask};
+    let task = TodoTask { content: "finish migration".to_owned(), status, note: None };
+    TodoList { phases: vec![TodoPhase { name: "Work".to_owned(), tasks: vec![task] }], updated_at_ms: 1 }
+}
+
+/// An outside agent's turn that ends with open steps, the Lead's or a delegated agent's, runs one round and leaves the list
+/// as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_turn_runs_completion_reminder_on_incomplete_todos() {
-    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
+async fn outside_turn_with_open_steps_ends_in_one_round_and_keeps_the_list() {
+    use mixdog_tools::state::todo::TodoStatus;
 
-    let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
-    let agent = Arc::new(Agent { call: Some(call), ..Agent::default() });
-    let header = json!({ "provider": "outside", "model": "default", "tools": [{ "name": "list" }], "todoCheck": { "userWait": true } });
-    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
-    let pending = TodoList {
-        phases: vec![TodoPhase {
-            name: "Work".to_owned(),
-            tasks: vec![TodoTask { content: "finish migration".to_owned(), status: TodoStatus::Pending, note: None }],
-        }],
-        updated_at_ms: 1,
-    };
-    *lock(&world.rig.todos.0) = pending;
+    for owner in ["user", "agent"] {
+        let agent = Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["the report".to_owned()])), ..Agent::default() });
+        let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default", "owner": owner })).await;
+        *lock(&world.rig.todos.0) = one_step(TodoStatus::InProgress);
+        let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
+        start_turn(&id, &handle, "do the work").await;
+        settled_turns(&world, &id, &handle, 1, covered_before).await;
 
-    assert!(world.directory.queue_channel_notification(&id, "job complete".into()).await);
-    until(&world, &handle, "notification while awaiting approval", || !lock(&agent.turns).is_empty()).await;
-    assert_eq!(lock(&agent.turns).len(), 1, "a notification cannot end a user wait");
+        assert_eq!(lock(&agent.turns).len(), 1, "{owner}");
+        assert_eq!(*lock(&world.rig.todos.0), one_step(TodoStatus::InProgress), "{owner}");
+        let frames = world.rig.feeds.frames(id.as_str());
+        let replies = frames.iter().filter(|(_, method, params)| method == "item/completed" && params["item"]["text"] == "the report").count();
+        assert_eq!(replies, 1, "{owner}: the report is delivered once");
+    }
+}
 
+/// The Goal audit continues an outside agent's turn whose list is all closed while the Goal is active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_turn_is_continued_by_the_goal_audit_when_every_step_is_closed() {
+    use mixdog_core_goal::goal::hooks::GoalViewHooks;
+    use mixdog_tools::state::todo::TodoStatus;
+
+    let agent = Arc::new(Agent::default());
+    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    *lock(&world.rig.todos.0) = one_step(TodoStatus::Completed);
+    world.rig.goals.goal_control(&id, json!({ "action": "create", "objective": "Ship the feature" })).await.expect("create");
     start_turn(&id, &handle, "do the work").await;
-    until(&world, &handle, "completion reminder continuation", || lock(&agent.turns).len() >= 2).await;
-
-    assert_eq!(lock(&agent.turns).len(), 3, "listing files should not rearm the reminder");
-    assert!(lock(&agent.results).iter().all(|(_, failed)| !failed));
-    let reminder = prompt_text(&lock(&agent.turns)[2].1);
-    assert!(reminder.contains(FINISH_MIGRATION_REMINDER), "expected todo completion reminder: {reminder}");
+    let audited = || lock(&agent.turns).iter().any(|(_, input)| prompt_text(input).contains("Every todo item is closed but the Goal is still active."));
+    eventually_on_awaiting(|| "the Goal audit's round".to_owned(), &[&agent.handed, &world.rig.store.committed, handle.stepped()], || audited().then_some(()))
+        .await;
+    world.directory.shutdown().await;
 }
 
 /// Outside-agent turns attach matching `TailReminder` rules (such as `claude-opus-5-5` with non-English language) ONLY
@@ -225,10 +238,9 @@ async fn outside_turn_continuation_header_refresh_failure_propagates_error_witho
 /// round 2 runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_turn_continuation_round_computes_compaction_due_from_refreshed_header() {
-    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
-
     let agent = Arc::new(Agent { round1_header_usage: Some((256_000, 256_000)), ..Agent::default() });
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    block_one_stop();
     let world = turn_world_at(
         scripted(&[]),
         Arc::new(NoMcp),
@@ -245,13 +257,7 @@ async fn outside_turn_continuation_round_computes_compaction_due_from_refreshed_
     )
     .await;
     let (id, handle) = started_thread(&world, json!({ "provider": "outside", "model": "default" })).await;
-    *lock(&world.rig.todos.0) = TodoList {
-        phases: vec![TodoPhase {
-            name: "Work".to_owned(),
-            tasks: vec![TodoTask { content: "finish task".to_owned(), status: TodoStatus::Pending, note: None }],
-        }],
-        updated_at_ms: 1,
-    };
+    write_stop_hook_config(world.workspace.path());
 
     start_turn(&id, &handle, "do the work").await;
     until(&world, &handle, "continuation round with compaction due", || lock(&agent.turns).len() >= 2).await;
@@ -329,11 +335,10 @@ async fn outside_turn_mid_turn_compaction_compacts_live_context_and_clamps_stale
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_turn_marks_turn_final_only_when_outer_loop_ends() {
-    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
-
     let agent =
         Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["first round reply".to_owned(), "final round reply".to_owned()])), ..Agent::default() });
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    block_one_stop();
     let world = turn_world_at(
         scripted(&[]),
         Arc::new(NoMcp),
@@ -349,17 +354,7 @@ async fn outside_turn_marks_turn_final_only_when_outer_loop_ends() {
         None,
     )
     .await;
-    let todos = world.rig.todos.clone();
-    *lock(&agent.on_round2) = Some(Box::new(move || {
-        *lock(&todos.0) = TodoList::default();
-    }));
-    *lock(&world.rig.todos.0) = TodoList {
-        phases: vec![TodoPhase {
-            name: "Work".to_owned(),
-            tasks: vec![TodoTask { content: "finish task".to_owned(), status: TodoStatus::Pending, note: None }],
-        }],
-        updated_at_ms: 1,
-    };
+    write_stop_hook_config(world.workspace.path());
     let (id, handle) = started_thread(&world, json!({ "provider": "outside", "model": "default" })).await;
     let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
     start_turn(&id, &handle, "do the work").await;

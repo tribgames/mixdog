@@ -18,9 +18,6 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
         fn saved(&self) -> Option<serde_json::Value> {
             None
         }
-        async fn stale_reminder(&self, _: &[ToolCall], _: &[AgentMessage]) -> Option<String> {
-            None
-        }
         async fn completion_reminder(&self, turn_limited: bool) -> Option<String> {
             let mut seen = self.seen_turn_limited.lock().unwrap();
             let first = seen.is_empty();

@@ -125,6 +125,11 @@ impl Scripted {
         Arc::new(Self { stages, raises_requesting, ..Arc::into_inner(Self::new(script)).expect("one owner") })
     }
 
+    /// The provider `id`.
+    pub(super) fn named(id: &str, script: Vec<Attempt>) -> Arc<Self> {
+        Arc::new(Self { id: ProviderId::from(id), ..Arc::into_inner(Self::new(script)).expect("one owner") })
+    }
+
     pub(super) fn with_policy(script: Vec<Attempt>, policy: RetryPolicy) -> Arc<Self> {
         Arc::new(Self {
             stages: Default::default(),

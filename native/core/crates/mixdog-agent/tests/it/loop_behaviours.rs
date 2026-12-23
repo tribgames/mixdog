@@ -14,9 +14,6 @@ use mixdog_agent::text_only::MediaText;
 use mixdog_agent::text_only::TextOnlyModel;
 use mixdog_agent::text_only::assert_text_only_input;
 use mixdog_agent::todo::TodoGuards;
-use mixdog_agent::todo::TodoPhase;
-use mixdog_agent::todo::TodoStatus;
-use mixdog_agent::todo::TodoTask;
 use mixdog_agent::todo::TodoView;
 use mixdog_core_api::domain::cache_warm::cache_warm_request;
 use mixdog_core_api::domain::provider::ContentPart;
@@ -313,23 +310,19 @@ async fn an_executed_tool_batch_resets_the_continuation_budget() {
 // The todo report
 // ---------------------------------------------------------------------------
 
-/// A todo list the `todo` tool closes whole.
-struct List(Mutex<Vec<TodoPhase>>);
-
-impl List {
-    fn open(items: &[&str]) -> Arc<Self> {
-        let tasks = items.iter().map(|item| TodoTask { content: (*item).into(), status: TodoStatus::Pending }).collect();
-        Arc::new(Self(Mutex::new(vec![TodoPhase { tasks }])))
-    }
+/// Whether every step of the session's todo list is closed, and whether its Goal is active.
+struct List {
+    closed: bool,
+    goal: bool,
 }
 
 #[async_trait]
 impl TodoView for List {
-    async fn phases(&self) -> Vec<TodoPhase> {
-        self.0.lock().unwrap().clone()
+    async fn all_closed(&self) -> bool {
+        self.closed
     }
     async fn goal_active(&self) -> bool {
-        false
+        self.goal
     }
     async fn awaiting_background_work(&self) -> bool {
         false
@@ -337,39 +330,21 @@ impl TodoView for List {
     async fn user_waiting(&self) -> bool {
         false
     }
-    fn is_mutation(&self, call: &ToolCall) -> bool {
-        call.name == "edit"
-    }
     async fn genuine_prompt(&self) {}
 }
 
-struct CloseTodos(ToolSpec, Arc<List>);
-
-#[async_trait]
-impl Tool for CloseTodos {
-    fn spec(&self) -> &ToolSpec {
-        &self.0
-    }
-    async fn call(&self, _ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
-        for phase in self.1.0.lock().unwrap().iter_mut() {
-            phase.tasks.iter_mut().for_each(|task| task.status = TodoStatus::Completed);
-        }
-        Ok(ToolOutput { parts: vec![ToolPart::Text("closed".into())], ..ToolOutput::default() })
-    }
+/// A run the Goal audit continues once.
+async fn audited(h: &Harness, tools: Vec<Arc<dyn Tool>>) -> Run {
+    todo_run(h, List { closed: true, goal: true }, false, tools).await
 }
 
-async fn with_todos(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>) -> Run {
-    todo_run(h, list, tools, false).await
-}
-
-/// A delegated agent's run: its owner receives its last report.
-async fn with_agent_todos(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>) -> Run {
-    todo_run(h, list, tools, true).await
-}
-
-async fn todo_run(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>, agent: bool) -> Run {
-    let guards = TodoGuards::new(list.clone(), false).delegated(agent);
+async fn todo_run(h: &Harness, list: List, agent: bool, tools: Vec<Arc<dyn Tool>>) -> Run {
+    let guards = TodoGuards::new(Arc::new(list), false);
     guards.start_turn(true).await;
+    guarded_run(h, guards, agent, tools)
+}
+
+fn guarded_run(h: &Harness, guards: TodoGuards, agent: bool, tools: Vec<Arc<dyn Tool>>) -> Run {
     let mut env = h.run_env();
     env.guards = Arc::new(guards);
     let names = tools.iter().map(|t| t.spec().name.clone()).collect();
@@ -385,18 +360,34 @@ async fn todo_run(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>, agen
     )
 }
 
-fn todo_tool(list: &Arc<List>) -> Arc<dyn Tool> {
-    let mut spec = Echo::tool().spec().clone();
-    spec.name = "todo".into();
-    Arc::new(CloseTodos(spec, list.clone()))
+/// One response that asks for `count` changes.
+fn edits(round: usize, count: usize) -> Attempt {
+    let mut steps: Vec<Step> = (0..count).map(|n| call(&format!("e{round}-{n}"), "edit", json!({ "round": round, "n": n }))).collect();
+    steps.push(done(StopReason::ToolUse));
+    turn(steps)
+}
+
+/// The Lead or a delegated agent, on a Messages lane or another: the runtime says nothing of the list while the work goes
+/// on, and the answer ends the turn whatever the list holds.
+#[tokio::test]
+async fn a_turn_that_leaves_steps_open_is_told_nothing_and_reports_once() {
+    for (agent, lane, goal) in
+        [(false, "scripted", false), (false, "anthropic-oauth", false), (true, "scripted", false), (true, "anthropic-oauth", false), (false, "scripted", true)]
+    {
+        let mut h = Harness::new(Vec::new());
+        h.provider = Scripted::named(lane, vec![edits(1, 12), edits(2, 12), turn(vec![text("Status: done. Report."), done(StopReason::EndTurn)])]);
+        let output = finish(todo_run(&h, List { closed: false, goal }, agent, vec![Echo::named("edit")]).await).await;
+        let case = format!("agent={agent} {lane} goal={goal}");
+        assert_eq!(h.provider.requests().len(), 3, "{case}");
+        assert_eq!(report_of(&output), "Status: done. Report.", "{case}");
+        assert!(output.transcript.iter().all(|m| !m.text().contains("<system-reminder>")), "{case}: {:?}", dump(&output.transcript));
+    }
 }
 
 #[tokio::test]
-async fn a_todo_wait_ends_on_the_plain_approval_question_until_a_typed_steer() {
-    for (typed, sends) in [(None, 2), (Some(false), 3), (Some(true), 4)] {
-        let list = List::open(&["Migrate"]);
+async fn a_wait_on_the_user_ends_on_the_question_until_a_typed_steer() {
+    for (typed, sends) in [(None, 1), (Some(false), 2), (Some(true), 3)] {
         let h = Harness::new(vec![
-            turn(vec![call("c1", "todo", json!({"op":"view","waitForUser":true})), done(StopReason::ToolUse)]),
             turn(vec![text("진행해도 될까요?"), done(StopReason::EndTurn)]),
             turn(vec![text("Noted."), done(StopReason::EndTurn)]),
             turn(vec![text("Resuming."), done(StopReason::EndTurn)]),
@@ -405,7 +396,10 @@ async fn a_todo_wait_ends_on_the_plain_approval_question_until_a_typed_steer() {
             h.steer.push(DrainStage::Terminal, "update");
             h.steer.0.lock().unwrap()[0].2.transcript_meta = Some(json!({(mixdog_agent::message_row::TYPED): typed}));
         }
-        let output = finish(with_todos(&h, &list, vec![Echo::named("todo")]).await).await;
+        let guards = TodoGuards::new(Arc::new(List { closed: true, goal: true }), false);
+        guards.start_turn(true).await;
+        guards.note_user_wait();
+        let output = finish(guarded_run(&h, guards, false, Vec::new())).await;
         assert_eq!(h.provider.requests().len(), sends, "{typed:?}");
         if typed.is_none() {
             assert_eq!(report_of(&output), "진행해도 될까요?");
@@ -414,27 +408,27 @@ async fn a_todo_wait_ends_on_the_plain_approval_question_until_a_typed_steer() {
 }
 
 #[tokio::test]
-async fn a_read_after_a_todo_reminder_does_not_trigger_another_send() {
-    let list = List::open(&["Migrate"]);
+async fn the_goal_audit_goes_out_once_when_every_step_is_closed() {
     let h = Harness::new(vec![
         turn(vec![text("Checking."), done(StopReason::EndTurn)]),
         turn(vec![call("c1", "read", json!({})), done(StopReason::ToolUse)]),
         turn(vec![text("No changes."), done(StopReason::EndTurn)]),
         turn(vec![text("Repeated."), done(StopReason::EndTurn)]),
     ]);
-    finish(with_todos(&h, &list, vec![Echo::named("read")]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("read")]).await).await;
     assert_eq!(h.provider.requests().len(), 3);
+    let audits = output.transcript.iter().filter(|m| m.text().contains("Every todo item is closed but the Goal is still active.")).count();
+    assert_eq!(audits, 1);
 }
 
 #[tokio::test]
 async fn an_empty_end_after_only_todo_bookkeeping_delivers_the_kept_answer_as_the_report() {
-    let list = List::open(&["First", "Second"]);
     let h = Harness::new(vec![
         turn(vec![text("Credentials are missing."), done(StopReason::EndTurn)]),
         turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
         turn(vec![done(StopReason::EndTurn)]),
     ]);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo")]).await).await;
     assert_eq!(output.termination, None, "the answer already given is the reply");
     assert_eq!(output.response.report_content.as_deref().map(str::trim), Some("Credentials are missing."));
     assert_eq!(h.provider.requests().len(), 3, "no empty-turn nudge was sent");
@@ -442,90 +436,36 @@ async fn an_empty_end_after_only_todo_bookkeeping_delivers_the_kept_answer_as_th
 
 #[tokio::test]
 async fn a_report_followed_only_by_closing_its_todos_is_delivered_with_the_closing_text() {
-    let list = List::open(&["First", "Second"]);
     let h = Harness::new(vec![
         turn(vec![text("Status: done. Full report."), done(StopReason::EndTurn)]),
         turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
         turn(vec![text("Every step is closed; the report above is unchanged."), done(StopReason::EndTurn)]),
     ]);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo")]).await).await;
     assert_eq!(report_of(&output), "Status: done. Full report.\n\nEvery step is closed; the report above is unchanged.");
 }
 
 #[tokio::test]
-async fn a_report_after_closing_its_todos_replaces_the_report_the_reminder_cut_short() {
-    let list = List::open(&["First", "Second"]);
-    let h = Harness::new(vec![
-        turn(vec![text("Status: done. Full report."), done(StopReason::EndTurn)]),
-        turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("Status: done. Full report, todos settled."), done(StopReason::EndTurn)]),
-    ]);
-    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
-    assert_eq!(report_of(&output), "Status: done. Full report, todos settled.");
-}
-
-#[tokio::test]
-async fn an_empty_end_after_a_second_reminded_report_delivers_that_report_alone() {
-    let list = List::open(&["First"]);
-    let h = Harness::new(vec![
-        turn(vec![text("Status: partial. First report."), done(StopReason::EndTurn)]),
-        turn(vec![call("c1", "edit", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("Status: done. Second report."), done(StopReason::EndTurn)]),
-        turn(vec![call("c2", "todo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![done(StopReason::EndTurn)]),
-    ]);
-    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list), Echo::named("edit")]).await).await;
-    assert_eq!(h.provider.requests().len(), 5, "the edit permits a second reminder");
-    assert_eq!(report_of(&output).trim(), "Status: done. Second report.");
-}
-
-#[tokio::test]
-async fn an_agents_text_beside_its_todo_settle_is_left_out_of_the_report_that_replaces_the_reminded_one() {
-    let list = List::open(&["First"]);
-    let h = Harness::new(vec![
-        turn(vec![text("Status: done. Report A."), done(StopReason::EndTurn)]),
-        turn(vec![text("Closing todos."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("Status: done. Report B."), done(StopReason::EndTurn)]),
-    ]);
-    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
-    assert_eq!(report_of(&output), "Status: done. Report B.");
-}
-
-#[tokio::test]
-async fn an_agents_text_beside_its_todo_settle_follows_the_reminded_report_that_stands() {
-    let list = List::open(&["First"]);
-    let h = Harness::new(vec![
-        turn(vec![text("Status: done. Report A."), done(StopReason::EndTurn)]),
-        turn(vec![text("Closing todos."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![done(StopReason::EndTurn)]),
-    ]);
-    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
-    assert_eq!(report_of(&output).trim(), "Status: done. Report A.\n\nClosing todos.");
-}
-
-#[tokio::test]
 async fn an_answer_another_tool_call_went_past_is_replaced_by_the_next_answer() {
-    let list = List::open(&["First"]);
     let h = Harness::new(vec![
         turn(vec![text("Status: done. Full report."), done(StopReason::EndTurn)]),
         turn(vec![text("Closing up."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
         turn(vec![call("c2", "echo", json!({})), done(StopReason::ToolUse)]),
         turn(vec![text("Status: done. Rechecked."), done(StopReason::EndTurn)]),
     ]);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list), Echo::tool()]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo"), Echo::tool()]).await).await;
     assert_eq!(report_of(&output), "Status: done. Rechecked.");
 }
 
 #[tokio::test]
 async fn input_after_a_report_and_its_todo_calls_is_answered_without_the_report() {
-    let list = List::open(&["First"]);
     let h = Harness::new(vec![
         turn(vec![text("Status: done. Full report."), done(StopReason::EndTurn)]),
         turn(vec![text("Closing up."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
         turn(vec![text("B is fine too."), done(StopReason::EndTurn)]),
     ]);
     h.steer.push(DrainStage::PreSend, "Also check B.");
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo")]).await).await;
     assert_eq!(report_of(&output), "B is fine too.");
 }
 
@@ -535,17 +475,15 @@ fn report_of(output: &RunOutput) -> &str {
 
 #[tokio::test]
 async fn a_runtime_notice_does_not_displace_the_answer_the_reminder_cut_short() {
-    let list = List::open(&["First"]);
     let mut script = vec![turn(vec![text("The answer."), done(StopReason::EndTurn)]), turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)])];
     script.extend((0..4).map(|_| cut("")));
     let h = Harness::new(script);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo")]).await).await;
     assert_eq!(report_of(&output), format!("The answer.\n\n{EXHAUSTED}"));
 }
 
 #[tokio::test]
 async fn text_from_an_earlier_recovery_attempt_follows_the_answer_only_todo_calls_followed() {
-    let list = List::open(&["First"]);
     let mut script = vec![
         turn(vec![text("The answer."), done(StopReason::EndTurn)]),
         turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
@@ -553,26 +491,24 @@ async fn text_from_an_earlier_recovery_attempt_follows_the_answer_only_todo_call
     ];
     script.extend((0..3).map(|_| cut("")));
     let h = Harness::new(script);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo")]).await).await;
     assert_eq!(report_of(&output), format!("The answer.\n\nAgain, the \n\n{EXHAUSTED}"));
 }
 
 #[tokio::test]
 async fn every_segment_of_an_answer_only_todo_calls_followed_is_kept() {
-    let list = List::open(&["First"]);
     let h = Harness::new(vec![
         cut("part one "),
         turn(vec![text("part two"), done(StopReason::EndTurn)]),
         turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
         turn(vec![text("Final."), done(StopReason::EndTurn)]),
     ]);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo")]).await).await;
     assert_eq!(report_of(&output), "part one part two\n\nFinal.");
 }
 
 #[tokio::test]
 async fn the_report_of_a_failed_turn_keeps_its_answers_in_order() {
-    let list = List::open(&["First"]);
     let mut h = Harness::new(vec![
         turn(vec![text("A"), done(StopReason::EndTurn)]),
         turn(vec![text("    B"), done(StopReason::EndTurn)]),
@@ -580,18 +516,17 @@ async fn the_report_of_a_failed_turn_keeps_its_answers_in_order() {
         rejection(ErrorKind::Auth, None),
     ]);
     h.hooks = Some(Arc::new(StopHook::new(1, "again")));
-    let failure = with_todos(&h, &list, vec![todo_tool(&list), Echo::tool()]).await.run().await.expect_err("the request fails");
+    let failure = audited(&h, vec![Echo::named("todo"), Echo::tool()]).await.run().await.expect_err("the request fails");
     assert_eq!(failure.carried_report, "A\n\n    B", "an indented block keeps its indentation");
 }
 
 #[tokio::test]
 async fn an_empty_end_after_new_work_is_still_an_empty_turn() {
-    let list = List::open(&["First"]);
     let mut script =
         vec![turn(vec![text("Credentials are missing."), done(StopReason::EndTurn)]), turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)])];
     script.extend((0..4).map(|_| turn(vec![done(StopReason::EndTurn)])));
     let h = Harness::new(script);
-    let output = finish(with_todos(&h, &list, vec![todo_tool(&list), Echo::tool()]).await).await;
+    let output = finish(audited(&h, vec![Echo::named("todo"), Echo::tool()]).await).await;
     assert_eq!(output.termination, Some(mixdog_agent::response::Termination::Empty));
 }
 

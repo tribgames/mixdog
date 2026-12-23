@@ -106,7 +106,7 @@ mod tests {
                 "init over unfinished steps",
                 two.clone(),
                 json!({ "op": "init", "items": ["Z"] }),
-                Err("todo: init would erase unfinished items (\"A\", \"B\"); done or drop each first, or append to add asks"),
+                Err("todo: init would erase unfinished items (\"A\", \"B\"); set the whole new list, with those still going on"),
             ),
             ("init over nothing", Value::Null, json!({ "op": "init", "items": ["Z"] }), Ok("0/1\nTasks\n  1. [>] Z")),
             ("append", two.clone(), json!({ "op": "append", "items": ["C"] }), Ok("0/3 · append: C · next: 1. A")),

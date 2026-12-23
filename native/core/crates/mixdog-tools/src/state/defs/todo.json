@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "Session step list (Lead and agents keep their own). set replaces list; init refuses over unfinished work; advance closes active and starts next pending; done closes active (or listed), starting next if none active; drop abandons; rm removes.",
+  "description": "Your own steps for the current request, at most 12. set replaces the list for a new request; init refuses over unfinished work; advance closes active and starts next; done closes active or listed; drop abandons; rm removes.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,
@@ -26,10 +26,6 @@
           "rm",
           "view"
         ]
-      },
-      "waitForUser": {
-        "type": "boolean",
-        "description": "Set true on the last update/view before ending on a blocking chat question; leaves steps open until user replies."
       },
       "items": {
         "type": "array",
@@ -62,7 +58,7 @@
           ]
         },
         "minItems": 1,
-        "maxItems": 50,
+        "maxItems": 12,
         "description": "set/init/append steps."
       },
       "done": {
@@ -143,7 +139,7 @@
                 ]
               },
               "minItems": 1,
-              "maxItems": 50
+              "maxItems": 12
             }
           },
           "required": [

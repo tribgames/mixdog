@@ -401,9 +401,8 @@ async fn manual_compaction_on_outside_route_consumes_intent_and_later_settings_e
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_compaction_guard_trips_on_no_progress_without_suppressing_reminders_or_stop_hooks() {
+async fn outside_compaction_guard_trips_on_no_progress_without_suppressing_stop_hooks() {
     use mixdog_agent::limits::{COMPACTION_LIMIT_MODEL_NOTICE, DEFAULT_MAX_NO_PROGRESS_COMPACTIONS};
-    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
 
     #[derive(Default)]
     struct TrippingOutsideAgent {
@@ -459,25 +458,19 @@ async fn outside_compaction_guard_trips_on_no_progress_without_suppressing_remin
     let agent = Arc::new(TrippingOutsideAgent::default());
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
     HOOK_PROCESSES.with(|slot| {
-        *slot.borrow_mut() = Some(Arc::new(ScriptedHookProcesses::new([r#"{"decision":"block","reason":"keep going"}"#.to_owned(), "{}".to_owned()], None)));
+        let block = r#"{"decision":"block","reason":"keep going"}"#.to_owned();
+        *slot.borrow_mut() = Some(Arc::new(ScriptedHookProcesses::new([block.clone(), block, "{}".to_owned()], None)));
     });
     let world = turn_world_full(scripted(&[]), Arc::new(NoMcp), Vec::new(), false, None, None, Arc::new(MockFileService::default()), false).await;
     let (id, handle) = started_thread(&world, json!({ "provider": "outside", "model": "default" })).await;
     write_stop_hook_config(world.workspace.path());
-    *lock(&world.rig.todos.0) = TodoList {
-        phases: vec![TodoPhase {
-            name: "Work".to_owned(),
-            tasks: vec![TodoTask { content: "finish migration".to_owned(), status: TodoStatus::Pending, note: None }],
-        }],
-        updated_at_ms: 1,
-    };
 
     let covered_before = handle.header_snapshot().get("turnCoverage").cloned();
     start_turn(&id, &handle, "go").await;
     settled_turns(&world, &id, &handle, 1, covered_before).await;
 
     let turns = lock(&agent.turns);
-    assert!(turns.len() >= 3, "tripped guard must not suppress completion reminder or Stop hook: {turns:?}");
+    assert!(turns.len() >= 3, "tripped guard must not suppress the Stop hook: {turns:?}");
     assert!(!prompt_text(&turns[0]).contains(COMPACTION_LIMIT_MODEL_NOTICE), "must not inject model notice before guard trips: {:?}", turns[0]);
     assert_eq!(
         prompt_text(&turns[1]).matches(COMPACTION_LIMIT_MODEL_NOTICE).count(),
@@ -488,7 +481,6 @@ async fn outside_compaction_guard_trips_on_no_progress_without_suppressing_remin
     for (idx, turn) in turns.iter().enumerate().skip(2) {
         assert!(!prompt_text(turn).contains(COMPACTION_LIMIT_MODEL_NOTICE), "outside round {idx} must not repeat the advisory model notice: {turn:?}");
     }
-    assert!(turns.iter().skip(1).any(|t| prompt_text(t).contains(FINISH_MIGRATION_REMINDER)), "expected todo completion reminder round: {turns:?}");
     assert!(turns.iter().skip(1).any(|t| prompt_text(t).contains("keep going")), "expected Stop hook Continue round: {turns:?}");
     assert!(lock(&agent.observed_stopped).iter().all(|stopped| *stopped), "tripped state must persist across outer continuation rounds");
     let frames = world.rig.feeds.frames(id.as_str());

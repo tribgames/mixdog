@@ -1039,7 +1039,6 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             config: None,
             clock: &clock,
             blobs: &blobs,
-            guards: &guards,
             rebound,
             rebind_owed,
         })

@@ -556,6 +556,9 @@ pub struct CallOptions {
     pub defer_edit_syntax_check: bool,
     /// The call is the user's own explicit skill selection, not the model's: `Skill` then loads a skill reserved for the user.
     pub user_invoked: bool,
+    /// The call mirrors an outside agent's own plan, not a step list a model wrote for `todo`: the tool's limit on a model's
+    /// list does not apply.
+    pub mirrored_plan: bool,
     /// The model response the call came in, numbered by the agent's loop in increasing order across the process: `read`
     /// notes it with the rows its answer delivers, and `edit` takes line numbers without `view` only from a read that an
     /// earlier response delivered. `None`, a caller that does not number responses, gets no such edit.

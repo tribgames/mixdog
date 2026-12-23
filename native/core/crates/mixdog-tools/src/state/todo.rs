@@ -23,16 +23,13 @@ use crate::orch::util::text;
 
 pub const TODO_OPS: [&str; 9] = ["set", "init", "advance", "done", "start", "drop", "append", "rm", "view"];
 
-pub fn todo_waits_for_user(args: &Value) -> bool {
-    args.get("waitForUser").and_then(Value::as_bool) == Some(true)
-}
-
-/// A view that sets the turn's wait cannot be served from a cached result.
 pub fn todo_call_mutates(args: &Value) -> bool {
-    todo_waits_for_user(args) || arg_line(args, "op").to_lowercase() != "view"
+    arg_line(args, "op").to_lowercase() != "view"
 }
-/// A plan of more steps than this is a backlog, not the steps of one request.
-pub const MAX_TODO_ITEMS: usize = 50;
+/// A plan of more steps than this is a backlog, not the steps of one request. A list stored with more keeps them.
+pub const MAX_TODO_ITEMS: usize = 12;
+/// An outside agent's own plan is not written for Mixdog's `todo` tool: its mirror takes this many steps.
+pub const MAX_MIRRORED_ITEMS: usize = 50;
 pub const MAX_TODO_TEXT_LENGTH: usize = 200;
 pub const MAX_TODO_NOTE_LENGTH: usize = 200;
 const DEFAULT_TODO_PHASE: &str = "Tasks";
@@ -346,16 +343,21 @@ fn plan_source(args: &Value) -> Result<Vec<(String, &Vec<Value>)>, String> {
     })
 }
 
+fn refuse_over_limit(total: usize, limit: usize) -> Result<(), String> {
+    if total > limit {
+        return Err(format!("todo: at most {limit} steps (got {total}); keep only this request's steps and join small ones"));
+    }
+    Ok(())
+}
+
 /// `set` (and its `init` spelling): the whole plan in order, replacing the list there was. The steps come as `items`
 /// (under `phase`, default `Tasks`) or as named `phases` of `items`; an item is a wording or an object of `content` and
 /// `status`. `done` says how many of its leading steps are already finished (a step's own status wins), for a plan
 /// set again part-way through.
-fn set_list(args: &Value, now_ms: i64) -> Result<TodoList, String> {
+fn set_list(args: &Value, now_ms: i64, limit: usize) -> Result<TodoList, String> {
     let source = plan_source(args)?;
     let total: usize = source.iter().map(|(_, items)| items.len()).sum();
-    if total > MAX_TODO_ITEMS {
-        return Err(format!("todo: at most {MAX_TODO_ITEMS} steps"));
-    }
+    refuse_over_limit(total, limit)?;
     let finished = match args.get("done") {
         None | Some(Value::Null) => 0,
         Some(count) => count
@@ -387,7 +389,7 @@ fn set_list(args: &Value, now_ms: i64) -> Result<TodoList, String> {
 }
 
 /// `append`: new steps at the end of the phase `phase` names (default the last one; a new name adds a phase).
-fn append_steps(list: &mut TodoList, args: &Value) -> Result<String, String> {
+fn append_steps(list: &mut TodoList, args: &Value, limit: usize) -> Result<String, String> {
     let items: Vec<Value> = match (args.get("items"), args.get("item")) {
         (Some(Value::Array(items)), _) if !items.is_empty() => items.clone(),
         (None | Some(Value::Null), Some(Value::Array(items))) if !items.is_empty() => items.clone(),
@@ -401,6 +403,7 @@ fn append_steps(list: &mut TodoList, args: &Value) -> Result<String, String> {
             return Err(format!("todo: append requires items (got keys [{}]); send items: [\"step\", ...]", extra.join(", ")));
         }
     };
+    refuse_over_limit(list.tasks().count() + items.len(), limit)?;
     let mut existing: HashSet<String> = list.tasks().map(|task| task.content.clone()).collect();
     let mut added = Vec::with_capacity(items.len());
     let mut tasks = Vec::with_capacity(items.len());
@@ -415,9 +418,6 @@ fn append_steps(list: &mut TodoList, args: &Value) -> Result<String, String> {
             task.status = status;
         }
         tasks.push(task);
-    }
-    if existing.len() > MAX_TODO_ITEMS {
-        return Err(format!("todo: at most {MAX_TODO_ITEMS} steps"));
     }
     let named = arg_line(args, "phase");
     let name = if !named.is_empty() { named } else { list.phases.last().map_or_else(|| DEFAULT_TODO_PHASE.to_owned(), |phase| phase.name.clone()) };
@@ -590,7 +590,7 @@ fn refuse_erasing_init(current: &TodoList) -> Result<(), String> {
     if unfinished.is_empty() {
         return Ok(());
     }
-    Err(format!("todo: init would erase unfinished items ({}); done or drop each first, or append to add asks", quoted_wordings(&unfinished)))
+    Err(format!("todo: init would erase unfinished items ({}); set the whole new list, with those still going on", quoted_wordings(&unfinished)))
 }
 
 /// Removes the step at flat position `at` and returns its wording.
@@ -609,6 +609,10 @@ fn remove_step(list: &mut TodoList, at: usize) -> Result<String, String> {
 
 /// Runs one `todo` call against the owner's list. Pure: the caller commits the result.
 pub fn run(current: &TodoList, args: &Value, now_ms: i64) -> Result<TodoRun, String> {
+    run_within(current, args, now_ms, MAX_TODO_ITEMS)
+}
+
+fn run_within(current: &TodoList, args: &Value, now_ms: i64, limit: usize) -> Result<TodoRun, String> {
     let op = arg_line(args, "op").to_lowercase();
     if !TODO_OPS.contains(&op.as_str()) {
         return Err(format!("todo: op must be one of {}", TODO_OPS.join(", ")));
@@ -620,7 +624,7 @@ pub fn run(current: &TodoList, args: &Value, now_ms: i64) -> Result<TodoRun, Str
         refuse_erasing_init(current)?;
     }
     if op == "set" || op == "init" {
-        let list = set_list(args, now_ms)?;
+        let list = set_list(args, now_ms, limit)?;
         let reply = list.render();
         return Ok(TodoRun::Commit { list, reply });
     }
@@ -638,7 +642,7 @@ pub fn run(current: &TodoList, args: &Value, now_ms: i64) -> Result<TodoRun, Str
             None => return Err(ALL_CLOSED.to_owned()),
         },
         "done" => done_steps(&mut list, args, &note)?,
-        "append" => append_steps(&mut list, args)?,
+        "append" => append_steps(&mut list, args, limit)?,
         "rm" => {
             let at = step_index(&list, args)?;
             remove_step(&mut list, at)?
@@ -748,11 +752,12 @@ impl Tool for TodoTool {
             return text(self.store.read(&ctx.thread_id).await.render());
         }
         let at = now_ms();
+        let limit = if ctx.options.mirrored_plan { MAX_MIRRORED_ITEMS } else { MAX_TODO_ITEMS };
         let mut reply = String::new();
         let mut run_error = None;
         let result = self
             .store
-            .update(&ctx.thread_id, &mut |list| match run(list, &args, at) {
+            .update(&ctx.thread_id, &mut |list| match run_within(list, &args, at, limit) {
                 Ok(TodoRun::Commit { list, reply: r }) => {
                     reply = r;
                     Ok(list)
@@ -867,7 +872,10 @@ Tasks
         assert_eq!(run(&TodoList::default(), &json!({"op":"set"}), 1).unwrap_err(), "todo: set requires items or phases");
         assert_eq!(run(&TodoList::default(), &json!({"op":"set","items":["A","A"]}), 1).unwrap_err(), "todo: duplicate step \"A\"");
         let many: Vec<String> = (0..=MAX_TODO_ITEMS).map(|n| format!("step {n}")).collect();
-        assert_eq!(run(&TodoList::default(), &json!({"op":"set","items":many}), 1).unwrap_err(), "todo: at most 50 steps");
+        assert_eq!(
+            run(&TodoList::default(), &json!({"op":"set","items":many}), 1).unwrap_err(),
+            "todo: at most 12 steps (got 13); keep only this request's steps and join small ones"
+        );
         let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A"]}));
         assert_eq!(run(&list, &json!({"op":"done","index":2}), 1).unwrap_err(), "todo: index is a step number from 1 to 1");
         assert_eq!(run(&list, &json!({"op":"rm"}), 1).unwrap_err(), "todo: index is a step number from 1 to 1");
@@ -892,7 +900,7 @@ Tasks
         assert_eq!(reply, "2/3 · done: c · next: 2. b");
     }
 
-    /// Node's `init`, `append`, `rm` and item wordings, and its 50-item limit.
+    /// Node's `init`, `append`, `rm` and item wordings.
     #[test]
     fn init_append_and_rm_work_as_node_does() {
         let (list, reply) = commit(&TodoList::default(), json!({"op":"init","phases":[{"name":"Build","items":["A","B"]},{"name":"Ship","items":["C"]}]}));
@@ -924,8 +932,61 @@ Ship
         assert_eq!(run(&list, &json!({"op":"start","item":"Z"}), 1).unwrap_err(), "todo: no step \"Z\"; view the list for exact wordings");
         let (list, _) = commit(&TodoList::default(), json!({"op":"init","items":["X"],"phase":"One"}));
         assert_eq!(list.phases[0].name, "One");
-        let fifty: Vec<String> = (0..MAX_TODO_ITEMS).map(|n| format!("s{n}")).collect();
-        assert!(run(&TodoList::default(), &json!({"op":"set","items":fifty}), 1).is_ok());
+    }
+
+    fn steps(from: usize, count: usize) -> Vec<String> {
+        (from..from + count).map(|n| format!("s{n}")).collect()
+    }
+
+    #[test]
+    fn the_step_limit_counts_every_phase_and_what_an_append_adds_to() {
+        let refusal = |total: usize| format!("todo: at most 12 steps (got {total}); keep only this request's steps and join small ones");
+        let phased = |second: usize| json!([{"name":"One","items":steps(0, 7)},{"name":"Two","items":steps(7, second)}]);
+        for op in ["set", "init"] {
+            assert!(run(&TodoList::default(), &json!({"op":op,"items":steps(0, 12)}), 1).is_ok(), "{op}");
+            assert!(run(&TodoList::default(), &json!({"op":op,"phases":phased(5)}), 1).is_ok(), "{op}");
+            assert_eq!(run(&TodoList::default(), &json!({"op":op,"phases":phased(6)}), 1).unwrap_err(), refusal(13), "{op}");
+        }
+        let (list, _) = commit(&TodoList::default(), json!({"op":"set","phases":phased(4)}));
+        assert_eq!(run(&list, &json!({"op":"append","phase":"Three","items":steps(11, 2)}), 1).unwrap_err(), refusal(13));
+        let (list, _) = commit(&list, json!({"op":"append","phase":"Three","items":steps(11, 1)}));
+        let (closed, _) = commit(&list, json!({"op":"done","index":[1,2]}));
+        assert_eq!(run(&closed, &json!({"op":"append","item":"one more"}), 1).unwrap_err(), refusal(13), "closed steps count");
+    }
+
+    #[test]
+    fn a_stored_list_over_the_limit_is_kept_whole_and_worked_off() {
+        let stored = json!({ "phases": [
+            { "name": "One", "tasks": steps(0, 20).iter().map(|s| json!({ "content": s, "status": "pending" })).collect::<Vec<_>>() },
+            { "name": "Two", "tasks": steps(20, 10).iter().map(|s| json!({ "content": s, "status": "pending" })).collect::<Vec<_>>() },
+        ], "updated_at_ms": 1 });
+        let list: TodoList = serde_json::from_value(stored).expect("a stored list");
+        let Ok(TodoRun::View(shown)) = run(&list, &json!({"op":"view"}), 1) else { panic!("view") };
+        assert!(shown.starts_with("0/30\n") && shown.ends_with("\n  30. [ ] s29"), "{shown}");
+        for (args, count, reply) in [
+            (json!({"op":"start","index":30}), 30, "0/30 · start: s29 · next: 30. s29"),
+            (json!({"op":"done","index":[1,2]}), 30, "2/30 · done: s0, s1 · next: 3. s2"),
+            (json!({"op":"drop","index":25}), 30, "0/29 · drop: s24 · next: 1. s0"),
+            (json!({"op":"rm","item":"s29"}), 29, "0/29 · rm: s29 · next: 1. s0"),
+        ] {
+            let (next, got) = commit(&list, args);
+            assert_eq!((next.tasks().count(), got.as_str()), (count, reply));
+        }
+        let (begun, _) = commit(&list, json!({"op":"start","index":1}));
+        let (next, reply) = commit(&begun, json!({"op":"advance"}));
+        assert_eq!((next.tasks().count(), reply.as_str()), (30, "1/30 · advance: s0 · next: 2. s1"));
+        assert!(run(&list, &json!({"op":"append","item":"more"}), 1).unwrap_err().contains("at most 12 steps (got 31)"));
+    }
+
+    /// A session begun when the tool still had `waitForUser` may go on sending it.
+    #[test]
+    fn a_call_that_still_sends_wait_for_user_runs_as_without_it() {
+        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A","B"],"waitForUser":true}));
+        let (list, reply) = commit(&list, json!({"op":"advance","waitForUser":true}));
+        assert_eq!(reply, "1/2 · advance: A · next: 2. B");
+        let view = json!({"op":"view","waitForUser":true});
+        assert_eq!(run(&list, &view, 1), Ok(TodoRun::View(list.render())));
+        assert!(!todo_call_mutates(&view));
     }
 
     /// `init` over unfinished work is refused (Node's `executeTodoTool`); `set` replaces the plan, and a closed list
@@ -935,7 +996,7 @@ Ship
         let (list, _) = commit(&TodoList::default(), json!({"op":"init","items":["A","B"]}));
         assert_eq!(
             run(&list, &json!({"op":"init","items":["C"]}), 1).unwrap_err(),
-            "todo: init would erase unfinished items (\"A\", \"B\"); done or drop each first, or append to add asks"
+            "todo: init would erase unfinished items (\"A\", \"B\"); set the whole new list, with those still going on"
         );
         let (replaced, _) = commit(&list, json!({"op":"set","items":["C"]}));
         assert_eq!(replaced.render(), "0/1\nTasks\n  1. [>] C");

@@ -26,7 +26,6 @@ pub(super) struct Carry<'a> {
     pub(super) config: Option<&'a RunConfig>,
     pub(super) clock: &'a Arc<dyn Clock>,
     pub(super) blobs: &'a Arc<dyn mixdog_agent::compact::blob_reads::BlobReads>,
-    pub(super) guards: &'a Arc<dyn TurnGuards>,
     /// The stored rows were rebound to a changed prefix and are written with the input.
     pub(super) rebound: bool,
     pub(super) rebind_owed: bool,
@@ -68,7 +67,6 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
         config,
         clock,
         blobs,
-        guards,
         rebound,
         rebind_owed,
     } = carry;
@@ -136,11 +134,6 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
     };
     if let Some(config) = config {
         stamp_outgoing_effort(&mut carried, config);
-    }
-    // Told means sent: the one point where the start reminder is on the outgoing message, built now or retained from the
-    // failed attempt. A retained message stored without it (an older build) leaves the ten-call reminder to fire.
-    if mixdog_core_run::run_host::guards::carries_todo_start(&carried) {
-        guards.note_creation_told();
     }
     if rebound {
         let mut sent = rejoined(stored_ids, prior);

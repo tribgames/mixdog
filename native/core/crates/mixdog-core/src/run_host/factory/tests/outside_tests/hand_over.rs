@@ -551,12 +551,12 @@ async fn stopping_acp_fallback_after_earlier_hop_and_tool_round_does_not_rewind_
 }
 
 /// Mid-turn hand-over reuses the turn's existing `TodoGuards` instead of calling `start_turn` a second time, preserving
-/// both `todoCheck` mutation counts and any todo list finished during the loop half.
+/// both `todoCheck` prompt count and any todo list finished during the loop half.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mid_turn_hand_over_preserves_todo_guards_and_finished_todo_list() {
     use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoStore, TodoTask};
 
-    // Part 1: mutation count recorded during the loop half survives hand-over into saved `todoCheck`.
+    // Part 1: the prompt is counted once, in the loop half.
     let agent = Arc::new(Agent::default());
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
     let edit_round = vec![
@@ -590,7 +590,7 @@ async fn mid_turn_hand_over_preserves_todo_guards_and_finished_todo_list() {
         started_thread(&world, json!({ "provider": "primary", "model": "m1", "agent": "lead", "tools": [{ "name": "list" }, { "name": "edit" }] })).await;
     start_turn(&id, &handle, "edit then hand over").await;
     until(&world, &handle, "the agent's turn", || !lock(&agent.turns).is_empty()).await;
-    assert_eq!(handle.live_header().header()["todoCheck"]["staleMutations"], json!(1), "{:?}", handle.live_header().header()["todoCheck"]);
+    assert_eq!(handle.live_header().header()["todoCheck"]["promptsSinceTodo"], json!(1), "{:?}", handle.live_header().header()["todoCheck"]);
 
     // Part 2: a todo list finished during the loop half is not cleared by a second `start_turn(true)` on hand-over.
     struct FinishTodo(ToolSpec, Arc<std::sync::OnceLock<Arc<mixdog_core_session::session::testing::TestTodos>>>);

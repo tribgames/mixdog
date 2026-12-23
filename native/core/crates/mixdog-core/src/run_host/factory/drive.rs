@@ -1202,7 +1202,6 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
             config: Some(&config),
             clock: &clock,
             blobs: &blobs,
-            guards: &guards,
             rebound,
             rebind_owed,
         })

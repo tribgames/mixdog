@@ -477,7 +477,13 @@ impl HandedCalls {
         ignore_user_input_wake: bool,
         background: Option<CallBackground>,
     ) -> Handed {
-        self.calls_by(std::slice::from_ref(&call), answer_by, space, ignore_user_input_wake, background).await.pop().expect("an outcome for every call")
+        self.calls_by(std::slice::from_ref(&call), answer_by, space, ignore_user_input_wake, background, false).await.pop().expect("an outcome for every call")
+    }
+
+    /// Writes an outside agent's own plan into the session's step list by `call`, the `todo` call Mixdog makes of it
+    /// ([`mixdog_core_api::domain::tool::CallOptions::mirrored_plan`]).
+    pub async fn mirror_plan(&self, call: ToolCall) -> Handed {
+        self.calls_by(std::slice::from_ref(&call), None, self.computer_coordinate_space, false, None, true).await.pop().expect("an outcome for every call")
     }
 
     /// Runs `calls`, made together, in their order, each as [`Self::call`] runs one: each stretch of consecutive calls
@@ -485,7 +491,7 @@ impl HandedCalls {
     /// its own once every call before it has ended. A refused or failed call does not stop the calls after it. The
     /// outcomes are in the calls' order; what a batch adds beside its results is given with its last call's.
     pub async fn calls(&self, calls: &[ToolCall]) -> Vec<Handed> {
-        self.calls_by(calls, None, self.computer_coordinate_space, false, None).await
+        self.calls_by(calls, None, self.computer_coordinate_space, false, None, false).await
     }
 
     async fn calls_by(
@@ -495,12 +501,14 @@ impl HandedCalls {
         space: mixdog_core_api::domain::computer::CoordinateSpace,
         ignore_user_input_wake: bool,
         background: Option<CallBackground>,
+        mirrored_plan: bool,
     ) -> Vec<Handed> {
         let mut lane = (*lock(&self.fresh))(Arc::clone(&self.repeat));
         *lock(&lane.answer_by) = answer_by;
         lane.run.computer_coordinate_space = Some(space);
         lane.run.ignore_user_input_wake = ignore_user_input_wake;
         lane.run.background = background;
+        lane.run.mirrored_plan = mirrored_plan;
         let ids: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
         {
             let mut active = lock(&self.active);
@@ -564,9 +572,7 @@ impl HandedCalls {
                     follow_ups.push(notice.text());
                 }
                 let batch_results: Vec<AgentMessage> = results.iter().flatten().cloned().collect();
-                if let Some(Some(stale)) = crate::env::or_cancelled(&self.env.cancel, self.guards.stale_reminder(batch, &batch_results)).await {
-                    follow_ups.push(stale);
-                }
+                crate::env::or_cancelled(&self.env.cancel, self.guards.note_tool_batch(batch, &batch_results)).await;
             }
             for (index, (call, result)) in batch.iter().zip(results).enumerate() {
                 let follow_ups = if index + 1 == batch.len() { std::mem::take(&mut follow_ups) } else { Vec::new() };
@@ -1651,19 +1657,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mid_turn_todo_guard_receives_the_batch_results_and_attaches_stale_reminder() {
-        struct StaleGuard;
+    async fn the_guard_receives_the_batch_results_and_nothing_is_added_to_the_tool_result() {
+        struct Noting(std::sync::atomic::AtomicUsize);
         #[async_trait::async_trait]
-        impl TurnGuards for StaleGuard {
+        impl TurnGuards for Noting {
             fn note_user_wait(&self) {}
             fn saved(&self) -> Option<serde_json::Value> {
                 None
             }
-            async fn stale_reminder(&self, calls: &[ToolCall], results: &[AgentMessage]) -> Option<String> {
+            async fn note_tool_batch(&self, calls: &[ToolCall], results: &[AgentMessage]) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 assert_eq!(calls[0].name, "edit");
                 assert_eq!(results[0].tool_call_id(), Some(calls[0].id.as_str()));
                 assert_eq!(results[0].tool_kind, Some(ToolKind::Normal));
-                Some("[mixdog-runtime] update your todo list".into())
             }
             async fn completion_reminder(&self, _: bool) -> Option<String> {
                 None
@@ -1671,6 +1677,7 @@ mod tests {
         }
 
         let seen: Seen = Arc::default();
+        let guard = Arc::new(Noting(Default::default()));
         let tokens = mixdog_rt::testing::tokens();
         let calls = HandedCalls::new(HandedParts {
             tools: ToolSet::new(vec![Arc::new(Target(spec("edit"), seen.clone()))]),
@@ -1691,7 +1698,7 @@ mod tests {
             },
             gate: Arc::new(Witness(seen.clone())),
             hooks: None,
-            guards: Arc::new(StaleGuard),
+            guards: guard.clone(),
             reuse: None,
             clock: Arc::new(Fixed),
             observer: Arc::new(crate::env::NullObserver),
@@ -1712,6 +1719,7 @@ mod tests {
         });
 
         let handed = calls.call(ToolCall { id: "c1".into(), name: "edit".into(), arguments: json!({ "path": "a" }), native_type: None }).await;
-        assert!(handed.follow_ups.iter().any(|text| text.contains("update your todo list")), "{:?}", handed.follow_ups);
+        assert_eq!(guard.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(handed.follow_ups.is_empty(), "{:?}", handed.follow_ups);
     }
 }

@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) const MAX_PLAN_ITEMS: usize = 50;
+pub(super) const MAX_PLAN_ITEMS: usize = mixdog_tools::state::todo::MAX_MIRRORED_ITEMS;
 
 pub(super) const MAX_PLAN_ITEM_CHARS: usize = 200;
 
@@ -329,7 +329,7 @@ impl Reply<'_> {
                     mixdog_rt::carry_task_locals(async move {
                         let outcome = tokio::select! {
                             biased;
-                            outcome = calls.call_by(call, None) => Some(outcome),
+                            outcome = calls.mirror_plan(call) => Some(outcome),
                             () = gone.cancelled() => None,
                             () = stop.cancelled() => None,
                         };

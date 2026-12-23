@@ -4078,8 +4078,14 @@ async fn sanitize_plan_clamps_limits_and_empty_plan_clears_handed_todo() {
     let tools = mixdog_agent::tools::ToolSet::new(vec![Arc::new(mixdog_tools::state::todo::TodoTool::new(store.clone()))]);
     let calls = Arc::new(mixdog_agent::handed::HandedCalls::new(mixdog_agent::handed::HandedParts { tools, ..handed_parts("plan") }));
 
+    // The same steps are over the limit as a `todo` call of the agent's model.
+    let plan = |id: &str| ToolCall { id: id.into(), name: "todo".into(), arguments: sanitized.clone(), native_type: None };
+    let refused = calls.call_by(plan("p-model"), None).await;
+    assert!(refused.failed && refused.message.text().contains("at most 12 steps (got 50)"), "{}", refused.message.text());
+    assert!(store.0.lock().unwrap().phases.is_empty());
+
     // Populate with sanitized 50-item plan (verifies `todo set` accepts sanitized output without error).
-    let set_outcome = calls.call_by(ToolCall { id: "p-set".into(), name: "todo".into(), arguments: sanitized, native_type: None }, None).await;
+    let set_outcome = calls.mirror_plan(plan("p-set")).await;
     assert!(!set_outcome.failed, "sanitized plan must succeed in todo set: {}", set_outcome.message.text());
     assert_eq!(store.0.lock().unwrap().phases.iter().map(|p| p.tasks.len()).sum::<usize>(), MAX_PLAN_ITEMS);
 

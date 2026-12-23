@@ -692,6 +692,7 @@ impl Run {
                 .computer_coordinate_space
                 .unwrap_or_else(|| self.provider.computer_coordinate_space(self.served_model.as_deref().unwrap_or(&self.model))),
             ignore_user_input_wake: self.ignore_user_input_wake,
+            mirrored_plan: self.mirrored_plan,
             background: self.background.clone(),
             artifacts: self.env.artifacts.clone(),
         })

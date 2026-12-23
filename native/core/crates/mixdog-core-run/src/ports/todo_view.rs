@@ -35,7 +35,6 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use mixdog_agent::todo::TodoStatus;
     use mixdog_tools::orch::util::PortError;
     use mixdog_tools::state::goal::{GoalSettlement, GoalSnapshot};
     use mixdog_tools::state::todo::{TodoEdit, TodoList};
@@ -99,7 +98,7 @@ mod tests {
 
     fn views(goal: Result<Option<&'static str>, ()>, work: Work) -> TodoViews {
         let list: TodoList = serde_json::from_value(json!({
-            "phases": [{ "name": "p", "tasks": [{ "content": "a", "status": "in_progress" }] }],
+            "phases": [{ "name": "p", "tasks": [{ "content": "a", "status": "completed" }] }],
             "updated_at_ms": 0,
         }))
         .unwrap();
@@ -110,9 +109,7 @@ mod tests {
     async fn the_view_reads_the_threads_list_goal_and_work() {
         let header = Header::default();
         let view = views(Ok(Some("active")), Work(vec![("t1", "agent")])).todo_view(&ThreadId::from("t1"), &header);
-        let phases = view.phases().await;
-        assert_eq!(phases[0].tasks[0].content, "a");
-        assert_eq!(phases[0].tasks[0].status, TodoStatus::InProgress);
+        assert!(view.all_closed().await);
         assert!(view.goal_active().await);
         assert!(view.awaiting_background_work().await, "an agent the thread started is running");
         let other = views(Ok(Some("blocked")), Work(vec![("t1", "agent")])).todo_view(&ThreadId::from("t2"), &header);

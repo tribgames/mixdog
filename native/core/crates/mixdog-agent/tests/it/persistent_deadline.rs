@@ -3,9 +3,6 @@
 //! changes neither.
 
 use mixdog_agent::todo::TodoGuards;
-use mixdog_agent::todo::TodoPhase;
-use mixdog_agent::todo::TodoStatus;
-use mixdog_agent::todo::TodoTask;
 use mixdog_agent::todo::TodoView;
 use mixdog_ai::catalog::ListingLookup;
 use mixdog_ai::providers::openai::adapter::AdapterLinks;
@@ -151,16 +148,16 @@ fn renewal() -> JsonValue {
     json!({"type": "configuration_update", "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}})
 }
 
-/// A todo list with an open item; every `echo` call changes something.
-struct OpenList;
+/// A closed todo list whose Goal is still active: the Goal audit continues the turn.
+struct Audited;
 
 #[async_trait]
-impl TodoView for OpenList {
-    async fn phases(&self) -> Vec<TodoPhase> {
-        vec![TodoPhase { tasks: vec![TodoTask { content: "Migrate".into(), status: TodoStatus::InProgress }] }]
+impl TodoView for Audited {
+    async fn all_closed(&self) -> bool {
+        true
     }
     async fn goal_active(&self) -> bool {
-        false
+        true
     }
     async fn awaiting_background_work(&self) -> bool {
         false
@@ -168,85 +165,30 @@ impl TodoView for OpenList {
     async fn user_waiting(&self) -> bool {
         false
     }
-    fn is_mutation(&self, call: &ToolCall) -> bool {
-        call.name == "echo"
-    }
     async fn genuine_prompt(&self) {}
 }
 
-/// A todo list with an open item that a `todo` call closes; every `echo` call changes something.
-struct ClosableList(Mutex<bool>);
-
-#[async_trait]
-impl TodoView for ClosableList {
-    async fn phases(&self) -> Vec<TodoPhase> {
-        let status = if *self.0.lock().unwrap() { TodoStatus::InProgress } else { TodoStatus::Completed };
-        vec![TodoPhase { tasks: vec![TodoTask { content: "Migrate".into(), status }] }]
-    }
-    async fn goal_active(&self) -> bool {
-        false
-    }
-    async fn awaiting_background_work(&self) -> bool {
-        false
-    }
-    async fn user_waiting(&self) -> bool {
-        false
-    }
-    fn is_mutation(&self, call: &ToolCall) -> bool {
-        call.name == "echo"
-    }
-    async fn genuine_prompt(&self) {}
-}
-
-/// `todo`, closing the list.
-struct Settle(Arc<dyn Tool>, Arc<ClosableList>);
-
-#[async_trait]
-impl Tool for Settle {
-    fn spec(&self) -> &ToolSpec {
-        self.0.spec()
-    }
-    async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        *self.1.0.lock().unwrap() = false;
-        self.0.call(ctx, args).await
-    }
-}
-
-/// The run of `h` with `view`'s todo list guarding its end; `delegated` for an agent whose owner receives its report.
-async fn guarded(h: &Harness, view: Arc<dyn TodoView>, delegated: bool, tools: Vec<Arc<dyn Tool>>, messages: Vec<AgentMessage>) -> Run {
-    let guards = TodoGuards::new(view, false).delegated(delegated);
+/// The run of `h` whose end the Goal audit guards.
+async fn audited(h: &Harness, tools: Vec<Arc<dyn Tool>>, messages: Vec<AgentMessage>) -> Run {
+    let guards = TodoGuards::new(Arc::new(Audited), false);
     guards.start_turn(true).await;
     let mut env = h.run_env();
     env.guards = Arc::new(guards);
     let (provider, _) = h.real.clone().expect("the product's adapter");
     let names = tools.iter().map(|tool| tool.spec().name.clone()).collect();
-    Run::new(
-        env,
-        h.cancel.clone(),
-        provider,
-        ToolSet::with_builtins(tools, names).for_agent(delegated),
-        h.tool_env(),
-        persistent(),
-        messages,
-        RunCarry::default(),
-    )
+    Run::new(env, h.cancel.clone(), provider, ToolSet::with_builtins(tools, names), h.tool_env(), persistent(), messages, RunCarry::default())
 }
 
-/// The run of `h` with an open todo list guarding its end.
-async fn with_open_todo(h: &Harness, messages: Vec<AgentMessage>) -> Run {
-    guarded(h, Arc::new(OpenList), false, vec![Echo::tool()], messages).await
-}
-
-/// The deadline ends a turn its todo list would continue: the statement is its answer and no reminder is sent.
+/// The deadline ends a turn the Goal audit would continue: the statement is its answer and no audit is sent.
 #[tokio::test]
-async fn a_turn_at_its_deadline_ends_with_an_open_todo_and_sends_nothing_more() {
+async fn a_turn_at_its_deadline_ends_with_an_active_goal_and_sends_nothing_more() {
     let api = Api::with(vec![sse(&[created(), said("Half migrated."), out_of_time()]), answer("more")]);
     let h = Harness::with_adapter(adapter(deadline_ms(), api.clone(), None));
-    let output = finish(with_open_todo(&h, vec![AgentMessage::user("migrate the schema")]).await).await;
-    assert_eq!(api.requests().len(), 1, "no completion reminder went out");
+    let output = finish(audited(&h, vec![Echo::tool()], vec![AgentMessage::user("migrate the schema")]).await).await;
+    assert_eq!(api.requests().len(), 1, "no audit went out");
     assert_eq!(output.response.content, format!("Half migrated.\n\n{DEADLINE_REACHED}"));
     assert_eq!(output.termination, None);
-    assert!(output.transcript.iter().all(|m| !m.text().contains("open todo")), "{:?}", dump(&output.transcript));
+    assert!(output.transcript.iter().all(|m| !m.text().contains("Goal is still active")), "{:?}", dump(&output.transcript));
 }
 
 /// A refusal the deadline response carries does not outrank the deadline: its recovery would be a request.
@@ -292,11 +234,11 @@ async fn calls_of_the_deadline_response_run_and_the_next_turn_sends_them_once_re
     assert_eq!(body["input"][5]["content"][0]["text"], DEADLINE_REACHED);
 }
 
-/// A delegated agent's report that a completion reminder cut short stands when the turn then reaches its deadline with no
-/// text of the model's, whether the deadline ends the response that settles its todos or the one after: the statement
-/// follows the report and does not replace it.
+/// A report the Goal audit cut short stands when the turn then reaches its deadline with no text of the model's, whether
+/// the deadline ends the response with its todo call or the one after: the statement follows the report and does not
+/// replace it.
 #[tokio::test]
-async fn a_delegated_report_stands_before_the_deadline_statement() {
+async fn a_report_the_audit_cut_short_stands_before_the_deadline_statement() {
     let todo_call = || item(json!({"type": "function_call", "id": "fc_t", "call_id": "t1", "name": "todo", "arguments": "{}", "status": "completed"}));
     for (name, script) in [
         (
@@ -308,8 +250,7 @@ async fn a_delegated_report_stands_before_the_deadline_statement() {
         let sent = script.len();
         let api = Api::with(script);
         let h = Harness::with_adapter(adapter(deadline_ms(), api.clone(), None));
-        let list = Arc::new(ClosableList(Mutex::new(true)));
-        let output = finish(guarded(&h, list.clone(), true, vec![Arc::new(Settle(Echo::named("todo"), list))], vec![AgentMessage::user("go")]).await).await;
+        let output = finish(audited(&h, vec![Echo::named("todo")], vec![AgentMessage::user("go")]).await).await;
         assert_eq!(api.requests().len(), sent, "{name}");
         let report = output.response.report_content.as_deref().unwrap_or(&output.response.content);
         assert_eq!(report, format!("Status: done. Report A.\n\nClosing todos.\n\n{DEADLINE_REACHED}"), "{name}");
@@ -374,30 +315,32 @@ async fn a_refusal_naming_the_renewal_on_the_websocket_surfaces_after_one_renewa
     assert_eq!(frames[1]["input"][3], renewal());
 }
 
-/// A runtime reminder after the tool results leaves them a continuation of the turn: the renewal goes right after the
+/// A runtime notice after the tool results leaves them a continuation of the turn: the renewal goes right after the
 /// results, from half way through the deadline and after a refusal of late results alike.
 #[tokio::test]
-async fn a_reminder_after_the_results_keeps_the_renewal_after_them() {
+async fn a_notice_after_the_results_keeps_the_renewal_after_them() {
     let calls = |deadline: bool| {
         let mut records = vec![created()];
         records.extend(deadline.then(|| item(reasoning_deadline())));
-        records.extend((1..=todo_stale()).map(echo_call));
+        records.push(echo_call(1));
         records.push(done());
         sse(&records)
     };
     for (name, deadline, now, replies, renewed_at) in [
-        ("half way", true, deadline_ms() - 11 * HOUR_MS, vec![calls(true), answer("done"), answer("done")], 1),
-        ("late refusal", false, deadline_ms() + HOUR_MS, vec![calls(false), refused(LATE, None), answer("done"), answer("done")], 2),
+        ("half way", true, deadline_ms() - 11 * HOUR_MS, vec![calls(true), answer("done")], 1),
+        ("late refusal", false, deadline_ms() + HOUR_MS, vec![calls(false), refused(LATE, None), answer("done")], 2),
     ] {
         let api = Api::with(replies);
         let h = Harness::with_adapter(adapter(now, api.clone(), None));
-        finish(with_open_todo(&h, vec![AgentMessage::user("migrate the schema")]).await).await;
+        let mut config = persistent();
+        config.limits = Some(TurnLimits { max_tool_calls: Some(1), ..TurnLimits::default() });
+        finish(h.run(config, vec![Echo::tool()], vec![AgentMessage::user("migrate the schema")])).await;
         let requests = api.requests();
         let body = &requests[renewed_at];
         let input = body["input"].as_array().unwrap();
         let results = input.iter().rposition(|item| item["type"] == "function_call_output").expect("the results");
         assert_eq!(input[results + 1], renewal(), "{name}: {:?}", kinds(body));
-        assert!(input[results + 2]["content"].to_string().contains("todo list has not moved"), "{name}: {:?}", kinds(body));
+        assert!(input[results + 2]["content"].to_string().contains("tool-call or time limit"), "{name}: {:?}", kinds(body));
         assert_eq!(input.len(), results + 3, "{name}");
         assert_eq!(input.iter().filter(|item| **item == renewal()).count(), 1, "{name}");
         if !deadline {
@@ -406,8 +349,4 @@ async fn a_reminder_after_the_results_keeps_the_renewal_after_them() {
             assert_eq!(&first, input, "{name}: the refused request again, renewed and otherwise unchanged");
         }
     }
-}
-
-fn todo_stale() -> usize {
-    mixdog_agent::todo::STALE_MUTATIONS as usize
 }

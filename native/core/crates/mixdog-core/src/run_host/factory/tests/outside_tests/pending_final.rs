@@ -276,8 +276,6 @@ async fn outside_stop_hook_notices_follow_unmarked_reply() {
 /// follows the normal compaction schedule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_turn_failed_compaction_keeps_agent_session_and_suppresses_same_turn_storm() {
-    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
-
     const HELD: &str = mixdog_core_session::session::turn_ops::AGENT_SESSION;
     let agent = Arc::new(Agent {
         mid_turn_compact_window: Some(256_000),
@@ -293,6 +291,7 @@ async fn outside_turn_failed_compaction_keeps_agent_session_and_suppresses_same_
         HELD: { "agent": "outside", "sessionId": "s-keep" },
     });
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    block_one_stop();
     let world = turn_world_at(
         scripted(&[]),
         Arc::new(NoMcp),
@@ -308,17 +307,7 @@ async fn outside_turn_failed_compaction_keeps_agent_session_and_suppresses_same_
         None,
     )
     .await;
-    let todos = world.rig.todos.clone();
-    *lock(&agent.on_round2) = Some(Box::new(move || {
-        *lock(&todos.0) = TodoList::default();
-    }));
-    *lock(&world.rig.todos.0) = TodoList {
-        phases: vec![TodoPhase {
-            name: "Work".to_owned(),
-            tasks: vec![TodoTask { content: "finish work".to_owned(), status: TodoStatus::Pending, note: None }],
-        }],
-        updated_at_ms: 1,
-    };
+    write_stop_hook_config(world.workspace.path());
     let (id, handle) = started_thread(&world, header).await;
     // No compactor / summary route available -> compact_for_heir returns Ok(None) -> compact_mid_turn returns Err.
     *lock(&world.rig.compaction.heir_rows) = None;
@@ -463,8 +452,6 @@ async fn outside_turn_cancel_right_after_compaction_commit_leaves_session_unset_
 /// `compaction_due` and `auto_compaction_trigger` rather than retrying on every round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_turn_compaction_ok_none_suppresses_same_turn_retries() {
-    use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
-
     let agent =
         Arc::new(Agent { defer_replies: Mutex::new(VecDeque::from(["round 1 reply".to_owned(), "round 2 final reply".to_owned()])), ..Agent::default() });
     let header = json!({
@@ -475,6 +462,7 @@ async fn outside_turn_compaction_ok_none_suppresses_same_turn_retries() {
         "lastContextTokens": 256_000,
     });
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    block_one_stop();
     let world = turn_world_at(
         scripted(&[]),
         Arc::new(NoMcp),
@@ -490,17 +478,7 @@ async fn outside_turn_compaction_ok_none_suppresses_same_turn_retries() {
         None,
     )
     .await;
-    let todos = world.rig.todos.clone();
-    *lock(&agent.on_round2) = Some(Box::new(move || {
-        *lock(&todos.0) = TodoList::default();
-    }));
-    *lock(&world.rig.todos.0) = TodoList {
-        phases: vec![TodoPhase {
-            name: "Work".to_owned(),
-            tasks: vec![TodoTask { content: "finish work".to_owned(), status: TodoStatus::Pending, note: None }],
-        }],
-        updated_at_ms: 1,
-    };
+    write_stop_hook_config(world.workspace.path());
     let (id, handle) = started_thread(&world, header).await;
 
     // First turn has no prior non-system conversation: `compact()` returns `Ok(None)`, setting `compaction_failed`.
