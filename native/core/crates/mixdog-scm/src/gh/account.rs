@@ -276,6 +276,18 @@ mod tests {
             ["gh could not star the repository.", "gh could not star the repository.", "gh could not star the repository.", "HTTP 401: Bad credentials"]
         );
     }
+
+    /// The star calls run the `gh` the rest of the app runs, so one installed since the core started stars too.
+    #[tokio::test]
+    async fn the_star_calls_run_the_gh_every_other_call_runs() {
+        let cancel = CancellationToken::new();
+        let processes = Arc::new(Ends { exit: ProcessExit { status: ExitStatus::Code(0), killed: None }, started: Default::default() });
+        let scm = Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir());
+        assert_eq!(scm.gh_star_status(&cancel).await.unwrap(), json!({ "available": true, "starred": true }));
+        assert_eq!(scm.gh_star(&cancel).await.unwrap(), json!({ "starred": true }));
+        let program = crate::gh::client::resolve_gh_program();
+        assert_eq!(*processes.started.lock().unwrap(), [program.clone(), program]);
+    }
 }
 
 fn package_manager_command(label: &str, homepage: &str, winget_id: &str, brew_args: &[&str]) -> Result<(&'static str, &'static str, Vec<String>), ScmFailure> {
@@ -467,10 +479,10 @@ impl Scm {
         }
     }
 
-    /// Node's `runGh` (`desktop-operations.ts`): the star calls spawn a bare `gh` from `PATH` (no install place is
-    /// probed) with an 8 s limit, and keeps only the child's stderr.
-    async fn run_bare_gh(&self, cancel: &CancellationToken, args: &[&str]) -> Result<(bool, String), ScmFailure> {
-        let mut spec = ExecSpec::new("gh", process_dir());
+    /// Node's `runGh` (`desktop-operations.ts`): an 8 s limit, and only the child's stderr is kept. `gh` is looked for as every
+    /// other call looks for it: one installed while the core runs is not on the `PATH` the core started with.
+    async fn run_star_gh(&self, cancel: &CancellationToken, args: &[&str]) -> Result<(bool, String), ScmFailure> {
+        let mut spec = ExecSpec::new(crate::gh::client::resolve_gh_program(), process_dir());
         spec.args = args.iter().map(|arg| (*arg).to_owned()).collect();
         spec.time_limit = Some(Duration::from_secs(8));
         match self.git.exec().run(spec, cancel).await {
@@ -484,7 +496,7 @@ impl Scm {
     /// Whether the project is starred: gh's exit says (`--silent`), and a 404 in its message means not starred.
     pub async fn gh_star_status(&self, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let endpoint = format!("user/starred/{STAR_REPOSITORY}");
-        let (ok, stderr) = self.run_bare_gh(cancel, &["api", &endpoint, "--silent"]).await?;
+        let (ok, stderr) = self.run_star_gh(cancel, &["api", &endpoint, "--silent"]).await?;
         Ok(if ok {
             json!({ "available": true, "starred": true })
         } else if stderr.to_ascii_lowercase().contains("http 404") {
@@ -496,7 +508,7 @@ impl Scm {
 
     pub async fn gh_star(&self, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let endpoint = format!("user/starred/{STAR_REPOSITORY}");
-        let (ok, stderr) = self.run_bare_gh(cancel, &["api", "-X", "PUT", &endpoint, "--silent"]).await?;
+        let (ok, stderr) = self.run_star_gh(cancel, &["api", "-X", "PUT", &endpoint, "--silent"]).await?;
         if !ok {
             let detail = mixdog_js::js_trim(&stderr);
             return Err(ScmFailure::Command {
