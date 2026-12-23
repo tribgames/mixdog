@@ -203,7 +203,7 @@ const CONVERSATION_FIELDS = [
   'thinking',
 ] as const;
 // The open turn loop (turn-loop.ts liveLoopOf), compared by value: a publication may carry a fresh copy of the same loop.
-const TURN_LOOP_FIELDS = ['startedAt', 'turnId'] as const;
+const TURN_LOOP_FIELDS = ['startedAt'] as const;
 
 type ComparedFields = {
   [Field in (typeof CONVERSATION_FIELDS)[number] | 'spinner' | 'streamingTail']?: Snapshot[Field];

@@ -542,8 +542,8 @@ interface HandoffCarry {
   /** The rows last read. */
   rows: readonly TranscriptRowModel[];
   ledger: HandoffLedger;
-  /** The rows that handed work off (in `turnKey`) or wait for the user (`wait`), oldest first. */
-  places: { at: number; turnKey?: string; wait?: HandoffEvent }[];
+  /** The rows that handed work off (in `turnKey`) or wait for the user (without one), oldest first. */
+  places: { at: number; turnKey?: string }[];
   waits: Map<number, HandoffEvent>;
   turns: Map<string, HandoffTurn>;
   /** The lines each turn puts at a row: a row two turns share shows those of the turn whose last round is the older. */
@@ -673,7 +673,7 @@ function readTaskReport(state: HandoffCarry, at: number, report: Record<string, 
   const wait: HandoffEvent = { at, sessionId, sendId: typeof report.sendId === 'string' ? report.sendId : '' };
   ledger.add(wait);
   state.waits.set(at, wait);
-  state.places.push({ at, wait });
+  state.places.push({ at });
   state.changedWaits.add(at);
 }
 

@@ -49,7 +49,7 @@ test('the pane keeps the open loop, and its shell hears a loop start the spinner
   const view = paneConversationView({ ...before, ...workOf({ shell: 1, agent: 2 }), agentJobs: [], progressHint: {} });
   assert.deepEqual(
     view,
-    { ...before, turnLoop: { startedAt: 50, turnId: 't1' } },
+    { ...before, turnLoop: { startedAt: 50 } },
     'the pane’s view keeps the open loop, and nothing its shell does not hear'
   );
   assert.equal(

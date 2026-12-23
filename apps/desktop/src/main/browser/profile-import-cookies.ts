@@ -323,7 +323,6 @@ export async function importBrowserCookies(
     const held = new Set(existing.map(cookieMark));
     for (const mark of marks) if (!held.has(mark)) marks.delete(mark);
     const values = new Map(existing.map((cookie) => [cookieKey(cookie), cookie.value]));
-    const existingKeys = new Set(values.keys());
     const sourceKeys = new Set(storable.map((cookie) => cookieKey(sourceRow(cookie))));
     const keepsOwn = stillSelected ? ownSignInGuard(existing, storable.map(sourceRow), marks) : () => false;
     let imported = 0;
@@ -345,7 +344,7 @@ export async function importBrowserCookies(
       try {
         if (!stillSelected && details.domain === undefined) {
           const wrongDomainKey = cookieKey({ ...row, domain: `.${storedDomain}` });
-          if (!sourceKeys.has(wrongDomainKey) && existingKeys.has(wrongDomainKey)) {
+          if (!sourceKeys.has(wrongDomainKey) && values.has(wrongDomainKey)) {
             const { url, name, partitionKey } = details;
             await removeWidenedHostCookie(partition.cookies, { url, name, partitionKey }, wrongDomainKey);
           }

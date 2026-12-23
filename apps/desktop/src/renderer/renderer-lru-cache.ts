@@ -80,8 +80,12 @@ export class RendererLruCache<K, V> {
     this.entries.delete(key);
   }
 
+  deleteWhere(gone: (key: K) => boolean): void {
+    for (const key of [...this.entries.keys()]) if (gone(key)) this.delete(key);
+  }
+
   deletePrefix(prefix: string): void {
-    for (const key of [...this.entries.keys()]) if (typeof key === 'string' && key.startsWith(prefix)) this.delete(key);
+    this.deleteWhere((key) => typeof key === 'string' && key.startsWith(prefix));
   }
 
   trim(target: number): void {

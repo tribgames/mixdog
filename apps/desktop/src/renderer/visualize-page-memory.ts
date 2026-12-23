@@ -1,7 +1,8 @@
 import type { VisualizePaneView, VisualizeTabView } from '../shared/visualize';
 import type { VisualizePageField } from '../shared/visualize-feedback';
 import { registerIdleReclaim } from './idle-reclaim';
-import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
+import { registerBudgetedCache } from './renderer-cache-budget';
+import { RendererLruCache } from './renderer-lru-cache';
 import type { CommentDraft } from './visualize-comment-draft';
 
 /** What a page nobody sees leaves behind when its frame goes, given back to the frame that shows it next. */
@@ -68,37 +69,22 @@ export function rememberVisualizePage(key: string, part: Partial<PageRecord>): v
 /** Return pictures remembered, about 50 KB each: the tabs of a few panels switched among. They show the page as the user
  *  left it, his own text included, so they are kept in this window's memory only, never on the disk. */
 const VISUALIZE_PAGE_PICTURES = 16;
-const pictures = new Map<string, string>();
-
-const pictureChars = (): number => {
-  let chars = 0;
-  for (const [key, picture] of pictures) chars += key.length + picture.length;
-  return chars;
-};
+const pictures = new RendererLruCache<string, string>({
+  name: 'visualize-page-pictures',
+  maxEntries: VISUALIZE_PAGE_PICTURES,
+  maxChars: Number.POSITIVE_INFINITY,
+  measure: (picture, key) => key.length + picture.length,
+});
 
 /** Keeps `picture` as the page's last one, unless the page was forgotten meanwhile (its tab or session is gone). */
 export function rememberVisualizePagePicture(key: string, picture: string): void {
-  if (!pages.has(key)) return;
-  pictures.delete(key);
-  pictures.set(key, picture);
-  while (pictures.size > VISUALIZE_PAGE_PICTURES) pictures.delete(pictures.keys().next().value as string);
-  enforceRendererCacheBudget();
+  if (pages.has(key)) pictures.set(key, picture);
 }
 
 export function visualizePagePicture(key: string): string | undefined {
-  return pictures.get(key);
+  return pictures.peek(key);
 }
 
-registerBudgetedCache({
-  name: 'visualize-page-pictures',
-  chars: pictureChars,
-  trim: (target) => {
-    for (const key of [...pictures.keys()]) {
-      if (pictureChars() <= target) return;
-      pictures.delete(key);
-    }
-  },
-});
 registerIdleReclaim(() => pictures.clear());
 
 /** Comments being written, by pane: a few at a time, one open card per pane. */
@@ -131,12 +117,12 @@ export function hasKeptCommentDraft(sessionId: string, tabId: string): boolean {
 /** The pages of closed tabs and gone panes are forgotten; no tabs: the whole session. */
 export function pruneVisualizePages(sessionId: string, tabs: readonly Pick<VisualizeTabView, 'id' | 'panes'>[]): void {
   const counts = new Map(tabs.map((tab) => [tab.id, tab.panes.length]));
-  for (const map of [pages, drafts, pictures]) {
-    for (const key of [...map.keys()]) {
-      const [session, tab, pane] = key.split('\0');
-      if (session === sessionId && Number(pane) >= (counts.get(tab) ?? 0)) map.delete(key);
-    }
-  }
+  const gone = (key: string): boolean => {
+    const [session, tab, pane] = key.split('\0');
+    return session === sessionId && Number(pane) >= (counts.get(tab) ?? 0);
+  };
+  for (const map of [pages, drafts]) for (const key of [...map.keys()]) if (gone(key)) map.delete(key);
+  pictures.deleteWhere(gone);
 }
 
 const memoryChars = (): number => {
