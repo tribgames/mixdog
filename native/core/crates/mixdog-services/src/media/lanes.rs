@@ -60,6 +60,8 @@ struct LaneDef {
     label: &'static str,
     auth_type: &'static str,
     auth_provider: &'static str,
+    /// Generations the lane runs at once, of every kind together; the next ones wait in its line.
+    at_once: usize,
     image: Option<Value>,
     video: Option<Value>,
     audio: Option<Value>,
@@ -125,6 +127,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "Grok Imagine",
             auth_type: "oauth",
             auth_provider: "grok-oauth",
+            at_once: 4,
             image: Some(grok_image()),
             video: Some(grok_video()),
             audio: Some(json!({ "maxReferences": 0 })),
@@ -134,6 +137,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "Grok Imagine",
             auth_type: "api-key",
             auth_provider: "xai",
+            at_once: 8,
             image: Some(grok_image()),
             video: Some(grok_video()),
             audio: Some(json!({ "maxReferences": 0 })),
@@ -143,6 +147,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "OpenAI Images",
             auth_type: "oauth",
             auth_provider: "openai-oauth",
+            at_once: 4,
             image: Some(chatgpt_image_controls()),
             video: None,
             audio: None,
@@ -152,6 +157,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "OpenAI Images",
             auth_type: "api-key",
             auth_provider: "openai",
+            at_once: 8,
             image: Some(openai_image_controls()),
             video: None,
             audio: None,
@@ -163,6 +169,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "Google Gemini",
             auth_type: "api-key",
             auth_provider: "gemini",
+            at_once: 8,
             image: Some(gemini_image_controls()),
             video: Some(json!({
                 "aspectRatio": ["16:9", "9:16"],
@@ -181,6 +188,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "Google Antigravity",
             auth_type: "oauth",
             auth_provider: "antigravity-oauth",
+            at_once: 4,
             image: Some(gemini_image_controls()),
             video: None,
             audio: None,
@@ -191,6 +199,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "OpenRouter",
             auth_type: "api-key",
             auth_provider: "openrouter",
+            at_once: 4,
             image: Some(json!({})),
             video: Some(json!({})),
             audio: None,
@@ -200,6 +209,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "NanoGPT",
             auth_type: "api-key",
             auth_provider: "nano-gpt",
+            at_once: 8,
             image: Some(json!({})),
             video: Some(json!({})),
             audio: None,
@@ -210,6 +220,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "Antigravity",
             auth_type: "acp",
             auth_provider: "acp-antigravity",
+            at_once: 4,
             image: Some(acp_image_controls()),
             video: None,
             audio: None,
@@ -221,6 +232,7 @@ fn lanes() -> Vec<LaneDef> {
             label: "Dreamina",
             auth_type: "connector",
             auth_provider: super::dreamina::DREAMINA_LANE,
+            at_once: 10,
             image: Some(json!({})),
             video: Some(json!({})),
             audio: Some(json!({})),
@@ -237,6 +249,11 @@ pub fn lane_auth_provider(lane_id: &str) -> Option<&'static str> {
 pub fn lane_auth(lane_id: &str) -> Option<(&'static str, &'static str)> {
     let id = js_trim(lane_id);
     lanes().into_iter().find(|lane| lane.id == id).map(|lane| (lane.auth_type, lane.auth_provider))
+}
+
+/// How many generations the lane runs at once; none for a lane that is not declared.
+pub fn lane_at_once(lane_id: &str) -> Option<usize> {
+    lanes().into_iter().find(|lane| lane.id == lane_id).map(|lane| lane.at_once)
 }
 
 impl LaneDef {

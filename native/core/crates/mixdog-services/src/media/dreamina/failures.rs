@@ -182,10 +182,18 @@ pub(super) fn unfinished_in_retention(unanswered: Option<String>) -> MediaFailur
 }
 
 /// A run Dreamina holds no record of and says could be submitted again: its recovery guide leaves that to the user, so
-/// it is not sent again and its records stay.
-pub(super) fn unknown_to_dreamina() -> MediaFailure {
-    MediaFailure::new(
-        "Dreamina holds no record of this generation and says it could be submitted again: the request may never have reached it, or its record expired. Mixdog does not send it again; check your Dreamina canvas and credits to see whether it ran and was charged. Each later start of Mixdog asks Dreamina about it once more.",
-        MEDIA_ALREADY_SUBMITTED,
-    )
+/// it is not sent again and its records stay. `said`: the error its submission was answered with, named first, since the
+/// end of the message is what gives way to where the run is.
+pub(super) fn unknown_to_dreamina(said: Option<&str>) -> MediaFailure {
+    let message = match said {
+        None => "Dreamina holds no record of this generation and says it could be submitted again: the request may never have reached it, or its record expired. Mixdog does not send it again; check your Dreamina canvas and credits to see whether it ran and was charged. Each later start of Mixdog asks Dreamina about it once more.".to_owned(),
+        Some(said) => format!(
+            "Dreamina answered this generation with an error ({}), holds no record of it and says it could be submitted again. Mixdog does not send it again; check your Dreamina canvas and credits to see whether it ran and was charged. Each later start of Mixdog asks about it once more.",
+            mixdog_js::slice_utf16(said, MAX_SAID_CHARS).trim_end_matches('.')
+        ),
+    };
+    MediaFailure::new(message, MEDIA_ALREADY_SUBMITTED)
 }
+
+/// The most of a submission's error quoted beside what to do about it, within [`MAX_ERROR_CHARS`].
+const MAX_SAID_CHARS: usize = 160;

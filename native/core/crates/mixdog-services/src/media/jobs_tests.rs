@@ -888,6 +888,38 @@ async fn job_events_publish_queued_before_running_in_table_mutation_order() {
     assert!(queued_pos < running_pos, "queued must precede running in broadcast order: {statuses:?}");
 }
 
+/// Without a number from its caller each lane fills its own, whatever the kinds of its jobs, and a full lane's line holds
+/// up no other lane; a slot it frees goes to the first in its line. A number the caller gives holds for every lane.
+#[tokio::test]
+async fn each_lane_runs_its_own_number_at_once_and_a_full_one_holds_up_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+    let fake = Arc::new(Fake { gate: tokio::sync::Semaphore::new(0), fail: false });
+    let jobs = MediaJobs::new(store.clone(), fake.clone(), None);
+    let started = async |jobs: &Arc<MediaJobs>, lane: &str, n: usize| {
+        let kind = if n.is_multiple_of(2) { "image" } else { "video" };
+        jobs.start(&json!({ "lane": lane, "kind": kind, "model": "m", "prompt": "draw" })).await.unwrap()
+    };
+    let mut dreamina = Vec::new();
+    for (lane, at_once) in [(dreamina::DREAMINA_LANE, 10), ("openai", 8), ("openai-oauth", 4)] {
+        for n in 0..at_once + 2 {
+            let job = started(&jobs, lane, n).await;
+            assert_eq!(job["status"], if n < at_once { "running" } else { "queued" }, "{lane} {n}");
+            if lane == dreamina::DREAMINA_LANE {
+                dreamina.push(job["id"].as_str().unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(jobs.cancel(&dreamina[0]).await["canceled"], true);
+    settled(&jobs, &dreamina[0]).await;
+    let status = |id: &str| jobs.get(id).unwrap()["status"].clone();
+    assert_eq!((status(&dreamina[10]), status(&dreamina[11])), (json!("running"), json!("queued")));
+
+    let given = MediaJobs::new(store, fake, Some(1));
+    started(&given, dreamina::DREAMINA_LANE, 0).await;
+    assert_eq!(started(&given, dreamina::DREAMINA_LANE, 1).await["status"], "queued");
+}
+
 #[tokio::test]
 async fn agent_tool_runs_update_last_used_without_changing_settings_pin() {
     let (_d, store, jobs, fake) = jobs(false, 4);

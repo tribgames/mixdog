@@ -15,7 +15,7 @@ use mixdog_services::media::catalog::{CatalogFailure, catalog_diagnostic, catalo
 use mixdog_services::media::catalog_fetch::{
     Auth, CatalogHttp, FetchError, FileCatalogCache, HttpFailure, HttpReply, fetch_media_model_rows, media_catalog_timeout,
 };
-use mixdog_services::media::lanes::{CatalogRows, LaneSources, MediaLanes, lane_auth, lane_auth_provider};
+use mixdog_services::media::lanes::{CatalogRows, LaneSources, MediaLanes, lane_at_once, lane_auth, lane_auth_provider};
 use mixdog_services::media::loader::CatalogCache;
 use mixdog_services::media::probe::{AccountedProbe, AgentKeys, AgentSettings, FileAccountProbe, ProbeParts, ProviderAuth};
 use mixdog_services::media::tool::PinnedAccounts;
@@ -492,6 +492,26 @@ fn each_lane_names_how_it_signs_in() {
     assert_eq!(lane_auth(" grok-oauth "), Some(("oauth", "grok-oauth")));
     assert_eq!(lane_auth_provider("openrouter"), Some("openrouter"));
     assert_eq!(lane_auth("nope"), None);
+}
+
+#[test]
+fn each_lane_states_how_many_generations_it_runs_at_once() {
+    let numbers = [
+        ("grok-oauth", 4),
+        ("xai", 8),
+        ("openai-oauth", 4),
+        ("openai", 8),
+        ("gemini", 8),
+        ("antigravity-oauth", 4),
+        ("openrouter", 4),
+        ("nano-gpt", 8),
+        ("acp-antigravity", 4),
+        ("dreamina", 10),
+    ];
+    for (lane, at_once) in numbers {
+        assert_eq!(lane_at_once(lane), Some(at_once), "{lane}");
+    }
+    assert_eq!(lane_at_once("nope"), None);
 }
 
 // ---- whose credentials a run uses ----

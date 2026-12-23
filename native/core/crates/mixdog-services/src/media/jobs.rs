@@ -38,7 +38,7 @@ use validation::{check_choices, check_clips, clips_of, references_of, validate_r
 /// Finished jobs stay readable so a slow poller still sees the terminal state.
 const TERMINAL_TTL_MS: i64 = 10 * 60_000;
 const MAX_PROMPT_CHARS: usize = 8_000;
-/// Generations one lane runs at once; a start beyond it waits in line for a slot of that lane.
+/// Generations a lane [`lanes`](super::lanes) does not declare runs at once; every declared one states its own number.
 const DEFAULT_MAX_ACTIVE_JOBS: usize = 4;
 /// How long a job keeps one of its lane's slots: past a typical run, an image's (Dreamina's slowest seen 227s, one
 /// image request 400s at most) or a video's or a sound's (other lanes poll a video for 900s). Past it the job goes on
@@ -478,8 +478,9 @@ pub struct MediaJobs {
     /// In the order the jobs were started, which is the order a lane's queue is served in.
     jobs: Mutex<IndexMap<String, Job>>,
     updates: broadcast::Sender<JobEvent>,
-    /// Per lane: each provider limits its own requests, so one lane's line never holds up another.
-    max_active: usize,
+    /// What every lane runs at once when the caller gave a number, instead of each lane's own; always per lane: each
+    /// provider limits its own requests, so one lane's line never holds up another.
+    max_active: Option<usize>,
     /// When set, each saved asset's tile rendition is built in the background.
     renditions: Option<StillRenditions>,
     /// One ledger row per generation; none: nothing is recorded.
@@ -593,7 +594,7 @@ impl MediaJobs {
             generator,
             jobs: Mutex::new(initial_jobs),
             updates: broadcast::channel(256).0,
-            max_active: max_active.filter(|n| *n > 0).unwrap_or(DEFAULT_MAX_ACTIVE_JOBS),
+            max_active: max_active.filter(|n| *n > 0),
             renditions,
             ledger,
             gates: Gates::default(),
@@ -811,7 +812,7 @@ impl MediaJobs {
             self.sweep(&mut jobs);
             // A job held for its provider's limit keeps its slot.
             let running = jobs.iter().filter(|(other, j)| **other != id && holds_slot(j, &lane)).count();
-            let queued = running >= self.max_active;
+            let queued = running >= self.at_once(&lane);
             if queued {
                 snapshot["status"] = json!("queued");
                 snapshot["startedAt"] = Value::Null;
@@ -864,10 +865,15 @@ impl MediaJobs {
         }
     }
 
+    /// The generations `lane` runs at once; a start beyond them waits in line for a slot of that lane.
+    fn at_once(&self, lane: &str) -> usize {
+        self.max_active.or_else(|| super::lanes::lane_at_once(lane)).unwrap_or(DEFAULT_MAX_ACTIVE_JOBS)
+    }
+
     /// The jobs in line for `lane` that a free slot now takes, in the order they were started, each marked running.
     fn admit(&self, jobs: &mut IndexMap<String, Job>, lane: &Value) -> Vec<Launch> {
         let lane = lane.as_str().unwrap_or_default();
-        let mut free = self.max_active.saturating_sub(jobs.values().filter(|job| holds_slot(job, lane)).count());
+        let mut free = self.at_once(lane).saturating_sub(jobs.values().filter(|job| holds_slot(job, lane)).count());
         let mut ready = Vec::new();
         for job in jobs.values_mut().filter(|job| job.snapshot["lane"] == lane) {
             if free == 0 {

@@ -135,8 +135,9 @@ pub(super) enum AutoUpdate {
     Failed(String, (&'static str, &'static str)),
 }
 
-/// The CLI's exits for a missing sign-in, for an operation whose outcome is not known yet, and for
-/// the refusals that ran nothing (an invalid request, a missing approval, a policy block).
+/// The CLI's exits for a failure of no other kind, for a missing sign-in, for an operation whose outcome is not known
+/// yet, and for the refusals that ran nothing (an invalid request, a missing approval, a policy block).
+const EXIT_FAILED: i32 = 1;
 pub(super) const EXIT_LOGIN_REQUIRED: i32 = 11;
 const EXIT_INCOMPLETE: i32 = 20;
 const EXITS_NOT_RUN: [i32; 3] = [2, 10, 13];
@@ -167,6 +168,9 @@ const QUERY_ONCE: &str = "0";
 /// most: a query every ten minutes where the CLI's own wait polls every five seconds.
 const FOLLOW_PAUSE_FIRST: Duration = Duration::from_secs(30);
 const FOLLOW_PAUSE_MOST: Duration = Duration::from_secs(10 * 60);
+/// How long a result whose fetch fails in passing is fetched again. Dreamina answered HTTP 504 for finished files it handed
+/// over on the next fetch, the soonest of those half an hour later; when the file is ready sooner is not known.
+const DOWNLOAD_RETRY: Duration = Duration::from_secs(30 * 60);
 /// How many runs without a lane slot query Dreamina at once; the others wait their turn.
 const FOLLOWERS: usize = 2;
 
@@ -677,12 +681,13 @@ enum Unfollowed {
     Unfinished(Option<String>),
 }
 
-impl From<Unfollowed> for MediaFailure {
-    fn from(why: Unfollowed) -> Self {
-        match why {
-            Unfollowed::Canceled => already_submitted(),
-            Unfollowed::Unknown => unknown_to_dreamina(),
-            Unfollowed::Unfinished(unanswered) => unfinished_in_retention(unanswered),
+impl Unfollowed {
+    /// As the job's failure; `said` is the run's [`DreaminaSubmission::said`].
+    fn failure(self, said: Option<&str>) -> MediaFailure {
+        match self {
+            Self::Canceled => already_submitted(),
+            Self::Unknown => unknown_to_dreamina(said),
+            Self::Unfinished(unanswered) => unfinished_in_retention(unanswered),
         }
     }
 }
@@ -842,6 +847,35 @@ fn step_failure(step: &str, reply: &CliReply) -> MediaFailure {
 
 fn gone(reply: &CliReply) -> bool {
     reply.code() == Some(CANVAS_GONE)
+}
+
+/// A pause of the series that doubles from [`FOLLOW_PAUSE_FIRST`] to [`FOLLOW_PAUSE_MOST`], after `pause` (zero before the first).
+fn next_pause(pause: Duration) -> Duration {
+    if pause.is_zero() { FOLLOW_PAUSE_FIRST } else { (pause * 2).min(FOLLOW_PAUSE_MOST) }
+}
+
+/// The network causes CLI 1.5.2 names for a failed transfer. Its contract (`schema resource download`) publishes no code
+/// for them but exit 1, which it declares for every failure that is not the request's or a missing sign-in.
+static PASSING_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"The download service returned HTTP status 5\d\d\.",
+        r"|The (?:network )?request timed out\.",
+        r"|A network operation failed\.",
+        r"|A connection to the service could not be established\.",
+        r"|The network connection (?:could not be established|was (?:aborted|refused|reset))\.",
+        r"|The connection closed while sending data\.",
+        r"|The data stream ended unexpectedly\.",
+        r"|The destination network or host is unreachable\.",
+        r"|The service address could not be resolved\.",
+        r"|The proxy connection failed\.",
+    ))
+    .expect("constant pattern")
+});
+
+/// Whether a failed fetch of a result may go through when repeated: it ran out of time or names a cause of the network or
+/// the download service. Fetching spends nothing and changes nothing on Dreamina.
+fn fetch_failed_in_passing(reply: &CliReply) -> bool {
+    reply.timed_out || (reply.exit == EXIT_FAILED && PASSING_CAUSE.is_match(&reply.error_text()))
 }
 
 /// The resources an ended operation made, or why it made none.
@@ -1051,6 +1085,12 @@ fn refusal(run: &CliReply, item: &Value, what: &str, limit: i64) -> Option<Media
     } else {
         None
     }
+}
+
+/// The error a submission was answered with that [`refusal`] leaves open, kept for when Dreamina turns out not to know
+/// the run.
+fn unclear_answer(run: &CliReply) -> Option<String> {
+    (!run.ok() && run.body["error"].is_object()).then(|| run.error_text()).filter(|said| !said.is_empty())
 }
 
 impl Dreamina {
@@ -2124,9 +2164,11 @@ impl Dreamina {
         // the same pictures are handed over again and no cutout is taken up.
         if let Some(handover) = sub.handover.clone() {
             let mut outputs = Vec::with_capacity(handover.pictures.len());
+            let mut retry_until = None;
             for (index, picture) in handover.pictures.into_iter().enumerate() {
+                let folder = work.join(format!("handover-{index}"));
                 let (bytes, mime) = self
-                    .download(&picture.project_id, &picture.resource, &work.join(format!("handover-{index}")))
+                    .download(&picture.project_id, &picture.resource, &folder, request.cancel, &mut retry_until)
                     .await
                     .map_err(|failure| post_submit_failure(&sub, failure))?;
                 outputs.push(MediaOutput { bytes, mime, duration_seconds: None, meta: picture.meta });
@@ -2134,7 +2176,8 @@ impl Dreamina {
             self.release_run(&sub, false, managed, &persist_key).await;
             return Ok(GeneratedMedia { outputs, revised_prompt: None, usage: None, credits: handover.credits, warning: Some(handover.warning) });
         }
-        let operation = match self.observe(&persist_key, &sub.submit_id, &sub.project_id, request.cancel, request.progress).await {
+        let said = sub.said.as_deref();
+        let operation = match self.observe(&persist_key, &sub.submit_id, &sub.project_id, said, request.cancel, request.progress).await {
             Ok(operation) => operation,
             Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(&sub)),
             // Unfinished at its last query, or unknown to Dreamina: said as it is, with where to look.
@@ -2154,8 +2197,10 @@ impl Dreamina {
                 return Err(lost_submission_failure(&sub));
             }
         };
-        let Ok(mut outputs) = self.download_all(&sub.project_id, &resources, sub.duration_seconds, work).await else {
-            return Err(lost_submission_failure(&sub));
+        let mut outputs = match self.download_all(&sub.project_id, &resources, sub.duration_seconds, work, request.cancel, &mut None).await {
+            Ok(outputs) => outputs,
+            Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(&sub)),
+            Err(_) => return Err(lost_submission_failure(&sub)),
         };
         let charge_node = if sub.kind == "rework" {
             sub.output_node_id.as_deref().filter(|id| !id.is_empty())
@@ -2341,6 +2386,7 @@ impl Dreamina {
             cutouts: Vec::new(),
             handover: None,
             background_made: false,
+            said: None,
             items: Vec::new(),
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
@@ -2371,6 +2417,7 @@ impl Dreamina {
         let credits = item["authorizedCredits"].as_i64().or_else(|| run.data()["totalMaxCredits"].as_i64());
         submission.output_node_id = output.clone();
         submission.credits = credits;
+        submission.said = unclear_answer(&run);
         let _ = self.record_submission(persist_key, &submission).await;
         Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: output }))
     }
@@ -2381,7 +2428,8 @@ impl Dreamina {
         let SingleRun { submission, persist_key, managed, credits, charge_node } = run;
         let persist_key = persist_key.as_str();
         let (submit, project) = (submission.submit_id.as_str(), submission.project_id.as_str());
-        let finished = match self.observe(persist_key, submit, project, request.cancel, request.progress).await {
+        let said = submission.said.as_deref();
+        let finished = match self.observe(persist_key, submit, project, said, request.cancel, request.progress).await {
             Ok(finished) => finished,
             Err(failure) => {
                 if !managed {
@@ -2401,7 +2449,7 @@ impl Dreamina {
             }
         };
         // A result that could not be downloaded stays on the canvas, to be taken from the Dreamina site.
-        let mut outputs = match self.download_all(project, &resources, submission.duration_seconds, work).await {
+        let mut outputs = match self.download_all(project, &resources, submission.duration_seconds, work, request.cancel, &mut None).await {
             Ok(outputs) => outputs,
             Err(failure) => {
                 if !managed {
@@ -2503,6 +2551,7 @@ impl Dreamina {
             cutouts: Vec::new(),
             handover: None,
             background_made: false,
+            said: None,
             items,
         };
         if let Err(failure) = self.record_submission(&persist_key, &submission).await {
@@ -2547,6 +2596,7 @@ impl Dreamina {
             }
             return Err(MediaFailure { message: bound_message(format!("Dreamina refused every item: {}", failed_items(&submission.items))), ..first });
         }
+        submission.said = unclear_answer(&run);
         let _ = self.record_submission(&persist_key, &submission).await;
         Ok(Accepted::Batch { submission, persist_key })
     }
@@ -2568,12 +2618,15 @@ impl Dreamina {
         let (mut outputs, mut unsubtitled, mut credits) = (Vec::new(), Vec::new(), None::<i64>);
         let (mut collected, mut open, mut open_code) = (Vec::new(), Vec::new(), None);
         let total = sub.items.len();
+        // Shared by the batch: results that cannot be fetched hold up the others for one such time, not one each.
+        let mut retry_until = None;
         for position in 0..total {
             let item = sub.items[position].clone();
             if item.failed.is_some() || item.collected {
                 continue;
             }
-            let finished = match self.observe(persist_key, &item.submit_id, &sub.project_id, request.cancel, request.progress).await {
+            let said = sub.said.as_deref();
+            let finished = match self.observe(persist_key, &item.submit_id, &sub.project_id, said, request.cancel, request.progress).await {
                 Ok(finished) => finished,
                 Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(sub)),
                 Err(failure) => {
@@ -2591,8 +2644,9 @@ impl Dreamina {
                 }
             };
             let folder = work.join(format!("item-{position}"));
-            let mut made = match self.download_all(&sub.project_id, &resources, item.duration_seconds, &folder).await {
+            let mut made = match self.download_all(&sub.project_id, &resources, item.duration_seconds, &folder, request.cancel, &mut retry_until).await {
                 Ok(made) => made,
+                Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(sub)),
                 Err(failure) => {
                     open.push(format!("{} ({})", item.label(), failure.message.trim_end_matches('.')));
                     open_code.get_or_insert(failure.code);
@@ -2831,6 +2885,7 @@ impl Dreamina {
             cutouts: Vec::new(),
             handover: None,
             background_made: false,
+            said: None,
             items: Vec::new(),
         };
         self.record_submission(persist_key, &submission).await?;
@@ -2864,6 +2919,7 @@ impl Dreamina {
         let output = data["nodeId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
         submission.output_node_id = output;
         submission.credits = credits;
+        submission.said = unclear_answer(&run);
         let _ = self.record_submission(persist_key, &submission).await;
         Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: None }))
     }
@@ -3238,7 +3294,7 @@ impl Dreamina {
             credits: None,
             failed: true,
         };
-        let submission = DreaminaSubmission {
+        let mut submission = DreaminaSubmission {
             kind: "node".to_owned(),
             submit_id: submit.clone(),
             project_id: project.clone(),
@@ -3250,6 +3306,7 @@ impl Dreamina {
             cutouts: if background_made { vec![stopped_cutout] } else { Vec::new() },
             handover: None,
             background_made,
+            said: None,
             items: Vec::new(),
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
@@ -3276,6 +3333,10 @@ impl Dreamina {
             self.discard(&project, &node).await;
             return Err(refused);
         }
+        submission.said = unclear_answer(&run);
+        if submission.said.is_some() {
+            let _ = self.record_submission(persist_key, &submission).await;
+        }
         Ok(Accepted::Node(NodeRun { submission, persist_key: persist_key.to_owned(), managed, cut_out, limit, total }))
     }
 
@@ -3285,7 +3346,8 @@ impl Dreamina {
         let persist_key = persist_key.as_str();
         let (submit, project, node) = (submission.submit_id.clone(), submission.project_id.clone(), submission.node_id.clone());
         let duration_seconds = submission.duration_seconds;
-        let operation = match self.observe(persist_key, &submit, &project, request.cancel, request.progress).await {
+        let said = submission.said.as_deref();
+        let operation = match self.observe(persist_key, &submit, &project, said, request.cancel, request.progress).await {
             Ok(operation) => operation,
             Err(failure) => {
                 if !managed {
@@ -3302,7 +3364,7 @@ impl Dreamina {
                 return Err(failure);
             }
         };
-        let mut outputs = match self.download_all(&project, &resources, duration_seconds, work).await {
+        let mut outputs = match self.download_all(&project, &resources, duration_seconds, work, request.cancel, &mut None).await {
             Ok(outputs) => outputs,
             Err(failure) => {
                 if !managed {
@@ -3374,6 +3436,7 @@ impl Dreamina {
         'pictures: for (index, (mut picture, resource)) in pictures.into_iter().enumerate() {
             let cutout_work = work.join(format!("cutout-{index}"));
             let why = 'uncut: {
+                let mut said = None;
                 let position = match submission.cutouts.iter().position(|c| c.index == index) {
                     Some(position) if submission.cutouts[position].failed => {
                         break 'uncut "Dreamina's removal of it failed on an earlier try".to_owned();
@@ -3447,6 +3510,7 @@ impl Dreamina {
                             self.discard(&cutout_project, &cutout_node).await;
                             break 'uncut refused.message;
                         }
+                        said = unclear_answer(&run);
                         if let Some(entry) = submission.cutouts.last_mut() {
                             entry.output_node_id = item["nodeId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
                             entry.credits = item["authorizedCredits"].as_i64().or_else(|| run.data()["totalMaxCredits"].as_i64());
@@ -3461,12 +3525,12 @@ impl Dreamina {
                     // It may still finish: it stays on the canvas, and the handover drops its record.
                     Err(unfollowed) => {
                         left.push(entry);
-                        break 'uncut match unfollowed {
-                            Unfollowed::Canceled => CUTOUT_STOPPED_HERE,
-                            Unfollowed::Unknown => CUTOUT_UNKNOWN,
-                            Unfollowed::Unfinished(_) => CUTOUT_UNFINISHED,
-                        }
-                        .to_owned();
+                        break 'uncut match (unfollowed, said) {
+                            (Unfollowed::Canceled, _) => CUTOUT_STOPPED_HERE.to_owned(),
+                            (Unfollowed::Unknown, Some(said)) => format!("{CUTOUT_UNKNOWN}, which it answered with an error: {said}"),
+                            (Unfollowed::Unknown, None) => CUTOUT_UNKNOWN.to_owned(),
+                            (Unfollowed::Unfinished(_), _) => CUTOUT_UNFINISHED.to_owned(),
+                        };
                     }
                 };
                 let resources = match succeeded(&finished) {
@@ -3477,7 +3541,7 @@ impl Dreamina {
                         break 'uncut if matches!(state.as_str(), "canceled" | "cancelled") { CUTOUT_CANCELED_THERE.to_owned() } else { failure.message };
                     }
                 };
-                let mut downloaded = match self.download_all(&entry.project_id, &resources, None, &cutout_work).await {
+                let mut downloaded = match self.download_all(&entry.project_id, &resources, None, &cutout_work, request.cancel, &mut None).await {
                     Ok(outputs) => outputs,
                     Err(failure) => return Err(post_submit_failure(submission, failure)),
                 };
@@ -3548,11 +3612,19 @@ impl Dreamina {
         }
     }
 
-    /// Every result in its own folder of `work`.
-    async fn download_all(&self, project: &str, resources: &[String], duration_seconds: Option<f64>, work: &Path) -> Result<Vec<MediaOutput>, MediaFailure> {
+    /// Every result in its own folder of `work`; see [`Self::download`].
+    async fn download_all(
+        &self,
+        project: &str,
+        resources: &[String],
+        duration_seconds: Option<f64>,
+        work: &Path,
+        cancel: &CancellationToken,
+        retry_until: &mut Option<mixdog_rt::time::Instant>,
+    ) -> Result<Vec<MediaOutput>, MediaFailure> {
         let mut outputs = Vec::with_capacity(resources.len());
         for (index, resource) in resources.iter().enumerate() {
-            let (bytes, mime) = self.download(project, resource, &work.join(index.to_string())).await?;
+            let (bytes, mime) = self.download(project, resource, &work.join(index.to_string()), cancel, retry_until).await?;
             outputs.push(MediaOutput::new(bytes, mime, duration_seconds));
         }
         Ok(outputs)
@@ -3639,10 +3711,11 @@ impl Dreamina {
         key: &str,
         submit: &str,
         project: &str,
+        said: Option<&str>,
         cancel: &CancellationToken,
         progress: &(dyn Fn(f64) + Send + Sync),
     ) -> Result<Value, MediaFailure> {
-        self.follow(key, submit, project, cancel, progress).await.map_err(MediaFailure::from)
+        self.follow(key, submit, project, cancel, progress).await.map_err(|why| why.failure(said))
     }
 
     /// Follows a paid submission to its end: window after window while its job holds a lane slot, else one query at a
@@ -3703,26 +3776,61 @@ impl Dreamina {
             }
             asked_again = unanswered || unknown.is_some();
             if released || asked_again {
-                pause = if pause.is_zero() { FOLLOW_PAUSE_FIRST } else { (pause * 2).min(FOLLOW_PAUSE_MOST) };
+                pause = next_pause(pause);
             }
         }
     }
 
-    async fn download(&self, project: &str, resource: &str, work: &Path) -> Result<(Vec<u8>, String), MediaFailure> {
-        let folder = work.join("result");
-        let created = folder.clone();
-        on_disk(self.io, move |lane| mixdog_fsio::create_dir_all(lane, &created))
-            .await
-            .map_err(|error| MediaFailure::new(format!("The Dreamina result could not be received: {error}"), "MEDIA_UPSTREAM_FAILED"))?;
-        let args = vec![arg("resource"), arg("download"), arg(resource), format!("--project-id={project}"), format!("--output={}", folder.display())];
-        let reply = self.cli.run(args, TRANSFER_TIMEOUT, None).await;
-        let reported = PathBuf::from(reply.data()["path"].as_str().unwrap_or_default());
-        if !reply.ok() || reported.as_os_str().is_empty() {
-            return Err(step_failure("download the result", &reply));
+    /// Fetches a finished result, again after ever longer pauses while that fails in passing, until `retry_until`:
+    /// [`DOWNLOAD_RETRY`] after the first such failure since a fetch last went through. Each try has a folder of its own,
+    /// so what a failed one left is never read, even where it could not be removed. Canceling ends the pauses and a
+    /// repeated fetch, not the first one.
+    async fn download(
+        &self,
+        project: &str,
+        resource: &str,
+        work: &Path,
+        cancel: &CancellationToken,
+        retry_until: &mut Option<mixdog_rt::time::Instant>,
+    ) -> Result<(Vec<u8>, String), MediaFailure> {
+        let mut pause = Duration::ZERO;
+        let mut folder = work.join("result");
+        let mut tries = 1;
+        loop {
+            let created = folder.clone();
+            on_disk(self.io, move |lane| mixdog_fsio::create_dir_all(lane, &created))
+                .await
+                .map_err(|error| MediaFailure::new(format!("The Dreamina result could not be received: {error}"), "MEDIA_UPSTREAM_FAILED"))?;
+            let args = vec![arg("resource"), arg("download"), arg(resource), format!("--project-id={project}"), format!("--output={}", folder.display())];
+            let reply = self.cli.run(args, TRANSFER_TIMEOUT, (tries > 1).then(|| cancel.clone())).await;
+            let reported = PathBuf::from(reply.data()["path"].as_str().unwrap_or_default());
+            if reply.ok() && !reported.as_os_str().is_empty() {
+                *retry_until = None;
+                let mime = result_mime(reply.data()["contentType"].as_str().unwrap_or_default(), &reported);
+                let bytes = read_result_bounded(self.io, folder, reported, MAX_GENERATED_MEDIA_BYTES).await?;
+                return Ok((bytes, mime));
+            }
+            if tries > 1 && cancel.is_cancelled() {
+                return Err(already_submitted());
+            }
+            let failure = step_failure("download the result", &reply);
+            if !fetch_failed_in_passing(&reply) {
+                return Err(failure);
+            }
+            let now = mixdog_rt::time::Instant::now();
+            let until = *retry_until.get_or_insert(now + DOWNLOAD_RETRY);
+            if now >= until {
+                return Err(failure);
+            }
+            let _ = on_disk(self.io, move |lane| mixdog_fsio::remove_dir_all(lane, &folder)).await;
+            pause = next_pause(pause).min(until - now);
+            tokio::select! {
+                () = cancel.cancelled() => return Err(already_submitted()),
+                () = mixdog_rt::time::sleep(pause) => {}
+            }
+            tries += 1;
+            folder = work.join(format!("result-{tries}"));
         }
-        let mime = result_mime(reply.data()["contentType"].as_str().unwrap_or_default(), &reported);
-        let bytes = read_result_bounded(self.io, folder, reported, MAX_GENERATED_MEDIA_BYTES).await?;
-        Ok((bytes, mime))
     }
 
     fn discard_in_background(self: &Arc<Self>, project: String, node: String) {

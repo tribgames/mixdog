@@ -78,6 +78,9 @@ pub(in crate::media) struct DreaminaSubmission {
     /// A transparent picture the generation made itself (`--background`): no cutout follows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_made: bool,
+    /// The error the submission was answered with, where that left open whether it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// Each run of a `"batch"`: a source reworked, or a language a video is translated into.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<BatchItem>,

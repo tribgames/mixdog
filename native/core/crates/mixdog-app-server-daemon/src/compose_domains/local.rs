@@ -100,8 +100,8 @@ pub(super) struct Local {
     pub service: Arc<LocalProviderService>,
 }
 
-/// `Math.max(1, Number(process.env.MIXDOG_MEDIA_MAX_ACTIVE_JOBS) || 4)` per lane: a start on a lane
-/// running `a` jobs waits in line when `a >= limit`, so a fractional limit rounds up. `None` is the default 4.
+/// `Math.max(1, Number(process.env.MIXDOG_MEDIA_MAX_ACTIVE_JOBS))` for every lane: a start on a lane
+/// running `a` jobs waits in line when `a >= limit`, so a fractional limit rounds up. `None`: each lane's own number.
 fn media_max_active(env: &EnvReader) -> Option<usize> {
     let number = mixdog_js::string_to_number(&env("MIXDOG_MEDIA_MAX_ACTIVE_JOBS")?);
     if number.is_nan() || number == 0.0 {
