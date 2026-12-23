@@ -39,8 +39,9 @@ export function useEndRoom({
   shown: boolean;
 }) {
   const roomRef = useRef(0);
-  // The first mounted row and the height from its top to the rows' end when they were last laid out: rows let go of or
-  // read above it are no growth under the reader. With the size of the view they were laid out in.
+  // The first row in view and the height from its top to the rows' end when they were last laid out: rows let go of or
+  // read above it, or whose text is parsed there, are no growth under the reader. With the size of the view they were laid
+  // out in.
   const markRef = useRef<{ key: unknown; below: number; width: number; height: number } | null>(null);
   const reshownRef = useRef(false);
   useLayoutEffect(() => {
@@ -89,7 +90,7 @@ export function useEndRoom({
     const mark = markRef.current;
     const width = widthRef.current;
     const height = heightRef.current;
-    const start = Math.max(0, windowRef.current.start);
+    const start = Math.max(0, windowRef.current.visibleStart);
     const first = rowsRef.current[start];
     if (roomRef.current > 0) {
       const at = mark ? model.indexOfKey(mark.key) : -1;

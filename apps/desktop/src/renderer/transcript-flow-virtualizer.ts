@@ -1,10 +1,10 @@
 import { keptFrom } from './list-carry';
 import { ceilRowHeight } from './transcript-list-geometry';
+import { TranscriptRowSums } from './transcript-row-sums';
 import type { TranscriptRowModel } from './transcript-rows';
 import { noteScrollJumpEvent } from './transcript-scroll-jump-log';
 import {
   TRANSCRIPT_BOTTOM_SPACER,
-  TRANSCRIPT_MIN_ROW_PX,
   TRANSCRIPT_ROW_ESTIMATE,
   TRANSCRIPT_VIRTUAL_OVERSCAN,
   type TranscriptVirtualMeasurement,
@@ -36,6 +36,28 @@ export interface FlowWindow {
   readonly visibleEnd: number;
   /** Active/waiting rows kept mounted outside `[start, end]` via absolute out-of-flow slots. */
   readonly pinnedOutside: readonly number[];
+}
+
+// The farthest one frame takes the view before the list hears of it: a page goes 0.9 of a view, a wheel or a fling set off
+// from rest up to 1.2.
+const STEP_VIEWS = 1.25;
+// A reader who has scrolled this much of a view in one go is on their way, not nudging a line into place. Their scroll goes
+// by px, however tall the view is: the fastest wheel measured took the view 2,000 px while a frame was held for 130 ms.
+const SCROLLING_VIEWS = 0.5;
+const SCROLLING_STEP_PX = 2000;
+// What is mounted beyond it at one time, so that not every step mounts rows.
+const REFILL_VIEWS = 0.5;
+// What mounted rows may grow by, or a reply add under them, before the rows farthest from the view are let go for it.
+const GROWTH_VIEWS = 1.25;
+const GROWTH_PX = 600;
+
+/** How far past a view `viewportHeight` px tall rows are mounted, on either side and whichever way the view last went:
+ *  never less than `leastPx`, so that no step shows a place without its rows, and filled up to `overscanPx`. `scrolledPx`:
+ *  how far the reader's scrolling under way has gone. */
+export function transcriptReach(viewportHeight: number, scrolledPx: number): { overscanPx: number; leastPx: number } {
+  const scrolling = scrolledPx >= viewportHeight * SCROLLING_VIEWS;
+  const leastPx = Math.max(viewportHeight * STEP_VIEWS, scrolling ? SCROLLING_STEP_PX : 0);
+  return { leastPx, overscanPx: leastPx + viewportHeight * REFILL_VIEWS };
 }
 
 export const EMPTY_FLOW_WINDOW: FlowWindow = {
@@ -85,7 +107,7 @@ export function mountedFlowRows(win: FlowWindow, count: number): { index: number
  * Mounted rows `[window.start .. window.end]` flow natively in CSS so streaming,
  * markdown parse, disclosure toggles, and pane resizes lay out in one browser
  * pass without clipping or per-row `top` writes. Unmounted rows above and below
- * are represented by two spacer divs whose heights come from `offsets`.
+ * are represented by two spacer divs whose heights are the sums of the sizes they stand for.
  */
 export class TranscriptFlowModel {
   private rows: readonly TranscriptRowModel[] = [];
@@ -93,11 +115,8 @@ export class TranscriptFlowModel {
   private estimateEpoch: number | undefined;
   private measured = new Map<unknown, number>();
   /** Each row's size once whatever eases in it has landed, as taken last; rows from `sizesFrom` on are taken again. */
-  private sizes = new Float64Array(0);
+  private readonly sizes = new TranscriptRowSums();
   private sizesFrom = 0;
-  /** Row tops; from row `offsetsFrom`'s top down they are summed again from `sizes`. */
-  private offsets = new Float64Array(1);
-  private offsetsFrom = 0;
   private cachedMeasurements: TranscriptVirtualMeasurement[] | null = null;
   private indexByKey = new Map<unknown, number>();
   private keyIndexDirty = true;
@@ -115,10 +134,9 @@ export class TranscriptFlowModel {
     return this.rows;
   }
 
-  /** Sizes from row `index` on are taken again, or only the tops under it when `sizes` is false. */
-  private staleFrom(index: number, sizes = true): void {
-    if (sizes) this.sizesFrom = Math.min(this.sizesFrom, index);
-    this.offsetsFrom = Math.min(this.offsetsFrom, index);
+  /** Sizes from row `index` on are taken again. */
+  private staleFrom(index: number): void {
+    this.sizesFrom = Math.min(this.sizesFrom, index);
     this.cachedMeasurements = null;
   }
 
@@ -203,16 +221,12 @@ export class TranscriptFlowModel {
     this.measured.set(key, next);
     this.cachedMeasurements = null;
     const index = this.indexOfKey(key);
-    if (index >= 0) {
-      // A measured row lands at its measurement: only the tops under it move.
-      if (index < this.sizesFrom) this.sizes[index] = next;
-      this.staleFrom(index, false);
-    }
+    if (index >= 0 && index < this.sizesFrom) this.sizes.set(index, next);
     return true;
   }
 
   /** Row `key` paints at `painted` px this frame and lands at `landing` px, which is kept as its measurement: only a
-   *  change of `landing` rebuilds the offsets. Returns whether the row's size moved. */
+   *  change of `landing` moves the sums. Returns whether the row's size moved. */
   setEasingSize(key: unknown, landing: number, painted: number): boolean {
     const landed = this.setMeasuredSize(key, landing);
     const delta = ceilRowHeight(painted) - (this.measured.get(key) ?? 0);
@@ -245,11 +259,11 @@ export class TranscriptFlowModel {
     return rows;
   }
 
-  /** The top of row `index` (`count` for the end) as painted: the offsets, with each easing row above it at the size
-   *  it paints. */
+  /** The top of row `index` (`count` for the end) as painted: the sizes above it, with each easing row above it at the
+   *  size it paints. */
   private at(index: number): number {
-    const offsets = this.ensureOffsets();
-    let value = offsets[index] ?? 0;
+    this.ensureSizes();
+    let value = this.sizes.before(index);
     for (const row of this.easingRows()) {
       if (row.index >= index) break;
       value += row.delta;
@@ -274,8 +288,8 @@ export class TranscriptFlowModel {
   sizeAt(index: number): number {
     const row = this.rows[index];
     if (!row) return 0;
-    this.ensureOffsets();
-    return this.sizes[index] + (this.easing.get(row.key) ?? 0);
+    this.ensureSizes();
+    return this.sizes.get(index) + (this.easing.get(row.key) ?? 0);
   }
 
   /** Row `index`'s size once whatever eases in it has landed. */
@@ -288,7 +302,8 @@ export class TranscriptFlowModel {
     return Number.isFinite(est) && est >= 0 ? est : TRANSCRIPT_ROW_ESTIMATE;
   }
 
-  ensureOffsets(): Float64Array {
+  /** Takes the sizes of the rows from `sizesFrom` on. */
+  private ensureSizes(): void {
     // Read before any estimate is taken: one that moves it while the rows are walked is seen on the next call.
     const epoch = this.estimateRow.epoch?.();
     if (epoch !== this.estimateEpoch) {
@@ -296,29 +311,11 @@ export class TranscriptFlowModel {
       this.staleFrom(0);
     }
     const n = this.rows.length;
-    if (this.offsetsFrom >= n && this.offsets.length === n + 1) return this.offsets;
-    const sizesFrom = Math.min(this.sizesFrom, n);
-    const offsetsFrom = Math.min(this.offsetsFrom, sizesFrom);
-    if (this.sizes.length !== n) {
-      const sizes = new Float64Array(n);
-      sizes.set(this.sizes.subarray(0, sizesFrom));
-      this.sizes = sizes;
-    }
-    if (this.offsets.length !== n + 1) {
-      const offsets = new Float64Array(n + 1);
-      offsets.set(this.offsets.subarray(0, offsetsFrom + 1));
-      this.offsets = offsets;
-    }
-    for (let i = sizesFrom; i < n; i += 1) this.sizes[i] = this.landingSizeAt(i);
-    let acc = this.offsets[offsetsFrom];
-    for (let i = offsetsFrom; i < n; i += 1) {
-      acc += this.sizes[i];
-      this.offsets[i + 1] = acc;
-    }
+    if (this.sizesFrom >= n && this.sizes.count === n) return;
+    this.sizes.truncate(this.sizesFrom);
+    while (this.sizes.count < n) this.sizes.push(this.landingSizeAt(this.sizes.count));
     this.sizesFrom = n;
-    this.offsetsFrom = n;
     this.cachedMeasurements = null;
-    return this.offsets;
   }
 
   rowStart(index: number): number {
@@ -381,7 +378,7 @@ export class TranscriptFlowModel {
   }
 
   getMeasurements(): TranscriptVirtualMeasurement[] {
-    this.ensureOffsets();
+    this.ensureSizes();
     if (this.cachedMeasurements) return this.cachedMeasurements;
     const n = this.rows.length;
     const items: TranscriptVirtualMeasurement[] = new Array(n);
@@ -403,14 +400,16 @@ export class TranscriptFlowModel {
 
   takeSnapshot(): TranscriptVirtualMeasurement[] {
     if (this.measured.size === 0) return [];
-    const offsets = this.ensureOffsets();
+    this.ensureSizes();
     const n = this.rows.length;
     const items: TranscriptVirtualMeasurement[] = [];
+    let end = 0;
     for (let i = 0; i < n; i += 1) {
       const row = this.rows[i];
+      const start = end;
+      end += this.sizes.get(i);
       const size = this.measured.get(row.key);
       if (size === undefined) continue;
-      const start = offsets[i];
       items.push({
         key: row.key,
         index: i,
@@ -436,7 +435,8 @@ export class TranscriptFlowModel {
     surfaceActive = true,
     previous,
     useHysteresis = false,
-    overscanPx,
+    overscanPx = viewportHeight,
+    leastPx = Math.min(viewportHeight * 0.25, 240),
     overscanRows,
   }: {
     scrollTop: number;
@@ -450,8 +450,10 @@ export class TranscriptFlowModel {
     surfaceActive?: boolean;
     previous?: FlowWindow | null;
     useHysteresis?: boolean;
-    /** Optional per-side pixel overscan override (defaults to `viewportHeight`). */
+    /** How far past the view rows are mounted, per side. */
     overscanPx?: number;
+    /** With `useHysteresis`: how much of it may be left on a side before both are filled again. */
+    leastPx?: number;
     /** Optional per-side row overscan override when `viewportHeight <= 0`. */
     overscanRows?: number;
   }): FlowWindow {
@@ -476,6 +478,8 @@ export class TranscriptFlowModel {
 
     let visibleStart: number;
     let visibleEnd: number;
+    let viewTop: number | undefined;
+    let viewBottom: number | undefined;
 
     if (viewportHeight <= 0) {
       if (following) {
@@ -487,33 +491,24 @@ export class TranscriptFlowModel {
       }
     } else if (following) {
       visibleEnd = last;
-      const targetTop = Math.max(0, total + TRANSCRIPT_BOTTOM_SPACER - shownHeight);
-      visibleStart = this.findRowEndingAfter(targetTop);
+      viewTop = Math.max(0, total + TRANSCRIPT_BOTTOM_SPACER - shownHeight);
+      visibleStart = this.findRowEndingAfter(viewTop);
     } else {
-      const viewTop = Math.max(0, scrollTop - scrollInset);
-      const viewBottom = viewTop + shownHeight;
+      viewTop = Math.max(0, scrollTop - scrollInset);
+      viewBottom = viewTop + shownHeight;
       visibleStart = this.findRowEndingAfter(viewTop);
       visibleEnd = this.findRowStartingBefore(viewBottom, visibleStart);
     }
 
-    // Keep the per-side row cap tied to `viewportHeight` so short or collapsed
-    // rows still reach the pixel overscan needed by hysteresis below.
     let start: number;
     let end: number;
-    const maxOverscanRows =
-      viewportHeight > 0 ? Math.ceil(viewportHeight / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN;
     if (viewportHeight > 0) {
-      const overscanExtent = overscanPx !== undefined ? Math.max(0, overscanPx) : viewportHeight;
-      const firstStart = at(visibleStart);
-      const lastEnd = at(visibleEnd + 1);
+      const firstStart = at(visibleStart) - Math.max(0, overscanPx);
+      const lastEnd = at(visibleEnd + 1) + Math.max(0, overscanPx);
       start = visibleStart;
-      while (start > 0 && visibleStart - start < maxOverscanRows && at(start) > firstStart - overscanExtent) {
-        start -= 1;
-      }
+      while (start > 0 && at(start) > firstStart) start -= 1;
       end = visibleEnd;
-      while (end < last && end - visibleEnd < maxOverscanRows && at(end + 1) < lastEnd + overscanExtent) {
-        end += 1;
-      }
+      while (end < last && at(end + 1) < lastEnd) end += 1;
     } else {
       const count = overscanRows !== undefined ? Math.max(0, overscanRows) : TRANSCRIPT_VIRTUAL_OVERSCAN;
       start = Math.max(0, visibleStart - count);
@@ -544,22 +539,18 @@ export class TranscriptFlowModel {
       previous.start <= visibleStart &&
       previous.end >= visibleEnd
     ) {
-      const minMargin = viewportHeight > 0 ? Math.min(viewportHeight * 0.25, 240) : 0;
-      const maxMargin = viewportHeight > 0 ? Math.max(viewportHeight * 2.5, 1600) : Number.POSITIVE_INFINITY;
-      const maxExtraRows =
-        viewportHeight > 0
-          ? Math.ceil((viewportHeight * 2.5) / TRANSCRIPT_MIN_ROW_PX)
-          : TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
+      const growth = Math.max(viewportHeight * GROWTH_VIEWS, GROWTH_PX);
+      const maxMargin = Math.max(viewportHeight * 2.5, 1600, overscanPx + growth);
+      const bounded = (margin: number, rows: number): boolean =>
+        viewportHeight > 0 ? margin <= maxMargin : rows <= TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
       const topMargin = at(visibleStart) - at(previous.start);
       const bottomMargin = at(previous.end + 1) - at(visibleEnd + 1);
-      const topCovered =
-        previous.start === 0 || topMargin >= minMargin || visibleStart - previous.start >= maxOverscanRows;
+      // What the next step has before it, from the view itself: the row it stands on may be tall.
+      const topCovered = previous.start === 0 || (viewTop ?? at(visibleStart)) - at(previous.start) >= leastPx;
       const bottomCovered =
-        previous.end === last || bottomMargin >= minMargin || previous.end - visibleEnd >= maxOverscanRows;
-      const topBounded =
-        previous.start >= start || (topMargin <= maxMargin && visibleStart - previous.start <= maxExtraRows);
-      const bottomBounded =
-        previous.end <= end || (bottomMargin <= maxMargin && previous.end - visibleEnd <= maxExtraRows);
+        previous.end === last || at(previous.end + 1) - (viewBottom ?? at(visibleEnd + 1)) >= leastPx;
+      const topBounded = previous.start >= start || bounded(topMargin, visibleStart - previous.start);
+      const bottomBounded = previous.end <= end || bounded(bottomMargin, previous.end - visibleEnd);
       const selectionCovered = selectionPinned.every(
         (idx) => idx < 0 || idx >= n || (idx >= previous.start && idx <= previous.end)
       );

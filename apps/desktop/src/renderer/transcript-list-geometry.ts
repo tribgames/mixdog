@@ -86,6 +86,26 @@ export function rememberRowHeight(element: HTMLElement, height: number): number 
   return height;
 }
 
+/** The first of rows `start` to `end` whose box ends at `y` or under it, by a few reads: rows stand in order. A row that
+ *  is not laid out tells no place, and nothing is passed over then (`start`). */
+export function firstRowEndingFrom(
+  y: number,
+  start: number,
+  end: number,
+  boxOf: (index: number) => { top: number; bottom: number; width: number } | undefined
+): number {
+  let low = start;
+  let high = end;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const box = boxOf(middle);
+    if (!box || (box.width === 0 && box.bottom === box.top)) return start;
+    if (box.bottom < y) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** The thread's top padding: the offset between the scroll origin and the spacer-relative row offsets. */
 export function transcriptThreadInset(thread: Element): number {
   return Number.parseFloat(window.getComputedStyle(thread).paddingTop) || 0;

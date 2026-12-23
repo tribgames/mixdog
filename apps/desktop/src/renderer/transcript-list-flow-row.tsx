@@ -6,6 +6,21 @@ import { paintsNothing, type TranscriptRowNodes } from './transcript-list-row-no
 import { BandDividerContext, isCompactionDivider, isThreadDivider } from './transcript-primitives';
 import type { TranscriptRowModel } from './transcript-rows';
 
+/** What the stylesheet keys a row's gaps and bands off, on the row's content (`renderFlowRow`): each moves the row's
+ *  height. */
+export const ROW_STEP_ATTRIBUTES = [
+  'data-tag',
+  'data-turn-end',
+  'data-band-seat',
+  'data-band-lead',
+  'data-step-before',
+  'data-after-changes',
+  'data-divider-step',
+  'data-divider-gap',
+  'data-blank',
+  'data-band-idle',
+] as const;
+
 /** How a row sits against its neighbours: whether it paints, and the gaps and
  *  bands the stylesheet keys off (12-transcript.css). */
 export function rowSteps(

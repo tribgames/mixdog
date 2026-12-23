@@ -134,10 +134,12 @@ test('a session followed while turns run: every frame mounts the rows in view an
   for (let frame = 2; frame <= 90; frame += 1) at[frame] = frame % 6 === 2 ? tool : frame % 6 === 4 ? close : turn;
   const frames = paneFrames(await p.frames(() => {}, { count: 92, at }));
   assertPainted(frames, 'followed');
-  // The list keeps a window it already mounted while that reaches no farther than two and a half viewports (or 1600px)
-  // from the view (transcript-flow-virtualizer.ts `computeWindow`).
+  // The list keeps a window it already mounted while that reaches no farther from the view than what it mounts, a viewport
+  // and three quarters, and what rows may grow by, one and a quarter or 600px (transcript-flow-virtualizer.ts
+  // `computeWindow`).
   const rest = frames.at(-1);
-  const bound = Math.max(rest.viewport.height * 2.5, 1600);
+  const { height } = rest.viewport;
+  const bound = Math.max(height * 2.5, 1600, height * 1.75 + Math.max(height * 1.25, 600));
   assert.ok(rest.reach <= bound, `at rest a mounted row lies ${rest.reach}px from the view (bound ${bound}px)`);
   const most = Math.max(...frames.map((view) => view.mounted.length));
   t.diagnostic(

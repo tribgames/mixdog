@@ -1,16 +1,19 @@
 import type { FlowWindow } from './transcript-flow-virtualizer';
+import { firstRowEndingFrom } from './transcript-list-geometry';
 import type { TranscriptRowModel } from './transcript-rows';
 
 export const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
 
-/** Whether the mounted rows the reader sees are laid out as they will paint: `flow` for the rows in view, `entry` (the
- *  rows an entering view shows, with no disclosure still moving) for the reveal. */
+/** Whether the mounted rows the reader sees are laid out as they will paint: `flow` for the rows in view (of an entering
+ *  view also those up to `entryLead` px above it), `entry` (the rows an entering view shows, with no disclosure still
+ *  moving) for the reveal. */
 export function mountedRowsReadiness({
   element,
   rows,
   win,
   range,
   bottomInset,
+  entryLead,
   rowElements,
   isMeasured,
 }: {
@@ -19,6 +22,7 @@ export function mountedRowsReadiness({
   win: FlowWindow;
   range: { start: number; end: number };
   bottomInset: number;
+  entryLead: number;
   rowElements: ReadonlyMap<unknown, HTMLElement>;
   isMeasured: (key: unknown) => boolean;
 }): { flow: boolean; entry: boolean } {
@@ -33,11 +37,20 @@ export function mountedRowsReadiness({
   let domStart = Number.POSITIVE_INFINITY;
   let domEnd = -1;
   if (viewRect.height > 0) {
-    for (let i = win.start; i <= win.end && i < rows.length; i += 1) {
-      const row = rows[i];
+    const elementAt = (index: number) => {
+      const row = rows[index];
       const el = row ? rowElements.get(row.key) : undefined;
-      if (!el?.isConnected) continue;
+      return el?.isConnected ? el : undefined;
+    };
+    const last = Math.min(win.end, rows.length - 1);
+    const boxOf = (index: number) => elementAt(index)?.getBoundingClientRect();
+    if (entering) flowStart = firstRowEndingFrom(viewRect.top - entryLead, win.start, last, boxOf);
+    const first = firstRowEndingFrom(viewRect.top - 1, win.start, last, boxOf);
+    for (let i = first; i <= last; i += 1) {
+      const el = elementAt(i);
+      if (!el) continue;
       const rect = el.getBoundingClientRect();
+      if (rect.top > visibleBottom + 1) break;
       const intersects =
         rect.height === 0
           ? rect.top >= viewRect.top - 1 && rect.top <= visibleBottom + 1
