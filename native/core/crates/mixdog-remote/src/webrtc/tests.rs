@@ -483,7 +483,7 @@ async fn live_view_streams_vp8_that_decodes_answers_picture_loss_and_carries_inp
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<String>();
     let mut phone_input: Option<Arc<dyn DataChannel>> = None;
     let mut keyframes_before_loss = None;
-    let mut sent_pli = false;
+    let mut loss_answered = false;
     let mut desktop_input = Vec::new();
 
     let outcome = mixdog_rt::time::timeout(BOUND, async {
@@ -542,12 +542,14 @@ async fn live_view_streams_vp8_that_decodes_answers_picture_loss_and_carries_inp
                     if decoded_frames == 1 {
                         assert!(key, "a viewer starts on a keyframe");
                     }
-                    if decoded_frames == 5 && !sent_pli {
-                        keyframes_before_loss = Some(live.track_stats().keyframes);
-                        sent_pli = true;
+                    // The feedback goes over UDP, which may drop it: a viewer asks again until its keyframe comes.
+                    if decoded_frames % 5 == 0 && !loss_answered {
+                        keyframes_before_loss.get_or_insert(live.track_stats().keyframes);
                         request_picture_loss(&phone).await;
                     }
-                    if sent_pli && key && decoded_frames > 5 && !desktop_input.is_empty() {
+                    // The keyframe and the phone's input come in either order.
+                    loss_answered |= key && keyframes_before_loss.is_some_and(|before| live.track_stats().keyframes > before);
+                    if loss_answered && !desktop_input.is_empty() {
                         break;
                     }
                 },

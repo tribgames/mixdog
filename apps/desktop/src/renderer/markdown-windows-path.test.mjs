@@ -8,7 +8,7 @@ import { applyStreamFade, StreamFadeTimeline } from './markdown-stream-fade';
 import { loadMarkdownMathSupport, parseMarkdownToHast } from './markdown-ast';
 import { linkedLocalPaths } from './markdown-plugins';
 import { maskWindowsPaths, windowsPathEnd } from './markdown-windows-path';
-import { preloadSyncMarkdownParser } from './markdown-worker-client';
+import { preloadSyncMarkdownParser, SYNC_MARKDOWN_PARSE_BUDGET_MS } from './markdown-worker-client';
 import MarkdownBody from './MarkdownBody';
 import { MarkdownOpenFileContext } from './MarkdownLink';
 import { healStreamingMarkdownTail } from './streaming-markdown';
@@ -149,6 +149,9 @@ test('a path being typed never paints a wrong character or takes one back', asyn
   await preloadSyncMarkdownParser();
   const { dom, root } = installTestDom(t, { rootId: 'root' });
   const host = dom.window.document.getElementById('root');
+  // Text a parse over its time budget could not place shows as written until its answer lands: the clock is the test's.
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   const sources = [
     `See ${NOTES}, 확인`,
     `**${NOTES}** ok`,
@@ -158,18 +161,27 @@ test('a path being typed never paints a wrong character or takes one back', asyn
     `${'Long prose. '.repeat(90)}${NOTES}, **then** C:\\Users\\me\\.x\\_y_\\z.txt ok`,
     `| File |\n|---|\n| ${NOTES} |\n`,
   ];
-  for (const [index, source] of sources.entries()) {
-    const { doc } = heldLiveDocument();
-    const full = shown(source).replace(/\s/g, '');
-    let before = [];
-    for (let end = 1; end <= source.length; end += 1) {
-      const pages = doc.update(source.slice(0, end));
-      await act(async () => root.render(viewOf(String(index), pages)));
-      const after = shownOf(host);
-      assertKept(before, after, JSON.stringify(source.slice(0, end)));
-      before = after;
+  for (const parseMs of [0, SYNC_MARKDOWN_PARSE_BUDGET_MS + 1]) {
+    for (const [index, source] of sources.entries()) {
+      const { doc, pending, answer } = heldLiveDocument(() => (now += parseMs));
+      const full = shown(source).replace(/\s/g, '');
+      let before = [];
+      const show = async (pages, when) => {
+        await act(async () => root.render(viewOf(`${parseMs}-${index}`, pages)));
+        const after = shownOf(host);
+        assertKept(before, after, `${JSON.stringify(when)} at ${parseMs} ms a parse`);
+        before = after;
+      };
+      for (let end = 1; end <= source.length; end += 1) {
+        await show(doc.update(source.slice(0, end)), source.slice(0, end));
+      }
+      doc.flush();
+      while (pending.length > 0) {
+        await answer(pending[0]);
+        await show(doc.current(), 'an answer after the end');
+      }
+      assert.equal(before.map((entry) => entry.ch).join(''), full, `${source} at ${parseMs} ms a parse`);
     }
-    assert.equal(before.map((entry) => entry.ch).join(''), full, source);
   }
 });
 
