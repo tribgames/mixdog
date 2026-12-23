@@ -19,9 +19,9 @@ interface PageRecord {
 
 /** Pages remembered: eight tabs (the host's most per session) of the last eight conversations. A field's text is at most
  *  MAX_VISUALIZE_FIELD_CHARS, and the least recently used page goes first. */
-export const VISUALIZE_PAGES_REMEMBERED = 64;
+const VISUALIZE_PAGES_REMEMBERED = 64;
 /** The characters all remembered fields hold together: many long letters, and little beside the cache budget. */
-export const VISUALIZE_FIELDS_MAX_CHARS = 512 * 1024;
+const VISUALIZE_FIELDS_MAX_CHARS = 512 * 1024;
 const EMPTY: PageRecord = { x: 0, y: 0, left: 0, top: 0, fields: [] };
 const pages = new Map<string, PageRecord>();
 
@@ -67,7 +67,7 @@ export function rememberVisualizePage(key: string, part: Partial<PageRecord>): v
 
 /** Return pictures remembered, about 50 KB each: the tabs of a few panels switched among. They show the page as the user
  *  left it, his own text included, so they are kept in this window's memory only, never on the disk. */
-export const VISUALIZE_PAGE_PICTURES = 16;
+const VISUALIZE_PAGE_PICTURES = 16;
 const pictures = new Map<string, string>();
 
 const pictureChars = (): number => {

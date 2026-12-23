@@ -6,7 +6,7 @@ import { visualizeCaptureRunning } from './visualize-feedback-gate';
 
 /** The page frames the window keeps, shown and unseen together: the shown page and the ones viewed just before it. Each is
  *  a document of its own with its scripts, tens of MB. Shown ones always stay, so a split that shows more keeps no other. */
-export const VISUALIZE_LIVE_FRAMES = 4;
+const VISUALIZE_LIVE_FRAMES = 4;
 
 /** How long a page nobody sees goes on before its frame goes: a look at another tab and back finds it as it was. Only the
  *  frame's end stops its scripts and timers; coming back later loads it again at its place, under its last picture. */
@@ -73,7 +73,7 @@ let unseenOrder = 0;
 const framesIn = ({ body }: LiveBody): number => body.current?.querySelectorAll('iframe').length ?? 0;
 
 /** The Visualize page frames alive in the window. */
-export function visualizeLiveFrames(): number {
+function visualizeLiveFrames(): number {
   let frames = 0;
   for (const entry of bodies) frames += framesIn(entry);
   return frames;

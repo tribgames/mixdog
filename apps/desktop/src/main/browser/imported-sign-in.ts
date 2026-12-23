@@ -71,7 +71,7 @@ interface SignInForm {
 }
 
 /** Script for an isolated world of every frame: facts only, never a value. */
-export const SIGN_IN_FORM_SCRIPT = `(() => {
+const SIGN_IN_FORM_SCRIPT = `(() => {
   const { password, username, challenge } = ${SIGN_IN_STATE};
   let edited = false;
   let secret = false;

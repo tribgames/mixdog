@@ -343,9 +343,9 @@ function recordNewestTabCalls(
 
 /** Conversations whose cards are remembered: more than a day's work goes through, a few KB each. The least recently
  *  drawn go first, all their records together, as a restart leaves them (`resetVisualizeCardMemory`). */
-export const CARD_SESSIONS_LIMIT = 64;
+const CARD_SESSIONS_LIMIT = 64;
 /** Cards whose version is remembered, over all of them. */
-export const CARD_VERSIONS_LIMIT = 2_000;
+const CARD_VERSIONS_LIMIT = 2_000;
 
 /** Record `calls` as cards of `sessionId`; a later open of the same tab wins. */
 export function noteVisualizeCards(sessionId: string, calls: readonly VisualizeCardCall[]): void {

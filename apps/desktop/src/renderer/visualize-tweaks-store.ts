@@ -18,9 +18,9 @@ let defs = new Map<string, VisualizeTweakDefs>();
 let values = new Map<string, Record<string, string>>();
 /** Panes whose declared controls are remembered, the least recently declared going first: a page declares them again as it
  *  loads. */
-export const TWEAK_DEFS_LIMIT = 64;
+const TWEAK_DEFS_LIMIT = 64;
 /** Versions of panes whose changed values are remembered: the user's own choices, a few short texts each. */
-export const TWEAK_VALUES_LIMIT = 256;
+const TWEAK_VALUES_LIMIT = 256;
 let revision = 0;
 
 /** A copy of `map` with `key` last, without its oldest entries past `limit`. */

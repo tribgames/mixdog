@@ -192,7 +192,7 @@ export const MAX_VISUALIZE_PATH = 4;
 export const MAX_VISUALIZE_MASKS = 16;
 const MAX_MEASURE_COUNT = 10_000;
 /** Most fields a page is given back, and the longest text of one: with more, the page is held but nothing is copied. */
-export const MAX_VISUALIZE_FIELDS = 64;
+const MAX_VISUALIZE_FIELDS = 64;
 export const MAX_VISUALIZE_FIELD_CHARS = 4_000;
 /** Distinct elements a mark's sample points (5×5) can see. */
 const MAX_VISUALIZE_SEEN = 25;

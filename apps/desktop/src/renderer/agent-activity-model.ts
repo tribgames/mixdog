@@ -716,7 +716,7 @@ function hostPlaces<T>(byHost: WeakMap<object, Map<string, T>>, fallback: Map<st
 
 /** Conversations whose agents keep their places, the least recently listed going first, whole. A place cannot be worked out
  *  again (it is the order the rows are shown in), so no idle reclaim drops one; a conversation's are a few KB. */
-export const AGENT_PLACE_OWNERS_LIMIT = 64;
+const AGENT_PLACE_OWNERS_LIMIT = 64;
 const HOST_PLACE_OWNERS = new WeakMap<object, Map<string, true>>();
 const FALLBACK_PLACE_OWNERS = new Map<string, true>();
 
