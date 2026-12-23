@@ -334,33 +334,6 @@ function toolItemStartedAt(item: TranscriptItem): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function ToolNumber({ value }: { value: string }) {
-  const previous = useRef(value);
-  const outgoing = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    if (previous.current !== value && outgoing.current) outgoing.current.dataset.previous = previous.current;
-    previous.current = value;
-  }, [value]);
-  return (
-    <span className="tool-number" key={value}>
-      <span ref={outgoing} aria-hidden="true" />
-      <span>{value}</span>
-    </span>
-  );
-}
-
-function rollingToolText(text: string, name = ''): ReactNode {
-  const nameAt = name ? text.indexOf(name) : -1;
-  const parts: ReactNode[] = [];
-  let start = 0;
-  for (const match of text.matchAll(/\d+/g)) {
-    if (nameAt >= 0 && match.index >= nameAt && match.index < nameAt + name.length) continue;
-    parts.push(text.slice(start, match.index), <ToolNumber key={match.index} value={match[0]} />);
-    start = match.index + match[0].length;
-  }
-  return start ? [...parts, text.slice(start)] : text;
-}
-
 function ToolSummaryTitle({ summary }: { summary: ReturnType<typeof toolActivitySummaryParts> }) {
   const title = useRef<HTMLElement>(null);
   const previous = useRef<Set<string> | null>(null);
@@ -376,9 +349,7 @@ function ToolSummaryTitle({ summary }: { summary: ReturnType<typeof toolActivity
   return (
     <span className="tool-title tool-activity-title" title={label}>
       <b ref={title}>
-        {summary.phrases.length
-          ? summary.phrases.map(({ key, text, name }) => <span key={key}>{rollingToolText(text, name)}</span>)
-          : label}
+        {summary.phrases.length ? summary.phrases.map(({ key, text }) => <span key={key}>{text}</span>) : label}
       </b>
     </span>
   );
@@ -471,12 +442,8 @@ function ToolDiffCounts({ counts }: { counts: LineCounts | null }) {
       role="img"
       aria-label={t('Lines changed: +{{additions}} −{{deletions}}', counts)}
     >
-      <i aria-hidden="true">
-        +<ToolNumber value={String(counts.additions)} />
-      </i>
-      <em aria-hidden="true">
-        −<ToolNumber value={String(counts.deletions)} />
-      </em>
+      <i aria-hidden="true">+{counts.additions}</i>
+      <em aria-hidden="true">−{counts.deletions}</em>
     </span>
   );
 }

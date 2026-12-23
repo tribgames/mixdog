@@ -228,20 +228,26 @@ test('the elapsed time updates immediately and keeps its width for two-digit sec
   assert.equal(new Set(ticks.map((tick) => tick.width)).size, 1);
 });
 
-test('the summary eases new tools and rolls just the counts, including a second edit', async (t) => {
+test('the summary eases new tools in, and a count changes where it stands, including a second edit', async (t) => {
   const tab = await page(t);
   const result = await tab.evaluate(() => {
     const header = document.querySelector('.tool-activity-header');
     const arrow = () => header.querySelector('.tool-chevron').getBoundingClientRect().left;
-    const number = () => {
-      const box = header.querySelector('.tool-activity-title .tool-number');
-      const text = document.createRange();
-      text.selectNodeContents(box.lastElementChild);
-      return { width: text.getBoundingClientRect().width, reserved: box.getBoundingClientRect().width };
-    };
     const animations = () => header.getAnimations({ subtree: true });
     const finish = () => {
       for (const animation of animations()) animation.finish();
+    };
+    /** Each painted run of text of the row: what it says, and where. */
+    const texts = () => {
+      const walk = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
+      const out = [];
+      while (walk.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(walk.currentNode);
+        const { top, bottom, left, right } = range.getBoundingClientRect();
+        out.push({ text: walk.currentNode.data, at: [top, bottom, left, right] });
+      }
+      return out;
     };
     const read = (count) => ({ kind: 'tool', name: 'read', id: 'r', count, result: 'ok', completedAt: 1 });
     const edit = (id) => ({
@@ -253,14 +259,9 @@ test('the summary eases new tools and rolls just the counts, including a second 
       args: { file_path: id, old_string: 'a', new_string: 'b' },
       uiDiff: `diff --git a/${id} b/${id}\n--- a/${id}\n+++ b/${id}\n@@ -1 +1 @@\n-a\n+b`,
     });
-    window.showTools([read(9)]);
-    finish();
-    const start = arrow();
-    const single = number();
     window.showTools([read(10)]);
     finish();
     const ten = arrow();
-    const double = number();
     window.showTools([read(10), edit('a.ts')]);
     for (const a of animations()) {
       a.pause();
@@ -269,18 +270,17 @@ test('the summary eases new tools and rolls just the counts, including a second 
     const between = arrow();
     finish();
     const end = arrow();
+    const before = texts();
     window.showTools([read(10), edit('a.ts'), edit('b.ts')]);
-    const moving = (selector) => header.querySelector(selector).getAnimations({ subtree: true }).length > 0;
     const result = {
-      start,
       ten,
       between,
       end,
-      single,
-      double,
+      before,
+      after: texts(),
+      motions: animations().length,
       label: header.querySelector('.tool-activity-title').textContent,
       lines: header.querySelector('.tool-diff-counts').textContent,
-      rolls: ['.tool-activity-title', '.tool-diff-counts i', '.tool-diff-counts em'].map(moving),
     };
     window.showTools([
       { ...edit('new.ts'), uiDiff: `diff --git a/new.ts b/new.ts\n@@ -0,0 +1,50 @@\n${'+a\n'.repeat(50)}` },
@@ -295,17 +295,15 @@ test('the summary eases new tools and rolls just the counts, including a second 
     });
     return { ...result, halves };
   });
-  assert.equal(result.single.reserved, result.single.width, 'one digit takes only its own width');
-  assert.equal(result.double.reserved, result.double.width, 'two digits fit without clipping');
-  assert.equal(
-    result.ten - result.start,
-    result.double.width - result.single.width,
-    '9 → 10 moves the chevron by the added digit'
-  );
   assert.ok(result.ten < result.between && result.between < result.end, JSON.stringify(result));
   assert.equal(result.label, '파일 10개 읽기, 파일 2개 편집');
   assert.equal(result.lines, '+2−2');
-  assert.deepEqual(result.rolls, [true, true, true]);
+  assert.equal(result.motions, 0, 'a count that changes moves nothing');
+  assert.deepEqual(
+    result.after.map((run) => run.at),
+    result.before.map((run) => run.at),
+    'every text of the row stands where it stood'
+  );
   assert.deepEqual(
     result.halves.map((half) => half.label),
     ['+50', '−0']

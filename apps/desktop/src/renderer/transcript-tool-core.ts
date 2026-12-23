@@ -960,12 +960,11 @@ export function toolActivitySummaryParts(items: readonly TranscriptItem[]) {
     // Sections whose path could not be read still change a file each.
     if (unit.category === 'Patch') entry.asked.unnamed += Math.max(0, unit.count - files.length);
   }
-  const phrases: { key: string; text: string; name: string }[] = [];
+  const phrases: { key: string; text: string }[] = [];
   const separator = summaryListSeparator();
   for (const entry of groups.values()) {
     const text = summaryEntryPhrase(entry);
-    if (text)
-      phrases.push({ key: entry.unit.unitKey, text: phrases.length ? separator + text : text, name: entry.unit.label });
+    if (text) phrases.push({ key: entry.unit.unitKey, text: phrases.length ? separator + text : text });
   }
   return { phrases, label: phrases.map((phrase) => phrase.text).join('') };
 }
