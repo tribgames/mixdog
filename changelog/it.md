@@ -83,6 +83,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - Con uno stile chiaro su tema scuro, link, codice, stato e conteggio delle righe modificate erano difficili da leggere. Ora sono leggibili anche le etichette «Nuovo» e di versione sulle anteprime.
 - Gli avvisi di attenzione ed errore non avevano uno sfondo sopra l’immagine dello stile. Con il tema chiaro, l’immagine dello stile compare ora anche su Windows 10, versioni meno recenti di Windows 11, macOS e Linux.
 - La dettatura vocale nell’app Android non taglia più la fine della registrazione. Ora la registrazione inizia nell’istante in cui il dito tocca il pulsante, così la prima parola viene tagliata meno; la musica si mette in pausa durante la registrazione e, se arriva una chiamata o esci dall’app, quanto detto fino a quel momento viene comunque trascritto.
+- In una finestra stretta o sul telefono, l’elenco dei comandi in esecuzione sopra il campo del messaggio mandava a capo i comandi lunghi su due righe facendo sovrapporre gli elementi vicini; ora ogni comando occupa una sola riga.
 
 ## v1.5.8 - 2026-12-20
 

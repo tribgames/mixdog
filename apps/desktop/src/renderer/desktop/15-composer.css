@@ -2314,17 +2314,6 @@ html[data-mixdog-mobile-tabs] .turn-review-files-list {
   padding: 8px calc(var(--island-panel-inset) - 6px);
   scrollbar-gutter: auto;
 }
-/* Long shell names read whole on a narrow panel: two lines before the
-   ellipsis. An agent's row stays one line, its name giving way. */
-@container composer-island (max-width: 479px) {
-  ul.composer-island-jobs .agent-pool-name {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
 html[data-mixdog-mobile-tabs] .composer-island-pbody {
   padding: 10px 14px 12px;
 }

@@ -177,8 +177,9 @@ const PANELS_PAGE = `
     completed: 1, abandoned: 0, total: 5 };
   const goal = { id: 'g', title: 'Polish the notes', objective: 'Polish the demo notes, keep a long watch running and report what changed once both helper agents have finished.',
     status: 'active', timeUsedMs: 76 * 60_000, startedAt: Date.now() - 76 * 60_000 };
-  defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, goal, todo,
-    shellJobs: { count: 2, jobs: ['npm test', 'npm run watch'].map((command, index) => ({ taskId: 'j' + index, command, startedAt: Date.now() })) } } });
+  window.__shells = (commands) => defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, goal, todo,
+    shellJobs: { count: commands.length, jobs: commands.map((command, index) => ({ taskId: 'j' + index, command, startedAt: Date.now() })) } } });
+  window.__shells(['npm test', 'npm run watch']);
   const root = createRoot(document.getElementById('dock'));
   // The session's checkout (its workspace folder), which the Git segment reads.
   window.__checkout = (folder) => flushSync(() => root.render(
@@ -741,6 +742,37 @@ test("the island's one-line rows stand on the 32px pitch, agents' and shells' al
     assert.deepEqual(mark.size, [size, size], "a shell mark's size");
     assert.equal(mark.color, read.strong, "a shell mark's ink at rest");
   }
+});
+
+test('a command too long for a narrow pane is cut on its one line, its icon, clock and button on the row centre', async (t) => {
+  const page = await islandPage(t, { viewport: { width: 440, height: 800 } }, 'panelsJs');
+  await page.evaluate(() =>
+    window.__shells([
+      'Start-Sleep -Milliseconds 1900 -Verbose -ErrorAction Stop; Get-Content queue.log',
+      'powershell -NoProfile -ExecutionPolicy Bypass -File D:\\work\\logs\\queue.ps1',
+    ])
+  );
+  await page.waitForSelector('.composer-island-seg-shell');
+  await page.click('.composer-island-seg-shell');
+  await page.waitForSelector('.composer-island-panel .composer-island-row');
+  const rows = await page.$$eval('.composer-island-panel .composer-island-row', (nodes) =>
+    nodes.map((row) => {
+      const middle = (node) => {
+        const box = node.getBoundingClientRect();
+        return (box.top + box.bottom) / 2;
+      };
+      const name = row.querySelector('.composer-island-shell-command');
+      const parts = { icon: '.sidebar-resource-icon', clock: '.agent-activity-elapsed', button: '[data-icon="stop"]' };
+      return {
+        height: row.getBoundingClientRect().height,
+        cut: name.scrollWidth > name.clientWidth,
+        shifted: Object.keys(parts).filter(
+          (part) => Math.abs(middle(row.querySelector(parts[part])) - middle(row)) > 0.5
+        ),
+      };
+    })
+  );
+  assert.deepEqual(rows, Array(2).fill({ height: 32, cut: true, shifted: [] }));
 });
 
 test('each panel family opens at its final size and place, and closes back to the pill where it was', async (t) => {

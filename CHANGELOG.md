@@ -84,6 +84,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed links, code, status, and changed-line counts being hard to read with a light skin on a dark theme. “New” and version labels on previews are now readable too.
 - Fixed warning and error notices lacking a background over skin pictures. In a light theme, skin pictures now appear on Windows 10, older Windows 11, macOS, and Linux too.
 - Fixed voice input in the Android app cutting off the end of a recording. Recording now starts the moment your finger touches the button so the first word is cut off less, music pauses while recording, and what you said so far is still transcribed if a call comes in or you leave the app.
+- Fixed long running commands above the message box wrapping onto two lines and running together in a narrow window or on phones; each command now stays on one line.
 
 ## v1.5.8 - 2026-12-20
 

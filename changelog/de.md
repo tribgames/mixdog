@@ -83,6 +83,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Bei einem hellen Skin auf dunklem Design waren Links, Code, Status und geänderte Zeilenzahlen schwer lesbar. Auch die „Neu“- und Versions-Labels auf Vorschauen sind jetzt gut lesbar.
 - Warn- und Fehlermeldungen hatten über Skin-Bildern keinen Hintergrund. Im hellen Design erscheint das Skin-Bild jetzt auch unter Windows 10, älterem Windows 11, macOS und Linux.
 - Bei der Spracheingabe in der Android-App wird das Ende einer Aufnahme nicht mehr abgeschnitten. Die Aufnahme startet jetzt in dem Moment, in dem Ihr Finger die Schaltfläche berührt, sodass das erste Wort seltener abgeschnitten wird; Musik pausiert während der Aufnahme, und bei einem Anruf oder beim Verlassen der App wird das bisher Gesagte weiterhin transkribiert.
+- In einem schmalen Fenster oder auf dem Smartphone wurden lange laufende Befehle über dem Eingabefeld auf zwei Zeilen umgebrochen, sodass benachbarte Einträge ineinanderliefen; jeder Befehl nimmt jetzt eine Zeile ein.
 
 ## v1.5.8 - 2026-12-20
 
