@@ -14,6 +14,7 @@ import { TerminalLocalEcho } from './terminal-local-echo';
 import { discardUnopenedView } from './terminal-view-discard';
 import { TerminalImeGuard } from './terminal-ime-guard';
 import { attachTerminalClipboardKeys } from './terminal-clipboard-keys';
+import { blinkTerminalCursor } from './terminal-cursor-blink';
 import { copyTextToClipboard } from './text-format';
 import { TerminalWritePump } from './terminal-write-pump';
 import { trackReplay, viewPaintsAtOnce } from './terminal-replay-state';
@@ -90,6 +91,8 @@ type TerminalView = {
   fit: FitAddon;
   search: SearchAddon;
   webgl: WebglAddon | null;
+  /** The context `webgl` draws in, which the addon leaves to the garbage collector. */
+  webglContext: WebGL2RenderingContext | null;
   webglContextLoss: { dispose(): void } | null;
   webglUnavailable: boolean;
   writer: TerminalWritePump;
@@ -99,7 +102,7 @@ type TerminalView = {
   unsubscribeOutput?: (() => void) | null;
   /** Grid a phone owns for this PTY; this view follows it instead of fitting. */
   followSize: { cols: number; rows: number } | null;
-  /** Re-fits the mounted pane after the phone gives the size back. */
+  /** Re-fits the mounted pane after the phone gives the size back or the renderer changes. */
   refit: (() => void) | null;
   /** Typed-input path (modifiers, local echo, PTY write) for bar keys. */
   sendInput: ((data: string) => void) | null;
@@ -314,7 +317,7 @@ function releaseTerminalView(key: string, view: TerminalView, keepPtyAlive: bool
   }
   // Drop the context-loss listener first so term.dispose()'s WebglAddon teardown
   // does not flip webglUnavailable, and let term.dispose() mark the terminal disposed
-  // before WebglAddon disposes so xterm skips building a fallback DOM renderer.
+  // before WebglAddon disposes so xterm does not switch to its fallback DOM renderer.
   view.webglContextLoss?.dispose();
   view.webglContextLoss = null;
   view.localEcho?.reset();
@@ -349,14 +352,21 @@ function tryEnableWebglRenderer(view: TerminalView): void {
       } catch {
         /* already released by xterm */
       }
-      if (view.webgl === addon) view.webgl = null;
+      if (view.webgl === addon) {
+        view.webgl = null;
+        view.webglContext = null;
+      }
       // A lost context normally means this window cannot sustain the WebGL
       // renderer. Keep xterm's built-in DOM renderer for the rest of the view
       // instead of repeatedly allocating contexts on every tab attach.
       view.webglUnavailable = true;
+      // The DOM renderer's cells have another width.
+      view.refit?.();
     });
     view.term.loadAddon(addon);
     view.webgl = addon;
+    view.webglContext =
+      view.term.element.querySelector<HTMLCanvasElement>('canvas:not(.xterm-link-layer)')?.getContext('webgl2') ?? null;
     view.webglContextLoss = contextLossDisposable;
   } catch {
     contextLossDisposable?.dispose();
@@ -371,21 +381,23 @@ function tryEnableWebglRenderer(view: TerminalView): void {
   }
 }
 
-/** Releases the tab's GL context on detach: Chromium caps live WebGL contexts per renderer (~16) and evicts the oldest. */
+/** Releases the tab's GL context on detach: Chromium caps live WebGL contexts per renderer (~16) and evicts the oldest,
+ *  which can be one still on screen. */
 function releaseWebglRenderer(view: TerminalView): void {
   const addon = view.webgl;
   if (!addon) return;
-  // Drop the loss listener FIRST: disposing the renderer releases its context
-  // via WEBGL_lose_context, and that self-inflicted loss must not mark the
-  // view as permanently WebGL-unavailable.
+  const context = view.webglContext;
   view.webglContextLoss?.dispose();
   view.webglContextLoss = null;
   view.webgl = null;
+  view.webglContext = null;
   try {
     addon.dispose();
   } catch {
     /* context already lost */
   }
+  // After the dispose: the addon no longer hears of this loss.
+  context?.getExtension('WEBGL_lose_context')?.loseContext();
 }
 
 /** Main's flow control: output parsed into xterm is acknowledged by its char count and buffer generation. */
@@ -457,6 +469,7 @@ function terminalView(key: string): TerminalView {
     fit,
     search,
     webgl: null,
+    webglContext: null,
     webglContextLoss: null,
     webglUnavailable: false,
     writer,
@@ -862,6 +875,7 @@ export default function TerminalPane({
       }
     }, 1_500);
     scrollDisposable = term.onScroll(schedulePersist);
+    const stopCursorBlink = blinkTerminalCursor(term, container);
     const runEnsure = async (mode: TerminalConnectMode) => {
       const previousShell = terminalShells.get(key);
       const shellChanged = previousShell !== undefined && previousShell !== shell;
@@ -1157,6 +1171,7 @@ export default function TerminalPane({
       dataDisposable?.dispose();
       imeDetach?.();
       scrollDisposable?.dispose();
+      stopCursorBlink();
       // Release xterm, addons, write pump and DOM when no pane shows this
       // terminal; the PTY stays running and replays on the next open.
       releaseTerminalView(key, view, !view.ptyDisposed);

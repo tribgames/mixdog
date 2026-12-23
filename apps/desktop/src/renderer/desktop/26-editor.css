@@ -1540,6 +1540,16 @@ html[data-mixdog-mobile-tabs] .editor-call-hierarchy-row {
 html[data-mixdog-mobile-tabs] .dock-terminal .xterm {
   padding: 8px 14px;
 }
+/* The DOM renderer's cursor is stepped from a timer (terminal-cursor-blink.ts):
+   xterm's own 1s loop stands still in its shown half, or in its off half under
+   `data-cursor-off`. The loop stays, held: its keyframes are what draws a block
+   over the inline colours of a true-colour, selected or marked cell. */
+.dock-terminal .xterm-cursor-blink {
+  animation-play-state: paused !important;
+}
+.dock-terminal[data-cursor-off] .xterm-cursor-blink {
+  animation-delay: -750ms !important;
+}
 /* Phone key bar: a compact row under the xterm, i.e. right above the soft
    keyboard (the sheet shrinks to the visible viewport). Phone layout only. */
 .terminal-key-bar {

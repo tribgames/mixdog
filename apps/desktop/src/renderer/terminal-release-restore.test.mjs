@@ -63,6 +63,7 @@ const xtermStubUrl = dataModule(`
     focus() { this.focusCalls += 1; }
     paste(text) { this.writes.push(String(text)); }
     onData() { return { dispose() {} }; }
+    onRender() { return { dispose() {} }; }
     onScroll(listener) {
       this.scrollListener = listener;
       return { dispose: () => { this.scrollListener = null; } };
