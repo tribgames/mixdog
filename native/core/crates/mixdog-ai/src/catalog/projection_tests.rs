@@ -331,24 +331,27 @@ async fn a_read_during_a_refresh_sees_the_old_table_or_the_new_one_whole() {
     let old = source.current().unwrap();
     let ids: Vec<String> = (0..300).map(|k| format!("gpt-{k}")).collect();
     let stop = Arc::new(AtomicBool::new(false));
+    let (first_pass, reading) = std::sync::mpsc::channel();
     let reader = {
         let (source, stop, ids) = (source.clone(), stop.clone(), ids.clone());
         std::thread::spawn(move || {
-            let mut reads = 0usize;
+            let mut first_pass = Some(first_pass);
             while !stop.load(Ordering::SeqCst) {
                 let layer = source.current().unwrap();
                 for id in &ids {
                     assert!(layer.find(&"openai".into(), id).is_some(), "{id} went missing during the refresh");
                 }
-                reads += 1;
+                if let Some(first_pass) = first_pass.take() {
+                    first_pass.send(()).unwrap();
+                }
             }
-            reads
         })
     };
+    reading.recv().unwrap();
     source.load(true).await;
     source.packed().await;
     stop.store(true, Ordering::SeqCst);
-    assert!(reader.join().unwrap() > 0);
+    reader.join().unwrap();
     let new = source.current().unwrap();
     assert!(!Arc::ptr_eq(&old, &new));
     for (k, id) in ids.iter().enumerate() {

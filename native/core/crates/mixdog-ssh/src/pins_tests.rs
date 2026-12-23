@@ -288,10 +288,11 @@ fn a_reader_without_the_lock_only_ever_sees_complete_files() {
     let file = dir.join("known_hosts");
     std::fs::write(&file, "old.example ssh-ed25519 KOLD\n").unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (first_pass, reading) = std::sync::mpsc::channel();
     let reader = {
         let (file, stop) = (file.clone(), Arc::clone(&stop));
         std::thread::spawn(move || {
-            let (mut reads, mut most) = (0_u32, 0_usize);
+            let (mut first_pass, mut most) = (Some(first_pass), 0_usize);
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let seen = String::from_utf8(std::fs::read(&file).unwrap()).unwrap();
                 assert!(seen.ends_with('\n'), "a part of a file: {seen:?}");
@@ -301,11 +302,14 @@ fn a_reader_without_the_lock_only_ever_sees_complete_files() {
                     let fields: Vec<&str> = line.split(' ').collect();
                     assert!(fields.len() == 3 || (fields.len() == 4 && fields[3].starts_with("mixdog-pin-v1=")), "a torn line: {line:?}");
                 }
-                (reads, most) = (reads + 1, count);
+                most = count;
+                if let Some(first_pass) = first_pass.take() {
+                    first_pass.send(()).unwrap();
+                }
             }
-            reads
         })
     };
+    reading.recv().unwrap();
     let owner = owner("a@one");
     for index in 0..150 {
         with_state_lock(&dir, || {
@@ -316,7 +320,7 @@ fn a_reader_without_the_lock_only_ever_sees_complete_files() {
         .unwrap();
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(reader.join().unwrap() > 0);
+    reader.join().unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 151);
 }
 
