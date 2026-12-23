@@ -118,6 +118,7 @@ import { HOST_CAPABILITIES } from './host/connection';
 import { notifyHostListsChanged } from './host-lists-changed';
 import { watchHostListsFeed } from './remote-hosts';
 import { createProtocolConnection } from './protocol/connection';
+import { recordProcessFaults } from './process-faults';
 import { readOrCreateHostId, createLocalHostRole } from './protocol/desktop-host-wiring';
 import { openCore } from './protocol/open-core';
 import type { WsEndpoint } from './protocol/ws-connector';
@@ -457,9 +458,9 @@ if (acceptanceDebugPort && /^\d+$/.test(acceptanceDebugPort)) {
 if (process.env.MIXDOG_DESKTOP_PERF === '1') installSyncSpawnDiagnostics(() => app.getPath('userData'));
 
 let diagnostics: DesktopDiagnostics | null = null;
-// An uncaught exception is recorded and the app keeps running. With no listener Electron shows a modal error box that
+// What nothing handled is recorded and the app keeps running. With no listener Electron shows a modal error box that
 // stops the main event loop until it is dismissed: the core's ping deadline passes and this window loses its host.
-process.on('uncaughtException', (error) => {
+recordProcessFaults((error) => {
   console.error('Mixdog desktop uncaught exception:', error);
   diagnostics?.write('uncaught-exception', { name: error.name, message: error.message, stack: error.stack });
 });

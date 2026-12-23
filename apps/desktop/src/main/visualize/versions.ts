@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { type FileHandle, lstat, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { MAX_VERSION_TURNS, type VisualizeVersionTurn, type VisualizeVersionView } from '../../shared/visualize';
@@ -197,14 +197,43 @@ export async function restoreDestination(root: string, path: string): Promise<{ 
 type FileIdentity = { dev: bigint; ino: bigint };
 const sameFile = (a: FileIdentity, b: FileIdentity): boolean => a.dev === b.dev && a.ino === b.ino;
 
+async function writeRange(handle: FileHandle, data: Buffer, start: number, end: number): Promise<void> {
+  for (let at = start; at < end; ) {
+    const { bytesWritten } = await handle.write(data, at, end - at, at);
+    if (bytesWritten < 1) throw new Error('File write made no progress.');
+    at += bytesWritten;
+  }
+}
+
+/** Replace the open file's `original` bytes with `data` in place. The part past the old end goes first: it alone needs
+ *  new space, so a full disk refuses it while every old byte still stands. A later failure puts the old bytes back. */
+async function replaceContent(handle: FileHandle, original: Buffer, data: Buffer): Promise<void> {
+  let overwriting = false;
+  try {
+    await writeRange(handle, data, original.length, data.length);
+    overwriting = true;
+    await writeRange(handle, data, 0, Math.min(data.length, original.length));
+    await handle.truncate(data.length);
+  } catch (error) {
+    try {
+      await handle.truncate(original.length);
+      if (overwriting) await writeRange(handle, original, 0, original.length);
+    } catch {
+      throw new Error(`${(error as Error).message}. The original could not be restored.`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 /** Write `data` to `path` inside `root` through a handle whose identity is
  *  proven, so no link swapped in at any point can carry the bytes outside:
  *  - an existing file: its identity (dev+ino) is taken from the cwd-contained
  *    path, it is opened without truncation (`O_NOFOLLOW` where the platform
  *    has it), and only when the handle is that same file and the path still
- *    resolves inside `root` is it truncated and written through that handle;
+ *    resolves inside `root` is it rewritten through that handle, keeping its
+ *    old content when the write fails;
  *  - a missing file: created exclusively (`wx`) in the verified folder, then
- *    the same handle/path check, deleting it on a mismatch.
+ *    the same handle/path check, deleting it on a mismatch or a failed write.
  *  Any mismatch closes the handle without writing and fails. `beforeOpen` is
  *  a test seam between validation and the open. */
 export async function writeFileInside(
@@ -224,7 +253,7 @@ export async function writeFileInside(
   if (expected?.isSymbolicLink()) throw new Error(`${rel} is a link; restore does not follow it`);
   if (expected && !expected.isFile()) throw new Error(`${rel} is not a file`);
   await hooks.beforeOpen?.();
-  const handle = expected ? await open(file, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0)) : await open(file, 'wx');
+  const handle = expected ? await open(file, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0)) : await open(file, 'wx');
   try {
     const opened = await handle.stat({ bigint: true });
     const real = await realpath(file).catch(() => null);
@@ -248,9 +277,16 @@ export async function writeFileInside(
       if (!expected) await rm(real, { force: true });
       throw new Error(`${rel} has other hard links; not restored`);
     }
-    await handle.truncate(0);
-    // A fresh handle writes from offset 0.
-    await handle.writeFile(data);
+    if (expected) {
+      await replaceContent(handle, await handle.readFile(), data);
+    } else {
+      try {
+        await handle.writeFile(data);
+      } catch (error) {
+        await rm(real, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    }
   } finally {
     await handle.close();
   }

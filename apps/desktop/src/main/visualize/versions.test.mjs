@@ -377,6 +377,91 @@ test('a parent swapped for a link between validation and the write changes no ou
   }
 });
 
+/** Opened files get no new space: a write covers only bytes the file already
+ *  has, and space a file gives up is gone. `refuseAt` also fails that write
+ *  (counted from 1). Returns the restore. */
+function fillDisk({ refuseAt = 0 } = {}) {
+  const original = fsp.open;
+  const full = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  let writes = 0;
+  fsp.open = async (...args) => {
+    const handle = await original(...args);
+    let space = (await handle.stat()).size;
+    const { truncate, write } = handle;
+    const writeAt = async (data, offset, length, position) => {
+      writes += 1;
+      const fits = Math.min(length, Math.max(0, space - position));
+      if (!fits) throw full();
+      const result = await write.call(handle, data, offset, writes === refuseAt ? 1 : fits, position);
+      if (writes === refuseAt) throw full();
+      return result;
+    };
+    handle.write = writeAt;
+    handle.writeFile = async (data) => {
+      for (let at = 0; at < data.length; ) at += (await writeAt(data, at, data.length - at, at)).bytesWritten;
+    };
+    handle.truncate = async (length) => {
+      await truncate.call(handle, length);
+      space = Math.min(space, length);
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  return () => {
+    fsp.open = original;
+    syncBuiltinESMExports();
+  };
+}
+
+test('a full disk leaves the file a restore was rewriting as it was', async () => {
+  const space = workspace();
+  try {
+    const root = realpathSync(space.cwd);
+    const file = join(root, 'site', 'page.html');
+    const current = () => readFileSync(file, 'utf8');
+    space.write('site/page.html', 'the current page');
+
+    let restore = fillDisk();
+    try {
+      await assert.rejects(writeFileInside(root, file, Buffer.from('a longer kept version of the page')), {
+        code: 'ENOSPC',
+      });
+      assert.equal(current(), 'the current page');
+      // A shorter version needs no new space.
+      await writeFileInside(root, file, Buffer.from('kept'));
+      assert.equal(current(), 'kept');
+    } finally {
+      restore();
+    }
+
+    space.write('site/page.html', 'the current page');
+    restore = fillDisk({ refuseAt: 1 });
+    try {
+      await assert.rejects(writeFileInside(root, file, Buffer.from('KEPT')), { code: 'ENOSPC' });
+      assert.equal(current(), 'the current page', 'bytes already replaced are put back');
+    } finally {
+      restore();
+    }
+  } finally {
+    space.cleanup();
+  }
+});
+
+test('a full disk leaves no partial file where a restore was creating one', async () => {
+  const space = workspace();
+  const restore = fillDisk();
+  try {
+    const root = realpathSync(space.cwd);
+    await assert.rejects(writeFileInside(root, join(root, 'site', 'new.html'), Buffer.from('kept')), {
+      code: 'ENOSPC',
+    });
+    assert.equal(existsSync(join(root, 'site', 'new.html')), false);
+  } finally {
+    restore();
+    space.cleanup();
+  }
+});
+
 const dataUrl = (text) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 

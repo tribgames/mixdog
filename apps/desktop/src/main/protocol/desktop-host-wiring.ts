@@ -2,8 +2,9 @@
 // claims it again after every reconnect (the core drops a claim with the socket), and turns the `computer` section
 // into the overlay's pill source. Window-less, so it lives for the app.
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomicSync } from '../../../../../src/runtime/shared/atomic-file.mjs';
 import { bindPointerPresence } from '../computer/host/pointer-cursor';
 import { computerUseCoordinator } from '../computer/session/coordinator';
 import { createComputerPillSource, type ComputerSectionValue } from '../host/computer-pill';
@@ -11,6 +12,9 @@ import { createDesktopHost, type DesktopHostOptions } from '../host';
 import type { ComputerHostWiring } from '../host/register-s3';
 import { createHostConnection, type HostFault } from './host-connection';
 import type { ProtocolConnection } from './connection';
+
+/** Ids that could not be written: every later call of this run answers the same one. */
+const unsavedHostIds = new Map<string, string>();
 
 /** The id this install claims the host role with; created once and kept in the profile. */
 export function readOrCreateHostId(userDataDir: string): string {
@@ -21,8 +25,14 @@ export function readOrCreateHostId(userDataDir: string): string {
   } catch {
     /* first run */
   }
-  const created = randomUUID();
-  writeFileSync(path, created, 'utf8');
+  const created = unsavedHostIds.get(path) ?? randomUUID();
+  try {
+    writeFileAtomicSync(path, created);
+    unsavedHostIds.delete(path);
+  } catch (error) {
+    unsavedHostIds.set(path, created);
+    console.warn('Failed to save the Mixdog desktop host id:', error);
+  }
   return created;
 }
 

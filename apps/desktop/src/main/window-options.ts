@@ -1,8 +1,9 @@
-import { readFileSync, writeFile } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { release } from 'node:os';
 
 import * as electron from 'electron';
 import type { BrowserWindow, BrowserWindowConstructorOptions, NativeTheme } from 'electron';
+import { writeFileAtomicAsync } from '../../../../src/runtime/shared/atomic-file.mjs';
 import {
   DESKTOP_WINDOW_DEFAULT_HEIGHT,
   DESKTOP_WINDOW_DEFAULT_WIDTH,
@@ -93,10 +94,10 @@ export function setDesktopTitleBarTheme(window: DesktopTitleBarWindow, value: un
   // Remember the applied band for the NEXT launch: the window constructor
   // reads it so a light-theme start never flashes the dark default band
   // (user-reported titlebar/tab pop right after launch).
-  if (titleBarThemePersistPath) {
-    writeFile(titleBarThemePersistPath, band, () => {
-      /* best effort */
-    });
+  const path = titleBarThemePersistPath;
+  if (path) {
+    // One at a time, so the last change is the one kept. Best effort.
+    titleBarThemeSave = titleBarThemeSave.then(() => writeFileAtomicAsync(path, band)).catch(() => undefined);
   }
 }
 
@@ -112,6 +113,7 @@ export function setDesktopTitleBarDim(window: DesktopTitleBarWindow, dim: Deskto
 }
 
 let titleBarThemePersistPath: string | null = null;
+let titleBarThemeSave: Promise<unknown> = Promise.resolve();
 
 export function configureTitleBarThemePersistence(path: string): void {
   titleBarThemePersistPath = path;
