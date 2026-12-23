@@ -19,18 +19,23 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Các phiên tác vụ do bot khởi chạy nay chỉ báo cáo lại một lần, sau khi toàn bộ lệnh chạy nền cho yêu cầu đó hoàn tất (#640, #681).
 - Quá trình tạo ảnh, video, giọng nói và nhạc tiếp tục chạy khi bạn gửi tin nhắn khác; kết quả sẽ xuất hiện trong cuộc trò chuyện khi hoàn tất.
 - Các trang lớn và nội dung trực quan hóa trên điện thoại nay hiển thị phần đầu trước trong khi tải phần còn lại (5 MB trên mạng 4 Mbps: ~0.5 giây thay vì 9 giây).
-- Ứng dụng trên điện thoại mở ngay trang đã lưu và tải ít tệp hơn cho màn hình đầu tiên.
+- Ứng dụng trên điện thoại mở ngay trang đã lưu, hiển thị cuộc trò chuyện trước danh sách trò chuyện và tải ít tệp hơn cho màn hình đầu tiên.
 - Ứng dụng trên điện thoại chỉ chuyển sang phiên bản mới khi bạn chạm vào “Cập nhật”, thay vì tự tải lại.
 - Xem màn hình máy tính hoặc trình duyệt tích hợp từ điện thoại nay luôn giữ hình ảnh mới nhất trên kết nối chậm và tự dừng khi bạn rời đi.
 - Thao tác phê duyệt, gõ phím và nút “Dừng” trên điện thoại nay vẫn phản hồi nhanh trong khi đang truyền tệp lớn.
 - Giảm số lần vẽ lại màn hình khi xem câu trả lời dài, gõ phím, chuyển cuộc trò chuyện và kéo thanh chia để hiển thị mượt mà hơn.
-- Giảm mức sử dụng CPU khi nhiều agent chạy cùng lúc.
+- Giảm mức sử dụng CPU khi nhiều agent chạy cùng lúc và tránh vẽ lại toàn bộ cuộc trò chuyện dài hay danh sách agent và lệnh mỗi giây.
 - Đổi trạng thái cuộc trò chuyện sau 30 giây im lặng từ “Không có phản hồi mới” sang “Vẫn đang suy nghĩ”.
 - Câu trả lời không dùng công cụ nay chỉ hiển thị thời gian và nút “Sao chép”. Đồng thời bỏ khung nền ở các nút biểu tượng trong thẻ mục tiêu, ghép nối điện thoại, cổng máy chủ và Studio.
 - Khi tắt “Tự động đăng nhập”, agent nay hỏi trước thay vì tự ý dùng các tài khoản đã lưu.
 - Tính năng tự động nhập từ Chrome không còn ghi đè các lượt đăng nhập bạn đã thực hiện trong ứng dụng.
 - “Quyền truy cập PC” — tính năng xử lý yêu cầu quyền quản trị từ điện thoại — không còn cho phép bật mới nữa. Các máy tính đã bật sẵn vẫn hoạt động bình thường.
 - Bảng “Mức dùng” nay liệt kê tài khoản đang sử dụng lên đầu tiên (#686).
+- Kết nối từ điện thoại bắt đầu qua máy chủ chuyển tiếp nay tự động chuyển sang kết nối trực tiếp ngay khi có thể.
+- Studio nay đếm số tác vụ chạy đồng thời riêng cho từng nhà cung cấp: tối đa 10 trên Dreamina, 8 trên OpenAI, Gemini, xAI và NanoGPT, và 4 trên các nhà cung cấp khác.
+- Trong cuộc trò chuyện với bot, các nút sao chép, hủy, “Gửi ngay” và thời gian nay nằm trên cùng một dòng bên dưới tin nhắn bạn gửi, đồng thời bỏ hiển thị tên thiết bị gửi trong mọi cuộc trò chuyện.
+- Cuộc trò chuyện nay chỉ vẽ lại những dòng thay đổi khi câu trả lời đang tới hoặc công cụ đang chạy, giúp cuộc trò chuyện dài nhẹ hơn cho ứng dụng.
+- Nội dung trực quan hóa chuyển động nay được vẽ tách khỏi cửa sổ ứng dụng, nên việc gõ chữ bên cạnh không còn bị khựng.
 
 ### Sửa lỗi
 
@@ -55,7 +60,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi mục tiêu dừng lại thay vì chuyển bước tiếp theo khi lệnh chạy nền hoàn tất sau thao tác hoàn tác.
 - Sửa lỗi biểu đồ và sơ đồ hiện trắng trong các thẻ Trực quan hóa trên điện thoại, và các trang nhúng trong trang khác hiện “Unauthorized.”.
 - Sửa lỗi ứng dụng điện thoại phiên bản cũ bị kẹt ở màn hình tải.
-- Sửa lỗi ứng dụng điện thoại tải rất lâu khi bạn quay lại nếu kết nối đã âm thầm bị ngắt.
+- Sửa lỗi khi quay lại ứng dụng điện thoại bị tải chậm hoặc phải kết nối lại từ đầu trong lúc đồng bộ phần còn thiếu; nay ứng dụng chỉ lấy trạng thái mới nhất và hiển thị nhanh hơn nhiều.
 - Sửa lỗi ứng dụng máy tính bị đơ nhẹ khi ổ đĩa chậm.
 - Sửa lỗi trạng thái “Đang chờ agent” đếm các yêu cầu nối tiếp như thêm agent mới hoặc vẫn còn lưu lại sau khi khởi động lại. Đồng thời sửa lỗi nhãn trạng thái agent bị xuống dòng và thanh cuộn của bộ chọn mô hình bị nhấp nháy.
 - Sửa lỗi Antigravity tạo tệp phiên mới làm đầy ổ đĩa mỗi lần đọc danh sách mô hình; các tệp tồn đọng nay được dọn trong nền (#682).
@@ -72,7 +77,7 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi thao tác chạm đầu tiên ngay sau khi mở bảng bên trên Android bị bỏ qua.
 - Sửa lỗi trạng thái “Chưa xác nhận hủy” vẫn còn sau khi đã hủy agent (#684).
 - Sửa lỗi nút bên hông chuột nhấn ngoài cửa sổ làm chuyển cuộc trò chuyện.
-- Sửa lỗi các trang trực quan hóa bạn không xem vẫn tiêu tốn tài nguyên máy tính.
+- Sửa lỗi các trang trực quan hóa đang ẩn tiêu tốn bộ nhớ và tài nguyên máy tính; nay chúng tự giải phóng sau khoảng 10 giây và quay lại đúng vị trí cũ cùng văn bản đã nhập khi mở lại.
 - Sửa lỗi agent có thể không biết các tệp đã thay đổi trong kho lưu trữ khi bắt đầu cuộc trò chuyện mới.
 - Sửa lỗi chạm vào thông báo trên ứng dụng iPhone không mở cuộc trò chuyện tương ứng, và hai nút “Cho phép” và “Từ chối” trên thông báo không hoạt động.
 - Sửa lỗi tự động nén bị tắt trong các tác vụ dài chỉ đọc và tìm kiếm mà không chỉnh sửa tệp.
@@ -86,6 +91,18 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi trong cửa sổ hẹp hoặc trên điện thoại, các lệnh dài trong danh sách lệnh đang chạy phía trên ô nhập tin nhắn bị xuống hai dòng khiến các mục liền kề dính vào nhau; mỗi lệnh nay chỉ chiếm một dòng.
 - Sửa lỗi khi nén cuộc trò chuyện, đặc biệt với các agent đã đọc nhiều tệp, nội dung cũ có thể biến mất mà không tạo bản tóm tắt.
 - Sửa lỗi ngay sau khi gửi tin nhắn, hoặc khi báo cáo của agent phụ tới trong lúc câu trả lời đang được viết, cuộc trò chuyện bị đẩy lên rồi tụt xuống lại.
+- Sửa lỗi mở thẻ Studio trong nền làm việc gõ phím và nhấp chuột bị chậm, và quá trình tạo ảnh thu nhỏ giữ lại ảnh gốc trong bộ nhớ.
+- Sửa lỗi terminal bị trắng màn hình sau khi đặt lại đồ họa; nay terminal giữ nguyên nội dung và tiếp tục hoạt động bình thường.
+- Sửa lỗi nhấn `Ctrl+W` và `Ctrl+Q` đóng mất cuộc trò chuyện đang xem khi Tab phiên được đặt ở chế độ “Một tab”.
+- Sửa lỗi câu trả lời cho các thẻ câu hỏi ở phía trên cùng của cuộc trò chuyện dài xuất hiện chậm thay vì hiện ngay lập tức.
+- Sửa lỗi dòng thông báo chuyển giao giữa các agent hiển thị sai vị trí sau khi gửi tin nhắn trong lúc agent đang làm việc.
+- Sửa lỗi tác vụ Dreamina bị thất bại khi tải ảnh đã hoàn thành bị lỗi; nay hệ thống tự tải lại mà không tính phí lần hai, hiển thị lý do từ chối và hỗ trợ hủy hàng loạt.
+- Sửa lỗi cuộc trò chuyện bị tụt xuống đột ngột khi câu trả lời kết thúc hoặc bị dừng, hay khi bot tiếp tục gửi thêm tin nhắn.
+- Sửa lỗi các dòng công cụ biến mất rồi hiện lại, khiến cuộc trò chuyện bị giật nhảy.
+- Sửa lỗi liên kết, bảng và mã nguồn thoáng quay về dạng văn bản thuần trong lúc câu trả lời đang đến.
+- Sửa lỗi ứng dụng bị khựng lại một lúc khi mở cuộc trò chuyện có câu trả lời dài.
+- Sửa lỗi trang đăng nhập vẫn giữ nguyên sau khi nhập thông tin đăng nhập từ Chrome; nay trang tự mở lại đúng địa chỉ bạn định truy cập.
+- Sửa lỗi terminal và lệnh không khởi chạy được trên Windows khi PowerShell 7 từ Microsoft Store đang chạy sẵn (#689).
 
 ## v1.5.8 - 2026-12-20
 

@@ -19,18 +19,23 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - Le sessioni di attività avviate da un bot rispondono una sola volta, dopo la conclusione di tutti i comandi in background per quella richiesta (#640, #681).
 - La creazione di immagini, video, voce e musica continua quando invii un altro messaggio; il risultato compare in chat al termine.
 - Le pagine grandi e le visualizzazioni sul telefono mostrano subito l’inizio mentre caricano il resto (5 MB su 4 Mbps: ~0.5 s anziché 9 s).
-- L’app per telefono apre subito la pagina salvata e carica meno file per la prima schermata.
+- L’app per telefono apre subito la pagina salvata, mostra la conversazione prima dell’elenco delle chat e carica meno file per la prima schermata.
 - L’app per telefono passa a una nuova versione solo quando tocchi Aggiorna, anziché ricaricarsi da sola.
 - La visualizzazione dello schermo del PC o del browser integrato dal telefono resta aggiornata sulle connessioni lente e si interrompe quando esci.
 - Approvazioni, digitazione e Ferma restano reattivi sul telefono durante il trasferimento di file grandi.
 - Risposte lunghe, digitazione, cambio di chat e trascinamento dei divisori ridisegnano meno lo schermo per una resa più fluida.
-- Le esecuzioni multi-agente usano meno tempo del processore quando molti agenti lavorano contemporaneamente.
+- Le esecuzioni multi-agente usano meno tempo del processore ed evitano di ridisegnare ogni secondo intere conversazioni lunghe o gli elenchi di agenti e comandi.
 - Dopo 30 secondi di inattività, lo stato della chat mostra «Sta ancora pensando» anziché «Nessuna nuova risposta».
 - Le risposte senza strumenti mostrano solo l’orario e Copia. Rimosse anche le cornici di sfondo dai pulsanti icona in schede degli obiettivi, associazione telefono, porte del server e Studio.
 - Quando «Accesso automatico» è disattivato, gli agenti chiedono prima anziché usare da soli gli account salvati.
 - L’importazione automatica da Chrome non sovrascrive più gli accessi effettuati nell’app.
 - «Accesso al PC», che gestisce le richieste dell’amministratore dal telefono, non può più essere attivato per la prima volta. I PC che lo hanno già attivo continuano a funzionare.
 - Il pannello Utilizzo mostra per primo l’account in uso (#686).
+- Le connessioni da telefono che si avviano tramite server di inoltro passano ora automaticamente a una connessione diretta non appena disponibile.
+- Studio conta ora i lavori simultanei separatamente per ciascun provider: fino a 10 su Dreamina, 8 su OpenAI, Gemini, xAI e NanoGPT e 4 sugli altri.
+- Nelle chat dei bot, Copia, Annulla, «Invia ora» e l’orario appaiono ora su una sola riga sotto il messaggio inviato, e il nome del dispositivo di invio è stato rimosso da tutte le conversazioni.
+- Le conversazioni ridisegnano ora solo le righe che cambiano mentre arriva una risposta o gira uno strumento, così le conversazioni lunghe pesano meno sull’app.
+- Le visualizzazioni in movimento vengono ora disegnate separatamente dalla finestra dell’app, così scrivere accanto a una di esse non va più a scatti.
 
 ### Correzioni di bug
 
@@ -55,7 +60,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - Gli obiettivi si fermavano invece di avanzare quando un comando in background terminava dopo un annullamento.
 - Grafici e diagrammi apparivano vuoti nelle schede Visualizza sul telefono, e le pagine incorporate in un’altra pagina mostravano «Unauthorized.».
 - Un’app per telefono obsoleta restava bloccata sulla schermata di caricamento.
-- L’app per telefono impiegava molto tempo a caricare al ritorno se la connessione era caduta in silenzio.
+- Al ritorno nell’app per telefono il caricamento era lento o la connessione ripartiva da capo mentre si aggiornava; ora recupera solo lo stato più recente e lo mostra molto prima.
 - L’app desktop si bloccava brevemente quando il disco era lento.
 - «In attesa di agenti» contava i messaggi successivi come agenti aggiuntivi o rimaneva dopo un riavvio. Risolti anche il ritorno a capo delle etichette di stato degli agenti e il lampeggiamento della barra di scorrimento del selettore modelli.
 - Antigravity riempiva il disco con un nuovo file di sessione a ogni lettura dell’elenco modelli; i file residui vengono rimossi in background (#682).
@@ -72,7 +77,7 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - Su Android il primo tocco subito dopo l’apertura di un pannello laterale veniva ignorato.
 - «Annullamento non confermato» rimaneva visibile dopo l’annullamento di un agente (#684).
 - I pulsanti laterali del mouse premuti fuori dalla finestra cambiavano chat.
-- Le pagine di visualizzazione che non stavi guardando consumavano risorse del PC.
+- Le pagine di visualizzazione nascoste consumavano memoria e risorse del PC; ora vengono scaricate dopo circa 10 secondi e tornano nello stesso punto mantenendo il testo digitato.
 - All’avvio di una nuova chat un agente poteva non conoscere i file modificati nel repository.
 - Nell’app per iPhone, toccare una notifica non apriva la relativa chat e i suoi pulsanti Consenti e Nega non facevano nulla.
 - La compattazione automatica si disattivava durante attività lunghe di lettura e ricerca senza modifiche ai file.
@@ -86,6 +91,18 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - In una finestra stretta o sul telefono, l’elenco dei comandi in esecuzione sopra il campo del messaggio mandava a capo i comandi lunghi su due righe facendo sovrapporre gli elementi vicini; ora ogni comando occupa una sola riga.
 - Durante la compattazione di una conversazione, soprattutto per gli agenti che avevano letto molti file, i contenuti precedenti potevano scomparire senza scrivere un riepilogo.
 - Subito dopo l’invio di un messaggio, o quando arrivava il resoconto di un sotto-agente mentre veniva scritta una risposta, la conversazione saliva e poi scendeva di nuovo.
+- Una scheda di Studio aperta in background rallentava la digitazione e i clic, e la creazione delle miniature manteneva le immagini originali in memoria.
+- Il terminale diventava vuoto dopo un ripristino della grafica; ora conserva il testo e continua a funzionare.
+- `Ctrl+W` e `Ctrl+Q` chiudevano la conversazione aperta quando le schede delle sessioni erano impostate su «Scheda singola».
+- Le risposte alle schede di domanda molto in alto in una conversazione lunga comparivano in ritardo anziché subito.
+- Le righe di passaggio tra agenti comparivano nella posizione sbagliata dopo l’invio di un messaggio mentre un agente stava lavorando.
+- I lavori su Dreamina fallivano quando non riusciva il download di un’immagine completata; ora la scaricano di nuovo senza un secondo addebito, indicano il motivo del rifiuto e supportano l’annullamento in blocco.
+- La conversazione scendeva di colpo quando una risposta terminava o veniva interrotta, oppure quando un bot continuava con un altro messaggio.
+- Le righe degli strumenti scomparivano e ricomparivano, facendo saltare la conversazione.
+- Link, tabelle e codice tornavano per un attimo testo semplice mentre arrivava una risposta.
+- L’app si bloccava per un attimo all’apertura di una conversazione con una risposta lunga.
+- Una pagina di accesso restava invariata dopo l’importazione degli accessi da Chrome; ora riapre la pagina a cui stavi andando.
+- Terminali e comandi non si avviavano su Windows mentre era già in esecuzione PowerShell 7 del Microsoft Store (#689).
 
 ## v1.5.8 - 2026-12-20
 

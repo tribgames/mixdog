@@ -19,18 +19,23 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Von einem Bot gestartete Aufgabensitzungen melden sich jetzt nur noch einmal zurück, sobald alle Hintergrundbefehle für diese Anfrage abgeschlossen sind (#640, #681).
 - Das Erstellen von Bildern, Videos, Sprache und Musik läuft weiter, wenn Sie eine weitere Nachricht senden; das Ergebnis erscheint im Chat, sobald es fertig ist.
 - Große Seiten und Visualisierungen zeigen auf Smartphones zuerst den Anfang an, während der Rest nachlädt (5 MB bei 4 Mbps: ~0.5 s statt 9 s).
-- Die Smartphone-App öffnet ihre gespeicherte Seite sofort und lädt weniger Dateien für den ersten Bildschirm.
+- Die Smartphone-App öffnet ihre gespeicherte Seite sofort, zeigt die Unterhaltung vor der Chatliste an und lädt weniger Dateien für den ersten Bildschirm.
 - Die Smartphone-App wechselt erst auf eine neue Version, wenn Sie auf „Aktualisieren“ tippen, statt sich selbstständig neu zu laden.
 - Die Ansicht des PC-Bildschirms oder des integrierten Browsers vom Smartphone aus bleibt auch bei langsamen Verbindungen aktuell und stoppt, sobald Sie die Ansicht verlassen.
 - Freigaben, Tippen und „Stopp“ bleiben auf Smartphones auch während der Übertragung großer Dateien reaktionsschnell.
 - Bei langen Antworten, beim Tippen, beim Wechseln von Chats und beim Ziehen von Trennlinien wird seltener neu gezeichnet, sodass die Anzeige flüssiger wirkt.
-- Multi-Agenten-Läufe beanspruchen weniger Prozessorzeit, wenn viele Agenten gleichzeitig arbeiten.
+- Multi-Agenten-Läufe beanspruchen weniger Prozessorzeit und vermeiden es, ganze lange Unterhaltungen sowie die Agenten- und Befehlslisten jede Sekunde neu zu zeichnen.
 - Nach 30 Sekunden ohne Ausgabe zeigt der Chat-Status jetzt „Denkt noch nach“ statt „Keine neue Antwort“.
 - Antworten ohne Tool-Nutzung zeigen nur noch die Zeit und „Kopieren“. Außerdem wurden Hintergrundrahmen von Symbolschaltflächen in Zielkarten, der Smartphone-Kopplung, den Server-Ports und im Studio entfernt.
 - Wenn „Automatische Anmeldung“ ausgeschaltet ist, fragen Agenten jetzt zuerst nach, statt gespeicherte Konten eigenständig zu verwenden.
 - Der automatische Chrome-Import überschreibt keine Anmeldungen mehr, die Sie direkt in der App vorgenommen haben.
 - „PC-Zugriff“, mit dem Administrator-Aufforderungen vom Smartphone aus bearbeitet werden, lässt sich nicht mehr neu aktivieren. Auf PCs, auf denen er bereits aktiv ist, funktioniert er weiterhin.
 - Im Bereich „Nutzung“ wird das aktuell verwendete Konto jetzt ganz oben aufgeführt (#686).
+- Smartphone-Verbindungen, die über einen Relay-Server starten, wechseln jetzt automatisch auf eine direkte Verbindung, sobald diese verfügbar ist.
+- Studio zählt gleichzeitig laufende Aufträge jetzt getrennt je Anbieter: bis zu 10 bei Dreamina, 8 bei OpenAI, Gemini, xAI und NanoGPT sowie 4 bei anderen Anbietern.
+- In Bot-Chats stehen „Kopieren“, „Abbrechen“, „Jetzt senden“ und die Uhrzeit jetzt in einer Zeile unter Ihren gesendeten Nachrichten; der Name des sendenden Geräts wird in keiner Unterhaltung mehr angezeigt.
+- Unterhaltungen zeichnen beim Eintreffen einer Antwort oder beim Ausführen eines Tools nur noch die geänderten Zeilen neu, sodass lange Unterhaltungen die App weniger belasten.
+- Bewegte Visualisierungen werden getrennt vom App-Fenster gezeichnet, sodass das Tippen daneben nicht mehr ruckelt.
 
 ### Fehlerbehebungen
 
@@ -55,7 +60,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Ziele stoppten statt fortzufahren, wenn ein Hintergrundbefehl nach einem Rückgängigmachen abgeschlossen wurde.
 - Diagramme und Grafiken erschienen in „Visualisieren“-Tabs auf Smartphones leer, und in eine Seite eingebettete Seiten zeigten „Unauthorized.“ an.
 - Eine veraltete Smartphone-App blieb auf ihrem Ladebildschirm hängen.
-- Die Smartphone-App lud nach der Rückkehr zur App lange, wenn die Verbindung zuvor unbemerkt abgebrochen war.
+- Bei der Rückkehr zur Smartphone-App dauerte das Laden lange oder die Verbindung wurde beim Nachholen neu aufgebaut; sie ruft jetzt nur noch den neuesten Stand ab und zeigt ihn deutlich schneller an.
 - Bei einem langsamen Datenträger fror die Desktop-App kurz ein.
 - „Wartet auf Agenten“ zählte Folgeanfragen als zusätzliche Agenten oder blieb nach einem Neustart stehen. Außerdem wurden umbrochene Agenten-Statusbeschriftungen und eine flackernde Bildlaufleiste in der Modellauswahl behoben.
 - Antigravity füllte den Datenträger bei jedem Auslesen der Modellliste mit einer neuen Sitzungsdatei; übrig gebliebene Dateien werden im Hintergrund bereinigt (#682).
@@ -72,7 +77,7 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Unter Android wurde das erste Tippen unmittelbar nach dem Öffnen einer Seitenleiste ignoriert.
 - Nach dem Abbrechen eines Agenten blieb „Abbruch unbestätigt“ stehen (#684).
 - Außerhalb des Fensters gedrückte Seitentasten der Maus wechselten den Chat.
-- Visualisierungsseiten, die gerade nicht sichtbar waren, verbrauchten PC-Ressourcen.
+- Nicht sichtbare Visualisierungsseiten verbrauchten Arbeitsspeicher und PC-Ressourcen; sie werden jetzt nach etwa 10 Sekunden entladen und beim Wiederöffnen an derselben Stelle samt eingegebenem Text wiederhergestellt.
 - Beim Start eines neuen Chats kannte ein Agent geänderte Dateien im Repository unter Umständen nicht.
 - In der iPhone-App öffnete das Tippen auf eine Benachrichtigung nicht den zugehörigen Chat, und die Schaltflächen „Zulassen“ und „Ablehnen“ blieben ohne Wirkung.
 - Bei langen Aufgaben, die nur lesen und suchen, ohne Dateien zu bearbeiten, schaltete sich die automatische Komprimierung selbst ab.
@@ -86,6 +91,18 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - In einem schmalen Fenster oder auf dem Smartphone wurden lange laufende Befehle über dem Eingabefeld auf zwei Zeilen umgebrochen, sodass benachbarte Einträge ineinanderliefen; jeder Befehl nimmt jetzt eine Zeile ein.
 - Beim Komprimieren einer Unterhaltung – besonders bei Agenten, die viele Dateien gelesen hatten – konnten ältere Inhalte ohne Zusammenfassung verloren gehen.
 - Unmittelbar nach dem Senden einer Nachricht oder wenn während einer Antwort der Bericht eines Sub-Agenten eintraf, sprang die Unterhaltung nach oben und fiel wieder zurück.
+- Ein im Hintergrund geöffneter Studio-Tab ließ Tippen und Klicken träge werden, und die Erstellung von Vorschaubildern behielt Originalbilder im Arbeitsspeicher.
+- Nach einem Zurücksetzen der Grafik blieb das Terminal leer; es behält jetzt seinen Text und läuft weiter.
+- `Ctrl+W` und `Ctrl+Q` schlossen die geöffnete Unterhaltung, wenn die Sitzungs-Tabs auf „Einzelner Tab“ eingestellt waren.
+- Antworten auf Fragekarten weit oben in einer langen Unterhaltung erschienen verzögert statt sofort.
+- Übergabezeilen zwischen Agenten erschienen in der falschen Zeile, nachdem während der Arbeit eines Agenten eine Nachricht gesendet worden war.
+- Dreamina-Aufträge schlugen fehl, wenn der Download eines fertigen Bildes abbrach; sie laden es jetzt ohne erneute Berechnung nach, zeigen den Ablehnungsgrund an und lassen sich gesammelt abbrechen.
+- Wenn eine Antwort endete oder gestoppt wurde oder ein Bot mit einer weiteren Nachricht fortfuhr, sackte die Unterhaltung ruckartig ab.
+- Tool-Zeilen verschwanden und tauchten wieder auf, wodurch die Unterhaltung sprang.
+- Während eine Antwort eintraf, wurden Links, Tabellen und Code kurzzeitig wieder als einfacher Text dargestellt.
+- Beim Öffnen einer Unterhaltung mit einer langen Antwort hielt die App kurz inne.
+- Nach dem Import von Anmeldungen aus Chrome blieb eine geöffnete Anmeldeseite unverändert stehen; sie lädt jetzt wieder die ursprünglich aufgerufene Seite.
+- Terminals und Befehle starteten unter Windows nicht, solange PowerShell 7 aus dem Microsoft Store bereits lief (#689).
 
 ## v1.5.8 - 2026-12-20
 

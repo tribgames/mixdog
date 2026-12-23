@@ -20,18 +20,23 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Changed task sessions started by a bot to report back only once, after all background commands for that request finish (#640, #681).
 - Changed picture, video, speech, and music creation to keep running when you send another message; the result appears in the chat when it’s done.
 - Changed large pages and visualizations on phones to show their beginning first while loading the rest (5 MB on 4 Mbps: ~0.5 s instead of 9 s).
-- Changed the phone app to open its saved page immediately and load fewer files for the first screen.
+- Changed the phone app to open its saved page immediately, show the conversation before the chat list, and load fewer files for the first screen.
 - Changed the phone app to switch to a new version only when you tap Update, instead of reloading by itself.
 - Changed viewing your PC’s screen or built-in browser from a phone to stay current on slow connections and stop when you leave.
 - Changed approvals, typing, and Stop on phones to stay responsive while large files transfer.
 - Adjusted long replies, typing, switching chats, and dragging dividers to redraw less for a smoother screen.
-- Adjusted multi-agent runs to use less processor time when many agents work at once.
+- Adjusted multi-agent runs to use less processor time and avoid redrawing whole long conversations or the agent and command lists every second.
 - Changed the chat status after 30 quiet seconds from “No new response” to “Still thinking”.
 - Adjusted tool-free replies to show only time and Copy. Also removed background frames from icon buttons in goal cards, phone pairing, server ports, and Studio.
 - Changed agents to ask first instead of using saved accounts on their own when Auto login is off.
 - Changed automatic Chrome import to no longer overwrite sign-ins you made in the app.
 - Changed PC access, which handles administrator prompts from a phone, so it can no longer be newly turned on. PCs that already have it on keep working.
 - Changed the Usage panel to list the account in use first (#686).
+- Changed phone connections that start over a relay server to switch automatically to a direct connection once available.
+- Changed Studio to count jobs that run at once for each provider: up to 10 on Dreamina, 8 on OpenAI, Gemini, xAI and NanoGPT, and 4 on others.
+- Changed bot chats to show copy, cancel, “Send now” and the time on one line under a message you sent, and removed the name of the sending device in every conversation.
+- Adjusted conversations to redraw only the lines that change while a reply arrives or a tool runs, so long conversations weigh less on the app.
+- Changed moving visualizations to draw apart from the app’s window, so typing beside one no longer stutters.
 
 ### Bug fixes
 
@@ -56,7 +61,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed goals stopping instead of advancing when a background command finished after an undo.
 - Fixed charts and diagrams appearing blank in Visualize tabs on phones, and pages embedded in a page showing “Unauthorized.”
 - Fixed an outdated phone app staying stuck on its loading screen.
-- Fixed the phone app loading for a long time after you came back to it if its connection had quietly dropped.
+- Fixed returning to the phone app loading slowly or starting the connection over while catching up; it now fetches only the latest state and shows it much sooner.
 - Fixed the desktop app freezing briefly when the disk was slow.
 - Fixed “Waiting on agents” counting follow-ups as extra agents or lingering after a restart. Also fixed wrapping agent status labels and a flashing model picker scrollbar.
 - Fixed Antigravity filling the disk with a new session file each time its model list was read; leftovers are cleared in the background (#682).
@@ -73,7 +78,7 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed the first tap being ignored right after opening a side panel on Android.
 - Fixed “Cancel unconfirmed” staying after an agent was cancelled (#684).
 - Fixed mouse side buttons pressed outside the window switching chats.
-- Fixed visualization pages you are not looking at using PC resources.
+- Fixed hidden visualization pages using memory and PC resources; they now unload after about 10 seconds and return to the same spot with typed text kept.
 - Fixed an agent possibly not knowing about changed files in the repository when a new chat started.
 - Fixed tapping a notification in the iPhone app not opening its chat, and its Allow and Deny buttons doing nothing.
 - Fixed automatic compaction turning itself off during long tasks that read and search without editing files.
@@ -87,6 +92,18 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed long running commands above the message box wrapping onto two lines and running together in a narrow window or on phones; each command now stays on one line.
 - Fixed compaction dropping older content without writing a summary, especially for agents that had read many files.
 - Fixed the conversation shifting up and dropping back down right after sending a message or when a sub-agent’s report arrived during a reply.
+- Fixed an open Studio tab in the background making typing and clicking lag, and thumbnail creation holding original pictures in memory.
+- Fixed the terminal going blank after a graphics reset; it now keeps its text and continues working.
+- Fixed `Ctrl+W` and `Ctrl+Q` closing the conversation in view when session tabs are set to a single tab.
+- Fixed answers to question cards far up in a long conversation appearing late instead of right away.
+- Fixed agent hand-off lines appearing on the wrong row after sending a message while an agent was working.
+- Fixed Dreamina jobs failing when a finished picture’s download failed; they now fetch it again without a second charge, say why a job was refused, and cancel in batches.
+- Fixed the conversation dropping at once when a reply ends or is stopped, or when a bot goes on with another message.
+- Fixed tool lines disappearing and coming back, which made the conversation jump.
+- Fixed links, tables and code turning back into plain text for a moment while a reply arrives.
+- Fixed the app pausing for a moment when a conversation with a long reply opens.
+- Fixed a login page staying as it was after importing sign-ins from Chrome; it now opens again at the page you were going to.
+- Fixed terminals and commands not starting on Windows while PowerShell 7 from the Microsoft Store is already running (#689).
 
 ## v1.5.8 - 2026-12-20
 

@@ -20,18 +20,23 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Les sessions de tâches lancées par un bot ne renvoient plus leur résultat qu’une seule fois, une fois toutes les commandes en arrière-plan de cette demande terminées (#640, #681).
 - La création d’images, de vidéos, de voix et de musique continue même lorsque vous envoyez un autre message ; le résultat s’affiche dans la discussion dès qu’il est prêt.
 - Sur téléphone, les grandes pages et les visualisations affichent d’abord leur début pendant que le reste se charge (5 Mo à 4 Mbit/s : ~0.5 s au lieu de 9 s).
-- L’application téléphone ouvre immédiatement sa page enregistrée et charge moins de fichiers pour le premier écran.
+- L’application téléphone ouvre immédiatement sa page enregistrée, affiche la discussion avant la liste des discussions et charge moins de fichiers pour le premier écran.
 - L’application téléphone ne passe à une nouvelle version que lorsque vous appuyez sur « Mettre à jour », au lieu de se recharger toute seule.
 - L’affichage de l’écran du PC ou du navigateur intégré depuis un téléphone reste à jour sur les connexions lentes et s’arrête dès que vous quittez la vue.
 - Sur téléphone, les approbations, la saisie et « Arrêter » restent réactifs pendant le transfert de fichiers volumineux.
 - L’affichage se redessine moins souvent lors des réponses longues, de la saisie, du changement de discussion et du déplacement des séparateurs pour un rendu plus fluide.
-- Les exécutions multi-agents consomment moins de temps processeur lorsque de nombreux agents travaillent en même temps.
+- Les exécutions multi-agents consomment moins de temps processeur et évitent de redessiner chaque seconde des discussions longues entières ou les listes d’agents et de commandes.
 - Après 30 secondes sans réponse, l’état de la discussion affiche désormais « Réflexion toujours en cours » au lieu de « Pas de nouvelle réponse ».
 - Les réponses sans outil n’affichent plus que l’heure et « Copier ». Les cadres d’arrière-plan des boutons d’icônes ont également été supprimés dans les cartes d’objectifs, l’appairage du téléphone, les ports du serveur et Studio.
 - Lorsque « Connexion automatique » est désactivée, les agents demandent d’abord au lieu d’utiliser seuls les comptes enregistrés.
 - L’importation automatique depuis Chrome n’écrase plus les connexions effectuées dans l’application.
 - « Accès au PC », qui gère les invites d’administrateur depuis un téléphone, ne peut plus être activé pour la première fois. Les PC sur lesquels il est déjà activé continuent de fonctionner.
 - Le panneau « Utilisation » affiche désormais le compte en cours d’utilisation en premier (#686).
+- Les connexions depuis un téléphone qui démarrent via un serveur relais basculent désormais automatiquement vers une connexion directe dès qu’elle est disponible.
+- Studio compte désormais les tâches simultanées par fournisseur : jusqu’à 10 sur Dreamina, 8 sur OpenAI, Gemini, xAI et NanoGPT, et 4 sur les autres.
+- Dans les discussions avec un bot, « Copier », « Annuler », « Envoyer maintenant » et l’heure tiennent désormais sur une seule ligne sous un message envoyé, et le nom de l’appareil émetteur n’apparaît plus dans aucune discussion.
+- Les discussions ne redessinent désormais que les lignes qui changent pendant l’arrivée d’une réponse ou l’exécution d’un outil, ce qui allège les longues discussions dans l’application.
+- Les visualisations animées sont désormais dessinées séparément de la fenêtre de l’application, afin que la saisie à côté ne saccade plus.
 
 ### Corrections de bugs
 
@@ -56,7 +61,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Les objectifs s’arrêtaient au lieu de progresser lorsqu’une commande en arrière-plan se terminait après une annulation.
 - Les graphiques et diagrammes apparaissaient vides dans les onglets « Visualiser » sur téléphone, et les pages intégrées dans une autre page affichaient « Unauthorized. ».
 - Une ancienne version de l’application téléphone restait bloquée sur son écran de chargement.
-- L’application téléphone mettait longtemps à charger à votre retour lorsque sa connexion avait été coupée sans prévenir.
+- Le retour dans l’application téléphone chargeait lentement ou relançait la connexion pendant la mise à jour ; elle ne récupère désormais que le dernier état et l’affiche bien plus vite.
 - L’application de bureau se figeait brièvement lorsque le disque était lent.
 - « En attente d’agents » comptait les relances comme des agents supplémentaires ou persistait après un redémarrage. Les libellés d’état d’agent qui passaient à la ligne et la barre de défilement clignotante du sélecteur de modèle ont aussi été corrigés.
 - Antigravity remplissait le disque avec un nouveau fichier de session à chaque lecture de sa liste de modèles ; les fichiers restants sont nettoyés en arrière-plan (#682).
@@ -73,7 +78,7 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Sur Android, le premier appui juste après l’ouverture d’un panneau latéral était ignoré.
 - « Annulation non confirmée » restait affiché après l’annulation d’un agent (#684).
 - Les boutons latéraux de la souris pressés en dehors de la fenêtre changeaient de discussion.
-- Les pages de visualisation que vous ne regardiez pas consommaient des ressources du PC.
+- Les pages de visualisation masquées consommaient de la mémoire et des ressources du PC ; elles se déchargent désormais après environ 10 secondes et reviennent au même endroit en conservant le texte saisi.
 - Un agent pouvait ignorer les fichiers modifiés dans le dépôt au démarrage d’une nouvelle discussion.
 - Dans l’application iPhone, appuyer sur une notification n’ouvrait pas sa discussion, et ses boutons « Autoriser » et « Refuser » ne faisaient rien.
 - Le compactage automatique se désactivait de lui-même lors de longues tâches de lecture et de recherche sans modification de fichiers.
@@ -87,6 +92,18 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - Dans une fenêtre étroite ou sur téléphone, la liste des commandes en cours au-dessus du champ de message renvoyait les commandes longues sur deux lignes jusqu’à coller les éléments voisins ; chaque commande tient désormais sur une seule ligne.
 - Lors du compactage d’une discussion, en particulier pour les agents ayant lu de nombreux fichiers, le contenu plus ancien pouvait disparaître sans qu’un résumé soit rédigé.
 - Juste après l’envoi d’un message, ou lorsqu’un rapport de sous-agent arrivait pendant la rédaction d’une réponse, la discussion montait puis redescendait.
+- Un onglet Studio ouvert en arrière-plan faisait ralentir la saisie et les clics, et la création de vignettes conservait les images d’origine en mémoire.
+- Le terminal devenait vide après une réinitialisation graphique ; il conserve désormais son texte et continue de fonctionner.
+- `Ctrl+W` et `Ctrl+Q` fermaient la discussion affichée lorsque les onglets de session étaient réglés sur « Onglet unique ».
+- Les réponses aux cartes de questions situées loin en haut d’une longue discussion apparaissaient avec du retard au lieu de s’afficher immédiatement.
+- Les lignes de passation entre agents apparaissaient au mauvais endroit après l’envoi d’un message pendant qu’un agent travaillait.
+- Les tâches Dreamina échouaient lorsque le téléchargement d’une image terminée échouait ; elles la récupèrent désormais à nouveau sans nouvelle facturation, indiquent pourquoi une tâche a été refusée et gèrent l’annulation par lot.
+- La discussion s’affaissait d’un coup lorsqu’une réponse se terminait ou était arrêtée, ou lorsqu’un bot enchaînait avec un autre message.
+- Les lignes d’outils disparaissaient puis réapparaissaient, faisant sauter la discussion.
+- Les liens, tableaux et blocs de code redevenaient brièvement du texte brut pendant l’arrivée d’une réponse.
+- L’application marquait une courte pause à l’ouverture d’une discussion contenant une longue réponse.
+- Une page de connexion restait inchangée après l’importation des identifiants depuis Chrome ; elle rouvre désormais la page vers laquelle vous alliez.
+- Les terminaux et les commandes ne démarraient pas sous Windows lorsque PowerShell 7 du Microsoft Store était déjà en cours d’exécution (#689).
 
 ## v1.5.8 - 2026-12-20
 

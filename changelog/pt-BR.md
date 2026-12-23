@@ -19,18 +19,23 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - Sessões de tarefa iniciadas por um bot agora retornam o resultado apenas uma vez, depois que todos os comandos em segundo plano daquela solicitação terminam (#640, #681).
 - A criação de imagens, vídeos, fala e música continua em andamento quando você envia outra mensagem; o resultado aparece no chat assim que fica pronto.
 - Páginas grandes e visualizações no celular exibem o início primeiro enquanto o restante carrega (5 MB em 4 Mbps: ~0.5 s em vez de 9 s).
-- O aplicativo móvel abre imediatamente a página salva e carrega menos arquivos na primeira tela.
+- O aplicativo móvel abre imediatamente a página salva, mostra a conversa antes da lista de chats e carrega menos arquivos na primeira tela.
 - O aplicativo móvel muda para uma nova versão apenas quando você toca em Atualizar, em vez de recarregar sozinho.
 - A visualização da tela do PC ou do navegador integrado pelo celular se mantém atualizada em conexões lentas e para quando você sai.
 - Aprovações, digitação e Parar no celular continuam responsivos durante a transferência de arquivos grandes.
 - Respostas longas, digitação, troca de chats e arraste de divisórias redesenham menos a tela para um movimento mais fluido.
-- Execuções com vários agentes consomem menos processador quando muitos agentes trabalham ao mesmo tempo.
+- Execuções com vários agentes consomem menos processador e evitam redesenhar a cada segundo conversas longas inteiras ou as listas de agentes e comandos.
 - Após 30 segundos sem resposta, o status do chat passa de “Nenhuma resposta nova” para “Ainda pensando”.
 - Respostas sem ferramentas mostram apenas o horário e Copiar. Os botões de ícone nos cartões de objetivo, pareamento de celular, portas de servidor e Studio não têm mais moldura de fundo.
 - Quando “Login automático” está desativado, os agentes agora perguntam antes em vez de usar contas salvas por conta própria.
 - A importação automática do Chrome não sobrescreve mais os logins feitos no aplicativo.
 - O “Acesso ao PC”, que lida com solicitações de administrador pelo celular, não pode mais ser ativado pela primeira vez. Os PCs que já o têm ativado continuam funcionando.
 - O painel Uso agora lista primeiro a conta em uso (#686).
+- Conexões de celular iniciadas por um servidor de retransmissão agora mudam automaticamente para uma conexão direta assim que ela fica disponível.
+- O Studio agora conta as tarefas simultâneas separadamente por provedor: até 10 na Dreamina, 8 em OpenAI, Gemini, xAI e NanoGPT e 4 nos demais.
+- Em chats de bots, copiar, cancelar, “Enviar agora” e o horário agora aparecem em uma única linha abaixo da mensagem enviada, e o nome do dispositivo remetente não é mais exibido em nenhuma conversa.
+- As conversas agora redesenham apenas as linhas que mudam enquanto uma resposta chega ou uma ferramenta roda, deixando conversas longas mais leves no aplicativo.
+- Visualizações em movimento agora são desenhadas separadamente da janela do aplicativo, para que digitar ao lado delas não trave mais.
 
 ### Correções de bugs
 
@@ -55,7 +60,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - Objetivos paravam em vez de avançar quando um comando em segundo plano terminava após um Desfazer.
 - Gráficos e diagramas ficavam em branco nas abas Visualizar no celular, e páginas incorporadas dentro de outra página exibiam “Unauthorized.”.
 - Um aplicativo móvel desatualizado ficava preso na tela de carregamento.
-- O aplicativo móvel demorava para carregar ao voltar para ele caso a conexão tivesse caído silenciosamente.
+- Ao voltar para o aplicativo móvel, o carregamento demorava ou a conexão recomeçava do zero enquanto se atualizava; agora ele busca apenas o estado mais recente e o exibe bem mais rápido.
 - O aplicativo para computador congelava brevemente quando o disco estava lento.
 - “Aguardando agentes” contava mensagens de continuação como agentes extras ou permanecia após reiniciar. Também foram corrigidos a quebra de linha nos rótulos de status dos agentes e o piscar da barra de rolagem do seletor de modelos.
 - O Antigravity enchia o disco com um novo arquivo de sessão cada vez que sua lista de modelos era lida; os arquivos restantes são limpos em segundo plano (#682).
@@ -72,7 +77,7 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - No Android, o primeiro toque logo após abrir um painel lateral era ignorado.
 - “Cancelamento não confirmado” permanecia visível depois que um agente era cancelado (#684).
 - Botões laterais do mouse pressionados fora da janela trocavam de chat.
-- Páginas de visualização que você não estava vendo consumiam recursos do PC.
+- Páginas de visualização ocultas consumiam memória e recursos do PC; agora elas são descarregadas após cerca de 10 segundos e voltam ao mesmo ponto mantendo o texto digitado.
 - Ao iniciar um novo chat, um agente podia não saber sobre arquivos alterados no repositório.
 - No aplicativo para iPhone, tocar em uma notificação não abria o chat correspondente, e seus botões Permitir e Negar não faziam nada.
 - A compactação automática se desativava durante tarefas longas que apenas leem e pesquisam sem editar arquivos.
@@ -86,6 +91,18 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - Em uma janela estreita ou no celular, a lista de comandos em execução acima da caixa de mensagem quebrava comandos longos em duas linhas, misturando itens vizinhos; agora cada comando ocupa uma única linha.
 - Ao compactar uma conversa, especialmente em agentes que haviam lido muitos arquivos, o conteúdo anterior podia desaparecer sem gerar um resumo.
 - Logo após enviar uma mensagem, ou quando o relatório de um subagente chegava enquanto uma resposta era escrita, a conversa subia e voltava a descer.
+- Uma aba do Studio aberta em segundo plano deixava a digitação e os cliques lentos, e a criação de miniaturas mantinha as imagens originais na memória.
+- O terminal ficava em branco após uma reinicialização gráfica; agora ele mantém o texto e continua funcionando.
+- `Ctrl+W` e `Ctrl+Q` fechavam a conversa exibida quando as abas de sessão estavam definidas como “Aba única”.
+- As respostas a cartões de pergunta bem acima em uma conversa longa demoravam para aparecer em vez de surgir imediatamente.
+- As linhas de passagem entre agentes apareciam na linha errada após enviar uma mensagem enquanto um agente estava trabalhando.
+- Tarefas na Dreamina falhavam quando o download de uma imagem concluída falhava; agora elas baixam novamente sem cobrar outra vez, informam o motivo da recusa e permitem cancelamento em lote.
+- A conversa descia de uma vez quando uma resposta terminava ou era interrompida, ou quando um bot continuava com outra mensagem.
+- As linhas de ferramentas desapareciam e reapareciam, fazendo a conversa saltar.
+- Links, tabelas e código voltavam brevemente a texto simples enquanto uma resposta chegava.
+- O aplicativo pausava por um momento ao abrir uma conversa com uma resposta longa.
+- Uma página de login continuava igual após importar logins do Chrome; agora ela reabre a página que você estava tentando acessar.
+- Terminais e comandos não iniciavam no Windows enquanto o PowerShell 7 da Microsoft Store já estava em execução (#689).
 
 ## v1.5.8 - 2026-12-20
 
