@@ -26,7 +26,7 @@ import { approvalInstanceKey } from './renderer-logic.mjs';
 import { CopyControl } from './transcript-primitives';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { HeightSeat } from './transcript-height-motion';
-import { useSessionAttentionIndex } from './session-attention-index';
+import { useSessionNeedOfUser } from './session-attention-index';
 import { useSessionTitle } from './session-glance-store';
 import './agent-chat.css';
 
@@ -132,12 +132,10 @@ function RoomHandoffQuestion({ pending }: { pending: HandoffQuestionEntry }) {
 export function useHandoffTarget(sessionId: string, agentId: string, fallback: string) {
   const { label } = useRoomContacts(Boolean(agentId));
   const title = useSessionTitle(sessionId, fallback || t('Session'));
-  const attention = useSessionAttentionIndex();
-  const waiting = attention.needsUser.has(sessionId);
-  // The wait is a question for the user, not an approval (as the list says).
-  const asking = waiting && attention.asking.has(sessionId);
+  const need = useSessionNeedOfUser(sessionId);
   const member = agentId ? label(agentId) : null;
-  return { member, name: member?.name ?? title, waiting, asking };
+  // The wait can be a question for the user, not an approval (as the list says).
+  return { member, name: member?.name ?? title, waiting: need !== '', asking: need === 'question' };
 }
 
 /** State for a visible task-wait row: terminal status once ended, and whether it carries the session's question card. */

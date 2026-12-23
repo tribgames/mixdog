@@ -1,19 +1,22 @@
 // The session panel's body: the session's state and actions as categories,
 // each a section of its own in the order the user arranged, drawn into the
 // pane's panel (SessionRailCard) from the conversation.
-import { Fragment, memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopProjectSummary, DesktopSessionWorkspace } from '../shared/contract';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { ComposerIslandFlash } from './ComposerIsland';
 import { useSessionJobs } from './ComposerIsland';
 import { useSessionDiffOpeners, useTurnReviewBar } from './ComposerDock';
+import { contextSlice, goalSlice, todoSlice } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { showDesktopToast } from './notifications';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { useSessionChangesSettled } from './session-changes-store';
+import { todoPresent, todoProgress } from './session-goal-presentation';
 import { SessionGoalHost } from './session-goal-submission';
 import { ChangesSection, GitSection } from './session-rail-changes';
 import {
+  SESSION_RAIL_CATEGORIES,
   SESSION_RAIL_DRAFT_FOLDS,
   type SessionRailCategory,
   useFoldedModelPickerRequest,
@@ -31,8 +34,9 @@ import {
 import { AgentsSection, ShellsSection } from './session-rail-jobs';
 import { useSessionRailMotion } from './session-rail-motion';
 import { OutputsSection } from './session-rail-outputs';
-import { sessionRailDragging } from './session-rail-parts';
+import { sessionRailDragging, useRailSlice } from './session-rail-parts';
 import { useSessionGoal } from './SessionGoalIsland';
+import type { TurnReviewSegmentView } from './TurnReview';
 
 export type SessionRailProps = {
   /** The pane's session (its lane's header view). */
@@ -97,13 +101,51 @@ function SessionRailContent({
   );
 }
 
+// Each category is drawn for what it shows itself: the panel hears the session's jobs for the sections that list them, and
+// the goal, the plan, the context and the usage each hear their own part of the lane.
+const RailInfo = memo(InfoSection);
+const RailAgents = memo(AgentsSection);
+const RailShells = memo(ShellsSection);
+const RailOutputs = memo(OutputsSection);
+const RailGit = memo(GitSection);
+
+type RailFoldProps = { sessionId: string; open: boolean; onToggle(): void };
+
+const RailContext = memo(function RailContext({
+  sessionId,
+  open,
+  onToggle,
+  onOpenCommandSurface,
+}: RailFoldProps & Pick<SessionRailProps, 'onOpenCommandSurface'>) {
+  const snapshot = useRailSlice(sessionId, contextSlice);
+  return (
+    <ContextSection
+      open={open}
+      onToggle={onToggle}
+      snapshot={snapshot}
+      onViewDetails={() => onOpenCommandSurface('context')}
+    />
+  );
+});
+
+const RailGoal = memo(function RailGoal({ sessionId, open, onToggle }: RailFoldProps) {
+  const goal = useSessionGoal(useRailSlice(sessionId, goalSlice));
+  return <GoalSection model={goal} open={open} onToggle={onToggle} />;
+});
+
+const RailTodo = memo(function RailTodo({ sessionId, open, onToggle }: RailFoldProps) {
+  const { todo: plan } = useRailSlice(sessionId, todoSlice);
+  const folds = useSessionRailFolds(sessionId);
+  const todo = todoPresent(plan) ? (plan ?? null) : null;
+  return <TodoSection model={{ todo, progress: todoProgress(todo) }} folds={folds} open={open} onToggle={onToggle} />;
+});
+
 function SessionRailCategories(props: SessionRailProps & { onReady(session: string): void }) {
   const { sessionId, reviewSessionId, workspace, routeProject, agentMode } = props;
   const activeSessionId = reviewSessionId || sessionId;
-  const jobs = useSessionJobs(activeSessionId);
-  const { snapshot } = jobs;
   const folds = useSessionRailFolds(activeSessionId);
-  const goal = useSessionGoal(snapshot);
+  const jobs = useSessionJobs(activeSessionId, folds.isOpen('agents'));
+  const { snapshot } = jobs;
   const TurnReviewBar = useTurnReviewBar();
   const { openChanges, openChangeFile } = useSessionDiffOpeners(activeSessionId, props.onOpenSessionDiff);
   // No branch or worktree switch while anything of the session still works (the island's rule).
@@ -118,10 +160,30 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
   useLayoutEffect(() => {
     if (!settling) onReady(activeSessionId);
   }, [activeSessionId, settling, onReady]);
-  const fold = (category: Parameters<typeof folds.toggle>[0]) => ({
-    open: folds.isOpen(category),
-    onToggle: () => folds.toggle(category),
-  });
+  const { toggle } = folds;
+  const toggles = useMemo(
+    () =>
+      Object.fromEntries(SESSION_RAIL_CATEGORIES.map((category) => [category, () => toggle(category)])) as Record<
+        SessionRailCategory,
+        () => void
+      >,
+    [toggle]
+  );
+  const fold = (category: SessionRailCategory) => ({ open: folds.isOpen(category), onToggle: toggles[category] });
+  const changesOpen = folds.isOpen('changes');
+  const renderChanges = useCallback(
+    (view: TurnReviewSegmentView) => (
+      <ChangesSection
+        open={changesOpen}
+        onToggle={toggles.changes}
+        view={view}
+        cwd={gitCwd}
+        onOpenChanges={openChanges}
+        onOpenChangeFile={openChangeFile}
+      />
+    ),
+    [changesOpen, toggles, gitCwd, openChanges, openChangeFile]
+  );
   // A group room shows no model and no context (each member runs its own), here as under the composer.
   const room = Boolean(roomIdOfSession(activeSessionId));
   // The composer beside the panel is bare: the panel's Model row answers requestOpenModelPicker.
@@ -131,9 +193,8 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
   // Each category absent when it has nothing; drawn in the user's order, so focus follows what is seen.
   const sections: Record<SessionRailCategory, ReactNode> = {
     info: (
-      <InfoSection
+      <RailInfo
         {...fold('info')}
-        snapshot={snapshot}
         sessionId={activeSessionId}
         workspace={workspace}
         projectPath={props.projectPath}
@@ -153,16 +214,12 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
       />
     ),
     context: !room && (
-      <ContextSection
-        {...fold('context')}
-        snapshot={snapshot}
-        onViewDetails={() => props.onOpenCommandSurface('context')}
-      />
+      <RailContext {...fold('context')} sessionId={activeSessionId} onOpenCommandSurface={props.onOpenCommandSurface} />
     ),
-    goal: <GoalSection model={goal} {...fold('goal')} />,
-    todo: <TodoSection model={goal} folds={folds} {...fold('todo')} />,
+    goal: <RailGoal {...fold('goal')} sessionId={activeSessionId} />,
+    todo: <RailTodo {...fold('todo')} sessionId={activeSessionId} />,
     agents: (
-      <AgentsSection
+      <RailAgents
         {...fold('agents')}
         sessionId={activeSessionId}
         agents={jobs.agentRows}
@@ -172,9 +229,9 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
       />
     ),
     shells: (
-      <ShellsSection {...fold('shells')} sessionId={activeSessionId} shells={jobs.jobRows} shellKeys={jobs.shellKeys} />
+      <RailShells {...fold('shells')} sessionId={activeSessionId} shells={jobs.jobRows} shellKeys={jobs.shellKeys} />
     ),
-    outputs: <OutputsSection {...fold('outputs')} sessionId={activeSessionId} />,
+    outputs: <RailOutputs {...fold('outputs')} sessionId={activeSessionId} />,
     changes: !agentMode && TurnReviewBar && (
       <TurnReviewBar
         variant="segment"
@@ -185,18 +242,10 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
         cwd={routeProject}
         onOpenChanges={openChanges}
         onOpenChangeFile={openChangeFile}
-        renderSegment={(view) => (
-          <ChangesSection
-            {...fold('changes')}
-            view={view}
-            cwd={gitCwd}
-            onOpenChanges={openChanges}
-            onOpenChangeFile={openChangeFile}
-          />
-        )}
+        renderSegment={renderChanges}
       />
     ),
-    git: !agentMode && <GitSection {...fold('git')} sessionId={activeSessionId} cwd={gitCwd} />,
+    git: !agentMode && <RailGit {...fold('git')} sessionId={activeSessionId} cwd={gitCwd} />,
   };
   return order.map((category) => <Fragment key={category}>{sections[category]}</Fragment>);
 }

@@ -1,7 +1,9 @@
 import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { EMPTY_SNAPSHOT, type Snapshot, type TranscriptItem } from './desktop-types';
 import { shellJobsStatusEqual } from '../shared/shell-jobs-status';
-import { defaultSessionLaneStore } from './session-lane-store';
+import { liveAgentRows } from './agent-activity-model';
+import { goalHasBackgroundWork } from './session-goal-presentation';
+import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 
 export interface DesktopSnapshotStore {
   getSnapshot(): Snapshot;
@@ -58,63 +60,26 @@ const CHROME_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = [
   'setupChanged',
 ];
 
-const HEADER_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = [
-  'sessionId',
-  'provider',
-  'model',
-  'sessionProvider',
-  'sessionModel',
-  'effort',
-  'busy',
-  'commandBusy',
-  'toolApproval',
-  'thinking',
-  'commandStatus',
-  'contextWindow',
-  'displayContextWindow',
-  'contextTokens',
-  'rawContextWindow',
-  'usedTokens',
-  'fallbackUsedTokens',
-  'autoCompactTokenLimit',
-  'agentWorkers',
-  'agentJobs',
-  'activeTools',
-  'goal',
-  'todo',
-  'quotaResume',
-];
-
-const DOCK_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = [
-  'currentProject',
-  'project',
-  'agentWorkers',
-  'agentJobs',
-  'activeTools',
-];
+const DOCK_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = ['currentProject', 'project'];
 
 // A mounted pane hands these views to React, not the store's publication.
 // An alternate Fiber (or a callback from that render) can outlive the swap.
-function snapshotView(fields: readonly string[]) {
-  const views = new WeakMap<Snapshot, Snapshot>();
-  return (snapshot: Snapshot): Snapshot => {
-    if (snapshot === EMPTY_SNAPSHOT) return snapshot;
+function snapshotView<Source extends object = Snapshot>(
+  fields: readonly string[],
+  read: (snapshot: Source, key: string) => unknown = (snapshot, key) => (snapshot as Record<string, unknown>)[key]
+) {
+  const views = new WeakMap<Source, Snapshot>();
+  return (snapshot: Source): Snapshot => {
+    if ((snapshot as object) === EMPTY_SNAPSHOT) return EMPTY_SNAPSHOT;
     let view = views.get(snapshot);
     if (!view) {
       view = {};
-      for (const key of fields) if (key in snapshot) view[key] = snapshot[key];
+      for (const key of fields) if (key in snapshot) view[key] = read(snapshot, key);
       views.set(snapshot, view);
     }
     return view;
   };
 }
-
-// The header holds no spinner, which moves with every sample of a streaming call: the readouts that show its live
-// rate read it through usePaneSpinner.
-export const paneHeaderView = snapshotView([...HEADER_SNAPSHOT_FIELDS, 'shellJobs', 'stats']);
-
-// A session's background work as the island and the session panel read it.
-export const paneJobsView = paneHeaderView;
 
 const NO_LANE = Symbol('no lane');
 
@@ -153,25 +118,21 @@ export interface LiveShellOutput {
   subscribe(listener: () => void): () => void;
 }
 
-export function shellOutputOf(snapshot: Snapshot): string {
+function shellOutputOf(snapshot: Snapshot): string {
   const tail = snapshot.progressHint?.outputTail;
   return typeof tail === 'string' ? tail : '';
 }
 
-/** The shell output of a session's lane. `fallback` stands in while the session has no lane. */
-export function paneShellOutput(sessionId: string, fallback: LiveShellOutput): LiveShellOutput {
-  if (!sessionId) return fallback;
+/** The shell output of a session's lane; while it has none, what was last read of it. */
+export function paneShellOutput(sessionId: string): LiveShellOutput {
+  let last = '';
   return {
     get() {
-      const lane = defaultSessionLaneStore.get(sessionId);
-      return lane ? shellOutputOf(lane) : fallback.get();
+      const lane = sessionId ? defaultSessionLaneStore.get(sessionId) : null;
+      if (lane) last = shellOutputOf(lane);
+      return last;
     },
-    subscribe(listener) {
-      const stops = [defaultSessionLaneStore.subscribe(sessionId, listener), fallback.subscribe(listener)];
-      return () => {
-        for (const stop of stops) stop();
-      };
-    },
+    subscribe: (listener) => (sessionId ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
   };
 }
 
@@ -200,8 +161,8 @@ const COMPOSER_ROUTE_FIELDS = [
   'orchestrationMode',
   'pendingWorkflowSwitch',
   'pendingOrchestrationModeSwitch',
-];
-export const paneComposerRouteView = snapshotView(COMPOSER_ROUTE_FIELDS);
+] as const;
+export const paneComposerRouteView: (view: ConversationView) => ConversationView = snapshotView(COMPOSER_ROUTE_FIELDS);
 
 const CONVERSATION_FIELDS = [
   ...COMPOSER_ROUTE_FIELDS,
@@ -240,26 +201,35 @@ const CONVERSATION_FIELDS = [
   'turnEffort',
   'commandStatus',
   'thinking',
+] as const;
+// The open turn loop (turn-loop.ts liveLoopOf), compared by value: a publication may carry a fresh copy of the same loop.
+const TURN_LOOP_FIELDS = ['startedAt', 'turnId'] as const;
+
+type ComparedFields = {
+  [Field in (typeof CONVERSATION_FIELDS)[number] | 'spinner' | 'streamingTail']?: Snapshot[Field];
+};
+/** What a conversation is drawn from: the fields desktopConversationShellSnapshotsEqual compares. What else moves is heard from
+ *  the lane by what shows it (session-work.ts, paneShellOutput): an interface has no index signature, so a view neither gives
+ *  a field left out nor passes for a Snapshot. */
+export interface ConversationView extends ComparedFields {
+  turnLoop?: Pick<NonNullable<Snapshot['turnLoop']>, (typeof TURN_LOOP_FIELDS)[number]> | null;
+}
+
+export const paneConversationView: (lane: Snapshot) => ConversationView = snapshotView(
+  [...CONVERSATION_FIELDS, 'spinner', 'streamingTail', 'turnLoop'],
+  (lane, key) =>
+    key === 'turnLoop' && lane.turnLoop
+      ? Object.fromEntries(TURN_LOOP_FIELDS.map((field) => [field, lane.turnLoop?.[field]]))
+      : lane[key]
+);
+
+export type SessionWorkFacts = Pick<Snapshot, 'agentWorkers' | 'agentJobs' | 'shellJobs' | 'turnLoop'>;
+export const sessionWorkFacts: (lane: Snapshot) => SessionWorkFacts = snapshotView([
   'agentWorkers',
   'agentJobs',
-  'activeTools',
-];
-export const paneConversationView = snapshotView([
-  ...CONVERSATION_FIELDS,
-  'progressHint',
-  'spinner',
-  'streamingTail',
   'shellJobs',
   'turnLoop',
 ]);
-
-function dockToolItem(snapshot: Snapshot) {
-  const items = Array.isArray(snapshot.items) ? snapshot.items : [];
-  const tail = snapshot.streamingTail;
-  if (tail?.kind === 'tool') return tail;
-  const last = items[items.length - 1];
-  return last?.kind === 'tool' ? last : null;
-}
 
 function snapshotFieldsEqual(left: Snapshot, right: Snapshot, fields: ReadonlyArray<keyof Snapshot>): boolean {
   for (const field of fields) {
@@ -268,41 +238,21 @@ function snapshotFieldsEqual(left: Snapshot, right: Snapshot, fields: ReadonlyAr
   return true;
 }
 
-const HEADER_STATS_FIELDS = [
+const CONTEXT_STATS_FIELDS = [
   'currentContextTokens',
   'currentEstimatedContextTokens',
   'currentContextSource',
   'currentContextUpdatedAt',
   'costUsd',
-  // The composer's usage readout: the session's cumulative cache/speed
-  // totals, replaced (never mutated) on every model call.
-  'usageReadout',
 ] as const;
+// The session's cumulative cache/speed totals, replaced (never mutated) on every model call.
+const USAGE_STATS_FIELDS = ['usageReadout', 'costUsd'] as const;
 
-function headerStatsEqual(left: Snapshot, right: Snapshot): boolean {
+function statsEqual(left: Snapshot, right: Snapshot, fields: readonly string[]): boolean {
   if (left.stats === right.stats) return true;
   const previous = left.stats && typeof left.stats === 'object' ? left.stats : {};
   const next = right.stats && typeof right.stats === 'object' ? right.stats : {};
-  return HEADER_STATS_FIELDS.every((field) => Object.is(previous[field], next[field]));
-}
-
-function dockToolSignalsEqual(left: Snapshot, right: Snapshot): boolean {
-  const previous = dockToolItem(left);
-  const next = dockToolItem(right);
-  if (previous === next) return true;
-  if (!previous || !next) return false;
-  return (
-    previous.id === next.id &&
-    previous.name === next.name &&
-    previous.count === next.count &&
-    previous.completedCount === next.completedCount &&
-    previous.startedAt === next.startedAt &&
-    previous.completedAt === next.completedAt &&
-    (previous.result != null) === (next.result != null) &&
-    (previous.rawResult != null) === (next.rawResult != null) &&
-    previous.status === next.status &&
-    previous.isError === next.isError
-  );
+  return fields.every((field) => Object.is(previous[field], next[field]));
 }
 
 function preservesInitialBoundary(left: Snapshot, right: Snapshot): boolean {
@@ -311,8 +261,8 @@ function preservesInitialBoundary(left: Snapshot, right: Snapshot): boolean {
 }
 
 // The host polls background shell counts on its own cadence and every
-// publication clones the bucket, so identity comparison would repaint the
-// header and dock on each tick. Compare the two values instead.
+// publication clones the bucket, so identity comparison would repaint what
+// shows them on each tick. Compare the two values instead.
 function shellJobsEqual(left: Snapshot, right: Snapshot): boolean {
   return shellJobsStatusEqual(left.shellJobs, right.shellJobs);
 }
@@ -352,9 +302,6 @@ function spinnerShellEqual(left: Snapshot, right: Snapshot): boolean {
   );
 }
 
-// The open turn loop (turn-loop.ts liveLoopOf), compared by value: a publication may carry a fresh copy of the same loop.
-const TURN_LOOP_FIELDS = ['startedAt', 'turnId', 'running', 'queued', 'shells', 'reports'] as const;
-
 function turnLoopShellEqual(left: Snapshot, right: Snapshot): boolean {
   const previous = left.turnLoop;
   const next = right.turnLoop;
@@ -372,9 +319,15 @@ export function desktopConversationShellSnapshotsEqual(left: Snapshot, right: Sn
     snapshotFieldsEqual(left, right, CONVERSATION_FIELDS) &&
     spinnerShellEqual(left, right) &&
     turnLoopShellEqual(left, right) &&
-    streamingTailIdentityEqual(left, right) &&
-    shellJobsEqual(left, right)
+    streamingTailIdentityEqual(left, right)
   );
+}
+
+/** Whether two lanes show the same rows: the shell's equality, and the tail's text its live row draws. */
+export function conversationRowsEqual(left: Snapshot | null, right: Snapshot | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return desktopConversationShellSnapshotsEqual(left, right) && left.streamingTail === right.streamingTail;
 }
 
 export function desktopStreamingTailSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
@@ -391,17 +344,81 @@ export function liveAssistantItem(lane: Snapshot | null | undefined, id: unknown
   return lane?.items?.find((item) => item?.id === id) ?? undefined;
 }
 
-export function desktopHeaderSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
-  if (left === right) return true;
-  if (!preservesInitialBoundary(left, right)) return false;
-  return (
-    snapshotFieldsEqual(left, right, HEADER_SNAPSHOT_FIELDS) &&
-    headerStatsEqual(left, right) &&
-    shellJobsEqual(left, right)
-  );
+/** What one readout beside the conversation (the island's segments, the composer's gauge and usage, the session panel's
+ *  sections) shows of a session: its view of the lane, and whether two views show the same. Each hears its own, so a
+ *  change draws only the readouts that show it. */
+export interface PaneSlice {
+  select(lane: Snapshot | null): Snapshot;
+  equal(left: Snapshot, right: Snapshot): boolean;
 }
 
-export const desktopJobsSnapshotsEqual = desktopHeaderSnapshotsEqual;
+/** `compared`: the fields two views are told apart by as they are; `carried`: those `same` compares its own way. */
+function paneSlice(
+  compared: ReadonlyArray<keyof Snapshot>,
+  carried: ReadonlyArray<keyof Snapshot> = [],
+  same: (left: Snapshot, right: Snapshot) => boolean = () => true
+): PaneSlice {
+  const view = snapshotView([...compared, ...carried] as string[]);
+  return {
+    select: (lane) => (lane ? view(lane) : EMPTY_SNAPSHOT),
+    equal: (left, right) =>
+      left === right ||
+      (preservesInitialBoundary(left, right) && snapshotFieldsEqual(left, right, compared) && same(left, right)),
+  };
+}
+
+const agentsWorking = new WeakMap<object, { jobs: unknown; working: boolean }>();
+
+/** Whether any agent of the session is at work: worked out once for its rows, however many lane updates carry them. */
+export function sessionAgentsWorking({ agentWorkers, agentJobs }: Snapshot): boolean {
+  const rows = agentWorkers ?? agentJobs;
+  if (!rows) return false;
+  const known = agentsWorking.get(rows);
+  if (known && known.jobs === agentJobs) return known.working;
+  const working = liveAgentRows({ agentWorkers, agentJobs }).some((agent) => !agent.queued);
+  agentsWorking.set(rows, { jobs: agentJobs, working });
+  return working;
+}
+
+/** A goal shows whether anything works for it, never which agents or shell jobs or how many. */
+const goalWorkEqual = (left: Snapshot, right: Snapshot): boolean =>
+  goalHasBackgroundWork(left, sessionAgentsWorking(left)) === goalHasBackgroundWork(right, sessionAgentsWorking(right));
+
+const GOAL_FIELDS: ReadonlyArray<keyof Snapshot> = ['sessionId', 'goal', 'busy', 'commandBusy', 'toolApproval'];
+const GOAL_WORK_FIELDS: ReadonlyArray<keyof Snapshot> = ['agentWorkers', 'agentJobs', 'shellJobs'];
+export const goalSlice = paneSlice(GOAL_FIELDS, GOAL_WORK_FIELDS, goalWorkEqual);
+export const todoSlice = paneSlice(['sessionId', 'todo']);
+/** The island's Goal segment holds the plan too. */
+export const goalIslandSlice = paneSlice([...GOAL_FIELDS, 'todo'], GOAL_WORK_FIELDS, goalWorkEqual);
+export const contextSlice = paneSlice(
+  [
+    'sessionId',
+    'provider',
+    'model',
+    'sessionProvider',
+    'sessionModel',
+    'busy',
+    'commandBusy',
+    'contextWindow',
+    'displayContextWindow',
+    'contextTokens',
+    'rawContextWindow',
+    'usedTokens',
+    'fallbackUsedTokens',
+    'autoCompactTokenLimit',
+  ],
+  ['stats'],
+  (left, right) => statsEqual(left, right, CONTEXT_STATS_FIELDS)
+);
+export const usageSlice = paneSlice(['sessionId'], ['stats'], (left, right) =>
+  statsEqual(left, right, USAGE_STATS_FIELDS)
+);
+export const jobsSlice = paneSlice(['sessionId', 'busy'], ['shellJobs'], shellJobsEqual);
+
+/** `slice` of the session's lane, heard by the caller alone; the empty snapshot while it has none. */
+export function usePaneSlice(sessionId: string, slice: PaneSlice): Snapshot {
+  return useSessionLaneSelector(sessionId, slice.select, defaultSessionLaneStore, slice.equal, Boolean(sessionId));
+}
 
 // What /context and the fork dialog show of their conversation: its gauge, its route, whether it is at work and how much was
 // said (ContextBody.tsx, command-surface-inherit.tsx).
@@ -426,15 +443,14 @@ const COMMAND_SURFACE_FIELDS: ReadonlyArray<keyof Snapshot> = [
 export function commandSurfaceSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
   if (left === right) return true;
   if (!preservesInitialBoundary(left, right)) return false;
-  return snapshotFieldsEqual(left, right, COMMAND_SURFACE_FIELDS) && headerStatsEqual(left, right);
+  return (
+    snapshotFieldsEqual(left, right, COMMAND_SURFACE_FIELDS) &&
+    statsEqual(left, right, [...CONTEXT_STATS_FIELDS, ...USAGE_STATS_FIELDS])
+  );
 }
 
 export function desktopDockSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
   if (left === right) return true;
   if (!preservesInitialBoundary(left, right)) return false;
-  return (
-    snapshotFieldsEqual(left, right, DOCK_SNAPSHOT_FIELDS) &&
-    shellJobsEqual(left, right) &&
-    dockToolSignalsEqual(left, right)
-  );
+  return snapshotFieldsEqual(left, right, DOCK_SNAPSHOT_FIELDS);
 }

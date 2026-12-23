@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import type { DesktopModelSelection } from '../shared/contract';
 import { t } from './i18n';
-import type { Snapshot } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
 import { inheritSessionDirectly, sessionModelSelection } from './session-inheritance';
 import type { ConversationComposerActions } from './conversation-support';
 
@@ -15,7 +15,7 @@ export function useConversationPaneComposerActions({
 }: {
   actions: Omit<ConversationComposerActions, 'onInherit'>;
   sessionAddress?: string;
-  routeSnapshot: Snapshot;
+  routeSnapshot: ConversationView;
   onInheritSession?: (sourceSessionId: string, route: DesktopModelSelection) => Promise<void>;
 }) {
   const sourceSessionId = String(sessionAddress || routeSnapshot.sessionId || '');

@@ -45,8 +45,8 @@ import {
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
 import { useTranscriptTextReveal } from './use-transcript-text-reveal';
-import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
-import { loopWaitingOf, replyEndedAt, useTurnLoopEnd } from './turn-loop';
+import { CompletionStatus, ModelSwitchDivider, useTurnEndWaiting } from './transcript-status';
+import { replyEndedAt, useTurnLoopEnd } from './turn-loop';
 import { ToolCard } from './transcript-tool-ui';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -332,7 +332,6 @@ export function TranscriptResponseFooter({
   item,
   completion,
   completionActivityKey,
-  backgroundWork,
   trailing = false,
   revealKey = '',
   trailingAction,
@@ -349,7 +348,6 @@ export function TranscriptResponseFooter({
   /** What Copy response writes: the whole turn's replies (default: this item's text). */
   copyText?: string;
   completionActivityKey?: string;
-  backgroundWork?: BackgroundWorkCounts;
   /** Rendered after the turn's cards rather than inside the message. */
   trailing?: boolean;
   /** Row reveal key of the closing assistant part so a trailing footer waits
@@ -368,10 +366,11 @@ export function TranscriptResponseFooter({
   );
   const rowStreaming = useSyncExternalStore(subscribe, getStreaming, () => false);
   const loop = useTurnLoopEnd(completion);
+  const waitingOn = useTurnEndWaiting(completion, loop);
   if (rowStreaming) return null;
   const text = copyText ?? String(item.text || '');
   // A loop still waiting has not ended.
-  const loopWaiting = Boolean(loop && loopWaitingOf(loop, backgroundWork));
+  const loopWaiting = Boolean(loop && waitingOn);
   const endedAt = showTime && !loopWaiting ? replyEndedAt(item, completion, loop) : 0;
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
@@ -380,12 +379,7 @@ export function TranscriptResponseFooter({
       role="group"
       aria-label={t('Response details')}
     >
-      <CompletionStatus
-        item={completion}
-        completionActivityKey={completionActivityKey}
-        backgroundWork={backgroundWork}
-        toolless={toolless}
-      />
+      <CompletionStatus item={completion} completionActivityKey={completionActivityKey} toolless={toolless} />
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
@@ -610,7 +604,6 @@ export const TranscriptRow = memo(
     item,
     completion,
     completionActivityKey = '',
-    backgroundWork,
     attachedUser = false,
     disclosureScope = '',
     revealKey = '',
@@ -634,8 +627,6 @@ export const TranscriptRow = memo(
     /** The turn's cards follow this row: its response footer is rendered by the
      *  caller after them (TranscriptResponseFooter), not inside the message. */
     footerAfterCards?: boolean;
-    /** Background work still running; passed only to the latest completion. */
-    backgroundWork?: BackgroundWorkCounts;
     /** Row key of an assistant part: its reveal and fade identity. */
     revealKey?: string;
     /** The coding transcript: a live part reveals in paced steps and its new
@@ -664,7 +655,7 @@ export const TranscriptRow = memo(
     const { menuProps, menuElement } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
     if (item.kind === 'tool') return <ToolCard item={item} disclosureScope={disclosureScope} />;
     if (item.kind === 'statusdone' || item.kind === 'turndone') {
-      return <CompletionStatus item={item} backgroundWork={backgroundWork} />;
+      return <CompletionStatus item={item} />;
     }
     if (item.kind === 'notice') return <NoticeRow item={item} sessionId={sessionScope} />;
     if (item.kind !== 'user' && item.kind !== 'assistant') return null;
@@ -806,7 +797,6 @@ export const TranscriptRow = memo(
               item={item}
               completion={completion}
               completionActivityKey={completionActivityKey}
-              backgroundWork={backgroundWork}
               copyText={responseCopyText}
               showTime={showTime}
               toolless={toolless}
@@ -825,8 +815,6 @@ export const TranscriptRow = memo(
     transcriptItemsEqual(previous.item, next.item) &&
     transcriptItemsEqual(previous.completion, next.completion) &&
     previous.completionActivityKey === next.completionActivityKey &&
-    previous.backgroundWork?.shell === next.backgroundWork?.shell &&
-    previous.backgroundWork?.agent === next.backgroundWork?.agent &&
     previous.attachedUser === next.attachedUser &&
     previous.footerAfterCards === next.footerAfterCards &&
     previous.responseCopyText === next.responseCopyText &&

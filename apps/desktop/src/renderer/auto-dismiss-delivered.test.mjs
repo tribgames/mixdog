@@ -8,7 +8,7 @@ const { clearFinishedAgents, dismissShellRows } = await import('./ComposerIsland
 const { backgroundJobRows, concludedShellRows } = await import('./background-jobs-model.ts');
 const { dismissedShellJobs, resetDismissedShellJobsCache } = await import('./background-jobs-dismissed-store.ts');
 const { concludedAgentRows, withoutDismissedAgentRows } = await import('./agent-dismiss.ts');
-const { desktopHeaderSnapshotsEqual } = await import('./desktop-snapshot-store.ts');
+const { jobsSlice } = await import('./desktop-snapshot-store.ts');
 
 function withStorage(run) {
   const previous = globalThis.localStorage;
@@ -63,12 +63,12 @@ test('finished shells the core delivered or will never deliver leave, whatever t
     assert.deepEqual(shown(), ['shell:job_run'], 'manual dismiss still works');
   }));
 
-test("a finished shell's delivery alone is a new header state", () => {
-  const header = (delivered) => ({
+test("a finished shell's delivery alone is a new state of its jobs", () => {
+  const lane = (delivered) => ({
     shellJobs: { count: 0, elapsedLabel: '', finished: [job('job_a', 'completed', 0, delivered)] },
   });
-  assert.equal(desktopHeaderSnapshotsEqual(header(false), header(false)), true);
-  assert.equal(desktopHeaderSnapshotsEqual(header(false), header(true)), false);
+  assert.equal(jobsSlice.equal(lane(false), lane(false)), true);
+  assert.equal(jobsSlice.equal(lane(false), lane(true)), false);
 });
 
 test('a settled agent the core delivered or will never deliver leaves; one working, unsettled or owed stays; a re-run shows again', () =>

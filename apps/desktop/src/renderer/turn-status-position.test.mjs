@@ -5,6 +5,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { projectSettledTranscriptRows } from './transcript-rows.ts';
 import { transcriptRowNode } from './conversation-support.tsx';
 import { TranscriptResponseFooter, TranscriptRow } from './transcript-row.tsx';
+import { withSessionWork, workOf } from './test-support/session-work.mjs';
 import { mountTranscriptPane } from './test-support/transcript-pane.mjs';
 
 const complete = { kind: 'turndone', id: 'd1', status: 'complete' };
@@ -207,21 +208,20 @@ test('the trailing footer copies every reply of a text, tool, text turn', async 
 
 test('the trailing footer swaps waiting, complete, waiting in one DOM node', async (t) => {
   const { root, document } = mount(t);
-  const footer = (backgroundWork) =>
-    React.createElement(TranscriptResponseFooter, {
-      trailing: true,
-      item: reply,
-      completion: complete,
-      backgroundWork,
-    });
-  await act(async () => root.render(footer({ shell: 1, agent: 0 })));
+  const footer = (work) =>
+    withSessionWork(
+      complete,
+      workOf(work),
+      React.createElement(TranscriptResponseFooter, { trailing: true, item: reply, completion: complete })
+    );
+  await act(async () => root.render(footer({ shell: 1 })));
   const node = document.querySelector('.response-footer-trailing');
   assert.ok(node);
   const waiting = node.querySelector('.turn-status')?.textContent;
-  await act(async () => root.render(footer(undefined)));
+  await act(async () => root.render(footer({})));
   assert.equal(document.querySelector('.response-footer-trailing'), node);
   assert.notEqual(node.querySelector('.turn-status')?.textContent, waiting);
-  await act(async () => root.render(footer({ shell: 0, agent: 2 })));
+  await act(async () => root.render(footer({ agent: 2 })));
   assert.equal(document.querySelector('.response-footer-trailing'), node);
   assert.equal(node.querySelectorAll('.turn-status').length, 1);
   assert.ok(node.querySelector('.message-actions'));

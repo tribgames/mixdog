@@ -41,7 +41,12 @@ function inheritanceFitValue(value: unknown): InheritanceFit | null {
   };
 }
 
-export function sessionModelSelection(snapshot: Snapshot): DesktopModelSelection | null {
+export function sessionModelSelection(
+  snapshot: Pick<
+    Snapshot,
+    'provider' | 'model' | 'effort' | 'fast' | 'effortAuto' | 'modelParameters' | 'contextPercent' | 'contextTokens'
+  >
+): DesktopModelSelection | null {
   const provider = String(snapshot.provider || '').trim();
   const model = String(snapshot.model || '').trim();
   if (!provider || !model) return null;

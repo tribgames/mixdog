@@ -1,6 +1,6 @@
-import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-import { liveAgentRows } from './AgentActivityPane';
+import { sessionAgentsWorking } from './desktop-snapshot-store';
 import type { GoalSnapshot, Snapshot, TodoSnapshot, TodoStatus, TodoTask } from './desktop-types';
 import { errorMessageText, errorSummary, WordedError } from './ErrorNotice';
 import { t } from './i18n';
@@ -469,11 +469,7 @@ export function useSessionGoal(snapshot: Snapshot) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>('');
   const sessionId = String(snapshot.sessionId || '');
-  const { agentWorkers, agentJobs } = snapshot;
-  const agentWorking = useMemo(
-    () => liveAgentRows({ agentWorkers, agentJobs }).some((agent) => !agent.queued),
-    [agentWorkers, agentJobs]
-  );
+  const agentWorking = sessionAgentsWorking(snapshot);
   const backgroundWorking = goalHasBackgroundWork(snapshot, agentWorking);
   const displayStatus = goal ? goalDisplayStatus(goal, snapshot, agentWorking) : 'active';
   const waiting =

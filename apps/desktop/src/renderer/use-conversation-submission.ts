@@ -63,7 +63,7 @@ function useSessionLaneSnapshotState(
     const epoch = defaultSessionLaneStore.streamPosition(shownSessionId)?.epoch ?? '';
     return `${isRestoring}:${epoch}`;
   });
-  const restoring = laneMarker.startsWith('1:') || snapshot.restoreOwed === true || snapshot.replayPending === true;
+  const restoring = laneMarker.startsWith('1:') || snapshot.replayPending === true;
   const streamEpoch = laneMarker ? laneMarker.slice(2) : '';
   const laneProgressRef = useRef(createLaneProgress(transcriptSessionKey, restoring, streamEpoch));
   if (laneProgressRef.current.scope !== transcriptSessionKey) {

@@ -18,7 +18,7 @@ import {
   transcriptRowHeightStore,
   transcriptRowInitialPrior,
 } from './transcript-row-estimates';
-import { useSessionAttentionIndex } from './session-attention-index';
+import { useSessionsNeedingUser } from './session-attention-index';
 import type { TranscriptRowModel } from './transcript-rows';
 import { TRANSCRIPT_RELEARN_ATTRIBUTE, TRANSCRIPT_ROW_ESTIMATE } from './transcript-virtual-cache';
 
@@ -105,7 +105,7 @@ export function useTranscriptRowEstimates({
   const onRelearnRef = useRef(onRelearn);
   onRelearnRef.current = onRelearn;
   const waitingRef = useRef<ReadonlySet<string>>(new Set());
-  waitingRef.current = useSessionAttentionIndex().needsUser;
+  waitingRef.current = useSessionsNeedingUser();
   const timelineWidth = useRef(0);
   const heldEstimates = useRef(new Map<unknown, number>());
   // The variant each held estimate was taken under: a round whose lines

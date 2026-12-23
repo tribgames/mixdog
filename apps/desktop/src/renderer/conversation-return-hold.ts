@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { conversationRowsEqual } from './desktop-snapshot-store';
 import type { Snapshot } from './desktop-types';
 import { remoteCatchUpPending, subscribeRemoteCatchUp } from './remote-catch-up';
 import { restoreParsesAhead } from './restore-parse-ahead';
@@ -46,7 +47,7 @@ function holdReleaser(setState: SetHoldState, latest: { current: Snapshot | null
   return (from: Hold): void => {
     setState((current) => {
       if (current.hold !== from) return current;
-      const changed = latest.current !== from.kept;
+      const changed = !conversationRowsEqual(latest.current, from.kept);
       return { hold: null, restoreRevision: current.restoreRevision + (changed ? 1 : 0) };
     });
   };
@@ -88,7 +89,7 @@ export function useReturnHold(
   // A newer lane during the wait replaces the one waited for; the bound runs from the start of the wait.
   useEffect(() => {
     if (!waiting) return undefined;
-    const parses = lane === waiting.kept ? null : parsesAhead(lane, waiting.kept);
+    const parses = conversationRowsEqual(lane, waiting.kept) ? null : parsesAhead(lane, waiting.kept);
     if (!parses) {
       release(waiting);
       return undefined;

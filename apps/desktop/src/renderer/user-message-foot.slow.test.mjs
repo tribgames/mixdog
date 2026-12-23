@@ -26,6 +26,7 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TranscriptResponseFooter, TranscriptRow } = await import('./transcript-row.tsx');
 const { CompletionStatus } = await import('./transcript-status.tsx');
+const { withSessionWork, workOf } = await import('./test-support/session-work.mjs');
 const { TurnLoopContext } = await import('./turn-loop.ts');
 const { MessageUndoProvider } = await import('./message-undo.tsx');
 const { AgentChatRow } = await import('./agent-chat-row.tsx');
@@ -475,7 +476,7 @@ test('the reply’s end time takes the sent message’s time style, its complete
       React.createElement(
         'div',
         { className: 'response-footer-trailing response-footer', id: 'waiting' },
-        React.createElement(CompletionStatus, { item: waitingEnd, backgroundWork: { shell: 0, agent: 2 } })
+        withSessionWork(waitingEnd, workOf({ agent: 2 }), React.createElement(CompletionStatus, { item: waitingEnd }))
       )
     )
   );

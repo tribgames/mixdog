@@ -1747,16 +1747,18 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
   const { InfoSection } = await import('./session-rail-info.tsx');
   const opened = [];
   const noop = () => {};
-  const element = (sessionId, stats = { usageReadout: { input: 1200, output: 300 }, costUsd: 1.25 }) =>
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  t.after(() => defaultSessionLaneStore.clear());
+  const usageOf = (sessionId) =>
+    defaultSessionLaneStore.apply({
+      sessionId,
+      frameSource: 'live',
+      snapshot: { sessionId, stats: { usageReadout: { input: 1200, output: 300 }, costUsd: 1.25 } },
+    });
+  const element = (sessionId) =>
     React.createElement(InfoSection, {
       open: true,
       onToggle: noop,
-      snapshot: {
-        sessionId,
-        contextPercent: 40,
-        contextTokens: 200000,
-        stats,
-      },
       sessionId,
       workspace: null,
       projectPath: '',
@@ -1782,9 +1784,12 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
       onFlash: noop,
       onOpenCommandSurface: (surface) => opened.push(surface),
     });
-  const { document, root } = await mount(t, element(LEAD, {}));
+  const { document, root } = await mount(t, element(LEAD));
   assertUsageIconOnly(document);
-  await act(async () => root.render(element(LEAD)));
+  await act(async () => {
+    usageOf(LEAD);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
   // A session that cannot be moved shows its project on a plain row.
   const project = document.querySelector('[data-category="info"] .session-rail-row[title="Project"]');
   assert.equal(project.tagName, 'DIV');
@@ -1824,7 +1829,6 @@ test("a session's Project row is the composer's project select: a pick moves the
     React.createElement(InfoSection, {
       open: true,
       onToggle: noop,
-      snapshot: { sessionId: LEAD },
       sessionId: LEAD,
       workspace,
       projectPath: 'C:/work/app',

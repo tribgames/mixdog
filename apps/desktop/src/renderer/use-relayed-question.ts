@@ -1,7 +1,7 @@
 import { useCallback, useRef, type RefObject } from 'react';
 import type { DesktopPromptContent, DesktopSubmitOptions, ToolApprovalDecision } from '../shared/contract';
 import { useHandoffTarget } from './agent-task-line';
-import type { Snapshot } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
 import { t } from './i18n';
 import {
   approvalQuestions,
@@ -16,7 +16,7 @@ type ComposerSubmit<R> = (content: DesktopPromptContent, options?: DesktopSubmit
 
 /** A question a handed-off session asks, answered from this chat's composer. */
 export function useRelayedQuestion(
-  snapshot: Snapshot,
+  snapshot: ConversationView,
   hasOwnApproval: boolean,
   routeSessionIdRef: RefObject<string>,
   own: { dismiss: (() => Promise<unknown>) | null; answer: ((reply: string) => Promise<unknown>) | null }

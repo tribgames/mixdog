@@ -1,4 +1,5 @@
-import { EMPTY_TRANSCRIPT_ITEMS, type Snapshot, type TranscriptItem } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import { EMPTY_TRANSCRIPT_ITEMS, type TranscriptItem } from './desktop-types';
 import { useStreamingTail } from './use-conversation-rows';
 import { useConversationTranscriptIdentity } from './use-conversation-transcript-identity';
 import { positionedFactsOf, transcriptHistoryOf, useTranscriptWindow } from './use-transcript-history';
@@ -17,7 +18,7 @@ export function useConversationTranscriptSource({
   following,
   agentMode = false,
 }: {
-  snapshot: Snapshot;
+  snapshot: ConversationView;
   /** The reader follows the live tail (the history window ends there). */
   following: boolean;
   /** Empty for a draft: it has no older history to page. */

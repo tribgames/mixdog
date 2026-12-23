@@ -1,5 +1,6 @@
 import type { useConversationComposerActions } from './conversation-support';
-import type { Snapshot, TranscriptItem } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import type { TranscriptItem } from './desktop-types';
 import { conversationIslandFlash, type useConversationApprovals } from './use-conversation-approvals';
 import { useConversationQuotaCard } from './use-conversation-quota-card';
 
@@ -20,8 +21,8 @@ export function useConversationIsland({
 }: {
   approvals: ReturnType<typeof useConversationApprovals>;
   draftMode: boolean;
-  snapshot: Snapshot;
-  routeSnapshot: Snapshot;
+  snapshot: ConversationView;
+  routeSnapshot: ConversationView;
   settledItems: TranscriptItem[];
   settledTurnKeys: string[];
   pendingPromptCount: number;

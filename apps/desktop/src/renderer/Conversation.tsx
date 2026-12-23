@@ -19,6 +19,7 @@ import { useConversationReaderAtEnd, useConversationReleaseHold } from './conver
 import { ConversationComposerDock } from './conversation-pane-composer-dock';
 import { useConversationIsland } from './use-conversation-island';
 import { useConversationRowRenderer } from './use-conversation-row-renderer';
+import { TurnEndWorkContext } from './transcript-status';
 import { TurnLoopContext } from './turn-loop';
 import { TranscriptEnteringContext } from './use-transcript-text-reveal';
 import { useConversationSubmission } from './use-conversation-submission';
@@ -159,8 +160,9 @@ export const Conversation = memo(function Conversation(props: ConversationProps)
     onEntryStalled,
     onTranscriptHiddenChange,
   });
-  const { renderTranscriptRow, turnLoop } = useConversationRowRenderer({
+  const { renderTranscriptRow, turnLoop, turnEndWork } = useConversationRowRenderer({
     snapshot: rowsSnapshot,
+    sessionWork: props.sessionWork,
     controlsBusy: Boolean(snapshot.busy),
     disclosureScope: String(routeSnapshot.sessionId || 'new-task'),
     readOnly,
@@ -270,30 +272,32 @@ export const Conversation = memo(function Conversation(props: ConversationProps)
         <HandoffQuestionsContext.Provider value={handoffQuestionsContext}>
           <ConversationFindQueryContext.Provider value={find.open ? find.query : ''}>
             <TurnLoopContext.Provider value={turnLoop}>
-              <TranscriptEnteringContext.Provider value={restoring ? 'restore' : timeline.transcriptEntering}>
-                <ConversationTranscript
-                  view={view}
-                  source={source}
-                  timeline={timeline}
-                  links={links}
-                  sessionKey={transcriptSessionKey}
-                  busy={Boolean(snapshot.busy || snapshot.commandBusy)}
-                  draftMode={draftMode}
-                  routeSessionId={routeSessionId}
-                  activeProjectPath={activeProjectPath}
-                  transitioning={transitioning}
-                  pendingPromptCount={pendingItems.length}
-                  visibleWarmPaintHandoff={visibleWarmPaintHandoff}
-                  project={routeProject}
-                  multiDevice={approvals.multiDevice}
-                  viewerDevice={approvals.viewerDevice}
-                  renderRow={renderTranscriptRow}
-                  itemCount={itemCount}
-                  cover={props.transcriptCover}
-                  intro={agentMode ? <AgentChatIntro sessionId={routeSessionId} /> : undefined}
-                  agentMode={agentMode}
-                />
-              </TranscriptEnteringContext.Provider>
+              <TurnEndWorkContext.Provider value={turnEndWork}>
+                <TranscriptEnteringContext.Provider value={restoring ? 'restore' : timeline.transcriptEntering}>
+                  <ConversationTranscript
+                    view={view}
+                    source={source}
+                    timeline={timeline}
+                    links={links}
+                    sessionKey={transcriptSessionKey}
+                    busy={Boolean(snapshot.busy || snapshot.commandBusy)}
+                    draftMode={draftMode}
+                    routeSessionId={routeSessionId}
+                    activeProjectPath={activeProjectPath}
+                    transitioning={transitioning}
+                    pendingPromptCount={pendingItems.length}
+                    visibleWarmPaintHandoff={visibleWarmPaintHandoff}
+                    project={routeProject}
+                    multiDevice={approvals.multiDevice}
+                    viewerDevice={approvals.viewerDevice}
+                    renderRow={renderTranscriptRow}
+                    itemCount={itemCount}
+                    cover={props.transcriptCover}
+                    intro={agentMode ? <AgentChatIntro sessionId={routeSessionId} /> : undefined}
+                    agentMode={agentMode}
+                  />
+                </TranscriptEnteringContext.Provider>
+              </TurnEndWorkContext.Provider>
             </TurnLoopContext.Provider>
           </ConversationFindQueryContext.Provider>
         </HandoffQuestionsContext.Provider>

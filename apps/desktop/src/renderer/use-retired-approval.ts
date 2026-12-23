@@ -1,7 +1,8 @@
 // An approval answered on ANOTHER device leaves this one with a card that
 // simply vanishes. Keep a settled card on screen briefly that says who answered.
 import { useEffect, useRef, useState } from 'react';
-import type { Approval, Snapshot } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import type { Approval } from './desktop-types';
 
 export const RETIRED_APPROVAL_MS = 6_000;
 
@@ -16,7 +17,7 @@ export interface RetiredApproval {
  *  transcript's user rows say nothing about who answered an approval. */
 export function retiredApprovalFor(
   previous: Approval,
-  snapshot: Pick<Snapshot, 'toolApproval' | 'toolApprovalResult' | 'shownApprovalResult' | 'items'>,
+  snapshot: Pick<ConversationView, 'toolApproval' | 'toolApprovalResult' | 'shownApprovalResult' | 'items'>,
   decidedLocally: ReadonlySet<string>
 ): RetiredApproval | null {
   // A question's end (answered elsewhere, timed out) leaves no card or line.
@@ -35,7 +36,10 @@ export function retiredApprovalFor(
   return { approval: previous, outcome: { approved: result.approved === true, device: result.device } };
 }
 
-export function useRetiredApproval(snapshot: Snapshot, decidedLocally: ReadonlySet<string>): RetiredApproval | null {
+export function useRetiredApproval(
+  snapshot: ConversationView,
+  decidedLocally: ReadonlySet<string>
+): RetiredApproval | null {
   const lastPending = useRef<Approval | null>(null);
   const [retired, setRetired] = useState<RetiredApproval | null>(null);
   useEffect(() => {

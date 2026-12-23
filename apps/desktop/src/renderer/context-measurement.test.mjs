@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { ContextUsageIndicator } from './transcript-status.tsx';
 import { ContextBody } from './ContextBody.tsx';
-import { desktopHeaderSnapshotsEqual } from './desktop-snapshot-store.ts';
+import { contextSlice } from './desktop-snapshot-store.ts';
 import { t } from './i18n.ts';
 
 test('tooltip, detail, and settings share measured input and explicit unknown states', (context) => {
@@ -63,13 +63,13 @@ test('tooltip, detail, and settings share measured input and explicit unknown st
   }
 });
 
-test('unknown-state and measurement timestamp changes repaint header-only frames', () => {
+test('unknown-state and measurement timestamp changes repaint the gauge', () => {
   const snapshot = {
     sessionId: 'same-session',
     stats: { currentContextTokens: null, currentContextSource: 'pending', currentContextUpdatedAt: null },
   };
   assert.equal(
-    desktopHeaderSnapshotsEqual(snapshot, {
+    contextSlice.equal(snapshot, {
       ...snapshot,
       stats: { ...snapshot.stats, currentContextSource: 'unavailable' },
     }),
@@ -80,7 +80,7 @@ test('unknown-state and measurement timestamp changes repaint header-only frames
     stats: { currentContextTokens: 8281, currentContextSource: 'last_api_request', currentContextUpdatedAt: 1000 },
   };
   assert.equal(
-    desktopHeaderSnapshotsEqual(measured, {
+    contextSlice.equal(measured, {
       ...measured,
       stats: { ...measured.stats, currentContextUpdatedAt: 2000 },
     }),
@@ -115,7 +115,7 @@ test('a model switch repaints the context card, which only offers compaction', (
     items: [{ kind: 'assistant', provider: 'anthropic', model: 'claude-opus-4-6', text: 'done' }],
   };
   const switched = { ...spoken, model: 'claude-sonnet-4-6' };
-  assert.equal(desktopHeaderSnapshotsEqual(spoken, switched), false);
+  assert.equal(contextSlice.equal(spoken, switched), false);
   const cardText = (snapshot) =>
     JSDOM.fragment(renderToStaticMarkup(React.createElement(ContextUsageIndicator, { snapshot }))).textContent;
   assert.ok(cardText(switched).includes(t('Compact context')));

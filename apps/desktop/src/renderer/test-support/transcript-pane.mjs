@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-dom.mjs';
 import { TranscriptList } from '../TranscriptList.tsx';
+import { TurnEndWorkContext } from '../transcript-status.tsx';
 import { MarkdownProjectContext } from '../MarkdownLink.tsx';
 import { TurnCardsDrawnContext, TurnChangesContext, TurnRowsContext } from '../TurnChangesCard.tsx';
 import { createDrawnTurnChanges, resetTurnChangesCache } from '../turn-changes-model.ts';
@@ -59,14 +60,13 @@ function Pane({
         : '',
     }
   );
-  const { renderTranscriptRow } = useConversationRowRenderer({
-    snapshot: {
-      sessionId: 's1',
-      busy,
-      ...(shellJobs ? { shellJobs } : {}),
-      ...(agentWorkers ? { agentWorkers } : {}),
-      ...(agentJobs ? { agentJobs } : {}),
-    },
+  const sessionWork = React.useMemo(
+    () => ({ sessionId: '', of: () => ({ shellJobs, agentWorkers, agentJobs }) }),
+    [shellJobs, agentWorkers, agentJobs]
+  );
+  const { renderTranscriptRow, turnEndWork } = useConversationRowRenderer({
+    snapshot: { sessionId: 's1', busy },
+    sessionWork,
     disclosureScope: 's1',
     readOnly: false,
     transitioning: false,
@@ -100,25 +100,29 @@ function Pane({
         h(
           TurnCardsDrawnContext.Provider,
           { value: drawnCards },
-          view.list
-            ? h(
-                'div',
-                { className: 'transcript', ref: viewport },
-                h(TranscriptList, {
-                  sessionKey: 's1',
-                  rows: transcriptRows,
-                  viewport,
-                  content,
-                  shouldAnchorBottom: true,
-                  scrollToEndRef,
-                  renderRow: keyed,
-                  hasScrollGesture: () => false,
-                  onSelectionAutoScroll() {},
-                })
-              )
-            : transcriptRows.map((row, index) =>
-                h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
-              )
+          h(
+            TurnEndWorkContext.Provider,
+            { value: turnEndWork },
+            view.list
+              ? h(
+                  'div',
+                  { className: 'transcript', ref: viewport },
+                  h(TranscriptList, {
+                    sessionKey: 's1',
+                    rows: transcriptRows,
+                    viewport,
+                    content,
+                    shouldAnchorBottom: true,
+                    scrollToEndRef,
+                    renderRow: keyed,
+                    hasScrollGesture: () => false,
+                    onSelectionAutoScroll() {},
+                  })
+                )
+              : transcriptRows.map((row, index) =>
+                  h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
+                )
+          )
         )
       )
     )

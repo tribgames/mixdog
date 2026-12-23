@@ -3,7 +3,7 @@ import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics'
 import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
-import type { Snapshot } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
 import { commandActivityStartedAt, commandShowsActivity } from './transcript-status';
 import { useConversationFollowEffects } from './use-conversation-follow-effects';
 import type { TranscriptRowModel } from './transcript-rows';
@@ -129,7 +129,7 @@ export function useConversationTimeline({
   };
   sessionKey: string;
   draftMode: boolean;
-  snapshot: Snapshot;
+  snapshot: ConversationView;
   pendingItems: PendingPromptItem[];
   /** Messages sent while the turn runs that the model has not read yet. */
   steerItems?: PendingPromptItem[];

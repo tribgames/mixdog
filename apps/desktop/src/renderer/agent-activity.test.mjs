@@ -19,7 +19,7 @@ import { goalCompletedTimeLabel, goalElapsedLabel, goalTimeLabel, SessionGoalIsl
 import { CompletionStatus, ContextUsageIndicator } from './transcript-status.tsx';
 import { PaneContextIndicator } from './app-snapshot-views.tsx';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
-import { desktopHeaderSnapshotsEqual } from './desktop-snapshot-store.ts';
+import { contextSlice, goalSlice } from './desktop-snapshot-store.ts';
 import { shellJobsStatusEqual } from '../shared/shell-jobs-status.ts';
 import { AGENT_GROUP_EXPANSION_EVENT, AgentGroupsMenu } from './agent-group-visibility.tsx';
 import i18n from './i18n.ts';
@@ -497,7 +497,7 @@ test('the live context indicator retains its authoritative reading across incomp
   }
 });
 
-test('header snapshot equality ignores unrelated stats but tracks visible context values', () => {
+test('the context gauge ignores unrelated stats but tracks visible context values', () => {
   const base = {
     sessionId: 'header-session',
     stats: {
@@ -508,33 +508,29 @@ test('header snapshot equality ignores unrelated stats but tracks visible contex
     },
   };
   assert.equal(
-    desktopHeaderSnapshotsEqual(base, {
+    contextSlice.equal(base, {
       ...base,
       stats: { ...base.stats, inputTokens: 200 },
     }),
     true
   );
   assert.equal(
-    desktopHeaderSnapshotsEqual(base, {
+    contextSlice.equal(base, {
       ...base,
       stats: { ...base.stats, currentEstimatedContextTokens: 61 },
     }),
     false
   );
   assert.equal(
-    desktopHeaderSnapshotsEqual(base, {
+    contextSlice.equal(base, {
       ...base,
       stats: { ...base.stats, costUsd: 0.5 },
     }),
     false
   );
-  assert.equal(
-    desktopHeaderSnapshotsEqual(base, {
-      ...base,
-      goal: { id: 'goal-1', status: 'active', objective: 'Finish it' },
-    }),
-    false
-  );
+  const withGoal = { ...base, goal: { id: 'goal-1', status: 'active', objective: 'Finish it' } };
+  assert.equal(contextSlice.equal(base, withGoal), true);
+  assert.equal(goalSlice.equal(base, withGoal), false);
 });
 
 const todoFrom = (tasks) => {

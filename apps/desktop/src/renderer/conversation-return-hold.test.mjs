@@ -188,17 +188,43 @@ test('hiding again during the wait cancels it; the next return starts over', asy
 
 test('a return with nothing new shows no restore; a hold is only for the session it kept', async (t) => {
   const p = holdRig(t);
-  await p.render(lane('kept'));
+  const kept = lane('kept');
+  await p.render(kept);
   await p.set('hidden');
   await p.set('visible');
   assert.deepEqual(p.shows(), { lane: 'kept', held: false, restore: 0 });
   assert.equal(p.timers.size, 0);
 
   await p.set('hidden');
+  await p.render({ ...kept, name: 'its agents ended', agentWorkers: [] });
+  await p.set('visible');
+  assert.equal(p.parses.length, 0);
+  assert.deepEqual(
+    p.shows(),
+    { lane: 'its agents ended', held: false, restore: 0 },
+    'nor does what the rows are not drawn from'
+  );
+  const tail = (text) => ({
+    ...kept,
+    name: text,
+    streamingTail: { id: 'a1', kind: 'assistant', text, streaming: true },
+  });
+  await p.render(tail('Wo'));
+  await p.set('hidden');
+  await p.render(tail('Working'));
+  await p.set('visible');
+  await p.parses.at(-1).settle();
+  assert.deepEqual(
+    p.shows(),
+    { lane: 'Working', held: false, restore: 1 },
+    'words a running reply gained meanwhile are a restore'
+  );
+
+  await p.set('hidden');
   await p.render(lane('other'), 'other-session');
-  assert.deepEqual(p.shows(), { lane: 'other', held: false, restore: 0 }, 'another session shows its own lane');
+  assert.deepEqual(p.shows(), { lane: 'other', held: false, restore: 1 }, 'another session shows its own lane');
   await p.render(lane('back'), 's');
-  assert.deepEqual(p.shows(), { lane: 'back', held: false, restore: 0 }, 'the dropped hold does not come back');
+  assert.deepEqual(p.shows(), { lane: 'back', held: false, restore: 1 }, 'the dropped hold does not come back');
 });
 
 test('a store subscriber receives every frame while the page is hidden', (t) => {

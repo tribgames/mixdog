@@ -117,12 +117,12 @@ test('useSessionJobs releases obsolete full snapshots behind clears and jobs sel
   })();
   assert.equal(renders, rendersAfterFirst, 'transcript-only update does not re-render useSessionJobs');
   await act(async () => root.render(React.createElement(Probe, { id: sessionId, tick: 1 })));
-  assert.equal(observed.snapshot, firstView, 'paneJobsView identity is preserved across unrelated re-renders');
+  assert.equal(observed.snapshot, firstView, 'the jobs view keeps its identity across unrelated re-renders');
   await settleGc();
   assert.equal(firstRef.deref(), undefined, 'obsolete full Snapshot is released by both clears and jobs selectors');
   assert.notEqual(secondRef.deref(), undefined);
 
-  // Shell job state changes still propagate through desktopJobsSnapshotsEqual.
+  // Shell job state changes still propagate through jobsSlice.
   await act(async () => {
     publish(
       {

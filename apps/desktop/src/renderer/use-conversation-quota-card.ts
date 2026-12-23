@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ComposerIslandQuotaResume } from './ComposerIsland';
 import type { ComposerQuotaCardModel } from './ComposerQuotaCard';
-import type { Snapshot, TranscriptItem } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import type { TranscriptItem } from './desktop-types';
 import { modelDisplayName } from './provider-display';
 import { latestQuotaFailure, quotaDismissKey, quotaPanelVisible, quotaRouteSwitchedAway } from './quota-continue';
 import { record } from './record-utils';
@@ -67,7 +68,7 @@ export function useConversationQuotaCard({
   invokeResult,
 }: {
   draftMode: boolean;
-  snapshot: Snapshot;
+  snapshot: ConversationView;
   sessionId: string;
   /** The route this chat runs on now; '' when unknown. */
   chatProvider?: string;

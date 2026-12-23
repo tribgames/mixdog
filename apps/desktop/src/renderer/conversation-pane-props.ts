@@ -8,13 +8,14 @@ import type {
   DesktopWorkflowState,
   SessionSnapshot,
 } from '../shared/contract';
-import type { Snapshot } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import type { SessionWork } from './session-work';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import type { TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 
 export type ConversationProps = {
-  snapshot: Snapshot;
-  routeSnapshot: Snapshot;
+  snapshot: ConversationView;
+  routeSnapshot: ConversationView;
   /** Pane ownership resolves to this canonical session address. */
   sessionAddress?: string;
   /** The session this pane was pointed at. `sessionAddress` keeps showing the outgoing one until the incoming lane
@@ -115,5 +116,7 @@ export type ConversationProps = {
   restoreRevision?: number;
   /** The lane the transcript's rows show while it differs from `snapshot` (held over the page's return,
    *  conversation-return-hold.ts); the composer and every control read `snapshot`. */
-  transcriptSnapshot?: Snapshot;
+  transcriptSnapshot?: ConversationView;
+  /** What the session of the rows works on (session-work.ts). */
+  sessionWork?: SessionWork;
 };

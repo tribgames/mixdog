@@ -260,7 +260,7 @@ test('PaneConversation settled streaming rows and context prefetch release histo
     return new WeakRef(pane.defaultSessionLaneStore.get(sessionId));
   };
 
-  // Entry snapshot while rail is open and presentation is fresh (arms usePaneContextPrefetch).
+  // Entry snapshot while rail is open and presentation is fresh (arms PaneContextPrefetch).
   const settledItems = [];
   const entryRef = await (async () => {
     let ref;
@@ -286,7 +286,7 @@ test('PaneConversation settled streaming rows and context prefetch release histo
     prefetchedCapabilities.includes('contextStatus'),
     `expected entry contextStatus prefetch call, got ${JSON.stringify(prefetchedCapabilities)}`
   );
-  // Close the rail so usePaneContextPrefetch disables while sessionId stays identical.
+  // Close the rail so PaneContextPrefetch disables while sessionId stays identical.
   await act(async () => publishSessionRailSlot(PANE, null));
   await renderPane({ surfaceVisible: true });
   // Stream and settle 6 assistant turns in the same conversation while keeping rows mounted.

@@ -25,7 +25,7 @@ import {
   type JobRow,
 } from './background-jobs-model';
 import { islandUsageCue } from './island-session-usage';
-import { desktopJobsSnapshotsEqual, paneJobsView } from './desktop-snapshot-store';
+import { jobsSlice } from './desktop-snapshot-store';
 import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
 import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { readDesktopStatus } from './settings/desktop-status-cache';
@@ -98,27 +98,34 @@ function useAgentPlacesUntilClear(sessionId: string): void {
   }, [sessionId, clears]);
 }
 
+const noAgentPool = () => null;
+
 /** The session's agent rows, finished ones included (closed ones while `hideReleased` is off); polls the shared
  *  pool only while any of them is active. */
 function useIslandAgentRows(
   sessionId: string,
-  hideReleased: boolean
+  hideReleased: boolean,
+  usageShown: boolean
 ): {
   agentRows: IslandAgentRow[];
   poolRows: DesktopAgentPoolRow[] | null;
 } {
   const poolStore = useMemo(() => agentPoolStore(window.mixdogDesktop), []);
   // The view keeps its identity through progress the rows do not show.
-  const view = useSyncExternalStore(poolStore.subscribe, poolStore.getView, poolStore.getView);
+  const readView = sessionId ? poolStore.getView : noAgentPool;
+  const view = useSyncExternalStore(poolStore.subscribe, readView, readView);
   // The usage cue's ledger token is progress the view leaves out: it re-renders on its own.
-  const readCue = () => islandUsageCue(poolStore.getSnapshot(), sessionId, 0);
-  useSyncExternalStore(poolStore.subscribe, readCue, readCue);
+  const readCue = () => (usageShown ? islandUsageCue(poolStore.getSnapshot(), sessionId, 0) : '');
+  const cue = useSyncExternalStore(poolStore.subscribe, readCue, readCue);
   // Rows the user cleared ("Clear finished") are not listed.
   const agentRows = islandAgentRows(useVisibleAgentPool(view), sessionId, hideReleased);
   useEffect(() => {
     startAgentPool(poolStore);
   }, [poolStore]);
-  return { agentRows, poolRows: poolStore.getSnapshot() };
+  // The raw rows only carry the cue: they stay the same ones until it or a listed agent changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: view and cue are the triggers
+  const poolRows = useMemo(() => poolStore.getSnapshot(), [poolStore, view, cue]);
+  return { agentRows, poolRows };
 }
 
 const CLEARABLE_AGENTS = new WeakMap<readonly IslandAgentRow[], DesktopAgentPoolRow[]>();
@@ -166,19 +173,20 @@ const AUTHORITATIVE_SHELL_LANE = {};
 function selectSessionJobsLane(lane: Snapshot | null): SessionJobsLane {
   if (!lane) return EMPTY_JOBS_LANE;
   return {
-    snapshot: paneJobsView(lane),
+    snapshot: jobsSlice.select(lane),
     authoritative: lane.transcriptPreview !== true,
   };
 }
 
 function sameSessionJobsLane(left: SessionJobsLane, right: SessionJobsLane): boolean {
-  return left.authoritative === right.authoritative && desktopJobsSnapshotsEqual(left.snapshot, right.snapshot);
+  return left.authoritative === right.authoritative && jobsSlice.equal(left.snapshot, right.snapshot);
 }
 
-/** A session's background work as the island lists it: its lane's header
- *  view, the shell rows (finished ones until dismissed or auto-dismissed) and
- *  the agent rows. The island and the session panel both read it. */
-export function useSessionJobs(sessionId: string) {
+/** A session's background work as the island lists it: its lane's jobs, the
+ *  shell rows (finished ones until dismissed or auto-dismissed) and the agent
+ *  rows. The island and the session panel both read it. `usageShown`: the
+ *  agents' usage shows, whose cue moves with every response of theirs. */
+export function useSessionJobs(sessionId: string, usageShown = true) {
   const { snapshot, authoritative } = useSessionLaneSelector(
     sessionId,
     selectSessionJobsLane,
@@ -192,7 +200,7 @@ export function useSessionJobs(sessionId: string) {
   const autoCleanup = useAutoCleanup();
   useAgentPlacesUntilClear(sessionId);
   // Off lists closed agents too, as before automatic cleanup; unknown keeps the default's list.
-  const { agentRows, poolRows } = useIslandAgentRows(sessionId, autoCleanup !== false);
+  const { agentRows, poolRows } = useIslandAgentRows(sessionId, autoCleanup !== false, usageShown);
   const shellKeys = useMemo(
     () =>
       listedShellKeys(authoritative ? AUTHORITATIVE_SHELL_LANE : null, [...backgroundJobRows(snapshot), ...jobRows]),

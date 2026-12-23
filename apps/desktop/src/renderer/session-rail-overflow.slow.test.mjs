@@ -22,6 +22,7 @@ const HARNESS = `
   import { ChangesSection, GitSection } from './session-rail-changes';
   import { useLayoutEffect } from 'react';
   import { useSessionRailFolds } from './session-rail-folds';
+  import { defaultSessionLaneStore } from './session-lane-store';
   import { clearBranchMenuCache } from './branch-menu';
   import { clearBranchMenuReads } from './branch-menu-data';
   import { installScrollbarMetrics } from './scrollbar-metrics';
@@ -128,6 +129,8 @@ const HARNESS = `
       completed: 2, abandoned: 0, total: 8,
     },
   };
+  const applyLane = (lane) => defaultSessionLaneStore.apply({ sessionId: lane.sessionId, frameSource: 'live', snapshot: lane });
+  applyLane(snapshot);
   const lead = { tag: 'lead:' + SESSION, sessionId: SESSION, ownerSessionId: SESSION, agent: 'lead', status: 'idle', stage: 'idle' };
   const pool = [lead, ...Array.from({ length: 12 }, (_, i) => ({
     tag: long('agent-' + i), sessionId: 'agent-' + i, ownerSessionId: SESSION, parentSessionId: SESSION,
@@ -209,7 +212,7 @@ const HARNESS = `
       <OpenKinds />
       <div className="session-rail-body">
         <div className="session-rail-content">
-          <InfoSection {...fold('info')} snapshot={snapshot} sessionId={SESSION} workspace={workspace}
+          <InfoSection {...fold('info')} sessionId={SESSION} workspace={workspace}
             projectPath={PROJECT} projectLabel={long('Project label')} projects={[]} locked={false} agentMode={false}
             answersModelPickerRequests={false} model={model}
             sessionChoices={[choice('workflow', 'Workflow', long('Workflow value')), choice('mode', 'Delegation', long('Delegation value'))]}
@@ -236,13 +239,15 @@ const HARNESS = `
       currentContextTokens: 80000, currentContextSource: 'last_api_request',
     },
   };
-  function Quiet({ width, readout, entering }) {
+  function quietLane(readout, entering) {
     const session = entering ? { sessionId: 'entering-session', contextTokens: quietSession.contextTokens } : quietSession;
-    const quiet = readout ? { ...session, stats: { ...session.stats, usageReadout: readout } } : session;
+    return readout ? { ...session, stats: { ...session.stats, usageReadout: readout } } : session;
+  }
+  function Quiet({ width, quiet, entering }) {
     return <aside className="session-rail" style={{ width }}>
       <div className="session-rail-body">
         <div className="session-rail-content">
-          <InfoSection open onToggle={noop} snapshot={quiet} sessionId={quiet.sessionId} workspace={null} projectPath={entering ? PROJECT : ''}
+          <InfoSection open onToggle={noop} sessionId={quiet.sessionId} workspace={null} projectPath={entering ? PROJECT : ''}
             projectLabel="app" projects={[]} locked={false} agentMode={false} answersModelPickerRequests={false} model={model}
             sessionChoices={[]} onFlash={noop} onOpenCommandSurface={noop} />
           <ContextSection open onToggle={noop} snapshot={quiet} onViewDetails={noop} />
@@ -253,7 +258,9 @@ const HARNESS = `
   window.mountQuiet = (width, readout, entering) => {
     installScrollbarMetrics();
     root ??= createRoot(document.getElementById('root'));
-    flushSync(() => root.render(<Quiet width={width} readout={readout} entering={entering} />));
+    const quiet = quietLane(readout, entering);
+    applyLane(quiet);
+    flushSync(() => root.render(<Quiet width={width} quiet={quiet} entering={entering} />));
   };
   // Info's usage row: its line's form (worded, or icons) and whether it stands whole on one line after the mark.
   window.usageLine = () => {

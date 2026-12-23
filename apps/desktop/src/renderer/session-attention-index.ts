@@ -165,14 +165,15 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
       ...[...catalogQuestions].filter((id) => !liveSessions.has(id)),
     ])
   );
+  const kept = cached?.index ?? EMPTY_INDEX;
+  const needsUser = sameIds(kept.needsUser, next.needsUser) ? kept.needsUser : next.needsUser;
   const index =
-    cached &&
-    sameIds(cached.index.needsUser, next.needsUser) &&
-    sameIds(cached.index.asking, next.asking) &&
-    sameIds(cached.index.failed, next.failed) &&
-    sameIds(cached.index.waiting, next.waiting)
-      ? cached.index
-      : next;
+    needsUser === kept.needsUser &&
+    sameIds(kept.asking, next.asking) &&
+    sameIds(kept.failed, next.failed) &&
+    sameIds(kept.waiting, next.waiting)
+      ? kept
+      : { ...next, needsUser };
   selections.set(store, {
     rows,
     approvals,
@@ -187,7 +188,7 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
   return index;
 }
 
-export function useSessionAttentionIndex(): SessionAttentionIndex {
+function useAttentionSelection<T>(pick: (index: SessionAttentionIndex) => T): T {
   const poolStore = useMemo(() => agentPoolStore(window.mixdogDesktop), []);
   useEffect(() => startAgentPool(poolStore), [poolStore]);
   const subscribe = useCallback(
@@ -205,6 +206,29 @@ export function useSessionAttentionIndex(): SessionAttentionIndex {
     },
     [poolStore]
   );
-  const select = useCallback(() => selectSessionAttentionIndex(poolStore), [poolStore]);
+  const select = useCallback(() => pick(selectSessionAttentionIndex(poolStore)), [pick, poolStore]);
   return useSyncExternalStore(subscribe, select, select);
+}
+
+const wholeIndex = (index: SessionAttentionIndex) => index;
+export function useSessionAttentionIndex(): SessionAttentionIndex {
+  return useAttentionSelection(wholeIndex);
+}
+
+const needsUserOf = (index: SessionAttentionIndex) => index.needsUser;
+/** The sessions waiting for the user alone: an agent that fails or waits on its own work changes nothing here. */
+export function useSessionsNeedingUser(): ReadonlySet<string> {
+  return useAttentionSelection(needsUserOf);
+}
+
+/** What one session waits on the user for: an answer, an approval, or nothing (''). */
+export function useSessionNeedOfUser(sessionId: string): 'question' | 'approval' | '' {
+  const pick = useCallback(
+    (index: SessionAttentionIndex) => {
+      if (!index.needsUser.has(sessionId)) return '';
+      return index.asking.has(sessionId) ? 'question' : 'approval';
+    },
+    [sessionId]
+  );
+  return useAttentionSelection(pick);
 }

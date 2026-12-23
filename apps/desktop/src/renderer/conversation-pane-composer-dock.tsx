@@ -18,7 +18,8 @@ import { ComposerDock, preloadTurnReview } from './ComposerDock';
 import type { ConversationProps } from './conversation-pane-props';
 import { useComposerUserMessages } from './conversation-pane-user-messages';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
-import type { RecordValue, Snapshot, TranscriptItem } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import type { RecordValue, TranscriptItem } from './desktop-types';
 import type { ConversationIsland } from './use-conversation-island';
 import type { ConversationSubmission } from './use-conversation-submission';
 import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
@@ -110,7 +111,7 @@ const UNLOADED_ROUTE = {
 const NOTHING_LOADED: never[] = [];
 
 /** A route's own context size, when it reports one. */
-function routeContextTokens(routeSnapshot: Snapshot): number | undefined {
+function routeContextTokens(routeSnapshot: ConversationView): number | undefined {
   const tokens = Number(routeSnapshot.contextTokens);
   return tokens > 0 ? tokens : undefined;
 }

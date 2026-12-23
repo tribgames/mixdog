@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { withSessionWork, workOf } from './test-support/session-work.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { desktopConversationShellSnapshotsEqual, paneConversationView } from './desktop-snapshot-store';
 import { formatTurnDuration } from './text-format';
@@ -80,11 +81,11 @@ test('an end stored before loops were recorded keeps today’s waiting row and i
   await show(
     [old],
     {},
-    React.createElement(TranscriptResponseFooter, {
-      item: reply,
-      completion: old,
-      backgroundWork: { shell: 0, agent: 2 },
-    })
+    withSessionWork(
+      old,
+      workOf({ agent: 2 }),
+      React.createElement(TranscriptResponseFooter, { item: reply, completion: old })
+    )
   );
   assert.deepEqual(statuses(document), ['Waiting on 2 agents']);
   assert.ok(document.querySelector('.response-time'));
@@ -188,11 +189,7 @@ test('a loop that closed between turns dates its last turn’s footer at the loo
   const { document, show } = mount(t);
   const settledAt = LOOP + 200_000;
   const done = { kind: 'loopdone', id: 'done-1', loopStartedAt: LOOP, loopSettledAt: settledAt };
-  await show(
-    [first, done],
-    {},
-    React.createElement(TranscriptResponseFooter, { item: reply, completion: first, backgroundWork: undefined })
-  );
+  await show([first, done], {}, React.createElement(TranscriptResponseFooter, { item: reply, completion: first }));
   assert.deepEqual(statuses(document), ['Worked for 40s']);
   assert.ok(document.querySelector('.response-time'), 'a closed loop shows when it ended');
 });
@@ -549,8 +546,14 @@ test('through the pane’s shell, the open loop’s work shows between turns, an
     return shell.view;
   };
   const between = (items) => {
-    const view = pane({ sessionId: 's-pane', items, turnLoop: agentsRunning });
-    return show(items, { snapshot: view }, React.createElement(CompletionStatus, { item: items.at(-1) }));
+    const lane = { sessionId: 's-pane', items, turnLoop: agentsRunning };
+    const view = pane(lane);
+    // The view says a loop is open, which marks the end it waits at; that end's footer hears what on.
+    return show(
+      items,
+      { snapshot: { ...view, turnLoop: { ...view.turnLoop, running: 1 } } },
+      withSessionWork(items.at(-1), lane, React.createElement(CompletionStatus, { item: items.at(-1) }))
+    );
   };
   await between([first]);
   assert.deepEqual(statuses(document), ['Waiting on 2 agents']);

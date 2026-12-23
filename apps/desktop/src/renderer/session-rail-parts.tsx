@@ -5,6 +5,8 @@
 // panel.
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { type DragEvent, type KeyboardEvent, type ReactNode, useRef } from 'react';
+import { type PaneSlice, usePaneSlice } from './desktop-snapshot-store';
+import type { Snapshot } from './desktop-types';
 import { useScrollProgress } from './scroll-progress';
 import {
   moveSessionRailCategory,
@@ -13,6 +15,7 @@ import {
   sessionRailOrderNow,
   setSessionRailOrder,
 } from './session-rail-folds';
+import { useSurfaceActive } from './surface-activity';
 
 /** The category whose head is being dragged (drops are taken from it alone),
  *  and the arrangement it was picked up from. */
@@ -21,6 +24,13 @@ let dragged: { category: SessionRailCategory; from: readonly SessionRailCategory
 /** A category is being dragged to another place. */
 export function sessionRailDragging(): boolean {
   return dragged !== null;
+}
+
+/** A section's own part of the lane. The panel's surface is heard too: covered, the panel hears no lane, and the commit
+ *  that shows it again draws the lane's present state. */
+export function useRailSlice(sessionId: string, slice: PaneSlice): Snapshot {
+  useSurfaceActive();
+  return usePaneSlice(sessionId, slice);
 }
 
 export function RailSection({

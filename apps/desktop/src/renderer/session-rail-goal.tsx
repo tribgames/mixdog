@@ -311,7 +311,7 @@ export function TodoSection({
   onToggle,
   folds,
 }: {
-  model: GoalModel;
+  model: Pick<GoalModel, 'todo' | 'progress'>;
   open: boolean;
   onToggle(): void;
   folds: Folds;

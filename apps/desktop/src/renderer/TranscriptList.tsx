@@ -12,7 +12,7 @@ import {
 import { flushSync } from 'react-dom';
 import { currentMatchRect } from './conversation-find-highlight';
 import { useActiveRowIndexes } from './transcript-list-active-rows';
-import { useSessionAttentionIndex } from './session-attention-index';
+import { useSessionsNeedingUser } from './session-attention-index';
 import { useSurfaceActive } from './surface-activity';
 import {
   EMPTY_FLOW_WINDOW,
@@ -179,7 +179,7 @@ export function TranscriptList({
   const shown = useSurfaceActive();
   const shownRef = useRef(shown);
   shownRef.current = shown;
-  const waiting = useSessionAttentionIndex().needsUser;
+  const waiting = useSessionsNeedingUser();
   const { rows, leaving, leave } = useLeavingRows(listedRows, sessionKey);
 
   const spacer = useRef<HTMLDivElement>(null);

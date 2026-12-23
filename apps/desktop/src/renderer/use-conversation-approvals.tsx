@@ -26,7 +26,8 @@ import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { useAgentChatSession } from './agent-chat-mode';
 import { approvalQuestions, buildAnswers, type QuestionDraft, questionDraftAnswered } from './question-card-logic';
 import type { ComposerIslandFlash } from './ComposerIsland';
-import type { Snapshot, TranscriptItem } from './desktop-types';
+import type { ConversationView } from './desktop-snapshot-store';
+import type { TranscriptItem } from './desktop-types';
 import { CarriedFacts, carriedFold } from './list-carry';
 import { t } from './i18n';
 import { approvalInstanceKey } from './renderer-logic.mjs';
@@ -65,7 +66,7 @@ type LocalDecidedApproval = RetiredApproval & { sessionId: string; resultBefore:
  *  names this PC) so the island can say what was decided. It belongs to the
  *  session it was answered in: another chat never shows it. `resultBefore` is
  *  the server's resolved approval at the time of the answer. */
-function useLocalDecidedApproval(snapshot: Snapshot, decidedSessionId: string) {
+function useLocalDecidedApproval(snapshot: ConversationView, decidedSessionId: string) {
   const [localDecided, setLocalDecided] = useState<LocalDecidedApproval | null>(null);
   const resolved = snapshot.toolApprovalResult;
   const resolvedId = String(resolved?.id ?? '');
@@ -92,7 +93,7 @@ function useLocalDecidedApproval(snapshot: Snapshot, decidedSessionId: string) {
 }
 
 export function useConversationApprovals(
-  snapshot: Snapshot,
+  snapshot: ConversationView,
   routeSessionIdRef: RefObject<string>,
   /** `docked`: this view renders the composer dock (a read-only view does
    *  not, so it claims no browser approval and those only mark the session). */

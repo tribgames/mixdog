@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { paneShellOutput, shellOutputOf, usePaneSpinner } from './desktop-snapshot-store';
+import { type ConversationView, paneShellOutput, usePaneSpinner } from './desktop-snapshot-store';
 import { effortAutoKey } from './route-auto-effort';
 import { greetingSuggestions } from '../shared/greeting-suggestions';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
@@ -51,7 +51,7 @@ import {
   RoomHandoffQuestions,
   TaskWaitStateContext,
 } from './agent-task-line';
-import { useSessionAttentionIndex } from './session-attention-index';
+import { useSessionsNeedingUser } from './session-attention-index';
 import { askUserCardKey, questionCardCallId, splitAskUser } from './ask-user-record';
 import {
   BrowserPeekLine,
@@ -75,7 +75,8 @@ import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
 import { showsResponseFooter } from './transcript-row';
-import { backgroundWorkCounts } from './transcript-status';
+import type { SessionWork } from './session-work';
+import type { TurnEndWork } from './transcript-status';
 import {
   joinedTurnLoop,
   type LiveLoop,
@@ -101,8 +102,7 @@ const NO_MEMBERS: string[] = [];
 
 type TranscriptRowNodeOptions = Parameters<typeof transcriptRowNode>[1];
 
-/** A value of the conversation's latest snapshot, heard by the one row that shows it alone (the working band its spinner,
- *  the running shell call its output). */
+/** A value of the conversation's latest snapshot, heard by the one row that shows it alone (the working band its spinner). */
 type SnapshotFeed<T> = {
   get(): T;
   set(value: T): void;
@@ -427,6 +427,7 @@ function chatCopyText(rows: readonly TranscriptRowModel[], index: number, card: 
 /** Renders one transcript row with the pane's retry and disclosure scope. */
 export function useConversationRowRenderer({
   snapshot,
+  sessionWork,
   controlsBusy,
   disclosureScope,
   readOnly,
@@ -447,7 +448,8 @@ export function useConversationRowRenderer({
   agentMode?: boolean;
   /** The rows begin with the conversation's first message: no older history is left to load above them. */
   historyStart?: boolean;
-  snapshot: Snapshot;
+  snapshot: ConversationView;
+  sessionWork?: SessionWork;
   /** The live lane's busy, when the rows show another lane (held over the page's return): the rows' controls read it. */
   controlsBusy?: boolean;
   disclosureScope: string;
@@ -475,7 +477,7 @@ export function useConversationRowRenderer({
   const retryDisabled = (controlsBusy ?? snapshotBusy) || transitioning;
   const { label } = useRoomContacts(agentMode);
   // Sessions waiting for the user now: a wait report shows only for them.
-  const waiting = useSessionAttentionIndex().needsUser;
+  const waiting = useSessionsNeedingUser();
   // The one call the live card sits at; every placement decision shares it.
   const cardKey = questionCard
     ? askUserCardKey(liveItems, questionCardCallId(questionCard, String(snapshot.toolApproval?.toolCallId ?? '')))
@@ -498,8 +500,6 @@ export function useConversationRowRenderer({
   const childPeeks = useChildSurfacePeeks(disclosureScope);
   useSessionTerminalRunsHold(disclosureScope);
 
-  const backgroundWork = !snapshotBusy && latestCompletion ? backgroundWorkCounts(snapshot) : undefined;
-  const backgroundWorkKey = backgroundWork ? `${backgroundWork.shell}:${backgroundWork.agent}` : '';
   const liveActive =
     !agentMode &&
     (snapshotBusy ||
@@ -517,13 +517,7 @@ export function useConversationRowRenderer({
     : '';
   const [spinnerFeed] = useState(() => createSnapshotFeed(snapshot.spinner));
   useLayoutEffect(() => spinnerFeed.set(snapshot.spinner), [spinnerFeed, snapshot.spinner]);
-  const shellOutput = shellOutputOf(snapshot);
-  const [shellOutputFeed] = useState(() => createSnapshotFeed(shellOutput));
-  useLayoutEffect(() => shellOutputFeed.set(shellOutput), [shellOutputFeed, shellOutput]);
-  const liveOutput = useMemo(
-    () => paneShellOutput(snapshotSessionId, shellOutputFeed),
-    [snapshotSessionId, shellOutputFeed]
-  );
+  const liveOutput = useMemo(() => paneShellOutput(snapshotSessionId), [snapshotSessionId]);
   const roomTypingKey = roomTyping ? `${roomTyping.speaker}\0${roomTyping.name}\0${roomTyping.deciding ? 1 : 0}` : '';
   const askingKey = asking.length ? asking.join('\0') : '';
   const roomLabel = agentMode ? label : null;
@@ -532,7 +526,9 @@ export function useConversationRowRenderer({
   // gives new rows, and every footer hears this.
   const running = snapshotBusy || optimisticActivityStartedAt > 0;
   const liveLoopRef = useRef<LiveLoop>(NO_LIVE_LOOP);
-  const nextLiveLoop = liveLoopOf(snapshot, running);
+  const { runningStartedAt, open } = liveLoopOf(snapshot, running);
+  // The end the open loop waits at is marked here whatever its counts: its footer hears them (useTurnEndWaiting).
+  const nextLiveLoop: LiveLoop = { runningStartedAt, open: open && { ...open, agents: 1, shells: 0 } };
   if (!sameLiveLoop(liveLoopRef.current, nextLiveLoop)) liveLoopRef.current = nextLiveLoop;
   const liveLoop = liveLoopRef.current;
   // `read`: the loops as read last, compared first by the list they were read from; `shown`: the value that says the same.
@@ -545,6 +541,11 @@ export function useConversationRowRenderer({
     turnLoopRef.current = { shown, read };
     return shown;
   }, [settledItems, liveItems, liveLoop]);
+  const latestEnd = snapshotBusy ? undefined : latestCompletion;
+  const turnEndWork = useMemo<TurnEndWork | null>(
+    () => (sessionWork ? { ...sessionWork, latest: latestEnd } : null),
+    [sessionWork, latestEnd]
+  );
   // The loop settlements a reply is dated by (replyEndedAt): the day dividers are drawn again when one comes, and not
   // as a loop's waiting counts change.
   const loopSettledKey = useMemo(() => loopSettlementsKey(turnLoop), [turnLoop]);
@@ -614,7 +615,6 @@ export function useConversationRowRenderer({
           settledItems: currentSettledItems,
           settledTurnKeys: currentSettledTurnKeys,
           liveItems: currentLiveItems,
-          latestCompletion,
           snapshot: currentSnapshot,
           liveOutput,
           onRetryTurn: stableRetryTurn,
@@ -735,14 +735,12 @@ export function useConversationRowRenderer({
     [
       agentMode,
       askingKey,
-      backgroundWorkKey,
       cardKey,
       childPeeks,
       disclosureScope,
       historyStart,
       homeAgent,
       inRoom,
-      latestCompletion,
       liveCommandBusy,
       liveCommandStatus,
       liveEffort,
@@ -766,7 +764,7 @@ export function useConversationRowRenderer({
     ]
   );
 
-  return useMemo(() => ({ renderTranscriptRow, turnLoop }), [renderTranscriptRow, turnLoop]);
+  return useMemo(() => ({ renderTranscriptRow, turnLoop, turnEndWork }), [renderTranscriptRow, turnLoop, turnEndWork]);
 }
 
 /** A row of an agent's chat: bubbles, typing rows and the cards a turn leaves

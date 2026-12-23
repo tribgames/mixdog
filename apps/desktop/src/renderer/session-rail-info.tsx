@@ -27,6 +27,7 @@ import { ComposerRoutineReadout } from './composer-routine-readout';
 import { compactTokens, contextMix, isAgentSession, rankContextCategories } from './ContextBody';
 import { projectContextChoice } from './composer-support';
 import { FittedReadout, liveTokensPerSecond, sameLiveSample, usageWithCostVariants } from './composer-usage-readout';
+import { usageSlice, usePaneSpinner } from './desktop-snapshot-store';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { safeLocalStorage } from './local-storage';
@@ -40,7 +41,7 @@ import { projectIdentity } from './project-catalog-cache';
 import { RendererLruCache } from './renderer-lru-cache';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { isSessionRailOpen } from './session-rail-layout';
-import { openOnArrow, RailPickMark, RailSection } from './session-rail-parts';
+import { openOnArrow, RailPickMark, RailSection, useRailSlice } from './session-rail-parts';
 import { getSessionPanelShown } from './side-panel-preferences';
 import {
   effectiveSessionCompactEpoch,
@@ -53,7 +54,7 @@ import {
 } from './session-glance-store';
 import { groupProjectSessions } from './session-sidebar-sections';
 import { sessionProjectMove } from './session-project-move';
-import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
+import { defaultSessionLaneStore } from './session-lane-store';
 import { contextMetrics, useContextUsage } from './transcript-status';
 import { BranchIslandSegment } from './WorktreeIslandSegment';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -377,7 +378,6 @@ function EmptyBranchRow() {
 export function InfoSection({
   open,
   onToggle,
-  snapshot,
   sessionId,
   workspace,
   projectPath: listedPath,
@@ -397,8 +397,6 @@ export function InfoSection({
 }: {
   open: boolean;
   onToggle(): void;
-  /** The lane's header view: context and usage. */
-  snapshot: Snapshot;
   sessionId: string;
   workspace: DesktopSessionWorkspace | null;
   projectPath: string;
@@ -485,13 +483,11 @@ export function InfoSection({
           <ComposerRoutineReadout sessionId={sessionId} hidden={!open} />
         </div>
       ) : (
-        <RailUsageRow snapshot={snapshot} sessionId={sessionId} onOpen={() => onOpenCommandSurface('stats')} />
+        <RailUsageRow sessionId={sessionId} onOpen={() => onOpenCommandSurface('stats')} />
       )}
     </RailSection>
   );
 }
-
-const sameLiveRate = (left: Snapshot, right: Snapshot) => sameLiveSample(left.spinner, right.spinner);
 
 function UsageMark() {
   return (
@@ -510,11 +506,10 @@ function EmptyUsageRow() {
   );
 }
 
-/** Info's Usage row: the session's totals from the panel's snapshot, and the running turn's live rate, which only
- *  this row hears (the rest of the panel reads no spinner). */
-function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; sessionId: string; onOpen(): void }) {
-  const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameLiveRate, Boolean(sessionId));
-  const liveSpeed = liveTokensPerSecond(lane ? lane.spinner : snapshot.spinner);
+/** Info's Usage row: the session's totals and the running turn's live rate, which only this row hears. */
+function RailUsageRow({ sessionId, onOpen }: { sessionId: string; onOpen(): void }) {
+  const snapshot = useRailSlice(sessionId, usageSlice);
+  const liveSpeed = liveTokensPerSecond(usePaneSpinner(sessionId, undefined, sameLiveSample));
   const usage = usageWithCostVariants(snapshot, liveSpeed);
   if (!usage.some((items) => items.length > 0)) return <EmptyUsageRow />;
   return (

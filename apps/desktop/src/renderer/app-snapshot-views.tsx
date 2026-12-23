@@ -15,13 +15,16 @@ import { useMobileRemoteSurface } from './mobile-surface';
 import { beginBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
 import { Conversation } from './Conversation';
 import {
+  contextSlice,
   desktopConversationShellSnapshotsEqual,
   desktopDockSnapshotsEqual,
-  desktopHeaderSnapshotsEqual,
+  goalIslandSlice,
   liveAssistantItem,
   paneConversationView,
-  paneHeaderView,
+  usageSlice,
+  usePaneSlice,
   usePaneSpinner,
+  type ConversationView,
   type DesktopSnapshotStore,
 } from './desktop-snapshot-store';
 import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
@@ -35,6 +38,7 @@ import { usePanePresentation } from './pane-presentation';
 import { defaultSessionLaneStore, useSessionLane, useSessionLaneSelector } from './session-lane-store';
 import { useSessionLaneRead } from './use-session-lane-read';
 import { useReturnHold } from './conversation-return-hold';
+import { useSessionWork } from './session-work';
 import { useSessionEntryTrace } from './use-session-entry-trace';
 import { requestSessionRead } from './session-read-request';
 export { requestSessionRead } from './session-read-request';
@@ -274,9 +278,9 @@ function samePreparingContextMeasurement(left: Snapshot | null, right: Snapshot 
   return true;
 }
 
-/** Prefetches the side panel's Context breakdown for the session a conversation shows; returns the object that owns
- *  those prefetches. */
-function usePaneContextPrefetch({
+/** Prefetches the side panel's Context breakdown for the session the conversation it wraps shows, and names the object
+ *  that owns those prefetches. It hears the session's context reading itself: the conversation is not drawn again for it. */
+function PaneContextPrefetch({
   sessionId,
   hidden,
   held,
@@ -287,11 +291,13 @@ function usePaneContextPrefetch({
   paneLeafId,
   surfaceVisible,
   mobileSurface,
+  children,
 }: {
   sessionId: string;
   hidden: boolean;
-  /** The conversation shows a held snapshot (`lane` is it), not the live lane. */
+  /** The conversation shows a held snapshot (`lane` is its reading), not the live lane. */
   held: boolean;
+  /** The context reading of the lane the conversation shows. */
   lane: Snapshot | null;
   live: boolean;
   presentedFresh: boolean;
@@ -299,7 +305,8 @@ function usePaneContextPrefetch({
   paneLeafId: string;
   surfaceVisible: boolean;
   mobileSurface: boolean;
-}): object {
+  children: React.ReactNode;
+}) {
   const railOpen = useSessionRailOpen(paneLeafId);
   const wantsContextPrefetch =
     !hidden &&
@@ -376,7 +383,11 @@ function usePaneContextPrefetch({
     if (!wantsContextPrefetch) return undefined;
     return prefetchContextStatus(sessionId, undefined, { owner: prefetchOwnerRef.current });
   }, [wantsContextPrefetch, sessionId]);
-  return prefetchOwnerRef.current;
+  return (
+    <ContextPrefetchOwnerContext.Provider value={prefetchOwnerRef.current}>
+      {children}
+    </ContextPrefetchOwnerContext.Provider>
+  );
 }
 
 /** Keeps the current visit's shown lane outside PaneConversation's closure context so long-lived callbacks
@@ -400,7 +411,7 @@ function useShownPaneLane(
 }
 
 /** Isolates the memoized route snapshot from PaneConversation's closure context for the same reason. */
-function usePresentedRouteSnapshot(laneView: Snapshot, presentedSessionId: string): Snapshot {
+function usePresentedRouteSnapshot(laneView: ConversationView, presentedSessionId: string): ConversationView {
   return useMemo(
     () =>
       laneView === EMPTY_SNAPSHOT || laneView.sessionId === presentedSessionId
@@ -452,18 +463,6 @@ export const PaneConversation = memo(function PaneConversation({
     read: requestSessionRead,
   });
   const mobileSurface = useMobileRemoteSurface();
-  const prefetchOwner = usePaneContextPrefetch({
-    sessionId,
-    hidden,
-    held: Boolean(heldSnapshot),
-    lane,
-    live,
-    presentedFresh,
-    preparing: presentation.preparing,
-    paneLeafId: props.paneLeafId ?? '',
-    surfaceVisible: props.surfaceVisible !== false,
-    mobileSurface,
-  });
   const holdsList = mobileSurface && !presentation.preparing && !hidden && sessionId !== '' && lane === null;
   const listHeld = useTranscriptListGate(sessionId, holdsList);
   const coverIdRef = useRef(sessionId || 'draft');
@@ -538,6 +537,7 @@ export const PaneConversation = memo(function PaneConversation({
   const paneSnapshot = hidden ? EMPTY_SNAPSHOT : routeSnapshot;
   const rowsHeld = returnHold.held && !hidden && presentedSessionId === sessionId;
   const transcriptSnapshot = rowsHeld && returnHold.lane ? paneConversationView(returnHold.lane) : undefined;
+  const sessionWork = useSessionWork(presentedSessionId, { hidden, held: rowsHeld, own: heldSnapshot });
   const paintGate = conversationSwitchPaintGate(heldPaintId, incomingPaintId, {
     hidden,
     promotingFromDraft,
@@ -684,7 +684,18 @@ export const PaneConversation = memo(function PaneConversation({
     presentation.ready();
   }, [presentation, handsOver]);
   return (
-    <ContextPrefetchOwnerContext.Provider value={prefetchOwner}>
+    <PaneContextPrefetch
+      sessionId={sessionId}
+      hidden={hidden}
+      held={Boolean(heldSnapshot)}
+      lane={selectPreparingContextMeasurement(lane)}
+      live={live}
+      presentedFresh={presentedFresh}
+      preparing={presentation.preparing}
+      paneLeafId={props.paneLeafId ?? ''}
+      surfaceVisible={props.surfaceVisible !== false}
+      mobileSurface={mobileSurface}
+    >
       <Conversation
         snapshot={paneSnapshot}
         routeSnapshot={routeSnapshot}
@@ -709,6 +720,7 @@ export const PaneConversation = memo(function PaneConversation({
         transcriptCover={unavailable ? undefined : surfaceCover}
         transcriptListHeld={listHeld && showingIncoming}
         transcriptSnapshot={transcriptSnapshot}
+        sessionWork={sessionWork}
         restoreRevision={returnHold.restoreRevision}
       />
       {/* Until the session's lane is in hand its composer can only be drawn for no session, or for the one the pane
@@ -719,7 +731,7 @@ export const PaneConversation = memo(function PaneConversation({
         </div>
       ) : null}
       {unavailable ? <SessionUnavailableCover onRetry={retry} /> : null}
-    </ContextPrefetchOwnerContext.Provider>
+    </PaneContextPrefetch>
   );
 });
 
@@ -734,21 +746,6 @@ const recoverSessionLanesFromRemoteGap = (): void => {
 };
 if (typeof window !== 'undefined') {
   window.addEventListener('mixdog:remote-state-gap', recoverSessionLanesFromRemoteGap);
-}
-
-function selectPaneIslandSnapshot(lane: Snapshot | null): Snapshot {
-  return lane ? paneHeaderView(lane) : EMPTY_SNAPSHOT;
-}
-
-function usePaneIslandSnapshot(sessionId: string, hidden: boolean): Snapshot {
-  const snapshot = useSessionLaneSelector(
-    hidden ? '' : sessionId,
-    selectPaneIslandSnapshot,
-    defaultSessionLaneStore,
-    desktopHeaderSnapshotsEqual,
-    !hidden && Boolean(sessionId)
-  );
-  return hidden || !sessionId ? EMPTY_SNAPSHOT : snapshot;
 }
 
 let sessionGoalModuleLoaded = false;
@@ -788,9 +785,9 @@ function GoalIslandBootReady({ bootKey }: { bootKey: string }) {
   return null;
 }
 
-/** Goal capsule snapshot owner for the composer. */
+/** Goal capsule for the composer, on its own part of the lane. */
 export function PaneGoalIsland({ sessionId, hidden }: { sessionId: string; hidden: boolean }) {
-  const snapshot = usePaneIslandSnapshot(sessionId, hidden);
+  const snapshot = usePaneSlice(hidden ? '' : sessionId, goalIslandSlice);
   const goalPresent = Boolean(snapshot.goal) || todoPresent(snapshot.todo);
   const moduleLoaded = useSyncExternalStore(
     subscribeSessionGoalModule,
@@ -807,8 +804,7 @@ export function PaneGoalIsland({ sessionId, hidden }: { sessionId: string; hidde
   );
 }
 
-/** Context gauge alone, for the desktop composer footer: the same lane read
- *  the status capsule uses, without the capsule frame. */
+/** Context gauge alone, for the desktop composer footer, on the lane's context reading. */
 export function PaneContextIndicator({
   sessionId,
   hidden,
@@ -818,11 +814,11 @@ export function PaneContextIndicator({
   hidden: boolean;
   onViewDetails?: () => void;
 }) {
-  const visibleSnapshot = usePaneIslandSnapshot(sessionId, hidden);
-  return <ContextUsageIndicator snapshot={visibleSnapshot} onViewDetails={onViewDetails} />;
+  const snapshot = usePaneSlice(hidden ? '' : sessionId, contextSlice);
+  return <ContextUsageIndicator snapshot={snapshot} onViewDetails={onViewDetails} />;
 }
 
-/** The composer line's speed and cache-hit readout, on the same lane read. */
+/** The composer line's speed and cache-hit readout, on the lane's usage totals. */
 function PaneUsageReadout({
   sessionId,
   hidden,
@@ -849,7 +845,7 @@ function PaneCodingUsageReadout({
   hidden: boolean;
   onOpenUsage(): void;
 }) {
-  const snapshot = usePaneIslandSnapshot(sessionId, hidden);
+  const snapshot = usePaneSlice(hidden ? '' : sessionId, usageSlice);
   const spinner = usePaneSpinner(hidden ? '' : sessionId, undefined, sameLiveSample);
   const live = useMemo(() => (spinner === undefined ? snapshot : { ...snapshot, spinner }), [snapshot, spinner]);
   return <ComposerUsageReadout snapshot={live} onOpenUsage={onOpenUsage} />;
