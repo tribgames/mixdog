@@ -5,6 +5,7 @@ mod common;
 
 use std::io::BufRead;
 use std::io::Read;
+use std::io::Write;
 use std::os::windows::io::FromRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::Stdio;
@@ -199,34 +200,60 @@ fn killed_helper_leaves_no_child(role: &str, tag: &str) {
     assert_eq!(waited, WAIT_OBJECT_0, "the child of the killed helper was still running 20 s later, outside any job");
 }
 
-/// A program of an MSIX package starts piped, as a shell command does, while another one of the package runs in a
-/// pseudo-console, as a terminal tab's Store pwsh does, and ending the first one's tree leaves the second running. Windows
-/// puts every process of a package in the package's one job: a child created with its own job in its attribute list was
-/// refused (`ERROR_ACCESS_DENIED`) while that job existed.
+/// A program of an MSIX package starts in a job of its own from a terminal tab, as a shell command and through the stdio helper
+/// while a process of the package that Mixdog did not start runs, and ending those jobs ends no other process of the package,
+/// whichever came first. Windows keeps every process of a package in one job of the package: beside another process of the package
+/// it refuses to create one in a job of ours, and a first one created so draws the later ones into that job.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs App Installer's app execution alias WindowsPackageManagerMCPServer.exe on PATH"]
 async fn a_packaged_program_starts_beside_another_of_its_package_in_a_job_of_its_own() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    // App Installer's MCP server, found on PATH as a Store shell is: it runs on its standard streams until its input ends.
-    let server = || CommandSpec::Argv { program: "WindowsPackageManagerMCPServer.exe".to_owned(), args: Vec::new() };
+    // App Installer's MCP server runs on its standard streams, without a window, until its input ends.
+    let name = "WindowsPackageManagerMCPServer.exe";
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(alias) = std::env::split_paths(&path).map(|dir| dir.join(name)).find(|alias| alias.symlink_metadata().is_ok()) else {
+        return eprintln!("skipped: App Installer's app execution alias {name} is not on PATH");
+    };
+    let command = |program: &std::path::Path| {
+        let mut command = std::process::Command::new(program);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    let argv = || CommandSpec::Argv { program: alias.to_string_lossy().into_owned(), args: Vec::new() };
+    let size = PtySize { cols: 80, rows: 25 };
     let m = manager();
-    let tab = handle("packaged-tab");
-    let first = tokio::time::timeout(WITHIN, m.spawn(pty_request(&tab, server(), PtySize { cols: 80, rows: 25 })))
-        .await
-        .expect("the first program was not started within 20 s")
-        .expect("the first program of the package starts");
-    let command = handle("packaged-command");
-    let second = tokio::time::timeout(WITHIN, m.spawn(SpawnRequest { stdin_piped: true, ..request(&command, server()) }))
-        .await
-        .expect("the second program was not started within 20 s")
-        .expect("a second program of the package starts while the first runs");
-    assert!(pid_alive(first.pid), "the first program had ended before the second started");
-    m.kill(&tab).unwrap();
-    tokio::time::timeout(WITHIN, collect(&m, &tab)).await.expect("the killed first program did not end within 20 s");
-    let second_alive = pid_alive(second.pid);
-    m.kill(&command).unwrap();
-    tokio::time::timeout(WITHIN, collect(&m, &command)).await.expect("the killed second program did not end within 20 s");
-    assert!(second_alive, "ending the first program's tree ended the second");
+    let start = async |request: SpawnRequest| {
+        tokio::time::timeout(WITHIN, m.spawn(request)).await.expect("the program was not started within 20 s").expect("the packaged program starts");
+    };
+    let end = async |handle: &mixdog_protocol::ProcessHandle| {
+        m.kill(handle).unwrap();
+        tokio::time::timeout(WITHIN, collect(&m, handle)).await.expect("the killed program did not end within 20 s");
+    };
+
+    let mut other = command(&alias).spawn().unwrap();
+    let (tab, piped) = (handle("packaged-tab"), handle("packaged-command"));
+    start(pty_request(&tab, argv(), size)).await;
+    start(SpawnRequest { stdin_piped: true, ..request(&piped, argv()) }).await;
+    let mut helper = command(env!("CARGO_BIN_EXE_mixdog-spawn").as_ref()).spawn().unwrap();
+    let mut to_helper = helper.stdin.take().unwrap();
+    writeln!(to_helper, "{}", serde_json::json!({ "id": 1, "program": alias, "stdinPipe": true })).unwrap();
+    let answers = std::io::BufReader::new(helper.stdout.take().unwrap()).lines().take(2).map(Result::unwrap).collect::<Vec<_>>();
+    drop(to_helper);
+    helper.wait().unwrap();
+    assert!(answers[1].contains("\"spawned\""), "{answers:?}");
+    end(&tab).await;
+    end(&piped).await;
+    assert!(other.try_wait().unwrap().is_none(), "ending Mixdog's jobs ended a process of the package started elsewhere");
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    let first = handle("packaged-first");
+    start(pty_request(&first, argv(), size)).await;
+    let mut later = command(&alias).spawn().unwrap();
+    end(&first).await;
+    let later_ended = later.try_wait().unwrap();
+    let _ = later.kill();
+    later.wait().unwrap();
+    assert!(later_ended.is_none(), "ending the first program's job ended a later one of the package started elsewhere");
 }
 
 /// What the first of two children owns in the helper, while the second is started, must not reach

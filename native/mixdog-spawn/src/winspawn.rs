@@ -6,12 +6,13 @@
 //! ends of another child this process runs. It joins the job in one of three ways ([`Join`]):
 //! - Mixdog's own workers are created in it (`PROC_THREAD_ATTRIBUTE_JOB_LIST`): there is no instant
 //!   at which they exist outside it, whenever this process dies.
-//! - Other programs (`Join::AtCreationOrBeforeRun`) try `PROC_THREAD_ATTRIBUTE_JOB_LIST` first so
-//!   every ordinary binary (such as `git` or `pwsh`) is born inside its `KILL_ON_JOB_CLOSE` job
-//!   with no creation-to-assignment window. Only when `CreateProcessW` refuses with
-//!   `ERROR_ACCESS_DENIED` — observed for MSIX Store package aliases on Windows 11 build 26300
-//!   while another process of the same package is running — do they fall back to `Join::BeforeRun`
-//!   (created suspended, assigned via `AssignProcessToJobObject`, then resumed).
+//! - Other programs (`Join::AtCreationOrBeforeRun`) are created in it too, unless they belong to an
+//!   MSIX package: those are created suspended, assigned to the job, then let run. Windows keeps
+//!   every process of a package in one job of the package. While that job exists, it refuses to
+//!   create another process of the package in a job of ours, and the job named in the refused
+//!   creation takes no process afterwards. A first process created in our job would draw every later
+//!   one of the package into it, whoever starts it, and end them all with the job. This process
+//!   ending between the creation and the assignment leaves such a child suspended outside the job.
 #![allow(dead_code)]
 
 use std::ffi::OsString;
@@ -30,7 +31,7 @@ use std::process::ExitStatus;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
 use windows_sys::Win32::Foundation::DuplicateHandle;
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::Foundation::ERROR_CANT_ACCESS_FILE;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
@@ -207,6 +208,12 @@ fn ensure_spec_has_no_nuls(spec: &Spawn<'_>) -> io::Result<()> {
 unsafe extern "system" {
     fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     fn GetWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    fn LoadLibraryExW(name: *const u16, file: HANDLE, flags: u32) -> HANDLE;
+    fn FreeLibrary(module: HANDLE) -> i32;
+    fn FindResourceW(module: HANDLE, name: *const u16, kind: *const u16) -> HANDLE;
+    fn LoadResource(module: HANDLE, resource: HANDLE) -> HANDLE;
+    fn LockResource(data: HANDLE) -> *const u8;
+    fn SizeofResource(module: HANDLE, resource: HANDLE) -> u32;
 }
 
 fn system_directory(get: unsafe extern "system" fn(*mut u16, u32) -> u32) -> Option<PathBuf> {
@@ -322,10 +329,9 @@ impl Drop for AttributeList {
 /// How a child joins its job.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Join {
-    /// Created in it. For Mixdog's own programs only: a program of an MSIX package can be refused so.
+    /// Created in it. For Mixdog's own programs only, which belong to no MSIX package.
     AtCreation,
-    /// Created in the job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) when permitted, falling back to
-    /// [`Join::BeforeRun`] only on `ERROR_ACCESS_DENIED` (MSIX package aliases).
+    /// [`Join::BeforeRun`] for a program of an MSIX package, [`Join::AtCreation`] for any other.
     AtCreationOrBeforeRun,
     /// Created suspended, then assigned to it and resumed.
     BeforeRun,
@@ -334,12 +340,10 @@ pub(crate) enum Join {
 /// A point of a start that [`spawn_observed`] reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Stage {
-    /// The system has created the child: already in its job with [`Join::AtCreation`] (or
-    /// [`Join::AtCreationOrBeforeRun`] when creation-time assignment succeeded), not yet with
-    /// [`Join::BeforeRun`] (or [`Join::AtCreationOrBeforeRun`] after its fallback).
+    /// The system has created the child: already in its job when it joins at creation, not yet when it
+    /// joins before it runs.
     Created,
-    /// The child is in its job, before it runs: right after creation when joined at creation,
-    /// or after assignment when joined via [`Join::BeforeRun`] / fallback.
+    /// The child is in its job, before it runs.
     Joined,
 }
 
@@ -384,8 +388,36 @@ pub(crate) fn spawn_observed(job: HANDLE, join: Join, spec: &Spawn<'_>, observe:
     spawn_observed_until(job, join, spec, observe, || false)
 }
 
-fn is_msix_job_list_access_denied(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+/// Whether Windows starts `application` (a path, NUL-ended) as a program of an MSIX package. It does so for an app execution alias,
+/// for a program in a package's directory, and for one whose own manifest names its package (a package with external location).
+fn is_packaged(application: &[u16]) -> bool {
+    let path = PathBuf::from(OsString::from_wide(&application[..application.len() - 1]));
+    let path = match std::fs::canonicalize(&path) {
+        // An alias is a reparse point that only `CreateProcessW` follows.
+        Err(error) if error.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE as i32) => return true,
+        resolved => resolved.unwrap_or(path),
+    };
+    path.ancestors().skip(1).any(|dir| dir.join("AppxManifest.xml").symlink_metadata().is_ok()) || manifest_names_package(application)
+}
+
+fn manifest_names_package(application: &[u16]) -> bool {
+    const LOAD_LIBRARY_AS_DATAFILE: u32 = 0x2;
+    const LOAD_LIBRARY_AS_IMAGE_RESOURCE: u32 = 0x20;
+    const CREATEPROCESS_MANIFEST_RESOURCE_ID: usize = 1;
+    const RT_MANIFEST: usize = 24;
+    const MSIX_NAMESPACE: &[u8] = b"urn:schemas-microsoft-com:msix.v1";
+    unsafe {
+        let module = LoadLibraryExW(application.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+        if module.is_null() {
+            return false;
+        }
+        let resource = FindResourceW(module, CREATEPROCESS_MANIFEST_RESOURCE_ID as *const u16, RT_MANIFEST as *const u16);
+        let manifest = LockResource(LoadResource(module, resource));
+        let named = !manifest.is_null()
+            && std::slice::from_raw_parts(manifest, SizeofResource(module, resource) as usize).windows(MSIX_NAMESPACE.len()).any(|part| part == MSIX_NAMESPACE);
+        FreeLibrary(module);
+        named
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -479,29 +511,23 @@ pub(crate) fn spawn_observed_until(
 
     let environment = spec.env.map(environment_block);
     let directory = spec.cwd.map(wide);
-    let create = |at_creation: bool| {
-        create_process(
-            &application,
-            spec.command_line,
-            environment.as_deref(),
-            directory.as_deref(),
-            &spec.stdio,
-            duplicates.as_ref(),
-            flags,
-            inherit,
-            job,
-            at_creation,
-        )
+    let joined_at_creation = match join {
+        Join::AtCreation => true,
+        Join::BeforeRun => false,
+        Join::AtCreationOrBeforeRun => !is_packaged(&application),
     };
-    let (info, joined_at_creation) = match join {
-        Join::AtCreation => (create(true)?, true),
-        Join::BeforeRun => (create(false)?, false),
-        Join::AtCreationOrBeforeRun => match create(true) {
-            Ok(info) => (info, true),
-            Err(error) if is_msix_job_list_access_denied(&error) => (create(false)?, false),
-            Err(error) => return Err(error),
-        },
-    };
+    let info = create_process(
+        &application,
+        spec.command_line,
+        environment.as_deref(),
+        directory.as_deref(),
+        &spec.stdio,
+        duplicates.as_ref(),
+        flags,
+        inherit,
+        job,
+        joined_at_creation,
+    )?;
     let process = WinProcess { pid: info.dwProcessId, handle: info.hProcess };
     observe(Stage::Created);
     let started = if !joined_at_creation && unsafe { AssignProcessToJobObject(job, info.hProcess) } == 0 {
@@ -629,10 +655,112 @@ mod tests {
         }
     }
 
+    /// The members of a new job at each stage of a start of `program` in it that is abandoned before the program runs.
+    fn members_by_stage(program: &Path) -> Vec<(Stage, u32)> {
+        use windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION;
+        use windows_sys::Win32::System::JobObjects::JobObjectBasicAccountingInformation;
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        assert!(!job.is_null());
+        let members = || {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            let size = std::mem::size_of_val(&info) as u32;
+            let class = JobObjectBasicAccountingInformation;
+            assert_ne!(unsafe { QueryInformationJobObject(job, class, std::ptr::addr_of_mut!(info).cast(), size, std::ptr::null_mut()) }, 0);
+            info.ActiveProcesses
+        };
+        let program = program.to_string_lossy();
+        let stdio = Stdio::Handles { stdin: None, stdout: None, stderr: None };
+        let spec = Spawn { program: &program, command_line: &program, cwd: None, env: None, stdio };
+        let mut seen = Vec::new();
+        let started = spawn_observed_until(job, Join::AtCreationOrBeforeRun, &spec, |stage| seen.push((stage, members())), || true);
+        let error = started.err().expect("the start is abandoned");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(Unended::of(&error).is_none(), "the abandoned start left its child: {error}");
+        unsafe { CloseHandle(job) };
+        seen
+    }
+
     #[test]
-    fn only_access_denied_triggers_before_run_fallback() {
-        assert!(is_msix_job_list_access_denied(&io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)));
-        assert!(!is_msix_job_list_access_denied(&io::Error::new(io::ErrorKind::NotFound, "missing")));
-        assert!(!is_msix_job_list_access_denied(&io::Error::from_raw_os_error(2)));
+    fn only_a_packaged_program_is_created_outside_its_job() {
+        let dir = std::env::temp_dir().join(format!("mixdog-package-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let program = dir.join("bin").join("tool.exe");
+        std::fs::copy(ping(), &program).unwrap();
+        let ordinary = members_by_stage(&program);
+        std::fs::write(dir.join("AppxManifest.xml"), "").unwrap();
+        let packaged = members_by_stage(&program);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ordinary, [(Stage::Created, 1), (Stage::Joined, 1)]);
+        assert_eq!(packaged, [(Stage::Created, 0), (Stage::Joined, 1)]);
+    }
+
+    #[test]
+    fn a_packaged_program_is_told_by_its_alias_its_directory_or_its_manifest() {
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+        unsafe extern "system" {
+            fn DeviceIoControl(
+                file: HANDLE,
+                code: u32,
+                input: *const u8,
+                input_size: u32,
+                output: *mut u8,
+                output_size: u32,
+                returned: *mut u32,
+                overlapped: HANDLE,
+            ) -> i32;
+            fn BeginUpdateResourceW(file: *const u16, delete_existing: i32) -> HANDLE;
+            fn UpdateResourceW(update: HANDLE, kind: *const u16, name: *const u16, language: u16, data: *const u8, size: u32) -> i32;
+            fn EndUpdateResourceW(update: HANDLE, discard: i32) -> i32;
+        }
+        let dir = std::env::temp_dir().join(format!("mixdog-packaged-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("package").join("bin")).unwrap();
+        let [alias, inside, named, ordinary] = ["alias.exe", "package\\bin\\tool.exe", "named.exe", "ordinary.exe"].map(|name| dir.join(name));
+        for copy in [&inside, &named, &ordinary] {
+            std::fs::copy(ping(), copy).unwrap();
+        }
+        std::fs::write(dir.join("package").join("AppxManifest.xml"), "").unwrap();
+        // The tag, the length of the data, a reserved word, the data.
+        let link = [&IO_REPARSE_TAG_APPEXECLINK.to_le_bytes()[..], &[4, 0, 0, 0], &[3, 0, 0, 0]].concat();
+        let file = File::create(&alias).unwrap();
+        let mut returned = 0;
+        let (size, none) = (link.len() as u32, std::ptr::null_mut());
+        let tagged =
+            unsafe { DeviceIoControl(file.as_raw_handle().cast(), FSCTL_SET_REPARSE_POINT, link.as_ptr(), size, std::ptr::null_mut(), 0, &mut returned, none) };
+        assert_ne!(tagged, 0, "{}", io::Error::last_os_error());
+        drop(file);
+        let manifest = br#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1"><msix xmlns="urn:schemas-microsoft-com:msix.v1"/></assembly>"#;
+        unsafe {
+            let update = BeginUpdateResourceW(wide(&named).as_ptr(), 1);
+            assert!(!update.is_null(), "{}", io::Error::last_os_error());
+            assert_ne!(UpdateResourceW(update, 24 as *const u16, 1 as *const u16, 0, manifest.as_ptr(), manifest.len() as u32), 0);
+            assert_ne!(EndUpdateResourceW(update, 0), 0, "{}", io::Error::last_os_error());
+        }
+        let told = [&alias, &inside, &named, &ordinary].map(|program| is_packaged(&wide(program)));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(told, [true, true, true, false]);
+    }
+
+    /// A job named in a refused creation refuses the assignment of any process afterwards.
+    #[test]
+    fn a_refused_creation_in_the_job_is_not_repeated_outside_it() {
+        const JOB_OBJECT_QUERY: u32 = 0x0004;
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        assert!(!job.is_null());
+        let mut unassignable: HANDLE = std::ptr::null_mut();
+        let process = unsafe { GetCurrentProcess() };
+        assert_ne!(unsafe { DuplicateHandle(process, job, process, &mut unassignable, JOB_OBJECT_QUERY, 0, 0) }, 0);
+        let program = ping();
+        let stdio = Stdio::Handles { stdin: None, stdout: None, stderr: None };
+        let spec = Spawn { program: &program, command_line: &program, cwd: None, env: None, stdio };
+        let mut created = Vec::new();
+        let started = spawn_observed(unassignable, Join::AtCreationOrBeforeRun, &spec, |stage| created.push(stage));
+        unsafe {
+            CloseHandle(unassignable);
+            CloseHandle(job);
+        }
+        assert_eq!(started.err().and_then(|error| error.raw_os_error()), Some(5));
+        assert_eq!(created, [], "a child was created outside the job that refused it");
     }
 }
