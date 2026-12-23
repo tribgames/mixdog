@@ -10,7 +10,7 @@ async function syncedPage(t, html) {
   const asked = new Set();
   let report;
   const { window } = installTestDom(t, {
-    expose: ['Element', 'MutationObserver'],
+    expose: ['Element', 'HTMLElement', 'MutationObserver'],
     globals: {
       ResizeObserver: class {
         constructor(callback) {

@@ -175,6 +175,46 @@ test('every decorative loop holds still wherever it cannot be seen, desktop and 
   assert.deepEqual(failures, []);
 });
 
+test('running loops take no main-thread frame, though a React root listens for every event', async (t) => {
+  const page = await launch(t);
+  await addMotionSync(page);
+  const react = await build({
+    stdin: {
+      contents: "export { createRoot } from 'react-dom/client'; export { createElement } from 'react';",
+      resolveDir: import.meta.dirname,
+    },
+    bundle: true,
+    format: 'iife',
+    globalName: 'react',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    write: false,
+  });
+  await page.addScriptTag({ content: react.outputFiles[0].text });
+  const loops = await page.evaluate(async () => {
+    window.motionSync.installDecorativeMotionSync();
+    const host = document.createElement('div');
+    document.body.append(host);
+    window.react.createRoot(host).render(window.react.createElement('i', { id: 'mounted' }));
+    while (!document.getElementById('mounted')) await new Promise(requestAnimationFrame);
+    const running = document.getAnimations().filter((animation) => animation.playState === 'running');
+    await Promise.all(running.map((animation) => animation.ready));
+    // The count starts on a still page: a loop's start delay ends once, with frames of its own, and so does the mount.
+    const started = Math.max(...running.map(({ startTime, effect }) => startTime + effect.getComputedTiming().delay));
+    while (document.timeline.currentTime <= started) await new Promise(requestAnimationFrame);
+    for (let left = 5; left > 0; left -= 1) await new Promise(requestAnimationFrame);
+    return running.map((animation) => animation.effect.getComputedTiming().duration);
+  });
+  assert.ok(loops.length > 10, `${loops.length} loops run`);
+  const cdp = await page.createCDPSession();
+  await cdp.send('Performance.enable');
+  const recalcs = async () =>
+    (await cdp.send('Performance.getMetrics')).metrics.find(({ name }) => name === 'RecalcStyleCount').value;
+  const before = await recalcs();
+  // Every loop passes the end of an iteration meanwhile.
+  await sleep(Math.max(...loops) + 200);
+  assert.equal((await recalcs()) - before, 0, 'style recalculations while only loops ran');
+});
+
 test('the typing dots animate normally and run no animation under reduced motion', async (t) => {
   const page = await launch(t);
   const dotAnimations = () =>

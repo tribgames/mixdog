@@ -195,11 +195,31 @@ export function stepShimmerMask(glint: Element | null): (() => void) | undefined
   };
 }
 
+/** React listens on every root and portal for every event it knows, `animationiteration` included, which nothing here
+ *  handles. Once a document has heard of one such listener, Chromium runs a main-thread frame at each screen refresh of the
+ *  last 40 ms of every iteration of every loop, though the compositor draws them. */
+function declineIterationEvents(): () => void {
+  const elements = HTMLElement.prototype;
+  const { addEventListener } = elements;
+  elements.addEventListener = function (
+    this: HTMLElement,
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions
+  ) {
+    if (type !== 'animationiteration') addEventListener.call(this, type, listener, options);
+  };
+  return () => {
+    elements.addEventListener = addEventListener;
+  };
+}
+
 /** Locks every decorative loop of the window before the first frame it paints: a mounted, moved or shown host, a changed state
  *  that starts a loop, the end of a pause (a resume raises no event), and a root mode change (it recreates loops page-wide).
  *  `animationstart` and the reduced-motion change, which Chromium reports a frame after the loops', catch any other start, except
- *  an icon's that turns from rest: nothing moves that one. */
+ *  an icon's that turns from rest: nothing moves that one. Installed before the first React root (`declineIterationEvents`). */
 export function installDecorativeMotionSync(root: HTMLElement = document.documentElement): () => void {
+  const acceptIterationEvents = declineIterationEvents();
   boxes = new ResizeObserver((entries) => {
     const hosts = entries.map((entry) => entry.target).filter((host) => host.isConnected && !fromRest.has(host));
     syncDecorativeLoops(new Set(hosts));
@@ -251,6 +271,7 @@ export function installDecorativeMotionSync(root: HTMLElement = document.documen
   reducedMotion.addEventListener('change', onRoot);
   lockHosts(root);
   return () => {
+    acceptIterationEvents();
     boxes?.disconnect();
     boxes = undefined;
     clearTimeout(maskTimer);
