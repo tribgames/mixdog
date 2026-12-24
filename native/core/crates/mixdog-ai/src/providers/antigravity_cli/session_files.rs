@@ -1,7 +1,8 @@
-//! The files of the `agy` sessions of ours that nothing resumes. `agy` keeps one conversation database per session under our
-//! runtime folder, removes none at `session/close` or exit, and has no call that deletes one.
+//! The files `agy` keeps of its conversations under our own folders: a database, a brain folder and an annotation each. It
+//! removes none at `session/close` or exit and has no call that deletes one, so they go here: with the Mixdog session whose
+//! checkpoint names them, or once nothing names them.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
@@ -12,70 +13,76 @@ use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use mixdog_fsio::File;
+use mixdog_fsio::OpenOptions;
 use mixdog_fsio::ReadProof;
 use mixdog_fsio::WriteProof;
+use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
-#[allow(clippy::disallowed_types, reason = "agy's foreign database, read in a maintenance-lane job")]
-use rusqlite::Connection;
-use rusqlite::OpenFlags;
+use mixdog_rt::time::Instant;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use url::Url;
 
 use crate::oauth::CredentialIo;
-use crate::providers::connect::pb::Reader;
 
 use super::ephemeral::TempDirGuard;
 use super::ephemeral::is_linked;
+use super::ephemeral::remove_session_files;
+use super::ephemeral::session_paths;
+use super::reconcile::sha256_hex;
 
-pub(super) const PROBE_AGENT_NAME: &str = "mixdog-probe";
-pub(super) const PROBE_AGENT_DESCRIPTION: &str = "Mixdog model catalog probe";
-
-/// Stands in an account's runtime folder while no probe's files are left there.
-pub(super) const SWEPT_MARK: &str = "mixdog-probes-swept";
-/// The most conversations one step of the sweep judges.
-const STEP: usize = 500;
-/// A probe's files changed more recently than this may be a running probe's.
+/// `agy`'s own folder in an account's runtime folder.
+pub(super) const CLI_FOLDER: &str = "antigravity-cli";
+/// The folder of the official ACP server Mixdog ran before `agy`, in the home it kept for it (`homes/antigravity`).
+const SERVER_FOLDER: &str = "antigravity-acp";
+/// Our checkpoints (`host::Checkpoint`), in an account's runtime folder.
+pub(super) const RECORDS: &str = "mixdog-sessions";
+/// One locked file for each conversation an `agy` process has open.
+const CLAIMS: &str = "mixdog-live";
+/// Files changed more recently than this may be of a conversation whose process has not named or claimed it yet. It is also
+/// how far apart the passes are: nothing gets old enough sooner.
 const MIN_AGE: Duration = Duration::from_secs(60 * 60);
-/// Everything the database of a session has in it, in the order of the names.
-const SCHEMA: [&str; 11] = [
-    "table battle_mode_infos",
-    "table executor_metadata",
-    "table gen_metadata",
-    "index idx_steps_status",
-    "index idx_steps_step_type",
-    "table parent_references",
-    "index sqlite_autoindex_trajectory_meta_1",
-    "index sqlite_autoindex_trajectory_metadata_blob_1",
-    "table steps",
-    "table trajectory_meta",
-    "table trajectory_metadata_blob",
-];
-/// The empty folders `agy` makes in a session's brain folder as it opens the session.
-const BRAIN_FOLDERS: [&str; 2] = [".user_uploaded", "scratch"];
+/// The age for what an earlier version left without stating its session or claiming it: the idle time after which a
+/// sub-agent's session is deleted (`sub_agent_retention::DELETE_AFTER_MS`).
+const UNSTATED_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// The most conversations one lane job removes, so other maintenance gets its turn between two.
+const STEP: usize = 100;
 
-/// The conversations of one `agy` process that nothing resumes. Their files go when its last holder drops it, which is
-/// after the process ended: until then they are open.
-pub(super) struct Throwaway {
+/// The conversations of one `agy` process. Each is claimed until the process ended, so no core on this data folder takes its
+/// files; those that nothing resumes lose them when the last holder drops this, which is after the process ended.
+pub(super) struct ProcessFiles {
     gemini_dir: PathBuf,
     io: Option<CredentialIo>,
-    sessions: Mutex<Vec<TempDirGuard>>,
+    throwaway: Mutex<Vec<TempDirGuard>>,
+    claims: Mutex<Vec<(String, File)>>,
 }
 
-impl Throwaway {
+impl ProcessFiles {
     pub(super) fn new(gemini_dir: &Path, io: Option<CredentialIo>) -> Arc<Self> {
-        Arc::new(Self { gemini_dir: gemini_dir.to_path_buf(), io, sessions: Mutex::default() })
+        Arc::new(Self { gemini_dir: gemini_dir.to_path_buf(), io, throwaway: Mutex::default(), claims: Mutex::default() })
     }
 
-    pub(super) fn add(&self, session_id: &str) {
-        let session = TempDirGuard::for_session(&self.gemini_dir, session_id, self.io);
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).push(session);
+    /// Nothing resumes conversation `id`.
+    pub(super) fn throw_away(&self, id: &str) {
+        let session = TempDirGuard::for_session(&self.gemini_dir, id, self.io);
+        self.throwaway.lock().unwrap_or_else(PoisonError::into_inner).push(session);
     }
 
-    /// Removes the files now, rather than on a task the app's end may cut off.
+    /// An error where the conversation could not be claimed: a sweep may take its files, so no process may keep it.
+    pub(super) async fn claim(&self, id: &str) -> io::Result<()> {
+        let claimed = || self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        // A sweep judges no other name.
+        let Some(io) = self.io.filter(|_| is_conversation_id(id) && !claimed().iter().any(|(held, _)| held == id)) else { return Ok(()) };
+        let path = self.gemini_dir.join(CLAIMS).join(id);
+        let file = io.write_required(move |lane| hold_claim(lane, &path)).await?;
+        claimed().push((id.to_owned(), file));
+        Ok(())
+    }
+
+    /// Removes the throwaway files now, rather than on a task the app's end may cut off.
     pub(super) async fn remove(self) {
-        for mut session in self.sessions.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        for mut session in self.throwaway.into_inner().unwrap_or_else(PoisonError::into_inner) {
             if let Some(io) = self.io {
                 session.cleanup_on_lane(io).await;
             }
@@ -83,155 +90,137 @@ impl Throwaway {
     }
 }
 
-/// The files of one running model probe. The account's mark is withdrawn while they may be there, so a probe whose own
-/// removal never ran (the app ended, or `session/new` was cut off before it named its session) is left to the sweep.
-pub(super) struct ProbeFiles {
-    gemini_dir: PathBuf,
-    io: CredentialIo,
-    swept: bool,
-    session: Option<TempDirGuard>,
-}
-
-impl ProbeFiles {
-    pub(super) async fn begin(gemini_dir: PathBuf, io: CredentialIo) -> Self {
-        let mark = gemini_dir.join(SWEPT_MARK);
-        let swept = io.write_required(move |lane| mixdog_fsio::remove_file(lane, &mark)).await.is_ok();
-        Self { gemini_dir, io, swept, session: None }
-    }
-
-    pub(super) fn opened(&mut self, session_id: &str) {
-        self.session = Some(TempDirGuard::for_session(&self.gemini_dir, session_id, Some(self.io)));
-    }
-
-    /// Removes the files, once the probe's process ended.
-    pub(super) async fn remove(mut self) {
-        let Some(mut session) = self.session.take() else { return };
-        let Some(database) = session.session_id().map(|id| database(&self.gemini_dir, id, "")) else { return };
-        session.cleanup_on_lane(self.io).await;
-        if self.swept {
-            let mark = self.gemini_dir.join(SWEPT_MARK);
-            let restored =
-                self.io.write_required(move |lane| if mixdog_fsio::exists(lane, &database)? { Ok(()) } else { mixdog_fsio::write(lane, &mark, b"") });
-            if let Err(error) = restored.await {
-                tracing::debug!(target: "mixdog_ai::antigravity_cli", %error, "the probe sweep's mark was not restored");
-            }
+/// The lock is shared: only a sweep, which asks for it alone, is kept out. The file's time says when it was last claimed.
+fn hold_claim(proof: &impl WriteProof, path: &Path) -> io::Result<File> {
+    loop {
+        mixdog_fsio::create_dir_all(proof, path.parent().unwrap_or(path))?;
+        let file = File::options().create(true).write(true).open(proof, path)?;
+        file.lock_shared(proof)?;
+        // A sweep that held the claim of an ended process removed the file while this waited.
+        if mixdog_fsio::exists(proof, path)? {
+            file.set_modified(proof, mixdog_rt::wall_clock!())?;
+            return Ok(file);
         }
     }
 }
 
-/// Removes the files model probes left, once per account: an earlier version's, and those of a probe whose own removal
-/// never ran.
-pub struct ProbeLeftovers {
-    runtime: PathBuf,
-    lane: MaintenanceIo,
-    passes: Arc<Mutex<HashMap<PathBuf, Pass>>>,
+/// The claim at `path`, opened by `how`, held alone: no process has the conversation, and none gets it while the file is held.
+/// `WouldBlock` where one has it.
+fn ended_claim(proof: &impl WriteProof, path: &Path, how: &mut OpenOptions) -> io::Result<File> {
+    let file = how.write(true).open(proof, path)?;
+    file.try_lock(proof)?;
+    Ok(file)
 }
 
-/// Where this process stands in one account's conversations.
-#[derive(Default)]
-struct Pass {
-    /// The last conversation judged, in the order of their names.
-    after: Option<String>,
-    /// A probe's files were left in place, recent or still open: the account is swept again.
-    owed: bool,
+/// Whether `name` is an id `agy` gives a conversation: a lowercase hyphenated UUID. Nothing else in its folders is judged.
+fn is_conversation_id(name: &str) -> bool {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    name.len() == 36 && name.bytes().enumerate().all(|(at, b)| if matches!(at, 8 | 13 | 18 | 23) { b == b'-' } else { hex(b) })
 }
 
-impl ProbeLeftovers {
-    pub fn new(data_dir: &Path, lane: MaintenanceIo) -> Self {
-        Self { runtime: data_dir.join("acp-agents").join("runtime"), lane, passes: Arc::default() }
+/// The name of the checkpoint of Mixdog session `session` in folder `cwd`.
+pub(super) fn checkpoint_key(session: &str, cwd: &str) -> String {
+    sha256_hex(format!("{session}\0{cwd}").as_bytes())
+}
+
+/// The checkpoint names `session` can have: a turn whose folder is gone runs in the process's own (`host::resolve_cwd`).
+fn checkpoint_keys(session: &str, cwds: &[String]) -> HashSet<String> {
+    let own = std::env::current_dir().ok().and_then(|dir| dir.to_str().map(str::to_owned));
+    cwds.iter().chain(&own).map(|cwd| checkpoint_key(session, cwd)).collect()
+}
+
+/// A Mixdog session the catalog lists.
+pub struct StoredSession {
+    pub id: String,
+    /// Every folder it is known to have worked in.
+    pub cwds: Vec<String>,
+}
+
+struct Owners {
+    ids: HashSet<String>,
+    /// For the checkpoints of an earlier version, which state no session.
+    keys: HashSet<String>,
+}
+
+impl Owners {
+    fn new(sessions: Vec<StoredSession>) -> Self {
+        let keys = sessions.iter().flat_map(|session| checkpoint_keys(&session.id, &session.cwds)).collect();
+        Self { ids: sessions.into_iter().map(|session| session.id).collect(), keys }
     }
 
-    /// One bounded step, from where the last one stopped. An account that is done costs one look at its mark.
-    pub async fn reap(&self, cancel: &CancellationToken) {
-        self.reap_at(mixdog_rt::wall_clock!(), cancel).await;
+    fn hold(&self, record: &Record) -> bool {
+        match &record.session {
+            Some(id) => self.ids.contains(id),
+            None => self.keys.contains(&record.key),
+        }
     }
+}
 
-    /// [`Self::reap`] judging a file's age at `now`; how many conversations it removed.
-    async fn reap_at(&self, now: SystemTime, cancel: &CancellationToken) -> usize {
-        let (runtime, passes, stop) = (self.runtime.clone(), Arc::clone(&self.passes), cancel.clone());
-        let step = move |lane: &mixdog_rt::InLane<MaintenanceIo>| {
-            let mut passes = passes.lock().unwrap_or_else(PoisonError::into_inner);
-            sweep_step(lane, &runtime, &mut passes, now, &stop)
+/// One checkpoint file as it was read.
+#[derive(PartialEq, Eq)]
+struct Record {
+    path: PathBuf,
+    key: String,
+    conversation: String,
+    session: Option<String>,
+    modified: SystemTime,
+}
+
+impl Record {
+    /// None where it is gone, or is damaged and only what a cut-off save or claim left. An error where what it names cannot be
+    /// told: unreadable, a link, damaged, or of a version this one does not know.
+    fn read(proof: &impl ReadProof, path: PathBuf, key: &str) -> io::Result<Option<Self>> {
+        #[derive(Deserialize)]
+        struct Stated {
+            conversation_id: String,
+            session: Option<String>,
+        }
+
+        let unclear = |why: &str| io::Error::other(format!("checkpoint {}: {why}", path.file_name().unwrap_or_default().display()));
+        let found = mixdog_fsio::symlink_metadata(proof, &path).and_then(|meta| {
+            let bytes = if meta.is_file() { Some(mixdog_fsio::read(proof, &path)?) } else { None };
+            Ok((meta.modified()?, bytes))
+        });
+        let (modified, bytes) = match found {
+            Ok((modified, Some(bytes))) => (modified, bytes),
+            Ok((_, None)) => return Err(unclear("not a file of its own")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(unclear(&error.to_string())),
         };
-        let Ok(job) = self.lane.submit(cancel, step) else { return 0 };
-        match job.await {
-            Ok(Ok(0)) | Err(_) => 0,
-            Ok(Ok(removed)) => {
-                tracing::info!(target: "mixdog_ai::antigravity_cli", removed, "removed the conversation files of ended model probes");
-                removed
+        match serde_json::from_slice::<Stated>(&bytes) {
+            Ok(Stated { conversation_id: conversation, session }) if is_conversation_id(&conversation) => {
+                Ok(Some(Self { key: key.to_owned(), conversation, session, modified, path }))
             }
-            Ok(Err(error)) => {
-                tracing::warn!(target: "mixdog_ai::antigravity_cli", %error, "the files of ended model probes could not be swept");
-                0
-            }
+            _ if is_cut_off(&path) => Ok(None),
+            _ => Err(unclear("not understood")),
         }
+    }
+
+    /// Whether the file is still the one that was read.
+    fn is_unchanged(&self, proof: &impl ReadProof) -> bool {
+        matches!(Self::read(proof, self.path.clone(), &self.key), Ok(Some(found)) if found == *self)
+    }
+
+    /// A young one is owned whatever it states: its session may not be stored yet, or its turn is just taking it.
+    fn is_owned(&self, owners: &Owners, now: SystemTime) -> bool {
+        let settled = if self.session.is_some() { MIN_AGE } else { UNSTATED_AGE };
+        now.duration_since(self.modified).unwrap_or_default() < settled || (!is_cut_off(&self.path) && owners.hold(self))
     }
 }
 
-fn conversations_dir(gemini_dir: &Path) -> PathBuf {
-    gemini_dir.join("antigravity-cli").join("conversations")
+/// Whether `path` is what a save or a claim of a checkpoint left when it was cut off: no turn looks for a file of that name.
+fn is_cut_off(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| kind == "tmp" || kind == "claimed")
 }
 
-fn database(account: &Path, id: &str, suffix: &str) -> PathBuf {
-    conversations_dir(account).join(format!("{id}.db{suffix}"))
-}
-
-fn brain_dir(account: &Path, id: &str) -> PathBuf {
-    account.join("antigravity-cli").join("brain").join(id)
-}
-
-fn sweep_step(proof: &impl WriteProof, runtime: &Path, passes: &mut HashMap<PathBuf, Pass>, now: SystemTime, cancel: &CancellationToken) -> io::Result<usize> {
-    let (mut left, mut removed) = (STEP, 0);
-    if is_linked(proof, runtime, runtime) {
-        return Ok(0);
-    }
-    for name in names(proof, runtime)? {
-        let account = runtime.join(name);
-        let mark = account.join(SWEPT_MARK);
-        if left == 0 || cancel.is_cancelled() {
-            break;
-        }
-        if !is_linked(proof, runtime, &mark) && mixdog_fsio::is_dir(proof, &account) && !mixdog_fsio::exists(proof, &mark)? {
-            removed += sweep_account(proof, &account, passes.entry(account.clone()).or_default(), &mut left, now, cancel)?;
-        }
-    }
-    Ok(removed)
-}
-
-fn sweep_account(proof: &impl WriteProof, account: &Path, pass: &mut Pass, left: &mut usize, now: SystemTime, cancel: &CancellationToken) -> io::Result<usize> {
-    let conversations = conversations_dir(account);
-    if is_linked(proof, account, &conversations) || is_linked(proof, account, &account.join("mixdog-sessions")) {
-        return Ok(0);
-    }
-    let mut ids: Vec<String> = names(proof, &conversations)?
-        .iter()
-        .filter_map(|name| name.strip_suffix(".db"))
-        .filter(|id| pass.after.as_deref().is_none_or(|after| *id > after))
-        .map(str::to_owned)
-        .collect();
-    ids.sort_unstable();
-    let named = named_conversations(proof, account)?;
-    let mut removed = 0;
-    for id in ids {
-        if *left == 0 || cancel.is_cancelled() {
-            return Ok(removed);
-        }
-        *left -= 1;
-        mixdog_rt::job_progress();
-        let store = database(account, &id, "");
-        if !named.contains(&id) && !is_linked(proof, account, &store) && is_unused_probe(&store, &id) {
-            match is_idle(proof, account, &id, now) {
-                Ok(true) if remove_probe(proof, account, &id).is_ok() => removed += 1,
-                Ok(_) => pass.owed = true,
-                Err(_) => {}
-            }
-        }
-        pass.after = Some(id);
-    }
-    if !std::mem::take(pass).owed {
-        mixdog_fsio::write(proof, account.join(SWEPT_MARK), b"")?;
-    }
-    Ok(removed)
+/// The checkpoints in `base` whose key is `wanted`.
+fn records(proof: &impl ReadProof, base: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<io::Result<Record>>> {
+    let dir = base.join(RECORDS);
+    let keyed = |name: String| {
+        let key = name.split('.').next().filter(|key| wanted(key))?;
+        Record::read(proof, dir.join(&name), key).transpose()
+    };
+    Ok(names(proof, &dir)?.into_iter().filter_map(keyed).collect())
 }
 
 /// The names in `dir`; none when it is not there.
@@ -243,119 +232,297 @@ fn names(proof: &impl ReadProof, dir: &Path) -> io::Result<Vec<String>> {
     }
 }
 
-/// The conversations our stored sessions name (`host::Checkpoint`), whatever state the record is in.
-fn named_conversations(proof: &impl ReadProof, account: &Path) -> io::Result<HashSet<String>> {
-    #[derive(Deserialize)]
-    struct Named {
-        conversation_id: String,
-    }
-
-    let dir = account.join("mixdog-sessions");
-    let mut named = HashSet::new();
-    for name in names(proof, &dir)? {
-        match mixdog_fsio::read(proof, dir.join(name)) {
-            // A record that is not one loads no conversation.
-            Ok(bytes) => named.extend(serde_json::from_slice::<Named>(&bytes).ok().map(|record| record.conversation_id)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(named)
+/// What a removal freed, and how many conversations it had to leave.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Freed {
+    pub conversations: usize,
+    pub files: usize,
+    pub bytes: u64,
+    /// Conversations nothing owns whose files, or some of them, could not be removed: a later pass tries again.
+    pub refused: usize,
 }
 
-/// Whether no file of session `id`'s database changed within [`MIN_AGE`]. An error where something stands beside it that a
-/// probe's process does not leave, or that cannot be told: those files stay.
-fn is_idle(proof: &impl ReadProof, account: &Path, id: &str, now: SystemTime) -> io::Result<bool> {
-    let foreign = || io::Error::other("not what a probe leaves");
-    let entry = |path: &Path| {
-        if is_linked(proof, account, path) {
-            return Err(foreign());
+impl Freed {
+    fn add(&mut self, other: Self) {
+        self.conversations += other.conversations;
+        self.files += other.files;
+        self.bytes += other.bytes;
+        self.refused += other.refused;
+    }
+
+    fn log(&self, why: &str) {
+        if *self != Self::default() {
+            let Self { conversations, files, bytes, refused } = self;
+            mixdog_rt::node_stderr!(
+                "[antigravity.files] {why}: removed {files} file(s), {bytes} bytes, of {conversations} conversation(s); {refused} could not be removed yet"
+            );
         }
-        match mixdog_fsio::symlink_metadata(proof, path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            told => told.map(Some),
+    }
+}
+
+/// A conversation nothing owns, and the checkpoints that still name it.
+struct Unowned {
+    base: PathBuf,
+    folder: &'static str,
+    id: String,
+    records: Vec<Record>,
+}
+
+impl Unowned {
+    /// Removes its files, its checkpoints last: a removal cut short is found again by either. They stay where a process has it
+    /// open, where one of them was changed or it was claimed less than `min_age` ago, and where a checkpoint is no longer the
+    /// one that was judged.
+    fn remove(&self, proof: &impl WriteProof, now: SystemTime, min_age: Duration) -> Freed {
+        let is_old = |changed: SystemTime| min_age.is_zero() || now.duration_since(changed).is_ok_and(|age| age >= min_age);
+        let refused = Freed { refused: 1, ..Freed::default() };
+        let claims = self.base.join(CLAIMS);
+        let claim = claims.join(&self.id);
+        // A turn that gave up meanwhile put its checkpoint back and may have changed nothing else.
+        if mixdog_fsio::symlink_metadata(proof, &claim).and_then(|meta| meta.modified()).is_ok_and(|claimed| !is_old(claimed)) {
+            return Freed::default();
         }
-    };
-    let mut pending = false;
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let Some(meta) = entry(&database(account, id, suffix))? else { continue };
-        if now.duration_since(meta.modified()?).is_ok_and(|age| age >= MIN_AGE) {
-            pending |= !suffix.is_empty() && meta.len() > 0;
+        let held = mixdog_fsio::create_dir_all(proof, &claims).and_then(|()| ended_claim(proof, &claim, File::options().create(true)));
+        let _held = match held {
+            Ok(held) => held,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Freed::default(),
+            Err(_) => return refused,
+        };
+        let freed = self.remove_held(proof, is_old).unwrap_or(refused);
+        let _ = mixdog_fsio::remove_file(proof, &claim);
+        freed
+    }
+
+    fn remove_held(&self, proof: &impl WriteProof, is_old: impl Fn(SystemTime) -> bool) -> io::Result<Freed> {
+        let paths = session_paths(&self.base.join(self.folder), &self.id);
+        let before = Measured::of(proof, &paths)?;
+        if !before.newest.is_none_or(is_old) || !self.records.iter().all(|record| record.is_unchanged(proof)) {
+            return Ok(Freed::default());
+        }
+        remove_session_files(proof, &self.base, self.folder, &self.id);
+        let left = Measured::of(proof, &paths).unwrap_or(before);
+        let gone = left.entries == 0;
+        if gone {
+            self.drop_records(proof);
+        }
+        Ok(Freed {
+            conversations: usize::from(gone && before.entries > 0),
+            files: before.files.saturating_sub(left.files),
+            bytes: before.bytes.saturating_sub(left.bytes),
+            refused: usize::from(!gone),
+        })
+    }
+
+    fn drop_records(&self, proof: &impl WriteProof) {
+        for record in self.records.iter().filter(|record| record.is_unchanged(proof)) {
+            let _ = mixdog_fsio::remove_file(proof, &record.path);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Measured {
+    entries: usize,
+    files: usize,
+    bytes: u64,
+    newest: Option<SystemTime>,
+}
+
+impl Measured {
+    /// Everything at and below `paths`; a link counts as itself and is not followed.
+    fn of(proof: &impl ReadProof, paths: &[PathBuf]) -> io::Result<Self> {
+        let (mut measured, mut left) = (Self::default(), paths.to_vec());
+        while let Some(path) = left.pop() {
+            let meta = match mixdog_fsio::symlink_metadata(proof, &path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                meta => meta?,
+            };
+            measured.entries += 1;
+            measured.newest = measured.newest.max(Some(meta.modified()?));
+            if meta.is_dir() {
+                left.extend(names(proof, &path)?.into_iter().map(|name| path.join(name)));
+            } else {
+                measured.files += 1;
+                measured.bytes += meta.len();
+            }
+        }
+        Ok(measured)
+    }
+}
+
+/// Whether a folder of `base` that holds what is judged here is reached through a link: nothing of it is ours to remove then.
+fn is_elsewhere(proof: &impl ReadProof, base: &Path, folder: &str) -> bool {
+    let app = base.join(folder);
+    let held = [app.join("conversations"), app.join("brain"), app.join("annotations"), base.join(RECORDS), base.join(CLAIMS)];
+    held.iter().any(|dir| is_linked(proof, base.parent().unwrap_or(base), dir))
+}
+
+fn unowned(proof: &impl WriteProof, base: &Path, folder: &'static str, owners: &Owners, now: SystemTime) -> io::Result<Vec<Unowned>> {
+    if is_elsewhere(proof, base, folder) {
+        return Ok(Vec::new());
+    }
+    let mut found = BTreeMap::<String, Vec<Record>>::new();
+    for kind in ["conversations", "brain", "annotations"] {
+        for name in names(proof, &base.join(folder).join(kind))? {
+            let id = name.split('.').next().unwrap_or_default();
+            if is_conversation_id(id) {
+                found.entry(id.to_owned()).or_default();
+            }
+        }
+    }
+    let mut owned = HashSet::new();
+    for record in records(proof, base, |_| true)? {
+        // What one that is not understood names is not known: it may be any of them.
+        let record = record?;
+        if record.is_owned(owners, now) {
+            owned.insert(record.conversation);
         } else {
-            return Ok(false);
+            found.entry(record.conversation.clone()).or_default().push(record);
         }
     }
-    let annotation = account.join("antigravity-cli").join("annotations").join(format!("{id}.pbtxt"));
-    if pending || entry(&database(account, id, ".checkpoints"))?.is_some() || entry(&annotation)?.is_some() {
-        return Err(foreign());
+    found.retain(|id, _| !owned.contains(id));
+    Ok(found.into_iter().map(|(id, records)| Unowned { base: base.to_path_buf(), folder, id, records }).collect())
+}
+
+/// Removes the claims of processes that ended a while ago.
+fn drop_ended_claims(proof: &impl WriteProof, base: &Path, now: SystemTime) {
+    if is_elsewhere(proof, base, CLI_FOLDER) {
+        return;
     }
-    let brain = brain_dir(account, id);
-    if entry(&brain)?.is_some() {
-        for name in names(proof, &brain)? {
-            let folder = brain.join(&name);
-            entry(&folder)?;
-            if !BRAIN_FOLDERS.contains(&name.as_str()) || !names(proof, &folder)?.is_empty() {
-                return Err(foreign());
+    let dir = base.join(CLAIMS);
+    for path in names(proof, &dir).unwrap_or_default().iter().filter(|name| is_conversation_id(name)).map(|name| dir.join(name)) {
+        let made = mixdog_fsio::symlink_metadata(proof, &path).and_then(|meta| meta.modified());
+        if made.is_ok_and(|made| now.duration_since(made).is_ok_and(|age| age >= MIN_AGE))
+            && let Ok(_held) = ended_claim(proof, &path, &mut File::options())
+        {
+            let _ = mixdog_fsio::remove_file(proof, &path);
+        }
+    }
+}
+
+/// The runtime folder of each account.
+fn accounts(proof: &impl ReadProof, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let runtime = data_dir.join("acp-agents").join("runtime");
+    let folders = names(proof, &runtime)?.into_iter().map(|name| runtime.join(name));
+    Ok(folders.filter(|account| mixdog_fsio::is_dir(proof, account)).collect())
+}
+
+/// Removes the files of conversations nothing resumes any more from the data folder's own `agy` folders.
+pub struct SessionFiles {
+    data_dir: PathBuf,
+    lane: MaintenanceIo,
+    retired_server: bool,
+    /// When the next pass is due; none before the first one of this process ended.
+    next: Mutex<Option<Instant>>,
+}
+
+impl SessionFiles {
+    pub fn new(data_dir: &Path, lane: MaintenanceIo) -> Self {
+        Self { data_dir: data_dir.to_path_buf(), lane, retired_server: false, next: Mutex::default() }
+    }
+
+    /// No agent of this app runs in `homes/antigravity` any more, so a pass removes the conversations left there too. Its
+    /// sign-in and settings stay: `credentials::managed_personal_login` reads them.
+    #[must_use]
+    pub fn with_retired_server(mut self, retired: bool) -> Self {
+        self.retired_server = retired;
+        self
+    }
+
+    pub fn is_due(&self) -> bool {
+        self.next.lock().unwrap_or_else(PoisonError::into_inner).is_none_or(|next| Instant::now() >= next)
+    }
+
+    /// One pass, `sessions` being every session the catalog lists. One cut short is due again at once and starts over.
+    pub async fn sweep(&self, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> Freed {
+        self.sweep_at(mixdog_rt::wall_clock!(), sessions, cancel).await
+    }
+
+    /// [`Self::sweep`] judging a file's age at `now`.
+    async fn sweep_at(&self, now: SystemTime, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> Freed {
+        let (data_dir, retired_server) = (self.data_dir.clone(), self.retired_server);
+        let listed = self.on_lane(cancel, move |lane| {
+            let mut owners = Owners::new(sessions);
+            // One whose catalog row is damaged still has its folder.
+            owners.ids.extend(names(lane, &data_dir.join("sessions"))?);
+            let mut found = Vec::new();
+            for account in accounts(lane, &data_dir)? {
+                drop_ended_claims(lane, &account, now);
+                found.extend(judged(unowned(lane, &account, CLI_FOLDER, &owners, now)).into_iter().map(|one| (one, MIN_AGE)));
+            }
+            if retired_server {
+                let home = data_dir.join("acp-agents").join("homes").join("antigravity");
+                found.extend(judged(unowned(lane, &home, SERVER_FOLDER, &owners, now)).into_iter().map(|one| (one, UNSTATED_AGE)));
+            }
+            Ok(found)
+        });
+        let mut freed = Freed::default();
+        let Some(mut found) = listed.await else { return freed };
+        while !found.is_empty() && !cancel.is_cancelled() {
+            let (step, stop) = (found.split_off(found.len().saturating_sub(STEP)), cancel.clone());
+            let removed = self.on_lane(cancel, move |lane| {
+                let mut freed = Freed::default();
+                for (one, min_age) in step.iter().take_while(|_| !stop.is_cancelled()) {
+                    mixdog_rt::job_progress();
+                    freed.add(one.remove(lane, now, *min_age));
+                }
+                Ok(freed)
+            });
+            match removed.await {
+                Some(removed) => freed.add(removed),
+                None => break,
             }
         }
-    }
-    Ok(true)
-}
-
-/// Removes what [`is_idle`] found, the database first: where a process still has it open Windows refuses, and nothing beside
-/// it is touched. The folders go only empty.
-fn remove_probe(proof: &impl WriteProof, account: &Path, id: &str) -> io::Result<()> {
-    mixdog_fsio::remove_file(proof, database(account, id, ""))?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let _ = mixdog_fsio::remove_file(proof, database(account, id, suffix));
-    }
-    let brain = brain_dir(account, id);
-    for folder in BRAIN_FOLDERS.map(|name| brain.join(name)).into_iter().chain([brain]) {
-        let _ = mixdog_fsio::remove_dir(proof, folder);
-    }
-    Ok(())
-}
-
-/// Whether what the database of session `id` holds proves it is a model probe of ours that ran nothing: `agy`'s own schema
-/// and nothing more, no row of a turn, and metadata that states the probe's agent and this session. A database that cannot
-/// be read proves nothing.
-#[allow(clippy::disallowed_types, reason = "agy's foreign database, read in a maintenance-lane job")]
-fn is_unused_probe(database: &Path, id: &str) -> bool {
-    let Ok(mut url) = Url::from_file_path(database) else { return false };
-    // Immutable: SQLite takes no lock on the file and writes nothing beside it.
-    url.set_query(Some("immutable=1"));
-    let read = || -> rusqlite::Result<bool> {
-        let db = Connection::open_with_flags(url.as_str(), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)?;
-        let mut objects = db.prepare("SELECT type || ' ' || name FROM sqlite_master ORDER BY name")?;
-        if objects.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()? != SCHEMA {
-            return Ok(false);
+        freed.log("conversations nothing resumes");
+        if found.is_empty() && !cancel.is_cancelled() {
+            *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + MIN_AGE);
         }
-        for table in ["steps", "gen_metadata", "executor_metadata", "parent_references", "battle_mode_infos"] {
-            if db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |row| row.get(0))? {
-                return Ok(false);
+        freed
+    }
+
+    /// Session `session`, which worked in `cwds`, was deleted: its conversations' files go with it. One its process still has
+    /// open is left without a checkpoint, which leaves it to a later pass.
+    pub async fn forget(&self, session: &str, cwds: &[String]) {
+        let (data_dir, keys, now) = (self.data_dir.clone(), checkpoint_keys(session, cwds), mixdog_rt::wall_clock!());
+        let (session, cancel) = (session.to_owned(), CancellationToken::new());
+        let removed = self.on_lane(&cancel, move |lane| {
+            let mut freed = Freed::default();
+            for base in accounts(lane, &data_dir)? {
+                if is_elsewhere(lane, &base, CLI_FOLDER) {
+                    continue;
+                }
+                for record in judged(records(lane, &base, |key| keys.contains(key))) {
+                    mixdog_rt::job_progress();
+                    let Some(record) = judged(record.map(Some)) else { continue };
+                    if record.session.as_ref().is_some_and(|owner| *owner != session) {
+                        continue;
+                    }
+                    let one = Unowned { base: base.clone(), folder: CLI_FOLDER, id: record.conversation.clone(), records: vec![record] };
+                    freed.add(one.remove(lane, now, Duration::ZERO));
+                    one.drop_records(lane);
+                }
             }
-        }
-        let own: bool = db.query_row("SELECT COUNT(*) = 1 AND MAX(cascade_id) = ?1 FROM trajectory_meta", [id], |row| row.get(0))?;
-        let sole = "SELECT data FROM trajectory_metadata_blob WHERE id = 'main' AND (SELECT COUNT(*) FROM trajectory_metadata_blob) = 1";
-        let metadata: Vec<u8> = db.query_row(sole, [], |row| row.get(0))?;
-        // The session's agent is field 4 (its name 1, its description 8), the session's id field 6.
-        let agent = field(&metadata, 4).unwrap_or_default();
-        let stated = [(field(agent, 1), PROBE_AGENT_NAME), (field(agent, 8), PROBE_AGENT_DESCRIPTION), (field(&metadata, 6), id)];
-        Ok(own && stated.into_iter().all(|(value, text)| value == Some(text.as_bytes())))
-    };
-    read().unwrap_or(false)
-}
-
-/// The value of field `number` in the protobuf message `bytes`; none where it is not there exactly once or the message does
-/// not parse.
-fn field(bytes: &[u8], number: u32) -> Option<&[u8]> {
-    let (mut message, mut found) = (Reader::new(bytes), None);
-    while let Some((at, value)) = message.next_field().ok()? {
-        if at == number && found.replace(value.bytes()).is_some() {
-            return None;
+            Ok(freed)
+        });
+        if let Some(freed) = removed.await {
+            freed.log("deleted session");
         }
     }
-    found
+
+    async fn on_lane<R: Send + 'static>(
+        &self,
+        cancel: &CancellationToken,
+        job: impl FnOnce(&InLane<MaintenanceIo>) -> io::Result<R> + Send + 'static,
+    ) -> Option<R> {
+        judged(self.lane.submit(cancel, job).ok()?.await.ok()?.map(Some))
+    }
+}
+
+/// What was told, or nothing where it could not be: it is asked again at the next pass.
+fn judged<T: Default>(told: io::Result<T>) -> T {
+    told.unwrap_or_else(|error| {
+        mixdog_rt::node_stderr!("[antigravity.files] left as they are: {error}");
+        T::default()
+    })
 }
 
 #[cfg(test)]

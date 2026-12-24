@@ -1,30 +1,11 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the test lays out its fixture files with blocking calls on the test thread")]
 
-use mixdog_fsio::Unlaned;
-
 use super::*;
-use crate::providers::connect::pb::Writer;
 
 const HOURS: Duration = Duration::from_secs(2 * 60 * 60);
-/// How many entries `agy` leaves for one session.
-const WHOLE: usize = 4;
 
-/// The metadata `agy` records for a session, as its databases hold it.
-fn metadata(agent: &str, description: &str, id: &str) -> Vec<u8> {
-    let mut stated = Writer::new();
-    stated.string(1, agent);
-    stated.string(8, description);
-    stated.varint(12, 0);
-    stated.varint(13, 1);
-    let mut metadata = Writer::new();
-    metadata.string(1, "file:///work");
-    metadata.string(3, "015430a8-9f89-4f01-a21b-de4473bf4a86");
-    metadata.message(4, stated);
-    metadata.string(6, id);
-    metadata.string(7, "file:///work");
-    metadata.string(10, &format!("file:///data/config/agents/{agent}.md"));
-    metadata.varint(25, 1);
-    metadata.finish()
+fn id(n: usize) -> String {
+    format!("0a1b2c3d-0000-4000-8000-{n:012}")
 }
 
 /// A directory link: a junction on Windows, which needs no privilege, a symlink elsewhere.
@@ -33,6 +14,21 @@ fn link_dir(target: &Path, link: &Path) {
     assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap().status.success());
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// A file link; false where this Windows account may not make one.
+fn link_file(target: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    return match std::os::windows::fs::symlink_file(target, link) {
+        Err(error) if error.raw_os_error() == Some(1314) => false,
+        made => made.map(|()| true).unwrap(),
+    };
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).map(|()| true).unwrap()
+}
+
+fn set_age(path: &Path, age: Duration) {
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - age).unwrap();
 }
 
 /// Every path below `dir`, no link followed.
@@ -54,204 +50,190 @@ struct Account {
 }
 
 impl Account {
-    fn new(dir: PathBuf) -> Self {
-        for sub in ["antigravity-cli/conversations", "antigravity-cli/annotations", "antigravity-cli/brain", "mixdog-sessions"] {
+    fn new(data: &Path) -> Self {
+        let dir = data.join("acp-agents").join("runtime").join("acct");
+        for sub in ["antigravity-cli/conversations", "antigravity-cli/annotations", "antigravity-cli/brain", RECORDS, CLAIMS] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         Self { dir }
     }
 
+    fn paths(&self, id: &str) -> [PathBuf; 8] {
+        session_paths(&self.dir.join(CLI_FOLDER), id)
+    }
+
+    /// Every file `agy` can keep of a conversation, ten bytes in all.
+    fn conversation(&self, id: &str) {
+        let [files @ .., brain] = self.paths(id);
+        std::fs::create_dir_all(brain.join("scratch")).unwrap();
+        for file in files.iter().chain(&[brain.join("scratch").join("note.md")]) {
+            std::fs::write(file, b"x").unwrap();
+        }
+        std::fs::write(&files[0], b"xxx").unwrap();
+    }
+
     fn left(&self, id: &str) -> usize {
-        let brain = brain_dir(&self.dir, id);
-        let files: [PathBuf; WHOLE] = [database(&self.dir, id, ""), brain.join(".user_uploaded"), brain.join("scratch"), brain];
-        files.iter().filter(|file| file.exists()).count()
+        self.paths(id).iter().filter(|path| path.exists()).count()
     }
 
-    fn session(&self, id: &str, metadata: &[u8], also: &str) {
-        let db = Connection::open(database(&self.dir, id, "")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE trajectory_meta (trajectory_id text, cascade_id text, trajectory_type integer, source integer, PRIMARY KEY (trajectory_id));
-             CREATE TABLE steps (idx integer, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob, PRIMARY KEY (idx));
-             CREATE INDEX idx_steps_status ON steps (status);
-             CREATE INDEX idx_steps_step_type ON steps (step_type);
-             CREATE TABLE gen_metadata (idx integer, data blob, PRIMARY KEY (idx));
-             CREATE TABLE executor_metadata (idx integer, data blob, PRIMARY KEY (idx));
-             CREATE TABLE parent_references (idx integer, data blob, PRIMARY KEY (idx));
-             CREATE TABLE trajectory_metadata_blob (id text DEFAULT 'main', data blob, PRIMARY KEY (id));
-             CREATE TABLE battle_mode_infos (idx integer, data blob, PRIMARY KEY (idx));",
-        )
-        .unwrap();
-        db.execute("INSERT INTO trajectory_meta VALUES ('t', ?1, 4, 17)", [id]).unwrap();
-        db.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)", [metadata]).unwrap();
-        db.execute_batch(also).unwrap();
-        for folder in BRAIN_FOLDERS {
-            std::fs::create_dir_all(brain_dir(&self.dir, id).join(folder)).unwrap();
-        }
-    }
-
-    fn probe(&self, id: &str) {
-        self.session(id, &metadata(PROBE_AGENT_NAME, PROBE_AGENT_DESCRIPTION, id), "");
-    }
-
-    fn swept(&self) -> bool {
-        self.dir.join(SWEPT_MARK).exists()
+    fn record(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.dir.join(RECORDS).join(name);
+        std::fs::write(&path, text).unwrap();
+        path
     }
 }
 
-fn runtime(data: &Path) -> Account {
-    Account::new(data.join("acp-agents").join("runtime").join("acct"))
+async fn sweep(data: &Path, now: SystemTime) -> Freed {
+    SessionFiles::new(data, mixdog_rt::testing::tokens().maintenance_io).sweep_at(now, Vec::new(), &CancellationToken::new()).await
 }
 
-fn leftovers(data: &Path) -> ProbeLeftovers {
-    ProbeLeftovers::new(data, mixdog_rt::testing::tokens().maintenance_io)
-}
-
+/// What a running process claimed stays however old it is; once the process let go it is removed with the claim.
 #[tokio::test]
-async fn only_a_probe_of_ours_that_ran_nothing_is_removed() {
-    let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("data");
-    let account = runtime(&data);
-    let probe = |id: &str| metadata(PROBE_AGENT_NAME, PROBE_AGENT_DESCRIPTION, id);
-    account.probe("probe");
-    let bridge = metadata("mixdog-bridge", "Host-provided system prompt and tools.", "real");
-    account.session("real", &bridge, "INSERT INTO steps (idx) VALUES (0); INSERT INTO gen_metadata (idx) VALUES (0);");
-    account.session("empty-bridge", &bridge, "");
-    account.session("stepped", &probe("stepped"), "INSERT INTO steps (idx) VALUES (0);");
-    account.session("generated", &probe("generated"), "INSERT INTO gen_metadata (idx) VALUES (0);");
-    account.session("copied", &probe("another"), "");
-    account.session("lookalike", &metadata("mixdog-probe-2", "Mixdog model catalog probe, edited", "lookalike"), "");
-    for (id, record) in [("named", "a.json"), ("completed", "a.4.completed"), ("claimed", "a.1.claimed")] {
-        account.probe(id);
-        std::fs::write(account.dir.join("mixdog-sessions").join(record), format!(r#"{{"conversation_id":"{id}","model":"m"}}"#)).unwrap();
-    }
-    account.probe("garbage");
-    std::fs::write(database(&account.dir, "garbage", ""), b"mixdog-probe Mixdog model catalog probe garbage").unwrap();
-    // The user's own Antigravity, and what is beside our runtime folder.
-    let foreign = [Account::new(root.path().join(".gemini")), Account::new(data.join("acp-agents").join("homes").join("antigravity"))];
-    for account in &foreign {
-        account.probe("probe");
-    }
-
-    let later = SystemTime::now() + HOURS;
-    let (sweep, live) = (leftovers(&data), CancellationToken::new());
-    assert_eq!(sweep.reap_at(later, &live).await, 1);
-    assert_eq!(account.left("probe"), 0);
-    for id in ["real", "empty-bridge", "stepped", "generated", "copied", "lookalike", "named", "completed", "claimed", "garbage"] {
-        assert_eq!(account.left(id), WHOLE, "{id}");
-    }
-    for account in &foreign {
-        assert_eq!(account.left("probe"), WHOLE, "{}", account.dir.display());
-        assert!(!account.swept());
-    }
-    assert!(account.swept());
-    account.probe("after");
-    assert_eq!(leftovers(&data).reap_at(later, &live).await, 0, "a finished account is not looked through again");
-    assert_eq!(account.left("after"), WHOLE);
-}
-
-#[tokio::test]
-async fn a_probe_that_may_still_run_is_left_for_a_later_pass() {
+async fn a_conversation_is_claimed_until_its_process_ended() {
     let data = tempfile::tempdir().unwrap();
-    let account = runtime(data.path());
-    account.probe("probe");
-    let (sweep, live) = (leftovers(data.path()), CancellationToken::new());
-    assert_eq!(sweep.reap_at(SystemTime::now(), &live).await, 0, "just changed");
-    assert!(!account.swept());
-
-    let later = SystemTime::now() + HOURS;
-    // Elsewhere a file is removed under the process that holds it, and only its age tells it is in use.
-    #[cfg(windows)]
-    {
-        let held = Connection::open(database(&account.dir, "probe", "")).unwrap();
-        held.query_row("SELECT COUNT(*) FROM steps", [], |row| row.get::<_, i64>(0)).unwrap();
-        assert_eq!(sweep.reap_at(later, &live).await, 0, "open");
-        assert_eq!(account.left("probe"), WHOLE);
-        assert!(!account.swept());
+    let account = Account::new(data.path());
+    let (tokens, later) = (mixdog_rt::testing::tokens(), SystemTime::now() + HOURS);
+    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    account.conversation(&id(1));
+    let (first, second) = (ProcessFiles::new(&account.dir, Some(io)), ProcessFiles::new(&account.dir, Some(io)));
+    for process in [&first, &first, &second] {
+        process.claim(&id(1)).await.unwrap();
     }
-    assert_eq!(sweep.reap_at(later, &live).await, 1);
-    assert_eq!(account.left("probe"), 0);
-    assert!(account.swept());
+    drop(first);
+    assert_eq!(sweep(data.path(), later).await, Freed::default());
+    assert_eq!(account.left(&id(1)), 8);
+
+    drop(second);
+    assert_eq!(sweep(data.path(), later).await, Freed { conversations: 1, files: 8, bytes: 10, refused: 0 });
+    assert_eq!((account.left(&id(1)), tree(&account.dir.join(CLAIMS))), (0, Vec::new()));
 }
 
+/// The name of a checkpoint tells a delete which ones are the session's, whatever state they are in, without reading the
+/// others.
 #[tokio::test]
-async fn a_database_with_a_sidecar_that_holds_something_or_just_changed_stays() {
-    let live = CancellationToken::new();
-    for suffix in ["-wal", "-shm", "-journal"] {
+async fn a_deleted_session_takes_every_checkpoint_of_its_folders_along() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    let (here, there) = (checkpoint_key("sess_a", "/here"), checkpoint_key("sess_a", "/there"));
+    let own = std::env::current_dir().unwrap();
+    let names = [
+        format!("{here}.json"),
+        format!("{here}.4.completed"),
+        format!("{there}.7.claimed"),
+        format!("{}.json", checkpoint_key("sess_a", own.to_str().unwrap())),
+        format!("{}.json", checkpoint_key("sess_b", "/here")),
+    ];
+    let records: Vec<PathBuf> = names.iter().enumerate().map(|(n, name)| account.record(name, &format!(r#"{{"conversation_id":"{}"}}"#, id(n)))).collect();
+    for n in 0..names.len() {
+        account.conversation(&id(n));
+    }
+    let outside = data.path().join("kept.db");
+    std::fs::write(&outside, b"").unwrap();
+    let foreign = account.record(&format!("{here}.5.completed"), r#"{"conversation_id":"../../../../../kept"}"#);
+
+    let files = SessionFiles::new(data.path(), mixdog_rt::testing::tokens().maintenance_io);
+    files.forget("sess_a", &["/here".to_owned(), "/there".to_owned()]).await;
+    let left: Vec<_> = records.iter().enumerate().map(|(n, record)| (account.left(&id(n)), record.exists())).collect();
+    assert_eq!(left, [(0, false), (0, false), (0, false), (0, false), (8, true)]);
+    assert!(outside.exists() && foreign.exists());
+}
+
+/// Two sessions name one conversation where a checkpoint is a link or a copy: the other's stays.
+#[tokio::test]
+async fn a_delete_follows_no_linked_checkpoint_and_takes_none_of_another_session() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    let (key_a, key_b) = (checkpoint_key("sess_a", "/here"), checkpoint_key("sess_b", "/here"));
+    for n in [1, 2] {
+        account.conversation(&id(n));
+    }
+    let theirs = account.record(&format!("{key_b}.json"), &format!(r#"{{"conversation_id":"{}"}}"#, id(1)));
+    let link = account.dir.join(RECORDS).join(format!("{key_a}.json"));
+    let is_linked = link_file(&theirs, &link);
+    let stated = account.record(&format!("{key_a}.3.completed"), &format!(r#"{{"conversation_id":"{}","session":"sess_b"}}"#, id(2)));
+
+    SessionFiles::new(data.path(), mixdog_rt::testing::tokens().maintenance_io).forget("sess_a", &["/here".to_owned()]).await;
+    assert_eq!((account.left(&id(1)), account.left(&id(2))), (8, 8));
+    assert!(theirs.exists() && stated.exists() && link.exists() == is_linked);
+    if is_linked {
+        assert_eq!(sweep(data.path(), SystemTime::now() + 200 * HOURS).await, Freed::default(), "what a link names is not known");
+    }
+}
+
+/// What a checkpoint this version cannot make out names is not known, so nothing of its account is removed. A save that was
+/// cut off names nothing a turn loads.
+#[tokio::test]
+async fn a_checkpoint_that_is_not_understood_leaves_its_account_and_no_other() {
+    let key = checkpoint_key("sess_a", "/here");
+    let newer = format!(r#"{{"version":9,"session":"sess_a","conversation":{{"id":"{}"}}}}"#, id(1));
+    for (name, text) in [
+        (format!("{key}.json"), None),
+        (format!("{key}.json"), Some(r#"{"conversation_id":"0a1b"#)),
+        (format!("{key}.json"), Some("")),
+        (format!("{key}.json"), Some(newer.as_str())),
+        (format!("{key}.4.completed"), Some(r#"{"conversation_id":"conversations/7"}"#)),
+        (format!("{key}.v9"), Some(newer.as_str())),
+    ] {
         let data = tempfile::tempdir().unwrap();
-        let account = runtime(data.path());
-        account.probe("holding");
-        std::fs::write(database(&account.dir, "holding", suffix), b"not folded in").unwrap();
-        account.probe("recent");
-        let (sidecar, later) = (database(&account.dir, "recent", suffix), SystemTime::now() + HOURS);
-        std::fs::write(&sidecar, b"").unwrap();
-        std::fs::File::options().write(true).open(&sidecar).unwrap().set_modified(later - MIN_AGE / 2).unwrap();
-
-        let sweep = leftovers(data.path());
-        assert_eq!(sweep.reap_at(later, &live).await, 0, "{suffix}");
-        assert_eq!((account.left("holding"), account.left("recent")), (WHOLE, WHOLE), "{suffix}");
-        assert!(!account.swept(), "the recent one is looked at again");
-        assert_eq!(sweep.reap_at(later + MIN_AGE, &live).await, 1);
-        assert_eq!((account.left("holding"), account.left("recent")), (WHOLE, 0), "{suffix}");
-        assert!(!sidecar.exists() && account.swept());
+        let account = Account::new(data.path());
+        account.conversation(&id(1));
+        account.conversation(&id(2));
+        match text {
+            Some(text) => drop(account.record(&name, text)),
+            // Read as a file it is an error on every system.
+            None => std::fs::create_dir(account.dir.join(RECORDS).join(&name)).unwrap(),
+        }
+        let other = Account { dir: account.dir.with_file_name("other") };
+        std::fs::create_dir_all(other.dir.join(CLI_FOLDER).join("conversations")).unwrap();
+        std::fs::create_dir_all(other.dir.join(RECORDS)).unwrap();
+        std::fs::write(&other.paths(&id(3))[0], b"x").unwrap();
+        other.record(&format!("{key}.77.tmp"), r#"{"conversation_id":"0a1b"#);
+        assert_eq!(sweep(data.path(), SystemTime::now() + 200 * HOURS).await.conversations, 1, "{name} {text:?}");
+        assert_eq!((account.left(&id(1)), account.left(&id(2)), other.left(&id(3))), (8, 8, 0), "{name} {text:?}");
     }
 }
 
+/// A pass lists first and removes in steps: the checkpoint it judged can be another one by then.
 #[tokio::test]
-async fn a_probe_with_anything_a_probe_does_not_make_stays() {
+async fn a_checkpoint_replaced_since_it_was_judged_is_kept_with_what_it_judged() {
     let data = tempfile::tempdir().unwrap();
-    let account = runtime(data.path());
-    let probe = |id: &str| metadata(PROBE_AGENT_NAME, PROBE_AGENT_DESCRIPTION, id);
-    for (id, also) in [
-        ("extra-table", "CREATE TABLE notes (text text);"),
-        ("extra-view", "CREATE VIEW notes AS SELECT 1;"),
-        ("missing-table", "DROP TABLE battle_mode_infos;"),
-        ("extra-metadata", "INSERT INTO trajectory_metadata_blob VALUES ('other', x'00');"),
-        ("battle", "INSERT INTO battle_mode_infos (idx) VALUES (0);"),
-    ] {
-        account.session(id, &probe(id), also);
-    }
-    let (brain, cli) = (|id: &str| brain_dir(&account.dir, id), account.dir.join("antigravity-cli"));
-    for (id, file) in [
-        ("brain-file", brain("brain-file").join("plan.md")),
-        ("scratch-file", brain("scratch-file").join("scratch").join("note.md")),
-        ("brain-folder", brain("brain-folder").join("artifacts").join("plan.md")),
-        ("annotated", cli.join("annotations").join("annotated.pbtxt")),
-        ("checkpointed", database(&account.dir, "checkpointed", ".checkpoints")),
-    ] {
-        account.probe(id);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, b"kept").unwrap();
-    }
-    // The probe's own words, but not in the fields that name the session's agent and the session.
-    let agent = |name: u32, description: u32| {
-        let mut agent = Writer::new();
-        agent.string(name, PROBE_AGENT_NAME);
-        agent.string(description, PROBE_AGENT_DESCRIPTION);
-        agent
-    };
-    for (id, agents, session) in [
-        ("other-agent-field", vec![(10, agent(1, 8))], 6),
-        ("swapped", vec![(4, agent(8, 1))], 6),
-        ("two-agents", vec![(4, agent(1, 8)), (4, agent(1, 8))], 6),
-        ("other-id-field", vec![(4, agent(1, 8))], 3),
-    ] {
-        let mut stated = Writer::new();
-        for (number, agent) in agents {
-            stated.message(number, agent);
-        }
-        stated.string(session, id);
-        account.session(id, &stated.finish(), "");
-    }
+    let account = Account::new(data.path());
+    let later = SystemTime::now() + 200 * HOURS;
+    let name = format!("{}.json", checkpoint_key("sess_a", "/elsewhere"));
+    account.conversation(&id(1));
+    account.record(&name, &format!(r#"{{"conversation_id":"{}"}}"#, id(1)));
+    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, CLI_FOLDER, &Owners::new(Vec::new()), later).unwrap();
+    assert_eq!(judged.len(), 1);
+    let resumed = account.record(&name, &format!(r#"{{"conversation_id":"{}","session":"sess_a"}}"#, id(2)));
+    assert_eq!(judged[0].remove(&mixdog_fsio::Unlaned, later, MIN_AGE), Freed::default());
+    assert!(resumed.exists() && account.left(&id(1)) == 8);
+}
 
-    let before = tree(&cli);
-    assert_eq!(leftovers(data.path()).reap_at(SystemTime::now() + HOURS, &CancellationToken::new()).await, 0);
-    assert_eq!(tree(&cli), before);
-    assert!(account.swept(), "nothing here will ever prove itself a probe");
+/// A turn that gave up put the checkpoint back and wrote nothing to the conversation: only its claim tells it was there.
+#[tokio::test]
+async fn a_conversation_claimed_since_it_was_judged_is_kept_after_its_process_ended() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    let tokens = mixdog_rt::testing::tokens();
+    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let (database, claim) = (&account.paths(&id(1))[0], account.dir.join(CLAIMS).join(id(1)));
+    for file in [database, &claim] {
+        std::fs::write(file, b"").unwrap();
+        set_age(file, HOURS);
+    }
+    let now = SystemTime::now();
+    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, CLI_FOLDER, &Owners::new(Vec::new()), now).unwrap();
+    let process = ProcessFiles::new(&account.dir, Some(io));
+    process.claim(&id(1)).await.unwrap();
+    drop(process);
+    assert_eq!((judged.len(), judged[0].remove(&mixdog_fsio::Unlaned, now, MIN_AGE)), (1, Freed::default()));
+    assert!(database.exists());
 }
 
 #[tokio::test]
 async fn nothing_behind_a_link_is_removed() {
-    let (later, live) = (SystemTime::now() + HOURS, CancellationToken::new());
+    let later = SystemTime::now() + HOURS;
+    let brain = format!("acp-agents/runtime/acct/antigravity-cli/brain/{}", id(1));
     for linked in [
         "acp-agents/runtime",
         "acp-agents/runtime/acct",
@@ -259,65 +241,51 @@ async fn nothing_behind_a_link_is_removed() {
         "acp-agents/runtime/acct/antigravity-cli/conversations",
         "acp-agents/runtime/acct/antigravity-cli/annotations",
         "acp-agents/runtime/acct/antigravity-cli/brain",
-        "acp-agents/runtime/acct/antigravity-cli/brain/probe",
-        "acp-agents/runtime/acct/antigravity-cli/brain/probe/scratch",
+        "acp-agents/runtime/acct/mixdog-sessions",
+        "acp-agents/runtime/acct/mixdog-live",
+        &brain,
+        &format!("{brain}/scratch"),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let account = runtime(&root.path().join("data"));
-        account.probe("probe");
+        let account = Account::new(&root.path().join("data"));
+        account.conversation(&id(1));
         // One separator throughout: the system's own tool reads the other as an option.
         let link: PathBuf = root.path().join("data").join(linked).components().collect();
         let elsewhere = root.path().join("elsewhere");
         std::fs::rename(&link, &elsewhere).unwrap();
         link_dir(&elsewhere, &link);
         let before = tree(&elsewhere);
-        assert_eq!(leftovers(&root.path().join("data")).reap_at(later, &live).await, 0, "{linked}");
-        assert_eq!((account.left("probe"), tree(&elsewhere)), (WHOLE, before), "{linked}");
+        sweep(&root.path().join("data"), later).await;
+        assert_eq!(tree(&elsewhere), before, "{linked}");
 
         // A session's own removal, right after its process ended, follows none either.
-        std::fs::write(elsewhere.join("kept"), b"").unwrap();
-        let before = tree(&elsewhere);
-        drop(TempDirGuard::for_session(&account.dir, "probe", None));
+        drop(TempDirGuard::for_session(&account.dir, &id(1), None));
         assert_eq!(tree(&elsewhere), before, "{linked}");
     }
 
     // The data folder itself may be one: the user put it there.
     let root = tempfile::tempdir().unwrap();
-    let account = runtime(&root.path().join("data"));
-    account.probe("probe");
+    let account = Account::new(&root.path().join("data"));
+    account.conversation(&id(1));
     link_dir(&root.path().join("data"), &root.path().join("placed"));
-    assert_eq!(leftovers(&root.path().join("placed")).reap_at(later, &live).await, 1);
-    assert_eq!(account.left("probe"), 0);
+    assert_eq!(sweep(&root.path().join("placed"), later).await.conversations, 1);
+    assert_eq!(account.left(&id(1)), 0);
 }
 
-#[test]
-#[cfg(unix)]
-fn a_database_that_is_a_link_stays() {
-    let root = tempfile::tempdir().unwrap();
-    let account = runtime(root.path());
-    account.probe("probe");
-    let (link, elsewhere) = (database(&account.dir, "probe", ""), root.path().join("elsewhere.db"));
-    std::fs::rename(&link, &elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-    let removed = sweep_account(&Unlaned, &account.dir, &mut Pass::default(), &mut 1, SystemTime::now() + HOURS, &CancellationToken::new());
-    assert_eq!(removed.unwrap(), 0);
-    drop(TempDirGuard::for_session(&account.dir, "probe", None));
-    assert!(link.is_symlink() && elsewhere.exists());
-}
-
-#[test]
-fn a_pass_cut_short_goes_on_in_the_next_process() {
+/// A pass is cut anywhere: what it had not reached, or had half removed, the next one finds again.
+#[tokio::test]
+async fn a_pass_cut_short_is_due_again_and_the_next_one_finishes_it() {
     let data = tempfile::tempdir().unwrap();
-    let account = runtime(data.path());
-    for id in ["a", "b", "c"] {
-        account.probe(id);
+    let account = Account::new(data.path());
+    for n in 0..=STEP {
+        account.conversation(&id(n));
     }
-    let (later, live) = (SystemTime::now() + HOURS, CancellationToken::new());
-    let mut pass = Pass::default();
-    assert_eq!(sweep_account(&Unlaned, &account.dir, &mut pass, &mut 1, later, &live).unwrap(), 1);
-    assert_eq!(sweep_account(&Unlaned, &account.dir, &mut pass, &mut 1, later, &live).unwrap(), 1, "the next step goes on from there");
-    assert!(!account.swept());
-    assert_eq!(sweep_account(&Unlaned, &account.dir, &mut Pass::default(), &mut 2, later, &live).unwrap(), 1);
-    assert_eq!([account.left("a"), account.left("b"), account.left("c")], [0, 0, 0]);
-    assert!(account.swept());
+    std::fs::remove_file(&account.paths(&id(0))[0]).unwrap();
+    let files = SessionFiles::new(data.path(), mixdog_rt::testing::tokens().maintenance_io);
+    let (later, stopped, live) = (SystemTime::now() + HOURS, CancellationToken::new(), CancellationToken::new());
+    stopped.cancel();
+    assert_eq!(files.sweep_at(later, Vec::new(), &stopped).await, Freed::default());
+    assert!(files.is_due());
+    assert_eq!(files.sweep_at(later, Vec::new(), &live).await.conversations, STEP + 1);
+    assert!(!files.is_due() && (0..=STEP).all(|n| account.left(&id(n)) == 0));
 }
