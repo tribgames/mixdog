@@ -435,12 +435,14 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
       }
     }
   });
-  await t.test('item containers are hairline frames in both themes; selections stay filled', async () => {
+  await t.test('usage groups stand bare, parted by space, in both themes; selections stay filled', async () => {
     await page.evaluate(() => {
+      const quota = '<span class="sidebar-usage-meter"><small>5H</small><em>2h</em><b>42%</b><i><i></i></i></span>';
+      const group = `<div class="sidebar-usage-row"><span class="sidebar-usage-line"><b>Claude</b></span><span class="sidebar-usage-meters">${quota}${quota}</span></div>`;
       document.body.insertAdjacentHTML(
         'beforeend',
         `
-        <div class="sidebar-usage-row" id="item-usage"></div>
+        <div class="sidebar-usage-list" id="item-usage">${group}${group}</div>
         <div class="session-sidebar"><div class="session-row selected" id="item-selected" style="transition:none"></div></div>
         <div class="message user"><div class="message-body" id="item-bubble"></div></div>
       `
@@ -450,21 +452,42 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
       const items = await page.evaluate((theme) => {
         document.documentElement.dataset.mixdogTheme = theme;
         const root = getComputedStyle(document.documentElement);
-        const read = (id, pseudo) => {
-          const style = getComputedStyle(document.getElementById(id), pseudo);
+        const read = (id) => {
+          const style = getComputedStyle(document.getElementById(id));
           return { background: style.backgroundColor, shadow: style.boxShadow };
         };
+        const groups = [...document.querySelectorAll('#item-usage > .sidebar-usage-row')];
+        const windows = [...groups[0].querySelectorAll('.sidebar-usage-meter')].map((node) =>
+          node.getBoundingClientRect()
+        );
         return {
           popup: root.getPropertyValue('--mx-popup-bg').trim(),
           base: root.getPropertyValue('--mx-bg-base').trim(),
           layer1: root.getPropertyValue('--mx-bg-layer-1').trim(),
-          cards: [read('item-usage', '::before'), read('item-selected'), read('item-bubble')],
+          groups: groups.map((node) => {
+            const { backgroundColor, borderWidth, boxShadow } = getComputedStyle(node);
+            const drawn = ['::before', '::after'].map((pseudo) => getComputedStyle(node, pseudo).content);
+            return { backgroundColor, borderWidth, boxShadow, drawn };
+          }),
+          groupGap: groups[1].firstElementChild.getBoundingClientRect().top - windows[1].bottom,
+          windowGap: windows[1].top - windows[0].bottom,
+          cards: [read('item-selected'), read('item-bubble')],
         };
       }, theme);
-      const [usage, selected, bubble] = items.cards;
-      // Usage groups sit on a faint plate with no frame.
-      assert.notEqual(usage.background, 'rgba(0, 0, 0, 0)', theme);
-      assert.equal(usage.shadow, 'none', theme);
+      const [selected, bubble] = items.cards;
+      // No plate, line or frame marks a usage group: only the wider space around it does.
+      const bare = {
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+        borderWidth: '0px',
+        boxShadow: 'none',
+        drawn: ['none', 'none'],
+      };
+      assert.deepEqual(items.groups, [bare, bare], theme);
+      assert.ok(items.windowGap > 0, `${theme}: windows of a group are apart: ${items.windowGap}`);
+      assert.ok(
+        items.groupGap > items.windowGap,
+        `${theme}: groups ${items.groupGap}px apart, their windows ${items.windowGap}px`
+      );
       assert.notEqual(selected.background, 'rgba(0, 0, 0, 0)', theme);
       assert.notEqual(bubble.background, 'rgba(0, 0, 0, 0)', theme);
       assert.deepEqual([selected.shadow, bubble.shadow], ['none', 'none'], theme);

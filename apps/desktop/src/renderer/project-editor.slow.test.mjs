@@ -65,7 +65,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
               { id: 'projects', label: 'Projects', icon: Folder },
               { id: 'workflows', label: 'Workflow', icon: Layers3 },
             ]}
-            activeId={section} onSelect={setSection}
+            activeIds={[section]} onSelect={setSection}
           />
           <div hidden={section !== 'projects'}><ProjectsPane
             active={section === 'projects'}
