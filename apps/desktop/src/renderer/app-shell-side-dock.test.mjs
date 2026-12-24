@@ -58,6 +58,57 @@ test('renderPaneDockStripTrailing uses activeKey rather than first tab, returnin
   assert.equal(renderPaneDockStripTrailing(studioLeaf, baseProps).props.leafId, 'leaf-1');
 });
 
+test("Studio's panel button brings its settings back from behind an open dock, as in a conversation", async (t) => {
+  const { root } = installTestDom(t, { expose: ['navigator', 'HTMLElement', 'Node'], rootId: 'root' });
+  const { publishSessionRailSlot } = await import('./session-rail-layout.ts');
+  const { getSessionPanelShown, setSessionPanelShown } = await import('./side-panel-preferences.ts');
+  setSessionPanelShown(true);
+  publishSessionRailSlot('leaf-1', { element: null, sessionId: '', draftId: '', covered: true });
+  const file = { project: 'C:/p', rel: 'a.ts', nonce: 1, openedAt: 1 };
+  const closed = [];
+  for (const active of [
+    { kind: 'studio', id: 'studio-1' },
+    { kind: 'new', draftId: 'd1' },
+  ]) {
+    const strip = renderPaneDockStripTrailing(
+      { id: 'leaf-1', activeKey: `${active.kind}:${active.id ?? active.draftId}`, tabs: [active] },
+      {
+        workbenchSideLayout: { layout: { left: [], right: [['session-diff']] } },
+        paneSideDocks: {
+          entryFor: () => ({
+            open: true,
+            view: null,
+            surface: 'file',
+            diff: null,
+            files: [file],
+            ...(active.draftId ? { owner: `draft:${active.draftId}` } : {}),
+          }),
+        },
+        sessionSurfaces: {
+          sessionSideSurfaces: new Map(),
+          sessionDiffs: new Map(),
+          sessionPanelViews: new Map(),
+          sessionSurfaceSources: new Map(),
+          panelViewFronts: new Set(),
+          terminalSurfaces: { prewarm: () => {} },
+        },
+        sideViewDescriptors: new Map(),
+        selectWorkbenchSideView: () => {},
+        closePaneRightRegion: (leafId) => closed.push(leafId),
+        focusLeaf: () => {},
+        focusedLeafId: 'leaf-1',
+      }
+    );
+    await act(async () => root.render(strip));
+    const button = document.querySelector('[data-view="session-panel"]');
+    assert.equal(button.getAttribute('aria-disabled'), null, active.kind);
+    await act(async () => button.click());
+    assert.deepEqual(closed.splice(0), ['leaf-1'], active.kind);
+    assert.equal(getSessionPanelShown(), true, active.kind);
+  }
+  await act(async () => root.unmount());
+});
+
 test("a session pane's Terminal toggle prefetch also warms that session's terminal, through one stable map per live pane", async (t) => {
   const { root } = installTestDom(t, { expose: ['navigator', 'HTMLElement', 'Node'], rootId: 'root' });
   const prefetched = [];

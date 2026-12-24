@@ -9,6 +9,7 @@ import { bindAppFrameSideFileGuard } from './app-frame-side-file-guard';
 import { useAppTabActions } from './use-app-tab-actions';
 import { LAST_SESSION_KEY } from './use-app-task-lifecycle';
 import { getSessionTabMode } from '../session-tab-mode';
+import { navigationKey } from '../text-format';
 import type { AppWorkspaceShell } from './use-app-workspace-shell';
 import type { AppNavigationShell } from './use-app-navigation-shell';
 import type { AppSessionLifecycle } from './use-app-session-lifecycle';
@@ -127,9 +128,12 @@ export function useAppTabWorkflow(
   });
   const {
     cancelPendingTabClose,
+    changePanes,
+    closeSessions,
     closeTab,
     confirmSideFileExit,
     discardAndClosePendingTab,
+    openOverShownView,
     pendingUnsavedClose,
     saveAndClosePendingTab,
     unsavedCloseBusy,
@@ -154,6 +158,7 @@ export function useAppTabWorkflow(
     lastSessionStorageKey: LAST_SESSION_KEY,
     forgetDraftName: nav.forgetDraftName,
   });
+  shell.paneDockAnswers.current.changePanes = changePanes;
   const sideFileGuard = bindAppFrameSideFileGuard({
     sideFileGuardRef,
     paneSideDocks,
@@ -164,6 +169,16 @@ export function useAppTabWorkflow(
     openFileTabRaw,
     singleTabLeaf,
   });
+  // What the sidebar and the new-task shortcuts open takes the place of a view in front.
+  const openSessionInPlace = useStableEvent(async (sessionId: string, force?: boolean, title?: string) => {
+    openOverShownView(
+      navigationKey({ kind: 'session', id: sessionId }),
+      () => void openSession(sessionId, force, title)
+    );
+  });
+  const startTaskInPlace = useStableEvent((...task: Parameters<typeof startTask>) =>
+    openOverShownView(task[0] ? navigationKey(task[0]) : '', () => startTask(...task))
+  );
 
   return {
     fileReveal,
@@ -190,7 +205,11 @@ export function useAppTabWorkflow(
     openDroppedPaths,
     focusPaneTypingSurface,
     navigateTab,
+    openOverShownView,
+    openSessionInPlace,
+    startTaskInPlace,
     cancelPendingTabClose,
+    closeSessions,
     closeTab,
     discardAndClosePendingTab,
     pendingUnsavedClose,

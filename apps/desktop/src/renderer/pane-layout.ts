@@ -362,14 +362,19 @@ function replacePreviewTab(
   return { ...leaf, tabs, activeKey: key, previewKey: key };
 }
 
+type NewTaskSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
+
 function replaceLonePlaceholder(
   leaf: PaneLeaf,
   selection: WorkspaceSelection,
   key: string,
   preview: boolean,
-  replaceKey: string
+  replaceKey: string,
+  keepDraft?: (draft: NewTaskSelection) => boolean
 ): PaneLeaf | null {
-  if (replaceKey || selection.kind === 'new' || leaf.tabs.length !== 1 || leaf.tabs[0].kind !== 'new') return null;
+  const [lone] = leaf.tabs;
+  if (replaceKey || selection.kind === 'new' || leaf.tabs.length !== 1 || lone.kind !== 'new') return null;
+  if (keepDraft?.(lone)) return null;
   return { ...leaf, tabs: [selection], activeKey: key, previewKey: preview ? key : undefined };
 }
 
@@ -396,13 +401,14 @@ function appendTab(
  *  one. `replaceKey` promotes in place (draft → its materialized session) at
  *  the replaced tab's exact strip position, dropping any older copy of the
  *  destination elsewhere in the group. `index` places the tab at that strip
- *  position (tabs-container drop index). */
+ *  position (tabs-container drop index). `keepDraft`: a lone New Task tab it
+ *  names stays open beside what opens instead of giving way to it. */
 export function openTabInPaneLeaf(
   root: PaneNode,
   leafId: string,
   selection: WorkspaceSelection,
   replaceKey = '',
-  options: { preview?: boolean; index?: number } = {}
+  options: { preview?: boolean; index?: number; keepDraft?: (draft: NewTaskSelection) => boolean } = {}
 ): PaneNode {
   return mapPaneLeaf(root, leafId, (leaf) => {
     const key = navigationKey(selection);
@@ -413,7 +419,7 @@ export function openTabInPaneLeaf(
       promoted ??
       reactivateExistingTab(leaf, selection, key, preview, options.index) ??
       replacePreviewTab(leaf, selection, key, preview) ??
-      replaceLonePlaceholder(leaf, selection, key, preview, replaceKey) ??
+      replaceLonePlaceholder(leaf, selection, key, preview, replaceKey, options.keepDraft) ??
       appendTab(leaf, selection, key, preview, options.index)
     );
   });

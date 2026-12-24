@@ -87,12 +87,26 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
   // from here, so a handler that runs before the next render reads what the
   // handler before it did.
   const current = useRef(state);
+  const trying = useRef(false);
   const setState = useCallback((transition: (prev: PaneWorkspaceState) => PaneWorkspaceState) => {
-    const next = transition(current.current);
-    if (next === current.current) return;
-    logViewObserved(shownLabel(current.current), shownLabel(next));
+    const prev = current.current;
+    const next = transition(prev);
     current.current = next;
+    if (next === prev || trying.current) return;
+    logViewObserved(shownLabel(prev), shownLabel(next));
     render(next);
+  }, []);
+  /** The panes as `change` (commands of this workspace) would leave them; nothing changes. */
+  const after = useCallback((change: () => void) => {
+    const before = current.current;
+    trying.current = true;
+    try {
+      change();
+      return paneLeaves(current.current.layout);
+    } finally {
+      trying.current = false;
+      current.current = before;
+    }
   }, []);
 
   const unresolved = useRef<Set<string> | null>(null);
@@ -139,7 +153,7 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
     return () => window.clearTimeout(timer);
   }, [persistState]);
 
-  return { state, current, setState, restoredFromStorage };
+  return { state, current, setState, after, restoredFromStorage };
 }
 
 function withoutSessions(prev: PaneWorkspaceState, rejected: ReadonlySet<string>): PaneWorkspaceState {

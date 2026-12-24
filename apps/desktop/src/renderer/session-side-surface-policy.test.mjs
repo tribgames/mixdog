@@ -78,6 +78,7 @@ test('a pane-local diff stays above a remembered session surface', () => {
     ...panel,
     surface: 'diff',
     diff: { kind: 'diff' },
+    owner: 'alpha',
   };
   assert.strictEqual(sessionSideDockEntryForSession(diff, 'alpha', 'terminal'), diff);
 });
@@ -155,9 +156,10 @@ test('file tabs, a Files tree or a git diff show beside the session they opened 
     assert.equal(sessionSideDockEntryForSession(entry, 'beta', null).open, false, surface);
     assert.strictEqual(sessionSideDockEntryForSession(entry, 'alpha', null), entry, surface);
   }
-  // Opened beside no session (a draft, a main file tab): every tab sees it, as before.
+  // Opened beside no conversation (Studio, a main file tab): beside such tabs only.
   const { owner: _owner, ...unowned } = file;
-  assert.strictEqual(sessionSideDockEntryForSession(unowned, 'beta', null), unowned);
+  assert.strictEqual(sessionSideDockEntryForSession(unowned, '', null), unowned);
+  assert.equal(sessionSideDockEntryForSession(unowned, 'beta', null).files, undefined);
 });
 
 test('the visualize view rides its own session like the Session Diff list', () => {

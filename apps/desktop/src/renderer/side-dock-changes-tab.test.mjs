@@ -15,7 +15,7 @@ const paneOf = (id, tabs, activeKey) => ({ type: 'leaf', id, tabs, activeKey });
 const BOT = 'sess_home_agent-marketer';
 const TERMINAL_STUB = { registerSlot() {}, unregisterSlot() {}, refresh() {}, prewarm() {} };
 
-async function mountApp(initialLeaves, initialFocus) {
+async function mountApp(initialLeaves, initialFocus, { singleTab = false } = {}) {
   const { restore } = installTestDom(null, {
     html: '<!doctype html><html><body><main id="root"></main></body></html>',
     jsdom: { url: 'https://mixdog.test/' },
@@ -32,6 +32,8 @@ async function mountApp(initialLeaves, initialFocus) {
   const { sideFileKey, sideFileTabDirtyKey } = await import('./side-file-tabs.ts');
   setLinkPreview(false);
   const mainTabs = [];
+  /** Files the save question was asked about. */
+  const asked = [];
   // The app's dirty set (handleFileDirty): what the editors report.
   const dirtyFileKeys = new Set();
   const Icon = () => React.createElement('span');
@@ -79,8 +81,12 @@ async function mountApp(initialLeaves, initialFocus) {
       paneWorkspace: { leaves },
       dirtyFileKeys,
       handleFileDirty: () => {},
-      confirmSideFileExit: (_key, _target, proceed) => proceed(),
+      confirmSideFileExit: (_key, target, proceed) => {
+        asked.push(target.rel);
+        proceed();
+      },
       openFileTabRaw: (_project, rel) => mainTabs.push(rel),
+      singleTabLeaf: singleTab ? () => focused : undefined,
     });
     const context = {
       paneWorkspace: { focusLeaf: () => {} },
@@ -117,6 +123,8 @@ async function mountApp(initialLeaves, initialFocus) {
   const fileKey = (rel) => sideFileKey({ project: 'C:/p', rel });
   return {
     api,
+    asked,
+    mainTabs,
     /** The editor surface `rel` has in pane `leafId` (null when none is mounted there). */
     editor: (leafId, rel) =>
       document
@@ -396,6 +404,55 @@ test("an unsaved file's editor goes along, the same one, when its tab is dragged
     assert.strictEqual(app.editor('L2', 'a.ts'), editor);
     assert.strictEqual(editor.firstElementChild, body, 'the same editor, edit and cursor included');
     assert.equal(editor.parentElement.hidden, false, 'on screen in its new pane');
+  } finally {
+    await app.unmount();
+  }
+});
+
+test('unsaved edits beside a draft go along to the pane its tab goes to, back in front there', async () => {
+  const draft = { kind: 'new', draftId: 'd9' };
+  const other = paneOf('L2', [session('s3')], 'session:s3');
+  const app = await mountApp([paneOf('L1', [draft], 'new:d9'), other], 'L1');
+  try {
+    await app.open('L1', 'a.ts');
+    await app.settle();
+    await app.markDirty('a.ts');
+    const editor = app.editor('L1', 'a.ts');
+    const body = editor.firstElementChild;
+    await app.show([paneOf('L1', [draft, session('s2')], 'session:s2'), other], 'L1');
+    await app.open('L1', 'b.ts');
+    await app.settle();
+    await app.show([paneOf('L2', [session('s3'), draft, session('s2')], 'session:s3')], 'L2');
+    await app.settle();
+    await app.show([paneOf('L2', [session('s3'), session('s2'), draft], 'new:d9')], 'L2');
+    await app.settle();
+    assert.deepEqual(app.strip('L2'), ['a.ts']);
+    assert.strictEqual(app.editor('L2', 'a.ts'), editor);
+    assert.strictEqual(editor.firstElementChild, body, 'the same editor, edits included');
+    assert.deepEqual(app.asked, []);
+  } finally {
+    await app.unmount();
+  }
+});
+
+test('single tab: a file with unsaved edits behind another session opens where it is asked for, edits kept, no question', async () => {
+  const app = await mountApp([paneOf('L1', [session('s1')], 'session:s1')], 'L1', { singleTab: true });
+  try {
+    await app.open('L1', 'a.ts');
+    await app.settle();
+    await app.markDirty('a.ts');
+    const editor = app.editor('L1', 'a.ts');
+    const body = editor.firstElementChild;
+    await app.show([paneOf('L1', [session('s2')], 'session:s2')], 'L1');
+    await app.settle();
+    assert.deepEqual(app.strip('L1'), []);
+    await app.open('L1', 'a.ts');
+    await app.settle();
+    assert.deepEqual(app.asked, []);
+    assert.deepEqual(app.strip('L1'), ['a.ts']);
+    assert.strictEqual(app.editor('L1', 'a.ts'), editor);
+    assert.strictEqual(editor.firstElementChild, body, 'the same editor, edits included');
+    assert.equal(editor.parentElement.hidden, false);
   } finally {
     await app.unmount();
   }

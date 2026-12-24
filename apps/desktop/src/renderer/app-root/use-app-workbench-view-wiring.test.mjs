@@ -20,7 +20,7 @@ window.mixdogDesktop = {};
 const { usePaneWorkspace } = await import('../pane-workspace-state.ts');
 const { useSidebarEntryEvents } = await import('./use-app-workbench-view-wiring.ts');
 
-test('"Open in split pane" opens the session beside the focused pane and selects it, its title unpinned', async (t) => {
+async function mount(t, overrides = {}) {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -28,31 +28,59 @@ test('"Open in split pane" opens the session beside the focused pane and selects
     await act(async () => root.unmount());
     host.remove();
   });
-  const activated = [];
-  let workspace;
-  let events;
+  const calls = [];
+  const app = { calls };
+  const record =
+    (name) =>
+    (...args) =>
+      void calls.push([name, ...args]);
   function Harness() {
-    workspace = usePaneWorkspace(null);
-    events = useSidebarEntryEvents(
-      { paneWorkspace: workspace, shellPanels: {} },
-      { closeSidebarForNavigation() {}, stageNewTaskProject() {} },
-      { openSession: async () => {}, renameProject: async () => {} },
+    app.workspace = usePaneWorkspace(null);
+    app.events = useSidebarEntryEvents(
+      { paneWorkspace: app.workspace, shellPanels: { openConversationCommandSurface: record('surface') } },
+      { closeSidebarForNavigation() {}, stageNewTaskProject: record('project') },
+      record('startTask'),
+      { openSession: async (id) => calls.push(['openSession', id]), renameProject: async () => {} },
+      { openOverShownView: overrides.openOverShownView ?? ((_key, open) => open()) },
       {
-        sidebarNewTask() {},
         openProjectSettings() {},
         // The pane chrome's activatePaneSurface: the selection follows the shown tab.
-        activatePaneSurface: (selection) => activated.push(selection),
+        activatePaneSurface: record('activate'),
       }
     );
     return null;
   }
   await act(async () => root.render(React.createElement(Harness)));
-  const before = workspace.focusedLeafId;
+  return app;
+}
 
-  await act(async () => events.sidebarOpenSessionInSplit('s1', 'Catalog title'));
+test('"Open in split pane" opens the session beside the focused pane and selects it, its title unpinned', async (t) => {
+  const app = await mount(t);
+  const before = app.workspace.focusedLeafId;
 
-  assert.equal(workspace.leaves.length, 2);
-  assert.notEqual(workspace.focusedLeafId, before);
-  assert.deepEqual(workspace.focusedLeaf.tabs, [{ kind: 'session', id: 's1' }]);
-  assert.deepEqual(activated, [{ kind: 'session', id: 's1' }]);
+  await act(async () => app.events.sidebarOpenSessionInSplit('s1', 'Catalog title'));
+
+  assert.equal(app.workspace.leaves.length, 2);
+  assert.notEqual(app.workspace.focusedLeafId, before);
+  assert.deepEqual(app.workspace.focusedLeaf.tabs, [{ kind: 'session', id: 's1' }]);
+  assert.deepEqual(app.calls, [['activate', { kind: 'session', id: 's1' }]]);
+});
+
+test("a project's + and a session's Inherit do nothing until the view in front may close", async (t) => {
+  const held = [];
+  const app = await mount(t, { openOverShownView: (key, open) => held.push([key, open]) });
+  await act(async () => app.events.sidebarNewProjectTask('C:/p'));
+  await act(async () => app.events.sidebarInheritSession('s1'));
+  assert.deepEqual(app.calls, [], 'cancelled, the new task keeps its project');
+  assert.deepEqual(
+    held.map(([key]) => key),
+    ['', 'session:s1']
+  );
+  await act(async () => held[0][1]());
+  assert.deepEqual(app.calls.splice(0), [['startTask'], ['project', 'C:/p']]);
+  await act(async () => held[1][1]());
+  assert.deepEqual(app.calls, [
+    ['openSession', 's1'],
+    ['surface', 'inherit', 's1'],
+  ]);
 });

@@ -165,7 +165,7 @@ export function SingleTabTitle({
   );
   if (!activeTab || (!sessionId && !botChat && !(draft && rename))) {
     return (
-      <div className="workspace-tab-compact-current" data-tooltip={activeTab?.title}>
+      <div className="workspace-tab-compact-current" tabIndex={-1} data-tooltip={activeTab?.title}>
         {content}
       </div>
     );

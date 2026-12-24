@@ -134,6 +134,8 @@ export interface UseAppWorkbenchViewsOptions {
   favoriteSession: (sessionId: string, favorite: boolean) => Promise<void>;
   moveSessionToProject: (sessionId: string, projectPath: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
+  closeSessions?: React.ComponentProps<typeof SessionSidebar>['onCloseSessions'];
+  openSessionInPlace: (sessionId: string, force?: boolean, title?: string) => unknown;
 
   sideViewDescriptors: ReturnType<typeof createAppSideViewDescriptors>;
   renderSidebarPanel: (id: SidebarPanelKey, active: boolean) => React.ReactNode;
@@ -286,6 +288,8 @@ export function useAppWorkbenchViews({
   favoriteSession,
   moveSessionToProject,
   deleteSession,
+  closeSessions,
+  openSessionInPlace,
   sideViewDescriptors,
   renderSidebarPanel,
   mountedSidebarPanels,
@@ -331,7 +335,7 @@ export function useAppWorkbenchViews({
   // Sessions view stays, on the phone too; there the drawer closes first so
   // the chat is visible, and reopening it shows Sessions as it was left.
   const sidebarOpenAgent = useStableEvent((sessionId: string, title: string) =>
-    closingDrawerFirst(closeSidebarForNavigation, dockOpenAgentSession)(sessionId, title, sessionId)
+    closingDrawerFirst(closeSidebarForNavigation, openSessionInPlace)(sessionId, false, title)
   );
   const renderWorkbenchSideView = (
     side: WorkbenchSide | 'panel',
@@ -370,6 +374,7 @@ export function useAppWorkbenchViews({
       onFavoriteSession: favoriteSession,
       onMoveSessionToProject: moveSessionToProject,
       onDeleteSession: deleteSession,
+      onCloseSessions: closeSessions,
     };
     if (id === 'usage') return <SideUsageSlot active={active} />;
     if (id === 'sessions') return <SessionSidebar {...sessionSidebarProps} />;

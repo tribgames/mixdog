@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { openTabMenu, pickTabMenu, pressTabMenuKey, tabMenuItems } from './test-support/tab-menu.mjs';
-import { dirtySideFilesClosedWith, paneDockHandoverTarget } from './pane-side-dock-model.ts';
+import { paneDockHandoverTarget, unsavedWithoutPlace } from './pane-side-dock-model.ts';
 import {
   PaneSideDock,
   normalizePaneSideDocks,
@@ -308,7 +308,7 @@ test('the side files persist, restore, and stay in front of a session surface', 
   };
   assert.equal(normalizePaneSideDocks(tokened, ['pane-1'], RIGHT, false)['pane-1'].surface, '');
   // The session's browser surface does not hide a freshly opened file.
-  const shown = sessionSideDockEntryForSession(restored['pane-1'], 'sess', 'browser');
+  const shown = sessionSideDockEntryForSession({ ...restored['pane-1'], owner: 'sess' }, 'sess', 'browser');
   assert.equal(shown.surface, 'file');
   // The session the file opened beside survives a restart, and counts as a change.
   const owned = { 'pane-1': { ...stored['pane-1'], owner: 'sess' } };
@@ -364,9 +364,14 @@ test("owned dock state follows its session's tab between panes and is released w
   };
   const joined = reconcilePaneDockOwners(crowded, { L2: ['s2', 's1'] }, () => true);
   assert.deepEqual(joined.L2.held.s1.files, owned.files);
-  // Unowned entries are left alone.
+  // What opened beside a tab with no conversation goes with the last such tab, and to no other pane.
   const free = { L1: file };
-  assert.strictEqual(reconcilePaneDockOwners(free, { L1: [] }), free);
+  assert.strictEqual(reconcilePaneDockOwners(free, { L1: ['', 's1'] }), free);
+  assert.equal(reconcilePaneDockOwners(free, { L1: ['s1'] }).L1.files, undefined);
+  assert.strictEqual(
+    reconcilePaneDockOwners(free, { L1: ['s1'], L2: [''] }, () => true),
+    free
+  );
 });
 
 test('a dock moves only to a pane tabbing its owner that has no dock for it, in both reconcile and the close prompt', () => {
@@ -376,14 +381,8 @@ test('a dock moves only to a pane tabbing its owner that has no dock for it, in 
   assert.equal(paneDockHandoverTarget({ L1: owned, L2: closed() }, sessions, 's1', 'L1'), 'L2');
   assert.equal(paneDockHandoverTarget({ L1: owned, L2: theirs }, sessions, 's1', 'L1'), '');
   const dirty = () => true;
-  const prompted = (docks) =>
-    dirtySideFilesClosedWith(
-      docks.L1,
-      's1',
-      true,
-      (o) => paneDockHandoverTarget(docks, sessions, o, 'L1') !== '',
-      dirty
-    );
+  const prompted = ({ L1, L2 }) =>
+    unsavedWithoutPlace({ L1, L2 }, sessions, ['s1'], dirty).filter((file) => file.rel === fileLink.rel);
   assert.equal(prompted({ L1: owned, L2: closed() }).length, 0);
   assert.equal(prompted({ L1: owned, L2: theirs }).length, 1);
 });

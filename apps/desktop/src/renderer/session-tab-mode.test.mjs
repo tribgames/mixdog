@@ -203,6 +203,71 @@ test('single tab: a session dragged onto a pane takes the place of its conversat
   assert.equal(view.workspace.leaves[0].activeKey, navigationKey(billing));
 });
 
+test('a lone new task whose side dock holds unsaved edits stays open behind what opens over it', async (t) => {
+  const { usePaneSideDocks } = await import('./pane-side-dock-state.ts');
+  const { paneDockOwnerOf } = await import('./pane-side-dock-model.ts');
+  const { paneActiveSelection } = await import('./pane-layout.ts');
+  const { sideFileDirtyKey } = await import('./side-file-tabs.ts');
+  const draft = { kind: 'new', draftId: 'edited' };
+  const terminal = { kind: 'terminal', id: 't1', cwd: '/p' };
+  const byClick = (workspace, selection) =>
+    workspace.openInFocused(selection, sessionOpenReplaceKey(workspace.now, selection), { front: true });
+  const byDrop = (workspace, selection) => workspace.openInLeaf(workspace.now().focusedLeafId, selection);
+  for (const [mode, open, selection] of [
+    ['single', byClick, billing],
+    ['single', byDrop, billing],
+    ['single', byClick, { kind: 'new', draftId: 'next' }],
+    ['single', byClick, terminal],
+    ['multiple', byClick, billing],
+  ]) {
+    for (const dirty of [true, false]) {
+      window.localStorage.clear();
+      setSessionTabMode(mode);
+      const root = createRoot(document.createElement('div'));
+      let workspace;
+      let docks;
+      function Harness() {
+        const answers = React.useRef({});
+        workspace = usePaneWorkspace(draft, answers);
+        const { leaves } = workspace;
+        const owners = (tabs) => tabs.map(paneDockOwnerOf).filter(Boolean);
+        docks = usePaneSideDocks({
+          leafIds: leaves.map((leaf) => leaf.id),
+          groups: [['session-diff']],
+          sessionOf: (leafId) => paneDockOwnerOf(paneActiveSelection(leaves.find((leaf) => leaf.id === leafId))),
+          paneSessions: Object.fromEntries(leaves.map((leaf) => [leaf.id, owners(leaf.tabs)])),
+        });
+        answers.current.holdsUnsaved = docks.holdsUnsaved;
+        return null;
+      }
+      await act(async () => root.render(React.createElement(Harness)));
+      const leafId = workspace.focusedLeafId;
+      await act(async () => docks.openFile(leafId, 'C:/p', 'a.ts'));
+      if (dirty) docks.dirtyKeysRef.current = new Set([sideFileDirtyKey({ project: 'C:/p', rel: 'a.ts' })]);
+      await act(async () => open(workspace, selection));
+      const keys = tabKeys(workspace.leaves[0]);
+      const label = `${mode}, ${selection.kind}, ${dirty ? 'unsaved' : 'clean'}`;
+      assert.equal(keys.includes(navigationKey(draft)), dirty, label);
+      assert.equal(workspace.leaves[0].activeKey, navigationKey(selection), label);
+      await act(async () => root.unmount());
+    }
+  }
+  t.after(() => setSessionTabMode('multiple'));
+});
+
+test('single tab: a lone new task with text stays open behind the session opened over it', async (t) => {
+  const { stashComposerDraft } = await import('./composer-draft.ts');
+  const { view } = await mount(t);
+  await act(async () => setSessionTabMode('single'));
+  const [{ tabs }] = view.workspace.leaves;
+  const scope = `draft:${tabs[0].draftId || 'default'}`;
+  stashComposerDraft(scope, 'half a thought');
+  t.after(() => stashComposerDraft(scope, ''));
+  await act(async () => openRoutes(view.workspace).openSession('a'));
+  assert.deepEqual(tabKeys(view.workspace.leaves[0]), [navigationKey(tabs[0]), 'session:a']);
+  assert.equal(view.workspace.leaves[0].activeKey, 'session:a');
+});
+
 test('on the phone a stored single-tab choice is ignored: the header keeps its + and sessions open as tabs', async (t) => {
   Object.defineProperty(navigator, 'userAgent', {
     configurable: true,

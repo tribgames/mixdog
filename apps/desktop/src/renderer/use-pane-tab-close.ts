@@ -5,15 +5,12 @@ import { disposeTerminalPane } from './lazy-widgets';
 import { nextWorkspaceTabAfterClose } from './nav-types';
 import type { NavigationSelection, WorkspaceTab } from './navigation';
 import { paneActiveSelection } from './pane-layout';
-import {
-  dirtySideFilesClosedWith,
-  paneDockHandoverTarget,
-  paneDockOwnerOf,
-  type PaneSideDockEntry,
-} from './pane-side-dock-model';
+import { paneDockOwnerOf, paneDockOwners, unsavedWithoutPlace, type PaneSideDockEntry } from './pane-side-dock-model';
 import type { usePaneWorkspace } from './pane-workspace-state';
-import { sideFileDirtyKey, sideFileTabDirtyKey, type PaneSideDockFile } from './side-file-tabs';
-import { navigationKey } from './text-format';
+import { getSessionTabMode, isSingleTabView } from './session-tab-mode';
+import { sideFileDirtyKey, sideFileTabDirtyKey } from './side-file-tabs';
+import { navigationKey, newDraftSelection } from './text-format';
+import { useStableEvent } from './use-stable-event';
 
 type PaneWorkspace = ReturnType<typeof usePaneWorkspace>;
 
@@ -28,12 +25,22 @@ export interface EditorSaveHandle {
   discard(): Promise<void>;
 }
 
-interface PendingUnsavedClose {
-  leafId: string;
-  tab: WorkspaceTab;
-  /** A side-dock file leaves through this instead of closing a tab. */
-  proceed?: () => void;
+/** Opens the conversation a closing view makes way for. */
+type OpenInPlace = () => unknown;
+
+interface UnsavedFile {
+  /** Its key among the dirty files and the save handles. */
+  key: string;
+  title: string;
 }
+
+/** One Save / Discard / Cancel question; `proceed` runs once the files are saved or discarded. */
+interface PendingUnsavedClose {
+  files: readonly UnsavedFile[];
+  proceed: () => void;
+}
+
+const baseName = (rel: string) => rel.split('/').at(-1) || rel;
 
 /** A tab that shows a conversation (a draft, a session or a project's). */
 function isConversationKind(kind: string): boolean {
@@ -85,8 +92,8 @@ export function usePaneTabClose({
   forgetDraftName,
 }: {
   paneWorkspace: PaneWorkspace;
-  /** The pane docks: a tab's dirty side files are confirmed before it closes. */
-  paneSideDocks: { docks: Readonly<Record<string, PaneSideDockEntry>> };
+  /** The pane docks: dirty side files are confirmed before their place goes. */
+  paneSideDocks: { docks: Readonly<Record<string, PaneSideDockEntry>>; releaseRestored(owner: string): void };
   dirtyFileKeys: ReadonlySet<string>;
   editorSaveHandles: MutableRefObject<Map<string, EditorSaveHandle>>;
   handleFileDirty(key: string, dirty: boolean): void;
@@ -140,7 +147,27 @@ export function usePaneTabClose({
     }
   };
 
-  const closeTabNow = (leafId: string, tab: WorkspaceTab) => {
+  /** Single tab: a closed view gives way to the pane's conversation, the session last in front before any other, or to
+   *  a new task; never to another view, which nothing on screen would tell from the closed one. Undefined: the closed
+   *  view was the pane's only tab. */
+  const conversationAfterView = (leaf: PaneWorkspace['leaves'][number]): WorkspaceTab | undefined => {
+    if (leaf.tabs.length === 1) return undefined;
+    const current = navigationKey(selectionRef.current);
+    const selection =
+      leaf.tabs.find((entry) => entry.kind === 'session' && navigationKey(entry) === current) ??
+      leaf.tabs.findLast((entry) => entry.kind === 'session') ??
+      leaf.tabs.findLast((entry) => entry.kind === 'new') ??
+      newDraftSelection();
+    return { key: navigationKey(selection), title: '', selection };
+  };
+
+  const closeTabNow = (leafId: string, tab: WorkspaceTab, replace?: OpenInPlace) => {
+    if (replace) {
+      replace();
+      const shown = paneWorkspace.now().leaves.find((entry) => entry.id === leafId);
+      if (shown && shown.activeKey !== tab.key) releaseClosedTab(leafId, tab);
+      return;
+    }
     const { leaves, focusedLeafId } = paneWorkspace.now();
     const leaf = leaves.find((entry) => entry.id === leafId);
     if (!leaf) return;
@@ -148,6 +175,15 @@ export function usePaneTabClose({
     if (!wasActive) {
       releaseClosedTab(leafId, tab);
       return;
+    }
+    if (getSessionTabMode() === 'single' && isSingleTabView(tab.selection.kind)) {
+      const conversation = conversationAfterView(leaf);
+      if (conversation) {
+        releaseClosedTab(leafId, tab);
+        paneWorkspace.activateTab(leafId, conversation.key);
+        navigateTab(conversation);
+        return;
+      }
     }
     const fallback = fallbackTabAfterClose(leaves, leaf, tab);
     const closingSession = isConversationKind(tab.selection.kind);
@@ -173,97 +209,116 @@ export function usePaneTabClose({
     }
   };
 
-  /** The dirty side-dock files closing the tab would drop: its pane's whole
-   *  dock when the pane closes with it, else what the tab's session owns there. */
-  const dirtySideFilesOf = (leafId: string, tab: WorkspaceTab): PaneSideDockFile[] => {
-    const { leaves } = paneWorkspace.now();
-    const leaf = leaves.find((entry) => entry.id === leafId);
-    if (!leaf) return [];
-    const paneCloses = leaves.length > 1 && leaf.tabs.length === 1;
-    if (!paneCloses && tabOpenInOtherLeaf(leaves, leafId, tab.key)) return [];
-    const paneSessions = Object.fromEntries(
-      leaves.map((entry) => [entry.id, entry.tabs.map((selection) => paneDockOwnerOf(selection))])
-    );
-    const tabbedElsewhere = (owner: string) =>
-      paneDockHandoverTarget(paneSideDocks.docks, paneSessions, owner, leafId) !== '';
-    return dirtySideFilesClosedWith(
-      paneSideDocks.docks[leafId],
-      paneDockOwnerOf(tab.selection),
-      paneCloses,
-      tabbedElsewhere,
-      (fileKey) => dirtyFileKeys.has(sideFileTabDirtyKey(fileKey))
+  const askUnsaved = (files: readonly UnsavedFile[], proceed: () => void) => {
+    setUnsavedCloseError('');
+    setPendingUnsavedCloses((queue) =>
+      queue.some((entry) => entry.files[0].key === files[0].key) ? queue : [...queue, { files, proceed }]
     );
   };
 
-  /** Confirms each dirty side file in turn, then closes the tab. */
-  const closeTabAfterSideFiles = (leafId: string, tab: WorkspaceTab, files: readonly PaneSideDockFile[]) => {
-    const [file, ...rest] = files;
-    if (!file) {
-      closeTabNow(leafId, tab);
-      return;
+  /** Runs `run`, whose pane commands are `change`, after one save question about every unsaved file whose place goes
+   *  with it: `main`, and the side files no tab leads to once `closed` (`paneDockOwnerOf`) are gone. */
+  const changePanes = useStableEvent(
+    (
+      change: () => void,
+      run: () => void = change,
+      closed: readonly string[] = [],
+      main?: UnsavedFile,
+      settled: readonly string[] = []
+    ) => {
+      const isUnsaved = (key: string) => dirtyFileKeys.has(key) && !settled.includes(key);
+      const files = unsavedWithoutPlace(
+        paneSideDocks.docks,
+        paneDockOwners(paneWorkspace.after(change)),
+        closed,
+        (fileKey) => isUnsaved(sideFileTabDirtyKey(fileKey))
+      ).map((file) => ({ key: sideFileDirtyKey(file), title: baseName(file.rel) }));
+      if (main && isUnsaved(main.key)) files.unshift(main);
+      if (!files.length) run();
+      else
+        askUnsaved(files, () => changePanes(change, run, closed, main, [...settled, ...files.map((file) => file.key)]));
     }
-    const key = sideFileDirtyKey(file);
-    confirmSideFileExit(key, file, () => {
-      handleFileDirty(key, false);
-      closeTabAfterSideFiles(leafId, tab, rest);
-    });
-  };
+  );
 
-  const closeTab = (leafId: string, tab: WorkspaceTab) => {
+  const closeTab = (leafId: string, tab: WorkspaceTab, replace?: OpenInPlace) => {
     const shared = tabOpenInOtherLeaf(paneWorkspace.now().leaves, leafId, tab.key);
-    if (!shared && tab.selection.kind === 'file' && dirtyFileKeys.has(tab.key)) {
-      setUnsavedCloseError('');
-      setPendingUnsavedCloses((queue) =>
-        queue.some((entry) => entry.tab.key === tab.key) ? queue : [...queue, { leafId, tab }]
-      );
+    changePanes(
+      () => {
+        if (replace) paneWorkspace.promoteInLeaf(leafId, newDraftSelection(), tab.key);
+        else paneWorkspace.closeTab(leafId, tab.key);
+      },
+      () => closeTabNow(leafId, tab, replace),
+      [paneDockOwnerOf(tab.selection)],
+      tab.selection.kind === 'file' && !shared ? tab : undefined
+    );
+  };
+
+  /** Archives or deletes sessions (`run`): their tabs close with them. */
+  const closeSessions = (sessionIds: readonly string[], run: () => void) =>
+    changePanes(
+      () => {
+        for (const id of sessionIds) paneWorkspace.closeTabByKey(navigationKey({ kind: 'session', id }));
+      },
+      () => {
+        for (const id of sessionIds) paneSideDocks.releaseRestored(id);
+        run();
+      },
+      sessionIds
+    );
+
+  /** Opens a conversation (`key`; '' for a new task) in the focused pane. Single tab: the view in front there, which
+   *  nothing would lead back to, closes with it, after the save question where it applies. */
+  const openOverShownView = (key: string, open: OpenInPlace) => {
+    const { leaves, focusedLeafId } = paneWorkspace.now();
+    const leaf = leaves.find((entry) => entry.id === focusedLeafId);
+    const shown = leaf ? paneActiveSelection(leaf) : null;
+    const inPlace =
+      getSessionTabMode() === 'single' &&
+      shown &&
+      isSingleTabView(shown.kind) &&
+      !tabOpenInOtherLeaf(leaves, focusedLeafId, key);
+    if (!inPlace) {
+      open();
       return;
     }
-    closeTabAfterSideFiles(leafId, tab, dirtySideFilesOf(leafId, tab));
+    const title = shown.kind === 'file' ? baseName(shown.rel) : '';
+    closeTab(focusedLeafId, { key: navigationKey(shown), title, selection: shown }, open);
+  };
+
+  /** The files of the question in front are saved or discarded: its action goes on. */
+  const settlePending = ({ files, proceed }: PendingUnsavedClose) => {
+    setPendingUnsavedCloses((queue) => queue.slice(1));
+    setUnsavedCloseError('');
+    for (const file of files) handleFileDirty(file.key, false);
+    proceed();
   };
 
   const saveAndClosePendingTab = async () => {
     const pending = pendingUnsavedClose;
     if (!pending || unsavedCloseBusy) return;
-    const handle = editorSaveHandles.current.get(pending.tab.key);
-    if (!handle) {
+    const handles = pending.files.flatMap((file) => editorSaveHandles.current.get(file.key) ?? []);
+    if (handles.length < pending.files.length) {
       setUnsavedCloseError(t('The editor is unavailable. Return to the file and try again.'));
       return;
     }
     setUnsavedCloseBusy(true);
     setUnsavedCloseError('');
-    const saved = await handle.save();
+    let saved = true;
+    for (const handle of handles) saved = (await handle.save()) && saved;
     setUnsavedCloseBusy(false);
-    if (!saved) {
-      setUnsavedCloseError(t('The file could not be saved. Resolve the editor error and try again.'));
-      return;
-    }
-    setPendingUnsavedCloses((queue) => queue.slice(1));
-    if (pending.proceed) pending.proceed();
-    else closeTabAfterSideFiles(pending.leafId, pending.tab, dirtySideFilesOf(pending.leafId, pending.tab));
+    if (saved) settlePending(pending);
+    else setUnsavedCloseError(t('The file could not be saved. Resolve the editor error and try again.'));
   };
 
-  /** The same Save / Discard / Cancel dialog for a side-dock file; `proceed`
-   *  runs once its edits are saved or discarded. */
-  const confirmSideFileExit = (key: string, target: { project: string; rel: string }, proceed: () => void) => {
-    const tab: WorkspaceTab = {
-      key,
-      title: target.rel.split('/').at(-1) || target.rel,
-      selection: { kind: 'file', project: target.project, rel: target.rel },
-    };
-    setUnsavedCloseError('');
-    setPendingUnsavedCloses((queue) =>
-      queue.some((entry) => entry.tab.key === key) ? queue : [...queue, { leafId: '', tab, proceed }]
-    );
-  };
+  /** The same question for a side-dock file; `proceed` runs once its edits are saved or discarded. */
+  const confirmSideFileExit = (key: string, target: { project: string; rel: string }, proceed: () => void) =>
+    askUnsaved([{ key, title: baseName(target.rel) }], proceed);
 
   const discardAndClosePendingTab = async () => {
     const pending = pendingUnsavedClose;
     if (!pending || unsavedCloseBusy) return;
-    await editorSaveHandles.current.get(pending.tab.key)?.discard();
-    setPendingUnsavedCloses((queue) => queue.slice(1));
-    setUnsavedCloseError('');
-    if (pending.proceed) pending.proceed();
-    else closeTabAfterSideFiles(pending.leafId, pending.tab, dirtySideFilesOf(pending.leafId, pending.tab));
+    for (const file of pending.files) await editorSaveHandles.current.get(file.key)?.discard();
+    settlePending(pending);
   };
 
   const cancelPendingTabClose = () => {
@@ -274,9 +329,12 @@ export function usePaneTabClose({
 
   return {
     cancelPendingTabClose,
+    changePanes,
+    closeSessions,
     closeTab,
     confirmSideFileExit,
     discardAndClosePendingTab,
+    openOverShownView,
     pendingUnsavedClose,
     saveAndClosePendingTab,
     unsavedCloseBusy,

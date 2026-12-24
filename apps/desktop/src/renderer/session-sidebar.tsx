@@ -125,6 +125,9 @@ function busyPromptOptions(prompt: BusyPrompt) {
   };
 }
 
+/** Runs `run`, which archives or deletes the sessions, once their unsaved files are saved or discarded. */
+type CloseSessions = (sessionIds: readonly string[], run: () => void) => void;
+
 /** Archive and delete, guarded: a busy session asks first (the prompt state),
  *  a deleted bot's archived chat restores or goes for good with its bot. */
 function useBusyGuardedActions({
@@ -134,6 +137,7 @@ function useBusyGuardedActions({
   editor,
   onArchiveSession,
   onDeleteSession,
+  onCloseSessions,
 }: {
   sessions: readonly DesktopSessionSummary[];
   workingSessionIds: ReadonlySet<string> | undefined;
@@ -141,6 +145,7 @@ function useBusyGuardedActions({
   editor: ReturnType<typeof useSessionEditor>;
   onArchiveSession(sessionId: string, archived: boolean): Promise<void>;
   onDeleteSession(sessionId: string): Promise<void>;
+  onCloseSessions: CloseSessions;
 }) {
   // Busy = the same signals the row status shows: a running turn, a turn
   // waiting on the user, or a session waiting on background work.
@@ -158,6 +163,9 @@ function useBusyGuardedActions({
     const first = sessions.find((session) => session.id === busyIds[0]);
     setBusyPrompt({ kind, count: busyIds.length, name: first ? sessionLabel(first) : '', run: confirmedRun });
   });
+  const guardClosing = useStableEvent<Parameters<BusyGuard>, void>((kind, ids, run) =>
+    guardBusy(kind, ids, () => onCloseSessions(ids, run))
+  );
   const archiveSession = useStableEvent((sessionId: string, archived: boolean) => {
     // Restoring a deleted bot's archived chat restores the bot; the host
     // brings its chat back out of 보관됨.
@@ -165,9 +173,17 @@ function useBusyGuardedActions({
     if (row?.agentDeleted === true && row.agentHome) {
       return restoreAgent({}, row.agentHome, sessionLabel(row)).then(() => undefined);
     }
-    if (!archived || !isBusy(sessionId)) return onArchiveSession(sessionId, archived);
-    guardBusy('archive', [sessionId], () => void onArchiveSession(sessionId, true).catch(() => {}));
+    if (!archived) return onArchiveSession(sessionId, false);
+    guardClosing('archive', [sessionId], () => void onArchiveSession(sessionId, true).catch(() => {}));
     return Promise.resolve();
+  });
+  /** Settled at once while the save question holds the deletion back. */
+  const deleteSession = useStableEvent((sessionId: string) => {
+    let done = Promise.resolve();
+    onCloseSessions([sessionId], () => {
+      done = onDeleteSession(sessionId).catch(() => {});
+    });
+    return done;
   });
   // Idle: arm the row's inline confirm. Busy: the dialog is the confirmation.
   const requestDelete = useStableEvent((sessionId: string) => {
@@ -179,7 +195,7 @@ function useBusyGuardedActions({
         danger: true,
         confirmLabel: t('Delete'),
       }).then((approved) => {
-        if (approved) return onDeleteSession(sessionId).catch(() => {});
+        if (approved) return deleteSession(sessionId);
       });
       return;
     }
@@ -187,10 +203,10 @@ function useBusyGuardedActions({
       'delete',
       [sessionId],
       () => editor.setConfirmingSessionId(sessionId),
-      () => void onDeleteSession(sessionId).catch(() => {})
+      () => void deleteSession(sessionId)
     );
   });
-  return { busyPrompt, setBusyPrompt, guardBusy, archiveSession, requestDelete };
+  return { busyPrompt, setBusyPrompt, guardClosing, archiveSession, deleteSession, requestDelete };
 }
 
 const NO_PROJECTS: readonly DesktopProjectSummary[] = [];
@@ -952,6 +968,7 @@ interface SessionSidebarProps {
   /** Favorite: the row is pinned to the Favorites section above Recent. */
   onFavoriteSession(sessionId: string, favorite: boolean): Promise<void>;
   onDeleteSession(sessionId: string): Promise<void>;
+  onCloseSessions?: CloseSessions;
 }
 
 export const SessionSidebar = React.memo(function SessionSidebar({
@@ -982,6 +999,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   onArchiveSession,
   onFavoriteSession,
   onDeleteSession,
+  onCloseSessions = (_sessionIds, run) => run(),
 }: SessionSidebarProps) {
   // Each rail destination owns its own sidebar shell. Auxiliary destinations
   // must not build duplicate session lists; once a shell has actually shown
@@ -1002,14 +1020,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const sessions = scrollHold.hold('sessions', liveSessions);
   const editor = useSessionEditor(sessions, onRenameSession);
   const attentionIndex = useSessionAttentionIndex();
-  const { busyPrompt, setBusyPrompt, guardBusy, archiveSession, requestDelete } = useBusyGuardedActions({
-    sessions,
-    workingSessionIds,
-    attentionIndex,
-    editor,
-    onArchiveSession,
-    onDeleteSession,
-  });
+  const { busyPrompt, setBusyPrompt, guardClosing, archiveSession, deleteSession, requestDelete } =
+    useBusyGuardedActions({
+      sessions,
+      workingSessionIds,
+      attentionIndex,
+      editor,
+      onArchiveSession,
+      onDeleteSession,
+      onCloseSessions,
+    });
   const [panelActionSlot, setPanelActionSlot] = useState<HTMLDivElement | null>(null);
   const { sidebarWidth, resizeStart, updateSidebarWidth, finishSidebarResize } = useSidebarWidth();
   const { showAgents, updateShowAgents } = useSidebarSessionFilter();
@@ -1122,7 +1142,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     [needsRows, workingRows, liveRows, statusPlacement]
   );
   const [archivedRowLimit, setArchivedRowLimit] = useState(RECENT_SESSION_INITIAL_ROWS);
-  const bulk = useBulkArchiveActions(archivedRows, onArchiveSession, archiveSession, onDeleteSession, guardBusy);
+  const bulk = useBulkArchiveActions(archivedRows, onArchiveSession, archiveSession, onDeleteSession, guardClosing);
   const { visibleRecentRows, revealMoreRecentRows } = useRecentRowLimit(recentRows, selection);
   const sessionReorder = useSessionRowReorder({
     favoriteRows,
@@ -1224,7 +1244,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     sessionReorder,
     requestPrefetch,
     onResumeSession,
-    onDeleteSession,
+    onDeleteSession: deleteSession,
     requestDelete,
     onArchiveSession: archiveSession,
     onFavoriteSession,

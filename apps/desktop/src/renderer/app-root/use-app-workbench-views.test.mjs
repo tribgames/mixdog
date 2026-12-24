@@ -129,7 +129,7 @@ test('opening a bot from the Sessions drawer on the phone keeps Sessions, closes
     {
       selectWorkbenchSideView: (viewId) => calls.push(['select', viewId]),
       closeSidebarForNavigation: () => calls.push(['closeDrawer']),
-      dockOpenAgentSession: (...args) => calls.push(['openChat', ...args]),
+      openSessionInPlace: (...args) => calls.push(['openChat', ...args]),
     },
     IPHONE_UA
   );
@@ -139,7 +139,7 @@ test('opening a bot from the Sessions drawer on the phone keeps Sessions, closes
   const sidebar = mounted.views.renderWorkbenchSideView('left', 'sessions', true);
   sidebar.props.onOpenAgent('bot-home-1', 'Mixy');
 
-  assert.deepEqual(calls, [['closeDrawer'], ['openChat', 'bot-home-1', 'Mixy', 'bot-home-1']]);
+  assert.deepEqual(calls, [['closeDrawer'], ['openChat', 'bot-home-1', false, 'Mixy']]);
   await mounted.unmount();
 });
 

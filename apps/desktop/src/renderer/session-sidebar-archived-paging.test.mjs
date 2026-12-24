@@ -115,6 +115,24 @@ test('delete-all-archived deletes every archived session only after confirmation
   }
 });
 
+test('deleting every archived session asks the save question once, for all of them', async () => {
+  const { sessions, deleted, render, click, close } = await mountArchived();
+  const held = [];
+  try {
+    await render({ onCloseSessions: (ids, run) => held.push([ids, run]) });
+    await click('.sidebar-archived .row-overflow-trigger');
+    await click('[data-action-id="delete-all-archived"]');
+    await click('[data-action-id="confirm-delete-all-archived"]');
+    assert.equal(held.length, 1);
+    assert.deepEqual(new Set(held[0][0]), new Set(sessions.map(({ id }) => id)));
+    assert.equal(deleted.length, 0);
+    await act(async () => held[0][1]());
+    assert.equal(deleted.length, sessions.length);
+  } finally {
+    await close();
+  }
+});
+
 test('the fully revealed archived list is windowed with spacers past the viewport', async () => {
   const { sessions, rows, page, close } = await mountArchived();
   try {
