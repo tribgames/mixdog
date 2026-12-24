@@ -270,6 +270,11 @@ impl CompactPolicy {
         legacy.min(raw_trigger - 1).max(1)
     }
 
+    /// What a summary written ahead is timed and sized by.
+    pub(crate) fn prep_limits(&self) -> crate::compact::prep::PrepLimits {
+        crate::compact::prep::PrepLimits { trigger_tokens: self.trigger_tokens, budget_tokens: self.target_budget(), token_calibration: self.token_calibration }
+    }
+
     /// Provider-visible estimate: request/schema reserve included, operator
     /// headroom not.
     fn estimate_with_reserve(&self, message_tokens: u64) -> u64 {
@@ -565,7 +570,7 @@ impl Run {
         // The wait on a held summary still being written is the compaction's own time: it shows as compacting.
         self.emit(RunEvent::Stage(Stage::Compacting));
         // A held summary replaces a proactive pass's own; an overflow or media pass must drop what it names now.
-        let prepared = if reactive || media_pressure { None } else { self.take_prepared(compactor.as_ref(), budget).await? };
+        let prepared = if reactive || media_pressure { None } else { self.take_prepared(compactor.as_ref(), &policy).await? };
         let result = self
             .run_compaction(
                 compactor.clone(),
@@ -647,7 +652,7 @@ impl Run {
         let counts_against_guard = self.ordinary_pressure_over_trigger(ordinary_pressure, trigger, &session);
         // A summary held while the cache expired needs no cache: it is swapped in as this compaction.
         self.emit(RunEvent::Stage(Stage::Compacting));
-        let prepared = self.take_prepared(compactor.as_ref(), budget).await?;
+        let prepared = self.take_prepared(compactor.as_ref(), &policy).await?;
         match self
             .run_compaction(
                 compactor,
@@ -904,8 +909,7 @@ impl Run {
             provider: &provider,
             model: &self.model,
             prompt_tokens: prompt,
-            trigger_tokens: policy.trigger_tokens,
-            budget_tokens: budget,
+            limits: policy.prep_limits(),
             agent_owner: settings.agent_owner,
             can_prepare: &can_prepare,
             tail_tokens: &tail_tokens,
@@ -940,7 +944,7 @@ impl Run {
     }
 
     /// The session's held summary for this request, waiting for one still being written; `None` when none fits it.
-    async fn take_prepared(&mut self, compactor: &dyn Compactor, budget: u64) -> Result<Option<crate::compact::prep::PreparedSummary>, AgentError> {
+    async fn take_prepared(&mut self, compactor: &dyn Compactor, policy: &CompactPolicy) -> Result<Option<crate::compact::prep::PreparedSummary>, AgentError> {
         let Some(prep) = compactor.summary_prep() else { return Ok(None) };
         if !self.precompute_on(&prep) {
             return Ok(None);
@@ -952,7 +956,7 @@ impl Run {
             messages: &self.messages,
             provider: &provider,
             model: &self.model,
-            budget_tokens: budget,
+            limits: policy.prep_limits(),
             tail_tokens: &tail_tokens,
         };
         let taken = or_cancelled(&self.cancel, prep.take(&point)).await.ok_or(AgentError::Aborted)?;
