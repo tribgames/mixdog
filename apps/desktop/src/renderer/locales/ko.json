@@ -5446,6 +5446,7 @@
   "Reset to defaults": "기본값으로",
   "Reset UI Size": "UI 크기 초기화",
   "Reset zoom": "확대/축소 초기화",
+  "resets {{time}}": "{{time}} 초기화",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "{{time}} 초기화. 다른 모델로 이어가면 이 대화를 그대로 이어서 진행합니다.",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "{{time}}에 초기화됩니다. 바로 계속하려면 다른 계정이나 프로바이더로 전환해 주세요.",
   "resets in {{time}}": "{{time}} 뒤 초기화",

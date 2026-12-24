@@ -253,11 +253,16 @@ function LimitFace({
     amount: face.amount && <UsageAmountPart key="amount" percent={limit.percent} form={face.amount} />,
     reset: face.reset && reset && <ResetPart key="reset" text={reset} form={face.reset} />,
   };
+  const words = [`${usageWindowWords(limit.name)} ${usedWords(limit.percent)}`];
   const { time } = usageResetSchedule(reset ? limit.resetAt : null);
-  const words = `${usageWindowWords(limit.name)} ${usedWords(limit.percent)}`;
+  if (time) {
+    // The words change with the shown text alone: beside a clock time, a countdown would stand still till midnight.
+    const at = face.reset === 'clock';
+    words.push(`(${at ? t('resets {{time}}', { time: reset }) : t('resets in {{time}}', { time })})`);
+  }
   return (
     <span className="usage-face-limit" data-most={most || undefined}>
-      <span className="sr-only">{time ? `${words} (${t('resets in {{time}}', { time })})` : words}</span>
+      <span className="sr-only">{words.join(' ')}</span>
       <span className="usage-face-parts" aria-hidden="true">
         {face.order.map((part) => parts[part])}
       </span>

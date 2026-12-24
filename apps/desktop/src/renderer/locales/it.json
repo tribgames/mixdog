@@ -5589,6 +5589,7 @@
   "Reset to defaults": "Ripristina predefiniti",
   "Reset UI Size": "Ripristina dimensione interfaccia",
   "Reset zoom": "Reimposta zoom",
+  "resets {{time}}": "si azzera: {{time}}",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "Si azzera alle {{time}}. Continuando con un altro modello, questa conversazione prosegue così com’è.",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "Si reimposta alle {{time}}. Cambia account o provider per continuare subito.",
   "resets in {{time}}": "si azzera tra {{time}}",

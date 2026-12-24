@@ -337,6 +337,13 @@ async fn the_row_the_roster_makes_takes_no_reading_of_an_earlier_sign_in() {
     assert!(pool.implicit_usage.is_none());
 }
 
+#[test]
+fn a_roster_window_names_the_models_it_meters_unless_it_meters_them_all() {
+    let stored = json!({ "windows": [{ "label": "7D", "usedPct": 40 }, { "label": "7D Opus", "usedPct": 95 }], "checkedAt": 1 });
+    let shown = super::admin::shown_usage(&serde_json::from_value(stored).unwrap());
+    assert_eq!((shown["windows"][0]["models"].clone(), shown["windows"][1]["models"].clone()), (Value::Null, json!(["opus"])));
+}
+
 #[tokio::test]
 async fn a_reading_without_a_roster_of_another_sign_in_lists_no_windows() {
     let rig = measured_without_a_roster().await;

@@ -1,11 +1,12 @@
 // The provider accounts behind "Expand all accounts": one `getProviderAccounts`
 // roster per provider — the same read Settings › Providers renders its account
 // usage from — shared by the sidebar usage panel and the pinned rail.
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect } from 'react';
 import { parseQuotaLimitScope, type QuotaLimitScope } from './quota-continue';
 import { record } from './record-utils';
 import { invokeOrHeld } from './section-capabilities';
 import { getUsageDashboardSnapshot, subscribeUsageDashboardCache, type UsageApi } from './usage-dashboard-store';
+import { useStoreWhile } from './use-store-while';
 
 export const PROVIDER_ACCOUNTS_CHANGED = 'mixdog:provider-accounts-changed';
 
@@ -205,7 +206,7 @@ export function useUsageAccountPools(
   providers: readonly string[],
   enabled: boolean
 ): ReadonlyMap<string, UsageAccountPool> {
-  const current = useSyncExternalStore(subscribe, () => pools);
+  const current = useStoreWhile(enabled, subscribe, () => pools);
   const key = providers.filter(supportsProviderAccounts).join('|');
   useEffect(() => {
     const wanted = key ? key.split('|') : [];
@@ -213,6 +214,16 @@ export function useUsageAccountPools(
     return watchProviders(api, wanted);
   }, [api, enabled, key]);
   return enabled ? current : EMPTY;
+}
+
+/** The account roster of `provider` ('' for none) as last read; followed and reread only while `active`. */
+export function useUsageAccountPool(
+  api: UsageApi | undefined,
+  provider: string,
+  active: boolean
+): UsageAccountPool | undefined {
+  useUsageAccountPools(api, [provider], active && provider !== '');
+  return pools.get(provider);
 }
 
 /** Providers listing every account: only a roster of two or more expands. */

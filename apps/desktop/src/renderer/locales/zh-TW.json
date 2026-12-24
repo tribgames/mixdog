@@ -5446,6 +5446,7 @@
   "Reset to defaults": "還原預設值",
   "Reset UI Size": "重設介面大小",
   "Reset zoom": "重設縮放",
+  "resets {{time}}": "{{time}} 重設",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "將於 {{time}} 重設。改用其他模型繼續，會保留目前對話內容。",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "將於 {{time}} 重設。如需立即繼續，請切換帳戶或提供者。",
   "resets in {{time}}": "{{time}} 後重設",

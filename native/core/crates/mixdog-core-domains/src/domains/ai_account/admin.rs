@@ -11,10 +11,12 @@ use mixdog_ai::accounts::AccountError;
 use mixdog_ai::accounts::AccountStore;
 use mixdog_ai::accounts::MAX_ACCOUNTS;
 use mixdog_ai::accounts::Policy;
+use mixdog_ai::accounts::Usage;
 use mixdog_ai::accounts::new_account_id;
 use mixdog_ai::accounts::policy::Limit;
 use mixdog_ai::accounts::policy::account_blocked_until;
 use mixdog_ai::accounts::policy::account_limit;
+use mixdog_ai::accounts::policy::window_models;
 use mixdog_ai::oauth::CredentialIo;
 use mixdog_ai::providers::google::auth::vertex::parse_service_account;
 use mixdog_ai::registry::keys::SecretVault;
@@ -235,6 +237,15 @@ async fn antigravity_plan(usage: &OAuthUsage, account_id: &str, auth: &Value) ->
     (!plan.is_empty()).then_some(plan)
 }
 
+/// An account's stored reading as surfaces show it: each window names the models it meters, as the dashboard's do.
+pub(super) fn shown_usage(usage: &Usage) -> Value {
+    let mut shown = usage.clone();
+    for window in &mut shown.windows {
+        (window.models, window.except) = window_models(window);
+    }
+    serde_json::to_value(shown).unwrap_or(Value::Null)
+}
+
 /// One roster row of `listProviderAccounts`.
 async fn account_row(oauth: &Arc<dyn OAuthProvider>, usage: &OAuthUsage, row: &Account, now: i64, use_credits: bool) -> Value {
     let auth = oauth.describe(&row.id).await;
@@ -258,7 +269,7 @@ async fn account_row(oauth: &Arc<dyn OAuthProvider>, usage: &OAuthUsage, row: &A
     {
         out.insert("plan".into(), json!(plan));
     }
-    out.insert("usage".into(), row.usage.as_ref().map_or(Value::Null, |u| serde_json::to_value(u).unwrap_or(Value::Null)));
+    out.insert("usage".into(), row.usage.as_ref().map_or(Value::Null, shown_usage));
     out.insert("blockedUntil".into(), account_blocked_until(row, "").filter(|t| *t != 0).map_or(Value::Null, |t| json!(t)));
     out.insert("limit".into(), limit);
     out.insert("usageCap".into(), row.usage_cap.map_or(Value::Null, |cap| json!(cap)));
