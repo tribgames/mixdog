@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use mixdog_agent::cancel::Cancel;
 use mixdog_agent::compact::blob_reads::BlobReads;
 use mixdog_agent::compact::estimate::MessageMeter;
-use mixdog_agent::compact::prep::SwapPoint;
+use mixdog_agent::compact::prep::{PrepLimits, SwapPoint};
 use mixdog_agent::compact::pressure::{
     Archived, CommitInput, CompactionPlan, Route, StatusInput, SummaryFacts, TRANSCRIPT_MOVED_ERROR, TranscriptSigner, UsageSnapshotArgs, commit_compaction,
     compaction_plan, failed_compaction, invalidate_provider_context_baseline, provider_token_ratio, record_context_usage_snapshot, usage_totals,
@@ -495,8 +495,7 @@ async fn take_prepared(
         messages,
         provider: &provider,
         model: &model,
-        trigger_tokens: plan.trigger_tokens as u64,
-        budget_tokens: plan.budget as u64,
+        limits: PrepLimits { trigger_tokens: plan.trigger_tokens as u64, budget_tokens: plan.budget as u64, token_calibration: plan.token_calibration },
         tail_tokens: &tail_tokens,
     };
     tokio::select! {
