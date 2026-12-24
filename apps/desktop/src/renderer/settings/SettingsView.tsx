@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  TextCursorInput,
   Users,
   Wrench,
   X,
@@ -104,6 +105,7 @@ const CATEGORY_ICONS = {
   shortcuts: Keyboard,
   about: Heart,
   display: Palette,
+  composer: TextCursorInput,
   work: Hammer,
   worktrees: FolderGit2,
 } satisfies Record<SettingsCategory, typeof Settings>;
@@ -249,13 +251,14 @@ export const SettingsView = memo(function SettingsView({
   const phone = useMobileRemoteSurface();
   const hidden = (value: SettingsCategory) =>
     (serverWindow && (value === 'connection' || value === 'auth' || value === 'notifications')) ||
-    (phone && value === 'shortcuts') ||
+    (phone && (value === 'shortcuts' || value === 'composer')) ||
     // 인증 관리 manages this PC's own browser vault; a remote surface has no
     // access to it, so the page shows only on the PC's own window.
     (remoteSettings && value === 'auth');
   const visibleCategories = settingsCategoriesForSurface(remoteSettings, hostOpenAccess).filter(
     (item) => !hidden(item.value)
   );
+  const deviceCategories = DEVICE_SETTINGS_CATEGORIES.filter((item) => !hidden(item.value));
   const surfaceCategory = (next: SettingsCategory): SettingsCategory => {
     const resolved = settingsCategoryForSurface(next, remoteSettings, hostOpenAccess);
     return hidden(resolved) ? 'general' : resolved;
@@ -293,7 +296,7 @@ export const SettingsView = memo(function SettingsView({
   );
   // A failed provider check links to the System page's Network proxy group.
   useEffect(() => onOpenNetworkProxyRequest(() => openCategory('system')), [openCategory]);
-  const deviceCategory = category === 'display' || category === 'skin';
+  const deviceCategory = deviceCategories.some((item) => item.value === category);
   useEffect(() => {
     if (!open) return;
     prefetchHarnessTools(api);
@@ -494,7 +497,7 @@ export const SettingsView = memo(function SettingsView({
                   <Smartphone aria-hidden="true" size={14} />
                   <span>{t('This device')}</span>
                 </div>
-                {DEVICE_SETTINGS_CATEGORIES.map(railButton)}
+                {deviceCategories.map(railButton)}
               </div>
             )}
             <div className="mixdog-settings__rail-group" data-settings-group="pc">
@@ -521,8 +524,8 @@ export const SettingsView = memo(function SettingsView({
                 {listView
                   ? t('Settings')
                   : t(
-                      [...visibleCategories, ...DEVICE_SETTINGS_CATEGORIES].find((item) => item.value === category)
-                        ?.label || 'Settings'
+                      [...visibleCategories, ...deviceCategories].find((item) => item.value === category)?.label ||
+                        'Settings'
                     )}
               </h1>
               {remoteSettings && !listView && (

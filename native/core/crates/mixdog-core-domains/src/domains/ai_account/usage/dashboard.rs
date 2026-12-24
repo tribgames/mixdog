@@ -6,6 +6,8 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use mixdog_ai::accounts::AccountStore;
+use mixdog_ai::accounts::Window;
+use mixdog_ai::accounts::policy::window_models;
 use mixdog_js::JsRegex;
 use mixdog_js::locale_compare;
 use serde_json::Map;
@@ -100,6 +102,10 @@ pub fn normalise_windows(value: Option<&Value>, source: &str) -> Vec<Value> {
     window_entries(value).into_iter().filter(|(_, entry)| entry.is_object()).map(|(key, entry)| normalise_window(&key, entry, source)).collect()
 }
 
+fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
+    value?.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
 fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
     let limit_usd = amount(entry, &["limitUsd", "limit_usd", "budgetUsd", "budget_usd"], "limit_usd_cents");
     let used_usd = amount(entry, &["usedUsd", "used_usd", "spendUsd", "spend_usd", "costUsd", "cost_usd"], "used_usd_cents");
@@ -124,9 +130,16 @@ fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
         s if !s.is_empty() => s,
         _ => source.to_owned(),
     };
+    let scoped = Window { label, models: string_list(entry.get("models")), except: string_list(entry.get("except")), ..Window::default() };
     let mut out = Map::new();
-    out.insert("label".into(), json!(label));
+    out.insert("label".into(), json!(scoped.label));
     out.insert("source".into(), json!(source_text));
+    let (models, except) = window_models(&scoped);
+    for (name, list) in [("models", models), ("except", except)] {
+        if let Some(list) = list {
+            out.insert(name.into(), json!(list));
+        }
+    }
     // The models a window meters, shown beside its label: the label alone keys its history.
     let group = clean(entry.get("group"));
     if !group.is_empty() {

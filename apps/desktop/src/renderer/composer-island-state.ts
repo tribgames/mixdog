@@ -1,4 +1,13 @@
-import { createContext, createElement, type Dispatch, type SetStateAction, useContext, useState } from 'react';
+import {
+  createContext,
+  createElement,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+  useContext,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 
 /** The island's expandable tabs. Only one is open at a time; the files
  *  segment opens the pane's side dock instead, and is a tab only where the
@@ -24,7 +33,31 @@ export const ComposerIslandContext = createContext<{
   /** The pill advance (width plus separator margin) a late-reading segment
    *  last had, one per form of the fit; empty when none is known. */
   reserveOf(kind: IslandReservedSegment): readonly number[];
+  /** Where a tab is drawn on a PC, wherever in the composer its segment stands. The phone's opens in the pill, beside its
+   *  segment (undefined). */
+  tabHost?: HTMLElement;
 } | null>(null);
+
+/** True around a segment that stands in another zone of the composer: it stays while the island shows something else. */
+export const OutsideIslandContext = createContext(false);
+
+/** A segment's tab, where the island draws it. */
+export function IslandTab({ children }: { children: ReactNode }): ReactNode {
+  const host = useContext(ComposerIslandContext)?.tabHost;
+  return host ? createPortal(children, host) : children;
+}
+
+/** Whether a press belongs to the open tab: one in the island, or on the segment that opened it, which closes it by
+ *  itself, wherever that one stands. */
+export function pressInIsland(target: EventTarget | null, island: Element | null | undefined): boolean {
+  if (!(target instanceof Node)) return false;
+  if (island?.contains(target)) return true;
+  const element = target.nodeType === Node.ELEMENT_NODE ? (target as Element) : target.parentElement;
+  const segment = element?.closest('.composer-zone :is(.composer-island-seg, .session-goal-trigger)');
+  return Boolean(
+    segment && (segment.matches('[aria-expanded="true"]') || segment.querySelector('[aria-expanded="true"]'))
+  );
+}
 
 /** Segments whose presence waits on a read (the session's branch menu, its
  *  changes, the repository status) after the island mounts. */
@@ -78,10 +111,12 @@ export function subscribePetIslandReserve(listener: () => void): () => void {
   return () => petReserveListeners.delete(listener);
 }
 
-/** Whether a segment's button and its open tab are drawn: an approval or a notice hides both, any open tab the button. */
+/** Whether a segment's button and its open tab are drawn: an approval or a notice hides both, any open tab the button;
+ *  outside the island the button stays. */
 export function useIslandSegmentShown(open: boolean): { button: boolean; tab: boolean } {
   const mode = useContext(ComposerIslandContext)?.mode ?? (open ? 'panel' : 'pill');
-  return { button: mode === 'pill', tab: open && mode === 'panel' };
+  const outside = useContext(OutsideIslandContext);
+  return { button: outside || mode === 'pill', tab: open && mode === 'panel' };
 }
 
 /** Open state of one island tab. Inside the composer island the island owns

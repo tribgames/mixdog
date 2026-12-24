@@ -1,0 +1,51 @@
+/* The composer's own-standing elements (composer-element-parts.tsx). In the island they are its segments as
+   15-composer.css draws them; anywhere else they take the footer readout's box, type and hover. */
+.composer-element {
+  --composer-element-ink: var(--mx-text-muted);
+}
+.composer-element[data-compact] {
+  gap: 5px;
+  padding-inline: 8px;
+}
+.composer-element:not(.composer-island *) {
+  --composer-element-ink: var(--mx-text-faint);
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--mx-radius-md);
+  color: var(--composer-element-ink);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+}
+.composer-element:not(.composer-island *) :is(.composer-island-seg-count, .composer-island-seg-icon):not([data-tone]) {
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}
+button.composer-element:not(.composer-island *):is(:hover, :focus-visible) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+/* An element that opens nothing answers no pointer. */
+.composer-element:not(button) {
+  cursor: default;
+}
+.composer-element:not(button):hover:not(:disabled) {
+  color: var(--composer-element-ink);
+  background: none;
+}
+/* The running time starts beside its icon; the room it keeps stands after it. */
+.composer-element > .composer-readout-steady {
+  text-align: start;
+}
+.composer-element [data-tone="warning"],
+.composer-element [data-tone="warning"] > .composer-island-seg-count {
+  color: var(--mx-warning);
+}
+.composer-element [data-tone="success"] {
+  color: var(--mx-success);
+}
+.composer-element [data-tone="danger"] {
+  color: var(--mx-danger);
+}

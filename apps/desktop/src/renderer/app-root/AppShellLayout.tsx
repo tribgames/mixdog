@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type React from 'react';
+import { ComposerElementActionsProvider } from '../composer-element-actions';
 import { useRootFlag } from '../expanded-surface-flag';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../../shared/window-layout';
 import { DesktopTitlebar } from '../navigation';
@@ -19,6 +20,7 @@ import { PanelBackdrop, SidebarBackdrop } from './app-backdrops';
 import { AppShellOverlays } from './AppShellOverlays';
 import { AppWorkspaceMain } from './AppWorkspaceMain';
 import { AppSidebarDrawer } from './AppSidebarDrawer';
+import { useComposerElementActionValues } from './use-composer-element-actions';
 import type { useAppWorkbenchViews } from './use-app-workbench-views';
 import type { AppWorkspaceShell } from './use-app-workspace-shell';
 import type { AppNavigationShell } from './use-app-navigation-shell';
@@ -122,6 +124,7 @@ export function AppShellLayout({
     surfaces;
   const { renderWorkbenchSideView, leftViewInputs, renderPaneSideDock, renderPaneProblems, dockSessionIds } = views;
   const arrangement = useArrangement(sideDocks, sideViewDescriptors);
+  const composerElementActions = useComposerElementActionValues(shell, hubs);
   const windowPanelViews = (workbenchSideLayout.layout.panel ?? []).filter((id) => !isConversationView(id));
 
   return (
@@ -159,40 +162,42 @@ export function AppShellLayout({
               />
               <SidebarBackdrop open={sidebarOpen} onClose={() => applySidebarOpen(false)} />
               <main className="main-panel" ref={mainPanelRef}>
-                <AppWorkspaceMain
-                  {...taskLifecycle}
-                  {...sessionTitle}
-                  navigationSelection={navigationSelection}
-                  activeProjectLabel={activeProjectLabel}
-                  invokeResult={invokeResult}
-                  errors={errors}
-                  submit={submit}
-                  applySnapshot={applySnapshot}
-                  composerFocusRequest={composerFocusRequest}
-                  openSidebar={openSidebar}
-                  openSettings={openSettings}
-                  projects={projectCatalog.projects}
-                  newTaskModelSelection={newTaskModelSelection}
-                  newTaskWorkflow={newTaskWorkflow}
-                  newTaskOrchestrationMode={newTaskOrchestrationMode}
-                  stageNewTaskModelSelection={stageNewTaskModelSelection}
-                  rememberSessionRouteForNextTask={rememberSessionRouteForNextTask}
-                  stageNewTaskWorkflow={stageNewTaskWorkflow}
-                  stageNewTaskOrchestrationMode={stageNewTaskOrchestrationMode}
-                  activeProjectPath={activeProjectPath}
-                  openFileTab={openFileTab}
-                  openConversationCommandSurface={openConversationCommandSurface}
-                  paneWorkspace={paneWorkspace}
-                  dockSessionIds={dockSessionIds}
-                  paneStripFor={paneStripFor}
-                  paneConversationSurface={paneConversationSurface}
-                  paneFileEditors={paneFileEditors}
-                  paneUtilityTabs={paneUtilityTabs}
-                  renderPaneSideDock={renderPaneSideDock}
-                  renderPaneProblems={renderPaneProblems}
-                  activatePaneSurface={activatePaneSurface}
-                  openDroppedPaths={openDroppedPaths}
-                />
+                <ComposerElementActionsProvider value={composerElementActions}>
+                  <AppWorkspaceMain
+                    {...taskLifecycle}
+                    {...sessionTitle}
+                    navigationSelection={navigationSelection}
+                    activeProjectLabel={activeProjectLabel}
+                    invokeResult={invokeResult}
+                    errors={errors}
+                    submit={submit}
+                    applySnapshot={applySnapshot}
+                    composerFocusRequest={composerFocusRequest}
+                    openSidebar={openSidebar}
+                    openSettings={openSettings}
+                    projects={projectCatalog.projects}
+                    newTaskModelSelection={newTaskModelSelection}
+                    newTaskWorkflow={newTaskWorkflow}
+                    newTaskOrchestrationMode={newTaskOrchestrationMode}
+                    stageNewTaskModelSelection={stageNewTaskModelSelection}
+                    rememberSessionRouteForNextTask={rememberSessionRouteForNextTask}
+                    stageNewTaskWorkflow={stageNewTaskWorkflow}
+                    stageNewTaskOrchestrationMode={stageNewTaskOrchestrationMode}
+                    activeProjectPath={activeProjectPath}
+                    openFileTab={openFileTab}
+                    openConversationCommandSurface={openConversationCommandSurface}
+                    paneWorkspace={paneWorkspace}
+                    dockSessionIds={dockSessionIds}
+                    paneStripFor={paneStripFor}
+                    paneConversationSurface={paneConversationSurface}
+                    paneFileEditors={paneFileEditors}
+                    paneUtilityTabs={paneUtilityTabs}
+                    renderPaneSideDock={renderPaneSideDock}
+                    renderPaneProblems={renderPaneProblems}
+                    activatePaneSurface={activatePaneSurface}
+                    openDroppedPaths={openDroppedPaths}
+                  />
+                </ComposerElementActionsProvider>
               </main>
               <SessionBrowserParkingHost controller={sessionPaneSurfaces.browserSurfaces} />
               <SessionTerminalParkingHost controller={sessionPaneSurfaces.terminalSurfaces} />

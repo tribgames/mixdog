@@ -225,6 +225,47 @@ test('a section hidden in the panel stays hidden outside it, but for the pickers
   assert.deepEqual([view.outside(), view.line()], [SECTIONS, ['model', 'usage', 'context']], 'without the panel');
 });
 
+test('with "Hide the island while the side panel is open" off, the island beside the panel is whole and the line stays as beside it', async (t) => {
+  const view = await mountPane(t);
+  const { getComposerLayout, setComposerLayout } = await import('./composer-layout.ts');
+  const layout = getComposerLayout();
+  await act(async () => setComposerLayout({ ...layout, hideIslandBesidePanel: false }));
+  await view.panel(true);
+  const island = SECTIONS.filter((id) => id !== 'context');
+  assert.deepEqual([view.inPanel(), view.outside(), view.line()], [SECTIONS, island, []]);
+  await act(async () => setComposerLayout(layout));
+  await view.panel(true);
+  assert.deepEqual([view.inPanel(), view.outside(), view.line()], [SECTIONS, [], []], 'on again');
+});
+
+test('with Info hidden, the model and the route of a hidden island are picked under the composer', async (t) => {
+  const view = await mountPane(t);
+  await view.publish({ workflow: { id: 'default', name: 'Default' }, orchestrationMode: 'swarm' });
+  const { getComposerLayout, setComposerLayout } = await import('./composer-layout.ts');
+  const layout = getComposerLayout();
+  const places = { ...layout.places, 'below-left': [], 'below-right': [] };
+  const pickers = () => [
+    ...view.document.querySelectorAll('.composer-model-line :is(.composer-route-label, .model-trigger)'),
+  ];
+  await view.toggle('info');
+  for (const island of [
+    { 'island-mid': [['goal', 'route', 'model']] },
+    { 'island-start': [['route']], 'island-mid': [['goal']], 'island-end': [['model']] },
+    { 'island-end': [['model']], 'below-right': [['route']] },
+  ]) {
+    await act(async () => setComposerLayout({ ...layout, places: { ...places, 'island-mid': [], ...island } }));
+    await view.panel(true);
+    const shown = pickers();
+    assert.equal(shown.length, 2, JSON.stringify(island));
+    assert.ok(shown[0].matches('.composer-route-label'));
+  }
+  await view.toggle('info');
+  assert.deepEqual(pickers(), [], 'the panel has them');
+  await view.panel(false);
+  assert.equal(view.document.querySelectorAll('.composer-island .model-trigger').length, 1, 'the island is back');
+  await act(async () => setComposerLayout(layout));
+});
+
 test('a hidden goal shows in the island until it is finished, and is resumed or dismissed there', async (t) => {
   const view = await mountPane(t);
   await view.toggle('goal');

@@ -28,10 +28,13 @@ function api() {
   };
 }
 
-async function renderSettings(t, { remote, ssh = false, initialSection = null }) {
+const PHONE = { userAgent: 'Mozilla/5.0 (Linux; Android 16) Mobile', platform: 'Linux', maxTouchPoints: 5 };
+
+async function renderSettings(t, { remote, phone = false, ssh = false, initialSection = null }) {
   const { root, document, window } = installTestDom(t, {
     rootId: 'root',
     expose: ['HTMLElement', 'Node', 'Element', 'KeyboardEvent', 'MutationObserver'],
+    globals: phone ? { navigator: PHONE } : {},
   });
   if (remote) {
     window.mixdogRemoteServer = 'relay';
@@ -56,15 +59,15 @@ const railLabels = (document) =>
     button.getAttribute('aria-label')
   );
 
-test('remote settings: This device group holds Display and Theme, the PC group holds the rest, pages carry a where badge', async (t) => {
+test('remote settings: This device group holds Theme, Display and Composer, the PC group holds the rest, pages carry a where badge', async (t) => {
   const document = await renderSettings(t, { remote: true });
   const groups = [...document.querySelectorAll('.mixdog-settings__rail-group')];
   assert.equal(groups.length, 2);
   assert.match(groups[0].querySelector('.mixdog-settings__rail-group-label').textContent, /This device/);
   assert.deepEqual(
     [...groups[0].querySelectorAll('button')].map((button) => button.getAttribute('aria-label')),
-    // Theme, skin, fonts and color themes are stored per device (localStorage).
-    ['Theme', 'Display']
+    // Theme, skin, fonts, color themes and the composer's layout are stored per device (localStorage).
+    ['Theme', 'Display', 'Composer']
   );
   assert.match(groups[1].querySelector('.mixdog-settings__rail-group-label').textContent, /Home PC/);
   assert.ok(railLabels(document).includes('General'));
@@ -114,14 +117,10 @@ test('main PC settings: one nav in five headed sections, no badge, display setti
   }
   assert.deepEqual(
     [...document.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent),
-    ['Language and time', 'Windows and panels', 'Composer', 'Tool activity']
+    ['Language and time', 'Windows and panels', 'Tool activity']
   );
-  assert.ok(document.body.textContent.includes('Composer style'), 'Composer style');
+  assert.equal(document.body.textContent.includes('Composer style'), false, 'the composer has a page of its own');
   assert.equal(document.body.textContent.includes('Confirm question answers'), false, 'Display no longer holds it');
-  assert.ok(
-    document.body.textContent.includes('Choose how many controls appear in the composer.'),
-    'the composer style shows its description'
-  );
   const { setToolActivityExpansion, storedToolActivityExpansion } = await import('../tool-activity-expansion.ts');
   const previousExpansion = storedToolActivityExpansion();
   try {
@@ -134,6 +133,24 @@ test('main PC settings: one nav in five headed sections, no badge, display setti
   } finally {
     await act(async () => setToolActivityExpansion(previousExpansion));
   }
+});
+
+test('the PC arranges its composer on a page of its own; a phone keeps the composer styles on Display', async (t) => {
+  const open = (document, page) =>
+    act(async () => document.querySelector(`.mixdog-settings__rail-group button[aria-label="${page}"]`).click());
+  await t.test('PC', async (t) => {
+    const document = await renderSettings(t, { remote: false });
+    await open(document, 'Composer');
+    assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Composer');
+    assert.ok(document.querySelector('.composer-studio'));
+  });
+  await t.test('phone', async (t) => {
+    const document = await renderSettings(t, { remote: true, phone: true });
+    assert.equal(railLabels(document).includes('Composer'), false);
+    await open(document, 'Display');
+    assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Display');
+    assert.ok(document.body.textContent.includes('Composer style'));
+  });
 });
 
 test('SSH settings hide Notifications and redirect a direct request to General', async (t) => {

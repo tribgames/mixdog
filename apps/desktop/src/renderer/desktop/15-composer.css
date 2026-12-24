@@ -208,7 +208,7 @@
 }
 /* Nothing to carry: the island vanishes; its slot follows after the grace
    (ComposerIsland; same content test as ISLAND_CONTENT there). */
-.composer-island:not(
+.composer-island:not([data-zone]):not(
   :has(
     .composer-island-seg,
     .session-goal-island,
@@ -256,7 +256,7 @@
   display: none;
 }
 .composer-island-seg,
-.composer-island .session-goal-trigger {
+:is(.composer-island, .composer-zone) .session-goal-trigger {
   position: relative;
   min-width: 0;
   height: 26px;
@@ -280,8 +280,7 @@
 .composer-island-seg:hover:not(:disabled),
 .composer-island-seg:focus-visible,
 .composer-island-seg[aria-expanded="true"],
-.composer-island .session-goal-trigger:hover,
-.composer-island .session-goal-trigger:focus-visible {
+:is(.composer-island, .composer-zone) .session-goal-trigger:is(:hover, :focus-visible) {
   color: var(--mx-text);
   background: var(--composer-island-wash);
   outline: none;
@@ -291,7 +290,7 @@
 }
 /* An undecided segment's room (IslandSegmentPending): its last advance so the
    arriving segment moves nothing. */
-.composer-island-pill > .composer-island-reserve {
+:is(.composer-island-pill, .composer-item) > .composer-island-reserve {
   flex: none;
   height: 26px;
 }
@@ -311,7 +310,7 @@
   display: block;
 }
 /* The git action ends the pill as a plain segment. */
-.composer-island-pill > .composer-island-seg.composer-island-git {
+:is(.composer-island-pill, .composer-item) > .composer-island-seg.composer-island-git {
   gap: 0;
   padding: 0;
   font-size: var(--mx-font-meta);
@@ -347,12 +346,18 @@
   gap: 6px;
   padding: 0 9px;
 }
-.composer-island:is([data-fit~="git-word"]:where(:not([data-measuring])), [data-measuring~="git-word"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="git-word"]:where(:not([data-measuring])),
+    [data-measuring~="git-word"]
+  )
   .composer-island-git-main
   > span {
   display: none;
 }
-.composer-island:is([data-fit~="git-word"]:where(:not([data-measuring])), [data-measuring~="git-word"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="git-word"]:where(:not([data-measuring])),
+    [data-measuring~="git-word"]
+  )
   .composer-island-git-main {
   padding: 0 8px;
 }
@@ -448,7 +453,8 @@
 }
 /* Only text that can ellipsize gives way on a narrow island: the Goal while
    it still shows its title. Counts never shrink. */
-.composer-island-pill > .composer-island-seg,
+:is(.composer-island-pill, .composer-item) > .composer-island-seg,
+.composer-item > .session-goal-island,
 .composer-island-pill:has(> .composer-island-seg ~ .composer-island-seg) > .session-goal-island {
   flex-shrink: 0;
 }
@@ -536,7 +542,7 @@
 .composer-island-seg > svg {
   flex: none;
 }
-.composer-island-pill > .composer-island-seg.composer-island-seg-shell {
+:is(.composer-island-pill, .composer-item) > .composer-island-seg.composer-island-seg-shell {
   flex-shrink: 1;
 }
 .composer-island-dot-idle {
@@ -565,16 +571,17 @@
   flex: none;
   color: var(--mx-text-muted);
 }
-/* The pill's labels give way one step at a time (useIslandFit): data-fit
+/* The pill's labels give way one step at a time on a phone (useIslandFit): data-fit
    lists the steps taken, in its order (git-word, files-word, files-lines,
    shell-word, agents-word, resume-time, goal-time, branch-cap, branch-glyph,
-   resume-glyph, tight). A fit reads a form under data-measuring instead,
+   resume-glyph, tight). A PC's zones take those up to branch-cap, several at
+   once (15-composer-zones.css). A fit reads a form under data-measuring instead,
    which names that form's steps and lays the pill out at its natural width
    over the form shown. */
 .composer-island[data-measuring] > .composer-island-pill {
   width: max-content;
 }
-.composer-island[data-mode="panel"][data-measuring-rest] > .composer-island-pill {
+.composer-island[data-mode="panel"][data-measuring-rest] > .composer-island-pill:not([data-tab-host]) {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -583,23 +590,35 @@
   pointer-events: none;
   max-width: var(--island-measure-room, 100%);
 }
-.composer-island[data-mode="panel"][data-measuring-rest][data-measuring] > .composer-island-pill {
+.composer-island[data-mode="panel"][data-measuring-rest][data-measuring] > .composer-island-pill:not([data-tab-host]) {
   width: max-content;
   max-width: none;
 }
 /* A count segment whose words gave way: its glyph and bare count, closer. */
-.composer-island:is([data-fit~="agents-word"]:where(:not([data-measuring])), [data-measuring~="agents-word"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="agents-word"]:where(:not([data-measuring])),
+    [data-measuring~="agents-word"]
+  )
   .composer-island-seg-agents,
-.composer-island:is([data-fit~="shell-word"]:where(:not([data-measuring])), [data-measuring~="shell-word"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="shell-word"]:where(:not([data-measuring])),
+    [data-measuring~="shell-word"]
+  )
   .composer-island-seg-shell,
-.composer-island:is([data-fit~="files-word"]:where(:not([data-measuring])), [data-measuring~="files-word"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="files-word"]:where(:not([data-measuring])),
+    [data-measuring~="files-word"]
+  )
   .turn-review-segment {
   --island-seg-word: none;
   --island-seg-count: inline-block;
   gap: 5px;
   padding-inline: 8px;
 }
-.composer-island:is([data-fit~="files-lines"]:where(:not([data-measuring])), [data-measuring~="files-lines"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="files-lines"]:where(:not([data-measuring])),
+    [data-measuring~="files-lines"]
+  )
   .composer-island-seg.turn-review-segment
   .diff-stats {
   display: none;
@@ -608,7 +627,7 @@
    by width: capped, it shows the short name (no branch prefix, no base), so
    long and short names keep one width and may still squeeze to a readable
    width; past that only its glyph stays. */
-.composer-island-pill > .composer-island-seg.composer-island-seg-branch {
+:is(.composer-island-pill, .composer-item) > .composer-island-seg.composer-island-seg-branch {
   flex-shrink: 1;
 }
 .composer-island-seg-prefix {
@@ -622,17 +641,26 @@
   flex: none;
   color: var(--mx-accent);
 }
-.composer-island:is([data-fit~="branch-cap"]:where(:not([data-measuring])), [data-measuring~="branch-cap"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="branch-cap"]:where(:not([data-measuring])),
+    [data-measuring~="branch-cap"]
+  )
   .composer-island-seg-branch {
   gap: 5px;
   padding-inline: 8px;
 }
-.composer-island:is([data-fit~="branch-cap"]:where(:not([data-measuring])), [data-measuring~="branch-cap"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="branch-cap"]:where(:not([data-measuring])),
+    [data-measuring~="branch-cap"]
+  )
   .composer-island-seg-branch
   :is(.composer-island-seg-prefix, .composer-island-seg-sub) {
   display: none;
 }
-.composer-island:is([data-fit~="branch-cap"]:where(:not([data-measuring])), [data-measuring~="branch-cap"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="branch-cap"]:where(:not([data-measuring])),
+    [data-measuring~="branch-cap"]
+  )
   .composer-island-seg-branch
   .composer-island-seg-text {
   max-width: 104px;
@@ -642,16 +670,23 @@
   .composer-island-seg-text {
   display: none;
 }
-/* A waiting quota resume gives way to its time alone, then to its clock. */
+/* A waiting quota resume gives way to its time (on a PC with the word for it),
+   then on a phone to its clock. */
 .composer-island-seg-resume > .composer-island-seg-time {
   display: none;
 }
-.composer-island:is([data-fit~="resume-time"]:where(:not([data-measuring])), [data-measuring~="resume-time"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="resume-time"]:where(:not([data-measuring])),
+    [data-measuring~="resume-time"]
+  )
   .composer-island-seg-resume
   > :is(.composer-island-seg-text, .composer-island-seg-sub) {
   display: none;
 }
-.composer-island:is([data-fit~="resume-time"]:where(:not([data-measuring])), [data-measuring~="resume-time"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="resume-time"]:where(:not([data-measuring])),
+    [data-measuring~="resume-time"]
+  )
   .composer-island-seg-resume
   > .composer-island-seg-time {
   display: inline;
@@ -1288,7 +1323,7 @@ ul.composer-island-jobs > .composer-island-row {
 .composer-island-output-jump[hidden] {
   display: none;
 }
-.composer-island-pill > .composer-island-seg.composer-island-seg-shell[data-finished="true"] {
+:is(.composer-island-pill, .composer-item) > .composer-island-seg.composer-island-seg-shell[data-finished="true"] {
   color: var(--mx-text-muted);
 }
 /* Agents (AgentGroupList, AgentIslandRow), built as the session panel's
@@ -2504,14 +2539,6 @@ html:not([data-mixdog-mobile-tabs])
   margin-top: 4px;
   padding: 0 8px;
 }
-/* Pre-chat: project / workflow / branch pickers at the line's left end. */
-.composer-model-line > .composer-model-line-context {
-  display: flex;
-  align-items: center;
-  flex: 0 1 auto;
-  min-width: 0;
-  gap: 2px;
-}
 .composer-model-line-controls {
   display: flex;
   align-items: center;
@@ -2542,14 +2569,14 @@ html:not([data-mixdog-mobile-tabs])
   max-width: 100%;
 }
 /* The readout is muted text (no hover card) that opens the Usage view on
-   click. It never shrinks: the component measures the line and drops parts
-   (cache hit, then the token total, then the whole readout) to fit; the
-   ellipsis only catches a measuring miss. The agents panel's usage footer is
-   the same readout (FittedReadout), not clickable. */
+   click. It never shrinks: the phone's component measures the line and drops
+   parts (cache hit, then the token total, then the whole readout) to fit, a
+   PC's zone folds; the ellipsis only catches a measuring miss. The agents
+   panel's usage footer is the same readout (FittedReadout), not clickable. */
 :is(.composer-model-line, .composer-island-panel-foot, .session-rail-ft) > .composer-usage-readout[hidden] {
   display: none;
 }
-:is(.composer-model-line, .composer-island-panel-foot, .session-rail-ft) > .composer-usage-readout {
+:is(.composer-model-line, .composer-item, .composer-island-panel-foot, .session-rail-ft) > .composer-usage-readout {
   display: flex;
   align-items: center;
   gap: var(--readout-gap, 8px); /* ITEM_GAP in composer-usage-readout.tsx, or FittedReadout's own gap */
@@ -2618,15 +2645,12 @@ html:not([data-mixdog-mobile-tabs])
   background: var(--mx-danger);
 }
 /* Hover answers like the model trigger beside it: a wash and the text colour. */
-.composer-model-line > .composer-usage-readout:hover,
-.composer-model-line > .composer-usage-readout:focus-visible {
+:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }
-/* Composer style "detail": a muted icon + "workflow · mode" left of the model
-   trigger, a hairline between (under the card: at the line's right end, no
-   hairline). No box; hover answers like the readout. The workflow name and the
-   effort label are never dropped: a line too narrow for them is the card. */
+/* The route: a muted icon + "workflow · mode". No box; hover answers like the
+   readout. */
 .composer-route-label {
   display: inline-flex;
   align-items: center;
@@ -2658,15 +2682,18 @@ html:not([data-mixdog-mobile-tabs])
 .composer-route-label > svg {
   flex: none;
 }
+/* A new task's picks it, in the ink and with the chevron of the pickers beside it. */
+.composer-route-label[data-picker] {
+  color: var(--mx-text);
+}
+.composer-route-label[data-picker] > svg:first-child {
+  color: var(--mx-icon-muted);
+}
+.composer-route-label[data-picker] > :last-child {
+  margin-left: -6px;
+}
 .composer-route-label-workflow {
   color: var(--mx-text-soft);
-}
-.composer-route-divider {
-  flex: none;
-  width: 1px;
-  height: 14px;
-  margin: 0 2px;
-  background: var(--mx-border);
 }
 /* Under the card: "basic" centres the readout, "detail" puts the readout at
    the left and the route label at the right end. */
@@ -2676,8 +2703,8 @@ html:not([data-mixdog-mobile-tabs])
 .composer-model-line[data-card] > .composer-route-label {
   margin-left: auto;
 }
-/* The card (Composer.tsx `card`: a phone, or a PC bar too narrow for its
-   items): the typing band, then the + and the model with its
+/* The card (Composer.tsx `card`: a phone, or a PC whose layout puts something
+   inside the field): the typing band, then the + and the model with its
    gauge at the left, the mic and send at the right. 88 in all: a 44 band whose
    24 line sits centred over the 44 control row, its text on the same edge as
    the transcript and the + glyph below it. */
@@ -2772,14 +2799,14 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 /* Ring height = the model label's em box: the 20-unit viewBox draws an 18.5-unit outer diameter at stroke 2.5,
    so a 15px box lands the ring at ~14px — the label's --mx-font-ui — on the
    same 28px center line the trigger's 20px text line sits on. */
-.composer-model-aside .session-context-indicator svg {
+.composer-model-aside .session-context-indicator:where(:not([data-face])) svg {
   width: 15px;
   height: 15px;
 }
-.composer-model-aside .session-context-indicator circle {
+.composer-model-aside .session-context-indicator:where(:not([data-face])) circle {
   stroke-width: 2.5;
 }
-/* An empty ring says nothing: the gauge appears once there is a reading. */
+/* An empty ring says nothing: the phone's gauge appears once there is a reading. */
 .composer-model-aside .session-context-indicator[data-active="false"] {
   display: none;
 }

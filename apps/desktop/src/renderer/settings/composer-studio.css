@@ -1,0 +1,675 @@
+/* Settings → Composer. The preview is the composer's own markup, drawn by 15-composer.css and 15-composer-zones.css and
+   folded by composer-zone-fit.ts; here is only what a page needs to show it and to take hold of it. */
+.composer-studio {
+  --studio-frame: inset 0 0 0 0.5px var(--mx-border), var(--mx-raised);
+  --studio-place: color-mix(in srgb, var(--mx-accent) 8%, transparent);
+  --studio-place-ring: 0 0 0 1px color-mix(in srgb, var(--mx-accent) 32%, transparent);
+  --studio-target: color-mix(in srgb, var(--mx-accent) 16%, transparent);
+  --studio-target-ring: 0 0 0 1.5px var(--mx-accent), 0 0 28px color-mix(in srgb, var(--mx-accent) 28%, transparent);
+  --studio-slot: color-mix(in srgb, var(--mx-accent) 24%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.composer-studio .settings-group-body:has(> .composer-studio-board) {
+  padding: 0;
+  overflow: clip;
+  background: var(--mx-sheet-surface, var(--mx-workspace-sheet));
+}
+.composer-studio-board {
+  user-select: none;
+}
+.composer-studio-board[data-lifting],
+.composer-studio-board[data-lifting] * {
+  cursor: grabbing;
+}
+.composer-studio-board > .settings-error {
+  margin: 0;
+  padding: 0 20px 16px;
+}
+
+/* ── The stage: the composer, in front of a sample conversation. ── */
+.composer-studio-stage {
+  position: relative;
+  height: 218px;
+  overflow: hidden;
+}
+.composer-studio-stage > .skin-seg {
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  left: 12px;
+}
+.composer-studio-stage > .skin-seg > button {
+  min-height: 26px;
+  padding: 0 11px;
+  font-size: var(--mx-font-meta);
+}
+.composer-studio-talk {
+  padding: 14px 28px 0;
+  mask-image: linear-gradient(transparent, #000 90%);
+}
+.composer-studio-talk[data-hidden] {
+  visibility: hidden;
+}
+.composer-studio-talk > i {
+  display: block;
+  width: 260px;
+  max-width: 60%;
+  height: 11px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mx-text) 8%, transparent);
+}
+.composer-studio-talk > i:first-child {
+  width: 130px;
+  height: 22px;
+  margin: 0 0 2px auto;
+  border-radius: 12px;
+}
+.composer-studio-talk > i:nth-child(3) {
+  width: 220px;
+  margin-top: 20px;
+}
+.composer-studio .composer-studio-dock.composer-region.composer-region {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  width: var(--studio-width);
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  zoom: var(--studio-zoom);
+  transform: translateX(-50%);
+}
+
+/* ── The places. ── */
+.composer-studio-island {
+  height: var(--island-pill-height);
+  margin-bottom: var(--island-stage-gap);
+}
+/* An empty island still has places to drop on. */
+.composer-studio-island > .composer-island[data-bare] {
+  visibility: visible;
+}
+.composer-studio-dock [data-zone="composer"] > .composer-place {
+  height: 28px;
+  border-radius: var(--mx-radius-pill);
+}
+.composer-studio-dock form.composer:not([data-card]) .composer-place {
+  margin-block: var(--mx-chat-bar-inset);
+}
+/* Nothing is typed here: a bar of one row is all places. */
+.composer-studio-dock form.composer:not([data-card]) > .composer-input-row {
+  flex: 0 0 0;
+}
+.composer-studio-dock .composer-model-line {
+  border-radius: var(--mx-radius-sheet);
+}
+.composer-studio-board:not([data-lifting]) .composer-model-line[data-gone] {
+  height: 0;
+  min-height: 0;
+  margin-top: 0;
+}
+
+/* ── What is held shows every place it can go to. ── */
+.composer-studio-board[data-lifting] .composer-studio-island .composer-island-pill {
+  column-gap: 8px;
+}
+.composer-studio-board[data-lifting] .composer-studio-island .composer-place {
+  gap: 18px;
+}
+.composer-studio-board[data-lifting] .composer-studio-island .composer-island .composer-island-capsule {
+  flex: none;
+}
+/* An empty side takes what the capsules leave it. */
+.composer-studio-board[data-lifting] .composer-studio-island .composer-place:empty {
+  width: 100%;
+  max-width: min(56px, var(--studio-width) * 0.1);
+  height: var(--island-pill-height);
+  border-radius: 18px;
+}
+.composer-studio-board[data-lifting] .composer-studio-island .composer-place[data-place="island-mid"] {
+  min-width: max-content;
+}
+.composer-studio-board[data-lifting] .composer-studio-island .composer-place[data-place="island-mid"]:empty {
+  width: min(56px, var(--studio-width) * 0.1);
+}
+.composer-studio-board[data-lifting] .composer-studio-island .composer-place[data-place="island-end"] {
+  justify-self: end;
+}
+.composer-studio-board[data-lifting] .composer-zone > .composer-place {
+  display: flex;
+}
+.composer-studio-board[data-lifting] [data-zone="composer"] > .composer-place {
+  min-width: min(150px, var(--studio-width) * 0.22);
+}
+.composer-studio-board[data-lifting] [data-place="composer-right"] {
+  justify-content: flex-end;
+}
+.composer-studio-board :is(.composer-place, .composer-island-capsule, .composer-model-line) {
+  transition:
+    background-color 0.18s,
+    box-shadow 0.18s;
+}
+.composer-studio-board[data-lifting]
+  :is(
+    .composer-studio-island .composer-place:empty,
+    .composer-studio-island .composer-island .composer-island-capsule,
+    [data-zone="composer"] > .composer-place,
+    .composer-model-line
+  ) {
+  background: var(--studio-place);
+  box-shadow: var(--studio-place-ring);
+}
+.composer-studio-board[data-lifting] .composer-studio-island .composer-island .composer-island-capsule:has([data-held]),
+.composer-studio-board[data-over^="below"] .composer-studio-dock .composer-model-line,
+.composer-studio-board[data-over="composer-left"] .composer-studio-dock [data-place="composer-left"],
+.composer-studio-board[data-over="composer-right"] .composer-studio-dock [data-place="composer-right"] {
+  background: var(--studio-target);
+  box-shadow: var(--studio-target-ring);
+}
+
+/* ── An element in its place: its control as the composer draws it, under a button of the page's. ── */
+.composer-studio-item {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--mx-radius-pill);
+}
+.composer-zone .composer-studio-item {
+  border-radius: var(--mx-radius-md);
+}
+.composer-studio-drawn {
+  display: contents;
+}
+/* What the zone's fit hides takes its handles along; a separator that parts nothing stays to be moved, faint. */
+.composer-studio-item:has(.composer-item[data-folded], .composer-separator[data-idle]):not(
+  [data-faint],
+  [data-held],
+  [data-measuring] *
+) {
+  display: none;
+}
+.composer-studio-dock .composer-studio-item:is([data-faint], [data-held]) .composer-separator {
+  display: block;
+}
+.composer-studio-item[data-faint] .composer-separator {
+  opacity: 0.4;
+}
+.composer-studio-face {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  cursor: inherit;
+}
+.composer-studio-face:is(:hover, :focus-visible) {
+  background: var(--mx-hover);
+  outline: 0;
+}
+.composer-studio-face:focus-visible {
+  box-shadow: 0 0 0 2px var(--mx-focus);
+}
+/* A line and a dot are thin: there is more to press. */
+.composer-studio-item[data-separator] > .composer-studio-face {
+  inset: -6px -4px;
+}
+.composer-studio-item[data-picked] {
+  background: color-mix(in srgb, var(--mx-accent) 14%, transparent);
+  box-shadow: 0 0 0 1.5px var(--mx-accent);
+}
+.composer-studio-item[data-picked] > .composer-studio-face {
+  background: none;
+}
+/* The one being set shows whole, whatever its zone gives up (composer-usage-face.css), and is measured so. */
+.composer-studio-item[data-picked] :is(.usage-face-limit, .usage-part) {
+  display: inline-flex !important;
+}
+.composer-studio-item[data-picked] .usage-part[data-part="name"] {
+  display: inline-block !important;
+}
+.composer-studio-item[data-picked] .usage-face-divider {
+  display: block !important;
+}
+.composer-studio-item[data-held] {
+  background: var(--studio-slot);
+}
+.composer-studio-item[data-held] > * {
+  visibility: hidden;
+}
+.composer-studio-item[data-separator][data-held] {
+  width: 22px;
+  height: 26px;
+}
+
+/* Out with it: shown under the pointer. */
+.composer-studio-off {
+  position: absolute;
+  z-index: 1;
+  top: -8px;
+  right: -6px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--mx-workspace-sheet);
+  background: var(--mx-text);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 40%);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+}
+.composer-studio-item[data-separator] > .composer-studio-off {
+  top: -10px;
+  right: -8px;
+}
+.composer-studio-item:hover > .composer-studio-off {
+  opacity: 1;
+  transform: none;
+}
+.composer-studio-board[data-lifting] .composer-studio-off {
+  display: none;
+}
+
+/* The composer's right edge. */
+.composer-studio-handle {
+  position: absolute;
+  right: -17px;
+  bottom: 40px;
+  width: 16px;
+  height: 42px;
+  outline: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.composer-studio-handle::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 6px;
+  width: 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--mx-text) 24%, transparent);
+  transition: background-color 0.15s;
+}
+.composer-studio-handle:is(:hover, :focus-visible, [data-dragging])::before {
+  background: var(--mx-accent);
+}
+
+/* ── Under the stage: the tray, the order of hiding, or an element's settings. ── */
+.composer-studio :is(.composer-studio-tray, .composer-studio-hiding, .composer-studio-faces) {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.composer-studio-tray {
+  display: grid;
+  gap: 10px;
+  padding: 18px 6px 20px 16px;
+}
+.composer-studio-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px 8px;
+  zoom: var(--studio-zoom);
+}
+/* One element as a capsule of its own: the island's look at the preview's scale, in the tray, in the order of hiding
+   and in the hand alike. More can be pressed than is drawn. */
+.composer-studio-chip {
+  --island-pill-height: 34px;
+  --lift-radius: var(--mx-radius-pill);
+  flex: none;
+  padding: 0;
+  border: 0;
+  font-family: inherit;
+  overflow: visible;
+  transition:
+    background-color 0.15s,
+    box-shadow 0.18s,
+    translate 0.18s;
+}
+.composer-studio-chip::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.composer-studio-chip .composer-island-seg {
+  background: none;
+  cursor: inherit;
+}
+/* The island shows with segments in it only; a chip shows whatever it holds. */
+.composer-studio-chip.composer-studio-chip.composer-island[data-mode="pill"] {
+  visibility: visible;
+}
+.composer-studio-chip .composer-separator {
+  display: block;
+}
+.composer-studio-chip .composer-separator[data-kind="line"] {
+  background: var(--mx-border-strong);
+}
+.composer-studio-chip [data-tone="warning"] {
+  color: var(--mx-warning);
+}
+.composer-studio-chip [data-tone="success"] {
+  color: var(--mx-success);
+}
+.composer-studio-chip:is(:hover, :focus-visible) {
+  background: var(--mx-bg-layer-1);
+  box-shadow:
+    var(--studio-frame),
+    0 8px 18px rgb(0 0 0 / 22%);
+  translate: 0 -2px;
+}
+.composer-studio-chip:is(:hover, :focus-visible) .composer-island-seg {
+  color: var(--mx-text);
+}
+.composer-studio-chip:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 1px;
+}
+.composer-studio-chip[data-held] {
+  background: color-mix(in srgb, var(--mx-text) 3%, transparent);
+  box-shadow: none;
+  translate: none;
+}
+.composer-studio-chip[data-held] > * {
+  visibility: hidden;
+}
+.composer-studio-chip[data-hidden]:not([data-held]) {
+  opacity: 0.4;
+}
+
+.composer-studio-hiding {
+  padding: 10px 20px;
+}
+.composer-studio :is(.composer-studio-hiding, .composer-studio-faces) h3 {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-semibold);
+}
+.composer-studio-hiding > h3 {
+  line-height: 34px;
+}
+.composer-studio-zone {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  padding: 10px 0;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.composer-studio-zone > b {
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-medium);
+  line-height: calc(34px * var(--studio-zoom));
+}
+.composer-studio-none {
+  color: var(--mx-text-muted);
+  font-size: calc(var(--mx-font-meta) / var(--studio-zoom));
+  line-height: 34px;
+}
+
+/* ── An element's settings: a line for each part. ── */
+.composer-studio-faces {
+  padding: 8px 20px;
+}
+.composer-studio-faces > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+}
+.composer-studio-back {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--mx-text-soft);
+  background: var(--mx-island-frame);
+  box-shadow: var(--studio-frame);
+}
+.composer-studio-back:is(:hover, :focus-visible) {
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+}
+.composer-studio-back:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 1px;
+}
+.composer-studio-faces .skin-seg {
+  margin-left: auto;
+}
+.composer-studio-faces .skin-seg > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: var(--mx-font-meta);
+}
+.composer-studio-faces .skin-seg > button[aria-pressed="false"]:not(:hover) > svg {
+  opacity: 0.6;
+}
+.composer-studio-part {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 44px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.composer-studio-part-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: none;
+  font: inherit;
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-medium);
+  text-align: left;
+  white-space: nowrap;
+}
+span.composer-studio-part-name {
+  padding-left: 22px;
+}
+.composer-studio-part-name > svg {
+  flex: none;
+  color: var(--mx-text-muted);
+  opacity: 0.5;
+}
+.composer-studio-part-name:is(:hover, :focus-visible) > svg {
+  color: var(--mx-text);
+  opacity: 1;
+}
+.composer-studio-part-name:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: -2px;
+}
+.composer-studio-select.settings-select.mx-select-root {
+  flex: 0 1 222px;
+  width: 222px;
+  max-width: none;
+}
+.composer-studio-select .mx-select-leading {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+}
+.composer-studio-select .mx-select-trigger {
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A choice is drawn as the part it makes. Its words stand beside the drawing only where that needs telling. */
+.composer-studio-way {
+  display: inline-flex;
+  align-items: center;
+}
+.mx-menu-item > .mx-select-leading:has(> .composer-studio-way [data-part]:not([data-graph])) {
+  flex: 1;
+}
+.mx-menu-item
+  > .mx-select-leading:has(> .composer-studio-way:not([data-plain]) > [data-part]:not([data-graph]))
+  + span {
+  flex: none;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+}
+.mx-menu-item > .mx-select-leading:has(> .composer-studio-way[data-plain]) + span,
+.composer-studio-select
+  .mx-select-leading:has(> .composer-studio-way > [data-part]:not([data-graph]))
+  + .mx-select-value {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  flex: none;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* The box's own rule for its chevron stops at the drawing. */
+.composer-studio-select.mx-select-root .composer-studio-way > [data-part] > svg {
+  width: 15px;
+  height: 15px;
+  color: inherit;
+  transform: none;
+}
+.composer-studio-select.mx-select-root .composer-studio-way > [data-graph="half"] > svg {
+  width: 20px;
+  height: 12px;
+}
+.composer-studio-select.mx-select-root .composer-studio-way > [data-part="reset"] > svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* ── The basic looks. ── */
+.composer-studio .mixdog-settings__row.composer-studio-looks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.composer-studio-looks > [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.composer-studio-looks button {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-lg);
+  color: var(--mx-text-muted);
+  background: none;
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-medium);
+  line-height: var(--mx-line-meta);
+}
+.composer-studio-looks button:is(:hover, [aria-pressed="true"]) {
+  color: var(--mx-text);
+}
+.composer-studio-looks button:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 3px;
+}
+.composer-studio-thumb {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  width: 104px;
+  height: 54px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--mx-sheet-surface, var(--mx-workspace-sheet));
+  box-shadow: inset 0 0 0 1px var(--mx-border-muted);
+  transition: box-shadow 0.15s;
+}
+button:not([aria-pressed="true"]):hover > .composer-studio-thumb {
+  box-shadow: inset 0 0 0 1px var(--mx-border-strong);
+}
+button[aria-pressed="true"] > .composer-studio-thumb {
+  box-shadow: inset 0 0 0 2px var(--mx-accent);
+}
+.composer-studio-thumb i {
+  display: block;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--mx-text) 22%, transparent);
+}
+.composer-studio-thumb > [data-bar] {
+  position: relative;
+  width: 100%;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mx-text) 15%, transparent);
+}
+.composer-studio-thumb[data-look="two"] > [data-bar] {
+  height: 20px;
+}
+.composer-studio-thumb[data-look="two"] > [data-bar]::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  left: 6px;
+  width: 22px;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--mx-text) 22%, transparent);
+}
+.composer-studio-thumb > span {
+  display: flex;
+  gap: 4px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0 3px;
+}
+.composer-studio-thumb > span > i:first-child {
+  margin-right: auto;
+}
+
+/* Where the copy of what is held stands while its card follows the pointer (drag-lift.ts). */
+.composer-studio-stand {
+  position: fixed;
+  z-index: -1;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+}
+.composer-studio-stand > .composer-studio-chip {
+  zoom: var(--studio-zoom);
+}
+/* The card has the size drawn on the page, of which the zoom takes its share again. */
+.composer-studio-stand > .composer-studio-chip.drag-lift-item {
+  width: calc(var(--lift-width) / var(--studio-zoom)) !important;
+  height: calc(var(--lift-height) / var(--studio-zoom)) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-studio *,
+  .composer-studio *::before {
+    transition: none;
+  }
+}

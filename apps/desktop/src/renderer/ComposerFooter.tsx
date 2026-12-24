@@ -1,5 +1,5 @@
 import { memo, useCallback, type ReactNode, type RefObject } from 'react';
-import { ComposerRouteLabel, useComposerStyle, useRouteLabelParts, type RouteLabelParts } from './composer-route-label';
+import { ComposerRouteLabel, useComposerStyle, useRouteLabelParts } from './composer-route-label';
 import { useStableCallback } from './use-stable-callback';
 import type { ComposerProps } from './Composer';
 import { ComposerAddMenu } from './ComposerAddMenu';
@@ -73,87 +73,65 @@ export function useAgentChatRouteApplied(
   return agentMode ? applyAgentRoute : onRoutePreferenceApplied;
 }
 
-/** The model picker and the context gauge beside it. */
-export const ComposerModelControls = memo(function ComposerModelControls({
-  modelAside,
+/** The model picker with the conversation's own wiring. */
+export function ComposerModelPicker({
   agentMode = false,
   transitioning,
   commandBusy,
   paneActive,
   onRoutePreferenceApplied,
-  sheetAlign,
-  routeLabel = null,
   ...modelProps
-}: ComposerModelControlProps & {
-  /** The conversation's workflow and delegation, shown left of the model
-   *  (Display → Show workflow and delegation). */
-  routeLabel?: RouteLabelParts | null;
-}) {
+}: Omit<ComposerModelControlProps, 'modelAside'>) {
   const routeApplied = useAgentChatRouteApplied(onRoutePreferenceApplied, modelProps.sessionId, agentMode);
   return (
+    <ModelSelector
+      {...modelProps}
+      // Model writes are queued by the session API. A preceding write must
+      // not disable the next selection while its acknowledgement travels.
+      modelDisabled={transitioning}
+      answersModelPickerRequests={paneActive}
+      tuningDisabled={commandBusy || transitioning}
+      onRoutePreferenceApplied={routeApplied}
+    />
+  );
+}
+
+/** The phone card's model picker and the context gauge beside it. */
+export const ComposerModelControls = memo(function ComposerModelControls({
+  modelAside,
+  ...pickerProps
+}: ComposerModelControlProps) {
+  return (
     <span className="composer-model-line-controls">
-      {routeLabel && (
-        <>
-          <ComposerRouteLabel parts={routeLabel} />
-          <span className="composer-route-divider" aria-hidden="true" />
-        </>
-      )}
       <ServerAccountBadge />
-      <ModelSelector
-        {...modelProps}
-        sheetAlign={sheetAlign}
-        // Model writes are queued by the session API. A preceding write must
-        // not disable the next selection while its acknowledgement travels.
-        modelDisabled={transitioning}
-        answersModelPickerRequests={paneActive}
-        tuningDisabled={commandBusy || transitioning}
-        onRoutePreferenceApplied={routeApplied}
-      />
+      <ComposerModelPicker {...pickerProps} />
       {modelAside && <span className="composer-model-aside">{modelAside}</span>}
     </span>
   );
 });
 
-/** The slim line UNDER the composer: the usage readout on the left, the model
- *  picker and the context gauge on the right. Under the card (`card`: the
- *  model controls sit in the card's row) the line holds the readout alone,
- *  centred, or in the "detail" style the readout at the left and the route
- *  label at the right end; the "simple" style shows no readout, so its line
- *  holds the model alone, and under the card only the pre-chat `pickers`. */
+/** The slim line under the phone's composer: the usage readout alone, centred, or in the "detail" style the readout at
+ *  the left and the route label at the right end; the "simple" style shows neither, so it has no line. A PC draws its own
+ *  from the user's layout (ComposerZone). */
 export const ComposerModelLine = memo(function ComposerModelLine({
   usageReadout,
-  pickers,
+  sessionChoices,
   room = false,
-  card = false,
-  ...controlProps
-}: ComposerModelControlProps & {
+}: Pick<ComposerModelControlProps, 'sessionChoices'> & {
   usageReadout?: ReactNode;
-  /** Before the first message: the Project / Workflow / Delegation / Branch
-   *  pickers, or the branch a session panel hides, in the readout's place. */
-  pickers?: ReactNode;
-  /** A group room: its members each use their own model, so the line shows
-   *  neither the model picker nor the context gauge. */
+  /** A group room: its line holds the readout and no route. */
   room?: boolean;
-  card?: boolean;
 }) {
   const style = useComposerStyle();
-  const route = useRouteLabelParts(controlProps.sessionChoices);
-  const lead = pickers ?? (style === 'simple' ? null : usageReadout);
-  const readoutLayoutKey = `${card ? style : 'line'}:${route ? 1 : 0}:${room ? 1 : 0}`;
-  if (room) {
-    return lead ? (
-      <div className="composer-model-line">
-        <ReadoutLayoutContext.Provider value={readoutLayoutKey}>{lead}</ReadoutLayoutContext.Provider>
-      </div>
-    ) : null;
-  }
-  if (card && !lead && style === 'simple') return null;
+  const route = useRouteLabelParts(sessionChoices);
+  const lead = style === 'simple' ? null : usageReadout;
+  if (room ? !lead : style === 'simple') return null;
   return (
-    <div className="composer-model-line" data-card={card ? style : undefined}>
-      <ReadoutLayoutContext.Provider value={readoutLayoutKey}>{lead}</ReadoutLayoutContext.Provider>
-      {card && route && <ComposerRouteLabel parts={route} choices={controlProps.sessionChoices} />}
-      {/* At the line's right end the pill grows leftwards: its sheet shares its right edge. */}
-      {!card && <ComposerModelControls {...controlProps} routeLabel={route} sheetAlign="end" />}
+    <div className="composer-model-line" data-card={room ? undefined : style}>
+      <ReadoutLayoutContext.Provider value={`${style}:${route ? 1 : 0}:${room ? 1 : 0}`}>
+        {lead}
+      </ReadoutLayoutContext.Provider>
+      {!room && route && <ComposerRouteLabel parts={route} choices={sessionChoices} />}
     </div>
   );
 });
@@ -201,8 +179,8 @@ export function ComposerFooter({
   /** The draft can be held (not a slash command): the disc offers its menu. */
   menuOffered?: boolean;
   onSendLater?(): void;
-  /** The model picker and gauge the card's bottom row carries right after
-   *  the + (a phone's coding composer); null leaves them on the line below. */
+  /** What the card's bottom row carries right after the +: a phone's model
+   *  picker and gauge, or what a PC's layout puts inside the field. */
   modelControls?: ReactNode;
   /** Agent mode: no model or effort controls (the agent's profile sets them);
    *  the + menu keeps attachments and, in a room, "Call an agent". */

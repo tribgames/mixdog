@@ -13,6 +13,8 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { type ContextFace, DEFAULT_CONTEXT_FACE } from './composer-layout';
+import { ContextFaceView } from './composer-usage-face';
 import { resolveContextDisplayUsage } from './context-usage';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { useHoverPopover } from './hover-popover';
@@ -483,6 +485,39 @@ export function useContextUsage(snapshot: Snapshot) {
   };
 }
 
+/** How the PC composer's context gauge looks; null for the ring every other surface has. */
+export const ContextFaceContext = createContext<ContextFace | null>(null);
+export const isContextRing = (face: ContextFace | null) =>
+  !face || (face.graph === DEFAULT_CONTEXT_FACE.graph && !face.amount && !face.tokens);
+
+/** What the gauge draws: the ring, or the face the user gave it in the PC's composer. */
+export function ContextGauge({
+  face,
+  percent,
+  used,
+  limit,
+}: {
+  face: ContextFace | null;
+  percent: number | null;
+  used: number | null;
+  limit: number;
+}) {
+  if (face && !isContextRing(face)) return <ContextFaceView percent={percent} used={used} limit={limit} face={face} />;
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <circle className="context-usage-track" cx="10" cy="10" r="8" />
+      <circle
+        className="context-usage-value"
+        cx="10"
+        cy="10"
+        r="8"
+        pathLength="100"
+        strokeDasharray={`${percent ?? 0} 100`}
+      />
+    </svg>
+  );
+}
+
 export function ContextUsageIndicator({
   snapshot,
   open: controlledOpen,
@@ -522,9 +557,13 @@ export function ContextUsageIndicator({
   const tone = contextTone(context?.percent);
   const { busy: actionBusy, applies: compactApplies, compact } = useCompactAction(snapshot);
   const cost = Math.max(0, Number(asRecord(snapshot.stats)?.costUsd || 0));
+  const face = useContext(ContextFaceContext);
+  // An element of the composer with nothing to tell is not there (its zone asks for no room for it).
+  if (face && !context) return null;
   return (
     <div
       className="session-context-indicator"
+      data-face={isContextRing(face) ? undefined : ''}
       {...popover.hostProps}
       data-active={context ? 'true' : 'false'}
       {...(tone ? { 'data-tone': tone } : {})}
@@ -538,17 +577,12 @@ export function ContextUsageIndicator({
         aria-describedby={context ? descriptionId : undefined}
         disabled={!context}
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <circle className="context-usage-track" cx="10" cy="10" r="8" />
-          <circle
-            className="context-usage-value"
-            cx="10"
-            cy="10"
-            r="8"
-            pathLength="100"
-            strokeDasharray={`${context?.percent ?? 0} 100`}
-          />
-        </svg>
+        <ContextGauge
+          face={face}
+          percent={context?.percent ?? null}
+          used={context?.used ?? null}
+          limit={context?.limit ?? 0}
+        />
       </button>
       {context && (
         <ContextUsagePopover
@@ -695,7 +729,7 @@ const TOKEN_STEPS = 4;
 
 /** The waits on the person (an approval, a question it asked) the core published for the running turn, which its clock
  *  leaves out: the closed ones, and the one open since `pausedSince`. */
-function personWaitMs(activity: unknown, nowMs: number): number {
+export function personWaitMs(activity: unknown, nowMs: number): number {
   const record = asRecord(activity);
   const closed = Number(record?.pausedMs) || 0;
   const since = Number(record?.pausedSince) || 0;
@@ -1449,14 +1483,19 @@ function compactionDivider(item: TranscriptItem, label: string): ReactNode {
   );
 }
 
+/** A finished turn's own working time, its waits on the person left out (the core's `elapsedMs`), in whole seconds and at
+ *  least one; null when its end names none. */
+export function finishedTurnMs(end: TranscriptItem): number | null {
+  const elapsedMs = Number(end.elapsedMs);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  return Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000;
+}
+
 function completedLabel(item: TranscriptItem, label: string): string {
   if (item.kind !== 'turndone') return translateStatusLabel(label) || label || t('Complete');
-  // The turn's own working time, its waits on the person left out (the core's `elapsedMs`), in whole seconds and at least one.
-  const elapsedMs = Number(item.elapsedMs);
-  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return t('Complete');
-  return t('Worked for {{elapsed}}', {
-    elapsed: formatTurnDuration(Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000),
-  });
+  const elapsedMs = finishedTurnMs(item);
+  if (elapsedMs === null) return t('Complete');
+  return t('Worked for {{elapsed}}', { elapsed: formatTurnDuration(elapsedMs) });
 }
 
 export function CompletionStatus({

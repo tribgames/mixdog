@@ -1149,7 +1149,7 @@ test('the agent-mode room composer: no picker or gauge inside the bar, the reado
   assert.equal(form.querySelector('.route-controls'), null, 'no model control inside the bar');
   // A room's members each use their own model: no picker and no context gauge.
   const line = form.nextElementSibling;
-  assert.equal(line?.className, 'composer-model-line', 'the readout line sits under the bar');
+  assert.ok(line?.classList.contains('composer-model-line'), 'the readout line sits under the bar');
   assert.ok(line.querySelector('#readout'), 'the readout stays');
   assert.equal(line.querySelector('.route-controls, .model-trigger, #gauge, .composer-model-aside'), null);
   assert.ok(form.querySelector('.composer-footer .composer-tool'), 'the room keeps its add menu');
@@ -1371,12 +1371,12 @@ test('the coding composer: model controls on the line under the card, `/` comman
   assert.ok(form.querySelector('.composer-footer .send-button'), 'send stays in the card');
   assert.equal(form.querySelector('.route-controls, #gauge, #readout'), null);
   const line = form.nextElementSibling;
-  assert.equal(line?.className, 'composer-model-line');
+  assert.ok(line?.classList.contains('composer-model-line'));
   // Readout at the left end; picker, then gauge, at the right end.
-  assert.equal(line.firstElementChild.id, 'readout');
-  const controls = line.querySelector('.composer-model-line-controls');
+  assert.ok(line.querySelector('[data-place="below-left"] #readout'));
+  const controls = line.querySelector('[data-place="below-right"]');
   assert.deepEqual(
-    [...controls.children].map((node) => node.className),
+    [...controls.querySelectorAll('.route-controls, .composer-model-aside')].map((node) => node.className),
     ['route-controls', 'composer-model-aside']
   );
   assert.ok(controls.querySelector('#gauge'));

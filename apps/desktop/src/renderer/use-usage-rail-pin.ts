@@ -18,9 +18,11 @@ import {
 } from './usage-pin-entries';
 import { readGlobalCapabilities } from './global-capability-reads';
 import { subscribeSetupChanges } from './setup-change-refresh';
+import { useStoreWhile } from './use-store-while';
 
 const USAGE_RAIL_PIN_KEY = 'mixdog.desktop.usage-rail-pin.v1';
 const USAGE_RAIL_PREFS_KEY = 'mixdog.desktop.usage-rail-prefs.v2';
+const USAGE_RAIL_PREFS_CHANGED = 'mixdog:usage-rail-prefs-changed';
 
 // A stable empty list, so memoized rows do not change identity while unpinned.
 const NO_ENTRIES: ReturnType<typeof usagePinEntries> = [];
@@ -90,9 +92,23 @@ function writeRailRoster(roster: UsagePinRosterEntry[]): void {
 function writeRailPrefs(prefs: RailPrefs): void {
   try {
     window.localStorage.setItem(USAGE_RAIL_PREFS_KEY, JSON.stringify(prefs));
+    window.dispatchEvent(new window.Event(USAGE_RAIL_PREFS_CHANGED));
   } catch {
     /* storage-less host */
   }
+}
+
+function subscribeRailPrefs(listener: () => void): () => void {
+  window.addEventListener(USAGE_RAIL_PREFS_CHANGED, listener);
+  return () => window.removeEventListener(USAGE_RAIL_PREFS_CHANGED, listener);
+}
+
+const hiddenRowsText = () => JSON.stringify(readRailPrefs().hidden);
+
+/** The usage panel's rows the user unchecked (`usageRowKey`), live while `active`, for surfaces outside the rail. */
+export function useHiddenUsageRows(active: boolean): ReadonlySet<string> {
+  const text = useStoreWhile(active, subscribeRailPrefs, hiddenRowsText);
+  return useMemo(() => new Set<string>(JSON.parse(text)), [text]);
 }
 
 type SidebarUsageModule = typeof import('./SidebarUsage');

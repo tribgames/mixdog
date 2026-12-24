@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
-import { useComposerIslandTab } from './composer-island-state';
+import { IslandTab, pressInIsland, useComposerIslandTab } from './composer-island-state';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
@@ -272,8 +272,7 @@ export function TurnReviewFilesMenu({
     // Same dismissal as the island's other tabs: a press outside the island,
     // or Escape.
     const dismiss = (event: PointerEvent) => {
-      const island = panel.current?.closest('.composer-island') ?? panel.current;
-      if (island && event.target instanceof Node && island.contains(event.target)) return;
+      if (pressInIsland(event.target, panel.current?.closest('.composer-island') ?? panel.current)) return;
       if (inSourceMenu(event.target)) return;
       setOpen(false);
     };
@@ -388,76 +387,78 @@ export function TurnReviewFilesMenu({
         {children}
       </button>
       {open && (
-        <section ref={panel} className="composer-island-panel turn-review-files-panel" aria-label={label}>
-          <IslandPanelHead
-            chip={
-              <>
-                <MxIcon name="file-diff" size={14} className="composer-island-seg-icon" aria-hidden="true" />
-                {t('Changes')}
-                {(fileCount ?? files.size) > 0 && (
-                  <span className="composer-island-head-count">{fileCount ?? files.size}</span>
-                )}
-              </>
-            }
-            meta={sourcePicker ? label : undefined}
-            metaClassName="turn-review-files-source"
-            extra={sourcePicker ? <ChangesSourceMenu /> : undefined}
-            onClose={() => close(true)}
-          />
-          <div
-            className="composer-island-pbody turn-review-files-menu"
-            role="menu"
-            aria-label={t('Files menu')}
-            onKeyDown={onKeyDown}
-          >
-            {/* A source picked here with no files keeps the menu, saying so. */}
-            {files.size === 0 && (
-              <p className="turn-review-files-empty mx-empty-state" ref={emptyStateHost}>
-                {ready ? emptyText : ''}
-              </p>
-            )}
-            {/* Every changed file in one scrolling list; a row opens its diff. */}
-            <div ref={list} className="turn-review-files-list">
-              {listNodes}
+        <IslandTab>
+          <section ref={panel} className="composer-island-panel turn-review-files-panel" aria-label={label}>
+            <IslandPanelHead
+              chip={
+                <>
+                  <MxIcon name="file-diff" size={14} className="composer-island-seg-icon" aria-hidden="true" />
+                  {t('Changes')}
+                  {(fileCount ?? files.size) > 0 && (
+                    <span className="composer-island-head-count">{fileCount ?? files.size}</span>
+                  )}
+                </>
+              }
+              meta={sourcePicker ? label : undefined}
+              metaClassName="turn-review-files-source"
+              extra={sourcePicker ? <ChangesSourceMenu /> : undefined}
+              onClose={() => close(true)}
+            />
+            <div
+              className="composer-island-pbody turn-review-files-menu"
+              role="menu"
+              aria-label={t('Files menu')}
+              onKeyDown={onKeyDown}
+            >
+              {/* A source picked here with no files keeps the menu, saying so. */}
+              {files.size === 0 && (
+                <p className="turn-review-files-empty mx-empty-state" ref={emptyStateHost}>
+                  {ready ? emptyText : ''}
+                </p>
+              )}
+              {/* Every changed file in one scrolling list; a row opens its diff. */}
+              <div ref={list} className="turn-review-files-list">
+                {listNodes}
+              </div>
+              {error !== null && <ErrorNotice {...screenNoticeProps(error)} />}
+              <div className="turn-review-files-foot" role="none" hidden={files.size === 0}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="composer-island-button danger"
+                  aria-posinset={entries.length + 1}
+                  aria-setsize={menuSize}
+                  onClick={() => {
+                    // The runtime refuses deletion mid-turn: say so here instead of confirming.
+                    if (busy) {
+                      setError(runningTurnNotice().message);
+                      return;
+                    }
+                    close(false);
+                    setConfirming(true);
+                  }}
+                >
+                  {t('Delete history')}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="composer-island-button"
+                  aria-posinset={entries.length + 2}
+                  aria-setsize={menuSize}
+                  onPointerDown={() => prefetchSessionChanges(sessionId, { paneKey })}
+                  onFocus={() => prefetchSessionChanges(sessionId, { paneKey })}
+                  onClick={() => {
+                    close(false);
+                    onViewChanges();
+                  }}
+                >
+                  {t('Island: View changes')}
+                </button>
+              </div>
             </div>
-            {error !== null && <ErrorNotice {...screenNoticeProps(error)} />}
-            <div className="turn-review-files-foot" role="none" hidden={files.size === 0}>
-              <button
-                type="button"
-                role="menuitem"
-                className="composer-island-button danger"
-                aria-posinset={entries.length + 1}
-                aria-setsize={menuSize}
-                onClick={() => {
-                  // The runtime refuses deletion mid-turn: say so here instead of confirming.
-                  if (busy) {
-                    setError(runningTurnNotice().message);
-                    return;
-                  }
-                  close(false);
-                  setConfirming(true);
-                }}
-              >
-                {t('Delete history')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="composer-island-button"
-                aria-posinset={entries.length + 2}
-                aria-setsize={menuSize}
-                onPointerDown={() => prefetchSessionChanges(sessionId, { paneKey })}
-                onFocus={() => prefetchSessionChanges(sessionId, { paneKey })}
-                onClick={() => {
-                  close(false);
-                  onViewChanges();
-                }}
-              >
-                {t('Island: View changes')}
-              </button>
-            </div>
-          </div>
-        </section>
+          </section>
+        </IslandTab>
       )}
       {confirming && (
         <DeleteHistoryDialog

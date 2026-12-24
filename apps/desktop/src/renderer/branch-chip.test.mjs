@@ -1609,9 +1609,7 @@ test('the New Task context bar orders project → workflow → branch', async (t
     root.render(
       React.createElement(ComposerContextChips, {
         project: React.createElement('div', { className: 'composer-project-context' }),
-        // A single workflow pack renders no pill; the delegation pill shares the workflow chip class.
-        workflow: null,
-        delegation: React.createElement('div', { className: 'composer-route-workflow' }),
+        route: React.createElement('div', { className: 'composer-route-workflow' }),
         branch: React.createElement(BranchChip, {
           sessionId: '',
           draftId: 'd-order',

@@ -1,6 +1,6 @@
 import { memo, type ReactNode, useEffect, useState } from 'react';
 import { t } from './i18n';
-import { IslandSegmentPending, useComposerIslandTab } from './composer-island-state';
+import { IslandSegmentPending, IslandTab, useComposerIslandTab } from './composer-island-state';
 import { ErrorNotice } from './ErrorNotice';
 import { readDiffStyle, TURN_REVIEW_DIFF_STYLE_KEY, type TranscriptItem, writeDiffStyle } from './desktop-types';
 import { useTurnReviewDisclosure } from './use-turn-review-disclosure';
@@ -127,7 +127,7 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   if (variant === 'segment' && !expanded) {
     return turnReviewSegment({ ...segmentView(), onOpenChanges, onOpenChangeFile, setExpanded });
   }
-  return (
+  const bar = (
     <section
       ref={barElement}
       className="turn-review-bar"
@@ -180,4 +180,5 @@ export const TurnReviewBar = memo(function TurnReviewBar({
       </div>
     </section>
   );
+  return islandTab ? <IslandTab>{bar}</IslandTab> : bar;
 });
