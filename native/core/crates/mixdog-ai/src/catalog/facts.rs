@@ -263,10 +263,14 @@ fn documented_ultrafast(id: &str) -> bool {
     ["gpt-6-astra", "gpt-6.1-sol"].iter().any(|base| id.strip_prefix(base).is_some_and(dated_or_end))
 }
 
-/// `KNOWN_FAST_MODE_MODELS`: `^claude-opus-(?:4-8|5)(?:$|[-@])`.
+/// `^claude-opus-(?:4-8|5|5-5)(?:-\d{8})?(?:$|@)`: a later minor version is its own model (Anthropic serves 5.6 at standard
+/// speed only).
 fn known_anthropic_fast(id: &str) -> bool {
-    id.strip_prefix("claude-opus-")
-        .is_some_and(|tail| ["4-8", "5"].iter().any(|v| tail.strip_prefix(v).is_some_and(|r| r.is_empty() || r.starts_with(['-', '@']))))
+    let dated_or_end = |rest: &str| rest.is_empty() || rest.strip_prefix('-').is_some_and(|date| digits(date, 8));
+    id.split('@')
+        .next()
+        .and_then(|id| id.strip_prefix("claude-opus-"))
+        .is_some_and(|tail| ["4-8", "5", "5-5"].iter().any(|version| tail.strip_prefix(version).is_some_and(dated_or_end)))
 }
 
 /// `SNAPSHOT_SUFFIX` removed: `-\d{4}-\d{2}-\d{2}$`.
@@ -728,6 +732,8 @@ pub(super) mod tests {
         assert!(!documented_ultrafast("gpt-6-luna"));
         assert!(known_anthropic_fast("claude-opus-4-8-20260101") && known_anthropic_fast("claude-opus-5@x"));
         assert!(!known_anthropic_fast("claude-opus-4-80") && !known_anthropic_fast("claude-opus-4-7"));
+        assert!(known_anthropic_fast("claude-opus-5") && known_anthropic_fast("claude-opus-5-5-20261001"));
+        assert!(!known_anthropic_fast("claude-opus-5-6") && !known_anthropic_fast("claude-opus-5-6-20261221"));
         assert_eq!(without_snapshot("gpt-5-2025-08-07"), "gpt-5");
         assert_eq!(without_snapshot("gpt-5-20250807"), "gpt-5-20250807");
     }

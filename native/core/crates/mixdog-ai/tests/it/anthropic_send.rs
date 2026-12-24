@@ -352,6 +352,18 @@ async fn an_account_that_cannot_serve_fast_mode_is_replayed_standard_and_remembe
 }
 
 #[tokio::test]
+async fn a_model_outside_the_fast_pool_is_replayed_standard_and_fast_mode_stays_on_for_the_others() {
+    let fast = Arc::new(FastMode::new());
+    let text = "'claude-opus-5-6' does not support the `speed` parameter. This feature is only available on supported models.";
+    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", text), reply(200, OK)]);
+    let adapter = adapter(fast_config(&fast), &endpoint);
+    assert_eq!(send(&adapter, fast_request()).await.unwrap(), "fine");
+    assert_eq!(endpoint.sent().len(), 2);
+    assert_eq!(speed(&endpoint.sent()[1]), None);
+    assert!(fast.available(now_ms()));
+}
+
+#[tokio::test]
 async fn a_request_that_never_asked_for_fast_speed_is_not_replayed_for_a_fast_pool_refusal() {
     let fast = Arc::new(FastMode::new());
     let endpoint = Endpoint::new([with_header(refusal(429, "rate_limit_error", "busy"), "retry-after", "120")]);

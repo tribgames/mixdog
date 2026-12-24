@@ -24,6 +24,8 @@ const TRANSIENT_OVERAGE_REASONS: [&str; 2] = ["org_level_disabled_until", "out_o
 /// A 400 from an account that cannot serve fast mode at all.
 const NOT_ENABLED_TEXT: &str = "fast mode is not enabled";
 const NOT_ENABLED_REASON: &str = "fast_mode_not_enabled";
+/// A 400 from a model outside the fast pool; other models of the account keep theirs.
+const UNSUPPORTED_MODEL_TEXT: &str = "does not support the `speed` parameter";
 
 /// What a failure on a fast request means for the caller (`noteFastModeCapacityError`'s result).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,7 +34,7 @@ pub enum Capacity {
     Ignored,
     /// A short server window: keep fast mode and let the normal retry wait it out.
     RetryFast,
-    /// A cooldown started: the next attempt drops `speed`.
+    /// The next attempt drops `speed`; a cooldown started unless only this model or moment is refused.
     Downgrade,
     /// Overage is unavailable: fast mode is off for this process.
     Disabled,
@@ -135,6 +137,9 @@ impl FastMode {
         if error.status == 400 && error.message.to_ascii_lowercase().contains(NOT_ENABLED_TEXT) {
             state.disabled_reason = Some(NOT_ENABLED_REASON.to_owned());
             return Capacity::Disabled;
+        }
+        if error.status == 400 && error.message.contains(UNSUPPORTED_MODEL_TEXT) {
+            return Capacity::Downgrade;
         }
         if error.status != 429 && error.status != 529 {
             return Capacity::Ignored;
