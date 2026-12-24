@@ -423,25 +423,21 @@ impl SessionActor {
             self.idle_evict_at = Some(tokio::time::Instant::now() + (super::IDLE_PREP_RETAIN - IDLE_EVICT));
             return;
         }
-        if self.idle_acks.is_empty()
-            && self.cold_acks.is_empty()
-            && let Some(due) = self.bot_summary_due()
-        {
+        if self.idle_acks.is_empty() && self.cold_acks.is_empty() && self.bot_summary_pending() {
             tracing::debug!(thread = %self.id, "a bot's resting chat stays loaded until its idle summary is written");
-            self.idle_evict_at = Some(due + BOT_HOME_IDLE_EVICT);
+            // Decided again each usual delay: the switch may go off meanwhile.
+            self.arm_idle_evict();
             return;
         }
         self.read_background_work(|working| JobDone::IdleChecked { working });
     }
 
-    /// When the idle summary of a bot's home thread is still to start: an hour's cache outlasts [`BOT_HOME_IDLE_EVICT`], and
-    /// an unloaded thread starts none.
-    fn bot_summary_due(&self) -> Option<tokio::time::Instant> {
-        if !self.idle_prep_armed || mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_none() {
-            return None;
-        }
-        let left = self.deps.compaction.idle_prep_at(&self.id, &self.acked.header)? - self.deps.clock.now_ms() as f64;
-        (left > 0.0).then(|| tokio::time::Instant::now() + std::time::Duration::from_millis(left as u64))
+    /// Whether the idle summary of a bot's home thread is still to start: an hour's cache outlasts [`BOT_HOME_IDLE_EVICT`], and
+    /// an unload would end its timer or the host's build of it. One already being written outlives the unload.
+    fn bot_summary_pending(&self) -> bool {
+        self.idle_prep_pending()
+            && mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some()
+            && self.deps.compaction.idle_prep_at(&self.id, &self.acked.header).is_some()
     }
 
     /// The idle deadline's background-work read answered. A clock armed again meanwhile

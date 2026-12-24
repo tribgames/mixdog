@@ -85,7 +85,8 @@ impl NearTrigger {
     async fn after_a_turn_of(id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
         let endpoint = Arc::new(CacheEndpoint::with_input_tokens(95_000));
         let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
-        let config = Arc::new(CacheConfig { auto: true, auto_clear: None, compaction: Mutex::new(compaction) });
+        // A target whose verbatim allowance takes the session's growth: below it no summary starts ahead.
+        let config = Arc::new(CacheConfig { auto: true, auto_clear: None, compaction: Mutex::new(compaction), target_tokens: 10_000 });
         let world = turn_world_at(
             cache_adapter(&endpoint),
             Arc::new(NoMcp),

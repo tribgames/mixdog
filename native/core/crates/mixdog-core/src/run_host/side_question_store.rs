@@ -168,6 +168,11 @@ fn is_bot_home(thread: &str) -> bool {
     !mixdog_store::agent_mode::agent_id_of_home_session(thread).is_empty()
 }
 
+/// Nothing is held in `prep`, its thread closed, and no run of a thread loaded since has it in hand.
+fn left_behind(prep: &Arc<mixdog_agent::compact::prep::SummaryPrep>) -> bool {
+    prep.closed() && !prep.holds() && Arc::strong_count(prep) == 1
+}
+
 /// The fork of a session with no saved request. A compaction only sends it for a request that
 /// `SessionFork` found forkable, so reaching it is a bug of the caller.
 pub(crate) struct NoSavedRequest;
@@ -506,13 +511,16 @@ impl SideQuestionStore {
         }
     }
 
-    /// The bots' switch is off: the summaries written ahead for their resting chats, or still being written, are let go.
+    /// The bots' switch is off: the summaries written ahead for their resting chats, or still being written, are let go, and
+    /// with them the unloaded chats' entries.
     pub(crate) fn drop_bot_idle_preps(&self) {
-        for (thread, prep) in self.preps.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            if is_bot_home(thread) {
-                prep.drop_idle(thread);
+        self.preps.lock().unwrap_or_else(PoisonError::into_inner).retain(|thread, prep| {
+            if !is_bot_home(thread) {
+                return true;
             }
-        }
+            prep.drop_idle(thread);
+            !left_behind(prep)
+        });
     }
 
     /// `retireCompactionFork`: a compaction rewrote the transcript, so the saved request no longer
@@ -540,7 +548,15 @@ impl SideQuestionStore {
                     prep.unload(thread.as_str());
                 }
             }
-            SideEnd::Detach | SideEnd::Unload | SideEnd::Tombstone => self.cancel_prep(thread, "closed"),
+            SideEnd::Tombstone => {
+                self.cancel_prep(thread, "closed");
+                // An unloaded thread has no close still to come that would let its entry go.
+                let mut preps = self.preps.lock().unwrap_or_else(PoisonError::into_inner);
+                if preps.get(thread.as_str()).is_some_and(left_behind) {
+                    preps.remove(thread.as_str());
+                }
+            }
+            SideEnd::Detach | SideEnd::Unload => self.cancel_prep(thread, "closed"),
         }
         // Route writes can roll back. Only a seated replacement invalidates the previous byte budget.
         if end != SideEnd::Route {
@@ -1471,6 +1487,18 @@ mod tests {
         assert!(store.compaction_fork(&thread()).is_none(), "the trigger's fork waits for the newer request to settle");
     }
 
+    /// A thread at rest with nothing said, as its idle summary is asked for.
+    fn at_rest(thread: &ThreadId) -> mixdog_agent::compact::prep::SwapPoint<'_> {
+        mixdog_agent::compact::prep::SwapPoint {
+            session: thread.as_str(),
+            messages: &[],
+            provider: "p",
+            model: "m",
+            limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, budget_tokens: 10_000, token_calibration: 1.0 },
+            tail_tokens: &|_| 0,
+        }
+    }
+
     /// An unloaded thread's background summary is stopped; at the session's close what it spent goes to the ledger
     /// recorder and the thread's summary is let go.
     #[tokio::test]
@@ -1481,7 +1509,7 @@ mod tests {
         let prep = store.summary_prep(&thread());
         let usage = Usage { input_tokens: 10, output_tokens: 2, ..Usage::default() };
         let written = Handoff { text: "s".into(), usage: Some(usage.clone()), input_excludes_cache: false, summary_ms: 1.0, route: None };
-        assert!(prep.idle(thread().as_str(), &[], "p", "m", Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
+        assert!(prep.idle(&at_rest(&thread()), Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
         while !prep.unbilled() {
             tokio::task::yield_now().await;
         }
@@ -1516,27 +1544,42 @@ mod tests {
                 summary_ms: 1.0,
                 route: None,
             };
-            assert!(store.summary_prep(&home).idle(home.as_str(), &[], "p", "m", Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
+            assert!(store.summary_prep(&home).idle(&at_rest(&home), Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
         };
-        write();
-        while !store.summary_prep(&home).unbilled() {
-            tokio::task::yield_now().await;
-        }
+        let written = async || {
+            write();
+            while !store.summary_prep(&home).unbilled() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let known = || store.preps.lock().unwrap().contains_key(home.as_str());
+        written().await;
         store.end(&home, SideEnd::Unload);
         close();
         assert!(store.summary_prep(&home).holds(), "it waits for the next message");
         assert_eq!(*recorded.lock().unwrap(), 1, "its spend does not");
         store.drop_bot_idle_preps();
-        assert!(!store.summary_prep(&home).holds(), "switched off");
+        assert!(!known(), "switched off, an unloaded chat leaves nothing behind");
 
-        write();
-        while !store.summary_prep(&home).unbilled() {
-            tokio::task::yield_now().await;
-        }
-        store.end(&home, SideEnd::Tombstone);
+        written().await;
+        store.drop_bot_idle_preps();
+        assert!(!store.summary_prep(&home).holds() && store.summary_prep(&home).unbilled(), "a loaded chat still owes its spend");
         close();
-        assert!(!store.summary_prep(&home).holds(), "a deleted chat");
+        assert!(!known());
         assert_eq!(*recorded.lock().unwrap(), 2);
+
+        written().await;
+        store.end(&home, SideEnd::Unload);
+        close();
+        store.end(&home, SideEnd::Tombstone);
+        assert!(!known(), "an unloaded chat deleted leaves nothing behind");
+
+        written().await;
+        store.end(&home, SideEnd::Tombstone);
+        assert!(known(), "a loaded one's spend goes at its close");
+        close();
+        assert!(!known(), "a deleted chat");
+        assert_eq!(*recorded.lock().unwrap(), 4);
     }
 
     #[tokio::test]

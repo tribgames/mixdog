@@ -189,6 +189,18 @@ async fn compaction_runs_at_the_request_boundary_and_resets_the_epoch() {
     assert_eq!(compact_events, [(true, 11, 2)]);
 }
 
+/// `messages` as a session at rest has them summarized.
+fn at_rest<'a>(messages: &'a [AgentMessage], provider: &'a str) -> mixdog_agent::compact::prep::SwapPoint<'a> {
+    mixdog_agent::compact::prep::SwapPoint {
+        session: "t",
+        messages,
+        provider,
+        model: "m",
+        limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, budget_tokens: 10_000, token_calibration: 1.0 },
+        tail_tokens: &|_| 0,
+    }
+}
+
 /// A summary written in the background is swapped in at the trigger with no summary pass of its own; the compaction shows
 /// its record only, no notice of where the summary came from.
 #[tokio::test]
@@ -199,7 +211,7 @@ async fn a_swapped_in_background_summary_compacts_without_a_notice() {
     let held =
         mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
     let provider = h.provider.id().as_str().to_owned();
-    assert!(prep.idle("t", &messages[..10], &provider, "m", Ok(()), &|| true, move |_| Box::pin(async move { Ok(held) })));
+    assert!(prep.idle(&at_rest(&messages[..10], &provider), Ok(()), &|| true, move |_| Box::pin(async move { Ok(held) })));
     h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
     let mut cfg = config();
     cfg.compact = Some(CompactSettings { precompute: true, ..compact_settings() });
@@ -221,7 +233,7 @@ async fn the_compacting_stage_shows_while_the_pass_waits_on_a_background_summary
     let held =
         mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
     let provider = h.provider.id().as_str().to_owned();
-    assert!(prep.idle("t", &messages[..10], &provider, "m", Ok(()), &|| true, move |_| {
+    assert!(prep.idle(&at_rest(&messages[..10], &provider), Ok(()), &|| true, move |_| {
         Box::pin(async move {
             let _ = released.await;
             Ok(held)

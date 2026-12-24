@@ -495,6 +495,10 @@ fn replacement_rows(context: &[(ItemId, Value)], output: &CompactOutput) -> (Vec
     (replacement, compacted_rows)
 }
 
+fn prep_limits(plan: &CompactionPlan) -> PrepLimits {
+    PrepLimits { trigger_tokens: plan.trigger_tokens as u64, budget_tokens: plan.budget as u64, token_calibration: plan.token_calibration }
+}
+
 /// The summary the idle auto-clear swaps in: the one written before the cache expired, when it still covers this history.
 async fn take_prepared(
     prep: &mixdog_agent::compact::prep::SummaryPrep,
@@ -507,14 +511,7 @@ async fn take_prepared(
 ) -> Option<mixdog_agent::compact::prep::PreparedSummary> {
     let (provider, model) = route_of(header);
     let tail_tokens = |tail: &[AgentMessage]| compactor.estimate_tokens(tail);
-    let point = SwapPoint {
-        session: thread.as_str(),
-        messages,
-        provider: &provider,
-        model: &model,
-        limits: PrepLimits { trigger_tokens: plan.trigger_tokens as u64, budget_tokens: plan.budget as u64, token_calibration: plan.token_calibration },
-        tail_tokens: &tail_tokens,
-    };
+    let point = SwapPoint { session: thread.as_str(), messages, provider: &provider, model: &model, limits: prep_limits(plan), tail_tokens: &tail_tokens };
     tokio::select! {
         biased;
         () = cancel.cancelled() => None,
@@ -750,7 +747,17 @@ impl HostManualCompaction {
         // A turn that started while this was built takes the thread back, and a switch turned off meanwhile stops it: no fork
         // is sent.
         let wanted = || still_idle() && parts.config.run_settings(thread, &snapshot.header).compact.is_some_and(|settings| settings.idle_precompute);
-        prep.idle(thread.as_str(), &messages, &provider, &model, can_prepare, &wanted, move |spent| {
+        let meter = compactor.clone();
+        let tail_tokens = |tail: &[AgentMessage]| meter.estimate_tokens(tail);
+        let point = SwapPoint {
+            session: thread.as_str(),
+            messages: &messages,
+            provider: &provider,
+            model: &model,
+            limits: prep_limits(&plan),
+            tail_tokens: &tail_tokens,
+        };
+        prep.idle(&point, can_prepare, &wanted, move |spent| {
             Box::pin(mixdog_agent::compact::prep::written_by(compactor.pin_summary(), written, budget, spent))
         });
     }

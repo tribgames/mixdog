@@ -105,7 +105,7 @@ pub struct PrepPoint<'a> {
     pub tail_tokens: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync),
 }
 
-/// The request at the trigger, as the swap reads it.
+/// The request at the trigger, as the swap reads it; for [`SummaryPrep::idle`], the conversation at rest.
 pub struct SwapPoint<'a> {
     pub session: &'a str,
     pub messages: &'a [AgentMessage],
@@ -244,6 +244,10 @@ impl BillSink {
 
     fn is_empty(&self) -> bool {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).0.is_empty()
+    }
+
+    fn closed(&self) -> bool {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner).1.is_some()
     }
 
     /// The session closed: what waits is recorded now, and what a job still ending spends is recorded when it ends.
@@ -473,46 +477,48 @@ impl SummaryPrep {
     }
 
     /// The session sits idle and its cache is about to expire: the summary of its whole conversation is written on the
-    /// still-warm cache and held for the idle auto-clear to swap in at the next send. Nothing starts while one is written
-    /// or held, after the failure cap, or when `can_prepare` gives a skip reason. `still_idle` is asked under the lock a
-    /// turn start's [`Self::drop_idle`] takes: a turn that began first gets no fork. `true` when a summary started.
-    #[allow(clippy::too_many_arguments, reason = "the idle point's own facts, each checked here")]
+    /// still-warm cache and held for the idle auto-clear to swap in at the next send. One already written or held that still
+    /// fits there stands for it, and nothing starts; nor does it after the failure cap, or when `can_prepare` gives a skip
+    /// reason. `still_idle` is asked under the lock a turn start's [`Self::drop_idle`] takes: a turn that began first gets
+    /// no fork. `true` when a summary started.
     pub fn idle(
         &self,
-        session: &str,
-        messages: &[AgentMessage],
-        provider: &str,
-        model: &str,
+        point: &SwapPoint<'_>,
         can_prepare: Result<(), &'static str>,
         still_idle: &dyn Fn() -> bool,
         start: impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>>,
     ) -> bool {
         let mut state = self.state();
-        state.poll(session);
+        state.poll(point.session);
         if !still_idle() {
             return false;
         }
-        if let Some(job) = state.job.as_mut() {
-            job.resting = true;
+        if state.fitting(point).is_some() {
+            if let Some(job) = state.job.as_mut() {
+                job.resting = true;
+            }
             return false;
         }
         if state.failures >= PREP_MAX_FAILURES {
             return false;
         }
         if let Err(reason) = can_prepare {
-            trace(session, "skipped", reason);
+            trace(point.session, "skipped", reason);
             return false;
         }
-        state.start(session, PrepKey::of(messages, provider, model), false, true, self.bills.clone(), start);
+        let key = PrepKey::of(point.messages, point.provider, point.model);
+        state.start(point.session, key, false, true, self.bills.clone(), start);
         true
     }
 
-    /// The user came back before the idle session's cache expired: a summary written for the idle auto-clear is let go,
-    /// since no auto-clear will swap it in, as is one an unload kept for it. Any other started for the trigger stays.
+    /// The rest is over, or no summary is to be held for it any more: one written for the idle auto-clear is let go, as is
+    /// one an unload kept for it. Any other started for the trigger stays, and stands for no rest.
     pub fn drop_idle(&self, session: &str) {
         let mut state = self.state();
         if state.job.as_ref().is_some_and(|job| job.idle || job.kept) {
             state.discard(session, "returned");
+        } else if let Some(job) = state.job.as_mut() {
+            job.resting = false;
         }
     }
 
@@ -582,6 +588,11 @@ impl SummaryPrep {
     /// A summary is being written or held.
     pub fn holds(&self) -> bool {
         self.state().job.is_some()
+    }
+
+    /// The session closed and no summary started since: its spend goes to the recorder it closed with.
+    pub fn closed(&self) -> bool {
+        self.bills.closed()
     }
 
     /// Spend no run has billed yet: the session keeps it for its next run.
@@ -798,15 +809,16 @@ mod tests {
         let messages = conversation(3);
         let prep = SummaryPrep::new();
         let idle = &|| true;
-        assert!(!prep.idle("s", &messages, "p", "m", Err("cold_cache"), idle, written("s")));
-        assert!(!prep.idle("s", &messages, "p", "m", Ok(()), &|| false, written("s")), "a turn began first");
+        let here = swap(&messages, "p", SMALL);
+        assert!(!prep.idle(&here, Err("cold_cache"), idle, written("s")));
+        assert!(!prep.idle(&here, Ok(()), &|| false, written("s")), "a turn began first");
         assert!(!prep.holds());
-        assert!(prep.idle("s", &messages, "p", "m", Ok(()), idle, written("idle")));
-        assert!(!prep.idle("s", &messages, "p", "m", Ok(()), idle, written("again")), "one at a time");
-        let taken = prep.take(&swap(&messages, "p", SMALL)).await.expect("swapped at the next send");
+        assert!(prep.idle(&here, Ok(()), idle, written("idle")));
+        assert!(!prep.idle(&here, Ok(()), idle, written("again")), "one at a time");
+        let taken = prep.take(&here).await.expect("swapped at the next send");
         assert_eq!((taken.text.as_str(), taken.anchor), ("idle", messages.len()), "the whole conversation, no tail");
 
-        assert!(prep.idle("s", &messages, "p", "m", Ok(()), idle, written("idle")));
+        assert!(prep.idle(&here, Ok(()), idle, written("idle")));
         prep.drop_idle("s");
         assert!(!prep.holds(), "the user came back before expiry");
         assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
@@ -815,20 +827,40 @@ mod tests {
     }
 
     /// The summary held for the trigger when the idle one was due stands for it across an unload, and is swapped in after
-    /// it; one no rest asked for is stopped there.
+    /// it; one no rest asked for, or whose rest was called off, stays for the trigger and is stopped there.
     #[tokio::test]
     async fn a_resting_sessions_summary_outlives_its_unload() {
         let messages = conversation(3);
-        for rested in [true, false] {
+        let here = swap(&messages, "p", SMALL);
+        for (rested, called_off) in [(true, false), (true, true), (false, false)] {
             let prep = SummaryPrep::new();
             assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
             if rested {
-                assert!(!prep.idle("s", &messages, "p", "m", Ok(()), &|| true, written("idle")), "one is enough");
+                assert!(!prep.idle(&here, Ok(()), &|| true, written("idle")), "one is enough");
+            }
+            if called_off {
+                prep.drop_idle("s");
+                assert!(prep.holds(), "still the trigger's");
             }
             prep.unload("s");
-            assert_eq!(prep.close("s", Box::new(|_| {})), rested);
-            assert_eq!(prep.take(&swap(&messages, "p", SMALL)).await.map(|taken| taken.text).as_deref(), rested.then_some("trigger"));
+            let kept = rested && !called_off;
+            assert_eq!(prep.close("s", Box::new(|_| {})), kept, "rested {rested}, called off {called_off}");
+            assert_eq!(prep.take(&here).await.map(|taken| taken.text).as_deref(), kept.then_some("trigger"));
         }
+    }
+
+    /// A held summary the rest could not swap in (what follows it outgrew its share) is not kept for it: the whole
+    /// conversation is summarized instead.
+    #[tokio::test]
+    async fn a_held_summary_that_no_longer_fits_is_not_kept_for_the_rest() {
+        let messages = conversation(3);
+        let later = conversation(6);
+        let big: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 6_000;
+        let prep = SummaryPrep::new();
+        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
+        assert!(prep.idle(&swap(&later, "p", big), Ok(()), &|| true, written("idle")));
+        let taken = prep.take(&swap(&later, "p", big)).await.expect("the rest's own");
+        assert_eq!((taken.text.as_str(), taken.anchor), ("idle", later.len()));
     }
 
     /// The limits of a session on a `window` of a model of `model` tokens, compacted at `limit` when it set one.
@@ -942,8 +974,9 @@ mod tests {
                 let messages = conversation(3);
                 let prep = SummaryPrep::new();
                 let tokens = move |_: &[AgentMessage]| tail;
-                assert!(prep.idle("s", &messages, "p", "m", Ok(()), &|| true, written("held")));
-                let taken = prep.take(&SwapPoint { limits, ..swap(&messages, "p", &tokens) }).await;
+                let here = SwapPoint { limits, ..swap(&messages, "p", &tokens) };
+                assert!(prep.idle(&here, Ok(()), &|| true, written("held")));
+                let taken = prep.take(&here).await;
                 assert_eq!(taken.is_some(), fits, "{tail} after a summary under {limits:?}");
             }
         }
