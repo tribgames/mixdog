@@ -43,7 +43,8 @@ import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { SteerContext, type SteerContextValue } from './steer-actions';
 import { isOutcomeUnknown } from '../shared/outcome-unknown';
 import { announceStatus } from './status-announcer';
-import { stashComposerDraft } from './composer-draft';
+import { foldAttachmentTokens, restoreAttachmentsFromRecord } from './composer-attachment-restore';
+import { stashComposerAttachments, stashComposerDraft } from './composer-draft';
 import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from './import-conversation-events';
 
 type UndoTarget = { position: string; text: string };
@@ -508,6 +509,17 @@ function offerPrompt(sessionId: string, offer: DesktopUndoPromptOffer, handlers:
   else updateSessionUndo(sessionId, { offer: { opId: offer.opId, record } });
 }
 
+/** The prompt a new session was forked ahead of, into that session's composer before it opens. */
+function stashForkedPrompt(sessionId: string, record: RecordValue): void {
+  const ids = { reservedIds: new Set<number>(), sequence: { current: 1 } };
+  const restored = restoreAttachmentsFromRecord(record, String(record.text || ''), ids);
+  const prompt = foldAttachmentTokens(restored.text, restored.attachments);
+  stashComposerDraft(sessionId, prompt.text);
+  stashComposerAttachments(sessionId, prompt.attachments);
+  if (typeof record.notice === 'string')
+    updateSessionUndo(sessionId, { failure: { tone: 'info', line: record.notice } });
+}
+
 /** The band's prompt went into the composer, or the reader dismissed it: no reload offers it again. */
 export function settleUndoOffer(sessionId: string, opId: string): void {
   markUndoOp(opId, { delivered: true });
@@ -784,8 +796,9 @@ type MessageUndo = {
   locked: boolean;
   pending: DesktopPendingUndoState | null;
   open(target: UndoTarget, anchor: HTMLElement | null): void;
-  /** Fork a new session: before a prompt (its `text` goes to the composer), or through a reply. Absent where the host cannot. */
-  fork?(at: { beforePosition: string } | { throughPosition: string }, text?: string): void;
+  /** Fork a new session: before a prompt (`restore`: it goes to the new session's composer), or through a reply. Absent
+   *  where the host cannot. */
+  fork?(at: { beforePosition: string } | { throughPosition: string }, restore?: boolean): void;
   retry(): void;
   /** Give up the pending undo before the conversation is cut (`thread/undo/abandon`). */
   abandon(): void;
@@ -855,7 +868,7 @@ export function MessageUndoProvider({
   const forking = useRef(false);
   /** A new session holding the conversation up to the pressed message, opened at once. */
   const fork = useCallback(
-    (at: { beforePosition: string } | { throughPosition: string }, text?: string) => {
+    (at: { beforePosition: string } | { throughPosition: string }, restore = false) => {
       const inherit = window.mixdogDesktop?.inheritSession;
       if (!sessionId || !inherit || forking.current) return;
       forking.current = true;
@@ -863,10 +876,12 @@ export function MessageUndoProvider({
       void inherit(sessionId, null, at)
         .then(
           (result) => {
-            if (text) stashComposerDraft(result.sessionId, text);
+            if (restore && result.restoredPrompt) stashForkedPrompt(result.sessionId, result.restoredPrompt);
             // Refreshes the session list, then opens: the new session is not in it yet.
             window.dispatchEvent(
-              new CustomEvent<OpenImportedSessionDetail>(OPEN_IMPORTED_SESSION_EVENT, { detail: { sessionId: result.sessionId } })
+              new CustomEvent<OpenImportedSessionDetail>(OPEN_IMPORTED_SESSION_EVENT, {
+                detail: { sessionId: result.sessionId },
+              })
             );
           },
           (error: unknown) => {

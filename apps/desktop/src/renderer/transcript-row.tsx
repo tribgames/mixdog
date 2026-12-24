@@ -603,9 +603,9 @@ function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyTex
   const undo = useMessageUndo();
   const position = item && undo?.available && isUndoTarget(item) ? historyPositionOf(item) : undefined;
   const fork = item && undo?.fork && isForkTarget(item) ? undo.fork : undefined;
-  // Only the reader's own words go back to the composer.
-  const forkText = item && isUndoTarget(item) ? copyText : undefined;
   const forkFrom = fork && item ? historyPositionOf(item) : undefined;
+  // Only the reader's own words go back to the composer.
+  const restore = Boolean(item && isUndoTarget(item));
   if (!copyText && !position && !forkFrom) return null;
   const openUndo = (anchor: HTMLElement | null) => {
     if (position) undo?.open({ position, text: copyText }, anchor);
@@ -613,9 +613,7 @@ function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyTex
   return (
     <div className="message-user-actions">
       {copyText && <CopyControl value={copyText} label="Copy message" className="message-actions" />}
-      {fork && forkFrom && (
-        <ForkControl onFork={() => fork({ beforePosition: forkFrom }, forkText)} />
-      )}
+      {fork && forkFrom && <ForkControl onFork={() => fork({ beforePosition: forkFrom }, restore)} />}
       {position && (
         <button
           type="button"

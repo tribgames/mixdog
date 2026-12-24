@@ -23,6 +23,8 @@ const { createRoot } = await import('react-dom/client');
 const { TranscriptRow } = await import('./transcript-row.tsx');
 const { MessageUndoProvider, useSessionUndo } = await import('./message-undo.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
+const { stashedComposerDraft, takeStashedComposerAttachments } = await import('./composer-draft.ts');
+const { OPEN_IMPORTED_SESSION_EVENT } = await import('./import-conversation-events.ts');
 
 const entry = () => document.querySelector('[data-action-id="fork"]');
 const prompt = () => setHistoryPositions({ kind: 'user', id: 'm1', text: 'Fix the chart colours' }, 'pos-m1', 'pos-m1');
@@ -45,20 +47,51 @@ async function openMenu(element) {
   await act(async () => element.querySelector('button[aria-label="More actions"]').click());
 }
 
-test('a prompt offers the fork in its More actions menu and forks ahead of itself', async (t) => {
+/** What the core answers for a prompt sent with a picture and a pasted block. */
+const restoredPrompt = {
+  text: 'Fix the chart colours [Image #1] [Pasted text #2]',
+  pastedImages: { 1: { id: 1, type: 'image', mediaType: 'image/png', content: 'AAAA', order: 0 } },
+  pastedTexts: { 2: { id: 2, text: 'red, green' } },
+};
+
+test('a prompt offers the fork in its More actions menu, forks ahead of itself and goes to the new composer whole', async (t) => {
   const asked = [];
   window.mixdogDesktop = {
     inheritSession: async (...args) => {
       asked.push(args);
-      return { sessionId: 'heir', snapshot: null };
+      return { sessionId: 'heir', snapshot: null, restoredPrompt };
     },
   };
+  const opened = [];
+  const onOpen = (event) => opened.push([event.detail.sessionId, stashedComposerDraft('heir')]);
+  window.addEventListener(OPEN_IMPORTED_SESSION_EVENT, onOpen);
+  t.after(() => window.removeEventListener(OPEN_IMPORTED_SESSION_EVENT, onOpen));
   const element = await mounted(t, 'source', React.createElement(TranscriptRow, { item: prompt() }));
   assert.equal(entry(), null, 'no fork button of its own on the message');
   await openMenu(element);
   assert.equal(entry().textContent, 'Fork from here');
   await act(async () => entry().click());
   assert.deepEqual(asked, [['source', null, { beforePosition: 'pos-m1' }]]);
+  assert.deepEqual(opened, [['heir', 'Fix the chart colours']], 'the prompt waits before the session opens');
+  assert.deepEqual(
+    takeStashedComposerAttachments('heir').map(({ kind, data }) => [kind, data]),
+    [
+      ['image', 'AAAA'],
+      ['text', 'red, green'],
+    ]
+  );
+});
+
+test('a prompt the reader did not write is not put in the composer', async (t) => {
+  window.mixdogDesktop = {
+    inheritSession: async () => ({ sessionId: 'heir-of-routine', snapshot: null, restoredPrompt }),
+  };
+  const item = { ...prompt(), routineTrigger: { id: 'r1' } };
+  setHistoryPositions(item, 'pos-r1', 'pos-r1');
+  const element = await mounted(t, 'routine-source', React.createElement(TranscriptRow, { item }));
+  await openMenu(element);
+  await act(async () => entry().click());
+  assert.equal(stashedComposerDraft('heir-of-routine'), '');
 });
 
 test('a reply that ends its turn forks through itself', async (t) => {
