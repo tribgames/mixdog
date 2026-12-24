@@ -6,8 +6,29 @@ import { BACKGROUND_PAGE_IDLE_MS, backgroundPageIdle, FINISHED_TURN_PAGE_IDLE_MS
 
 type PowerGuest = Pick<
   WebContents,
-  'isDestroyed' | 'isOffscreen' | 'setBackgroundThrottling' | 'startPainting' | 'stopPainting' | 'invalidate'
->;
+  | 'isDestroyed'
+  | 'isCrashed'
+  | 'isOffscreen'
+  | 'setBackgroundThrottling'
+  | 'startPainting'
+  | 'stopPainting'
+  | 'isPainting'
+  | 'invalidate'
+  | 'setFrameRate'
+  | 'getFrameRate'
+> & {
+  on(event: 'did-navigate' | 'did-fail-load', listener: () => void): unknown;
+  once(event: 'destroyed', listener: () => void): unknown;
+  removeListener(event: 'did-navigate' | 'did-fail-load', listener: () => void): unknown;
+};
+
+/** Electron's default for an offscreen page. */
+const FULL_FRAME_RATE = 60;
+/** A raised rate waits for the tick already due: that (67 ms) plus one full-rate frame (17 ms) fits render-checkpoint's 100 ms. */
+const RESTING_FRAME_RATE = 15;
+/** Keeps the pauses between an agent's commands at the full rate, so only the
+ *  first use after a rest waits for that tick. */
+export const FRAME_REST_DELAY_MS = 20_000;
 
 export function createBrowserPagePower<T extends PowerGuest>(host: {
   isDisplayed(guest: T): boolean;
@@ -15,8 +36,11 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
 }) {
   const driving = new Map<T, number>();
   const holding = new Map<T, number>();
+  const used = new WeakMap<T, boolean>();
   const running = new WeakMap<T, boolean>();
   const painting = new WeakMap<T, boolean>();
+  const resting = new WeakSet<T>();
+  const restTimers = new WeakMap<T, ReturnType<typeof setTimeout>>();
   const stoppedAt = new WeakMap<T, number>();
   const drives = new WeakMap<T, number>();
 
@@ -25,24 +49,51 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
   const needsPaint = (guest: T) =>
     (host.isPainted ? host.isPainted(guest) : host.isDisplayed(guest)) || isDriven(guest);
 
-  /** Bring the page's throttling and offscreen painting in line with whether
-   *  anything displays, consumes pixels from, or drives it. Idempotent. */
+  function stopRest(guest: T): void {
+    clearTimeout(restTimers.get(guest));
+    restTimers.delete(guest);
+    resting.delete(guest);
+  }
+
+  function startRest(guest: T): void {
+    if (resting.has(guest) || restTimers.has(guest)) return;
+    const timer = setTimeout(() => {
+      restTimers.delete(guest);
+      resting.add(guest);
+      refresh(guest);
+    }, FRAME_REST_DELAY_MS);
+    timer.unref();
+    restTimers.set(guest, timer);
+  }
+
+  /** Bring the page's throttling, frame rate and offscreen painting in line
+   *  with whether anything displays, consumes pixels from, or drives it.
+   *  Idempotent. */
   function refresh(guest: T): void {
     if (guest.isDestroyed()) return;
     const run = isActive(guest);
+    const paint = needsPaint(guest);
+    if (used.get(guest) !== run) {
+      used.set(guest, run);
+      if (!run) stoppedAt.set(guest, Date.now());
+    }
+    if (run || paint) stopRest(guest);
+    if (guestTearingDown(guest)) {
+      // A page that survives its debugger's detach takes the change next turn.
+      if (!guestClosing(guest)) setImmediate(() => refresh(guest));
+      return;
+    }
+    // A crashed page takes the change once its reload commits (see `track`).
+    if (guest.isCrashed()) return;
     if (running.get(guest) !== run) {
-      if (guestTearingDown(guest)) {
-        // A page that survives its debugger's detach takes the change next turn.
-        if (!guestClosing(guest)) setImmediate(() => refresh(guest));
-      } else {
-        running.set(guest, run);
-        if (!run) stoppedAt.set(guest, Date.now());
-        guest.setBackgroundThrottling(!run);
-      }
+      running.set(guest, run);
+      guest.setBackgroundThrottling(!run);
     }
     if (!guest.isOffscreen()) return;
-    const paint = needsPaint(guest);
-    if (painting.get(guest) === paint) return;
+    if (!run && !paint) startRest(guest);
+    const rate = resting.has(guest) ? RESTING_FRAME_RATE : FULL_FRAME_RATE;
+    if (guest.getFrameRate() !== rate) guest.setFrameRate(rate);
+    if (painting.get(guest) === paint && guest.isPainting() === paint) return;
     painting.set(guest, paint);
     if (paint) {
       guest.startPainting();
@@ -74,8 +125,20 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
     isDriven,
     /** A new page counts as used now; it settles once nothing uses it. */
     track(guest: T): void {
+      if (guest.isDestroyed()) return;
       stoppedAt.set(guest, Date.now());
       refresh(guest);
+      // Electron sets the rate and painting on the current document's view only:
+      // a navigation already under way commits a view with the old ones. An
+      // error page's commit is reported by `did-fail-load` alone.
+      const committed = () => refresh(guest);
+      guest.on('did-navigate', committed);
+      guest.on('did-fail-load', committed);
+      guest.once('destroyed', () => {
+        stopRest(guest);
+        guest.removeListener('did-navigate', committed);
+        guest.removeListener('did-fail-load', committed);
+      });
     },
     /** When the page was last displayed, driven or held (now while it still is). */
     lastActiveAt(guest: T): number {

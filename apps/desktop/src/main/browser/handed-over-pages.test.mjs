@@ -54,6 +54,9 @@ class FakeGuest extends EventEmitter {
   isOffscreen() {
     return false;
   }
+  isCrashed() {
+    return false;
+  }
   isLoadingMainFrame() {
     return false;
   }
