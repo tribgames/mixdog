@@ -1421,13 +1421,16 @@ function validateContextStatusArgs(options: unknown): void {
     throw new TypeError('context inspection options must be an object.');
   }
   const inspection = options as Record<string, unknown>;
-  requireAllowedKeys(inspection, new Set(['inspect', 'entryId', 'revision']), 'context inspection');
+  requireAllowedKeys(inspection, new Set(['inspect', 'entryId', 'revision', 'whenCounted']), 'context inspection');
   if (inspection.inspect !== true) throw new TypeError('context inspection requires inspect: true.');
   if (inspection.entryId !== undefined) {
     requiredString(inspection.entryId, 'context entry id', 128);
     requiredString(inspection.revision, 'context revision', 64);
   } else if (inspection.revision !== undefined) {
     throw new TypeError('context revision requires an entry id.');
+  }
+  if (inspection.whenCounted !== undefined && (inspection.whenCounted !== true || inspection.entryId !== undefined)) {
+    throw new TypeError('context whenCounted must be true and takes no entry id.');
   }
 }
 

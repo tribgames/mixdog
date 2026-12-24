@@ -17,6 +17,7 @@ use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireDecoder;
 use mixdog_core_api::domain::provider::WireRequest;
 use mixdog_protocol::ProviderId;
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
@@ -542,6 +543,34 @@ impl GoogleCodec {
             err
         })?;
         Ok(WireRequest { transport: TransportKind::Http1, method: "POST".into(), url, headers, body })
+    }
+
+    /// Whether `countTokens`, which is free, answers for `model` here: the Gemini API at its own origin and Google's Gemini
+    /// models on Vertex AI. Antigravity has no such call.
+    pub fn counts(&self, model: &str) -> bool {
+        match &self.target {
+            Target::Gemini { origin } => origin == GEMINI_ORIGIN,
+            Target::Vertex { .. } => self.model_id(model).is_ok(),
+            Target::Antigravity { .. } => false,
+        }
+    }
+
+    /// The `countTokens` request of `request`. The Gemini API counts the system instruction and the tools only inside a
+    /// `generateContentRequest`; Vertex AI takes them beside the contents.
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+    pub fn count_wire(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
+        let id = self.model_id(&request.model)?;
+        let inner = self.build_inner(request)?;
+        let mut wire = self.wire_at(request, &inner, None, false)?;
+        wire.url = wire.url.replacen(":streamGenerateContent?alt=sse", ":countTokens", 1);
+        let mut counted: Map<String, Value> =
+            ["contents", "systemInstruction", "tools"].into_iter().filter_map(|key| Some((key.to_owned(), inner.get(key)?.clone()))).collect();
+        if matches!(self.target, Target::Gemini { .. }) {
+            counted.insert("model".to_owned(), json!(format!("models/{id}")));
+            counted = Map::from_iter([("generateContentRequest".to_owned(), Value::Object(counted))]);
+        }
+        wire.body = crate::input_count::counted_body(&counted, &["contents", "systemInstruction", "tools", "generateContentRequest"]);
+        Ok(wire)
     }
 
     /// The decoder of an answer to `request`; `global`: the request was resent to Vertex's `global` location.

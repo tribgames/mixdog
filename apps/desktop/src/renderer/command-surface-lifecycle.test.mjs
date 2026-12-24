@@ -133,6 +133,73 @@ test('the context reading renders without waiting for the session spend, which f
   assert.deepEqual(readSurfaceDataCache(current.cacheKey).getSessionUsage, { tokens: 7 });
 });
 
+/** An open context dialog over a core whose reading of `revision` has counts to come; `counted` answers the read that waits. */
+async function countingContext(context, inspection = { revision: 'r1', counting: true }) {
+  clearSurfaceDataCache();
+  context.after(clearSurfaceDataCache);
+  const [counted, spend] = [Promise.withResolvers(), Promise.withResolvers()];
+  const asked = [];
+  const shown = {};
+  const states = [];
+  const api = {
+    invokeCapability({ capability, args }) {
+      if (capability === 'getSessionUsage') return spend.promise;
+      asked.push(args[0]);
+      return args[0].whenCounted
+        ? counted.promise
+        : Promise.resolve({ value: { used: 1, inspection }, snapshot: 'opened' });
+    },
+  };
+  const renderHarness = setupDomHarness(context, (props) => {
+    shown.current = useCommandSurfaceLifecycle({ surface: 'context', sessionId: 's', api, ...props });
+    states.push([shown.current.loading, shown.current.refreshing, shown.current.error]);
+    return null;
+  });
+  await renderHarness({ open: true });
+  states.length = 0;
+  return { asked, counted, spend, shown, states, render: renderHarness };
+}
+
+test('an open context dialog takes the counts still to come once, without a loading state', async (context) => {
+  const { asked, counted, spend, shown, states } = await countingContext(context);
+  assert.deepEqual(asked, [{ inspect: true }, { inspect: true, whenCounted: true }]);
+  assert.deepEqual(shown.current.data.contextStatus.used, 1, 'the estimates are shown meanwhile');
+
+  // The core may count again behind this answer; the dialog has had its one.
+  const reading = { used: 2, inspection: { revision: 'r1', counting: true } };
+  await act(async () => counted.resolve({ value: reading, snapshot: 'later' }));
+  assert.deepEqual(shown.current.data.contextStatus, reading);
+  assert.equal(shown.current.data.snapshot, 'opened');
+  assert.equal(asked.length, 2, 'asked once');
+  await act(async () => spend.resolve({ value: { tokens: 7 } }));
+  const { contextStatus, getSessionUsage } = readSurfaceDataCache(shown.current.cacheKey);
+  assert.deepEqual([contextStatus, getSessionUsage], [reading, { tokens: 7 }], 'the next opening paints both');
+  assert.ok(states.every(([loading, refreshing, error]) => !loading && !refreshing && !error));
+});
+
+test('counts of another reading, a failed wait or a closed dialog leave the context surface as it is', async (context) => {
+  await context.test('another reading', async (each) => {
+    const { counted, shown } = await countingContext(each);
+    await act(async () => counted.resolve({ value: { used: 2, inspection: { revision: 'r2' } } }));
+    assert.equal(shown.current.data.contextStatus.used, 1);
+  });
+  await context.test('a failed wait', async (each) => {
+    const { counted, shown } = await countingContext(each);
+    await act(async () => counted.reject(new Error('connection lost')));
+    assert.deepEqual([shown.current.data.contextStatus.used, shown.current.error], [1, '']);
+  });
+  await context.test('a closed dialog', async (each) => {
+    const { counted, shown, render } = await countingContext(each);
+    await render({ open: false });
+    await act(async () => counted.resolve({ value: { used: 2, inspection: { revision: 'r1' } } }));
+    assert.equal(shown.current.data.contextStatus.used, 1);
+  });
+  await context.test('nothing to come', async (each) => {
+    const { asked } = await countingContext(each, { revision: 'r1' });
+    assert.deepEqual(asked, [{ inspect: true }]);
+  });
+});
+
 test('idle clears context snapshots without a late usage footer caching them again', async (context) => {
   context.after(clearSurfaceDataCache);
   const footer = Promise.withResolvers();

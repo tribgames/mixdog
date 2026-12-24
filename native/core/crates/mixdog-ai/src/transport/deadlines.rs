@@ -130,6 +130,8 @@ pub const DEVIN_EXCHANGE: Exchange = Exchange::new(Liveness::unary(secs(600)), R
 /// (`openai-compat-models.mjs:104`), labelled `"<provider> model list"` (see [`compat_model_list`]).
 pub const OPENAI_CATALOG: Exchange = Exchange::new(Liveness::unary(secs(10)), Redirect::Follow, Surface::FetchSignal);
 pub const ANTHROPIC_MODELS: Exchange = Exchange::new(Liveness::unary(secs(10)), Redirect::Follow, Surface::FetchSignal);
+/// A provider's input-counting call. The credential is scoped to the endpoint, not to a redirect's target.
+pub const INPUT_COUNT: Exchange = Exchange::new(Liveness::unary(secs(10)), Redirect::Error, Surface::FetchSignal);
 
 /// A model list's default window: `MODEL_LIST_TIMEOUT_MS` (`openai-compat-models.mjs:7`) and `DISCOVERY_TIMEOUT_MS`
 /// (`custom-provider.mjs:35`). An interactive caller passes its own (`listModels({ timeoutMs })`).

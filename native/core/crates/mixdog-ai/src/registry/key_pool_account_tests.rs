@@ -127,6 +127,9 @@ impl ProviderAdapter for Engine {
     fn keepalive(&self) -> &KeepaliveSchedule {
         &self.keepalive
     }
+    fn input_count(&self) -> Option<&dyn InputCount> {
+        Some(self)
+    }
     fn models(&self) -> Option<&dyn ModelListing> {
         self.listing.as_deref().map(|listing| listing as &dyn ModelListing)
     }
@@ -142,6 +145,14 @@ impl ProviderAdapter for Engine {
             return Err(refusal.clone());
         }
         Ok(self.answer())
+    }
+}
+
+/// Counts as many tokens as its answer has letters.
+#[async_trait]
+impl InputCount for Engine {
+    async fn count_input(&self, _: &ModelRequest) -> Result<u64, ProviderError> {
+        Ok(self.text.len() as u64)
     }
 }
 
@@ -262,6 +273,41 @@ async fn without_a_bound_rotation_the_current_account_sends_on_its_pinned_engine
     assert_eq!(*engines.handed.lock().unwrap(), [ID_A]);
     assert!(primary.states.lock().unwrap().is_empty());
     assert_eq!(*a.states.lock().unwrap(), [true], "A is sent the state it produced");
+}
+
+/// Counts go out where the session's own next send goes out: on the account its history binds it to or the route is pinned
+/// to, not on the one selected now. A session that is bound to none, or whose account cannot serve, is counted nowhere.
+#[tokio::test]
+async fn a_count_goes_out_on_the_account_the_sessions_sends_are_bound_to() {
+    use mixdog_core_api::domain::input_count::CountOn;
+    use mixdog_core_api::domain::provider::Content;
+    use mixdog_core_api::domain::provider::Role;
+    let (primary, a, b) = (engine("primary", None), engine("a", None), engine("bb", None));
+    let dir = tempfile::tempdir().unwrap();
+    let (store, rotation) = roster(&dir).await;
+    store.change(PROVIDER, crate::accounts::AccountChange { policy: Some(crate::accounts::Policy::Headroom), ..Default::default() }).await.unwrap();
+    assert_eq!(store.pool(PROVIDER).await.unwrap().selected_id.as_deref(), Some(ID_A));
+    let engines = engines(Some(rotation), &[(ID_A, &a), (ID_B, &b)]);
+    let pool = KeyPoolAdapter::with_engines(PROVIDER, primary, engines.clone());
+    let count = pool.input_count().expect("the pool forwards the count");
+    let mut bound = (*request()).clone();
+    let mut answer = Message::new(Role::Assistant, Content::Text("t".into()));
+    answer.account_routing = Some(AccountRouting { provider: PROVIDER.into(), account_id: ID_A.into(), session_account_id: Some(ID_B.into()) });
+    bound.messages = vec![answer];
+    assert_eq!(count.count_input(&bound).await.unwrap(), 2, "the session is B's");
+    let mut pinned = bound.clone();
+    pinned.options.account_pin = Some(ID_A.into());
+    assert_eq!(count.count_input(&pinned).await.unwrap(), 1, "a pin decides over the history");
+    assert!(matches!(count.count_on(&request()).await.unwrap(), CountOn::Nowhere), "nothing says whose the session is");
+    pinned.options.account_pin = Some("gone".into());
+    assert!(matches!(count.count_on(&pinned).await.unwrap(), CountOn::Nowhere));
+    assert_eq!(*engines.handed.lock().unwrap(), [ID_B, ID_A]);
+
+    // The account the session's own send bound it to stands over what its stored history says.
+    let mut sent = bound.clone();
+    sent.messages[0].account_routing.as_mut().unwrap().session_account_id = Some(ID_A.into());
+    drain(pool.attempt(Arc::new(sent)).await.unwrap()).await;
+    assert_eq!(count.count_input(&bound).await.unwrap(), 1);
 }
 
 /// The current account's send is sent the state that account produced and not another's (`servedBy(providerState) ===

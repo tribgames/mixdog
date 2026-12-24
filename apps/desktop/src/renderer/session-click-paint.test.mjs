@@ -427,7 +427,7 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
         `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num`
       )?.textContent ?? '';
   });
-  assert.equal(postCompactText, '12k', 'first commit after compaction revisit paints post-compaction estimate');
+  assert.equal(postCompactText, '~12k', 'first commit after compaction revisit paints post-compaction estimate');
 
   // 2b. Compaction revisit where a live numeric reading arrives mid-wait: handover retargets to the
   // replacement 25k prefetch (never releasing early on cancellation or resurrecting pre-compaction 60k).

@@ -300,7 +300,7 @@ const MAX_SESSION_ID_LENGTH: usize = 256;
 const MAX_SIDE_QUESTION_LENGTH: usize = 1_000_000;
 /// `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
-const CONTEXT_INSPECTION_KEYS: &[&str] = &["inspect", "entryId", "revision"];
+const CONTEXT_INSPECTION_KEYS: &[&str] = &["inspect", "entryId", "revision", "whenCounted"];
 /// `projectPath` is the desktop's option (a new-task draft's Project); `cwd` is the runtime's own (`skillsStatus({ cwd })`,
 /// `resource-skills-api.mjs` `statusCwd`), which the skills service reads when no Project is named
 /// (`skills_service.rs` `requested_cwd`). `scoped: true` is a session asking about itself (a composer's skill menu, the
@@ -531,6 +531,9 @@ fn context_status_options(value: Option<&Value>) -> Result<(), (String, String)>
         required_string(inspection.get("revision"), "context revision", 64).map_err(|expected| ("/options/revision".to_owned(), expected))?;
     } else if inspection.contains_key("revision") {
         return Err(("/options/revision".to_owned(), "context revision requires an entry id.".to_owned()));
+    }
+    if inspection.get("whenCounted").is_some_and(|counted| *counted != Value::Bool(true) || inspection.contains_key("entryId")) {
+        return Err(("/options/whenCounted".to_owned(), "context whenCounted must be true and takes no entry id.".to_owned()));
     }
     Ok(())
 }

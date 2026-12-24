@@ -2715,6 +2715,11 @@ pub trait ProviderAdapter: Send + Sync {
     fn cache_warm(&self) -> Option<&dyn super::cache_warm::CacheWarmSend> {
         None
     }
+    /// The provider's free input-counting call, or `None` for a route that has none. A wrapper forwards its inner
+    /// provider's.
+    fn input_count(&self) -> Option<&dyn super::input_count::InputCount> {
+        None
+    }
     /// The display stages a send to `model` raises around its attempts (Node `onStageChange`): by default only the
     /// retry ladder's `reconnecting` ([`SendStages::default`]); a wrapper forwards its inner provider's.
     fn send_stages(&self, _model: &str) -> SendStages {

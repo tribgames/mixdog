@@ -559,6 +559,9 @@ impl ProviderAdapter for AccountedAdapter {
     fn cache_warm(&self) -> Option<&dyn mixdog_core_api::domain::cache_warm::CacheWarmSend> {
         self.inner.cache_warm()
     }
+    fn input_count(&self) -> Option<&dyn mixdog_core_api::domain::input_count::InputCount> {
+        self.inner.input_count()
+    }
     fn native_documents(&self) -> Option<bool> {
         self.inner.native_documents()
     }

@@ -219,6 +219,9 @@ const SIDE_QUESTION_CALLS: ReadonlySet<string> = new Set(['invokeCapability:askS
 // also withdraws that session's side questions still waiting for a slot.
 const SIDE_QUESTION_CANCEL_CALL = 'invokeCapability:cancelSide';
 
+// An open context dialog's `whenCounted` read, answered once the core has counted: beside every other call, as nothing waits for it.
+const CONTEXT_COUNTED_CALL = 'invokeCapability:contextStatus+counted';
+
 /** The session a /btw call belongs to, and how a queued side question that a
  *  cancel or a newer side question of that session superseded before it
  *  started is answered (it never runs). */
@@ -321,6 +324,7 @@ export function createRemoteCallQueue(
   const turnAnswers = createCallLane(BESIDE_CONCURRENCY);
   const uploads = createCallLane(BESIDE_CONCURRENCY);
   const downloadSteps = createCallLane(BESIDE_CONCURRENCY);
+  const counted = createCallLane(BESIDE_CONCURRENCY);
   const lanes = [
     general,
     slow,
@@ -342,6 +346,7 @@ export function createRemoteCallQueue(
     turnAnswers,
     uploads,
     downloadSteps,
+    counted,
   ];
   // key -> supersede hooks of the calls under that key not yet started: a
   // session's side questions, or one search scope's queries.
@@ -402,6 +407,7 @@ export function createRemoteCallQueue(
       else if (FILE_READS.has(method)) lane = fileReads;
       else if (UPLOADS.has(method)) lane = uploads;
       else if (DOWNLOAD_STEPS.has(method)) lane = downloadSteps;
+      else if (method === CONTEXT_COUNTED_CALL) lane = counted;
       if (!lane) {
         if (isRead(method) || CONVERSATION_CALLS.has(method)) return general.run(method, task, signal);
         const reads = fileReads.pending();
@@ -461,7 +467,8 @@ const isRead = (method: string): boolean =>
   FILE_READS.has(method) ||
   TURN_ANSWERS.has(method) ||
   UPLOADS.has(method) ||
-  DOWNLOAD_STEPS.has(method);
+  DOWNLOAD_STEPS.has(method) ||
+  method === CONTEXT_COUNTED_CALL;
 
 function createCallLane(concurrency: number) {
   type Entry = {
@@ -598,9 +605,12 @@ function remoteCallStatName(method: string, params: unknown): string {
   const capabilities = callCapabilities(method, params);
   if (!capabilities.length) return method;
   const name = `${method}:${capabilities.join('+')}`;
-  if (name !== 'invokeCapability:getTurnReviewDiff' && name !== TURN_CHANGES_CALL) return name;
   const args = (Array.isArray(params) ? (params[0] as { args?: unknown } | null)?.args : null) as unknown;
-  const options = Array.isArray(args) ? (args[0] as { known?: unknown; patch?: unknown } | null) : null;
+  const options = Array.isArray(args)
+    ? (args[0] as { known?: unknown; patch?: unknown; whenCounted?: unknown } | null)
+    : null;
+  if (name === 'invokeCapability:contextStatus') return options?.whenCounted === true ? CONTEXT_COUNTED_CALL : name;
+  if (name !== 'invokeCapability:getTurnReviewDiff' && name !== TURN_CHANGES_CALL) return name;
   if (name === TURN_CHANGES_CALL) return options?.patch === true ? TURN_CHANGES_PATCH_CALL : name;
   return typeof options?.known === 'string' ? `${name}+tagged` : name;
 }
@@ -619,7 +629,8 @@ function remoteCallQueueKey(method: string, statName: string): string {
     VOICE_CALLS.has(statName) ||
     UPLOADS.has(statName) ||
     SIDE_QUESTION_CALLS.has(statName) ||
-    statName === SIDE_QUESTION_CANCEL_CALL
+    statName === SIDE_QUESTION_CANCEL_CALL ||
+    statName === CONTEXT_COUNTED_CALL
   ) {
     return statName;
   }

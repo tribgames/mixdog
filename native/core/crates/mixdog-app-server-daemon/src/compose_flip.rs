@@ -6115,8 +6115,18 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     builder.register(thread_settings)?;
     // `thread/contextStatus` (`ThreadContextService`) over the same world; `thread/backgroundTerminals/*`, `thread/listShellJobs`, `thread/listStoppableShellJobs`
     // (`ShellJobsService`) over the one `SessionThreads`, the shell control and a git sight on the maintenance lane; both share the one `thread` op scope (in `OP_SCOPES`).
+    let (count_registry, count_sessions) = (registry.clone(), directory.clone());
+    let count_watch = mixdog_ai::input_count::CountWatch::new();
     builder.register(Arc::new(mixdog_core_session::session::thread_context::ThreadContextService::new(Arc::new(
-        mixdog_core_session::session::thread_context::LiveContextStatus::new(context_world.clone()),
+        mixdog_core_session::session::thread_context::LiveContextStatus::new(context_world.clone()).with_counts(
+            mixdog_ai::input_count::PartCounter::new(
+                move |provider| count_registry.registered(provider),
+                move |session| count_sessions.is_live(&mixdog_core_api::ids::ThreadId::from(session)),
+                count_watch.clone(),
+            ),
+            mixdog_ai::tokenizer::TextCounts::new(b.tokens.cpu_bulk, count_watch.clone()),
+            count_watch,
+        ),
     ))))?;
     builder.register(Arc::new(mixdog_core_session::session::shell_jobs::ShellJobsService::new(
         b.shell_control.clone(),

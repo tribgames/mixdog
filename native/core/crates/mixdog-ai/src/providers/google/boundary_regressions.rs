@@ -536,3 +536,41 @@ async fn vertex_flex_served_from_provisioned_throughput_prices_as_standard() {
     assert_eq!(rates["serviceTier"].as_str(), Some("provisioned_throughput"));
     assert_eq!(rates.get("sentSpeedTier"), None);
 }
+
+#[tokio::test]
+async fn a_count_asks_count_tokens_with_the_system_text_and_the_tools() {
+    let mut request = request();
+    request.messages.insert(0, Message::new(Role::System, Content::Text("be brief".into())));
+    let answer = || {
+        let http = Arc::new(Script::default());
+        http.answer(200, [Ok(Bytes::from_static(b"{\"totalTokens\":31}"))]);
+        http
+    };
+    let http = answer();
+    let gemini = super::adapter::GoogleAdapter::new(
+        GoogleCodec::gemini(GEMINI_ORIGIN, traits()),
+        super::policy::gemini(),
+        http.clone(),
+        Arc::new(Bound),
+        "account".into(),
+    );
+    assert_eq!(gemini.input_count().expect("a count").count_input(&request).await.unwrap(), 31);
+    let sent = http.sent.lock().unwrap().clone();
+    assert_eq!(sent[0].url, format!("{GEMINI_ORIGIN}/v1beta/models/gemini-3.6-flash:countTokens"));
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    let counted = &body["generateContentRequest"];
+    assert_eq!(counted["model"], "models/gemini-3.6-flash");
+    assert_eq!(counted["systemInstruction"]["parts"][0]["text"], "be brief");
+    assert!(counted["contents"].is_array() && counted.get("generationConfig").is_none(), "{body}");
+
+    let http = answer();
+    let vertex =
+        super::vertex(VertexPlace::project("project", None, Some("us")), Arc::new(Bound), "account".into(), http.clone(), traits(), Arc::new(|_| None));
+    let count = vertex.input_count().expect("a count");
+    assert_eq!(count.count_input(&request).await.unwrap(), 31);
+    let sent = http.sent.lock().unwrap().clone();
+    assert!(sent[0].url.ends_with("/publishers/google/models/gemini-3.6-flash:countTokens"), "{}", sent[0].url);
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(body["systemInstruction"]["parts"][0]["text"], "be brief");
+    assert!(!count.counts("anthropic/claude-sonnet-4") && !count.counts("openai/gpt-oss-120b-maas"), "other publishers' models are not counted here");
+}

@@ -457,6 +457,9 @@ impl ProviderAdapter for EgressGuard {
     fn cache_warm(&self) -> Option<&dyn CacheWarmSend> {
         self.warm.as_ref().map(|warm| warm as &dyn CacheWarmSend)
     }
+    fn input_count(&self) -> Option<&dyn mixdog_core_api::domain::input_count::InputCount> {
+        self.inner.input_count()
+    }
     fn send_stages(&self, model: &str) -> SendStages {
         self.inner.send_stages(model)
     }

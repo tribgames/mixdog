@@ -5,17 +5,28 @@ use async_trait::async_trait;
 use mixdog_agent::compact::estimate::MediaMeter;
 use mixdog_agent::compact::estimate::MessageMeter;
 use mixdog_agent::compact::execution_tail::MessageRows;
+use mixdog_agent::compact::pressure::CountSource;
+use mixdog_agent::compact::pressure::FixedContent;
+use mixdog_agent::compact::pressure::FixedPart;
 use mixdog_agent::compact::pressure::ImageIdentities;
 use mixdog_agent::compact::pressure::Inspections;
 use mixdog_agent::compact::pressure::Route;
 use mixdog_agent::compact::pressure::StatusInput;
+use mixdog_agent::compact::pressure::TOOL_OVERHEAD_CATEGORY;
 use mixdog_agent::compact::pressure::TextCounter;
 use mixdog_agent::compact::pressure::TranscriptSigner;
 use mixdog_agent::compact::pressure::context_status;
+use mixdog_agent::compact::pressure::fixed_parts;
+use mixdog_agent::compact::pressure::with_composition;
 use mixdog_agent::compact::tool_schema::RequestTools;
 use mixdog_agent::compact::tool_schema::ToolAnnotations;
 use mixdog_agent::compact::tool_schema::tool_schema_breakdown;
 use mixdog_agent::message::AgentMessage;
+use mixdog_ai::input_count::CountRoute;
+use mixdog_ai::input_count::CountWatch;
+use mixdog_ai::input_count::Part;
+use mixdog_ai::input_count::PartCounter;
+use mixdog_ai::tokenizer::TextCounts;
 use mixdog_app_protocol::v2::params::ThreadContextStatusParams;
 use mixdog_core_api::call::CoreRequest;
 use mixdog_core_api::call::Reply;
@@ -145,32 +156,97 @@ pub struct LiveContextStatus {
     world: Arc<dyn ContextWorld>,
     /// The readings the Context inspector listed, for its entry previews.
     inspections: Inspections,
+    /// `None` for a status that states no composition.
+    counts: Option<Counts>,
+}
+
+/// The real counts a status states, both made behind it.
+struct Counts {
+    /// The providers' counts of the request's fixed parts.
+    parts: Arc<PartCounter>,
+    /// The counts of text with the vocabulary its model publishes.
+    texts: Arc<TextCounts>,
+    /// The sessions either still counts for.
+    watch: Arc<CountWatch>,
 }
 
 impl LiveContextStatus {
     pub fn new(world: Arc<dyn ContextWorld>) -> Self {
-        Self { world, inspections: Inspections::new() }
+        Self { world, inspections: Inspections::new(), counts: None }
+    }
+
+    /// States what the request is made of, its fixed parts counted through `parts` where the route has a count, its text
+    /// through `texts` where the model's vocabulary is published. `watch`: the one both were made with.
+    pub fn with_counts(mut self, parts: Arc<PartCounter>, texts: Arc<TextCounts>, watch: Arc<CountWatch>) -> Self {
+        self.counts = Some(Counts { parts, texts, watch });
+        self
+    }
+}
+
+/// Puts the provider's count on every part that has none yet. `texts_counted`: the model's vocabulary counts the text here,
+/// now or for a later read, so the provider is not asked for it.
+fn count_parts(parts: &mut [FixedPart], counts: &Arc<PartCounter>, route: &CountRoute, texts_counted: bool) {
+    let open: Vec<(&mut FixedPart, Part)> = parts
+        .iter_mut()
+        .filter(|part| part.counted.is_none())
+        .filter_map(|part| {
+            let asked = match &part.content {
+                FixedContent::Text(_) if texts_counted => return None,
+                FixedContent::Text(text) => Part::Text(text.clone()),
+                FixedContent::Tools(tools) => Part::Tools { tools: tools.clone(), with_overhead: part.category == TOOL_OVERHEAD_CATEGORY },
+                FixedContent::Native => return None,
+            };
+            Some((part, asked))
+        })
+        .collect();
+    let (open, asked): (Vec<&mut FixedPart>, Vec<Part>) = open.into_iter().unzip();
+    for (part, tokens) in open.into_iter().zip(counts.counts(route, asked)) {
+        part.counted = tokens.map(|tokens| (tokens as f64, CountSource::Provider));
+    }
+}
+
+/// The route `thread`'s next request is sent on, as the account pool places it: its pin, and the account its history says it
+/// runs on.
+fn count_route(thread: &ThreadId, snapshot: &ContextSnapshot) -> CountRoute {
+    let routed = snapshot.messages.iter().rev().find_map(|m| m.message.account_routing.as_ref().filter(|routing| routing.provider == snapshot.provider));
+    CountRoute {
+        provider: snapshot.provider.clone(),
+        model: snapshot.model.clone(),
+        account_pin: snapshot.header.get("account").and_then(Value::as_str).filter(|account| !account.is_empty()).map(str::to_owned),
+        session_id: thread.as_str().to_owned(),
+        bound: routed.cloned(),
     }
 }
 
 #[async_trait]
 impl ContextStatusHost for LiveContextStatus {
+    /// With `whenCounted` the answer waits for the counts still to come: the one word a client with an open inspector gets of them.
     async fn context_status(&self, thread: Option<ThreadId>, options: Option<Value>) -> Result<Value, CoreError> {
-        Ok(self.world.snapshot(thread.as_ref()).await?.map_or(Value::Null, |snapshot| self.status_of(&snapshot, options.as_ref())))
+        if let Some(counts) = &self.counts
+            && options.as_ref().and_then(|options| options.get("whenCounted")) == Some(&Value::Bool(true))
+        {
+            counts.watch.settled(watched(thread.as_ref())).await;
+        }
+        Ok(self.world.snapshot(thread.as_ref()).await?.map_or(Value::Null, |snapshot| self.status_of(thread.as_ref(), &snapshot, options.as_ref())))
     }
 
     async fn context_status_for(&self, thread: ThreadId, header: Map<String, Value>) -> Result<Value, CoreError> {
-        Ok(self.world.snapshot_for(&thread, header).await?.map_or(Value::Null, |snapshot| self.status_of(&snapshot, None)))
+        Ok(self.world.snapshot_for(&thread, header).await?.map_or(Value::Null, |snapshot| self.status_of(Some(&thread), &snapshot, None)))
     }
 
     async fn header_status(&self, thread: ThreadId) -> Result<Value, CoreError> {
-        Ok(self.world.header_snapshot(&thread).await?.map_or(Value::Null, |snapshot| self.status_of(&snapshot, None)))
+        Ok(self.world.header_snapshot(&thread).await?.map_or(Value::Null, |snapshot| self.status_of(Some(&thread), &snapshot, None)))
     }
 }
 
+/// The name the counts of `thread` are watched under.
+fn watched(thread: Option<&ThreadId>) -> &str {
+    thread.map_or("", ThreadId::as_str)
+}
+
 impl LiveContextStatus {
-    /// `context_status` over one snapshot, with the inspections the caller's options ask for attached.
-    fn status_of(&self, snapshot: &ContextSnapshot, options: Option<&Value>) -> Value {
+    /// `context_status` over one snapshot of `thread`, with the inspections the caller's options ask for attached.
+    fn status_of(&self, thread: Option<&ThreadId>, snapshot: &ContextSnapshot, options: Option<&Value>) -> Value {
         let meter = MessageMeter { media: &*snapshot.media, replay_owner: &snapshot.replay_owner };
         let signer = TranscriptSigner { meter: &meter, images: &*snapshot.images, rows: &*snapshot.rows };
         let request_tools = RequestTools { native: &snapshot.request_native, defined: &snapshot.request_defined };
@@ -197,10 +273,30 @@ impl LiveContextStatus {
             env: &mixdog_ai::registry::keys::ProcessEnv,
         };
         let annotations_of = |name: &str| snapshot.annotations.get(name).cloned().unwrap_or_default();
-        let count = mixdog_ai::tokenizer::vocabulary(&snapshot.provider, &snapshot.model)
-            .map(|vocabulary| move |text: &str| mixdog_ai::tokenizer::count(vocabulary, text));
+        let status = context_status(&input);
+        let Some(counts) = &self.counts else {
+            return self.inspections.attach(status, &input, &annotations_of, options, None, &[]);
+        };
+        // Before the counts are read: those that end during the reading may be missing from it.
+        let counting = counts.watch.counting(watched(thread));
+        let texts = mixdog_ai::tokenizer::vocabulary(&snapshot.provider, &snapshot.model).map(|vocabulary| counts.texts.read(vocabulary));
+        let count = texts.as_ref().map(|texts| move |text: &str| texts.count(text));
         let counter = count.as_ref().map(|count| TextCounter { count });
-        self.inspections.attach(context_status(&input), &input, &annotations_of, options, counter.as_ref())
+        let mut parts = fixed_parts(&input, &annotations_of, counter.as_ref());
+        // A measured request already took these parts to the provider; before one, nothing of the session is sent to it.
+        if let Some(thread) = thread
+            && status.pointer("/measurement/source").and_then(Value::as_str) == Some("last_api_request")
+        {
+            count_parts(&mut parts, &counts.parts, &count_route(thread, snapshot), texts.is_some());
+        }
+        let mut status = self.inspections.attach(with_composition(status, &parts), &input, &annotations_of, options, counter.as_ref(), &parts);
+        let missed = texts.is_some_and(|texts| texts.count_missing(watched(thread)));
+        if (counting || missed || counts.watch.counting(watched(thread)))
+            && let Some(inspection) = status.get_mut("inspection").and_then(Value::as_object_mut)
+        {
+            inspection.insert("counting".into(), Value::Bool(true));
+        }
+        status
     }
 }
 
@@ -244,7 +340,7 @@ mod tests {
     }
     impl MessageRows for TextOnly {
         fn row(&self, message: &AgentMessage) -> Value {
-            panic!("row of a message in an empty-transcript golden: {message:?}")
+            json!(format!("{:?}", message.message))
         }
     }
 
@@ -255,15 +351,20 @@ mod tests {
     #[async_trait]
     impl ContextWorld for StoredWorld {
         async fn snapshot(&self, _: Option<&ThreadId>) -> Result<Option<ContextSnapshot>, CoreError> {
+            use mixdog_core_api::domain::provider::Content;
+            use mixdog_core_api::domain::provider::Message;
+            use mixdog_core_api::domain::provider::Role;
+            let mut answer = Message::new(Role::Assistant, Content::Text("done".into()));
+            answer.account_routing = Some(routing());
             Ok(Some(ContextSnapshot {
                 header: self.0.clone(),
                 provider: "openai".into(),
-                model: "m".into(),
+                model: self.0["model"].as_str().expect("a model").into(),
                 context_window: json!(200_000),
                 model_window: None,
                 cwd: Value::Null,
                 mode: Value::Null,
-                messages: Vec::new(),
+                messages: vec![AgentMessage::new(Message::new(Role::System, Content::Text("# Session\nCwd: /w".into()))), AgentMessage::new(answer)],
                 active: true,
                 request_native: Vec::new(),
                 request_defined: Vec::new(),
@@ -281,6 +382,151 @@ mod tests {
             let media: Arc<dyn MediaMeter> = Arc::new(TextOnly);
             let images: Arc<dyn ImageIdentities> = Arc::new(TextOnly);
             (media, images)
+        }
+    }
+
+    /// The account that served the stored conversation's answer.
+    fn routing() -> mixdog_core_api::domain::provider::AccountRouting {
+        mixdog_core_api::domain::provider::AccountRouting { provider: "openai".into(), account_id: "acct-b".into(), session_account_id: None }
+    }
+
+    /// A provider whose every count answers 70 for a request with a system text and 50 for one without, and refuses nothing.
+    struct Counting {
+        inner: mixdog_core_api::domain::mock::MockProvider,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl mixdog_core_api::domain::input_count::InputCount for Counting {
+        async fn count_on(
+            &self,
+            send: &mixdog_core_api::domain::provider::ModelRequest,
+        ) -> Result<mixdog_core_api::domain::input_count::CountOn, mixdog_core_api::domain::provider::ProviderError> {
+            assert_eq!(send.options.session_id.as_deref(), Some("s"));
+            assert_eq!(send.messages.iter().rev().find_map(|message| message.account_routing.clone()), Some(routing()), "the account that served last");
+            Ok(mixdog_core_api::domain::input_count::CountOn::This)
+        }
+        async fn count_input(
+            &self,
+            request: &mixdog_core_api::domain::provider::ModelRequest,
+        ) -> Result<u64, mixdog_core_api::domain::provider::ProviderError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(request.options.account_pin.as_deref(), Some("acct-b"), "the session's own account is asked");
+            Ok(if request.messages.len() > 1 { 70 } else { 50 })
+        }
+    }
+
+    #[async_trait]
+    impl mixdog_core_api::domain::provider::ProviderAdapter for Counting {
+        fn id(&self) -> &ProviderId {
+            self.inner.id()
+        }
+        fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
+            self.inner.codec()
+        }
+        fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
+            self.inner.retry_policy()
+        }
+        fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
+            self.inner.keepalive()
+        }
+        fn release_send(&self, _: &str) {}
+        async fn attempt(
+            &self,
+            _: Arc<mixdog_core_api::domain::provider::ModelRequest>,
+        ) -> Result<Box<dyn mixdog_core_api::domain::provider::ModelStream>, mixdog_core_api::domain::provider::ProviderError> {
+            unreachable!("a count is no model request")
+        }
+        fn input_count(&self) -> Option<&dyn mixdog_core_api::domain::input_count::InputCount> {
+            Some(self)
+        }
+    }
+
+    fn counting() -> Arc<Counting> {
+        Arc::new(Counting { inner: mixdog_core_api::domain::mock::MockProvider::new([]), calls: Default::default() })
+    }
+
+    fn status_over(provider: &Arc<Counting>, header: &Value) -> LiveContextStatus {
+        let provider = provider.clone();
+        let header = header.as_object().expect("a header").clone();
+        let watch = CountWatch::new();
+        LiveContextStatus::new(Arc::new(StoredWorld(header))).with_counts(
+            PartCounter::new(move |_| Some(provider.clone() as Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>), |_| true, watch.clone()),
+            TextCounts::new(mixdog_rt::testing::tokens().cpu_bulk, watch.clone()),
+            watch,
+        )
+    }
+
+    async fn system_row(live: &LiveContextStatus) -> Value {
+        let status = live.context_status(Some(ThreadId::from("s")), None).await.expect("status");
+        status["composition"].as_array().expect("a composition").iter().find(|row| row["key"] == "system").expect("a row").clone()
+    }
+
+    async fn counted_system_row(live: &LiveContextStatus) -> Value {
+        loop {
+            let shown = system_row(live).await;
+            if shown.get("tokenSource").is_some() {
+                return shown;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The status answers with estimates while the provider counts, then with its count; a session the provider has not
+    /// measured sends it nothing.
+    #[tokio::test]
+    async fn the_status_states_the_providers_count_of_a_measured_sessions_prompt() {
+        let provider = counting();
+        let mut header = json!({ "id": "s", "provider": "openai", "model": "m", "contextWindow": 200_000, "account": "acct-b" });
+        assert_eq!(system_row(&status_over(&provider, &header)).await.get("tokenSource"), None);
+        tokio::task::yield_now().await;
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        header["lastContextTokens"] = json!(1200);
+        header["lastContextTokensUpdatedAt"] = json!(5_000);
+        let live = status_over(&provider, &header);
+        assert_eq!(system_row(&live).await.get("tokenSource"), None, "the first reader does not wait");
+        let shown = counted_system_row(&live).await;
+        assert_eq!((shown["tokens"].as_f64(), shown["tokenSource"].as_str()), (Some(20.0), Some("provider")));
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the empty request and the prompt, once each");
+    }
+
+    /// A model whose vocabulary is published has its text counted here, behind the read that first misses it, and the
+    /// provider is not asked for it.
+    #[tokio::test]
+    async fn the_text_of_a_published_vocabulary_is_counted_behind_the_status_and_not_by_the_provider() {
+        let provider = counting();
+        let header = json!({
+            "id": "s", "provider": "openai", "model": "gpt-5", "contextWindow": 200_000, "account": "acct-b",
+            "lastContextTokens": 1200, "lastContextTokensUpdatedAt": 5_000,
+        });
+        let live = status_over(&provider, &header);
+        assert_eq!(system_row(&live).await.get("tokenSource"), None, "the read counts nothing itself");
+        let shown = counted_system_row(&live).await;
+        let tokens = mixdog_ai::tokenizer::count("o200k_base", "# Session\nCwd: /w") as f64;
+        assert_eq!((shown["tokens"].as_f64(), shown["tokenSource"].as_str()), (Some(tokens), Some("tokenizer")));
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// An inspector's reading says that counts of its session are still to come, whoever makes them; the one answer asked for
+    /// after it holds them all, for the same reading.
+    #[tokio::test]
+    async fn a_reading_with_counts_to_come_says_so_and_the_answer_once_they_are_made_holds_them() {
+        for (model, source) in [("m", "provider"), ("gpt-5", "tokenizer")] {
+            let header = json!({
+                "id": "s", "provider": "openai", "model": model, "contextWindow": 200_000, "account": "acct-b",
+                "lastContextTokens": 1200, "lastContextTokensUpdatedAt": 5_000,
+            });
+            let live = status_over(&counting(), &header);
+            let read = |options: Value| live.context_status(Some(ThreadId::from("s")), Some(options));
+            let opened = read(json!({ "inspect": true })).await.expect("status");
+            assert_eq!(opened["inspection"]["counting"], true, "{model}");
+            let counted = read(json!({ "inspect": true, "whenCounted": true })).await.expect("status");
+            assert_eq!(counted["inspection"].get("counting"), None, "{model}");
+            assert_eq!(counted["inspection"]["revision"], opened["inspection"]["revision"], "{model}");
+            let system = counted["composition"].as_array().expect("a composition").iter().find(|row| row["key"] == "system").expect("a row");
+            assert_eq!(system["tokenSource"], source, "{model}");
+            assert_eq!(read(json!({ "inspect": true })).await.expect("status")["inspection"].get("counting"), None, "{model}");
         }
     }
 
