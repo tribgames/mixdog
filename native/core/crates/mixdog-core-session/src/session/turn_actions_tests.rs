@@ -246,6 +246,34 @@ fn options_rig() -> (super::testing::Rig, std::sync::Arc<Mutex<Vec<Value>>>) {
     (rig, seen)
 }
 
+/// A file the model does not take is refused on its inline bytes, before they are stored: nothing would remove them.
+#[tokio::test(start_paused = true)]
+async fn a_refused_files_bytes_are_not_stored() {
+    use mixdog_core_api::ThreadHandle as _;
+    let (rig, _) = options_rig();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.prompt_intake = std::sync::Arc::new(super::testing::TakesFilesOn("hears"));
+    let deps = std::sync::Arc::new(deps);
+    let directory = super::SessionDirectory::new(deps.clone());
+    let handle = super::tests::start_thread(&directory).await;
+    let clip = sha(b"RIFF");
+    let is_stored = || {
+        let (originals, clip) = (deps.staged_originals.clone(), clip.clone());
+        io(move |lane| originals.stored(lane, &clip))
+    };
+    let send = |op: &'static str, id: u64| {
+        let prompt = json!([{ "type": "file", "data": "UklGRg==", "mimeType": "audio/wav", "filename": "a.wav" }]);
+        handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt } }), Some(id)))
+    };
+    let Err(refused) = send("op-deaf", 1).await else { panic!("refused") };
+    assert!(matches!(&refused, CoreError::DomainError { code: Some(code), .. } if code.as_ref() == "media-model"), "{refused:?}");
+    assert!(!is_stored().await);
+    let patch = json!({ "threadId": handle.id, "set": { "model": "hears" }, "unset": [] });
+    handle.request(request("thread/header/patch", patch, None)).await.expect("the model");
+    send("op-hears", 2).await.expect("taken");
+    assert!(is_stored().await);
+}
+
 /// A turn keeps each original whose bytes are stored, however often the same chip is sent (a retry, another window), and
 /// loses only one that was never stored.
 #[tokio::test(start_paused = true)]

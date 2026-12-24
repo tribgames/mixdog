@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mixdog_core_api::domain::media_input::InlineMedia;
 use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::ToolCall;
@@ -151,6 +152,70 @@ fn a_message_too_large_on_its_own_is_refused_and_history_never_takes_its_place()
     assert!(after.left_out.iter().all(|(_, why)| *why == Why::Limit) && !after.left_out.is_empty(), "as history it is cut down");
 }
 
+/// Gemini, Vertex and MiniMax count the whole body: a long message without a file leaves the last old clip out too, and only its own
+/// clips can refuse it.
+#[test]
+fn a_long_message_leaves_out_the_last_old_clip_and_only_its_own_refuses_it() {
+    let gemini = on(MediaWire::Gemini, HEARS);
+    let audio = gemini.audio.unwrap();
+    let small = Box::leak(Box::new(InlineMedia {
+        formats: audio.formats,
+        item_bytes: audio.item_bytes,
+        item_seconds: audio.item_seconds,
+        request_bytes: Some(10_000),
+        request_decoded_bytes: audio.request_decoded_bytes,
+    }));
+    let small = MediaSupport { audio: Ok(small), ..gemini };
+    let send = |parts: Vec<ContentPart>| {
+        let mut messages = turns(1, 300);
+        messages.extend([reply(), user(parts)]);
+        settled(messages, small, MediaWire::Gemini)
+    };
+    let long = "x".repeat(8_000);
+    let sent = send(vec![text(&long)]).map_err(|e| e.into_message()).unwrap();
+    assert!(names(&sent).is_empty());
+    assert_eq!(sent.left_out, [(MediaKind::Audio, Why::Limit)]);
+    let sent = send(vec![text(&"x".repeat(7_000)), clip("own.wav", 100)]).map_err(|e| e.into_message()).unwrap();
+    assert_eq!(names(&sent), ["own.wav"]);
+    let refused = send(vec![text(&long), clip("own.wav", 300)]).err().unwrap();
+    assert_eq!(refused.code.as_deref(), Some("media-request-too-large"));
+    assert!(refused.message.starts_with("own.wav was not sent to m: "), "{}", refused.message);
+}
+
+#[test]
+fn a_refusal_that_lists_kinds_names_each_of_them() {
+    let video = |said: &str| says_unsupported(said, MediaKind::Video, true);
+    for said in ["This endpoint does not support audio/video input", "image/audio/video is not supported", "Unsupported input_audio/input_video"] {
+        assert!(video(said) && says_unsupported(said, MediaKind::Audio, true), "{said}");
+    }
+    for said in ["audio/mp4 is not supported", "/v1/audio/video is not supported", "This endpoint does not support audio/video models"] {
+        assert!(!video(said), "{said}");
+    }
+}
+
+/// A running turn's tool found a clip: the person's own is history by then and goes first, and nothing of history ends the turn.
+#[test]
+fn a_clip_a_tool_found_takes_the_place_of_the_older_ones_of_an_answered_message() {
+    let on_openai = |messages: Vec<Message>| settled(messages, on(MediaWire::OpenAiResponses, HEARS), MediaWire::OpenAiResponses).map_err(|e| e.into_message());
+    let found = |id: &str, clips: Vec<ContentPart>| {
+        let mut asking = reply();
+        asking.tool_calls.push(ToolCall { id: id.into(), name: "Read".into(), arguments: Value::Null, native_type: None });
+        let mut result = Message::new(Role::Tool, Content::Parts(clips));
+        result.tool_call_id = Some(id.into());
+        [asking, result]
+    };
+    let mut turn = vec![user(vec![clip("own.wav", 800)])];
+    assert_eq!(names(&on_openai(turn.clone()).unwrap()), ["own.wav"]);
+    turn.extend(found("c1", vec![clip("found.wav", 800)]));
+    let after = on_openai(turn.clone()).unwrap();
+    assert_eq!(names(&after), ["found.wav"]);
+    let mut longer = turn.clone();
+    longer.extend([reply(), user(vec![text("and then")])]);
+    assert_eq!(on_openai(longer).unwrap().request.messages[..3], after.request.messages[..3], "the same history is cut the same way");
+    turn.extend(found("c2", vec![clip("one.wav", 800), clip("two.wav", 800)]));
+    assert_eq!(names(&on_openai(turn).unwrap()), ["two.wav"], "too much of one result is cut down, not refused");
+}
+
 /// A listing-only adapter that answers every attempt with `answer`.
 struct Provider {
     base: Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>,
@@ -249,6 +314,67 @@ fn in_session(messages: Vec<Message>) -> Arc<ModelRequest> {
     Arc::new(request)
 }
 
+/// A store of clips of `.0` seconds each, but the one called `gone`, that counts its reads by reference.
+struct Clips(u32, Mutex<Vec<String>>);
+
+#[async_trait]
+impl ImageSupply for Clips {
+    async fn inline(&self, _: &str) -> Result<mixdog_image_egress::Manifest, SupplyError> {
+        unreachable!("no image")
+    }
+    async fn stored(&self, _: &str) -> Result<mixdog_image_egress::Manifest, SupplyError> {
+        unreachable!("no image")
+    }
+    async fn bytes(&self, _: &mixdog_image_egress::Manifest, _: mixdog_image_egress::Choice) -> Result<Arc<[u8]>, SupplyError> {
+        unreachable!("no image")
+    }
+    async fn clip(&self, reference: &str) -> Result<String, SupplyError> {
+        self.1.lock().unwrap().push(reference.to_owned());
+        if reference == "gone" { Err(SupplyError::Missing) } else { Ok(STANDARD.encode(wav(self.0))) }
+    }
+}
+
+fn stored(reference: &str) -> ContentPart {
+    ContentPart::File {
+        source: BinarySource::AttachmentRef(reference.into()),
+        mime_type: "audio/wav".into(),
+        filename: Some(format!("{reference}.wav")),
+        text: None,
+    }
+}
+
+#[tokio::test]
+async fn only_the_stored_clips_that_are_sent_are_read() {
+    let store = Arc::new(Clips(300, Mutex::default()));
+    mixdog_core_api::domain::image_supply::install(store.clone());
+    let reads = || std::mem::take(&mut *store.1.lock().unwrap());
+    let history = || {
+        let mut messages = Vec::new();
+        for at in 0..5 {
+            messages.extend([user(vec![stored(&format!("clip-{at}"))]), reply()]);
+        }
+        messages.push(user(vec![text("next")]));
+        messages
+    };
+    let (_, deaf) = provider(Answer::Streams(Vec::new()));
+    let deaf = EgressGuard::with_inputs(deaf, Arc::new(|_| DEAF));
+    let _ = deaf.attempt(request(history())).await.unwrap();
+    assert!(reads().is_empty(), "a model that hears nothing needs no byte of it");
+    let (inner, guarded) = provider(Answer::Streams(Vec::new()));
+    let _ = guarded.attempt(request(history())).await.unwrap();
+    assert_eq!(reads(), ["clip-0", "clip-1", "clip-2", "clip-3", "clip-4", "clip-3", "clip-4"], "each is learned once");
+    let _ = guarded.attempt(request(history())).await.unwrap();
+    assert_eq!(reads(), ["clip-3", "clip-4"], "the ones over the limit are left out on what is remembered of them");
+    let sent = inner.attempts.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent.messages[0].content, Content::Parts(vec![text(OMITTED_AUDIO)]));
+    assert_eq!(sent.messages[6].content, Content::Parts(vec![clip("clip-3.wav", 300)]));
+    let gone = in_session(vec![user(vec![text("listen"), stored("gone")])]);
+    let _ = guarded.attempt(Arc::clone(&gone)).await.unwrap();
+    let sent = inner.attempts.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent.messages[0].content, Content::Parts(vec![text("listen"), text("[attachment unavailable: gone.wav]")]));
+    assert_eq!(gone.options.send_identity.take_stages().iter().filter(|(stage, _)| *stage == "notice").count(), 1);
+}
+
 const UNSUPPORTED: &str = "Audio input is not supported by this model.";
 
 #[tokio::test]
@@ -286,6 +412,29 @@ async fn audio_the_provider_finds_too_large_is_told_apart_and_not_taken_for_a_mo
     assert!(refused.message.starts_with("a.wav was refused by m: the provider finds it too large or too long."), "{}", refused.message);
     let _ = guarded.attempt(in_session(vec![user(vec![clip("a.wav", 1)]), reply(), user(vec![text("next")])])).await;
     assert_eq!(clips_of(&inner.attempts.lock().unwrap().last().unwrap().messages).len(), 1, "the model still takes audio");
+}
+
+/// What a provider repeats of the request, cut off or not, is in no error a route ends in, at once or in its stream, with audio or
+/// without; its own words are.
+#[tokio::test]
+async fn no_error_of_a_route_holds_the_bytes_of_the_requests_files() {
+    let bytes = STANDARD.encode(wav(40));
+    let echo = bad_request(None, &format!("{UNSUPPORTED} Request: {{\"data\":\"{}", &bytes[..200]));
+    for parts in [vec![clip("a.wav", 40)], vec![text("a picture and a document were here")]] {
+        let sent = || in_session(vec![user(parts.clone())]);
+        let (_, guarded) = provider(Answer::Refuses(echo.clone()));
+        let at_once = guarded.attempt(sent()).await.err().expect("refused");
+        let (_, guarded) = provider(Answer::Streams(vec![Err(echo.clone())]));
+        let Some(Err(streamed)) = guarded.attempt(sent()).await.unwrap().next().await else { panic!("the stream ends in the refusal") };
+        for error in [at_once, streamed] {
+            let view = crate::service::error_text::ErrorView::from(&error);
+            let shown = crate::service::error_text::present_error_text(&view, &Default::default());
+            for text in [&error.message, &shown] {
+                assert!(!text.contains(&bytes[..16]), "{text}");
+            }
+            assert!(error.message.contains(UNSUPPORTED), "{}", error.message);
+        }
+    }
 }
 
 #[tokio::test]

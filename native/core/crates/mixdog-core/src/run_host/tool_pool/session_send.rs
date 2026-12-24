@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use mixdog_agent::agent_tool::flow::handoff::handoff_content;
 use mixdog_agent::agent_tool::flow::spawn::assert_bot_chain_target;
 use mixdog_ai::effort::normalize_effort_input;
+use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_id_of_session;
@@ -32,8 +33,8 @@ use serde_json::json;
 use tokio::sync::oneshot;
 
 use super::session_control::NO_SERVICE;
-use crate::run_host::recipient_media::ModelRoute;
 use crate::run_host::recipient_media::RecipientCheck;
+use crate::run_host::recipient_media::recipient_route;
 
 type SessionTurnLookup = dyn Fn(&str) -> (u32, Vec<String>) + Send + Sync;
 
@@ -158,8 +159,13 @@ pub struct DirectorySubmit(pub Arc<SessionDirectory>);
 impl TurnSubmit for DirectorySubmit {
     async fn submit(&self, session_id: &str, content: Value, id: &str, submission: Submission) -> Result<Option<oneshot::Receiver<TurnEnd>>, String> {
         let thread = ThreadId::from(session_id);
-        let Some(settled) = self.0.submit_chained_turn(&thread, &content, id, submission.hop, &submission.bot_chain, &submission.meta, "").await else {
-            return Ok(None);
+        let settled = match self.0.accept_chained_turn(&thread, &content, id, submission.hop, &submission.bot_chain, &submission.meta, "").await {
+            Ok(settled) => settled,
+            // A file the session's model does not take: the sender is told which and why.
+            Err(CoreError::DomainError { code: Some(code), message: Some(reason), .. }) if code.starts_with("media-") => {
+                return Err(format!("session: {reason}"));
+            }
+            Err(_) => return Ok(None),
         };
         let (tx, rx) = oneshot::channel();
         // Nobody follows this turn's end: accepted, and nothing waits on it.
@@ -436,8 +442,8 @@ impl SessionSend {
         assert_bot_chain_target(&target_bot, &bot_chain, this, "session")?;
         let text = room.as_ref().map_or_else(|| args["prompt"].as_str().unwrap_or_default(), |room| room.text.as_str());
         let turn_session = room.as_ref().map_or(session_id, |room| room.session_id.as_str()).to_owned();
-        self.assert_media_taken(&turn_session, &target_bot, &call.attachment_parts).await?;
-        let prompt = handoff_content(text, &call.attachment_parts);
+        let parts = self.admitted_parts(&turn_session, &target_bot, &call.attachment_parts).await?;
+        let prompt = handoff_content(text, &parts);
         let submit = room.as_ref().map(|room| {
             Arc::new(RoomSubmit {
                 host: room.host.clone(),
@@ -504,20 +510,13 @@ impl SessionSend {
         Ok(unreported(session_id, to, accepted, hop))
     }
 
-    /// Refused when neither the route the session is on, the one held for its next turn, nor its bot's own takes the files.
-    async fn assert_media_taken(&self, session_id: &str, bot: &str, parts: &[Value]) -> Result<(), String> {
+    /// `parts` for the turn of `session_id`, refused when the route that turn runs on does not take them.
+    async fn admitted_parts(&self, session_id: &str, bot: &str, parts: &[Value]) -> Result<Vec<Value>, String> {
         if parts.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let mut routes = Vec::new();
-        if let Some(header) = self.header(session_id).await {
-            routes.extend(header.get("pendingRoute").and_then(ModelRoute::of));
-            routes.extend(ModelRoute::of(&Value::Object(header)));
-        }
-        if !bot.is_empty() {
-            routes.extend(self.media.agent_route(bot).await);
-        }
-        self.media.refusal(&routes, parts).await.map_or(Ok(()), |refusal| Err(format!("session: {refusal}")))
+        let route = recipient_route(&*self.media, self.header(session_id).await.as_ref(), bot).await;
+        self.media.admit(route.as_ref(), parts).await.map_err(|refusal| format!("session: {refusal}"))
     }
 
     /// The menu's effort pick on the target: checked now, applied just before the prompt is queued.

@@ -688,6 +688,7 @@ impl SessionActor {
             entry["transcriptMeta"] = meta;
         }
         super::super::staged_originals::record_missing(&mut entry, &missing);
+        super::super::pending::record_wait(&mut entry, super::super::pending::waited_route(&req.params).as_ref());
         if let Some(submitter) = &submitter {
             with_submitter(&mut entry, submitter);
         }
@@ -709,7 +710,7 @@ impl SessionActor {
         let records = vec![(record, Class::Normal, display, Vec::new())];
         // New input deliverable to the running turn ends its passive `task wait` / shell hold;
         // `later` prompts wait for the turn to end.
-        if within_priority(&entry, Priority::Next) {
+        if within_priority(&entry, Priority::Next) && !self.waits_for_route(&entry, self.projected.queue.len()) {
             self.deps.wakes.user_input(&self.id);
         }
         if typed {

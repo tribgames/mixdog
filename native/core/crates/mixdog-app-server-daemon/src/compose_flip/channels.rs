@@ -132,6 +132,7 @@ pub(super) async fn build_channels(b: &Built, inputs: ChannelInputs<'_>) -> Resu
         base: public_base,
         probe: Arc::new(mixdog_services::channels::ports::ReqwestProbe::new(reqwest::Client::new())),
         clock: channel_clock.clone(),
+        interactive: b.tokens.interactive_io,
         local_tz,
         channel_start_disabled: mixdog_services::memory::cycles::config::env_flag((b.env)("MIXDOG_DISABLE_CHANNEL_START").as_deref(), false),
         close_requested: close_requested.clone(),

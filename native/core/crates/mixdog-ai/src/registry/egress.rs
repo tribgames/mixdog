@@ -16,8 +16,11 @@
 //! 5. seals the request against that plan: either every other occurrence is accounted for, or the whole request is [`NotSent`]
 //!    with every blocker named, and the adapter is never called;
 //! 6. settles the audio and video of the request ([`media`]): the new message's go or end the send, an earlier message's may be
-//!    left out;
+//!    left out, and the stored bytes of those that go are read;
 //! 7. raises a notice of what was left out (`provider-images-not-sent`), which the run shows once for a model.
+//!
+//! What comes back is told without the bytes of any file the provider's answer repeats: every error a route ends in passes here,
+//! before it is shown, stored or logged.
 //!
 //! The adapter then encodes a request whose images are exactly the sealed ones. A refused request is no send the ledger writes a
 //! row for: the guard is outside the accounting wrapper.
@@ -81,10 +84,20 @@ async fn prepare_with_inline_gate(
     prepare_intent(plan, intent, supply).await
 }
 
+fn supply() -> Arc<dyn ImageSupply> {
+    mixdog_core_api::domain::image_supply::installed().unwrap_or_else(|| Arc::new(NoSupply))
+}
+
 /// The supply could not answer: nothing is claimed about any image and nothing is sent.
 fn unavailable(why: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
     error.message = format!("Nothing was sent. The images in this request could not be checked just now ({why}). Try again in a moment.");
+    error
+}
+
+/// `error` without the bytes of a file of the request that the provider's answer repeats.
+fn without_file_bytes(mut error: ProviderError) -> ProviderError {
+    error.message = crate::service::error_text::without_inline_data(&error.message);
     error
 }
 
@@ -169,6 +182,8 @@ async fn prepare_with(
     }
     let wire = adapter.media_wire(&request).await;
     let support = adapter.media_support(&request).await.with_media(inputs, wire);
+    let supply = supply();
+    let request = media::learn(request, &support, supply.as_ref()).await?;
     let (session, model) = (request.options.session_id.clone().unwrap_or_default(), request.model.clone());
     let settled = media::settle(request, support, wire, |kind| refused.has(&session, &model, kind))?;
     for (kind, why) in settled.left_out {
@@ -176,7 +191,7 @@ async fn prepare_with(
         counts[if kind == MediaKind::Audio { 1 } else { 2 }] += 1;
     }
     left_out.raise(&settled.request);
-    Ok(Prepared { request: settled.request, carried: settled.carried })
+    Ok(Prepared { request: media::with_bytes(settled.request, supply.as_ref()).await?, carried: settled.carried })
 }
 
 /// `request` with every image occurrence prepared for the route it takes: the same request where it holds none, else the sealed
@@ -196,7 +211,7 @@ async fn prepare_images(adapter: &dyn ProviderAdapter, request: Arc<ModelRequest
         left_out.unsupported[0] = omitted.len() - left_out.message_images;
         (draft.omitting(&omitted), Vec::new())
     } else {
-        let supply: Arc<dyn ImageSupply> = mixdog_core_api::domain::image_supply::installed().unwrap_or_else(|| Arc::new(NoSupply));
+        let supply = supply();
         let intents = draft.intents();
         let mut outcomes = Vec::with_capacity(intents.len());
         let mut omitted = Vec::new();
@@ -287,7 +302,11 @@ impl CacheWarmSend for GuardedWarm {
     ) -> Result<WarmUsage, WarmFailure> {
         let Some(warm) = self.route.inner.cache_warm() else { return Err(WarmFailure::new("provider has no cache-warm mode")) };
         let prepared = self.route.prepare(Arc::new(request.clone())).await.map_err(|error| WarmFailure::new(error.into_message()))?;
-        warm.send_cache_warm(&prepared.request, ctx, cancel, on_usage).await
+        warm.send_cache_warm(&prepared.request, ctx, cancel, on_usage).await.map_err(|failure| WarmFailure {
+            message: crate::service::error_text::without_inline_data(&failure.message),
+            error: failure.error.map(without_file_bytes),
+            ..failure
+        })
     }
 }
 

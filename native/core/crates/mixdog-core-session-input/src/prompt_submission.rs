@@ -271,6 +271,16 @@ fn expand_text_tokens(text: &str, refs: &Map<String, Value>) -> Option<Vec<Value
     Some(out)
 }
 
+/// What a file labelled `mime` and called `name` is by its `bytes`, where they outrank the label: a PDF (`isPdfBuffer`), or the
+/// audio or video a file called one really is.
+pub fn mime_of_bytes(mime: &str, name: &str, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    // Only a file called audio or video is looked into: its bytes tell a WebM of sound from one of film.
+    (media_format(mime).is_some() || media_format_of_name(name).is_some()).then(|| identify_media(mime, name, bytes)).flatten().map(|format| format.mime)
+}
+
 /// `materializeInlinePart(part)` (`store.mjs:531-551`): an image or file part's inline bytes stored and the part naming them
 /// instead (a file whose bytes are a PDF labelled `application/pdf`, an audio or video file labelled as its bytes are), and
 /// with [`LongText::Stored`] a text part of [`TEXT_REFERENCE_THRESHOLD_BYTES`] or more stored as a text reference; a part that names a stored attachment, and anything
@@ -296,18 +306,11 @@ fn materialize_inline_part(store: &dyn PromptStore, part: &Value, long_text: Lon
             stored.extend(store.import_image(&bytes, name)?);
             return Ok(Value::Object(stored));
         }
-        // The magic header outranks the transport label (`isPdfBuffer`).
-        if kind == Some("file") && bytes.starts_with(b"%PDF-") {
-            stored.insert("mimeType".into(), json!("application/pdf"));
-        } else if kind == Some("file") {
-            let text = |key: &str| part.get(key).and_then(Value::as_str).unwrap_or_default();
-            let (mime, name) = (text("mimeType"), text("filename"));
-            // Only a file called audio or video is looked into: its bytes tell a WebM of sound from one of film.
-            if (media_format(mime).is_some() || media_format_of_name(name).is_some())
-                && let Some(format) = identify_media(mime, name, &bytes)
-            {
-                stored.insert("mimeType".into(), json!(format.mime));
-            }
+        let text = |key: &str| part.get(key).and_then(Value::as_str).unwrap_or_default();
+        if kind == Some("file")
+            && let Some(mime) = mime_of_bytes(text("mimeType"), text("filename"), &bytes)
+        {
+            stored.insert("mimeType".into(), json!(mime));
         }
         stored.extend(store.save(&bytes)?);
         return Ok(Value::Object(stored));

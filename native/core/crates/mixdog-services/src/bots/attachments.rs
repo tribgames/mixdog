@@ -6,7 +6,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mixdog_protocol::media::identify_media;
+use mixdog_rt::LaneToken;
 use serde_json::{Value, json};
+
+use crate::lane::on_lane;
 
 const KINDS: [&str; 6] = ["image", "text", "pdf", "office", "audio", "video"];
 pub const MAX_ATTACHMENTS: usize = 8;
@@ -65,6 +68,12 @@ pub fn normalize_attachments(value: &Value) -> Result<Option<Value>, String> {
         out.push(json!({ "kind": kind, "name": name, "mimeType": mime, "data": data }));
     }
     Ok((!out.is_empty()).then(|| Value::Array(out)))
+}
+
+/// [`normalize_attachments`] on `lane`: a save can hold megabytes of base64 to decode.
+pub async fn normalize_on_lane<L: LaneToken>(lane: L, value: Option<&Value>) -> Result<Option<Value>, String> {
+    let Some(value) = value.filter(|value| value.is_array()).cloned() else { return Ok(None) };
+    on_lane(lane, move || normalize_attachments(&value)).await.map_err(|error| error.to_string())?
 }
 
 fn entries(attachments: &Value) -> &[Value] {
@@ -160,6 +169,16 @@ mod tests {
         let kept = normalize_attachments(&json!([{"kind": "video", "name": "memo.wav", "mimeType": "audio/x-wav", "data": data}])).unwrap().unwrap();
         assert_eq!(kept[0], json!({"kind": "audio", "name": "memo.wav", "mimeType": "audio/wav", "data": data}));
         assert_eq!(binary_parts(&kept), [json!({"type": "file", "data": data, "mimeType": "audio/wav", "filename": "memo.wav"})]);
+    }
+
+    #[tokio::test]
+    async fn a_save_decodes_its_attachments_on_the_lane() {
+        let lane = mixdog_rt::testing::tokens().interactive_io;
+        let given = json!([{"kind": "text", "data": "hello"}]);
+        assert_eq!(normalize_on_lane(lane, Some(&given)).await, normalize_attachments(&given));
+        let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
+        assert!(normalize_on_lane(lane, Some(&given)).await.is_err());
+        assert_eq!(normalize_on_lane(lane, None).await, Ok(None), "nothing to decode");
     }
 
     #[test]

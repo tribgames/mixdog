@@ -7,6 +7,8 @@
 //! Over a request's limits the oldest files go first, down to half of what the limit leaves them, so the next clips of the
 //! conversation do not move the cached prefix again. What is left out follows from the messages up to that point alone: a longer
 //! conversation leaves out the same files and maybe more.
+//!
+//! A stored file stays its reference until it is settled, on what is remembered of it: only the bytes of a file that goes are read.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,6 +16,8 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::image_supply::ImageSupply;
+use mixdog_core_api::domain::image_supply::SupplyError;
 use mixdog_core_api::domain::media_input::MediaItem;
 use mixdog_core_api::domain::media_input::MediaRefusal;
 use mixdog_core_api::domain::media_input::MediaWire;
@@ -30,12 +34,16 @@ use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ModelStream;
+use mixdog_core_api::domain::provider::NoticePayload;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StreamEvent;
 use mixdog_protocol::media::MediaKind;
 
+use crate::media_facts::MediaBytes;
 use crate::media_facts::MediaPart;
+use crate::media_facts::forget;
+use crate::media_facts::learn_read;
 use crate::media_facts::seconds_of;
 
 pub const OMITTED_AUDIO: &str = "[audio omitted: not sent to this model]";
@@ -156,6 +164,67 @@ fn clips_of(messages: &[Message]) -> Vec<Clip> {
     clips
 }
 
+/// `request` with every stored file that `wanted` names read: what it is learned, and with `inline` its bytes put in its place. A file
+/// that is gone becomes its unavailable text.
+async fn read_stored(
+    request: Arc<ModelRequest>,
+    supply: &dyn ImageSupply,
+    inline: bool,
+    wanted: impl Fn(&MediaPart<'_>) -> bool,
+) -> Result<Arc<ModelRequest>, ProviderError> {
+    let mut read: Vec<(usize, usize, ContentPart)> = Vec::new();
+    for (index, message) in request.messages.iter().enumerate() {
+        let Content::Parts(parts) = &message.content else { continue };
+        for (slot, part) in parts.iter().enumerate() {
+            let Some(media) = MediaPart::of(part).filter(&wanted) else { continue };
+            let MediaBytes::Stored(reference) = media.bytes else { continue };
+            match supply.clip(reference).await {
+                Ok(data) => {
+                    learn_read(reference, media.mime, media.name, &data);
+                    if inline && let ContentPart::File { mime_type, filename, .. } = part {
+                        let file =
+                            ContentPart::File { source: BinarySource::Base64(data), mime_type: mime_type.clone(), filename: filename.clone(), text: None };
+                        read.push((index, slot, file));
+                    }
+                }
+                Err(SupplyError::Unavailable(why)) => {
+                    let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
+                    let name = file_name(media.name, media.kind);
+                    error.message = format!("Nothing was sent. {name} could not be read just now ({why}). Try again in a moment.");
+                    return Err(error);
+                }
+                Err(SupplyError::Missing | SupplyError::Corrupt | SupplyError::NotAnImage(_)) => {
+                    forget(reference, media.mime, media.name);
+                    let name = if media.name.is_empty() { media.mime } else { media.name };
+                    read.push((index, slot, ContentPart::Text(format!("[attachment unavailable: {name}]"), None)));
+                    let payload = NoticePayload::new("attachment-not-read").param("file", name).param("reason", "missing");
+                    let told = format!("The model was not given the content of {name}: its stored copy is gone.");
+                    request.options.send_identity.raise_coded_notice_once(told, true, payload);
+                }
+            }
+        }
+    }
+    if read.is_empty() {
+        return Ok(request);
+    }
+    let mut request = Arc::unwrap_or_clone(request);
+    for (index, slot, part) in read {
+        let Content::Parts(parts) = &mut request.messages[index].content else { unreachable!("a file sits in parts") };
+        parts[slot] = part;
+    }
+    Ok(Arc::new(request))
+}
+
+/// What the route's checks need of a stored file nobody has read yet; a kind the route takes nothing of needs none.
+pub(super) async fn learn(request: Arc<ModelRequest>, support: &MediaSupport, supply: &dyn ImageSupply) -> Result<Arc<ModelRequest>, ProviderError> {
+    read_stored(request, supply, false, |media| support.media(media.kind).is_ok() && !media.is_known()).await
+}
+
+/// The settled request with the bytes of the stored files it still holds.
+pub(super) async fn with_bytes(request: Arc<ModelRequest>, supply: &dyn ImageSupply) -> Result<Arc<ModelRequest>, ProviderError> {
+    read_stored(request, supply, true, |_| true).await
+}
+
 /// Why `clip` cannot go on `support`, as a code and the text that names the file and the model.
 fn cannot_go(clip: &Clip, support: &MediaSupport, model: &str) -> Option<(&'static str, String)> {
     let name = file_name(&clip.name, clip.kind);
@@ -198,7 +267,7 @@ pub(super) fn settle(
             item.seconds = Some(seconds_of(item));
         }
     }
-    if let Some((refused, name)) = over_the_limits(&request, &mut clips, &support, prompt.at) {
+    if let Some((refused, name)) = over_the_limits(&request, &mut clips, &support, sending) {
         blocked.push((refused.code(), refused.text(&file_name(&name, refused.kind), &request.model)));
     }
     if let Some((code, _)) = blocked.first() {
@@ -222,9 +291,10 @@ pub(super) fn settle(
     Ok(Settled { request: Arc::new(request), left_out, carried })
 }
 
-/// Marks the clips the request's limits leave out, and answers the refusal of the message at `latest` (the person's last) when its
-/// own clips do not fit, with the name of the clip it names.
-fn over_the_limits(request: &ModelRequest, clips: &mut [Clip], support: &MediaSupport, latest: Option<usize>) -> Option<(MediaRefusal, String)> {
+/// Marks the clips the request's limits leave out, and answers the refusal of the message at `sending` (the person's, not answered
+/// yet) when its own clips do not fit, with the name of the clip it names. Once a message is answered its clips are history like any
+/// other: the oldest go first, and a newer one of a tool's result stays.
+fn over_the_limits(request: &ModelRequest, clips: &mut [Clip], support: &MediaSupport, sending: Option<usize>) -> Option<(MediaRefusal, String)> {
     let limited = [MediaKind::Audio, MediaKind::Video]
         .into_iter()
         .filter_map(|kind| support.media(kind).ok())
@@ -253,17 +323,25 @@ fn over_the_limits(request: &ModelRequest, clips: &mut [Clip], support: &MediaSu
         if check(clips, &kept, other, 1).is_ok() {
             continue;
         }
-        while check(clips, &kept, other, 2).is_err()
-            && let Some(oldest) = kept.iter().position(|&at| Some(clips[at].message) != prompt.at)
+        // Down to half, but for what this message brings, the person's message still to be answered, and the last clip there is.
+        let unanswered = prompt.at.filter(|_| !prompt.answered);
+        while kept.len() > 1
+            && check(clips, &kept, other, 2).is_err()
+            && let Some(oldest) = kept.iter().position(|&at| clips[at].message != index && Some(clips[at].message) != unanswered)
+        {
+            clips[kept.remove(oldest)].left_out = Some(Why::Limit);
+        }
+        while check(clips, &kept, other, 1).is_err()
+            && let Some(oldest) = kept.iter().position(|&at| Some(clips[at].message) != unanswered)
         {
             clips[kept.remove(oldest)].left_out = Some(Why::Limit);
         }
         let Err(refused) = check(clips, &kept, other, 1) else { continue };
-        if prompt.at == latest {
+        if sending.is_some() && unanswered == sending {
             let name = kept.iter().rev().map(|&at| &clips[at]).find(|clip| clip.kind == refused.kind).map(|clip| clip.name.clone());
             return Some((refused, name.unwrap_or_default()));
         }
-        while check(clips, &kept, other, 2).is_err() && !kept.is_empty() {
+        while check(clips, &kept, other, 1).is_err() && !kept.is_empty() {
             clips[kept.remove(0)].left_out = Some(Why::Limit);
         }
     }
@@ -287,6 +365,39 @@ impl Refused {
     pub(super) fn forget(&self, session: &str) {
         self.lock().retain(|(s, _, _)| s != session);
     }
+}
+
+/// The audio and video `messages` hold, by kind.
+pub(crate) fn kinds_of(messages: &[Message]) -> HashSet<MediaKind> {
+    let parts = messages.iter().filter_map(|message| if let Content::Parts(parts) = &message.content { Some(parts) } else { None }).flatten();
+    parts.filter_map(|part| MediaPart::of(part).map(|media| media.kind)).collect()
+}
+
+/// Whether `said` says of `kind` itself that it is not supported: one of its sentences does, naming the kind as input and not as a
+/// part of a model's or an endpoint's name. `final_answer` tells an answer that is the same on every try, where more wordings count.
+pub(crate) fn says_unsupported(said: &str, kind: MediaKind, final_answer: bool) -> bool {
+    const PLAIN: [&str; 4] = ["not support", "n't support", "unsupported", "that support"];
+    const KINDS: [&str; 7] = ["audio", "video", "image", "text", "file", "document", "pdf"];
+    const FINAL: [&str; 9] =
+        ["not available", "not served", "not serve", "n't serve", "not accept", "n't accept", "not implemented", "only supported", "only available"];
+    // "audio/video" lists kinds, where "audio/mp4" and "/v1/audio/speech" are one name.
+    let lists = |word: &str| word.split('/').all(|item| item.split('_').any(|part| KINDS.contains(&part.trim_end_matches('s'))));
+    let said = said.to_ascii_lowercase();
+    said.split(['\n', ';']).flat_map(|line| line.split(". ")).any(|sentence| {
+        let refuses = PLAIN.iter().any(|words| sentence.contains(words)) || final_answer && FINAL.iter().any(|words| sentence.contains(words));
+        let mut words = sentence
+            .split(|c: char| !(c.is_alphanumeric() || "_-/.".contains(c)))
+            .map(|word| word.trim_matches(['.', '-']))
+            .filter(|w| !w.is_empty())
+            .peekable();
+        refuses
+            && std::iter::from_fn(|| words.next().map(|word| (word, words.peek().copied()))).any(|(word, next)| {
+                let named = word.strip_prefix(kind.name()).is_some_and(|rest| rest.starts_with('/'))
+                    || word.split('_').any(|part| part.trim_end_matches('s') == kind.name())
+                    || lists(word) && word.split(['/', '_']).any(|part| part.trim_end_matches('s') == kind.name());
+                named && !next.is_some_and(|next| next.starts_with("model"))
+            })
+    })
 }
 
 /// One attempt that carries audio or video, whose failure may be the provider refusing it.
@@ -330,15 +441,14 @@ impl Attempt {
             return None;
         }
         let said = format!("{} {}", error.code.as_deref().unwrap_or(""), error.message).to_ascii_lowercase();
-        let kinds = |named: bool| -> Vec<MediaKind> {
-            let sent = |kind: MediaKind| self.carried.iter().any(|(carried, _)| *carried == kind) && (!named || said.contains(kind.name()));
-            [MediaKind::Audio, MediaKind::Video].into_iter().filter(|kind| sent(*kind)).collect()
-        };
+        let mut kinds: Vec<MediaKind> = [MediaKind::Audio, MediaKind::Video].into_iter().filter(|kind| self.carried.iter().any(|(k, _)| k == kind)).collect();
         if said.contains("audio_too_large") || said.contains("video_too_large") {
-            return Some((REFUSED_TOO_LARGE, kinds(true))).filter(|(_, kinds)| !kinds.is_empty());
+            kinds.retain(|kind| said.contains(kind.name()));
+            return Some((REFUSED_TOO_LARGE, kinds)).filter(|(_, kinds)| !kinds.is_empty());
         }
-        let unsupported = ["not support", "n't support", "unsupported", "that support"].iter().any(|words| said.contains(words));
-        Some((REFUSED, kinds(true))).filter(|(_, kinds)| unsupported && !kinds.is_empty())
+        let final_answer = matches!(error.status, Some(400 | 404 | 405 | 415 | 422 | 501));
+        kinds.retain(|kind| says_unsupported(&said, *kind, final_answer));
+        Some((REFUSED, kinds)).filter(|(_, kinds)| !kinds.is_empty())
     }
 
     fn taken(&self) {
@@ -348,29 +458,37 @@ impl Attempt {
     }
 }
 
-/// The outcome of an attempt with a refusal of its audio or video told as one, now or later in the stream.
+/// The outcome of an attempt, now or later in the stream: an error without the bytes of the request's files, and a refusal of its audio
+/// or video told as one.
 #[allow(clippy::result_large_err, reason = "the adapter's own result, handed on")]
 pub(super) fn watched(attempt: Option<Attempt>, sent: Result<Box<dyn ModelStream>, ProviderError>) -> Result<Box<dyn ModelStream>, ProviderError> {
-    match (attempt, sent) {
-        (Some(attempt), Ok(inner)) => Ok(Box::new(MediaStream { inner, attempt })),
-        (Some(attempt), Err(error)) => Err(attempt.told(error)),
-        (None, sent) => sent,
+    match sent {
+        Ok(inner) => Ok(Box::new(ToldStream { inner, attempt })),
+        Err(error) => Err(told(attempt.as_ref(), error)),
     }
 }
 
-struct MediaStream {
+fn told(attempt: Option<&Attempt>, error: ProviderError) -> ProviderError {
+    let error = super::without_file_bytes(error);
+    match attempt {
+        Some(attempt) => attempt.told(error),
+        None => error,
+    }
+}
+
+struct ToldStream {
     inner: Box<dyn ModelStream>,
-    attempt: Attempt,
+    attempt: Option<Attempt>,
 }
 
 #[async_trait]
-impl ModelStream for MediaStream {
+impl ModelStream for ToldStream {
     async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
         let event = self.inner.next().await;
         match event {
-            Some(Err(error)) => Some(Err(self.attempt.told(error))),
+            Some(Err(error)) => Some(Err(told(self.attempt.as_ref(), error))),
             Some(Ok(StreamEvent::Completed { .. })) => {
-                self.attempt.taken();
+                self.attempt.iter().for_each(Attempt::taken);
                 event
             }
             event => event,

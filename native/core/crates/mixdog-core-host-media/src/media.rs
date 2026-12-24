@@ -473,7 +473,17 @@ impl MediaLowering {
         reference.and_then(|r| self.stored_facts(r)).map_or(0, |f| f.size_bytes.div_ceil(3) * 4)
     }
 
-    /// Reads and extracts every file part of `messages` into the memo.
+    /// Learns what a stored audio or video file is, which leaves its bytes unkept; one that is gone is remembered as gone.
+    async fn learn_clip(&self, media: &MediaPart<'_>) -> Result<(), String> {
+        if let MediaBytes::Stored(reference) = media.bytes
+            && !learn_stored(self.reader.as_ref(), reference, media.mime, media.name).await?
+        {
+            capped_insert(&mut self.memo().resolved, reference.to_owned(), Resolved::Gone);
+        }
+        Ok(())
+    }
+
+    /// Reads and extracts every file part of `messages` into the memo, but the audio and video.
     async fn warm(&self, messages: &[Message]) -> Result<(), Box<ProviderError>> {
         for message in messages {
             let Content::Parts(parts) = &message.content else { continue };
@@ -481,10 +491,11 @@ impl MediaLowering {
                 if let Some(reference) = is_image_ref(part).or_else(|| is_pdf_ref(part)) {
                     self.prime(reference, None).await;
                 }
-                self.resolve(part).await?;
-                if MediaPart::of(part).is_some() {
+                if let Some(media) = MediaPart::of(part) {
+                    self.learn_clip(&media).await.map_err(failure)?;
                     continue;
                 }
+                self.resolve(part).await?;
                 if let Lookup::Info(file) = self.raw(part)
                     && let Some(kind) = legacy_kind(&file)
                 {
@@ -626,6 +637,9 @@ impl MediaText for MediaLowering {
     }
 
     fn text_form(&self, part: &ContentPart) -> Result<Option<String>, Box<ProviderError>> {
+        if MediaPart::of(part).is_some_and(|media| matches!(media.bytes, MediaBytes::Stored(_)) && !self.is_gone(&media)) {
+            return Ok(None);
+        }
         match self.lookup(part) {
             Lookup::NotFile => Ok(None),
             Lookup::Gone => Ok(Some(unavailable_text(part))),
@@ -723,16 +737,13 @@ impl MediaMeter for MediaLowering {
     /// learns the length of every stored audio and video file.
     async fn prepare(&self, messages: &[AgentMessage]) -> Result<(), String> {
         let mut references: Vec<String> = Vec::new();
-        let mut clips: Vec<(String, String, String)> = Vec::new();
+        let mut clips: Vec<MediaPart<'_>> = Vec::new();
         let mut inline: Vec<&str> = Vec::new();
         let mut texts: Vec<&ContentPart> = Vec::new();
         for message in messages {
             if let Content::Parts(parts) = &message.message.content {
                 references.extend(parts.iter().filter_map(|part| is_image_ref(part).or_else(|| is_pdf_ref(part))).map(str::to_owned));
-                clips.extend(parts.iter().filter_map(|part| match MediaPart::of(part)? {
-                    MediaPart { bytes: MediaBytes::Stored(reference), mime, name, .. } => Some((reference.to_owned(), mime.to_owned(), name.to_owned())),
-                    _ => None,
-                }));
+                clips.extend(parts.iter().filter_map(MediaPart::of));
                 inline.extend(parts.iter().filter_map(inline_pdf_payload));
                 texts.extend(parts.iter().filter(|part| stored_text_ref(part).is_some()));
                 // The row's parts, one per typed part (`message_of` reads them in order), envelope or not.
@@ -748,10 +759,8 @@ impl MediaMeter for MediaLowering {
         for reference in references {
             self.prime(&reference, None).await;
         }
-        for (reference, mime, name) in clips {
-            if !learn_stored(self.reader.as_ref(), &reference, &mime, &name).await? {
-                capped_insert(&mut self.memo().resolved, reference, Resolved::Gone);
-            }
+        for clip in clips {
+            self.learn_clip(&clip).await?;
         }
         // One payload hashed at a time, under the key `lookup` gives the part.
         for data in inline {
@@ -1064,6 +1073,29 @@ mod tests {
             assert_eq!(routed, send());
             assert_eq!(l.prepare_pdf_text(send()).await.unwrap(), send());
         }
+    }
+
+    /// A stored clip is read once, for what it is, and goes on as its reference: the provider boundary reads what it sends.
+    #[tokio::test]
+    async fn a_stored_clip_is_not_read_again_to_build_a_request() {
+        struct Counted(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl AttachmentReader for Counted {
+            async fn read(&self, _: &str) -> Result<Vec<u8>, ReadError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(b"ID3 sound".to_vec())
+            }
+        }
+        let store = Arc::new(Counted(Default::default()));
+        let clip = reference("read-once", "audio/mpeg", Some("a.mp3"));
+        let send = || vec![Message::new(Role::User, Content::Parts(vec![clip.clone()]))];
+        for _ in 0..3 {
+            let l = MediaLowering::new(ThreadId::from("t".to_owned()), Arc::new(Docs), store.clone(), Arc::new(Facts), false, ProviderId::from("gemini"));
+            assert_eq!(l.prepare_for_route(send(), MediaSupport::documents(true, None)).await.unwrap(), send());
+            assert_eq!(l.prepare_pdf_text(send()).await.unwrap(), send());
+            assert_eq!(l.text_form(&clip).unwrap(), None);
+        }
+        assert_eq!(store.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// Audio and video count by their length at the model's rate, a stored clip once it was read; a gone one as its stand-in.

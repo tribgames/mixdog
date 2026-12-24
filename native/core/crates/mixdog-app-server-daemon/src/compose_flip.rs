@@ -5749,6 +5749,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         bots: route_bots.clone(),
         blobs: blobs.clone(),
         io: b.tokens.interactive_io,
+        durability: b.tokens.durability_io,
     });
     let assembled = mixdog_agent::agent_tool::assemble(mixdog_agent::agent_tool::AgentParts {
         board: job_board.clone(),

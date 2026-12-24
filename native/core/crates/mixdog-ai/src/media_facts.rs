@@ -70,6 +70,14 @@ impl<'a> MediaPart<'a> {
         }
     }
 
+    /// Whether [`Self::item`] answers from the file's bytes.
+    pub(crate) fn is_known(&self) -> bool {
+        match self.bytes {
+            MediaBytes::Inline(_) => true,
+            MediaBytes::Stored(reference) => remembered(&key(reference, self.mime, self.name)).is_some(),
+        }
+    }
+
     fn labelled(&self) -> Option<MediaItem> {
         identify_media(self.mime, self.name, &[]).map(|format| MediaItem { format, bytes: 0, seconds: None })
     }
@@ -139,6 +147,20 @@ pub async fn learn_stored(reader: &dyn AttachmentReader, reference: &str, mime: 
         Err(ReadError::Permanent) => Ok(false),
         Err(ReadError::Other(message)) => Err(message),
     }
+}
+
+/// What `data`, the bytes of a stored file, is, remembered for the file and for the part that carries `data` itself.
+pub(crate) fn learn_read(reference: &str, mime: &str, name: &str, data: &str) {
+    let stored = key(reference, mime, name);
+    match remembered(&stored) {
+        Some(item) => remember(key(&inline_id(data), mime, name), item),
+        None => remember(stored, inline_item(mime, name, data)),
+    };
+}
+
+/// The stored file turned out to be gone: the next request looks for it again.
+pub(crate) fn forget(reference: &str, mime: &str, name: &str) {
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).remove(&key(reference, mime, name));
 }
 
 /// How long a file runs: its own length, else what its size makes at 64 kbit/s of audio or 1 Mbit/s of video, and at least a

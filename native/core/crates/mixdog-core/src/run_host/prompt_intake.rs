@@ -17,6 +17,8 @@ use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
 use mixdog_core_api::domain::ext::DocumentText;
 use mixdog_core_api::domain::media_input::MediaItem;
 use mixdog_core_api::domain::provider::{BinarySource, ContentPart, MediaSupport};
+use mixdog_core_session::session::composer_image::node_base64_decode;
+use mixdog_core_session::session::prompt_submission::{mime_of_bytes, reference_of};
 use mixdog_core_session::session::{IntakeRefusal, PromptIntake};
 use mixdog_protocol::ThreadId;
 use serde_json::Value;
@@ -35,23 +37,27 @@ pub struct PdfPromptIntake {
     pub media_support: Arc<RouteMedia>,
 }
 
-/// A prompt part that is a file, as the request will carry it.
+/// A prompt part that is a file, as the store takes it in: the attachment it names, else its inline bytes under what they are.
 fn file_part(part: &Value) -> Option<ContentPart> {
     let text = |keys: &[&str]| keys.iter().find_map(|key| part.get(*key)).and_then(Value::as_str);
     if text(&["type"]) != Some("file") {
         return None;
     }
-    let source = match (text(&["data"]), text(&["attachmentRef"])) {
-        (Some(data), _) => BinarySource::Base64(data.to_owned()),
-        (None, reference) => BinarySource::AttachmentRef(reference?.to_owned()),
+    let filename = text(&["filename"]);
+    let mut mime_type = text(&["mimeType", "mediaType"]).unwrap_or_default();
+    let source = match reference_of(part) {
+        Some(reference) => BinarySource::AttachmentRef(reference.to_owned()),
+        None => {
+            let bytes = node_base64_decode(text(&["data"]).filter(|data| !data.is_empty())?);
+            mime_type = mime_of_bytes(mime_type, filename.unwrap_or_default(), &bytes).unwrap_or(mime_type);
+            BinarySource::Base64(STANDARD.encode(bytes))
+        }
     };
-    let mime_type = text(&["mimeType", "mediaType"]).unwrap_or_default().to_owned();
-    Some(ContentPart::File { source, mime_type, filename: text(&["filename"]).map(str::to_owned), text: None })
+    Some(ContentPart::File { source, mime_type: mime_type.to_owned(), filename: filename.map(str::to_owned), text: None })
 }
 
 impl PdfPromptIntake {
     async fn admit_pdf(&self, thread: &ThreadId, source: &BinarySource, native: bool) -> Result<(), String> {
-        // `materializePromptSubmission` stores an inline payload first; the size is the stored blob's.
         let bytes = match source {
             BinarySource::Base64(data) => STANDARD.decode(data).map_err(|error| error.to_string())?,
             BinarySource::AttachmentRef(reference) => match self.reader.read(reference).await {
@@ -138,12 +144,15 @@ mod tests {
         }
     }
 
+    const GONE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+    const CLIP: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
     /// Every stored file is a FLAC stream that states no length.
     struct Clips;
     #[async_trait]
     impl AttachmentReader for Clips {
         async fn read(&self, reference: &str) -> Result<Vec<u8>, ReadError> {
-            if reference == "gone" { Err(ReadError::Permanent) } else { Ok(b"fLaC\0\0\0\x22".to_vec()) }
+            if reference == GONE { Err(ReadError::Permanent) } else { Ok(b"fLaC\0\0\0\x22".to_vec()) }
         }
     }
 
@@ -172,13 +181,29 @@ mod tests {
         let thread = ThreadId::from("t".to_owned());
         let admit = async |provider: &str, model: &str, reference: &str| intake().admit(&thread, provider, model, &sent(reference)).await;
         assert_eq!(
-            admit("gemini", "deaf", "clip").await,
+            admit("gemini", "deaf", CLIP).await,
             Err(IntakeRefusal { code: Some("media-model"), message: "talk.flac was not sent to deaf: deaf takes no audio.".into() })
         );
-        assert_eq!(admit("gemini", "hears", "clip").await, Ok(()));
-        assert_eq!(admit("acp", "deaf", "clip").await, Ok(()), "an agent decides for itself");
-        assert_eq!(admit("gemini", "hears", "gone").await, Err("attachment gone is missing".to_owned().into()));
+        assert_eq!(admit("gemini", "hears", CLIP).await, Ok(()));
+        assert_eq!(admit("acp", "deaf", CLIP).await, Ok(()), "an agent decides for itself");
+        assert_eq!(admit("gemini", "hears", GONE).await, Err(format!("attachment {GONE} is missing").into()));
         let words = json!({ "input": { "prompt": [{ "type": "text", "text": "hi" }] } });
         assert_eq!(intake().admit(&thread, "gemini", "deaf", &words).await, Ok(()));
+    }
+
+    /// The intake comes before the prompt is stored, so an inline file is judged as the store would take it in.
+    #[test]
+    fn an_inline_file_is_judged_by_what_its_bytes_are() {
+        let part = |bytes: &[u8], mime: &str, name: &str| json!({ "type": "file", "data": STANDARD.encode(bytes), "mimeType": mime, "filename": name });
+        let mime = |part: &Value| match file_part(part) {
+            Some(ContentPart::File { mime_type, .. }) => mime_type,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(mime(&part(b"%PDF-1.7 body", "application/octet-stream", "scan.bin")), "application/pdf");
+        assert_eq!(mime(&part(b"fLaC\0\0\0\x22", "audio/wav", "a.wav")), "audio/flac");
+        assert_eq!(mime(&part(b"plain", "text/plain", "a.txt")), "text/plain");
+        let mut named = part(b"ignored", "audio/flac", "a.flac");
+        named["attachmentRef"] = json!("a".repeat(64));
+        assert!(matches!(file_part(&named), Some(ContentPart::File { source: BinarySource::AttachmentRef(_), .. })), "as the store takes it in");
     }
 }

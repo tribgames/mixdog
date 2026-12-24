@@ -513,15 +513,26 @@ fn reference_part(kind: &str, reference: &str, mime: &str, name: &str, size: u64
     Value::Object(part)
 }
 
-/// `storeAttachmentBuffer(bytes)`: the bytes stored under their content address; the reference is
-/// the digest's 64 hex digits.
-pub fn store_attachment<L: WriteLane>(blobs: &BlobStore, lane: &InLane<L>, bytes: &[u8]) -> Result<String, String> {
+/// The reference [`store_attachment`] stores `bytes` under, and its refusals, with nothing stored.
+pub fn attachment_reference(bytes: &[u8]) -> Result<String, String> {
+    check_attachment(bytes)?;
+    Ok(mixdog_store::blobs::digest_of(bytes).as_str().trim_start_matches("sha256:").to_owned())
+}
+
+fn check_attachment(bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err("prompt attachment is empty".to_owned());
     }
     if bytes.len() > MAX_BLOB_BYTES {
         return Err("prompt attachment exceeds the 64 MiB input limit".to_owned());
     }
+    Ok(())
+}
+
+/// `storeAttachmentBuffer(bytes)`: the bytes stored under their content address; the reference is
+/// the digest's 64 hex digits.
+pub fn store_attachment<L: WriteLane>(blobs: &BlobStore, lane: &InLane<L>, bytes: &[u8]) -> Result<String, String> {
+    check_attachment(bytes)?;
     let digest = blobs.put(lane, bytes).map_err(|e| e.to_string())?;
     Ok(digest.as_str().trim_start_matches("sha256:").to_owned())
 }

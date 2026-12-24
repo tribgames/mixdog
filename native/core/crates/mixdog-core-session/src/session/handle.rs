@@ -58,6 +58,7 @@ use super::control::ControlCell;
 use super::control::Ctl;
 use super::directory::CreateSpec;
 use super::directory::DirInner;
+use super::pending;
 use super::prompt_submission::LaneAttachments;
 use super::prompt_submission::LongText;
 use super::prompt_submission::NoStore;
@@ -334,7 +335,15 @@ fn caller_cancelled(_: mixdog_rt::GateCancelled) -> CoreError {
 }
 
 /// `work`, dropped once the caller's `cancel` fires ([`caller_cancelled`]).
-async fn cancellable<T>(cancel: &mixdog_rt::CancellationToken, work: impl std::future::Future<Output = T>) -> Result<T, CoreError> {
+/// The prompt of `params` against what `provider` and `model` take of its attachments; the refusal is the submit's answer.
+pub(super) async fn admit_prompt(intake: &dyn super::PromptIntake, thread: &ThreadId, provider: &str, model: &str, params: &Value) -> Result<(), CoreError> {
+    intake.admit(thread, provider, model, params).await.map_err(|refusal| match refusal.code {
+        Some(code) => mixdog_core_base::support::coded("session", code, refusal.message),
+        None => mixdog_core_base::support::failed("session", refusal.message),
+    })
+}
+
+pub(super) async fn cancellable<T>(cancel: &mixdog_rt::CancellationToken, work: impl std::future::Future<Output = T>) -> Result<T, CoreError> {
     Scope::new().cancel(cancel).run(work).await.done().ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)
 }
 
@@ -669,24 +678,18 @@ impl SessionHandle {
         self.start_wait(&cancel, "session-seat", self.create_session()).await??;
         let _admitted = directory.gate().enter(&self.id).ok_or_else(|| self.closing())?;
         let in_order = warned(id, TurnStage::Starting, Some("submit-order"), self.submits.enter(&cancel)).await.0.map_err(caller_cancelled)?;
+        // The attachments' intake comes before anything of the message is stored: the refusal is the submit's answer.
+        let header = self.header_snapshot();
+        let running = pending::Route::of(&header);
+        // A pick held for the next turn is the route this message goes on.
+        let route = pending::Route::picked(&header).unwrap_or_else(|| running.clone());
+        let intake = &*self.deps.prompt_intake;
+        self.start_wait(&cancel, "attachments", admit_prompt(intake, &self.id, &route.provider, &route.model, &req.params)).await??;
+        // A message only the held pick takes is not for the turn still running on the route before it.
+        let waits =
+            route != running && self.start_wait(&cancel, "attachments", intake.admit(&self.id, &running.provider, &running.model, &req.params)).await?.is_err();
+        pending::record_wait(&mut req.params, waits.then_some(&route));
         warned(id, TurnStage::Starting, Some("prompt"), self.take_in_prompt(&mut req, &cancel)).await.0?;
-        // The attachments' intake comes first: the refusal is the submit's answer.
-        let (provider, model) = {
-            let header = self.header_snapshot();
-            // A pick held for the next turn is the route this message goes on.
-            let route = header.get("pendingRoute").filter(|pick| pick.get("model").and_then(Value::as_str).is_some_and(|model| !model.is_empty()));
-            let named = |key: &str| {
-                let own = route.and_then(|pick| pick.get(key)).and_then(Value::as_str).filter(|name| !name.is_empty());
-                own.or_else(|| header.get(key).and_then(Value::as_str)).unwrap_or_default().to_owned()
-            };
-            (named("provider"), named("model"))
-        };
-        self.start_wait(&cancel, "attachments", self.deps.prompt_intake.admit(&self.id, &provider, &model, &req.params)).await?.map_err(
-            |refusal| match refusal.code {
-                Some(code) => mixdog_core_base::support::coded("session", code, refusal.message),
-                None => mixdog_core_base::support::failed("session", refusal.message),
-            },
-        )?;
         let mut named = super::staged_originals::named_originals(&req.params);
         named.sort();
         named.dedup();

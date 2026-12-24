@@ -587,10 +587,50 @@ fn err_text_json(value: &Value) -> String {
     }
 }
 
-/// `text` without the bytes of an image, audio or video file that a provider's answer repeats from the request.
+/// A character of base64 as an answer repeats it: plain, URL-safe, or escaped by JSON or a URL.
+macro_rules! base64_char {
+    () => {
+        r"(?:[A-Za-z0-9+/=_-]|\\+/|\\+u00(?:2[Bb]|2[Ff]|3[Dd])|%(?:2[Bb]|2[Ff]|3[Dd]))"
+    };
+}
+/// The key of a JSON field that holds a file's bytes, up to the start of its value.
+macro_rules! data_key {
+    () => {
+        r#"(?i)(\w*(?:data|base64|b64|bytes)\w*\\*["']\s*:\s*\\*["'])"#
+    };
+}
+const INLINE_DATA: &str = "[image data]";
+
+/// Whether a run of [`base64_char`]s reads as a file's bytes and as no name, path or word: capitals, small letters and digits mixed, or
+/// a pattern of a few characters.
+fn is_data(run: &str) -> bool {
+    let has = |of: fn(&char) -> bool| run.chars().any(|c| of(&c));
+    let is_path = run.matches('/').count() * 16 > run.len();
+    let distinct: std::collections::HashSet<char> = run.chars().collect();
+    (2..=4).contains(&distinct.len()) || has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase) && has(char::is_ascii_digit) && !is_path
+}
+
+/// `text` without the bytes of a file (an image, a document, audio, video) that a provider's answer repeats from the request, whole
+/// or cut off anywhere. The words around them stay.
 pub(crate) fn without_inline_data(text: &str) -> String {
-    let text = re!(r"data:[A-Za-z0-9_.+/-]+;base64,[A-Za-z0-9+/=\s]+").replace_all(text, "[image data]");
-    re!(r#"(["']data["']\s*:\s*["'])[A-Za-z0-9+/=]{256,}(["'])"#).replace_all(&text, "${1}[image data]${2}").into_owned()
+    let text =
+        re!(concat!(r#"(?i)data:[^,\s"']{0,200}; ?base64,"#, base64_char!(), r"*(?:(?:\s|\\+[rn])+", base64_char!(), "{32,})*")).replace_all(text, INLINE_DATA);
+    let text = re!(concat!(data_key!(), base64_char!(), r"+(\s*(?:…|\.\.\.|$))")).replace_all(&text, "${1}[image data]${2}");
+    let text = re!(concat!(data_key!(), "(", base64_char!(), "{32,})")).replace_all(&text, |found: &regex::Captures<'_>| {
+        if found[2].len() >= 256 || is_data(&found[2]) { format!("{}{INLINE_DATA}", &found[1]) } else { found[0].to_owned() }
+    });
+    let text = re!(concat!(base64_char!(), "{256,}")).replace_all(
+        &text,
+        |found: &regex::Captures<'_>| {
+            if is_data(&found[0]) { INLINE_DATA.to_owned() } else { found[0].to_owned() }
+        },
+    );
+    re!(concat!(r#"(["'`]?)("#, base64_char!(), r"{16,})(\s*(?:…|\.\.\.|$))"))
+        .replace_all(&text, |found: &regex::Captures<'_>| {
+            let quoted = !found[1].is_empty();
+            if (quoted || found[2].len() >= 64) && is_data(&found[2]) { format!("{}{INLINE_DATA}{}", &found[1], &found[3]) } else { found[0].to_owned() }
+        })
+        .into_owned()
 }
 
 /// Diagnostic text made safe to show: control sequences, credentials and the bytes of images and other media removed.
@@ -1323,6 +1363,39 @@ mod tests {
             for shown in [safe_error_details(&sent), without_inline_data(&sent)] {
                 assert!(!shown.contains("QUJD") && shown.contains("[image data]"), "{shown}");
             }
+        }
+    }
+
+    /// An excerpt ends anywhere in the bytes it repeats, and a gateway may escape them; the provider's own words stay.
+    #[test]
+    fn a_cut_off_or_escaped_echo_leaves_no_file_bytes_and_keeps_the_words() {
+        let bytes = "UklGRiQAAABXQVZFZm10IBAAAAABAAEA".repeat(4);
+        for cut in [1, 9, 40, bytes.len()] {
+            let part = &bytes[..cut];
+            for (sent, words) in [
+                (format!("Gemini 400: data:audio/wav;codecs=1;base64,{part}"), "Gemini 400: "),
+                (format!(r#"Gemini 400: {{"inlineData":{{"mimeType":"application/pdf","data":"{part}"#), r#""mimeType":"application/pdf""#),
+                (format!(r#"upstream said {{\"file_data\":\"{part}..."#), "upstream said "),
+                (format!("data:image/png;base64,{part} is not a supported image"), " is not a supported image"),
+            ] {
+                let shown = without_inline_data(&sent);
+                assert!(!shown.contains(part) || cut == 1, "{shown}");
+                assert!(shown.contains(INLINE_DATA) && shown.contains(words), "{shown}");
+            }
+        }
+        for (sent, shown) in [
+            (format!("Base64 decoding failed for \"{}", &bytes[..40]), "Base64 decoding failed for \"[image data]"),
+            (r#"{"url":"data:audio\/wav;base64,UklGR\/iQAAAB\u002BXQVZF","n":1}"#.to_owned(), r#"{"url":"[image data]","n":1}"#),
+        ] {
+            assert_eq!(without_inline_data(&sent), shown);
+        }
+        for words in [
+            r#"{"error":{"code":"unsupported_value","data":"none","message":"Audio input is not supported."}}"#,
+            "model 'gpt-4o-audio-preview-2025-06-03",
+            "request id req_011CSHoEeqs5C35K2UUqR7Fy",
+            "could not open /home/Someone/projects/2025/reports/quarter-3/attachments/originals/listening",
+        ] {
+            assert_eq!(without_inline_data(words), words);
         }
     }
 

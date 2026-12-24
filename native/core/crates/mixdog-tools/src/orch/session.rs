@@ -73,7 +73,8 @@ pub struct ControlCall {
     pub caller_thread: ThreadId,
     pub caller: SessionCaller,
     pub cwd: String,
-    /// Resolved attachments of `send` / `create`, as stored prompt parts.
+    /// Resolved attachments of `send` / `create`, as prompt parts; a file read for this call is not stored yet and its part
+    /// holds its bytes.
     pub attachment_parts: Vec<Value>,
 }
 
@@ -121,7 +122,7 @@ pub trait SessionPort: Send + Sync {
     /// The refusal for a bot-shaped `target` that is neither a session nor a known bot (`unknownBotError`): it names the
     /// bots there are. `None` for a `target` that is not shaped like a bot id (`isBotShaped`).
     async fn unknown_bot(&self, target: &str) -> Result<Option<String>, PortError>;
-    /// `attachments` as stored prompt parts, resolved against the caller's conversation and
+    /// `attachments` as prompt parts ([`ControlCall::attachment_parts`]), resolved against the caller's conversation and
     /// folders; secret files are refused.
     async fn resolve_attachments(&self, thread: &ThreadId, names: &Value, cwd: &AbsPath, surface: &str) -> Result<Vec<Value>, PortError>;
     /// list, bots, read, send, report, cancel, delete, create and status of a target.

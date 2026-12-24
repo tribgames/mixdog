@@ -42,6 +42,7 @@ use regex::Regex;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::registry::egress::media;
 use crate::transport::BodyStream;
 
 use crate::providers::compat::adapter::CompatAdapter;
@@ -77,6 +78,19 @@ struct Refusal {
     body: Value,
 }
 
+impl Refusal {
+    fn detail(&self) -> &Value {
+        self.body.get("error").filter(|e| e.is_object()).unwrap_or(&self.body)
+    }
+}
+
+/// The words a refusal is told in: the typed error's message and the body's own.
+fn said<'a>(error: &'a ProviderError, refusal: &'a Refusal) -> impl Iterator<Item = &'a str> {
+    [Some(error.message.as_str()), refusal.detail().get("message").and_then(Value::as_str), refusal.body.get("error").and_then(Value::as_str)]
+        .into_iter()
+        .flatten()
+}
+
 // `isWireUnsupportedError` (`wire-route.mjs`): 405 / 501 name the endpoint itself; 400 / 404 / 415 / 422 count
 // only when the text says the endpoint or route is unsupported; a typed auth, quota, billing or parameter failure
 // never does.
@@ -100,7 +114,7 @@ fn wire_unsupported(error: &ProviderError, refusal: Option<&Refusal>) -> bool {
     if error.exposure.text_emitted || error.exposure.tool_dispatched || error.unsafe_to_retry || error.reauth_required {
         return false;
     }
-    let detail = refusal.body.get("error").filter(|e| e.is_object()).unwrap_or(&refusal.body);
+    let detail = refusal.detail();
     if detail.get("param").is_some_and(Value::is_string) {
         return false;
     }
@@ -108,11 +122,7 @@ fn wire_unsupported(error: &ProviderError, refusal: Option<&Refusal>) -> bool {
     if typed.into_iter().any(|t| NON_WIRE_ERROR_TYPE.is_match(t)) {
         return false;
     }
-    let text = [Some(error.message.as_str()), detail.get("message").and_then(Value::as_str), refusal.body.get("error").and_then(Value::as_str)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = said(error, refusal).collect::<Vec<_>>().join(" ");
     if NON_WIRE_ERROR_TEXT.is_match(&text) {
         return false;
     }
@@ -121,6 +131,12 @@ fn wire_unsupported(error: &ProviderError, refusal: Option<&Refusal>) -> bool {
         400 | 404 | 415 | 422 => ENDPOINT_WORDS.is_match(&text) && UNSUPPORTED_WORDS.is_match(&text),
         _ => false,
     }
+}
+
+/// Whether the refusal is about the audio or video `request` carries: no other wire's to answer, whatever it says of an endpoint.
+fn refuses_media(error: &ProviderError, refusal: Option<&Refusal>, request: &ModelRequest) -> bool {
+    let Some(refusal) = refusal else { return false };
+    media::kinds_of(&request.messages).into_iter().any(|kind| said(error, refusal).any(|text| media::says_unsupported(text, kind, true)))
 }
 
 /// `lowerHistoryForRoute`: the first `count` assistant turns go without their wire-native replay (provider replay,
@@ -712,7 +728,7 @@ impl ProviderAdapter for GatewayAdapter {
         };
         let refused = refusal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let mut error = self.classify_messages_refusal(wire, error, refused.as_ref());
-        if !wire_unsupported(&error, refused.as_ref()) {
+        if !wire_unsupported(&error, refused.as_ref()) || refuses_media(&error, refused.as_ref(), &request) {
             return Err(error);
         }
         let context = WireRouteContext { agent: !request.tools.is_empty(), exclude: vec![wire.as_str().to_owned()], ..WireRouteContext::default() };
