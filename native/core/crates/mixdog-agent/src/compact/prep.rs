@@ -13,9 +13,17 @@ use crate::compact::compactor::Handoff;
 use crate::env::{CompactError, SummaryRouteUsed, SummarySpend, SummarySpendLog};
 use crate::message::AgentMessage;
 
-/// The most tokens before the trigger a summary starts at: writing one takes 30-60 s.
+/// The least tokens before the trigger a summary starts at. Writing one took 42-129 s, 80 s at the median (82 live
+/// summaries, 12-19 to 12-24), and a session of short requests passes three of them in seconds.
+pub const PREP_MIN_LEAD_TOKENS: u64 = 30_000;
+/// The least lead as a share of the trigger, on a limit too small for [`PREP_MIN_LEAD_TOKENS`].
+pub const PREP_MIN_LEAD_SHARE: f64 = 0.06;
+/// The most tokens before the trigger a summary starts at.
 pub const PREP_MAX_LEAD_TOKENS: u64 = 60_000;
-/// How many requests of the session's own growth ahead of the trigger a summary starts.
+/// The most lead as a share of the trigger: a summary started further ahead outgrows its verbatim messages' share, and on a
+/// small limit would start right after a compaction.
+pub const PREP_MAX_LEAD_SHARE: f64 = 0.1;
+/// How many requests of the session's own growth ahead of the trigger a summary starts, between the least and the most.
 pub const PREP_LEAD_REQUESTS: u64 = 3;
 /// Per-request prompt growth until the session has measured its own: the 30-day ledger means (Lead 2,843, agents 3,686).
 pub const DEFAULT_LEAD_GROWTH_TOKENS: u64 = 3_000;
@@ -23,7 +31,9 @@ pub const DEFAULT_AGENT_GROWTH_TOKENS: u64 = 4_000;
 /// Growth samples the moving average holds.
 const GROWTH_SAMPLES: usize = 8;
 /// The share of the compaction target the verbatim messages after a held summary may take.
-pub const PREP_TAIL_SHARE: f64 = 0.4;
+pub const PREP_TAIL_SHARE: f64 = 0.6;
+/// The share of the trigger they may take: on a limit far below the window the target is nearly the limit itself.
+pub const PREP_TAIL_TRIGGER_SHARE: f64 = 0.25;
 /// Failed summaries after which the session prepares none.
 pub const PREP_MAX_FAILURES: u32 = 2;
 
@@ -69,6 +79,7 @@ pub struct SwapPoint<'a> {
     pub messages: &'a [AgentMessage],
     pub provider: &'a str,
     pub model: &'a str,
+    pub trigger_tokens: u64,
     pub budget_tokens: u64,
     pub tail_tokens: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync),
 }
@@ -137,6 +148,11 @@ fn splits_tool_pair(messages: &[AgentMessage], anchor: usize) -> bool {
     let (head, tail) = messages.split_at(anchor.min(messages.len()));
     let called_before: std::collections::HashSet<&str> = head.iter().flat_map(|m| m.tool_calls().iter().map(|call| call.id.as_str())).collect();
     tail.iter().filter_map(AgentMessage::tool_call_id).any(|id| called_before.contains(id))
+}
+
+/// The most the verbatim messages after a held summary may take.
+fn tail_limit(budget_tokens: u64, trigger_tokens: u64) -> u64 {
+    (budget_tokens as f64 * PREP_TAIL_SHARE).min(trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE) as u64
 }
 
 type Outcome = Arc<Mutex<Option<Result<Handoff, CompactError>>>>;
@@ -305,7 +321,7 @@ impl State {
         let job = self.job.as_ref()?;
         let refused = match job.key.anchor_in(point.messages, point.provider, point.model) {
             Err(reason) => Err(reason),
-            Ok(anchor) if (point.tail_tokens)(&point.messages[anchor..]) as f64 > point.budget_tokens as f64 * PREP_TAIL_SHARE => Err("tail_outgrown"),
+            Ok(anchor) if (point.tail_tokens)(&point.messages[anchor..]) > tail_limit(point.budget_tokens, point.trigger_tokens) => Err("tail_outgrown"),
             Ok(anchor) if splits_tool_pair(point.messages, anchor) => Err("splits_tool_pair"),
             Ok(anchor) => Ok(anchor),
         };
@@ -359,6 +375,14 @@ impl State {
         self.growth.iter().sum::<u64>() / self.growth.len() as u64
     }
 
+    /// How far before the trigger a summary starts.
+    fn lead_tokens(&self, trigger_tokens: u64, agent_owner: bool) -> u64 {
+        let share = |share: f64| (trigger_tokens as f64 * share) as u64;
+        let least = PREP_MIN_LEAD_TOKENS.min(share(PREP_MIN_LEAD_SHARE));
+        let most = PREP_MAX_LEAD_TOKENS.min(share(PREP_MAX_LEAD_SHARE));
+        (self.growth_tokens(agent_owner) * PREP_LEAD_REQUESTS).clamp(least, most)
+    }
+
     fn observe(&mut self, prompt: u64) {
         if let Some(previous) = self.last_prompt
             && prompt > previous
@@ -381,11 +405,6 @@ impl SummaryPrep {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How far before the trigger a summary starts: three requests of the session's measured growth, at most 60,000.
-    pub fn lead_tokens(&self, agent_owner: bool) -> u64 {
-        (self.state().growth_tokens(agent_owner) * PREP_LEAD_REQUESTS).min(PREP_MAX_LEAD_TOKENS)
-    }
-
     /// Right after a settled response: records the growth, takes in a finished summary, discards a held one the
     /// conversation no longer matches, and starts one when the room left to the trigger is within the lead. A held summary
     /// whose verbatim messages outgrew their share is written once more from this newer anchor. `start` writes the summary
@@ -399,7 +418,8 @@ impl SummaryPrep {
             match job.key.anchor_in(point.messages, point.provider, point.model) {
                 Err(reason) => state.discard(point.session, reason),
                 Ok(anchor) => {
-                    let outgrown = job.ready.is_some() && (point.tail_tokens)(&point.messages[anchor..]) as f64 > point.budget_tokens as f64 * PREP_TAIL_SHARE;
+                    let outgrown =
+                        job.ready.is_some() && (point.tail_tokens)(&point.messages[anchor..]) > tail_limit(point.budget_tokens, point.trigger_tokens);
                     if !outgrown || job.reprepared {
                         return false;
                     }
@@ -412,7 +432,7 @@ impl SummaryPrep {
             return false;
         }
         let room = point.trigger_tokens.saturating_sub(point.prompt_tokens);
-        let lead = (state.growth_tokens(point.agent_owner) * PREP_LEAD_REQUESTS).min(PREP_MAX_LEAD_TOKENS);
+        let lead = state.lead_tokens(point.trigger_tokens, point.agent_owner);
         if !reprepared && (room == 0 || room > lead) {
             return false;
         }
@@ -560,7 +580,7 @@ mod tests {
     }
 
     fn swap<'a>(messages: &'a [AgentMessage], provider: &'a str, tail: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync)) -> SwapPoint<'a> {
-        SwapPoint { session: "s", messages, provider, model: "m", budget_tokens: 25_000, tail_tokens: tail }
+        SwapPoint { session: "s", messages, provider, model: "m", trigger_tokens: 170_000, budget_tokens: 25_000, tail_tokens: tail }
     }
 
     fn written(text: &'static str) -> impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>> {
@@ -738,22 +758,74 @@ mod tests {
         assert!(prep.holds(), "a summary for the trigger stays");
     }
 
-    /// The default Lead lead is three requests of 3,000: nothing starts 9,001 tokens before the trigger, a summary starts
-    /// at 9,000; a measured growth moves the lead, capped at 60,000.
+    /// On a 170,000 limit a slowly growing session starts its summary at the minimum, 10,200 before the trigger, and not a
+    /// token earlier; a measured growth moves the lead up to a tenth of the limit, and to 60,000 on any limit.
     #[tokio::test]
     async fn a_summary_starts_at_the_computed_lead_and_not_earlier() {
-        let prep = SummaryPrep::new();
         let messages = conversation(3);
-        assert!(!prep.settled(&point(&messages, 170_000 - 9_001, WARM, SMALL), written("s")), "too early");
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 170_000 - 9_000, WARM, SMALL), written("s")));
+        assert!(!SummaryPrep::new().settled(&point(&messages, 170_000 - 10_201, WARM, SMALL), written("s")), "too early");
+        assert!(SummaryPrep::new().settled(&point(&messages, 170_000 - 10_200, WARM, SMALL), written("s")));
         let grown = SummaryPrep::new();
         for prompt in [100_000, 130_000, 160_000] {
             grown.state().observe(prompt);
         }
-        assert_eq!(grown.lead_tokens(false), 60_000, "30,000 a request leads by the 60,000 cap");
-        assert!(!prep.settled(&point(&messages, 0, WARM, SMALL), written("again")), "one job at a time");
+        let leads = [60_000, 170_000, 500_000, 1_000_000].map(|trigger| grown.state().lead_tokens(trigger, false));
+        assert_eq!(leads, [6_000, 17_000, 50_000, 60_000], "three requests of 30,000, capped by the limit");
+        let prep = SummaryPrep::new();
+        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("s")));
+        assert!(!prep.settled(&point(&messages, 165_000, WARM, SMALL), written("again")), "one job at a time");
         assert!(!SummaryPrep::new().settled(&point(&messages, 170_000, WARM, SMALL), written("s")), "past the trigger the blocking pass runs");
+    }
+
+    /// The prompts among `prompts` a summary started at, each swapped in by a compaction before the next prompt.
+    async fn starts(prompts: &[u64], trigger_tokens: u64, budget_tokens: u64) -> Vec<u64> {
+        let messages = conversation(3);
+        let prep = SummaryPrep::new();
+        let mut started = Vec::new();
+        for (i, prompt) in prompts.iter().enumerate() {
+            let at = PrepPoint { trigger_tokens, budget_tokens, ..point(&messages, *prompt, WARM, SMALL) };
+            if prep.settled(&at, written("s")) {
+                started.push(*prompt);
+            }
+            if prompts.get(i + 1).is_some_and(|next| next < prompt) {
+                prep.take(&swap(&messages, "p", SMALL)).await.expect("held for the compaction");
+            }
+        }
+        started
+    }
+
+    /// Regression (live): the session grew by 1,000-3,000 a request, three requests of it were 6,600 tokens, and its
+    /// summary started on the last request before the trigger; the compaction then waited 115 s for it.
+    #[tokio::test]
+    async fn a_slowly_growing_session_starts_its_summary_well_before_the_trigger() {
+        let prompts = [467_304, 474_447, 477_824, 479_616, 481_310, 482_510, 484_169, 485_180, 486_623, 492_054, 496_712];
+        assert_eq!(starts(&prompts, 500_000, 53_571).await, [474_447], "the first request within 30,000 of the trigger");
+    }
+
+    /// On a small limit the lead is a share of it: a compacted session of large steps starts nothing until it nears the
+    /// trigger again, and each compaction gets one summary.
+    #[tokio::test]
+    async fn a_small_limit_starts_one_summary_near_each_trigger() {
+        let cycle = [14_000, 22_000, 30_000, 38_000, 46_000, 55_000];
+        assert_eq!(starts(&[cycle, cycle].concat(), 60_000, 6_428).await, [55_000, 55_000]);
+        let slow: Vec<u64> = (14..60).map(|k| k * 1_000).collect();
+        assert_eq!(starts(&slow, 60_000, 6_428).await, [57_000], "the minimum is 6% of the limit");
+    }
+
+    /// Regression (live): summaries of a 500,000 limit were let go with 21,700-24,000 tokens after them. A limit set far
+    /// below the window makes the compaction target nearly the limit itself: there a quarter of the limit is the most.
+    #[tokio::test]
+    async fn the_verbatim_tail_fits_a_burst_and_leaves_room_below_a_low_limit() {
+        for (tail, trigger_tokens, budget_tokens, fits) in
+            [(24_000, 500_000, 53_571, true), (32_143, 500_000, 53_571, false), (24_000, 100_000, 71_427, true), (25_001, 100_000, 71_427, false)]
+        {
+            let messages = conversation(3);
+            let prep = SummaryPrep::new();
+            let tokens = move |_: &[AgentMessage]| tail;
+            assert!(prep.idle("s", &messages, "p", "m", Ok(()), &|| true, written("held")));
+            let taken = prep.take(&SwapPoint { trigger_tokens, budget_tokens, ..swap(&messages, "p", &tokens) }).await;
+            assert_eq!(taken.is_some(), fits, "{tail} after a summary at a limit of {trigger_tokens}");
+        }
     }
 
     /// A cold cache (or a mode that does not fork) starts nothing; two failures stop the session's summaries.

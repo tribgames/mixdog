@@ -565,7 +565,7 @@ impl Run {
         // The wait on a held summary still being written is the compaction's own time: it shows as compacting.
         self.emit(RunEvent::Stage(Stage::Compacting));
         // A held summary replaces a proactive pass's own; an overflow or media pass must drop what it names now.
-        let prepared = if reactive || media_pressure { None } else { self.take_prepared(compactor.as_ref(), budget).await? };
+        let prepared = if reactive || media_pressure { None } else { self.take_prepared(compactor.as_ref(), &policy, budget).await? };
         let result = self
             .run_compaction(
                 compactor.clone(),
@@ -647,7 +647,7 @@ impl Run {
         let counts_against_guard = self.ordinary_pressure_over_trigger(ordinary_pressure, trigger, &session);
         // A summary held while the cache expired needs no cache: it is swapped in as this compaction.
         self.emit(RunEvent::Stage(Stage::Compacting));
-        let prepared = self.take_prepared(compactor.as_ref(), budget).await?;
+        let prepared = self.take_prepared(compactor.as_ref(), &policy, budget).await?;
         match self
             .run_compaction(
                 compactor,
@@ -940,7 +940,12 @@ impl Run {
     }
 
     /// The session's held summary for this request, waiting for one still being written; `None` when none fits it.
-    async fn take_prepared(&mut self, compactor: &dyn Compactor, budget: u64) -> Result<Option<crate::compact::prep::PreparedSummary>, AgentError> {
+    async fn take_prepared(
+        &mut self,
+        compactor: &dyn Compactor,
+        policy: &CompactPolicy,
+        budget: u64,
+    ) -> Result<Option<crate::compact::prep::PreparedSummary>, AgentError> {
         let Some(prep) = compactor.summary_prep() else { return Ok(None) };
         if !self.precompute_on(&prep) {
             return Ok(None);
@@ -952,6 +957,7 @@ impl Run {
             messages: &self.messages,
             provider: &provider,
             model: &self.model,
+            trigger_tokens: policy.trigger_tokens,
             budget_tokens: budget,
             tail_tokens: &tail_tokens,
         };
