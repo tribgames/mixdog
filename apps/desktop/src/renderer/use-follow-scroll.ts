@@ -28,7 +28,8 @@ export function useScrollBaselines() {
   // The native scroll extent when a press on the scrollbar began or last moved the view: the press's next move up is
   // the reader's only while the extent under it did not shrink since (a shrink clamps the offset up by itself).
   const lastExtent = useRef(0);
-  // The offset follow last held the view at (an observation at rest or a pinned write); null while not followed.
+  // The native offset follow last held the view at (an observation at rest or a pinned write); null while not followed.
+  // Native, as the direction is: rows that change above the reader move the logical offset and not the reader.
   const keptTop = useRef<number | null>(null);
 
   /** Re-seeds from the viewport as it is now (or zeroes without one). */
@@ -109,7 +110,8 @@ export function useFollowScrollJudge({
       const nativeTop = element.scrollTop;
       const metrics = scrollMetrics(element, undefined, nativeTop + transcriptScrollDeviation(element));
       const top = metrics.top;
-      const previousTop = top - (nativeTop - lastNativeTop.current);
+      const previousNativeTop = lastNativeTop.current;
+      const previousTop = top - (nativeTop - previousNativeTop);
       lastNativeTop.current = nativeTop;
       lastTop.current = top;
       const told = scrollEvent ? takeScrollWrite(element) : undefined;
@@ -125,9 +127,9 @@ export function useFollowScrollJudge({
       if (movedUp && followingRef.current && extent > 0) distance = Math.min(distance, extent - nativeTop);
       // What the reader moved the followed view by is measured from where follow held it, not from an end the view
       // may already rest short of.
-      const held = followingRef.current ? (keptTop.current ?? previousTop) : top;
+      const held = followingRef.current ? (keptTop.current ?? previousNativeTop) : nativeTop;
       keptTop.current =
-        followingRef.current && (written || top > previousTop || distance <= END_TOLERANCE_PX) ? top : held;
+        followingRef.current && (top > previousTop || distance <= END_TOLERANCE_PX) ? nativeTop : held;
       const touchDown = fingerOnGlass();
       const inFlight = touchDown || barHeld;
       // A followed view arrives nowhere: its moves are the end kept. Keep an
@@ -180,7 +182,7 @@ export function useFollowScrollJudge({
         previousTop,
         top,
         distance,
-        leftBy: held - top,
+        leftBy: held - nativeTop,
         arrived: state.arrived,
         heldArrival: state.heldArrival,
         upward,
@@ -205,7 +207,7 @@ export function useFollowScrollJudge({
       }
       if (verdict === 'pin') {
         reportRearm('scroll', metrics);
-        keptTop.current = top;
+        keptTop.current = nativeTop;
         publish(true);
         // The end pin waits out the reader's gesture before it writes.
         restore();

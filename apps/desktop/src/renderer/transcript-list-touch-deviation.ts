@@ -68,9 +68,11 @@ export function createTouchScrollDeviation({
   hasTouchScroll(): boolean;
   /** The hold belongs to a touch scroll: it lands early at the top edge. */
   clampAtEdge(): boolean;
-  markProgrammaticScroll(top: number, intended: number): void;
+  markProgrammaticScroll(top: number, intended: number, from: number): void;
 }): TouchScrollDeviation {
   let amount = 0;
+  /** The native offset `amount` was last held at. */
+  let heldAt = 0;
   let frame = 0;
   const paint = () => {
     const space = getSpacer();
@@ -99,22 +101,25 @@ export function createTouchScrollDeviation({
     if (transcriptScrollDiagnosticsEnabled()) {
       logTranscriptScroll('touch-hold-settle', { from: before, to: landed, held });
     }
-    markProgrammaticScroll(landed, target);
+    markProgrammaticScroll(landed, target, before);
     return true;
   };
   /** A wheel ramp blocked by a native scroll edge with held offset beyond it:
-   *  no native travel remains in that direction, so land immediately. A negative
-   *  hold also lands once the wheel carries the logical offset past the top:
-   *  the rows would stand below the list's top. A positive hold at the bottom
-   *  already aligns the visual end via negative marginBottom and waits for the
-   *  wheel ramp to settle. */
+   *  no native travel remains in that direction, so land immediately. At the
+   *  bottom only a wheel that came down to it is blocked: one a shrink clamped
+   *  there may be on its way up. A negative hold also lands once the wheel
+   *  carries the logical offset past the top: the rows would stand below the
+   *  list's top. A positive hold at the bottom already aligns the visual end
+   *  via negative marginBottom and waits for the wheel ramp to settle. */
   const wheelAtEdge = (): boolean => {
     const element = getViewport();
     if (!element || clampAtEdge()) return false;
     if (amount > 0) return element.scrollTop <= TOP_EDGE_PX;
     if (amount < 0) {
       return (
-        element.scrollTop + amount < 0 || element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX
+        element.scrollTop + amount < 0 ||
+        (element.scrollTop > heldAt &&
+          element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX)
       );
     }
     return false;
@@ -133,6 +138,7 @@ export function createTouchScrollDeviation({
       if (clampAtEdge() && atTopEdge(target)) return false;
       const next = target - native;
       amount = Math.abs(next) < 0.5 ? 0 : roundToDevicePixel(next);
+      heldAt = native;
       paint();
       if (amount && !frame) frame = window.requestAnimationFrame(settle);
       return true;
@@ -186,7 +192,9 @@ export function useTouchScrollDeviation({
   hasTouchScrollRef: MutableRefObject<() => boolean>;
   touchHoldsRef: MutableRefObject<() => boolean>;
   domTop: MutableRefObject<number | null>;
-  markProgrammaticScrollRef: MutableRefObject<((top: number, intended?: number) => void) | undefined>;
+  markProgrammaticScrollRef: MutableRefObject<
+    ((top: number, intended?: number, from?: number) => void) | undefined
+  >;
 }): TouchScrollDeviation {
   const deviation = useMemo(
     () =>
@@ -195,9 +203,9 @@ export function useTouchScrollDeviation({
         getSpacer: () => spacer.current,
         hasTouchScroll: () => hasTouchScrollRef.current(),
         clampAtEdge: () => touchHoldsRef.current(),
-        markProgrammaticScroll: (top, intended) => {
+        markProgrammaticScroll: (top, intended, from) => {
           domTop.current = top;
-          markProgrammaticScrollRef.current?.(top, intended);
+          markProgrammaticScrollRef.current?.(top, intended, from);
         },
       }),
     [viewport, spacer, hasTouchScrollRef, touchHoldsRef, domTop, markProgrammaticScrollRef]
