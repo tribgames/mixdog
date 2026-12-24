@@ -283,10 +283,9 @@
     padding: 0;
   }
 }
-/* Tab DnD: the source tab stays in
-   place, dimmed (data-reordering); a text-only ghost label rides the cursor and the shared column drop
-   line (drag-feedback.css) marks the insertion index between tabs
-   (drop-target-left/right). */
+/* Tab DnD: the held tab leaves a gap and rides the cursor as a card, and the
+   shared column drop line (all drag-feedback.css) marks the insertion index
+   between tabs (drop-target-left/right). */
 .workspace-tab.dragging {
   cursor: grabbing;
 }
@@ -306,36 +305,6 @@
 }
 .workspace-tab:last-child.drop-target-left::after {
   right: -3px;
-}
-.workspace-tab-ghost {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 1000;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 10px;
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-floating);
-  opacity: var(--mx-op-soft);
-  white-space: nowrap;
-  will-change: transform;
-}
-.pane-native-drag-image {
-  transform: translate(-10000px, -10000px);
-}
-/* A frame drag image is a clone of the dragged row itself. It must leave the
-   list's flow, or the one frame the browser needs to snapshot it would shift
-   the live rows beside it. */
-.pane-drag-frame-image {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 1000;
-  margin: 0;
-  pointer-events: none;
 }
 /* Hover lifts only the plate; the label keeps its idle ink rather than
    jumping to the selection's full ink. */

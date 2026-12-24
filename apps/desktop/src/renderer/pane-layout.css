@@ -1757,7 +1757,8 @@ html[data-mixdog-mobile-tabs] .sidebar-diff-column {
 /* Drag-to-split drop preview: the highlighted half of the hovered pane. */
 .pane-drop-overlay {
   position: fixed;
-  z-index: 240;
+  /* Over the card of what is dragged (drag-feedback.css). */
+  z-index: calc(var(--mx-menu-z-index) + 2);
   pointer-events: none;
   background: color-mix(in srgb, var(--mx-accent) 8%, transparent);
   outline: 1.5px solid var(--mx-accent);

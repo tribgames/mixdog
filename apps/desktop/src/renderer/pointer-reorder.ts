@@ -6,45 +6,58 @@ import {
   useRef,
   useState,
 } from 'react';
+import { type DragLift, liftItem } from './drag-lift';
 import { TOUCH_SLOP_PX } from './remote-touch-gestures';
+import { useStableCallback } from './use-stable-callback';
 
-/** Pointer-driven reorder of a vertical list of rows (of any height): the grabbed
- *  row lifts and follows the pointer, the rows it passes slide out of its way,
- *  release commits the new order. HTML5 drag left the row in place under a
- *  translucent ghost, so this owns the gesture itself.
+/** Pointer-driven reorder of a vertical list of rows (of any height), for a mouse, a finger and a pen: the held row
+ *  is lifted off its place and follows the pointer (drag-lift.ts), a line marks where letting go puts it, and release
+ *  commits the new order. Off the list, or where `accepts` says no, a release changes nothing and nothing is marked.
  *
  *  Wiring: `listRef` on the list; on each row's handle `onPointerDown={(e) =>
- *  beginDrag(e, id)}`, `onPointerMove={moveDrag}`, `onPointerUp={endDrag}`,
- *  `onPointerCancel={clearGesture}`, `onKeyDown={(e) => keyDown(e, id)}`
- *  (Alt+ArrowUp/Down moves one place, never from a text field); `style={rowStyle(index)}` on each row.
+ *  beginDrag(e, id)}`, `onKeyDown={(e) => keyDown(e, id)}` (Alt+ArrowUp/Down moves one place, never from a text field) and
+ *  `data-drag-invalid={refusedId === id ? '' : undefined}`; `{...rowMarks(index)}` on each row.
  *  A handle that also acts on a click adds `onClickCapture={clickCapture}`.
  *  Only a primary pointer starts a drag, and until that ends no other pointer has a say in it.
  *  Escape, the window losing focus or the handle losing its capture cancels a drag. Once the pointer moves the
  *  handle captures it and carries data-dragging="true", so a handle marked data-drag-handle
- *  (drag-feedback.css) keeps the grabbing cursor wherever the pointer goes. */
-export type DragState = {
+ *  (drag-feedback.css) keeps the grabbing cursor wherever the pointer goes, and the list carries
+ *  data-reordering-list. */
+type Landing = {
+  to: number;
+  refused: boolean; // letting go here changes nothing
+};
+type Point = { clientX: number; clientY: number };
+type DragState = Landing & {
   id: string;
   from: number;
-  to: number;
-  offset: number; // pointer Y − row top at grab time
   startX: number;
   startY: number;
-  rowHeight: number;
-  gap: number; // space between two rows
-  y: number; // current pointer Y
   moved: boolean;
   pointerId: number;
   hold: boolean; // a touch or pen press that lifts by the long-press, not by moving
 };
 const DRAG_THRESHOLD_PX = 4;
 
+/** Where the list and its rows stood when last read, and what told that they stand there still. */
+type Layout = { ids: readonly string[]; scrollTop: number; list: DOMRect; rows: DOMRect[] };
+
+/** The marks one row carries (drag-feedback.css). */
+export type ReorderRowMarks = {
+  'data-drop-line': 'row';
+  'data-reordering'?: 'true';
+  'data-drop-position'?: 'before' | 'after';
+};
+
 export type PointerReorderOptions = {
   /** The rows' ids in display order; null while the list loads. */
   ids: readonly string[] | null;
   /** No drag starts or commits and Alt+Arrow moves nothing while true. */
   disabled?: boolean;
-  /** Moves the row at `from` to `to`. */
+  /** Moves the row at `from` to `to`, another place. */
   onReorder(from: number, to: number): void;
+  /** Whether the row at `from` may stand at `to` (default: always). */
+  accepts?(from: number, to: number): boolean;
   /** The row a handle lifts: its closest ancestor matching this. */
   rowSelector?: string;
   /** A press inside these stays with the control it hit. */
@@ -59,6 +72,7 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
   ids,
   disabled = false,
   onReorder,
+  accepts,
   rowSelector = 'li',
   ignore = 'input, textarea, select',
   touch = false,
@@ -68,18 +82,12 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
   const gesture = useRef<DragState | null>(null);
   const handle = useRef<HTMLElement | null>(null);
   const captured = useRef<{ pointerId: number; onLost(event: Event): void } | null>(null);
-  const liftedRow = useRef<HTMLElement | null>(null);
-  // Each row's resting midpoint from the list top, measured before anything moves.
-  const middles = useRef<number[]>([]);
+  const card = useRef<DragLift | null>(null);
+  const layout = useRef<Layout | null>(null);
+  const frame = useRef(0);
+  const unfollow = useRef<(() => void) | null>(null);
   // The last press on a handle became a drag.
   const dragged = useRef(false);
-  const frame = useRef(0);
-  const paintLift = () => {
-    frame.current = 0;
-    const state = gesture.current;
-    if (state?.moved && liftedRow.current)
-      liftedRow.current.style.transform = `translateY(${state.y - state.startY}px)`;
-  };
   const beginDrag = (event: ReactPointerEvent<HTMLElement>, id: string) => {
     if (event.isPrimary === false || gesture.current?.moved) return;
     dragged.current = false;
@@ -91,38 +99,37 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     const target = event.target as Element;
     // Portalled popups (the sign-in flow) bubble here through React; only the row's own DOM drags.
     if (!event.currentTarget.contains(target) || target.closest(ignore)) return;
-    const row = event.currentTarget.closest<HTMLElement>(rowSelector);
-    if (!row) return;
-    const rect = row.getBoundingClientRect();
-    const list = listRef.current;
-    const listTop = list?.getBoundingClientRect().top ?? 0;
-    const boxes = list
-      ? [...list.children].filter((child) => child.matches(rowSelector)).map((child) => child.getBoundingClientRect())
-      : [];
-    middles.current = boxes.map((box) => box.top + box.height / 2 - listTop);
-    const [upper, lower] = boxes.slice(Math.max(index - 1, 0));
+    if (!event.currentTarget.closest(rowSelector)) return;
     handle.current = event.currentTarget;
-    liftedRow.current = row;
     gesture.current = {
       id,
       from: index,
       to: index,
-      offset: event.clientY - rect.top,
+      refused: false,
       startX: event.clientX,
       startY: event.clientY,
-      rowHeight: rect.height,
-      gap: lower ? lower.top - upper.top - upper.height : 0,
-      y: event.clientY,
       moved: false,
       pointerId: event.pointerId,
       hold: byTouch && touch === 'hold',
+    };
+    // On the window: a quick pull is off a low handle before it has gone far enough to lift, and capturing the press
+    // itself would take the click from a control on the handle.
+    unfollow.current?.();
+    window.addEventListener('pointermove', followMove, true);
+    window.addEventListener('pointerup', followEnd, true);
+    window.addEventListener('pointercancel', followCancel, true);
+    unfollow.current = () => {
+      window.removeEventListener('pointermove', followMove, true);
+      window.removeEventListener('pointerup', followEnd, true);
+      window.removeEventListener('pointercancel', followCancel, true);
     };
   };
   // The handle is captured only now, so a press that never lifts stays a click on what it pressed.
   // False when the pointer is gone and cannot be captured: its gesture is over.
   const lift = (state: DragState): boolean => {
     const held = handle.current;
-    if (!held) return false;
+    const row = held?.closest<HTMLElement>(rowSelector);
+    if (!held || !row) return false;
     try {
       held.setPointerCapture(state.pointerId);
     } catch {
@@ -138,7 +145,9 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     captured.current = { pointerId: state.pointerId, onLost };
     held.addEventListener('lostpointercapture', onLost);
     held.dataset.dragging = 'true';
+    listRef.current?.setAttribute('data-reordering-list', '');
     window.getSelection()?.removeAllRanges();
+    card.current = liftItem(row, { clientX: state.startX, clientY: state.startY });
     return true;
   };
   const holdDrag = (event: ReactMouseEvent<HTMLElement>) => {
@@ -159,7 +168,38 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     event.preventDefault();
     event.stopPropagation();
   };
-  const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
+  /** The rows' boxes, read again only once the list has moved, scrolled, changed size or holds other rows. */
+  const layoutOf = (list: HTMLElement, shown: readonly string[]): Layout => {
+    const box = list.getBoundingClientRect();
+    const { scrollTop } = list;
+    const known = layout.current;
+    if (
+      known &&
+      known.scrollTop === scrollTop &&
+      (['left', 'top', 'width', 'height'] as const).every((side) => known.list[side] === box[side]) &&
+      known.ids.length === shown.length &&
+      known.ids.every((id, index) => id === shown[index])
+    )
+      return known;
+    const rows = [...list.children].filter((child) => child.matches(rowSelector));
+    layout.current = { ids: shown, scrollTop, list: box, rows: rows.map((row) => row.getBoundingClientRect()) };
+    return layout.current;
+  };
+  /** Where the row lands if let go at the pointer: past every row the pointer has reached. */
+  const landingAt = (from: number, { clientX, clientY }: Point): Landing => {
+    if (!ids || !listRef.current) return { to: from, refused: true };
+    const { list: sides, rows: boxes } = layoutOf(listRef.current, ids);
+    let to = from;
+    while (to + 1 < boxes.length && clientY >= boxes[to + 1].top) to += 1;
+    while (to > 0 && clientY < boxes[to - 1].bottom) to -= 1;
+    const off =
+      clientX < sides.left ||
+      clientX > sides.right ||
+      clientY < boxes[0].top ||
+      clientY > boxes[boxes.length - 1].bottom;
+    return { to, refused: off || (to !== from && accepts?.(from, to) === false) };
+  };
+  const followMove = useStableCallback((event: PointerEvent) => {
     const state = gesture.current;
     if (!state || event.pointerId !== state.pointerId || !ids || !listRef.current) return;
     // Released outside every row before the drag began: that press is over.
@@ -171,39 +211,25 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
       if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) > TOUCH_SLOP_PX) clearGesture();
       return;
     }
-    const lifting = !state.moved;
-    if (lifting) {
-      if (Math.abs(event.clientY - state.startY) <= DRAG_THRESHOLD_PX) return;
+    const at: Point = { clientX: event.clientX, clientY: event.clientY };
+    if (!state.moved) {
+      if (Math.abs(at.clientY - state.startY) <= DRAG_THRESHOLD_PX) return;
       if (!lift(state)) return;
-    }
-    // The lifted row passes a neighbour once its leading edge crosses that row's resting middle.
-    const top = event.clientY - state.offset - listRef.current.getBoundingClientRect().top;
-    const last = Math.min(ids.length, middles.current.length) - 1;
-    let to = state.from;
-    while (to < last && top + state.rowHeight >= middles.current[to + 1]) to += 1;
-    if (to === state.from) while (to > 0 && top < middles.current[to - 1]) to -= 1;
-    const slotChanged = lifting || to !== state.to;
-    state.y = event.clientY;
-    state.to = to;
-    if (slotChanged) {
-      // Paint the lift synchronously with the slot change so the row never
-      // shows one frame in place while its neighbours already shifted.
-      if (frame.current) cancelAnimationFrame(frame.current);
-      paintLift();
+      Object.assign(state, landingAt(state.from, at));
       setDrag({ ...state });
-    } else if (typeof requestAnimationFrame !== 'function') {
-      paintLift();
-    } else if (!frame.current) {
-      frame.current = requestAnimationFrame(paintLift);
     }
-  };
+    card.current?.move(at.clientX, at.clientY);
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const landing = landingAt(state.from, at);
+      if (landing.to === state.to && landing.refused === state.refused) return;
+      Object.assign(state, landing);
+      setDrag({ ...state });
+    });
+  });
   /** Drops the gesture; an event of a pointer other than its own changes nothing. */
   const clearGesture = (event?: { pointerId: number }) => {
     if (event && event.pointerId !== gesture.current?.pointerId) return;
-    if (frame.current) {
-      cancelAnimationFrame(frame.current);
-      frame.current = 0;
-    }
     if (handle.current && captured.current) {
       handle.current.removeEventListener('lostpointercapture', captured.current.onLost);
       try {
@@ -213,20 +239,28 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
       }
     }
     captured.current = null;
-    if (liftedRow.current) liftedRow.current.style.transform = '';
+    unfollow.current?.();
+    unfollow.current = null;
+    cancelAnimationFrame(frame.current);
+    layout.current = null;
+    card.current?.end();
+    card.current = null;
     if (handle.current) delete handle.current.dataset.dragging;
-    liftedRow.current = null;
+    listRef.current?.removeAttribute('data-reordering-list');
     handle.current = null;
     gesture.current = null;
     setDrag(null);
   };
-  const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
+  const followCancel = useStableCallback((event: PointerEvent) => clearGesture(event));
+  const followEnd = useStableCallback((event: PointerEvent) => {
     const state = gesture.current;
     if (!state || event.pointerId !== state.pointerId) return;
-    const { from, to, moved } = state;
+    const { from, moved } = state;
+    // Read here, not on the frame the last move still waits for.
+    const { to, refused } = moved ? landingAt(from, event) : state;
     clearGesture();
-    if (moved && !disabled) onReorder(from, to);
-  };
+    if (moved && !disabled && !refused && to !== from) onReorder(from, to);
+  });
   const keyDown = (event: ReactKeyboardEvent<HTMLElement>, id: string) => {
     if (disabled || !ids || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     const target = event.target as HTMLElement;
@@ -237,7 +271,8 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     event.preventDefault();
     const from = ids.indexOf(id);
     const to = from + (event.key === 'ArrowUp' ? -1 : 1);
-    if (from >= 0 && to >= 0 && to < ids.length) onReorder(from, to);
+    if (from < 0 || to < 0 || to >= ids.length || accepts?.(from, to) === false) return;
+    onReorder(from, to);
   };
   const dragging = drag !== null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: clearGesture is recreated every render but only touches refs and a state setter; the listeners must follow `dragging` only.
@@ -251,37 +286,41 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     };
     // A release outside the window (Alt+Tab mid-drag) never reaches the handle.
     const onBlur = () => clearGesture();
+    // A handle taken out of the document mid-drag loses the pointer to the document itself.
+    const onOrphaned = (event: PointerEvent) => {
+      if (event.target === document) clearGesture(event);
+    };
     // Window capture runs ahead of Settings' own Escape (document capture), which would close the page under the drag.
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('blur', onBlur);
+    document.addEventListener('lostpointercapture', onOrphaned);
     return () => {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('lostpointercapture', onOrphaned);
     };
   }, [dragging]);
   useEffect(
     () => () => {
-      if (frame.current) cancelAnimationFrame(frame.current);
+      unfollow.current?.();
+      cancelAnimationFrame(frame.current);
+      card.current?.end();
     },
     []
   );
-  const rowStyle = (index: number): React.CSSProperties | undefined => {
-    if (!drag?.moved || index === drag.from) return undefined;
-    const step = drag.rowHeight + drag.gap;
-    if (drag.from < drag.to && index > drag.from && index <= drag.to) return { transform: `translateY(-${step}px)` };
-    if (drag.from > drag.to && index >= drag.to && index < drag.from) return { transform: `translateY(${step}px)` };
-    return undefined;
+  const rowMarks = (index: number): ReorderRowMarks => {
+    if (drag && index === drag.from) return { 'data-drop-line': 'row', 'data-reordering': 'true' };
+    if (!drag || disabled || drag.refused || index !== drag.to) return { 'data-drop-line': 'row' };
+    return { 'data-drop-line': 'row', 'data-drop-position': drag.to > drag.from ? 'after' : 'before' };
   };
   return {
-    drag,
     listRef,
     beginDrag,
-    moveDrag,
-    endDrag,
     holdDrag,
     clickCapture,
-    clearGesture,
     keyDown,
-    rowStyle,
+    rowMarks,
+    /** The held row, while the pointer is where a release changes nothing for being refused. */
+    refusedId: drag?.refused ? drag.id : null,
   };
 }

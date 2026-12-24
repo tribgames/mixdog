@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentOpenFile } from './attachment-context-menu';
+import { hideDragImage } from './drag-lift';
 import { dataTransferHasDroppableFiles, MIXDOG_ABSOLUTE_PATHS_MIME, MIXDOG_PROJECT_PATHS_MIME } from './file-drag';
 import { t } from './i18n';
 import { MarkdownOpenFileContext } from './MarkdownLink';
@@ -187,17 +188,6 @@ export function studioDragOut(source: OwnDragSource, originalUrl: (assetId: stri
     ? clip.name
     : `${clip.name || clip.kind}.${studioMediaExtension(clip.mime, clip.kind)}`;
   return out(clip.mime, name, clip.base64 ? `data:${clip.mime};base64,${clip.base64}` : '');
-}
-
-let blankImage: HTMLImageElement | null = null;
-
-/** The drag's own picture stays out of sight: the ghost below follows the pointer and says what letting go does. */
-function hideDragImage(transfer: DataTransfer): void {
-  if (!blankImage) {
-    blankImage = document.createElement('img');
-    blankImage.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-  }
-  transfer.setDragImage(blankImage, 0, 0);
 }
 
 export interface StudioDragHub {
@@ -491,6 +481,7 @@ export function useStudioDragHub({
         event.dataTransfer.effectAllowed = next.from === 'slot' ? 'copyMove' : 'copy';
         if (out) event.dataTransfer.setData('DownloadURL', out);
         event.dataTransfer.setData(STUDIO_ITEM_TYPE, next.from);
+        // The ghost below follows the pointer and says what letting go does.
         hideDragImage(event.dataTransfer);
         started = { source: next, mark, relay };
         settle(next, true);

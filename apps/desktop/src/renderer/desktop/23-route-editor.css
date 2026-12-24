@@ -616,8 +616,9 @@
 }
 .task-drop-overlay {
   inset: 6px;
-  border-color: var(--mx-focus);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-focus) 35%, transparent);
+  border-color: var(--mx-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-accent) 35%, transparent);
+  color: var(--mx-text-accent);
 }
 
 .slash-palette {

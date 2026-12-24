@@ -7154,7 +7154,8 @@ async function railSections(t, view, leafId) {
   t.after(() => {
     for (const id of store.SESSION_RAIL_CATEGORIES)
       if (!store.isSessionRailSectionShown(id)) store.toggleSessionRailSection(id);
-    store.setSessionRailOrder(store.SESSION_RAIL_CATEGORIES);
+    const last = store.SESSION_RAIL_CATEGORIES.at(-1);
+    for (const id of store.SESSION_RAIL_CATEGORIES) store.moveSessionRailCategory(id, last, false);
   });
   const menu = () => view.document.querySelector('.dock-scm-context-menu[role="menu"]');
   const rightClick = async (target, init) => {

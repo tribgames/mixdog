@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { dropKeepsPlace, onDragOutside } from './drag-feedback';
+import { liftNativeDrag } from './drag-lift';
 
 const DRAG_EDGE_SCROLL_ZONE = 48;
 const DRAG_EDGE_SCROLL_MAX_STEP = 18;
@@ -158,7 +160,15 @@ export function usePersistedListOrder(
   const [draggingId, setDraggingId] = useState('');
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
   const draggingIdRef = useRef('');
+  const dropElementRef = useRef<HTMLElement | null>(null);
   const { startEdgeScroll, stopEdgeScroll } = useDragEdgeScroll();
+  useEffect(() => {
+    if (!draggingId) return;
+    return onDragOutside(
+      () => dropElementRef.current,
+      () => setDropTarget(null)
+    );
+  }, [draggingId]);
   // Whether the caller owns the order, not its callback: that one is made anew each render.
   const owned = onCommit !== undefined;
   const orderedIds = useMemo(() => {
@@ -203,9 +213,17 @@ export function usePersistedListOrder(
     return true;
   };
 
+  /** Whether a drop there does anything: refused ones and those that leave the list as it shows are not marked. */
+  const takesDrop = (sourceId: string, id: string, position: 'before' | 'after'): boolean => {
+    if (accepts?.(sourceId, id) === false) return false;
+    const shown = orderedIds.filter((entry) => entry === sourceId || accepts?.(sourceId, entry) !== false);
+    return !dropKeepsPlace(shown, sourceId, id, position);
+  };
+
   /** Spread on the item that is dragged: `draggable`, its handle mark
    *  (data-drag-handle, drag-feedback.css) and the keyboard path go on the
-   *  grip, the rest on the drop target (often the same element). */
+   *  grip, the rest on the drop target (often the same element), which is what
+   *  the drag lifts: a section or folder goes with its rows. */
   const getReorderProps = (id: string) => ({
     draggable: true,
     'data-drag-handle': '',
@@ -231,15 +249,22 @@ export function usePersistedListOrder(
       startEdgeScroll(verticalScrollContainer(event.currentTarget));
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', id);
+      const item = event.currentTarget.closest<HTMLElement>('[data-drop-line]');
+      liftNativeDrag(event.nativeEvent, item ?? event.currentTarget);
     },
     onDragOver: (event: ReactDragEvent<HTMLElement>) => {
       const sourceId = draggingIdRef.current;
-      if (!sourceId || sourceId === id || accepts?.(sourceId, id) === false) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
+      if (!sourceId) return;
       const anchor = (dropAnchor && event.currentTarget.querySelector(dropAnchor)) || event.currentTarget;
       const bounds = anchor.getBoundingClientRect();
       const position = event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
+      if (!takesDrop(sourceId, id, position)) {
+        setDropTarget(null);
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      dropElementRef.current = event.currentTarget;
       setDropTarget((current) => (current?.id === id && current.position === position ? current : { id, position }));
     },
     onDrop: (event: ReactDragEvent<HTMLElement>) => {

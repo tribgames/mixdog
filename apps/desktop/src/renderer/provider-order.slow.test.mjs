@@ -134,19 +134,38 @@ async function openPage(t, { phone = false, touch = phone } = {}) {
     at: (selector) =>
       page.$eval(selector, (node) => {
         const box = node.getBoundingClientRect();
-        return { x: box.left + box.width / 2, y: box.top + box.height / 2, left: box.left };
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2, left: box.left, top: box.top };
       }),
-    /** Waits until the middle of an element stands at `y`: its lift is painted, or its glide is over. */
-    reaches: (selector, y) =>
-      page.waitForFunction(
-        (target, to) => {
-          const box = document.querySelector(target).getBoundingClientRect();
-          return Math.abs(box.top + box.height / 2 - to) < 1;
+    /** Waits for the line at `[side, provider]` (null: none), then reads what else marks the drag: whose place is empty,
+     *  what is held and where, and what the drag selected. A card names its provider on the section inside it. */
+    marks: async (attribute, line) => {
+      await page.waitForFunction(
+        (name, expected) => {
+          const lines = [...document.querySelectorAll('[data-drop-position]')].map((node) => {
+            const named = node.hasAttribute(name) ? node : node.querySelector(`[${name}]`);
+            return `${node.dataset.dropPosition} ${named?.getAttribute(name)}`;
+          });
+          return lines.join() === (expected ?? '');
         },
         {},
-        selector,
-        y
-      ),
+        attribute,
+        line
+      );
+      return page.evaluate(
+        (name) => ({
+          gaps: [...document.querySelectorAll('[data-reordering][data-lifted]')].map((node) =>
+            (node.hasAttribute(name) ? node : node.querySelector(`[${name}]`))?.getAttribute(name)
+          ),
+          held: [...document.querySelectorAll('.drag-lift-item')].map((item) => {
+            const box = item.getBoundingClientRect();
+            const named = item.hasAttribute(name) ? item : item.querySelector(`[${name}]`);
+            return [named?.getAttribute(name), Math.round(box.left), Math.round(box.top)];
+          }),
+          selected: String(getSelection()),
+        }),
+        attribute
+      );
+    },
   };
 }
 
@@ -154,7 +173,7 @@ const USAGE_NAME = (key) => `[data-usage-provider="${key}"] .sidebar-usage-line 
 const CARD_NAME = (id) => `[data-account-provider="${id}"] .provider-accounts-heading > b`;
 
 test('a mouse drag on a name line moves the whole provider in both lists, and only a plain click opens it', async (t) => {
-  const { page, selectable, usage, cards, host, at, reaches, shot } = await openPage(t);
+  const { page, selectable, usage, cards, host, at, marks, shot } = await openPage(t);
   await shot('1-rest');
   const cursorAt = (selector) => page.$eval(selector, (node) => getComputedStyle(node).cursor);
   assert.equal(await cursorAt('.sidebar-usage-line'), 'auto');
@@ -163,6 +182,7 @@ test('a mouse drag on a name line moves the whole provider in both lists, and on
 
   const codex = await at(USAGE_NAME('codex'));
   const grok = await at(USAGE_NAME('grok'));
+  const block = await at('[data-usage-provider="codex"]');
   await page.mouse.click(codex.x, codex.y);
   assert.equal((await host()).opened, 1);
 
@@ -177,32 +197,63 @@ test('a mouse drag on a name line moves the whole provider in both lists, and on
   await page.mouse.move(codex.x, codex.y);
   await page.mouse.down();
   await page.mouse.move(codex.x, grok.y + 30, { steps: 8 });
-  // The block follows the pointer, and the first one it passed takes its place.
-  await reaches(USAGE_NAME('codex'), grok.y + 30);
-  await reaches(USAGE_NAME('claude'), codex.y);
-  await shot('2-usage-lifted');
-  const lifted = await at(USAGE_NAME('codex'));
-  assert.ok(Math.abs(lifted.left - codex.left) < 0.5, 'its content keeps its column');
+  // Its place stays; the provider follows the pointer from where it was grabbed and the line stands where a release
+  // puts it.
+  assert.deepEqual(await marks('data-usage-provider', 'after grok'), {
+    gaps: ['codex'],
+    held: [['codex', Math.round(block.left), Math.round(block.top + grok.y + 30 - codex.y)]],
+    selected: '',
+  });
+  assert.deepEqual(await at(USAGE_NAME('codex')), codex);
+  assert.deepEqual(await at(USAGE_NAME('grok')), grok);
+  await shot('2-usage-drag');
+  await page.mouse.move(codex.x + 400, grok.y + 30);
+  assert.equal((await marks('data-usage-provider', null)).held.length, 1, 'beside the list there is no line');
+  await page.mouse.move(codex.x, grok.y + 30);
+  await marks('data-usage-provider', 'after grok');
   await page.mouse.up();
+  assert.deepEqual(await marks('data-usage-provider', null), { gaps: [], held: [], selected: '' });
   assert.deepEqual(await usage(), ['claude', 'grok', 'codex', 'cursor']);
   assert.deepEqual(await cards(), ['anthropic-oauth', 'grok-oauth', 'openai-oauth', 'cursor-oauth']);
   assert.equal((await host()).opened, 1, 'the release of a drag opens nothing');
 
   const first = await at(CARD_NAME('anthropic-oauth'));
-  const second = await at(CARD_NAME('grok-oauth'));
   const last = await at(CARD_NAME('cursor-oauth'));
   await page.mouse.move(last.x, last.y);
   await page.mouse.down();
   await page.mouse.move(last.x, first.y, { steps: 8 });
-  // Equal cards: the passed one makes room for the whole card and the gap below it.
-  await reaches(CARD_NAME('anthropic-oauth'), second.y);
-  await shot('3-card-lifted');
+  assert.deepEqual((await marks('data-account-provider', 'before anthropic-oauth')).gaps, ['cursor-oauth']);
+  await shot('3-card-drag');
   await page.mouse.up();
   assert.deepEqual(await cards(), ['cursor-oauth', 'anthropic-oauth', 'grok-oauth', 'openai-oauth']);
-  await reaches(CARD_NAME('anthropic-oauth'), second.y);
   assert.deepEqual(await usage(), ['cursor', 'claude', 'grok', 'codex']);
   assert.equal((await host()).order[0], 'researcher');
   await shot('4-after');
+});
+
+test('a flick that leaves the name line with its first move lifts the provider and selects no text', async (t) => {
+  const { page, usage, cards, host, at, marks } = await openPage(t);
+  for (const [attribute, held, over, line] of [
+    ['data-usage-provider', USAGE_NAME('codex'), USAGE_NAME('grok'), 'after grok'],
+    ['data-account-provider', CARD_NAME('cursor-oauth'), CARD_NAME('anthropic-oauth'), 'before anthropic-oauth'],
+  ]) {
+    const [from, to] = [await at(held), await at(over)];
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y);
+    const { held: lifted, selected } = await marks(attribute, line);
+    assert.deepEqual([lifted.length, selected], [1, '']);
+    // Beside both lists, over the empty end of the page.
+    await page.mouse.move(1190, to.y + 500);
+    assert.equal((await marks(attribute, null)).selected, '');
+    await page.mouse.move(to.x, to.y);
+    await marks(attribute, line);
+    await page.mouse.up();
+    assert.equal((await marks(attribute, null)).selected, '');
+  }
+  assert.deepEqual(await usage(), ['cursor', 'claude', 'grok', 'codex']);
+  assert.deepEqual(await cards(), ['cursor-oauth', 'anthropic-oauth', 'grok-oauth', 'openai-oauth']);
+  assert.equal((await host()).opened, 0);
 });
 
 const fingersOn = async (page) => {
@@ -229,13 +280,15 @@ test('on a phone a swipe over a name line scrolls the list', async (t) => {
   assert.deepEqual(await usage(), ['codex', 'claude', 'grok', 'cursor']);
 });
 
-test('on a phone a finger held still on a name line lifts the provider, and the list holds still, a second finger or not', async (t) => {
-  const { page, usage, host, at, reaches, shot } = await openPage(t, { phone: true });
+test('on a phone a finger held still on a name line picks the provider up, and the list holds still, a second finger or not', async (t) => {
+  const { page, usage, host, at, marks, shot } = await openPage(t, { phone: true });
   const touch = await fingersOn(page);
   const scrolled = () => page.$eval('.rail-usage-popup', (popup) => popup.scrollTop);
   const claude = await at(USAGE_NAME('claude'));
   await touch('touchStart', [claude.x, claude.y]);
-  await page.waitForSelector('[data-usage-provider="claude"][data-provider-block="lifted"]');
+  await page.waitForSelector('[data-usage-provider="claude"][data-reordering]');
+  assert.deepEqual((await marks('data-usage-provider', null)).gaps, ['claude'], 'held at its own place: no line');
+  const block = await at('[data-usage-provider="claude"]');
   const codex = await at(USAGE_NAME('codex'));
   const other = await at(USAGE_NAME('grok'));
   await touch('touchStart', [claude.x, claude.y], [other.x, other.y]);
@@ -243,11 +296,27 @@ test('on a phone a finger held still on a name line lifts the provider, and the 
     const y = claude.y + ((codex.y - claude.y) * step) / 6;
     await touch('touchMove', [claude.x, y], [other.x, other.y - step * 12]);
   }
-  await reaches(USAGE_NAME('claude'), codex.y);
-  await shot('5-phone-lifted');
+  assert.deepEqual(await marks('data-usage-provider', 'before codex'), {
+    gaps: ['claude'],
+    held: [['claude', Math.round(block.left), Math.round(block.top + codex.y - claude.y)]],
+    selected: '',
+  });
+  await shot('5-phone-drag');
   await touch('touchEnd');
   await page.waitForFunction(() => document.querySelector('.sidebar-usage-row').dataset.usageProvider === 'claude');
   assert.deepEqual(await usage(), ['claude', 'codex', 'grok', 'cursor']);
   assert.equal(await scrolled(), 0, 'the list held still under the finger');
   assert.equal((await host()).opened, 0);
+
+  // Esc leaves nothing marked, and the finger still down moves nothing.
+  const held = await at(USAGE_NAME('claude'));
+  const below = await at(USAGE_NAME('codex'));
+  await touch('touchStart', [held.x, held.y]);
+  await page.waitForSelector('[data-usage-provider="claude"][data-reordering]');
+  await touch('touchMove', [held.x, below.y]);
+  await marks('data-usage-provider', 'after codex');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await marks('data-usage-provider', null), { gaps: [], held: [], selected: '' });
+  await touch('touchEnd');
+  assert.deepEqual(await usage(), ['claude', 'codex', 'grok', 'cursor']);
 });

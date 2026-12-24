@@ -57,7 +57,7 @@ export function ProviderAccountsList({
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState('');
   const reorder = (from: number, to: number) => {
-    if (!pool || from === to) return;
+    if (!pool) return;
     const order = pool.accounts.map((row) => row.id);
     const [moved] = order.splice(from, 1);
     order.splice(to, 0, moved);
@@ -69,19 +69,17 @@ export function ProviderAccountsList({
     setEditing(null);
   };
 
-  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } =
+  const { listRef, beginDrag, holdDrag, clickCapture, keyDown, rowMarks, refusedId } =
     usePointerReorder<HTMLOListElement>({
       ids: pool ? pool.accounts.map((account) => account.id) : null,
       disabled: pending,
       onReorder: reorder,
       ignore: '.settings-resource-actions, input',
+      touch: 'hold',
     });
 
   return (
-    <section
-      className={`provider-accounts ${listOnly ? 'is-list-only' : ''} ${drag?.moved ? 'is-dragging' : ''}`.trim()}
-      data-account-provider={provider}
-    >
+    <section className={`provider-accounts ${listOnly ? 'is-list-only' : ''}`.trim()} data-account-provider={provider}>
       {title && (
         <header className="provider-accounts-heading" {...headingProps}>
           <span className="provider-accounts-icon">
@@ -125,11 +123,10 @@ export function ProviderAccountsList({
           {t('No connected accounts.')}
         </div>
       )}
-      <ol className={`provider-accounts-list${drag?.moved ? ' mx-drop-zone' : ''}`} ref={listRef}>
+      <ol className="provider-accounts-list" ref={listRef}>
         {pool?.accounts.map((account, index) => {
           const selected = pool.selectedId === account.id;
           const selectable = !selected && account.authenticated && !account.reauthRequired;
-          const lifted = drag?.moved && drag.from === index;
           const usage = listOnly ? null : resolveAccountUsage(provider, account);
           const identity = account.email || account.identity;
           const meta = [identity !== account.label && identity, account.plan].filter(Boolean).join(' · ');
@@ -140,24 +137,19 @@ export function ProviderAccountsList({
             <li
               key={account.id}
               data-account-id={account.id}
-              className={[
-                selected && 'is-selected',
-                lifted && 'is-lifted',
-                !listOnly && account.reauthRequired && 'is-dim',
-              ]
+              className={[selected && 'is-selected', !listOnly && account.reauthRequired && 'is-dim']
                 .filter(Boolean)
                 .join(' ')}
-              style={rowStyle(index)}
+              {...rowMarks(index)}
             >
               {/* biome-ignore lint/a11y/noStaticElementInteractions: the row's own controls stay the interactive elements; the row adds only the mouse drag and Alt+arrow from whichever of them has focus. */}
               <div
                 className="provider-account-row"
-                data-drag-handle={pool.accounts.length > 1 && !pending ? '' : undefined}
-                data-drag-invalid={pool.accounts.length > 1 && pending ? '' : undefined}
+                data-drag-handle={pool.accounts.length > 1 && !pending ? 'hold' : undefined}
+                data-drag-invalid={(pool.accounts.length > 1 && pending) || refusedId === account.id ? '' : undefined}
                 onPointerDown={(event) => beginDrag(event, account.id)}
-                onPointerMove={moveDrag}
-                onPointerUp={endDrag}
-                onPointerCancel={clearGesture}
+                onContextMenu={holdDrag}
+                onClickCapture={clickCapture}
                 onKeyDown={(event) => keyDown(event, account.id)}
               >
                 {listOnly && (

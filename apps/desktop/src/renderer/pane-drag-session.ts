@@ -1,6 +1,7 @@
 // One in-process transfer for pane tabs, groups, and sessions. Native browser
 // drag events own pointer tracking and edge auto-scroll; this module carries
 // application-only metadata and forwards target-local drag lifecycle frames.
+import { liftNativeDrag } from './drag-lift';
 import type { WorkspaceSelection } from './nav-types';
 
 const PANE_DRAG_MIME = 'application/x-mixdog-pane-drag';
@@ -18,10 +19,6 @@ export type PaneDragSession = {
    *  workspace neither previews nor commits it, and `selection` is a stand-in. */
   reorderOnly?: boolean;
 };
-
-/** What follows the pointer: 'tab' paints the compact tab ghost, 'frame'
- *  carries a clone of the dragged item's own frame. */
-type PaneDragImage = 'tab' | 'frame';
 
 export type PaneDragFrame = PaneDragSession & {
   phase: 'move' | 'drop' | 'cancel';
@@ -83,12 +80,12 @@ function resetPaneDrag(): void {
   }
 }
 
+/** Starts the drag of `session`; `item` is what the pointer lifts (drag-lift.ts). */
 export function beginPaneDrag(
   event: DragEvent,
   session: PaneDragSession,
-  dragImageContainer: HTMLElement,
-  onFinish?: () => void,
-  dragImage: PaneDragImage = 'tab'
+  item: HTMLElement,
+  onFinish?: () => void
 ): void {
   if (activeSession) finishPaneDrag();
   activeSession = session;
@@ -101,27 +98,7 @@ export function beginPaneDrag(
   event.dataTransfer.effectAllowed = 'move';
   event.dataTransfer.setData(PANE_DRAG_MIME, session.key);
   event.dataTransfer.setData('text/plain', session.title);
-
-  const sourceRect = dragImageContainer.getBoundingClientRect();
-  if (dragImage === 'frame' && sourceRect.width > 0 && sourceRect.height > 0) {
-    // The dragged item's own frame travels with the pointer. The clone stays in
-    // the source's parent so every ancestor-scoped rule still paints it, and it
-    // is grabbed at the exact point that picked it up.
-    const frame = dragImageContainer.cloneNode(true) as HTMLElement;
-    frame.classList.add('pane-native-drag-image', 'pane-drag-frame-image');
-    frame.style.width = `${sourceRect.width}px`;
-    frame.style.height = `${sourceRect.height}px`;
-    (dragImageContainer.parentElement ?? document.body).appendChild(frame);
-    event.dataTransfer.setDragImage(frame, event.clientX - sourceRect.left, event.clientY - sourceRect.top);
-    window.setTimeout(() => frame.remove(), 0);
-    return;
-  }
-  const ghost = document.createElement('div');
-  ghost.className = 'workspace-tab-ghost pane-native-drag-image';
-  ghost.textContent = session.title;
-  (dragImageContainer.closest('.app-shell') ?? document.body).appendChild(ghost);
-  event.dataTransfer.setDragImage(ghost, -10, -10);
-  window.setTimeout(() => ghost.remove(), 0);
+  liftNativeDrag(event, item);
 }
 
 export function currentPaneDrag(): PaneDragSession | null {

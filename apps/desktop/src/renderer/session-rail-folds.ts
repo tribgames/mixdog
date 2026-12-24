@@ -131,16 +131,11 @@ function deviceChoice<T>(key: string, parse: (stored: unknown) => T) {
 
 const railOrder = deviceChoice(SESSION_RAIL_ORDER_KEY, sessionRailOrder);
 
-/** The arrangement now (what a cancelled drag puts back). */
-export function sessionRailOrderNow(): readonly SessionRailCategory[] {
-  return railOrder.now();
-}
-
 export function moveSessionRailCategory(moved: SessionRailCategory, target: SessionRailCategory, after: boolean): void {
   setSessionRailOrder(movedSessionRailOrder(railOrder.now(), moved, target, after));
 }
 
-export function setSessionRailOrder(order: readonly SessionRailCategory[]): void {
+function setSessionRailOrder(order: readonly SessionRailCategory[]): void {
   const next = sessionRailOrder(order);
   if (next.every((id, index) => id === railOrder.now()[index])) return;
   railOrder.set(next);

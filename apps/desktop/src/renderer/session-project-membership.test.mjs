@@ -156,6 +156,43 @@ test('reordering folders shows the insertion state, never the session outline', 
   assert.equal(alpha.dataset.sessionDrop, undefined);
 });
 
+test('a session dragged past a row into a folder leaves one mark: the line goes, the folder is framed', async (t) => {
+  const { document, window } = await mount(t, [row('one'), row('two'), row('inA', { cwd: 'C:\\Work\\Alpha' })]);
+  const alpha = group(document, 'Alpha');
+  const marks = () => [
+    [...document.querySelectorAll('[data-drop-position]')].map((node) => node.dataset.sessionId ?? node.className),
+    [...document.querySelectorAll('[data-session-drop]')].length,
+  ];
+  const [first, second] = ['one', 'two'].map((id) => recentRow(document, id));
+  first.getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20, left: 0, right: 10, width: 10 });
+  await act(async () => void fire(window, second, 'dragstart'));
+  await act(async () => void fire(window, first, 'dragover', { clientY: 2 }));
+  assert.deepEqual(marks(), [['one'], 0]);
+  await act(async () => void fire(window, alpha, 'dragover'));
+  assert.deepEqual(marks(), [[], 1]);
+  await act(async () => void fire(window, second, 'dragend'));
+  assert.deepEqual(marks(), [[], 0]);
+});
+
+test('a dragged folder and a dragged section are lifted whole, their rows with them', async (t) => {
+  const { document, window } = await mount(t, [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })]);
+  for (const [held, handle, id] of [
+    [group(document, 'Alpha'), '.project-folder', 'inA'],
+    [recentSection(document), '.sidebar-category-header', 'free'],
+  ]) {
+    await act(async () => void fire(window, held.querySelector(handle), 'dragstart'));
+    assert.equal(held.hasAttribute('data-lifted'), true, 'the whole group leaves a gap');
+    const card = document.querySelector('.drag-lift-item');
+    assert.equal(card.getAttribute('aria-label'), held.getAttribute('aria-label'));
+    assert.deepEqual(
+      [...card.querySelectorAll('[data-session-id]')].map((row) => row.dataset.sessionId),
+      [id]
+    );
+    await act(async () => void fire(window, held.querySelector(handle), 'dragend'));
+    assert.equal(document.querySelector('.drag-lift, [data-lifted]'), null);
+  }
+});
+
 // The host's stored list, as the desktop bridge serves it (getBotOrder / setBotOrder).
 const hostOrder = (window, stored) => {
   const writes = [];
