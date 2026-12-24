@@ -19,7 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkLocaleText, LOCALES, splitChangelog } from './check-changelog-locales.mjs';
+import { checkBanners, checkLocaleText, LOCALES, PICTURES_DIR, splitChangelog } from './check-changelog-locales.mjs';
 import { scan as scanMachinePaths } from './check-machine-paths.mjs';
 import { provesFull } from './ci/gate-proof.mjs';
 import {
@@ -41,7 +41,7 @@ export const WORKTREE_PREFIX = '.mixdog-gate-worktree-';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const GATE_WORKTREE_NAME_RE = /^\.mixdog-gate-worktree-(?:[0-9a-f]{4,40}|head)-(\d+)-[0-9a-f]+$/;
-const CHANGELOG_LOCALE_RE = /^changelog\/[^/]+\.md$/;
+const CHANGELOG_LOCALE_RE = /^changelog\/(?:[^/]+\.md$|pictures\/)/;
 const DOCS_PATH_RE = /^docs\//;
 const repoDefaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -552,7 +552,17 @@ export function checkCommitFastPreChecks({
         message: `CHANGELOG.md: unreadable (${error.message})`,
       };
     }
-    const problems = [...checkReleasedChangelogParse(englishText)];
+    const hasPicture = (file) => {
+      try {
+        return Boolean(readBytes(`${PICTURES_DIR}/${file}`));
+      } catch {
+        return false;
+      }
+    };
+    const problems = [
+      ...checkReleasedChangelogParse(englishText),
+      ...checkBanners(englishText, { hasPicture }).map((problem) => `CHANGELOG.md: ${problem}`),
+    ];
     for (const language of LOCALES) {
       const file = `changelog/${language}.md`;
       let localeText;

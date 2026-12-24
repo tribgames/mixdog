@@ -23,6 +23,7 @@ import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import type { useAppSettingsRouter } from './use-app-settings-router';
+import { useReleaseNews } from './use-release-news';
 import { useSettingsOpenRequest } from './use-settings-open-request';
 
 interface AppSidebarDrawerProps {
@@ -40,6 +41,7 @@ interface AppSidebarDrawerProps {
   updaterState: DesktopUpdaterState;
   /** Opens the install confirmation for a ready desktop update. */
   openDesktopUpdate: () => void;
+  focusComposer: () => void;
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
 
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
@@ -98,6 +100,7 @@ export function AppSidebarDrawer({
   openSettings,
   updaterState,
   openDesktopUpdate,
+  focusComposer,
   setCommandSurface,
   workbenchSideLayout,
   showInSidePanel,
@@ -180,6 +183,13 @@ export function AppSidebarDrawer({
     if (usageHost === 'left') selectSideView('usage');
     return usageHost === 'left' || (usageHost === 'panel' && showInSidePanel?.('usage') === true);
   });
+  const news = useReleaseNews({
+    panelOpen: sidebarOpen,
+    openPanel: openSidebar,
+    settingsOpen,
+    openSettings: openSettingsFromRail,
+    focusComposer,
+  });
   return (
     <div
       className="sidebar-drawer-frame"
@@ -203,6 +213,9 @@ export function AppSidebarDrawer({
         activeNavigationIds={activeNavigationIds}
         onSelectNavigation={selectSideView}
         onShowAttachedUsage={showAttachedUsage}
+        // A phone shows the rail together with its panel only.
+        newsVersion={phone ? undefined : news.railVersion}
+        onOpenNews={news.openFromRail}
       />
       <WorkbenchSidePanel
         side="left"
@@ -218,15 +231,18 @@ export function AppSidebarDrawer({
         )}
         hiddenKey={panelsKey}
         footer={
-          starterGuideShown ? (
-            <StarterGuide
-              descriptors={sideViewDescriptors}
-              onboardingActive={onboardingActive}
-              onOpenView={selectSideView}
-              onOpenSettings={openSettingsFromRail}
-              onCloseSettings={closeSettings}
-            />
-          ) : undefined
+          <>
+            {news.banner}
+            {starterGuideShown && (
+              <StarterGuide
+                descriptors={sideViewDescriptors}
+                onboardingActive={onboardingActive}
+                onOpenView={selectSideView}
+                onOpenSettings={openSettingsFromRail}
+                onCloseSettings={closeSettings}
+              />
+            )}
+          </>
         }
       />
       <SidebarDiffColumn
@@ -235,6 +251,7 @@ export function AppSidebarDrawer({
         onClose={closeSidebarDiff}
         openFileTab={openFileTab}
       />
+      {news.dialogs}
     </div>
   );
 }

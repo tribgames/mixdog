@@ -117,6 +117,13 @@
   opacity: 0.5;
   cursor: default;
 }
+/* An update's news waits: nothing to act on, so no badge and the chrome glyphs' own weight. */
+.activity-rail > .rail-update-slot[data-kind="news"]::after {
+  content: none;
+}
+.activity-rail > .rail-update-slot[data-kind="news"] > svg.lucide {
+  stroke-width: inherit;
+}
 .rail-update-ring {
   position: absolute;
   width: 34px;

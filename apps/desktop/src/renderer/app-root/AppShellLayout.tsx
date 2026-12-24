@@ -100,6 +100,7 @@ export function AppShellLayout({
     invokeResult,
     errors,
     composerFocusRequest,
+    setComposerFocusRequest,
     newTaskModelSelection,
     newTaskWorkflow,
     newTaskOrchestrationMode,
@@ -149,6 +150,7 @@ export function AppShellLayout({
                 openSettings={openSettings}
                 updaterState={updaterState}
                 openDesktopUpdate={openDesktopUpdate}
+                focusComposer={() => setComposerFocusRequest((value) => value + 1)}
                 workbenchSideLayout={workbenchSideLayout}
                 showInSidePanel={sideDocks.sideViewPlaces.showInSidePanel}
                 sideViewDescriptors={sideViewDescriptors}

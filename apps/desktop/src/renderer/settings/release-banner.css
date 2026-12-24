@@ -1,0 +1,186 @@
+/* An update's banner at the foot of the left panel (ReleaseBanner.tsx), and its items in the notes dialog. */
+.release-banner {
+  position: relative;
+  flex: none;
+  margin: 8px 10px 10px;
+  overflow: hidden;
+  border-radius: var(--mx-radius-xl);
+  color: var(--mx-text);
+  background: var(--mx-composer-surface);
+  box-shadow: var(--mx-composer-edge);
+}
+/* The items stand side by side, one in sight; the longest text gives all of them its height. */
+.release-pages {
+  display: flex;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.release-page {
+  flex: 0 0 100%;
+  min-width: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .release-pages {
+    scroll-behavior: smooth;
+  }
+}
+.release-picture {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+.release-page > .release-picture {
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.release-copy {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.release-copy:lang(ko) {
+  word-break: keep-all;
+}
+.release-copy > b {
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-ui);
+}
+.release-copy > p {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: 18px;
+  text-wrap: pretty;
+}
+.release-page > .release-copy {
+  padding: 12px;
+}
+.release-banner-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  row-gap: 4px;
+  padding: 0 12px 12px;
+}
+.release-pager {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+}
+.release-banner-actions > .is-primary {
+  grid-area: 1 / 3;
+  justify-self: end;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+.release-banner-actions > .is-primary:only-child {
+  grid-column: 1 / -1;
+}
+.release-banner-actions.is-stacked > .is-primary {
+  grid-area: 2 / 1 / auto / -1;
+}
+.release-banner .release-pager > button[aria-disabled="true"]:is(*, :hover) {
+  opacity: 0.35;
+  cursor: default;
+  background: none;
+}
+.release-dots {
+  display: flex;
+  gap: 5px;
+  padding-inline: 2px;
+}
+.release-dots > i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mx-text-muted);
+  opacity: 0.4;
+}
+.release-dots > i.is-shown {
+  background: var(--mx-text);
+  opacity: 1;
+}
+.release-banner button:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 2px;
+}
+/* The way to the notes and the X share the picture's top edge, and a shade that keeps both readable on any picture. */
+.release-banner-top {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  pointer-events: none;
+}
+.release-banner-top::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -24px;
+  background: linear-gradient(rgb(0 0 0 / 72%), rgb(0 0 0 / 58%) 45%, transparent);
+}
+.release-banner-top > button {
+  position: relative;
+  pointer-events: auto;
+  color: #fff;
+}
+.release-banner-top > .release-banner-notes {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: var(--mx-control-sm);
+  padding: 0 6px;
+  overflow: hidden;
+  line-height: var(--mx-control-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.release-banner-top > .release-banner-notes:hover:not(:disabled) {
+  color: #fff;
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.release-banner-top > .release-banner-close:hover:not(:disabled) {
+  color: #fff;
+  background: rgb(255 255 255 / 20%);
+}
+.release-banner-top > button:focus-visible {
+  outline-color: #fff;
+  outline-offset: -2px;
+}
+/* In the notes the items stand under one another, each with its picture. */
+.release-item {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.release-item > .release-picture {
+  border-radius: var(--mx-radius-lg);
+  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+}
+html[data-mixdog-mobile-tabs] .release-banner .mx-button {
+  min-height: var(--mx-touch-min);
+}
+html[data-mixdog-mobile-tabs] .release-pager > button {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .release-banner-top {
+  padding: 0 0 0 6px;
+}
+html[data-mixdog-mobile-tabs] .release-banner-top > .release-banner-notes {
+  height: var(--mx-touch-min);
+  line-height: var(--mx-touch-min);
+}
+html[data-mixdog-mobile-tabs] .release-banner-top > .release-banner-close {
+  width: var(--mx-touch-min);
+  height: var(--mx-touch-min);
+  flex-basis: var(--mx-touch-min);
+}

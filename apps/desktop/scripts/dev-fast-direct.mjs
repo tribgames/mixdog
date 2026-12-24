@@ -262,9 +262,10 @@ export const targetInputs = {
     join(desktopDir, 'src', 'renderer'),
     join(desktopDir, 'src', 'shared'),
     join(desktopDir, 'electron.vite.config.ts'),
-    // The renderer build stamps these Markdown files into its output (scripts/app-meta.mjs) and runs these Vite plugins.
+    // The renderer build stamps these Markdown files and pictures into its output (scripts/app-meta.mjs) and runs these Vite plugins.
     join(repoRoot, 'CHANGELOG.md'),
     ...rendererChangelogFiles(),
+    join(repoRoot, 'changelog', 'pictures'),
     echartsBrowserFile,
     join(desktopDir, 'scripts', 'renderer-shell.ts'),
     join(desktopDir, 'scripts', 'app-meta.mjs'),
