@@ -1,7 +1,7 @@
 // What one conversation's composer draws of the user's layout.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_CONTEXT_FACE, PLACES, PRESETS } from './composer-layout.ts';
+import { applyPreset, DEFAULT_CONTEXT_FACE, moveInHiding, moveItem, PLACES, PRESETS } from './composer-layout.ts';
 import {
   composerView,
   QUOTA_RESUME,
@@ -34,14 +34,54 @@ test('a conversation with nothing of its own draws the layout as it is', () => {
   }
 });
 
-test('a new task keeps its pickers, and those the layout leaves out lead below left', () => {
+test('a new task keeps its pickers, and those its layout leaves out lead below left', () => {
   const pickers = ['project', 'route', 'branch'];
-  assert.deepEqual(composerView(detail, { draft: true }).keep, pickers);
-  assert.deepEqual(held(detail, { draft: true })['below-left'], ['project tokens dot:1 speed dot:2 cache']);
+  assert.deepEqual(composerView(detail, { draft: true }).keep, [...pickers, 'model']);
   assert.deepEqual(held(layoutOf({}), { draft: true }), { 'below-left': ['project route branch'] });
+  assert.deepEqual(held(layoutOf({ 'island-mid': [['branch']], 'below-left': [['others']] }), { draft: true }), {
+    'island-mid': ['branch'],
+    'below-left': ['project route others'],
+  });
   const own = layoutOf({ 'composer-left': [['branch', 'project', 'route']] });
   assert.deepEqual(held(own, { draft: true }), { 'composer-left': ['branch project route'] });
   assert.deepEqual(composerView(detail, {}).keep, [], 'after the first message they hide like any other');
+});
+
+test('a new task leaves out what only a conversation has, with no empty capsule or row for it', () => {
+  const own = layoutOf({
+    'island-start': [['goal', 'line:1', 'open:terminal']],
+    'island-mid': [['open:browser'], ['others', 'dot:1', 'time', 'usage']],
+    'composer-left': [['open:visualize', 'shells']],
+    'below-left': [['project', 'cost', 'route', 'branch', 'open:files']],
+    'below-right': [['model']],
+  });
+  assert.deepEqual(held(own, { draft: true }), {
+    'island-mid': ['others dot:1 usage'],
+    'below-left': ['project route branch open:files'],
+    'below-right': ['model'],
+  });
+  assert.equal(zoneHolds(composerView(own, { draft: true }), 'composer'), false, 'the field keeps one row');
+  assert.equal(composerView(own, {}).layout, own, 'a conversation has them all');
+});
+
+test('a new task’s row that holds its model with its pickers wraps, whatever else the user put anywhere', () => {
+  const plain = applyPreset(detail, 'basic', 'new-task');
+  const wraps = (layout, surface = { draft: true }) => composerView(layout, surface).wraps;
+  for (const own of [
+    plain,
+    moveItem(plain, 'others', { place: 'island-mid', beside: 0 }),
+    moveItem(plain, 'usage', { place: 'composer-left', beside: 0 }),
+    moveItem(plain, 'context', null),
+    moveItem(plain, 'model', { place: 'below-left', beside: 0 }),
+    moveInHiding(plain, 'below', 'model', 0),
+    layoutOf({ 'below-right': [['model']] }),
+  ]) {
+    assert.equal(wraps(own), 'below');
+  }
+  assert.equal(wraps(layoutOf({ 'composer-left': [['route', 'model']] })), 'composer');
+  assert.equal(wraps(applyPreset(plain, 'two', 'new-task')), null, 'the model has the field to itself');
+  assert.equal(wraps(moveItem(plain, 'model', null)), null);
+  assert.equal(wraps(plain, {}), null, 'a conversation folds');
 });
 
 test('beside the session panel: the line keeps what the panel does not have, the island as the user chose', () => {
@@ -63,9 +103,13 @@ test('the model and the route of an island hidden beside the panel go to the lin
   const both = { 'island-start': [['model', 'context']], 'island-mid': [['goal', 'route']] };
   assert.deepEqual(held(layoutOf(both), beside), { 'island-mid': ['goal shells'], 'below-right': ['route model'] });
   assert.deepEqual(held(layoutOf(both), { ...beside, draft: true }), {
-    'island-mid': ['goal shells'],
     'below-left': ['project branch'],
     'below-right': ['route model'],
+  });
+  const start = { 'below-left': [['project', 'route', 'branch']], 'below-right': [['model', 'context']] };
+  assert.deepEqual(held(layoutOf(start), { ...beside, draft: true }), {
+    'below-left': ['project route branch'],
+    'below-right': ['model'],
   });
   assert.deepEqual(line({ 'island-end': [['model']], 'below-right': [['route', 'cost']] }, beside), ['route model']);
   assert.deepEqual(line({ 'island-end': [['route']], 'below-right': [['model']] }, beside), ['route model']);

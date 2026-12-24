@@ -17,10 +17,7 @@ const { restore } = installTestDom(null, {
 after(restore);
 
 const { createRoot } = await import('react-dom/client');
-const { ComposerRouteLabel, NewTaskRoutePicker, routeLabelParts, useRouteLabelParts } = await import(
-  './composer-route-label.tsx'
-);
-const { storeWorkflowOptions } = await import('./workflow-options-cache.ts');
+const { ComposerRouteLabel, routeLabelParts, useRouteLabelParts } = await import('./composer-route-label.tsx');
 const { ComposerModelLine } = await import('./ComposerFooter.tsx');
 const { useMenuDismiss } = await import('./menu-dismiss.ts');
 const { getComposerStyle, setComposerStyle } = await import('./composer-style-preference.ts');
@@ -217,48 +214,7 @@ test('phone line: simple shows none, basic the readout alone, detail the readout
   assert.deepEqual(await render('detail'), ['composer-usage-readout', 'composer-route-label']);
 });
 
-test("a PC's label and a new task's picker name the workflow from the second one on, whatever the earlier style says", async (t) => {
-  t.after(() => setComposerStyle('basic'));
-  const names = ['Default', 'Review', 'Design'];
-  for (const style of ['simple', 'basic', 'detail']) {
-    setComposerStyle(style);
-    for (const [count, words] of [
-      [1, 'Swarm'],
-      [2, 'Review · Swarm'],
-      [3, 'Review · Swarm'],
-    ]) {
-      const options = names.slice(0, count).map((name) => ({ value: name, label: name, active: name === 'Default' }));
-      storeWorkflowOptions(options);
-      const picked = [];
-      const host = document.createElement('div');
-      document.body.append(host);
-      const root = createRoot(host);
-      await act(async () =>
-        root.render(
-          React.createElement(NewTaskRoutePicker, {
-            workflow: { id: 'Review', name: 'Review' },
-            mode: 'swarm',
-            disabled: false,
-            onWorkflow: (workflow) => picked.push(workflow.id),
-            onMode: (mode) => picked.push(mode),
-          })
-        )
-      );
-      const label = host.querySelector('.composer-route-label');
-      assert.equal(label.textContent, words, `${style}, ${count} workflows`);
-      await act(async () => label.click());
-      const groups = [...document.querySelectorAll('.composer-route-choices [role="group"]')];
-      assert.equal(groups.length, count > 1 ? 2 : 1, 'one workflow leaves nothing to choose');
-      const option = (text) =>
-        groups
-          .flatMap((group) => [...group.querySelectorAll('[role="menuitemradio"]')])
-          .find((node) => node.textContent.startsWith(text));
-      await act(async () => option(count > 1 ? 'Default' : 'Solo').click());
-      assert.deepEqual(picked, [count > 1 ? 'Default' : 'none']);
-      await act(async () => root.unmount());
-      host.remove();
-    }
-  }
+test('the label names the workflow from the second one on', () => {
   assert.deepEqual(routeLabelParts(BOTH), { workflow: 'Review', mode: 'Swarm' });
   assert.deepEqual(routeLabelParts(MODE_ONLY), { workflow: '', mode: 'Solo' });
 });

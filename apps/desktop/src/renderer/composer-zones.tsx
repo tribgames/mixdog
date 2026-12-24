@@ -14,6 +14,7 @@ import {
   type ComposerLayout,
   getComposerLayout,
   isElement,
+  type LayoutScene,
   type Place,
   separatorKind,
   subscribeComposerLayout,
@@ -32,14 +33,15 @@ function subscribeLayout(listener: () => void): () => void {
   };
 }
 
-/** This device's layout around the composer. */
-export function useComposerLayout(): ComposerLayout {
-  return useSyncExternalStore(subscribeLayout, getComposerLayout, getComposerLayout);
+/** This device's layout around the composer of a conversation, or of a new task. */
+export function useComposerLayout(scene: LayoutScene): ComposerLayout {
+  const read = () => getComposerLayout(scene);
+  return useSyncExternalStore(subscribeLayout, read, read);
 }
 
-/** The layout as this conversation's composer draws it; the same object until what decides it changes. */
+/** The layout as this composer draws it; the same object until what decides it changes. */
 export function useComposerView(surface: ComposerSurface): ComposerView {
-  const layout = useComposerLayout();
+  const layout = useComposerLayout(surface.draft ? 'new-task' : 'conversation');
   const serverAccount = useConnectionLink()?.modelLogin === 'server';
   const { draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume } = surface;
   return useMemo(

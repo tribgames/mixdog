@@ -131,7 +131,12 @@ export const ComposerZone = memo(function ComposerZone({
   useZoneFit(ref, zone, view);
   const nodeOf = itemNodes({ view, ...source });
   return (
-    <div ref={ref} className={`composer-zone${zone === 'below' ? ' composer-model-line' : ''}`} data-zone={zone}>
+    <div
+      ref={ref}
+      className={`composer-zone${zone === 'below' ? ' composer-model-line' : ''}`}
+      data-zone={zone}
+      data-wraps={view.wraps === zone || undefined}
+    >
       <ZonePlaces zone={zone} layout={view.layout} nodeOf={nodeOf} />
     </div>
   );
