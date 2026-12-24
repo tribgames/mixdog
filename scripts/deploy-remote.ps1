@@ -129,7 +129,7 @@ function Invoke-ReceiptHelper {
 $relaySources = @('native/core/crates/mixdog-relay', 'native/core/crates/mixdog-js',
     'native/core/crates/mixdog-fsio', 'native/core/crates/mixdog-rt',
     'native/core/crates/mixdog-workspace-hack', 'native/core/vendor/regress',
-    'native/core/vendor/icu_collator', 'native/core/Cargo.toml', 'native/core/Cargo.lock')
+    'native/core/vendor/icu_collator', 'native/core/vendor/tokio', 'native/core/Cargo.toml', 'native/core/Cargo.lock')
 function Get-RelayBinaryDir([string]$cacheDir, [string]$gitRepo = $repo) {
     $sources = $relaySources
     $ghCmd = Get-Command gh -ErrorAction SilentlyContinue

@@ -85,6 +85,11 @@ test('rustRelayBinary rejects a stale dev build and ignores Rust integration tes
       () => rustRelayBinary({ repoRoot: fx.repoRoot, env: {}, platform: 'linux', gatePoolRoot: fx.gatePoolRoot }),
       /older than the sources.*assets\/pages\/app\.html/
     );
+    writeAt(join(fx.repoRoot, 'native', 'core', 'vendor', 'tokio', 'src', 'lib.rs'), '// patched\n', 1_700_000_700);
+    assert.throws(
+      () => rustRelayBinary({ repoRoot: fx.repoRoot, env: {}, platform: 'linux', gatePoolRoot: fx.gatePoolRoot }),
+      /older than the sources.*vendor\/tokio\/src\/lib\.rs/
+    );
   } finally {
     fx.cleanup();
   }

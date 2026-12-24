@@ -201,6 +201,23 @@ marked `mixdog` in the sources): the composite matchers put a capture
 environment back only when an arm changed it, instead of copying an unchanged
 one (`src/ops.rs`); the crate's tests are not vendored.
 
+### tokio 1.54.1 — Copyright (c) Tokio Contributors
+
+<https://github.com/tokio-rs/tokio>
+
+The crate is vendored and compiled into the Rust core as its async runtime. Its
+MIT `LICENSE` is kept beside the vendored tree; the MIT text is
+`LICENSES/MIT.txt`.
+
+- `native/core/vendor/tokio/`
+
+Statement of changes (listed in `native/core/vendor/tokio/MIXDOG.md` and marked
+`mixdog` in the sources): a blocking task whose thread the OS refuses for want
+of resources waits for a running pool thread on Windows too, and the blocking
+pool never ends its last idle thread (`src/runtime/blocking/pool.rs`,
+`src/runtime/blocking/sharded.rs`); the manifest drops the tests and
+dev-dependencies.
+
 ### marked 14.1.4 — Copyright (c) 2018+, MarkedJS; Copyright (c) 2011-2018, Christopher Jeffrey
 
 <https://github.com/markedjs/marked>

@@ -1330,6 +1330,12 @@
       "owner": "release-engineering"
     },
     {
+      "glob": "native/core/vendor/tokio/**",
+      "class": "vendor",
+      "reason": "third-party crate vendored for a [patch]; its upstream suite is not Mixdog's and no workspace member depends on running it",
+      "owner": "release-engineering"
+    },
+    {
       "glob": "apps/desktop/src/renderer/utilities-gating.test.mjs",
       "class": "helper",
       "reason": "declares no test: it imports browser-feature-install.test.mjs, whose cases are reported under that file",

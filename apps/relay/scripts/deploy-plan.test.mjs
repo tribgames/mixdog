@@ -141,6 +141,7 @@ test('the relay fingerprint covers what the binary is built from and the deploy 
     'native/core/crates/mixdog-workspace-hack',
     'native/core/vendor/regress',
     'native/core/vendor/icu_collator',
+    'native/core/vendor/tokio',
     'native/core/Cargo.toml',
     'native/core/Cargo.lock',
     'apps/relay/deploy',

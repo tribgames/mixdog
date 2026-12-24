@@ -128,6 +128,7 @@ exclude = [
     "vendor/rtc-ice",
     "vendor/rtc-sctp",
     "vendor/rtc-turn",
+    "vendor/tokio",
     "vendor/webrtc",
 ]
 
@@ -514,3 +515,6 @@ rtc-ice = { path = "vendor/rtc-ice" }
 # rtc-sctp 0.21.1 whose association reports its counters and congestion state, with a 400 ms RTO floor and fair queueing
 # across streams (native/core/vendor/rtc-sctp/MIXDOG.md).
 rtc-sctp = { path = "vendor/rtc-sctp" }
+# tokio 1.54.1 whose blocking pool leaves a task queued when the OS has no resources for another thread, and always keeps one
+# idle thread to run it (native/core/vendor/tokio/MIXDOG.md).
+tokio = { path = "vendor/tokio" }

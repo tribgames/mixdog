@@ -235,7 +235,7 @@ impl Executors {
         };
         #[cfg(not(feature = "virtual-clock"))]
         let virtual_runtimes: Option<(Handle, Handle)> = None;
-        let (control_threads, work_threads) = (WorkerThreads::new(), WorkerThreads::new());
+        let (control_threads, work_threads) = (WorkerThreads::new(config.control_threads), WorkerThreads::new(config.work_threads));
         let (control, work, control_runtime, work_runtime) = match virtual_runtimes {
             Some((control, work)) => (control, work, None, None),
             None => {
@@ -427,7 +427,13 @@ fn runtime(name: &str, threads: usize, priority: Priority, failures: &Arc<Atomic
         .on_thread_park(move || parked.parked())
         .on_thread_unpark(move || unparked.unparked())
         .build()
-        .inspect(|_| workers.workers_started(threads))
+        .inspect(|runtime| {
+            workers.workers_started();
+            // The pool never ends its last idle thread (vendor/tokio/MIXDOG.md), so from here on a task whose own thread the OS
+            // refuses for want of memory has one to wait for.
+            #[allow(clippy::disallowed_methods, reason = "no work: starts the thread the blocking pool keeps")]
+            drop(runtime.spawn_blocking(|| ()));
+        })
 }
 
 /// Everything the diagnostics method reports about the executors.

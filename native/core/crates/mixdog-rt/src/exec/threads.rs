@@ -10,6 +10,7 @@ use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use std::time::Instant;
@@ -33,17 +34,24 @@ const NEVER_PARKED: u64 = 0;
 const PARKED: u64 = 1;
 /// `state` above this: unparked since `state - UNPARKED` microseconds after `origin`.
 const UNPARKED: u64 = 2;
+/// `worker` of a thread that has not parked as a worker.
+const NO_WORKER: usize = usize::MAX;
 
 struct Entry {
     id: Option<u64>,
     cpu: os::CpuClock,
     entered: u64,
     state: AtomicU64,
+    /// The index of the worker it last parked as.
+    worker: AtomicUsize,
 }
 
 struct Inner {
     origin: Instant,
     threads: ArcSwap<Vec<Arc<Entry>>>,
+    /// By worker index, the entry (its address) that last parked as that worker, 0 before the first. `block_in_place` hands a
+    /// worker to another thread and leaves the old one to the blocking pool, unparked for all its hooks say.
+    holders: Box<[AtomicUsize]>,
     started: Mutex<usize>,
     moved: Condvar,
 }
@@ -56,8 +64,15 @@ thread_local! {
 }
 
 impl WorkerThreads {
-    pub(crate) fn new() -> Self {
-        Self(Arc::new(Inner { origin: Instant::now(), threads: ArcSwap::from_pointee(Vec::new()), started: Mutex::new(0), moved: Condvar::new() }))
+    /// The threads of a runtime of `workers` workers.
+    pub(crate) fn new(workers: usize) -> Self {
+        Self(Arc::new(Inner {
+            origin: Instant::now(),
+            threads: ArcSwap::from_pointee(Vec::new()),
+            holders: (0..workers).map(|_| AtomicUsize::new(0)).collect(),
+            started: Mutex::new(0),
+            moved: Condvar::new(),
+        }))
     }
 
     fn now_us(&self) -> u64 {
@@ -67,7 +82,7 @@ impl WorkerThreads {
     /// The runtime started the calling thread.
     pub(crate) fn enter(&self) {
         let (id, cpu) = os::current();
-        let entry = Arc::new(Entry { id, cpu, entered: self.now_us(), state: AtomicU64::new(NEVER_PARKED) });
+        let entry = Arc::new(Entry { id, cpu, entered: self.now_us(), state: AtomicU64::new(NEVER_PARKED), worker: AtomicUsize::new(NO_WORKER) });
         self.0.threads.rcu(|current| {
             let mut next = Vec::clone(current);
             next.push(Arc::clone(&entry));
@@ -78,9 +93,10 @@ impl WorkerThreads {
         self.0.moved.notify_all();
     }
 
-    /// Waits for the `workers` threads a just built runtime starts, and says each from now on, one that has not parked yet
+    /// Waits for the worker threads a just built runtime starts, and says each from now on, one that has not parked yet
     /// as unparked since it started. Called before the runtime is handed out, when no blocking-pool thread can have started.
-    pub(crate) fn workers_started(&self, workers: usize) {
+    pub(crate) fn workers_started(&self) {
+        let workers = self.0.holders.len();
         let started = self.0.started.lock().unwrap_or_else(PoisonError::into_inner);
         drop(self.0.moved.wait_while(started, |started| *started < workers).unwrap_or_else(PoisonError::into_inner));
         for entry in self.0.threads.load().iter() {
@@ -95,21 +111,39 @@ impl WorkerThreads {
     }
 
     pub(crate) fn parked(&self) {
-        self.set(PARKED);
+        self.with_current(|entry| {
+            if let Some(worker) = tokio::runtime::worker_index()
+                && let Some(holder) = self.0.holders.get(worker)
+            {
+                entry.worker.store(worker, Relaxed);
+                holder.store(Arc::as_ptr(entry) as usize, Relaxed);
+            }
+            entry.state.store(PARKED, Relaxed);
+        });
     }
 
     pub(crate) fn unparked(&self) {
-        self.set(self.now_us() + UNPARKED);
+        let state = self.now_us() + UNPARKED;
+        self.with_current(|entry| entry.state.store(state, Relaxed));
     }
 
-    fn set(&self, state: u64) {
+    fn with_current(&self, f: impl FnOnce(&Arc<Entry>)) {
         let _ = CURRENT.try_with(|current| {
             if let Some((owner, entry)) = &*current.borrow()
                 && Arc::ptr_eq(owner, &self.0)
             {
-                entry.state.store(state, Relaxed);
+                f(entry);
             }
         });
+    }
+
+    /// Whether `entry` may still be a worker: no other thread has parked as the one it was, or, before it ever parked, some
+    /// worker has not parked either.
+    fn holds_worker(&self, entry: &Arc<Entry>) -> bool {
+        match entry.worker.load(Relaxed) {
+            NO_WORKER => self.0.holders.iter().any(|holder| holder.load(Relaxed) == 0),
+            worker => self.0.holders[worker].load(Relaxed) == Arc::as_ptr(entry) as usize,
+        }
     }
 
     /// The worker threads now, in the order they started. Lock-free: the stall monitor reads it while the runtime is wedged.
@@ -119,6 +153,7 @@ impl WorkerThreads {
             .threads
             .load()
             .iter()
+            .filter(|entry| self.holds_worker(entry))
             .filter_map(|entry| {
                 let unparked = match entry.state.load(Relaxed) {
                     NEVER_PARKED => return None,
@@ -168,7 +203,7 @@ mod tests {
     /// A stall names a worker that spins in a task the poll table does not know as unparked, with its CPU time advancing.
     #[test]
     fn a_busy_worker_reads_unparked_with_its_cpu_time() {
-        let threads = WorkerThreads::new();
+        let threads = WorkerThreads::new(1);
         let (on_start, on_stop, on_park, on_unpark) = (threads.clone(), threads.clone(), threads.clone(), threads.clone());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -178,7 +213,7 @@ mod tests {
             .on_thread_unpark(move || on_unpark.unparked())
             .build()
             .unwrap();
-        threads.workers_started(1);
+        threads.workers_started();
         let (started, spinning) = std::sync::mpsc::channel();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         // A plain spawn, as most of the daemon's: no instrumented poll.
@@ -209,11 +244,45 @@ mod tests {
         assert!(threads.snapshot().is_empty(), "a stopped runtime's threads are gone");
     }
 
+    /// The thread `block_in_place` took a worker from waits in the blocking pool, which keeps its last idle thread for ever: a
+    /// stall names it no more once the thread that took the worker over has parked.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "the subject is the hand-off itself")]
+    fn a_thread_that_handed_its_worker_over_is_not_said() {
+        let threads = WorkerThreads::new(1);
+        let runtime = crate::exec::runtime("threads-test", 1, crate::exec::Priority::Normal, &Arc::default(), &threads).unwrap();
+        let replacement = runtime.handle().clone();
+        let (first, second) = runtime
+            .block_on(runtime.spawn(async move {
+                let first = os::current().0;
+                let second = tokio::task::block_in_place(|| {
+                    // Only another thread that took the worker over can run it while this one is held.
+                    let (ran, answer) = std::sync::mpsc::channel();
+                    replacement.spawn(async move { ran.send(os::current().0).unwrap() });
+                    answer.recv().unwrap()
+                });
+                (first, second)
+            }))
+            .unwrap();
+        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
+            assert_ne!(first, second);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let said: Vec<_> = threads.snapshot().iter().map(|thread| thread.id).collect();
+            if said == [second] {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{first:?} handed its worker to {second:?}: {said:?}");
+            std::thread::yield_now();
+        }
+    }
+
     /// A worker held up before it ever parked is said, unparked, with its CPU time; a thread started after the workers that
     /// no park hook has seen (a blocking-pool thread) is not.
     #[test]
     fn a_worker_that_never_parked_is_said_and_a_blocking_thread_is_not() {
-        let threads = WorkerThreads::new();
+        let threads = WorkerThreads::new(1);
         let (release, held) = std::sync::mpsc::channel::<()>();
         let worker = {
             let threads = threads.clone();
@@ -223,7 +292,7 @@ mod tests {
                 threads.leave();
             })
         };
-        threads.workers_started(1);
+        threads.workers_started();
         let (blocking_release, blocking_held) = std::sync::mpsc::channel::<()>();
         let (entered, blocking_entered) = std::sync::mpsc::channel();
         let blocking = {

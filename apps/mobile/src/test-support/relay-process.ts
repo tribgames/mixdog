@@ -97,6 +97,7 @@ function newestRelaySource(repoRoot: string): SourceTimestamp | null {
     ...RELAY_CRATES.map((crate) => join(repoRoot, 'native', 'core', 'crates', crate)),
     join(repoRoot, 'native', 'core', 'vendor', 'regress'),
     join(repoRoot, 'native', 'core', 'vendor', 'icu_collator'),
+    join(repoRoot, 'native', 'core', 'vendor', 'tokio'),
     join(repoRoot, 'native', 'core', 'Cargo.toml'),
     join(repoRoot, 'native', 'core', 'Cargo.lock'),
     join(repoRoot, 'rust-toolchain.toml'),
