@@ -10,9 +10,10 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { useAppSideDocks } from './use-app-side-docks.ts';
 import { useSessionPaneSurfaces } from './use-session-pane-surfaces.ts';
 
-const LEAVES = [{ type: 'leaf', id: 'L1', tabs: [{ kind: 'session', id: 's1' }], activeKey: 'session:s1' }];
-
-async function launch(t) {
+async function launch(t, session = 's1') {
+  const leaves = [
+    { type: 'leaf', id: 'L1', tabs: [{ kind: 'session', id: session }], activeKey: `session:${session}` },
+  ];
   const { root } = installTestDom(t, {
     rootId: 'root',
     expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'Event'],
@@ -33,7 +34,7 @@ async function launch(t) {
     };
     const surfaces = useSessionPaneSurfaces();
     const docks = useAppSideDocks({
-      paneWorkspace: { leaves: LEAVES, focusedLeafId: 'L1' },
+      paneWorkspace: { leaves: leaves, focusedLeafId: 'L1' },
       sessionSurfaces: surfaces,
       applySidebarOpen,
     });
@@ -51,9 +52,9 @@ async function launch(t) {
       mountSidebarPanel() {},
       trackSidebarPanelModule() {},
       refreshProjects: async () => {},
-      paneLeavesRef: { current: LEAVES },
+      paneLeavesRef: { current: leaves },
       focusedLeafIdRef: { current: 'L1' },
-      paneLeaves: LEAVES,
+      paneLeaves: leaves,
       focusedLeafId: 'L1',
       browserSurfaces: surfaces.browserSurfaces,
       pendingBrowserAutoReveal: surfaces.pendingBrowserAutoReveal,
@@ -71,7 +72,9 @@ async function launch(t) {
     run: (change) => act(async () => void change(app.docks.sideViewPlaces, app)),
     layout: () => app.docks.workbenchSideLayout.layout,
     left: () => app.docks.activeSideViews.left,
-    dockTerminal: () => app.surfaces.sessionSideSurfaces.get('s1') ?? null,
+    dockTerminal: () => app.surfaces.sessionSideSurfaces.get(session) ?? null,
+    /** The dock covers or shows something in the pane, for its session or another that comes to it. */
+    dockOpen: (id = session) => app.docks.sessionDockOpen('L1', id),
     end: () => act(async () => root.unmount()),
   };
 }
@@ -102,6 +105,59 @@ test("a child session shows its terminal in its owner's panel", async (t) => {
   await run(({ showTerminalInSidePanel }) => showTerminalInSidePanel('L1', 's1', 'child'));
   assert.equal(app.surfaces.sessionSurfaceSources.get('s1')?.sessionId, 'child');
   assert.equal(dockTerminal(), null);
+  await end();
+});
+
+for (const [session, view] of [
+  ['s1', 'visualize'],
+  ['s1', 'session-diff'],
+  ['sess_home_lead', 'routines'],
+])
+  test(`the terminal moved out of a dock with ${view} under it is what shows: the dock folds whole`, async (t) => {
+    const { app, run, dockOpen, end } = await launch(t, session);
+    await run((_places, { select }) => select(view, 'L1'));
+    assert.equal(dockOpen(), true);
+    await run((_places, { select }) => select('terminal', 'L1'));
+    app.room = 'covered';
+    await run(({ moveTo }) => moveTo('terminal', 'panel'));
+    assert.equal(dockOpen(), false);
+    assert.equal(getSessionPanelShown(), true);
+    await end();
+  });
+
+test("moved with a child's terminal in the dock, the panel goes on with that one", async (t) => {
+  const { app, run, dockOpen, end } = await launch(t);
+  await run((_places, { surfaces }) => surfaces.showSessionSurface('s1', 'child', 'terminal'));
+  app.room = 'covered';
+  await run(({ moveTo }) => moveTo('terminal', 'panel'));
+  assert.equal(app.surfaces.sessionSurfaceSources.get('s1')?.sessionId, 'child');
+  assert.equal(dockOpen(), false);
+  await end();
+});
+
+test('a session not on screen has its dock folded too, unless that showed another view than the moved terminal', async (t) => {
+  const { run, dockOpen, end } = await launch(t);
+  await run((_places, { surfaces }) => {
+    for (const [id, view, options] of [
+      ['under', 'session-diff'],
+      ['front', 'visualize', { front: true }],
+    ]) {
+      surfaces.setSessionSideSurface(id, 'terminal');
+      surfaces.setSessionPanelView(id, view, options);
+    }
+  });
+  await run(({ moveTo }) => moveTo('terminal', 'panel'));
+  assert.deepEqual([dockOpen('under'), dockOpen('front')], [false, true]);
+  await end();
+});
+
+test('Files moved out of a dock with the terminal under it is what shows', async (t) => {
+  const { app, run, dockOpen, end } = await launch(t);
+  await run((_places, { select }) => select('terminal', 'L1'));
+  await run(({ openFolder }) => openFolder('L1', 'C:/p', 'src'));
+  app.room = 'covered';
+  await run(({ moveTo }) => moveTo('files', 'panel'));
+  assert.equal(dockOpen(), false);
   await end();
 });
 

@@ -42,6 +42,7 @@ import {
   type SessionSurfaceSource,
 } from './session-side-surface-policy';
 import { useSessionTerminalSurfaces } from './session-terminal-surfaces';
+import { useStableEvent } from './use-stable-event';
 import {
   readRoutinesTilePreference,
   routinesTileOpenAfter,
@@ -311,15 +312,15 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
       hostSessionId === sourceSessionId ? null : { sessionId: sourceSessionId, surface: 'terminal' as const };
     setSessionSurfaceSources((current) => withSessionSurfaceSource(current, hostSessionId, source));
   }, []);
-  /** Terminal moved to the side panel: no session's dock has it open any more. */
-  const clearTerminalSurfaces = useCallback(() => {
-    setSessionSideSurfaces((current) => {
-      let next = current;
-      for (const [sessionId, surface] of current)
-        if (surface === 'terminal') next = withSessionSideSurface(next, sessionId, null);
-      return next;
-    });
-  }, []);
+  /** Terminal moved to the side panel: each session's dock that showed it folds, with the view left under it. */
+  const clearTerminalSurfaces = useStableEvent(() => {
+    for (const [sessionId, surface] of sessionSideSurfaces) {
+      if (surface !== 'terminal') continue;
+      setSessionSideSurfaces((current) => withSessionSideSurface(current, sessionId, null));
+      if (!panelViewFronts.has(sessionId))
+        setSessionPanelViews((current) => withSessionPanelView(current, sessionId, null));
+    }
+  });
 
   const sourcesRef = useRef(sessionSurfaceSources);
   sourcesRef.current = sessionSurfaceSources;

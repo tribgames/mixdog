@@ -293,6 +293,12 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     const { sessionId, entry } = displayedDockEntry(leafId);
     dismissDockEntry(leafId, sessionId, entry);
   });
+  const uncoverSidePanel = useStableEvent((leafId: string) => {
+    closePaneRightRegion(leafId);
+    // One that stood under the surface shown would come up instead.
+    const sessionId = sessionOfLeaf(leafId);
+    if (sessionSideSurfaces.has(sessionId)) setSessionSideSurface(sessionId, null);
+  });
   const sideViewPlaces = useSideViewPlaces({
     workbench: workbenchSideLayout,
     activeLeft: activeSideViews.left,
@@ -303,7 +309,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     sessionOfLeaf,
     ownerOfLeaf,
     paneSideDocks,
-    closePaneRightRegion,
+    uncoverSidePanel,
     sessionSurfaces,
   });
   const openDockTab = useStableEvent((tab: UtilityDockTab) => {

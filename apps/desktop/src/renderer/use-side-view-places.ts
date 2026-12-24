@@ -4,6 +4,7 @@ import { prefetchTerminalPane } from './lazy-widgets';
 import { paneFilesShowing, type PaneSideDockFolder } from './pane-side-dock-model';
 import type { usePaneSideDocks } from './pane-side-dock-state';
 import { sessionRailRoom } from './session-rail-layout';
+import { sessionSurfaceSessionFor } from './session-side-surface-policy';
 import { setSessionPanelShown } from './side-panel-preferences';
 import { isConversationView, leadingSideView, type SideViewHost, type SideViewSpot } from './side-view-groups';
 import { leadToSideView } from './side-view-lead';
@@ -28,10 +29,11 @@ interface SideViewPlacesOptions {
   /** Its session or its New Task draft ('' for another tab). */
   ownerOfLeaf(leafId: string): string;
   paneSideDocks: ReturnType<typeof usePaneSideDocks>;
-  closePaneRightRegion(leafId: string): void;
+  /** Folds the pane's dock with all that stands in it, so that nothing covers its side panel. */
+  uncoverSidePanel(leafId: string): void;
   sessionSurfaces: Pick<
     ReturnType<typeof useSessionPaneSurfaces>,
-    'setSessionTerminalSource' | 'clearTerminalSurfaces'
+    'sessionSurfaceSources' | 'setSessionTerminalSource' | 'clearTerminalSurfaces'
   >;
 }
 
@@ -45,7 +47,7 @@ export function useSideViewPlaces({
   sessionOfLeaf,
   ownerOfLeaf,
   paneSideDocks,
-  closePaneRightRegion,
+  uncoverSidePanel,
   sessionSurfaces,
 }: SideViewPlacesOptions) {
   const { layout, sideOf, groupFor, attach, canAttach, detach, reset, atHome, showAtHome } = workbench;
@@ -86,7 +88,7 @@ export function useSideViewPlaces({
     }
     const room = sessionRailRoom(leafId);
     if (sideOf(id) !== 'panel' || room === 'none') return false;
-    if (room === 'covered') closePaneRightRegion(leafId);
+    if (room === 'covered') uncoverSidePanel(leafId);
     showAtHome(null);
     setSessionPanelShown(true);
     leadToSideView(id);
@@ -154,7 +156,7 @@ export function useSideViewPlaces({
     for (const leafId of leafIds) {
       const showing = paneFilesShowing(paneSideDocks.entryFor(leafId));
       paneSideDocks.closeFolder(leafId);
-      if (showing) closePaneRightRegion(leafId);
+      if (showing) uncoverSidePanel(leafId);
     }
   };
   const put = (id: WorkbenchSideViewId, { host, leafId, target, placement }: SideViewSpot) => {
@@ -166,11 +168,16 @@ export function useSideViewPlaces({
       return;
     }
     leaveLeft(id);
+    const sessionId = sessionOfLeaf(leafId);
+    const terminalOf = sessionSurfaceSessionFor(sessionSurfaces.sessionSurfaceSources, sessionId, 'terminal');
     if (isConversationView(id)) leaveDocks(id);
-    else if (sessionRailRoom(leafId) === 'covered') closePaneRightRegion(leafId);
+    if (sessionRailRoom(leafId) === 'covered') uncoverSidePanel(leafId);
     setSessionPanelShown(true);
-    if (id === 'terminal') requestTerminalFocus(sessionOfLeaf(leafId));
-    else leadToSideView(id, isConversationView(id) ? leafId : '');
+    if (id === 'terminal') {
+      // The dock lets go of a child's terminal as it folds: the panel goes on with it.
+      sessionSurfaces.setSessionTerminalSource(sessionId, terminalOf);
+      requestTerminalFocus(sessionId);
+    } else leadToSideView(id, isConversationView(id) ? leafId : '');
   };
   const place = useStableEvent(put);
   const moveTo = useStableEvent((id: WorkbenchSideViewId, host: SideViewHost) => put(id, endOf(host)));
