@@ -659,6 +659,113 @@ test("a streamed table is laid out as it settles: a followed reply that ends in 
   assert.deepEqual(problems, []);
 });
 
+/** Where the line of "Zanzibar" stands in each painted frame of a followed reply ending in a table, whose turn ends
+ *  `after` frames after its row stands on a floor with the table's last row (the one holding `marker`) drawn; 0: in that
+ *  very frame, before it is laid out. `last`: the last row, streamed once the reply, begun with `first`, stands on a
+ *  floor. Virtual time: the words of the last row still fade in as the turn ends (`fading`). */
+function tableEndFrames(p, { first, last = '', marker, after }) {
+  return p.run(
+    (probe, first, last, marker, after) =>
+      new Promise((done, fail) => {
+        const { core } = window.rig;
+        const line = new Function(`return (${probe})('Zanzibar').line`);
+        const out = [];
+        let frame = 0;
+        let row = null;
+        let asked = !last;
+        let flooredAt = 0;
+        let drawnAt = 0;
+        let drawnFrame = 0;
+        let endedAt = 0;
+        let fading = false;
+        const end = () => {
+          endedAt = out.length;
+          core.reply('A');
+          core.end('A');
+        };
+        const changes = new MutationObserver(() => {
+          if (row.style.minHeight) flooredAt ||= out.length;
+          if (!asked || drawnAt || !row.textContent.includes(marker) || !row.style.minHeight) return;
+          drawnAt = out.length;
+          drawnFrame = frame;
+          if (after === 0) end();
+        });
+        const marking = document.createElement('div');
+        marking.style.cssText = 'position:fixed;left:-20px;top:0;width:1px;height:1px';
+        document.body.append(marking);
+        const layout = new ResizeObserver(() => {
+          if (frame === 0) return;
+          if (endedAt === out.length) fading = Boolean(row?.querySelector('.message.streaming'));
+          out.push(line());
+        });
+        layout.observe(marking);
+        core.prompt('A');
+        core.tool('A', 'A-x31.0', { name: 'grep' });
+        core.stream('A', first);
+        const tick = () => {
+          frame += 1;
+          if (!row) {
+            row = document.querySelector('.transcript[data-session-key="A"] [data-timeline-key="A:A-r31"]');
+            if (row)
+              changes.observe(row, { attributes: true, attributeFilter: ['style'], childList: true, subtree: true });
+          }
+          if (!asked && flooredAt) {
+            asked = true;
+            core.stream('A', last);
+          }
+          if (after > 0 && drawnAt && !endedAt && frame === drawnFrame + after) end();
+          marking.style.width = `${(frame % 2) + 1}px`;
+          if (endedAt && out.length > endedAt + 60) {
+            layout.disconnect();
+            changes.disconnect();
+            done({ endedAt, drawnAt, flooredAt, fading, lines: out });
+          } else if (frame > 600) fail(new Error(`asked: ${asked}, drawn: ${drawnAt}, ended: ${endedAt}`));
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    lineProbe.toString(),
+    first,
+    last,
+    marker,
+    after
+  );
+}
+
+test("a turn that ends while its table's last words fade in: the status line takes the band's room in one step, whatever floor the reply stands on", async (t) => {
+  const held = await launchSwitchBrowser({ virtualTime: true });
+  t.after(() => held.close());
+  const head = 'Zanzibar.\n\n| name | value |\n| --- | --- |\n';
+  const cell = 'medium words here in the cell that wrap when the column is narrow';
+  // The last row widens the second column: every row over it takes a line less, and the table ends shorter than it stood.
+  const wide = `${head}| ${'a long first cell of many words '.repeat(4)} | ${cell} |\n${`| k | ${cell} |\n`.repeat(16)}`;
+  const widest = `| k | widest ${'and a very long cell of words '.repeat(9)} |\n`;
+  const problems = [];
+  for (const { label, shrinks = false, ...order } of [
+    { label: 'the frame that first sets a floor', first: `${head}| beta | 2 |\n`, marker: 'beta', after: 0 },
+    { label: 'a table getting shorter', first: wide, last: widest, marker: 'widest', after: 0, shrinks: true },
+    { label: 'a table that got shorter', first: wide, last: widest, marker: 'widest', after: 3, shrinks: true },
+  ]) {
+    const p = await openSwitchPage(held, { virtualTime: true });
+    await p.act(() => {
+      window.rig.core.seed('A', 30, { tools: 1 });
+      window.rig.ws.open(window.rig.ws.session('A'));
+    });
+    const { endedAt, drawnAt, flooredAt, fading, lines } = await tableEndFrames(p, order);
+    assert.ok(fading, `${label}: the last words still faded in`);
+    if (!shrinks) assert.equal(flooredAt, drawnAt, `${label}: the reply stood on no floor before`);
+    const [before, at, ...rest] = lines.slice(endedAt - 1);
+    t.diagnostic(`${label}: ${JSON.stringify([before, at, ...rest])}`);
+    if (Math.abs(at - before) > 1) problems.push(`${label}: the line jumped from ${before} to ${at}`);
+    // What a shorter table gives up is let go of in eased steps, down only.
+    const moved = rest.filter((line, index) => (shrinks ? line < (rest[index - 1] ?? at) : line !== at));
+    if (moved.length) problems.push(`${label}: from ${at} the line moved to ${moved}`);
+    assert.deepEqual(p.errors, []);
+    await p.close();
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("a long reply's text waiting for its parse off the page is drawn as tall as the parse: the followed view holds when it lands", async (t) => {
   const p = await openSwitchPage(browser);
   t.after(async () => {
