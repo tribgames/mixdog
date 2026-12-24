@@ -12,6 +12,7 @@ import {
   categoryForSettingsItem,
   settingsCategoriesForSurface,
   settingsCategoryForSurface,
+  shownSettingsCategoryLabel,
 } from '../src/renderer/settings/settings-items.ts';
 import { SLASH_COMMANDS as tuiSlashCommands } from '../../../src/tui/app/slash-commands.mjs';
 import { CdpClient } from './cdp-client.mjs';
@@ -509,7 +510,7 @@ try {
   for (const command of desktopSlashCommands.filter((entry) => entry.settingsRow)) {
     // Rows whose category moved to Extensions open under General, like the app.
     const category = settingsCategoryForSurface(categoryForSettingsItem(command.settingsRow), false);
-    const label = SETTINGS_CATEGORIES.find((entry) => entry.value === category)?.label;
+    const label = shownSettingsCategoryLabel(SETTINGS_CATEGORIES.find((entry) => entry.value === category));
     settingRoutes.push(
       await client.evaluate(
         `window.__mixdogE2e.settingsRoute(${JSON.stringify(command.name)}, ${JSON.stringify(label)})`,
@@ -545,8 +546,12 @@ try {
     }
   }
 
+  const shownCategories = settingsCategoriesForSurface(false).map((category) => ({
+    ...category,
+    label: shownSettingsCategoryLabel(category),
+  }));
   const settingsAudit = await client.evaluate(
-    `window.__mixdogE2e.auditSettings(${JSON.stringify(settingsCategoriesForSurface(false))})`,
+    `window.__mixdogE2e.auditSettings(${JSON.stringify(shownCategories)})`,
     180_000
   );
   const project = await client.evaluate('window.__mixdogE2e.projectRoute()', 60_000);

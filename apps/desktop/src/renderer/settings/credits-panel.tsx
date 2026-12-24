@@ -57,9 +57,10 @@ function PeopleGroup({
   };
   return (
     <Group
+      className="credits-group"
       title={title}
       actions={
-        <div className="credits-actions">
+        <>
           {pageCount > 1 && (
             <nav className="credits-pager" aria-label={title}>
               <button
@@ -85,8 +86,10 @@ function PeopleGroup({
               </button>
             </nav>
           )}
-          <ActionButton onClick={() => open(actionUrl)}>{action}</ActionButton>
-        </div>
+          <div className="credits-action">
+            <ActionButton onClick={() => open(actionUrl)}>{action}</ActionButton>
+          </div>
+        </>
       }
     >
       <ul className="credits-wall">

@@ -334,6 +334,11 @@ export const SETTINGS_CATEGORIES = [
   },
 ] as const satisfies ReadonlyArray<SettingsCategoryItem>;
 
+/** A category's name as English shows it: a disambiguated label (renderer/i18n.ts) without its prefix. */
+export function shownSettingsCategoryLabel(category: SettingsCategoryItem): string {
+  return category.label.replace(/^Settings: /, '');
+}
+
 /** Device-local pages a remote surface lists under "This device" (Theme, Display, Composer)
  *  instead of among the connected PC's pages. */
 const DEVICE_PAGES = new Set<SettingsCategory>(['skin', 'display', 'composer']);

@@ -57,7 +57,7 @@ test('15 people have no pager; from 16 each group turns its own pages, the last 
       [sponsors, 'Become a sponsor ↗'],
       [contributors, 'Contribute ↗'],
     ]) {
-      assert.equal(pager(group).nextElementSibling, button(group, action), 'the pager sits left of the button');
+      assert.ok(pager(group).nextElementSibling.contains(button(group, action)), 'the pager sits left of the button');
       assert.equal(pager(group).querySelector('[aria-label="Previous page"]').disabled, true);
     }
     assert.equal(pager(sponsors).textContent, '1 / 2');

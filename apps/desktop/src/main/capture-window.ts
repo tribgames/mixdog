@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type NativeImage } from 'electron';
-import { settingsCategoriesForSurface } from '../renderer/settings/settings-items';
+import { settingsCategoriesForSurface, shownSettingsCategoryLabel } from '../renderer/settings/settings-items';
 import { DESKTOP_IPC } from '../shared/contract';
 import { DESKTOP_SIDEBAR_DEFAULT_WIDTH } from '../shared/window-layout';
 import { captureFixtures, createCaptureRelay, startCaptureCore, type CaptureCore } from './capture-core';
@@ -836,10 +836,8 @@ async function captureWindow(): Promise<void> {
     const { lightTheme, lightShellTopEdge, lightPng } = await runCaptureLightThemePass(window);
     const { compactSettings, narrowSettings } = await readCaptureSettingsAtNarrowWidths(window);
     // The desktop rail lists the LOCAL categories (Skills, MCP and Plugins
-    // moved to Extensions). A disambiguated label (renderer/i18n.ts) shows without its prefix.
-    const expectedNarrowSettingsCategoryLabels = settingsCategoriesForSurface(false).map((category) =>
-      category.label.replace(/^Settings: /, '')
-    );
+    // moved to Extensions).
+    const expectedNarrowSettingsCategoryLabels = settingsCategoriesForSurface(false).map(shownSettingsCategoryLabel);
     const liveSettings = {
       large: largeSettings,
       compact: compactSettings,

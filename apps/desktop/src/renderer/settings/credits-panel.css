@@ -1,25 +1,32 @@
 /* Settings → Credits. The groups keep the shared settings look; only the pager
    and the people are styled here. */
 
+/* The pager and the button stay on the heading's line while they fit, and take
+   lines of their own below it where they do not. */
+.credits-group .settings-group-head {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  /* Holds what the controls of two lines hang over, and some air between them. */
+  row-gap: 16px;
+}
+html[data-mixdog-mobile-tabs] .credits-group .settings-group-head {
+  row-gap: 28px;
+}
+.credits-group .settings-group-head > h3 {
+  margin-right: auto;
+}
 /* As tall as a heading without a button, so headings and cards sit where they
-   do on the other pages; the button hangs past the line on both sides. */
-.credits-actions {
+   do on the other pages; the controls hang past the line on both sides. */
+.credits-pager,
+.credits-action {
   height: var(--mx-line-ui);
   flex: none;
   align-self: center;
-  margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 12px;
   white-space: nowrap;
 }
-/* On the narrowest phones a long heading, the pager and the button outgrow one line. */
-.settings-group-head:has(> .credits-actions) {
-  flex-wrap: wrap;
-}
 .credits-pager {
-  display: flex;
-  align-items: center;
   gap: 4px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
