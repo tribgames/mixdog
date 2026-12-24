@@ -1,0 +1,86 @@
+/* Settings → Credits. The groups keep the shared settings look; only the pager
+   and the people are styled here. */
+
+/* As tall as a heading without a button, so headings and cards sit where they
+   do on the other pages; the button hangs past the line on both sides. */
+.credits-actions {
+  height: var(--mx-line-ui);
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+/* On the narrowest phones a long heading, the pager and the button outgrow one line. */
+.settings-group-head:has(> .credits-actions) {
+  flex-wrap: wrap;
+}
+.credits-pager {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+/* Five to a row, fewer where a login would no longer fit its column. Rows
+   share one height, so empty cells hold the place of missing people. */
+.credits-wall {
+  display: grid;
+  grid-auto-rows: 1fr;
+  grid-template-columns: repeat(
+      auto-fill,
+      minmax(max(calc(104px * var(--mx-content-scale, 1)), calc((100% - 16px) / 5)), 1fr)
+    );
+  gap: 22px 4px;
+  margin: 0;
+  padding: 22px 0 20px;
+  list-style: none;
+}
+.credits-wall > li {
+  min-width: 0;
+}
+.credits-person {
+  width: 100%;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text-soft);
+  background: transparent;
+  cursor: pointer;
+}
+.credits-avatar {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-layer-3);
+}
+.credits-avatar > img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.credits-login {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-minor);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.credits-person:hover {
+  color: var(--mx-text);
+}
+.credits-person:hover > .credits-login {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

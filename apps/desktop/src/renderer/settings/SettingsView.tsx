@@ -103,6 +103,7 @@ const CATEGORY_ICONS = {
   system: Wrench,
   developer: Code,
   shortcuts: Keyboard,
+  credits: Users,
   about: Heart,
   display: Palette,
   composer: TextCursorInput,

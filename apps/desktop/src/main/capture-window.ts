@@ -836,8 +836,10 @@ async function captureWindow(): Promise<void> {
     const { lightTheme, lightShellTopEdge, lightPng } = await runCaptureLightThemePass(window);
     const { compactSettings, narrowSettings } = await readCaptureSettingsAtNarrowWidths(window);
     // The desktop rail lists the LOCAL categories (Skills, MCP and Plugins
-    // moved to Extensions).
-    const expectedNarrowSettingsCategoryLabels = settingsCategoriesForSurface(false).map((category) => category.label);
+    // moved to Extensions). A disambiguated label (renderer/i18n.ts) shows without its prefix.
+    const expectedNarrowSettingsCategoryLabels = settingsCategoriesForSurface(false).map((category) =>
+      category.label.replace(/^Settings: /, '')
+    );
     const liveSettings = {
       large: largeSettings,
       compact: compactSettings,

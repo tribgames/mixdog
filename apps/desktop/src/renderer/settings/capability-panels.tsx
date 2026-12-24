@@ -16,6 +16,7 @@ import { BuiltInFeaturesPanel } from './built-in-features-panel';
 import { ComposerStudioPanel } from './composer-studio';
 import { ConnectionPanel } from './connection-panel';
 import { DeveloperPanel } from './developer-panel';
+import { CreditsPanel } from './credits-panel';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { useDesktopStatus } from './use-desktop-status';
 import { DisplayPanel, GeneralPanel, WorkPanel } from './general-panel';
@@ -73,6 +74,7 @@ export function CategoryPanel({ category, context }: { category: CapabilityCateg
   if (category === 'auth') return <AuthPanel api={context.api} active={context.active} />;
   if (category === 'notifications') return <NotificationsPanel api={context.api} openCategory={context.openCategory} />;
   if (category === 'developer') return <DeveloperPanel {...context} />;
+  if (category === 'credits') return <CreditsPanel />;
   if (category === 'about') return <AboutPanel active={context.active} />;
   if (category === 'display') return <DisplayPanel {...context} />;
   if (category === 'composer') return <ComposerStudioPanel {...context} />;

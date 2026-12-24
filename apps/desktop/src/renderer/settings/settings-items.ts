@@ -113,6 +113,7 @@ export type SettingsCategory =
   | 'system'
   | 'developer'
   | 'shortcuts'
+  | 'credits'
   | 'about'
   | 'display'
   | 'composer'
@@ -277,6 +278,13 @@ export const SETTINGS_CATEGORIES = [
   {
     value: 'shortcuts',
     label: 'Shortcuts',
+    group: 'Support',
+    items: [],
+  },
+  // Sponsors and contributors; plain "Credits" already names usage credits in the catalogs.
+  {
+    value: 'credits',
+    label: 'Settings: Credits',
     group: 'Support',
     items: [],
   },

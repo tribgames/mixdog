@@ -135,6 +135,20 @@ test('main PC settings: one nav in five headed sections, no badge, display setti
   }
 });
 
+test('Credits is listed directly above About and titles its page without the catalog prefix', async (t) => {
+  const document = await renderSettings(t, { remote: false });
+  const labels = railLabels(document);
+  assert.equal(labels.indexOf('Credits'), labels.indexOf('About') - 1);
+  const row = document.querySelector('[data-settings-category="credits"]');
+  assert.ok(row.querySelector('svg.lucide-users'));
+  await act(async () => row.click());
+  assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Credits');
+  assert.deepEqual(
+    [...document.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent),
+    ['Sponsors', 'Contributors']
+  );
+});
+
 test('the PC arranges its composer on a page of its own; a phone keeps the composer styles on Display', async (t) => {
   const open = (document, page) =>
     act(async () => document.querySelector(`.mixdog-settings__rail-group button[aria-label="${page}"]`).click());

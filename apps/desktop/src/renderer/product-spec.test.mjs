@@ -78,6 +78,7 @@ test('the rail runs in Basics, AI behavior, Integrations, Support and Harness co
       'system',
       'developer',
       'shortcuts',
+      'credits',
       'about',
       ...harnessOrder,
     ]
