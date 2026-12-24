@@ -632,6 +632,9 @@ export interface DesktopModelOption {
   /** A custom provider's registered name, so the picker needs no setup call. */
   providerName?: string;
   supportsVision?: boolean;
+  /** Whether the model reads audio / video files; absent when no source says. */
+  supportsAudioInput?: boolean;
+  supportsVideoInput?: boolean;
   effortOptions: DesktopModelEffortOption[];
   fastCapable: boolean;
   fastEfforts?: string[];

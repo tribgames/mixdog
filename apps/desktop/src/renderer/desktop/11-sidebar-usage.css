@@ -70,8 +70,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.row-overflow-menu.usage-menu .row-overflow-check {
-  margin-top: -1px;
+.row-overflow-menu.usage-menu .mx-menu-check {
+  margin-top: 2px;
+}
+.row-overflow-menu.usage-menu > button > .row-overflow-submenu {
+  margin-top: 3px;
 }
 .row-overflow-menu.usage-menu > button[role="menuitemradio"][aria-checked="true"] {
   font-weight: var(--mx-weight-semibold);
@@ -91,8 +94,8 @@
    subgrid (label | value | value | control). Quota windows do not use it:
    they are self-contained two-line blocks. The side inset lives here, not on
    the rows: a subgrid's own padding would eat into its edge columns. It
-   matches the title's own 12px, so names, windows and bars share the title's
-   left edge; providers part by a hairline, not a plate. */
+   matches the title's own, so names, windows and bars share the title's
+   left edge; providers part by spacing alone. */
 .sidebar-usage-list {
   display: grid;
   grid-template-columns: fit-content(84px) minmax(64px, 1fr) 38px minmax(52px, max-content);
@@ -100,7 +103,7 @@
   row-gap: 0;
   min-width: 0;
   overflow: hidden;
-  padding: 0 12px 6px;
+  padding: 0 var(--sidebar-usage-inset, 12px);
   border: 0;
   isolation: isolate;
 }
@@ -118,12 +121,24 @@
   background: transparent;
 }
 .sidebar-usage > .pane-surface-gate > .pane-surface-gate-content {
-  display: block;
+  flex-direction: column;
 }
 .sidebar-usage-content {
   min-width: 0;
   display: grid;
   gap: 0;
+}
+/* Nothing to list: the notice (or the first load's spinner) takes the whole
+   panel under the title, the scrollbar's track included (`!important`: the
+   side that holds the panel reserves that track for the roster). */
+.sidebar-usage-content[data-empty-state-host] {
+  flex: 1 0 auto;
+}
+.sidebar-usage > .pane-surface-gate:is([data-ready="false"], :has(> * > [data-empty-state-host])) {
+  scrollbar-gutter: auto !important;
+}
+.sidebar-usage-list:empty {
+  display: none;
 }
 /* One calm provider section: identity on top, then its quota windows. The
    header → windows distance is the meters' own 8px margin, so no row gap. */
@@ -134,22 +149,41 @@
   display: grid;
   grid-template-columns: subgrid;
   row-gap: 0;
-  padding: 10px 0 12px;
+  padding: 4px 0 14px;
   border: 0;
   border-radius: 0;
   color: var(--mx-text);
   background: transparent;
   text-align: left;
 }
-/* The hairline above each provider spans the popup edge to edge, past the
-   list's 12px inset. */
-.sidebar-usage-row::before {
-  content: "";
-  position: absolute;
-  inset: 0 -12px auto;
-  height: 1px;
-  background: var(--mx-border-muted);
-  pointer-events: none;
+/* Attached to a side (side-usage-slot.tsx): the title row stays, the roster scrolls in the rest of its part. */
+.side-usage-slot {
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.side-usage-slot > .sidebar-usage {
+  --sidebar-usage-inset: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.side-usage-slot > .sidebar-usage > .sidebar-usage-heading.session-panel-header {
+  flex: none;
+  padding: 0 10px 0 14px;
+}
+.side-usage-slot > .sidebar-usage > .pane-surface-gate {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+/* With the gutter's 8px, the title row's own right inset. */
+.side-usage-slot .sidebar-usage-list {
+  padding-right: 6px;
 }
 .sidebar-usage-provider-icon {
   display: grid;

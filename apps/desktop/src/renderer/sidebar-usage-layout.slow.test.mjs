@@ -115,7 +115,7 @@ async function openRail(t, rows) {
         createRoot(document.getElementById("root")).render(
           <div style={{ display: "flex", height: "2000px" }}>
             <ActivityRail settingsOpen={false} onOpenSettings={() => {}} usageApi={api}
-              navigationItems={[]} activeNavigationId={null} onSelectNavigation={() => {}} />
+              navigationItems={[]} activeNavigationIds={[]} onSelectNavigation={() => {}} />
           </div>
         );
       `,
@@ -259,17 +259,18 @@ test('quota windows are two lines: label, reset and percent over a full-width 3p
       return {
         overflow: popup.scrollWidth - popup.clientWidth,
         // The title, each provider's mark and every window start on one edge, 12px in;
-        // providers part by a 1px hairline across the popup, not a plate.
+        // providers part by spacing alone, no line between them.
         titleInset: textRect(document.querySelector('.sidebar-usage-heading .session-panel-title')).left - popupLeft,
         providers: [...document.querySelectorAll('.sidebar-usage-row')].map((row) => {
-          const rule = getComputedStyle(row, '::before');
+          const next = row.nextElementSibling?.querySelector('.sidebar-usage-line').getBoundingClientRect();
           return {
             iconInset: row.querySelector('.sidebar-usage-provider-icon svg').getBoundingClientRect().left - popupLeft,
-            ruleHeight: Number.parseFloat(rule.height),
-            ruleWidth: Number.parseFloat(rule.width),
+            line: getComputedStyle(row, '::before').content,
+            gap: next
+              ? next.top - [...row.querySelectorAll('.sidebar-usage-meter')].at(-1).getBoundingClientRect().bottom
+              : null,
           };
         }),
-        popupWidth: popup.clientWidth,
         rows: [...document.querySelectorAll('.sidebar-usage-meter')].map((row) => {
           const [label, reset, percent, track] = row.children;
           const meter = row.getBoundingClientRect();
@@ -310,11 +311,8 @@ test('quota windows are two lines: label, reset and percent over a full-width 3p
         Math.abs(provider.iconInset - layout.titleInset) <= 1,
         `provider mark on the title's edge at viewport ${width}: ${provider.iconInset}`
       );
-      assert.equal(provider.ruleHeight, 1, `a hairline, not a plate, at viewport ${width}`);
-      assert.ok(
-        Math.abs(provider.ruleWidth - layout.popupWidth) <= 1,
-        `the hairline spans the popup at viewport ${width}`
-      );
+      assert.equal(provider.line, 'none', `no line between providers at viewport ${width}`);
+      if (provider.gap !== null) assert.ok(Math.abs(provider.gap - 18) <= 1, `18px between providers: ${provider.gap}`);
     }
     assert.deepEqual(
       layout.rows.map((row) => row.label),

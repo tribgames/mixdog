@@ -24,6 +24,7 @@ use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::JsonValue;
+use mixdog_protocol::hangul::HangulFormat;
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -310,6 +311,7 @@ mod binary_store {
     use std::path::PathBuf;
 
     use mixdog_core_api::ids::ThreadId;
+    use mixdog_protocol::hangul::HangulFormat;
     use mixdog_rt::DurabilityIo;
     use mixdog_rt::InLane;
     use mixdog_rt::LaneToken;
@@ -342,7 +344,7 @@ mod binary_store {
             "image/svg+xml" => Some("svg"),
             "application/zip" => Some("zip"),
             "application/gzip" => Some("gz"),
-            _ => None,
+            _ => HangulFormat::of_mime(mime).map(HangulFormat::extension),
         };
         if let Some(ext) = from_mime {
             return ext.to_string();
@@ -424,7 +426,8 @@ fn saved_binary_text(mime: &str, bytes_len: usize, path: &Path) -> String {
             | "application/msword"
             | "application/vnd.ms-excel"
             | "application/vnd.ms-powerpoint"
-    ) {
+    ) || HangulFormat::of_mime(mime).is_some()
+    {
         lines.push("Use the office tool to inspect this document.".to_string());
     }
     lines.join("\n")

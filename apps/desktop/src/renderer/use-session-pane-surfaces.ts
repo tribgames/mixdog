@@ -42,6 +42,7 @@ import {
   type SessionSurfaceSource,
 } from './session-side-surface-policy';
 import { useSessionTerminalSurfaces } from './session-terminal-surfaces';
+import { useStableEvent } from './use-stable-event';
 import {
   readRoutinesTilePreference,
   routinesTileOpenAfter,
@@ -305,6 +306,22 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
     [setSessionSideSurface, setPanelViewFront]
   );
 
+  /** The session whose terminal the side panel shows for `hostSessionId`: its own, or a child's of its owner chain. */
+  const setSessionTerminalSource = useCallback((hostSessionId: string, sourceSessionId: string) => {
+    const source =
+      hostSessionId === sourceSessionId ? null : { sessionId: sourceSessionId, surface: 'terminal' as const };
+    setSessionSurfaceSources((current) => withSessionSurfaceSource(current, hostSessionId, source));
+  }, []);
+  /** Terminal moved to the side panel: each session's dock that showed it folds, with the view left under it. */
+  const clearTerminalSurfaces = useStableEvent(() => {
+    for (const [sessionId, surface] of sessionSideSurfaces) {
+      if (surface !== 'terminal') continue;
+      setSessionSideSurfaces((current) => withSessionSideSurface(current, sessionId, null));
+      if (!panelViewFronts.has(sessionId))
+        setSessionPanelViews((current) => withSessionPanelView(current, sessionId, null));
+    }
+  });
+
   const sourcesRef = useRef(sessionSurfaceSources);
   sourcesRef.current = sessionSurfaceSources;
   const hideBrowserSurface = useCallback((sessionId: string) => {
@@ -507,6 +524,8 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
     setSessionPanelView,
     setSessionSideSurface,
     showSessionSurface,
+    setSessionTerminalSource,
+    clearTerminalSurfaces,
     terminalSurfaces,
   };
 }

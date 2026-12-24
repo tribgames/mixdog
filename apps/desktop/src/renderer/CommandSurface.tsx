@@ -197,7 +197,12 @@ export function CommandSurface({
                   {t('{{title}} for the active session.', { title })}
                 </p>
                 {surface === 'stats' && error && (
-                  <ErrorNotice error={error} failed={t("Couldn't load usage.")} className="stats-error" />
+                  <ErrorNotice
+                    error={error}
+                    failed={t("Couldn't load usage.")}
+                    className="stats-error"
+                    alone={showStatsErrorOnly}
+                  />
                 )}
                 {!showStatsErrorOnly && showLoadingPlaceholder && (
                   <p className="settings-loading mx-empty-state" ref={emptyStateHost} role="status">

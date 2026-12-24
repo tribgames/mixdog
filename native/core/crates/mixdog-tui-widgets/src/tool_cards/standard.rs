@@ -214,7 +214,7 @@ mod tests {
 
         let collapsed: Vec<String> = rendered.iter().map(|line| strip_ansi(&line.0).trim_end().to_owned()).collect();
         let joined = collapsed.join("\n");
-        assert!(collapsed[1].contains("Started 1 command"), "{collapsed:?}");
+        assert!(collapsed[1].contains("Ran 1 command"), "{collapsed:?}");
         assert!(collapsed[2].contains("Interrupted"), "{collapsed:?}");
         assert!(!joined.contains("Failed"), "{collapsed:?}");
         assert!(!joined.contains("[status: outcome-unknown]"), "{collapsed:?}");

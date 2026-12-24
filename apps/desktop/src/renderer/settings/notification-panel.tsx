@@ -1,4 +1,4 @@
-import { Check, Globe, Monitor, Smartphone } from 'lucide-react';
+import { Globe, Monitor, Smartphone } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -15,6 +15,7 @@ import {
 } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
+import { MenuCheck } from '../menu-check';
 import { useMobileBack } from '../mobile-back';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { OpenSelect } from '../OpenSelect';
@@ -141,7 +142,7 @@ function DevicePicker({
         <DeviceIcon kind={device.kind} />
         <span>{device.name}</span>
         <small>{muted ? t('Notifications off — allow them on that device') : deviceMeta(device)}</small>
-        {sheet && device.id === selected.id && <Check className="notif-device-check" size={20} aria-hidden="true" />}
+        <MenuCheck checked={device.id === selected.id} />
       </div>
     );
   };
@@ -457,7 +458,12 @@ export function NotificationsPanel({
   const notices = (
     <>
       {readError != null && (
-        <ErrorNotice failed={t("Couldn't load notification settings.")} error={readError} onRetry={retry} />
+        <ErrorNotice
+          failed={t("Couldn't load notification settings.")}
+          error={readError}
+          onRetry={retry}
+          alone={!state}
+        />
       )}
       {writeError != null && <ErrorNotice failed={t("Couldn't save notification settings.")} error={writeError} />}
     </>

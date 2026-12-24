@@ -80,19 +80,6 @@
     8px 8px,
     2px 100%;
 }
-.workbench-side-icon-drag-image {
-  position: fixed;
-  z-index: -1;
-  top: -10000px;
-  left: -10000px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  color: var(--mx-text);
-  background: transparent;
-  pointer-events: none;
-}
 .workbench-side-panel-body {
   position: relative;
   min-width: 0;
@@ -102,41 +89,23 @@
   flex-direction: column;
   overflow: hidden;
 }
-.workbench-side-panel-content > .workbench-side-panel-body[hidden] {
-  display: none;
-}
 .workbench-side-section {
   position: relative;
   min-width: 0;
   min-height: 68px;
-  flex: 1 1 var(--workbench-side-section-basis, 100%);
+  flex: 1 1 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.workbench-side-section[hidden] {
+  display: none;
 }
 .workbench-side-section[data-sectioned="true"] {
   border-bottom: 0;
 }
 .workbench-side-section[data-sectioned="true"]:last-child {
   border-bottom: 0;
-}
-.workbench-side-section[data-sectioned="false"] {
-  flex: 1 1 100%;
-}
-.workbench-side-pane-drop-overlay {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  right: 0;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--mx-accent) 12%, transparent);
-}
-.workbench-side-pane-drop-overlay > span {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--mx-accent);
 }
 .workbench-side-section-body {
   position: relative;
@@ -151,26 +120,6 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-}
-.workbench-side-sash {
-  position: relative;
-  z-index: 6;
-  height: 5px;
-  flex: 0 0 5px;
-  margin-block: -2px;
-  cursor: row-resize;
-  touch-action: none;
-}
-.workbench-side-sash::after {
-  content: "";
-  position: absolute;
-  inset: 2px 0;
-  background: var(--mx-border-structure);
-  transition: background-color var(--mx-motion-ink);
-}
-.workbench-side-sash:hover::after,
-.workbench-side-sash:active::after {
-  background: var(--mx-focus);
 }
 .workbench-side-section-body > .sidebar.session-sidebar,
 .workbench-side-section-body > .utility-dock {

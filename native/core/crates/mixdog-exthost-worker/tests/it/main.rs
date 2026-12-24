@@ -2,6 +2,9 @@
 //! nextest runs every test in its own process, so a test still runs alone in its program. The suites that need the
 //! `test-support` feature were targets with `required-features`; they are its modules now.
 
+#[allow(dead_code, reason = "the fixture serves the Hangul tests of every crate, and these need its plain paragraphs only")]
+#[path = "../../../mixdog-hwp/tests/features/fixture.rs"]
+mod hwp_fixture;
 #[path = "../image_methods.rs"]
 mod image_methods;
 #[cfg(feature = "test-support")]

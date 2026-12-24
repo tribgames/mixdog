@@ -1,9 +1,10 @@
-import { Check, ChevronDown, Minus, Plus } from 'lucide-react';
+import { ChevronDown, Minus, Plus } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { BROWSER_ZOOM_PRESETS, BROWSER_ZOOM_RANGE, stepZoom, type ZoomRange } from './zoom-range';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import './zoom-pill.css';
@@ -115,10 +116,8 @@ export function ZoomPill({
         onMouseDown={keepFocus}
         onClick={(event) => choose(head.onSelect, event)}
       >
-        <span className="browser-zoom-menu-check" aria-hidden="true">
-          {head.checked && <Check size={12} />}
-        </span>
-        {head.label}
+        <span>{head.label}</span>
+        <MenuCheck checked={head.checked} size={12} />
       </button>
       {presets.map((preset) => {
         const checked = !head.checked && Math.abs(level - preset) < SAME_SCALE;
@@ -132,10 +131,8 @@ export function ZoomPill({
             onMouseDown={keepFocus}
             onClick={(event) => choose(() => onChange(preset), event)}
           >
-            <span className="browser-zoom-menu-check" aria-hidden="true">
-              {checked && <Check size={12} />}
-            </span>
-            {Math.round(preset * 100)}%
+            <span>{Math.round(preset * 100)}%</span>
+            <MenuCheck checked={checked} size={12} />
           </button>
         );
       })}

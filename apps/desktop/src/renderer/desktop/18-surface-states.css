@@ -56,11 +56,6 @@
 .pane-surface-cover > .desktop-loading-surface--delayed {
   animation-delay: 400ms;
 }
-.session-unavailable {
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
 .session-unavailable-card {
   display: flex;
   max-width: 360px;
@@ -246,8 +241,9 @@
 /* The ONE empty state: what a pane, panel, dock, list or dialog body shows
    when it has nothing to show (also its loading / unavailable line). It takes
    the whole area it stands in for and centres its message, and any action
-   under it, on both axes at every size. Surfaces keep their own type and ink
-   on their own class; only this rule lays the state out. */
+   under it, on both axes at every size; an area shorter than the message
+   starts at its top (`safe`) and scrolls. Surfaces keep their own type and
+   ink on their own class; only this rule lays the state out. */
 .mx-empty-state {
   box-sizing: border-box;
   flex: 1 1 auto;
@@ -255,13 +251,18 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;
+  justify-content: safe center;
   gap: 8px;
   margin: 0;
   padding: 16px;
   text-align: center;
   overflow-wrap: anywhere;
+}
+/* A lone failure notice (ErrorNotice `alone`) keeps its own lines: its actions
+   and next step hang under the copy, not under the middle. */
+.mx-empty-state.error-notice-alone {
+  text-align: start;
 }
 /* Hangul wraps between words, as Markdown prose does (22-markdown.css); Han
    and Kana keep their own line breaking. */
@@ -302,6 +303,7 @@
 .mx-empty-state-cover {
   position: absolute;
   inset: 0;
+  overflow: auto;
 }
 /* An in-flow state's container (a block scroller, a grid list, a flex row)
    lays it out as one column, so the state fills what the container's other
@@ -316,4 +318,125 @@
    the state gives way when the container is short. */
 [data-empty-state-host]:not([hidden], td, th) > :not(.mx-empty-state) {
   flex-shrink: 0;
+}
+/* These panes do not scroll themselves (their lists do), so a state taller
+   than what the pane leaves it scrolls on its own. */
+:is(.workbench-explorer, .session-diff-pane, .visualize-pane, .agent-panel-view, .review-pane) > .mx-empty-state {
+  overflow: auto;
+}
+/* The frames of a lone state. A list's frame closes deeper than it opens (a
+   tail under the last row, a reserved scrollbar track), which would hold the
+   state off the middle of its pane: around one it closes as it opens.
+   `!important`: each frame sets its insets per side, surface and breakpoint. */
+.session-sidebar-surface:has(
+  > .schedules-pane > .schedules-page[data-empty-state-host],
+  > .skills-pane :is(.settings-group-body, .skills-category:only-of-type > *)[data-empty-state-host],
+  > .session-sidebar-scroll > .sidebar-recent:only-child > [data-empty-state-host]
+) {
+  bottom: 0;
+}
+.session-sidebar-panels:has(
+  > .schedules-pane > .schedules-page[data-empty-state-host],
+  > .skills-pane :is(.settings-group-body, .skills-category:only-of-type > *)[data-empty-state-host]
+) {
+  padding-bottom: 0 !important;
+}
+.session-sidebar-panels .schedules-page[data-empty-state-host] {
+  padding-bottom: var(--mx-rail-gap);
+}
+.session-sidebar-panels .schedules-page[data-empty-state-host]:has(> .mx-empty-state:first-child) {
+  padding-bottom: var(--mx-rail-panel-content-top);
+}
+.session-sidebar-panels .schedules-page:has(> .projects-common-instructions + .mx-empty-state) {
+  padding-bottom: calc(var(--mx-rail-gap) * 1.5);
+}
+.session-sidebar-scroll:has(> .sidebar-recent:only-child > [data-empty-state-host]) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 2px !important;
+}
+.sidebar-recent:only-child:has(> [data-empty-state-host]),
+.sidebar-recent:only-child > [data-empty-state-host],
+.skills-pane:has(:is(.settings-group-body, .skills-category:only-of-type > *)[data-empty-state-host])
+  :is(.capability-settings-content, .settings-group, .settings-group-body, .skills-category, .skills-category-list) {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+/* The rows' bleed to the left edge, on the right one too. */
+.session-sidebar-sessions .sidebar-recent > .session-list[data-empty-state-host] {
+  margin-right: -8px;
+}
+.skills-pane:has(.skills-category:only-of-type > [data-empty-state-host]) > .schedules-page {
+  padding-bottom: var(--mx-rail-list-gap, 4px) !important;
+}
+.skills-pane:has(.settings-group-body[data-empty-state-host]) > .schedules-page {
+  padding-bottom: var(--mx-rail-panel-content-top) !important;
+}
+.agent-activity-page:is([data-empty-state-host], :has(> .agent-section > .mixy-empty)) {
+  padding: 4px 8px calc(var(--mx-rail-panel-content-top) + 4px) !important;
+  scrollbar-gutter: auto !important;
+}
+.utility-dock-pane[data-empty-state-host] {
+  padding-bottom: 0;
+}
+:is(.dock-scm-scroll, .dock-scm-history)[data-empty-state-host] {
+  padding: 4px 8px !important;
+  scrollbar-gutter: auto !important;
+}
+.routines-pane[data-empty-state-host] {
+  padding: 8px;
+}
+.review-scroll[data-empty-state-host] {
+  padding-bottom: 0;
+}
+.mx-dialog > .mx-dialog-body[data-empty-state-host] {
+  padding-bottom: 4px;
+}
+/* No source to pick and nothing to count: the lead line draws nothing. */
+.session-diff-pane[data-empty-state-host]
+  > .session-diff-summary-line:has(> .session-diff-scope:only-child > .diff-stats:empty) {
+  display: none;
+}
+.studio-results[data-empty-state-host] {
+  padding: 16px var(--pane-inset);
+  scrollbar-gutter: auto;
+}
+/* A settings page that shows only a state: the page column takes the body. */
+.mixdog-settings__body:has(
+  .capability-settings-content[data-empty-state-host],
+  .harness-page > [data-empty-state-host]
+) {
+  display: flex;
+  flex-direction: column;
+  padding-block: 8px 0 !important;
+  scrollbar-gutter: auto;
+}
+.mixdog-settings__body:has(.capability-settings-content[data-empty-state-host], .harness-page > [data-empty-state-host])
+  :is(
+    .mixdog-settings__category-stage,
+    .pane-surface-gate,
+    .pane-surface-gate-content,
+    .capability-settings-content,
+    .harness-page,
+    .harness-preview
+  ) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+.capability-settings-content[data-empty-state-host] {
+  padding-bottom: 8px;
+}
+.harness-preview[data-empty-state-host] {
+  padding-bottom: 12px;
+}
+.command-surface[data-surface="stats"]
+  .mixdog-settings__panel:has(:is(.command-surface-content, .stats-surface)[data-empty-state-host]) {
+  padding-bottom: 0;
+}
+.command-surface[data-surface="stats"]
+  .mixdog-settings__body:has(:is(.command-surface-content, .stats-surface)[data-empty-state-host]) {
+  padding-block: 20px;
+  scrollbar-gutter: auto;
 }

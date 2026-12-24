@@ -67,10 +67,6 @@ pub fn shell_header(status: &str, count: f64, verifying: bool) -> String {
     if status == "running" {
         return format!("Running {object}");
     }
-    // No result survived the restart: the command was started, and whether it ran to its end is not known.
-    if status == "outcome-unknown" {
-        return format!("Started {object}");
-    }
     format!("Ran {object}")
 }
 
@@ -86,7 +82,7 @@ mod tests {
         assert_eq!(shell_header("completed", 2.0, true), "Verified 2 commands");
         assert_eq!(shell_header("running", 1.0, false), "Running 1 command");
         assert_eq!(shell_header("exit", 0.0, true), "Ran 1 command");
-        assert_eq!(shell_header("outcome-unknown", 1.0, false), "Started 1 command");
+        assert_eq!(shell_header("outcome-unknown", 1.0, false), "Ran 1 command");
     }
 
     #[test]

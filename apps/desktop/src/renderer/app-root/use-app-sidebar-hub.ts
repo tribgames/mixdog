@@ -3,8 +3,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { SHOW_IMPORTED_CHATS_EVENT } from '../import-conversation-events';
 import { pruneExplorerRoots, setCurrentExplorerProject } from '../explorer-root-cache';
 import { useAppSidebarSurface } from '../use-app-sidebar-surface';
+import { loadSidebarPanelModule, type SidebarPanelKey } from '../app-shell-components';
+import { DEFAULT_SIDEBAR_VIEW_ORDER } from '../sidebar-view-layout';
+import { useSessionPanelShown } from '../pane-side-dock-hooks';
 import { isConversationTabSelection, useAppMobileBack, useAppMobileInitialClose } from '../app-shell-mobile-back';
-import { useSideViewPrefetch, useSideViewSelection, useSideViewReordering } from '../app-shell-side-views';
+import { useSideViewPrefetch, useSideViewSelection } from '../app-shell-side-views';
 import { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import { navigationKey } from '../text-format';
 import { useStableEvent } from '../use-stable-event';
@@ -86,12 +89,38 @@ export interface UseAppSidebarHubOptions {
 
   trackSidebarPanelModule: (name: string, promise: Promise<unknown>) => void;
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
+  sideViewPlaces: Pick<ReturnType<typeof useAppSideDocks>['sideViewPlaces'], 'showInSidePanel' | 'showSideView'>;
   activeSideViews: ReturnType<typeof useAppSideDocks>['activeSideViews'];
   setActiveSideViews: React.Dispatch<React.SetStateAction<ReturnType<typeof useAppSideDocks>['activeSideViews']>>;
   browserSurfaces: ReturnType<typeof useSessionPaneSurfaces>['browserSurfaces'];
   sessionPaneSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   setSessionSideSurface: ReturnType<typeof useSessionPaneSurfaces>['setSessionSideSurface'];
   setSessionPanelView: ReturnType<typeof useSessionPaneSurfaces>['setSessionPanelView'];
+}
+
+/** Every rail page that shows beside others is mounted with them: a click mounts only the one it picks. */
+function useMountCombinedPanels({
+  workbenchSideLayout,
+  activeLeft,
+  sidebarOpen,
+  mountSidebarPanel,
+  trackSidebarPanelModule,
+}: Pick<
+  UseAppSidebarHubOptions,
+  'workbenchSideLayout' | 'sidebarOpen' | 'mountSidebarPanel' | 'trackSidebarPanelModule'
+> & { activeLeft: UseAppSidebarHubOptions['activeSideViews']['left'] }) {
+  const { left, panel = [] } = workbenchSideLayout.layout;
+  const group = left.find((members) => activeLeft && members.includes(activeLeft)) ?? [];
+  const panelShown = useSessionPanelShown();
+  const shown = [...(sidebarOpen && group.length > 1 ? group : []), ...(panelShown ? panel : [])]
+    .filter((id) => DEFAULT_SIDEBAR_VIEW_ORDER.includes(id as SidebarPanelKey))
+    .join(' ');
+  useEffect(() => {
+    for (const id of shown.split(' ').filter(Boolean) as SidebarPanelKey[]) {
+      mountSidebarPanel(id);
+      trackSidebarPanelModule(id, loadSidebarPanelModule[id]());
+    }
+  }, [shown, mountSidebarPanel, trackSidebarPanelModule]);
 }
 
 export function useAppSidebarHub({
@@ -153,6 +182,7 @@ export function useAppSidebarHub({
   closeDesktopUpdate,
   trackSidebarPanelModule,
   workbenchSideLayout,
+  sideViewPlaces,
   activeSideViews,
   setActiveSideViews,
   browserSurfaces,
@@ -285,6 +315,9 @@ export function useAppSidebarHub({
 
   const selectWorkbenchSideView = useSideViewSelection({
     sideOf: workbenchSideLayout.sideOf,
+    groupFor: workbenchSideLayout.groupFor,
+    showInSidePanel: sideViewPlaces.showInSidePanel,
+    showAtHome: workbenchSideLayout.showAtHome,
     selectDock: paneSideDocks.select,
     activeSideViews,
     setActiveSideViews,
@@ -305,26 +338,26 @@ export function useAppSidebarHub({
     explorerProjectPath: quickAccessProjectPath,
   });
 
+  useMountCombinedPanels({
+    workbenchSideLayout,
+    activeLeft: activeSideViews.left,
+    sidebarOpen,
+    mountSidebarPanel,
+    trackSidebarPanelModule,
+  });
+
   // "View chats" after a batch import lands on the Sessions list without
   // toggling it closed when it is already showing; the open chat stays.
   useEffect(() => {
     const show = () => {
       setSettingsOpen(false);
       const showing =
-        workbenchSideLayout.sideOf('sessions') !== 'right' && activeSideViews.left === 'sessions' && sidebarOpen;
+        workbenchSideLayout.sideOf('sessions') === 'left' && activeSideViews.left === 'sessions' && sidebarOpen;
       if (!showing) selectWorkbenchSideView('sessions');
     };
     window.addEventListener(SHOW_IMPORTED_CHATS_EVENT, show);
     return () => window.removeEventListener(SHOW_IMPORTED_CHATS_EVENT, show);
   }, [activeSideViews.left, selectWorkbenchSideView, setSettingsOpen, sidebarOpen, workbenchSideLayout.sideOf]);
-
-  const { moveWorkbenchSideGroup, moveWorkbenchSideView } = useSideViewReordering(
-    workbenchSideLayout.sideOf,
-    workbenchSideLayout.moveGroup,
-    workbenchSideLayout.moveView,
-    setActiveSideViews,
-    applySidebarOpen
-  );
 
   useLayoutEffect(() => {
     if (workbenchSideLayout.layout.left.length === 0 && sidebarOpen) {
@@ -332,6 +365,7 @@ export function useAppSidebarHub({
     }
   }, [applySidebarOpen, sidebarOpen, workbenchSideLayout.layout.left.length]);
 
+  const { showSideView } = sideViewPlaces;
   useLayoutEffect(() => {
     if (!sidebarPanel) return;
     const side = workbenchSideLayout.sideOf(sidebarPanel);
@@ -339,8 +373,19 @@ export function useAppSidebarHub({
       paneSideDocks.open(focusedLeafIdRef.current, sidebarPanel);
       return;
     }
+    if (side === 'panel') {
+      showSideView(sidebarPanel);
+      return;
+    }
     setActiveSideViews((current) => (current.left === sidebarPanel ? current : { ...current, left: sidebarPanel }));
-  }, [paneSideDocks.open, sidebarPanel, workbenchSideLayout.sideOf, setActiveSideViews, focusedLeafIdRef]);
+  }, [
+    paneSideDocks.open,
+    sidebarPanel,
+    workbenchSideLayout.sideOf,
+    showSideView,
+    setActiveSideViews,
+    focusedLeafIdRef,
+  ]);
 
   return {
     sidebarNewTask,
@@ -356,7 +401,5 @@ export function useAppSidebarHub({
     revealedProject,
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   };
 }

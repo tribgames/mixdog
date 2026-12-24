@@ -2,8 +2,8 @@
 // Supplied material as quotable blocks with locators, so a deck's facts line
 // can cite where each figure came from (pptx skill §2 "Ground"): [p3] for a
 // page, [Sheet1!B4] for a cell, [slide 4] for a slide, [line 42] for text.
-// Office files (pdf, docx, xlsx, pptx) are read through the office tool in a
-// portable session that is closed without saving; anything else is read as
+// Office files (pdf, docx, xlsx, pptx, hwp, hwpx) are read through the office
+// tool in a portable session that is closed without saving; anything else is read as
 // UTF-8 text. Output is bounded by --chars (default 4000) and every block is
 // cut at BLOCK_CHARS, so a large source never floods the context.
 //   ${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/source-extract.mjs" <file> [--chars 4000]
@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util';
 
 export const DEFAULT_CHARS = 4000;
 export const BLOCK_CHARS = 600;
-export const OFFICE_EXTENSIONS = Object.freeze(['.pdf', '.docx', '.xlsx', '.pptx']);
+export const OFFICE_EXTENSIONS = Object.freeze(['.pdf', '.docx', '.xlsx', '.pptx', '.hwp', '.hwpx']);
 
 // Plain text: one block per non-empty line, numbered from 1 so a fact can cite [line 42].
 export function fromPlainText(text, limit = DEFAULT_CHARS) {
@@ -35,7 +35,8 @@ const isPageChrome = (shape) =>
   Boolean(shape?.placeholder) && /slide ?number|footer|date/i.test(String(shape?.name || ''));
 
 // A snapshot document — pages (PDF), slides (PPTX), blocks or paragraphs (DOCX),
-// sheets (XLSX) — as blocks prefixed with the locator the facts line quotes.
+// sheets (XLSX), lines (Hangul) — as blocks prefixed with the locator the facts
+// line quotes.
 export function fromDocument(document, limit = DEFAULT_CHARS) {
   const out = [];
   let used = 0;
@@ -59,6 +60,10 @@ export function fromDocument(document, limit = DEFAULT_CHARS) {
   }
   for (const sheet of document?.sheets || []) {
     for (const cell of sheet.cells || []) push(`${sheet.name}!${cell.ref}`, cell.value ?? cell.formula);
+  }
+  if (document?.format === 'hwp') {
+    const lines = String(document.text ?? '').split('\n');
+    for (let index = 0; index < lines.length; index += 1) push(`line ${index + 1}`, lines[index]);
   }
   return out;
 }
@@ -93,7 +98,12 @@ export async function extractSource(target, { chars = DEFAULT_CHARS, cwd = proce
   const call = office || (await defaultOffice());
   const opened = await call({ action: 'open', path, mode: 'portable', snapshotAfter: false }, cwd);
   try {
-    const snapshot = await call({ action: 'snapshot', session: opened.session, limit: 200, maxChars: 100_000 }, cwd);
+    // A Hangul snapshot counts its fields and table cells before its text, so a form's cells would use up the lower limit.
+    const entries = extension.startsWith('.hwp') ? 10_000 : 200;
+    const snapshot = await call(
+      { action: 'snapshot', session: opened.session, limit: entries, maxChars: 100_000 },
+      cwd
+    );
     return { source, path, kind: extension.slice(1), blocks: fromDocument(snapshot.document, limit) };
   } finally {
     await call({ action: 'close', session: opened.session, save: false }, cwd).catch(() => {});
@@ -114,7 +124,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     const { values, positionals } = parseArgs({ allowPositionals: true, options: { chars: { type: 'string' } } });
     if (positionals.length !== 1) {
-      throw new Error('Usage: source-extract.mjs <file.pdf|docx|xlsx|pptx|md|txt> [--chars 4000]');
+      throw new Error('Usage: source-extract.mjs <file.pdf|docx|xlsx|pptx|hwp|hwpx|md|txt> [--chars 4000]');
     }
     console.log(formatExtract(await extractSource(positionals[0], { chars: values.chars ?? DEFAULT_CHARS })));
   } catch (error) {

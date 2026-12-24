@@ -151,7 +151,7 @@
           "type": "string"
         },
         "maxItems": 8,
-        "description": "send/create: files passed as attachments (images, PDF/Office, text): conversation upload by name (e.g. [Image: source: name]), reported file id ([attachment:id]), or path inside this session's folders. Secret files refused."
+        "description": "send/create: files passed as attachments (images, PDF/Office, audio, video, text): conversation upload by name (e.g. [Image: source: name]), reported file id ([attachment:id]), or path inside this session's folders. Secret files refused."
       }
     },
     "additionalProperties": false

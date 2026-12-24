@@ -4,6 +4,7 @@ import test from 'node:test';
 import i18n from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
 import { codedErrorParams, ipcErrorEnvelope, ipcErrorFromEnvelope } from '../shared/coded-error';
+import { mediaErrorCode } from '../shared/media-error-codes';
 import { roomMemberSwitchedOffError } from '../shared/room-error-codes';
 import { SUPPORTED_UI_LANGUAGES } from '../shared/ui-language';
 
@@ -40,6 +41,24 @@ test('a send to a switched-off room member shows the refusal in the UI language'
   } finally {
     await i18n.changeLanguage('en');
   }
+});
+
+test('audio or video the core refused is worded by its code; a code not known here keeps the words of the core', () => {
+  const words = 'clip.mp4 was not sent to gpt-5: gpt-5 takes no video.';
+  for (const [code, text] of [
+    ['media-model', "This model can't take the attached audio or video."],
+    ['media-request-too-long', 'The audio or video is too long in total for this model.'],
+    ['media-codec', words],
+  ]) {
+    const refusal = Object.assign(new Error(words), { code });
+    // `contextBridge` hands the page the message alone.
+    for (const error of [refusal, overIpc(refusal), new Error(overIpc(refusal).message)]) {
+      assert.equal(mediaErrorCode(error), code);
+      assert.equal(composerSubmitErrorText(error), text);
+    }
+  }
+  assert.equal(mediaErrorCode(new Error('clip.mp4 was not sent')), undefined);
+  assert.equal(mediaErrorCode(roomMemberSwitchedOffError('Release')), undefined);
 });
 
 test('error params are whitelisted strings, and the IPC envelope drops a param no code declares', () => {

@@ -1,10 +1,12 @@
 //! Session lifecycle actions: save, close, and finalize, the gated pipeline recalculate, review, hold checks, save, validate, close
 //! (`core/office-actions-lifecycle.mjs`; each stage is in [`super::finalize`]).
 
+use std::path::Path;
 use std::time::Instant;
 
 use mixdog_fsio::WriteProof;
 use mixdog_js::js_to_lowercase;
+use mixdog_office_base::formats::document_format;
 use mixdog_office_base::values::truthy;
 use mixdog_rt::CancellationToken;
 use serde_json::{Map, Value, json};
@@ -15,10 +17,12 @@ use super::finalize::review_stage::briefed_document;
 use super::finalize::session_save::{close_session, failure, save_session};
 use super::{Host, Machine};
 use crate::batch::BatchHost;
+use crate::hwp;
 use crate::render::{RenderEngine, recalculate_for_review};
 use crate::session::SessionHandle;
 use crate::session::open::SessionCloser;
 use crate::session::registry::lock;
+use crate::session::working_copy::{assert_document_output, full_path};
 use crate::transactions::TransactionError;
 
 impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Machine<'_, P, H, C, R, B> {
@@ -32,7 +36,24 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             let session = lock(handle);
             (session.id.clone(), session.format.clone(), session.mode.as_str(), session.target.clone(), session.is_microsoft_office())
         };
-        self.note().note_write(std::path::Path::new(output));
+        if format == "hwp" {
+            let env = &self.author.env;
+            let output = assert_document_output(self.design().lane, full_path(output, env.cwd)?, &target)?;
+            let mut known = lock(handle).known_files.clone();
+            let lost = hwp::save_as(self.design().lane, self.note(), &mut known, Path::new(&target), Path::new(&output))?;
+            lock(handle).known_files = known;
+            if let Some(fields) = saved.as_object_mut() {
+                fields.insert("output".to_owned(), Value::String(output));
+                if !lost.is_empty() {
+                    fields.insert("lost".to_owned(), json!(lost));
+                }
+            }
+            return Ok(saved);
+        }
+        if document_format(output) == Ok("hwp") {
+            return Err(hwp::NO_CREATE.into());
+        }
+        self.note().note_write(Path::new(output));
         if microsoft_office {
             let request = json!({ "action": "save_copy", "session": id, "format": format, "mode": mode, "path": target, "output": output });
             let answer = self.host().call(&request, signal, Some(std::time::Duration::from_millis(120_000))).await;

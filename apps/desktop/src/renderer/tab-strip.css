@@ -483,14 +483,20 @@ html[data-mixdog-mobile-tabs] .browser-tab:not(.is-active) .browser-tab-close {
 }
 /* Tab strips (browser, terminal) sit in the left slot: the row owns the height
    and the rule, and the tab plates shrink to chip height. */
-.dock-header-row .browser-tab-toolbar {
+.dock-header-row .browser-tab-toolbar,
+[data-side-view-title] > .browser-tab-toolbar {
   flex: 0 1 auto;
   height: 100%;
   padding: 0;
   border-bottom: 0;
 }
+/* The attached terminal's tabs have the room its name leaves. */
+[data-side-view-title] > .browser-tab-toolbar {
+  flex: 1 1 0%;
+}
 /* Same 30px plate as .pane-cell .workspace-tab::before, centred in the row. */
-.dock-header-row .browser-tab::before {
+.dock-header-row .browser-tab::before,
+[data-side-view-title] .browser-tab::before {
   inset: 7px 3px;
 }
 .dock-header-menu-host {
@@ -553,19 +559,20 @@ html[data-mixdog-mobile-tabs] .browser-tab:not(.is-active) .browser-tab-close {
   height: 1px;
   background: var(--mx-border-muted);
 }
+.dock-header-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .dock-header-menu-detail {
-  margin-left: auto;
   padding-left: 12px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
 .dock-header-menu-chevron {
   flex: none;
-  margin-left: 4px;
   color: var(--mx-text-muted);
-}
-.dock-header-menu > button > span:nth-child(2):has(+ .dock-header-menu-chevron) {
-  margin-right: auto;
 }
 /* An unsaved file tab: a dot after its name, inside the select button. */
 .browser-tab-dirty {
@@ -592,7 +599,7 @@ html[data-mixdog-mobile-tabs] .browser-tab:not(.is-active) .browser-tab-close {
   display: grid;
   place-items: center;
   flex: none;
-  width: 14px;
+  width: 16px;
   color: var(--mx-text-muted);
 }
 /* A ⋯ item that wants attention (blocked network, findings): warning glyph,

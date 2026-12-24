@@ -1,6 +1,7 @@
 import { ArrowLeft } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { emptyStateHost } from '../empty-state-host';
 import { ErrorNotice } from '../ErrorNotice';
 import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
@@ -135,15 +136,19 @@ export function HarnessSystemPreview({ fetchPreview, onBack }: HarnessSystemPrev
         />
       )}
       {loading && !preview && (
-        <p className="harness-preview-status" role="status">
+        <p className="harness-preview-status mx-empty-state" ref={emptyStateHost} role="status">
           {t('Loading preview…')}
         </p>
       )}
-      {error && <ErrorNotice failed={t("Couldn't load preview.")} error={error} onRetry={() => void runPreview()} />}
+      {error && (
+        <ErrorNotice failed={t("Couldn't load preview.")} error={error} onRetry={() => void runPreview()} alone />
+      )}
       {empty && (
-        <div className="harness-preview-empty">
-          <p>{t('The assembled prompt is empty.')}</p>
-          <ActionButton onClick={onBack}>{t('Back to editing')}</ActionButton>
+        <div className="mx-empty-state" ref={emptyStateHost}>
+          <div className="harness-preview-empty">
+            <p>{t('The assembled prompt is empty.')}</p>
+            <ActionButton onClick={onBack}>{t('Back to editing')}</ActionButton>
+          </div>
         </div>
       )}
       {!empty && !error && Boolean(activeText) && (

@@ -25,8 +25,6 @@ const ENTRY = `
           onSelect: noop,
           onClose: noop,
           onCloseDiff: noop,
-          onMoveGroup: noop,
-          onMoveView: noop,
           onFocusPane: noop,
           openFileTab: noop,
           // Like the app's views, the body hides itself while inactive.

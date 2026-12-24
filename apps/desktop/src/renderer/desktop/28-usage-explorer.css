@@ -2070,19 +2070,6 @@ button.quota-chart-slot[aria-expanded="true"] {
 .dock-file-row.explorer-cut {
   opacity: var(--mx-op-dim);
 }
-/* Multi-item drag badge: rendered off-screen, used only as the drag image. */
-.explorer-drag-badge {
-  position: fixed;
-  top: -100px;
-  left: -100px;
-  padding: 2px 8px;
-  border-radius: var(--mx-radius-sm);
-  border: var(--mx-hairline) solid var(--mx-border-muted);
-  background: var(--mx-workspace-sheet);
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  white-space: nowrap;
-}
 /* The drop zone (drag-feedback.css), held over the row's fill, radius and focus ring. */
 .dock-file-row.mx-drop-zone,
 .dock-files-tree.mx-drop-zone {

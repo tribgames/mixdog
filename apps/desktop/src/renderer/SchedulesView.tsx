@@ -45,6 +45,7 @@ import './routines.css';
 import {
   AutomationAttachButton,
   AutomationAttachmentChips,
+  AutomationMediaRefusal,
   attachmentsFromRecords,
   type AutomationAttachment,
 } from './automation-attachments';
@@ -54,6 +55,7 @@ import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
 import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import {
+  AUTOMATION_FILES_BY_REFERENCE,
   captureSidebarReferencePublication,
   readSidebarReference,
   updateSidebarReference,
@@ -63,7 +65,7 @@ import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { CompactSwitch } from './settings/capability-controls';
 import { emptyStateHost } from './empty-state-host';
 
-type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'listProjects' | 'getTaskWorkspace'>>;
+type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'getSnapshot' | 'listProjects' | 'getTaskWorkspace'>>;
 
 const frequencyOptions = (): Array<{ value: Cadence; label: string }> => [
   { value: 'hourly', label: t('Hourly') },
@@ -397,6 +399,7 @@ function ScheduleEditor({
               />
             </div>
           </div>
+          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
           <div className="schedules-field">
             <span>{t('Project')}</span>
             <small>{t('Project used for each run.')}</small>
@@ -657,7 +660,7 @@ export function SchedulesPane({
     const catalogUnchanged = captureSidebarReferencePublication('channelSetup');
     const sameEditor = () => mounted.current?.api === api && currentEditorId.current === editor.id;
     setSubmittedEditorId(editor.id);
-    const result = await run('saveSchedule', [entry], {
+    const result = await run('saveSchedule', [entry, AUTOMATION_FILES_BY_REFERENCE], {
       showErrorInline: () => sameEditor() && mounted.current?.editorVisible === true,
       onSaved(value) {
         // An intervening publication may have observed a create and a delete
@@ -744,7 +747,12 @@ export function SchedulesPane({
           rows stay visible while their background refresh runs. */}
         {loading && <InitialSurface />}
         {!loading && refreshError && (
-          <ErrorNotice summary={t('Could not refresh the schedule list.')} error={refreshError} role="status" />
+          <ErrorNotice
+            summary={t('Could not refresh the schedule list.')}
+            error={refreshError}
+            role="status"
+            alone={!noBot && visible.length === 0}
+          />
         )}
         {!loading && !noBot && schedules.length > 0 && (
           <RoutineSortChips value={sort} options={scheduleSortOptions()} onChange={setSort} />

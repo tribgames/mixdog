@@ -683,7 +683,8 @@ export function useIslandSlotPresence(
     };
     const pane = slot.closest('.conversation');
     // The address the island's content is routed under: it changes only when the session panel takes the island's
-    // place or gives it back (ComposerDock), a change of place rather than content arriving or leaving.
+    // place, or a section's in it, or gives it back (ComposerDock), a change of place rather than content arriving or
+    // leaving.
     let route = sessionIdRef.current;
     const closeNow = (
       hasContent = Boolean(island.querySelector(ISLAND_CONTENT)),

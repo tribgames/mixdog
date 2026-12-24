@@ -67,7 +67,9 @@ function stage(t, sizes = {}) {
   return {
     ...page,
     render: (element) =>
-      act(async () => page.root.render(React.createElement(Profiler, { id: 'page', onRender: () => commits++ }, element))),
+      act(async () =>
+        page.root.render(React.createElement(Profiler, { id: 'page', onRender: () => commits++ }, element))
+      ),
     /** The commits `work` takes. */
     async commitsOf(work) {
       commits = 0;
@@ -111,8 +113,6 @@ function dockProps() {
     onSelect: noop,
     onClose: noop,
     onCloseDiff: noop,
-    onMoveGroup: noop,
-    onMoveView: noop,
     onFocusPane: noop,
     openFileTab: noop,
     renderView: () => React.createElement('div', null, 'panel'),
@@ -297,7 +297,7 @@ for (const [how, change] of Object.entries({
   });
 
 async function combinedViews(t) {
-  const page = stage(t, { 'workbench-side-panel-body': { height: 400 } });
+  const page = stage(t, { 'workbench-side-section': { height: 200 } });
   const { WorkbenchSidePanel } = await import('./workbench-side-view-layout.tsx');
   const { isActiveResize } = await import('./resize-gesture.ts');
   const descriptors = new Map(['projects', 'extensions', 'search'].map((id) => [id, { id, label: id, icon: Icon }]));
@@ -310,8 +310,6 @@ async function combinedViews(t) {
         activeRoot: 'projects',
         descriptors,
         onSelect: noop,
-        onMoveGroup: noop,
-        onMoveView: noop,
         renderView: (id) => React.createElement('div', null, id),
         ...props,
       })
@@ -321,11 +319,9 @@ async function combinedViews(t) {
     page,
     show,
     isActiveResize,
-    sash: page.query('.workbench-side-sash'),
+    sash: page.query('.workbench-side-panel-body .side-view-sash'),
     shares: () =>
-      [...document.querySelectorAll('.workbench-side-panel-body:not([hidden]) .workbench-side-section')].map(
-        (section) => section.style.flexBasis || section.style.getPropertyValue('--workbench-side-section-basis')
-      ),
+      [...document.querySelectorAll('.workbench-side-section:not([hidden])')].map((section) => section.style.flexBasis),
     stored: () => Object.keys(window.localStorage).filter((key) => key.includes('side-view-split')),
   };
 }
@@ -384,7 +380,7 @@ test('combined views closed or changed while their edge is dragged end the drag'
     [{ groups: [['projects', 'search', 'extensions']] }, Array(3).fill(`${100 / 3}%`)],
   ]) {
     await show();
-    const sash = page.query('.workbench-side-sash');
+    const sash = page.query('.workbench-side-panel-body .side-view-sash');
     await page.press(sash, { y: 200 });
     await page.move(sash, { y: 250 });
     await page.frame();
@@ -530,7 +526,10 @@ test('the edge of the session panel sizes what stands beside it, and nothing its
     return div(
       'pane-cell',
       div('workspace-tabs-shell'),
-      div('pane-surface-stack', div('pane-conversation-slot', div('conversation-persistent-surface', div('workspace')))),
+      div(
+        'pane-surface-stack',
+        div('pane-conversation-slot', div('conversation-persistent-surface', div('workspace')))
+      ),
       React.createElement(SessionRailCard, { leafId: 'pane-1', sessionId: 's', width, reserve: width + 8 })
     );
   }

@@ -389,13 +389,13 @@ export function SshHostSettingsDialog({
           />
         </label>
         <div className="ssh-check">
+          <span>{t('Reconnect automatically when the connection drops')}</span>
           <CompactSwitch
             label={t('Reconnect automatically when the connection drops')}
             checked={autoReconnect}
             optimistic={false}
             onChange={setAutoReconnect}
           />
-          <span>{t('Reconnect automatically when the connection drops')}</span>
         </div>
         <label className="conn-field">
           <span>{t('Keep the server’s work after the connection drops (minutes)')}</span>

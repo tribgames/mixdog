@@ -300,6 +300,9 @@ fn an_image_path_is_read_from_the_folder_it_is_relative_to() {
     assert_eq!(read("missing.png"), Ok(None));
     assert_eq!(read("folder.png"), Ok(None));
     assert_eq!(read("notes.txt"), Ok(None));
+    // A path of its own that leads to no image says why; a word that only ends as a name stays text.
+    assert!(read("./missing.png").unwrap_err().ends_with("missing.png does not exist"));
+    assert!(read("./folder.png").unwrap_err().ends_with("folder.png is not a file"));
     let quoted = format!("\"{full}\"");
     assert_eq!(read(&quoted).unwrap().unwrap().content, "RESIZED");
 }

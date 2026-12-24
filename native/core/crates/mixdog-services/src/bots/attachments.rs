@@ -1,26 +1,42 @@
 //! Stored automation attachments (schedule and webhook rows) as prompt content
-//! (automation-attachments.mjs). Each is `{kind: image|text|pdf|office, name, mimeType, data}`;
-//! image/pdf/office data is base64, text data is plain text. Text files inline into the
-//! prompt body; images and PDFs become the content parts the desktop composer submits.
+//! (automation-attachments.mjs). Each is `{kind: image|text|pdf|office|audio|video, name, mimeType, data}`;
+//! text data is plain text, any other is base64. Text files inline into the prompt body; the
+//! others become the content parts the desktop composer submits.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use mixdog_protocol::media::identify_media;
+use mixdog_rt::LaneToken;
 use serde_json::{Value, json};
 
-const KINDS: [&str; 4] = ["image", "text", "pdf", "office"];
+use crate::lane::on_lane;
+
+const KINDS: [&str; 6] = ["image", "text", "pdf", "office", "audio", "video"];
 pub const MAX_ATTACHMENTS: usize = 8;
-/// Base64 total across image/pdf/office items (the composer's combined file limit).
+/// Base64 total across the items that are not text (the composer's combined file limit).
 const MAX_BINARY_TOTAL: usize = 28_000_000;
 const MAX_TEXT_TOTAL: usize = 200_000;
 
-/// Validates and strips an attachments value to the persisted shape; None when nothing valid.
+/// Validates and strips an attachments value to the persisted shape; `None` when it holds none, `Err` with the reason when
+/// one of them cannot be kept.
 pub fn normalize_attachments(value: &Value) -> Result<Option<Value>, String> {
     let Some(list) = value.as_array() else { return Ok(None) };
     let (mut out, mut binary, mut text) = (Vec::new(), 0usize, 0usize);
-    for entry in list.iter().take(MAX_ATTACHMENTS) {
-        let kind = entry["kind"].as_str().unwrap_or_default();
-        let kind = mixdog_js::js_trim(kind);
+    if list.len() > MAX_ATTACHMENTS {
+        return Err(format!("at most {MAX_ATTACHMENTS} attachments can be kept, {} were given", list.len()));
+    }
+    for entry in list {
+        let kind = mixdog_js::js_trim(entry["kind"].as_str().unwrap_or_default());
         let data = entry["data"].as_str().unwrap_or_default();
-        if !KINDS.contains(&kind) || data.is_empty() {
-            continue;
+        let mut name: String = mixdog_js::slice_utf16(entry["name"].as_str().unwrap_or_default(), 200);
+        if name.is_empty() {
+            name = format!("attachment-{}", out.len() + 1);
+        }
+        if !KINDS.contains(&kind) {
+            return Err(format!("attachment \"{name}\": kind \"{kind}\" is not one of {}", KINDS.join(", ")));
+        }
+        if data.is_empty() {
+            return Err(format!("attachment \"{name}\" is empty"));
         }
         // JS string length counts UTF-16 units.
         let size = data.encode_utf16().count();
@@ -32,7 +48,7 @@ pub fn normalize_attachments(value: &Value) -> Result<Option<Value>, String> {
         } else {
             binary += size;
             if binary > MAX_BINARY_TOTAL {
-                return Err("image/PDF/Office attachments are too large together (28 MB max)".into());
+                return Err("image, PDF, Office, audio and video attachments are too large together (28 MB max)".into());
             }
         }
         let default_mime = match kind {
@@ -41,16 +57,23 @@ pub fn normalize_attachments(value: &Value) -> Result<Option<Value>, String> {
             "office" => "application/octet-stream",
             _ => "text/plain",
         };
-        let name: String = mixdog_js::slice_utf16(entry["name"].as_str().unwrap_or_default(), 200);
-        let mime = entry["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or(default_mime);
-        out.push(json!({
-            "kind": kind,
-            "name": if name.is_empty() { format!("attachment-{}", out.len() + 1) } else { name },
-            "mimeType": mime,
-            "data": data,
-        }));
+        let given = entry["mimeType"].as_str().filter(|m| !m.is_empty());
+        let (kind, mime) = if matches!(kind, "audio" | "video") {
+            let format = STANDARD.decode(data).ok().and_then(|bytes| identify_media(given.unwrap_or_default(), &name, &bytes));
+            let format = format.ok_or_else(|| format!("attachment \"{name}\" is not an audio or video file of a known format"))?;
+            (format.kind.name(), format.mime)
+        } else {
+            (kind, given.unwrap_or(default_mime))
+        };
+        out.push(json!({ "kind": kind, "name": name, "mimeType": mime, "data": data }));
     }
     Ok((!out.is_empty()).then(|| Value::Array(out)))
+}
+
+/// [`normalize_attachments`] on `lane`: a save can hold megabytes of base64 to decode.
+pub async fn normalize_on_lane<L: LaneToken>(lane: L, value: Option<&Value>) -> Result<Option<Value>, String> {
+    let Some(value) = value.filter(|value| value.is_array()).cloned() else { return Ok(None) };
+    on_lane(lane, move || normalize_attachments(&value)).await.map_err(|error| error.to_string())?
 }
 
 fn entries(attachments: &Value) -> &[Value] {
@@ -61,7 +84,7 @@ fn data_of(entry: &Value) -> &str {
     entry["data"].as_str().unwrap_or_default()
 }
 
-/// The content parts of the binary attachments (images and PDFs/Office files).
+/// The content parts of the binary attachments (images, and PDF, Office, audio and video files).
 pub fn binary_parts(attachments: &Value) -> Vec<Value> {
     entries(attachments)
         .iter()
@@ -72,7 +95,7 @@ pub fn binary_parts(attachments: &Value) -> Vec<Value> {
                 "data": data_of(e),
                 "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or("image/png"),
             })),
-            Some(kind @ ("pdf" | "office")) => Some(json!({
+            Some(kind @ ("pdf" | "office" | "audio" | "video")) => Some(json!({
                 "type": "file",
                 "data": data_of(e),
                 "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or(
@@ -113,20 +136,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_drops_invalid_entries_and_names_the_rest() {
-        let value = json!([
-            {"kind": "text", "data": "hello"},
-            {"kind": "video", "data": "x"},
-            {"kind": "image", "data": ""},
-            {"kind": "pdf", "name": "n.pdf", "data": "QUJD"},
-            "junk"
-        ]);
+    fn the_valid_entries_are_kept_and_named() {
+        let value = json!([{"kind": "text", "data": "hello"}, {"kind": "pdf", "name": "n.pdf", "data": "QUJD"}]);
         let out = normalize_attachments(&value).unwrap().unwrap();
         assert_eq!(out[0], json!({"kind":"text","name":"attachment-1","mimeType":"text/plain","data":"hello"}));
         assert_eq!(out[1], json!({"kind":"pdf","name":"n.pdf","mimeType":"application/pdf","data":"QUJD"}));
         assert_eq!(out.as_array().unwrap().len(), 2);
         assert_eq!(normalize_attachments(&json!([])).unwrap(), None);
         assert_eq!(normalize_attachments(&json!("x")).unwrap(), None);
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_kept_refuses_the_save_with_its_reason() {
+        let refused = |entry: Value| normalize_attachments(&json!([entry])).unwrap_err();
+        assert_eq!(
+            refused(json!({"kind": "archive", "name": "a.zip", "data": "UEs="})),
+            "attachment \"a.zip\": kind \"archive\" is not one of image, text, pdf, office, audio, video"
+        );
+        assert_eq!(refused(json!({"kind": "image", "data": ""})), "attachment \"attachment-1\" is empty");
+        assert_eq!(refused(json!("junk")), "attachment \"attachment-1\": kind \"\" is not one of image, text, pdf, office, audio, video");
+        assert_eq!(
+            refused(json!({"kind": "audio", "name": "a.mp3", "data": "aGVsbG8="})),
+            "attachment \"a.mp3\" is not an audio or video file of a known format"
+        );
+        let nine = Value::Array(vec![json!({"kind": "text", "data": "x"}); 9]);
+        assert_eq!(normalize_attachments(&nine).unwrap_err(), "at most 8 attachments can be kept, 9 were given");
+    }
+
+    #[test]
+    fn audio_and_video_are_kept_under_the_type_their_bytes_show_and_ride_as_files() {
+        let data = STANDARD.encode([&b"RIFF"[..], &4_u32.to_le_bytes(), b"WAVE"].concat());
+        let kept = normalize_attachments(&json!([{"kind": "video", "name": "memo.wav", "mimeType": "audio/x-wav", "data": data}])).unwrap().unwrap();
+        assert_eq!(kept[0], json!({"kind": "audio", "name": "memo.wav", "mimeType": "audio/wav", "data": data}));
+        assert_eq!(binary_parts(&kept), [json!({"type": "file", "data": data, "mimeType": "audio/wav", "filename": "memo.wav"})]);
+    }
+
+    #[tokio::test]
+    async fn a_save_decodes_its_attachments_on_the_lane() {
+        let lane = mixdog_rt::testing::tokens().interactive_io;
+        let given = json!([{"kind": "text", "data": "hello"}]);
+        assert_eq!(normalize_on_lane(lane, Some(&given)).await, normalize_attachments(&given));
+        let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
+        assert!(normalize_on_lane(lane, Some(&given)).await.is_err());
+        assert_eq!(normalize_on_lane(lane, None).await, Ok(None), "nothing to decode");
     }
 
     #[test]

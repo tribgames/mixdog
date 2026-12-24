@@ -410,7 +410,7 @@ async function mountRail(t, { stored = {}, railHeight = 2000, api = usageApi } =
     onOpenSettings() {},
     usageApi: api,
     navigationItems: [],
-    activeNavigationId: null,
+    activeNavigationIds: [],
     onSelectNavigation() {},
   };
   await act(async () => root.render(React.createElement(ActivityRail, props)));
@@ -836,7 +836,7 @@ test('acp-antigravity loads multi-account roster in SidebarUsage (collapsed, exp
         onOpenSettings() {},
         usageApi: acpApi,
         navigationItems: [],
-        activeNavigationId: null,
+        activeNavigationIds: [],
         onSelectNavigation() {},
       })
     )

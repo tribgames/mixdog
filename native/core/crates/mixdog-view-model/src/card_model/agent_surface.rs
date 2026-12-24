@@ -79,10 +79,9 @@ fn agent_name_from_result(result_text: &str) -> String {
     AGENT_LINE.captures(&leading_result_block(result_text)).and_then(|line| line.get(1).map(titleize_agent_name)).unwrap_or_default()
 }
 
-/// The agent identity a card shows: the call's own fields, else the result envelope when the call only carried a tag or task id.
-fn agent_display_name(args: &Value, result_text: &str) -> String {
-    let own = titleize_agent_name(&picked_text(args, &["agent", "subagent_type", "name"]));
-    if own.is_empty() { agent_name_from_result(result_text) } else { own }
+/// The agent the call's own fields name.
+fn agent_display_name(args: &Value) -> String {
+    titleize_agent_name(&picked_text(args, &["agent", "subagent_type", "name"]))
 }
 
 fn agent_model_label(args: &Value) -> String {
@@ -112,8 +111,8 @@ pub fn agent_response_title(args: &Value, count: f64, result_text: &str) -> Stri
     if total > 1.0 {
         return format!("Responses {} agents", number_to_string(total));
     }
-    let name = agent_display_name(args, result_text);
-    let name = if name.is_empty() { "Agent".to_owned() } else { name };
+    let name = [agent_display_name(args), agent_name_from_result(result_text)].into_iter().find(|name| !name.is_empty());
+    let name = name.unwrap_or_else(|| "Agent".to_owned());
     // The agent and model identify the responder; the response summary itself is hidden in the collapsed card.
     with_model_and_tag(&join_action_agent("Response", &name), args)
 }
@@ -127,9 +126,10 @@ pub fn is_agent_response_result(args: &Value, result_text: &str) -> bool {
     parse_task_notification(js_trim(result_text)).is_some()
 }
 
-/// `agentActionTitle`: the fixed action verb with the agent, model and tag; empty for an action without a verb.
+/// `agentActionTitle`: the fixed action verb with the agent, model and tag; empty for an action without a verb. An agent only
+/// the result names stands after the title the call ran under.
 pub fn agent_action_title(args: &Value, result_text: &str) -> String {
-    let name = agent_display_name(args, result_text);
+    let name = agent_display_name(args);
     // The runtime treats an omitted action/type as "spawn".
     let picked = picked_text(args, &["action", "type"]);
     let action = js_to_lowercase(if picked.is_empty() { "spawn" } else { &picked });
@@ -146,7 +146,9 @@ pub fn agent_action_title(args: &Value, result_text: &str) -> String {
         "status" => "Status",
         _ => return String::new(),
     };
-    with_model_and_tag(&join_action_agent(verb, &name), args)
+    let title = with_model_and_tag(&join_action_agent(verb, &name), args);
+    let late = if name.is_empty() { agent_name_from_result(result_text) } else { String::new() };
+    if late.is_empty() { title } else { format!("{title} \u{b7} {late}") }
 }
 
 /// `agentActionSummary`: the parenthesized summary without what the header already says.
@@ -155,7 +157,7 @@ pub fn agent_action_summary(args: &Value, summary: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let name = agent_display_name(args, "");
+    let name = agent_display_name(args);
     if !name.is_empty() && text == name {
         return String::new();
     }
@@ -282,6 +284,10 @@ mod tests {
         assert_eq!(agent_action_title(&json!({ "action": "list" }), ""), "Agent status");
         assert_eq!(agent_action_title(&json!({ "action": "weird" }), ""), "");
         assert_eq!(agent_action_title(&json!({}), ""), "Spawn");
+        let envelope = "agent task: t\nstatus: completed\nagent: reviewer\n\n### finding";
+        assert_eq!(agent_action_title(&json!({ "type": "read", "tag": "w" }), envelope), "Read (w) \u{b7} Reviewer");
+        assert_eq!(agent_action_title(&json!({ "type": "status" }), envelope), "Status \u{b7} Reviewer");
+        assert_eq!(agent_action_title(&json!({ "type": "read", "agent": "worker", "tag": "w" }), envelope), "Read Worker (w)");
         assert_eq!(agent_response_title(&args, 1.0, ""), "Response Worker (t1)");
         assert_eq!(agent_response_title(&args, 3.0, ""), "Responses 3 agents");
         assert_eq!(agent_response_title(&json!({}), 1.0, "agent: reviewer\nstatus: done"), "Response Reviewer");

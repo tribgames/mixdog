@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { DesktopUpdaterState, SessionSnapshot } from '../../shared/contract';
 
 import { isSshConnectionWindow } from '../desktop-connection';
-import type { CapabilityApi, CapabilityCategory } from './capability-data';
+import type { CapabilityApi } from './capability-data';
 
 // The updater is this PC's: a server window neither reads nor checks it.
 const serverWindow = isSshConnectionWindow();
@@ -63,26 +63,4 @@ export function useSettingsFeeds(api: CapabilityApi, active: boolean) {
     };
   }, [api, hasOpened, publishUpdaterState]);
   return { liveSnapshot, updaterState, publishUpdaterState };
-}
-
-/** Each panel's last drawn height: a panel that has to show its cold-open
- *  placeholder again holds that height instead of a default. */
-const drawnPanelHeights = new Map<CapabilityCategory, number>();
-
-export function useDrawnPanelHeight(category: CapabilityCategory) {
-  const contentRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const content = contentRef.current;
-    if (!content || typeof ResizeObserver === 'undefined') return undefined;
-    const note = () => {
-      // A placeholder's or a hidden panel's height is not the page's.
-      if (content.offsetHeight > 0 && !content.querySelector('.settings-panel-placeholder')) {
-        drawnPanelHeights.set(category, content.offsetHeight);
-      }
-    };
-    const observer = new ResizeObserver(note);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [category]);
-  return { contentRef, reservedHeight: drawnPanelHeights.get(category) };
 }

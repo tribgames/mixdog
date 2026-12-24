@@ -616,8 +616,9 @@
 }
 .task-drop-overlay {
   inset: 6px;
-  border-color: var(--mx-focus);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-focus) 35%, transparent);
+  border-color: var(--mx-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-accent) 35%, transparent);
+  color: var(--mx-text-accent);
 }
 
 .slash-palette {
@@ -1070,10 +1071,6 @@
 .doctor-surface-counts > [data-level="notChecked"],
 .doctor-surface-counts > [data-level="notApplicable"] {
   color: var(--mx-text-muted);
-}
-.doctor-surface-note:not(.mx-empty-state) {
-  margin: 0;
-  padding: 18px 20px;
 }
 .doctor-surface-note {
   color: var(--mx-text-muted);

@@ -169,6 +169,39 @@ pub struct RunCarry {
     /// after a restart.
     pub guard_events: Vec<serde_json::Value>,
     pub guard_event_total: u64,
+    /// What the session was told its model is not given.
+    pub told: ToldNotices,
+}
+
+/// The notices of what a model is not given (`toldNotices` of the session record), each shown once and not on every turn that
+/// sends the same history.
+#[derive(Clone, Default, Debug)]
+pub struct ToldNotices(std::sync::Arc<std::sync::Mutex<Told>>);
+
+#[derive(Default, Debug)]
+struct Told {
+    keys: std::collections::BTreeSet<String>,
+    changed: bool,
+}
+
+impl ToldNotices {
+    fn told(&self) -> std::sync::MutexGuard<'_, Told> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether any of `keys` is told for the first time; all of them are told from here on.
+    pub(crate) fn first(&self, keys: impl IntoIterator<Item = String>) -> bool {
+        let mut told = self.told();
+        let fresh = keys.into_iter().map(|key| told.keys.insert(key)).fold(false, |any, new| any | new);
+        told.changed |= fresh;
+        fresh
+    }
+
+    fn from_saved(saved: &serde_json::Map<String, serde_json::Value>) -> Self {
+        let keys = saved.get("toldNotices").and_then(serde_json::Value::as_array).into_iter().flatten();
+        let keys = keys.filter_map(|key| key.as_str().map(str::to_owned)).collect();
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Told { keys, changed: false })))
+    }
 }
 
 /// The cache diagnostic's measured observation is separate from request timing and from the
@@ -214,6 +247,7 @@ impl RunCarry {
             cache: CacheReadings::from_saved(saved),
             guard_events: Vec::new(),
             guard_event_total: saved.get("providerPrefixEventTotal").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            told: ToldNotices::from_saved(saved),
         }
     }
 
@@ -238,6 +272,10 @@ impl RunCarry {
         if !self.guard_events.is_empty() {
             saved.insert("providerPrefixEvents".into(), serde_json::Value::Array(self.guard_events.clone()));
             saved.insert("providerPrefixEventTotal".into(), serde_json::json!(self.guard_event_total));
+        }
+        let told = self.told.told();
+        if told.changed {
+            saved.insert("toldNotices".into(), serde_json::json!(told.keys));
         }
         saved
     }

@@ -27,15 +27,14 @@ export function titleizeAgentName(value) {
 }
 
 // The agent a status/read envelope names on its `agent:` line.
-function agentNameFromResult(resultText) {
+export function agentNameFromResult(resultText) {
   const line = /^agent:\s*(\S.*)$/im.exec(leadingResultBlock(resultText));
   return line ? titleizeAgentName(line[1]) : '';
 }
 
-// The agent identity a card shows: the call's own fields, else the result
-// envelope when the call only carried a tag/task id.
-function agentDisplayName(args, resultText = '') {
-  return titleizeAgentName(args?.agent || args?.subagent_type || args?.name || '') || agentNameFromResult(resultText);
+// The agent the call's own fields name.
+function agentDisplayName(args) {
+  return titleizeAgentName(args?.agent || args?.subagent_type || args?.name || '');
 }
 
 function agentModelLabel(args) {
@@ -69,7 +68,7 @@ function joinActionAgent(action, agent) {
 export function agentResponseTitle(args, count = 1, resultText = '') {
   const total = Math.max(1, Number(count) || 1);
   if (total > 1) return `Responses ${total} agents`;
-  const name = agentDisplayName(args, resultText) || 'Agent';
+  const name = agentDisplayName(args) || agentNameFromResult(resultText) || 'Agent';
   return withModelAndTag(joinActionAgent('Response', name), args);
 }
 
@@ -90,8 +89,9 @@ export function isAgentResponseResult(args, resultText) {
   return Boolean(parseTaskNotification(String(resultText || '').trim()));
 }
 
+// An agent only the result names stands after the title the call ran under.
 export function agentActionTitle(args, resultText = '') {
-  const name = agentDisplayName(args, resultText);
+  const name = agentDisplayName(args);
   // Runtime treats an omitted action/type on spawn payloads as "spawn",
   // so mirror that contract here instead of falling through to the generic
   // "Called agent" status copy.
@@ -101,7 +101,10 @@ export function agentActionTitle(args, resultText = '') {
   // "Agent" fallback for the agent: when the agent is unknown render the action
   // word alone ("Spawn") instead of "Spawn Agent".
   const verb = AGENT_ACTION_VERBS.get(action);
-  return verb ? withModelAndTag(joinActionAgent(verb, name), args) : '';
+  if (!verb) return '';
+  const title = withModelAndTag(joinActionAgent(verb, name), args);
+  const late = name ? '' : agentNameFromResult(resultText);
+  return late ? `${title} · ${late}` : title;
 }
 
 export function agentActionSummary(args, summary) {

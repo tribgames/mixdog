@@ -9,11 +9,12 @@ import {
 import { AttachmentCard, composerCardMeta } from './attachment-card';
 import {
   extractFileMarkers,
-  fileChipKind,
   sentAttachmentIdentity,
+  sentFileMimeType,
   sentFileSource,
   sentPastedTextSource,
   type StoredAttachment,
+  storedFileKind,
 } from './attachment-menu';
 import { openAttachmentSource, useAttachmentContextMenu } from './attachment-context-menu';
 import { MarkdownOpenFileContext, MarkdownSessionContext } from './MarkdownLink';
@@ -740,15 +741,15 @@ export function SentAttachments({
         );
       })}
       {fileChips.map((chip, index) => {
-        const kind = fileChipKind(chip);
-        const stored = sentFileSource(chip, item.id);
-        const hostFile = hostFileOf(records.files[index]);
+        const record = records.files[index];
+        const stored = sentFileSource(chip, item.id, record);
+        const hostFile = hostFileOf(record);
         let meta = '';
         let content: string | undefined;
         if (stored.kind === 'text-file' && stored.text !== undefined) {
           content = stored.text;
           meta = composerCardMeta({ kind: 'text', data: stored.text });
-        } else if ((stored.kind === 'pdf' || stored.kind === 'office') && stored.dataUrl) {
+        } else if ((stored.kind === 'pdf' || stored.kind === 'office' || stored.kind === 'media') && stored.dataUrl) {
           content = stored.dataUrl.split(',')[1] || '';
           meta = composerCardMeta({ kind: stored.kind, data: content });
         }
@@ -756,12 +757,13 @@ export function SentAttachments({
           <AttachmentCard
             // biome-ignore lint/suspicious/noArrayIndexKey: chips are parsed from a sent message and never reorder.
             key={`file-${index}`}
-            kind={kind === 'text-file' ? 'text' : kind}
+            kind={stored.kind === 'text-file' ? 'text' : stored.kind}
             name={chip.name}
+            mimeType={sentFileMimeType(chip, item.id, record)}
             content={content}
             contentId={content ? sentAttachmentIdentity(item.id, chip.token) || undefined : undefined}
             meta={meta}
-            menu={menuProps(() => ({ ...sentFileSource(chip, item.id), stored: hostFile }))}
+            menu={menuProps(() => ({ ...sentFileSource(chip, item.id, record), stored: hostFile }))}
           />
         );
       })}
@@ -795,15 +797,14 @@ export function ReturnedAttachments({ records }: { records: TranscriptItem['atta
             />
           );
         }
-        let kind: 'text-file' | 'pdf' | 'office' = 'office';
-        if (record.kind === 'text') kind = 'text-file';
-        else if (record.mimeType === 'application/pdf') kind = 'pdf';
+        const kind = storedFileKind(record);
         const source = { kind, name: record.name, stored: storedAttachmentRef(session, record.id) } as const;
         return (
           <AttachmentCard
             key={key}
             kind={kind === 'text-file' ? 'text' : kind}
             name={record.name}
+            mimeType={record.mimeType}
             menu={menuProps(source)}
             onOpen={() => openAttachmentSource(source, openFile)}
           />

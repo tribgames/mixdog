@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { NATIVE_IMAGE_EVENT, nativeAppInfo, type NativeImageEvent } from '../shared/native-app';
 
-/** The file of an image the phone shell handed over. */
+/** The file of an image, sound or video the phone shell handed over. */
 export function nativeImageFile(detail: NativeImageEvent): File {
   const bytes = Uint8Array.from(atob(detail.data), (char) => char.charCodeAt(0));
   return new File([bytes], detail.name, { type: detail.type });
 }
 
-/** The shown conversation's composer attaches the images the phone shell hands over (the keyboard's clipboard image,
+/** The shown conversation's composer attaches the files the phone shell hands over (the keyboard's clipboard image,
  *  a drop, the clipboard's on request). */
 export function useNativeImagePaste(active: boolean, attach: (files: File[]) => unknown): void {
   useEffect(() => {

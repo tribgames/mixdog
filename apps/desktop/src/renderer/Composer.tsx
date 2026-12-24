@@ -27,6 +27,7 @@ import { touchPrimaryPointer } from './surface-input-focus';
 import { useSuggestionSwipe } from './composer-suggestion-swipe';
 
 import { ATTACHMENT_ACCEPT, COMPOSER_PLACEHOLDERS, attachmentUnread } from './composer-support';
+import { useComposerMediaRefusal } from './composer-media-model';
 import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import type { RouteSessionChoice } from './route-editor-panes';
@@ -106,6 +107,7 @@ import {
   draftAskingMore,
   roomAskCandidates,
   roomAskTargets,
+  roomRecipients,
   useComposerRoomMembers,
 } from './composer-room-ask';
 import { useComposerRoomTags } from './use-composer-room-tags';
@@ -186,7 +188,8 @@ export type ComposerProps = {
   usageReadout?: ReactNode;
   /** Before the first message: the Project / Workflow / Delegation / Branch
    *  pickers. On a desktop they take the line under the card; a phone shows
-   *  them in a line of their own above it. */
+   *  them in a line of their own above it. Beside a session panel with its Info
+   *  section hidden: the session's branch. */
   contextBar?: ReactNode;
   /** Messages sent while the turn runs that the model has not read yet. */
   steerItems?: PendingPromptItem[];
@@ -540,6 +543,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     submit,
   });
   const taggedRef = tags.taggedRef;
+  const mediaBlock = useComposerMediaRefusal({
+    attachments,
+    provider,
+    model,
+    recipients: roomRecipients(tags.members, askTargets, roomMembers),
+    showNotice: showComposerNotice,
+    clearNotice,
+  });
+  const mediaRefusal = mediaBlock.refusal;
   // A composer that goes away inside the app run (pane closed or rebuilt)
   // parks its draft as a tab switch does (in a history walk, the draft the walk
   // started from), and a fresh one opens with what its identity parked.
@@ -817,6 +829,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     sessionId,
     plainText: agentMode,
     modelMissing: !(provider && model),
+    mediaBlock,
   });
   useComposerSteerHandoff({
     held,
@@ -894,12 +907,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // sendable text/attachment. A boolean, so typing re-renders the disc only
   // when it flips.
   const sendable = feedbackPending || hasSendablePromptContent({ text: draft, attachments });
+  const slashDraft = submitsAsSlashCommand(draft.trim(), agentMode);
+  const sendsNow = sendable && !sendBlocked && (!mediaRefusal || slashDraft);
   // A live take turns the send disc into "finish and send".
   const voiceSend = dictation.dictationState === 'recording';
   const wayOffered = sendWayOffered({
     turnBusy,
     turnRunning: steer?.canSendNow === true,
-    sendable: sendable && !sendBlocked,
+    sendable: sendsNow,
     stopOnly,
     voiceSend,
     room: Boolean(roomMembers),
@@ -1293,9 +1308,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           dictation={dictation}
           stopOnly={stopOnly}
           voiceSend={voiceSend}
-          sendable={sendable && !sendBlocked}
+          sendable={sendsNow}
           laterOffered={wayOffered}
-          menuOffered={!submitsAsSlashCommand(draft.trim(), agentMode)}
+          menuOffered={!slashDraft}
           onSendLater={() => void send('', 'form-submit', undefined, 'later')}
           onStop={() => void stop()}
           sessionId={sessionId}
@@ -1312,9 +1327,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           card={card}
         />
       )}
-      {!agentMode && (
+      {(!agentMode || mediaRefusal) && (
         <ComposerTray scope={identityScope}>
-          {offSkills.length > 0 && (
+          {mediaRefusal && (
+            <p className="composer-skill-status" role="status">
+              {mediaRefusal}
+            </p>
+          )}
+          {!agentMode && offSkills.length > 0 && (
             <p className="composer-skill-status" role="status">
               {t('{{name}} skill is off, so it is sent as plain text. Turn it on in Settings → Skills.', {
                 name: offSkills.join(', '),

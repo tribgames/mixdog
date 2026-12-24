@@ -27,6 +27,8 @@ use super::profile::{CompatProfile, ToolChoiceSupport};
 use super::schema::{Rule, SchemaMemo, report_exclusion};
 use crate::providers::google::tool_accept::gemini_accepted_tools;
 use crate::providers::google::traits::is_gemini_family_model;
+use crate::providers::media_part::MediaRoute;
+use mixdog_core_api::domain::media_input::MediaWire;
 
 /// Whether a request's model replays its reasoning (a custom provider's model row and the turn's effort).
 #[derive(Clone)]
@@ -93,6 +95,7 @@ pub struct CompatChatCodec {
     schemas: Arc<SchemaMemo>,
     cache_control: bool,
     auto_cache_control: bool,
+    media: bool,
 }
 impl CompatChatCodec {
     pub fn new(profile: CompatProfile, config: CompatConfig) -> Self {
@@ -102,6 +105,7 @@ impl CompatChatCodec {
             provider: ProviderId::from(profile.id),
             cache_control: openrouter,
             auto_cache_control: openrouter,
+            media: true,
             profile,
             config,
         }
@@ -110,6 +114,12 @@ impl CompatChatCodec {
     pub fn with_cache_control(mut self, enabled: Option<bool>) -> Self {
         self.cache_control = enabled.unwrap_or(self.cache_control);
         self.auto_cache_control = self.cache_control && self.profile.id == "openrouter";
+        self
+    }
+
+    /// For an adapter whose endpoint takes no audio and no video, whatever its base URL reads as.
+    pub fn without_media(mut self) -> Self {
+        self.media = false;
         self
     }
 
@@ -209,12 +219,16 @@ impl WireCodec for CompatChatCodec {
     fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         mixdog_image_egress::route::WireBranch::CompatChat
     }
+    fn media_wire(&self, _: &ModelRequest) -> MediaWire {
+        if self.media { MediaWire::chat(self.base_url()) } else { MediaWire::None }
+    }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         let info = self.config.models.get(&request.model);
         let tools = self.accepted_tools_for_model(&request.model, request, true);
         let cache = encode::CacheControl { forward: self.cache_control, auto: self.auto_cache_control };
-        let body = encode::build_body(&self.request_profile(request), &self.provider, request, info.as_deref(), &tools, cache)?;
+        let media = MediaRoute::of(self.media_wire(request), request);
+        let body = encode::build_body(&self.request_profile(request), &self.provider, request, info.as_deref(), &tools, cache, &media)?;
         Ok(WireRequest {
             transport: TransportKind::Http1,
             method: "POST".into(),

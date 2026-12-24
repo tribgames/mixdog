@@ -192,7 +192,7 @@ test('an agent reports while a reply streams, then its calls run and join one li
       .slice(-4)
       .map((row) => (row.querySelector('.tool-activity-title') ?? row).textContent)
   );
-  assert.match(order[0], /^Agent responses/, `the reports stand on one line above the text: ${order.join(' | ')}`);
+  assert.match(order[0], /^Agent response\b/, `the reports stand on one line above the text: ${order.join(' | ')}`);
   assert.match(order[1], /^I keep that one line and try a few places for it\./);
 });
 
@@ -602,3 +602,112 @@ for (const [name, sequence, spacings = SPACINGS] of [
       assertNoneDown(rest, frames, `${spacing} frames apart`);
     }
   });
+
+/** A running turn that said `A-x1` and runs `npm test`, open under it, which has printed five lines; `beside`: another command
+ *  runs with it. */
+const commandRuns = (beside) => `(rig) => {
+  const { core } = rig;
+  localStorage.setItem('mixdog.desktop.tool-activity-expansion.v1', 'commands');
+  window.dispatchEvent(new CustomEvent('mixdog:tool-activity-expansion'));
+  core.prompt('A');
+  core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'tool-use' } });
+  core.stream('A', 'I run the tests.', undefined, 'A-x1');
+  core.settleText('A');
+  const calls = ${beside} ? ['c1', 'c2'] : ['c1'];
+  for (const call of calls) core.started('A', call, { name: 'shell', input: { command: 'npm test' } });
+  core.step('A', ['A-x1', ...calls], () => ({ command: 'npm test' }));
+  core.runtime('A', { progressHint: { outputTail: 'one\\ntwo\\nthree\\nfour\\nfive\\n' } });
+}`;
+/** The core takes a command's output away as it ends, and tells its result some frames later. */
+const outputGoes = (rig) => rig.core.runtime('A', { progressHint: null });
+const answered = (rig) =>
+  rig.core.answered('A', 'c1', { output: Array.from({ length: 12 }, (_, at) => `line ${at + 1}`).join('\n') });
+const liveTails = (p) =>
+  p.run(() => [...document.querySelectorAll('[data-live-tail="true"]')].map((tail) => tail.textContent));
+
+for (const beside of [false, true])
+  test(`a command${beside ? ' run beside another' : ''} ends: its output goes from the core before its result comes, and no row moves until then, nor down after`, async (t) => {
+    const { p, rest } = await ready(t, commandRuns(beside), takenIdle, ['go on']);
+    assert.equal((await liveTails(p)).length, 1, 'its last lines are shown');
+    const frames = paneFrames(await p.frames(outputGoes, { count: 50, at: { 8: answered } }));
+    for (const [at, view] of frames.slice(0, 7).entries())
+      assert.deepEqual(view.offsets, rest.offsets, `frame ${at + 1}: nothing moved for the output gone`);
+    assertNeverDown(rest, frames, 'the result');
+    assert.deepEqual(await liveTails(p), [], 'its result stands for it, and no other call has it');
+  });
+
+/** What a reply that says little is as it ends: `tools` ran before it, and its end line is a phrase; or none, and it is the
+ *  time alone. */
+for (const tools of [1, 0])
+  test(`a turn ends while its short reply ${tools ? 'after tools' : 'alone'} is still easing in: its end line takes the band's room, and no row comes down`, async (t) => {
+    const p = await openSwitchPage(browser, { virtualTime: true });
+    t.after(async () => {
+      const { errors } = p;
+      await p.close();
+      assert.deepEqual(errors, []);
+    });
+    for (const spacing of [1, 2, 3, 4, 6, 8]) {
+      const id = `S${spacing}`;
+      await p.act((session) => {
+        window.rig.core.seed(session, 10, { tools: 1 });
+        window.rig.ws.open(window.rig.ws.session(session));
+      }, id);
+      const [rest] = await p.act(
+        (session, ran) => {
+          const { core } = window.rig;
+          core.prompt(session, { id: `sent-${session}`, text: 'Go on', at: Date.now() });
+          core.runtime(session, { spinner: { active: true, startedAt: Date.now(), mode: 'requesting' } });
+          if (ran) core.tool(session, `${session}-c1`);
+        },
+        id,
+        tools
+      );
+      const says = new Function(`window.rig.core.stream('${id}', 'Done.')`);
+      const ends = new Function(`window.rig.core.reply('${id}'); window.rig.core.end('${id}', { at: Date.now() });`);
+      const frames = paneFrames(await p.frames(says, { count: 40, at: { [1 + spacing]: ends } }));
+      assertNoneDown(rest, frames, `${spacing} frames after it began`);
+    }
+  });
+
+for (const [what, before, sequence] of [
+  ['a command ends', commandRuns(false), { act: outputGoes, at: { 8: answered } }],
+  [
+    'a turn ends while its short reply eases in',
+    (rig) => {
+      rig.core.prompt('A');
+      rig.core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'requesting' } });
+      rig.core.tool('A', 'A-c1');
+    },
+    {
+      act: (rig) => rig.core.stream('A', 'Done.'),
+      at: {
+        4: ({ core }) => {
+          core.reply('A');
+          core.end('A');
+        },
+      },
+    },
+  ],
+]) {
+  test(`${what} while the reader is above the end: their rows stand`, async (t) => {
+    const { p } = await ready(t, before, takenIdle, ['go on']);
+    const [read] = await p.act(() => window.rig.wheel('pane-1', -120));
+    const frames = paneFrames(await p.frames(sequence.act, { count: 50, at: sequence.at }));
+    for (const [at, view] of frames.entries())
+      for (const key of ['A:A-r20', 'A:A-u21'])
+        assert.equal(view.offsets[key], read.offsets[key], `frame ${at + 1}: ${key} stands`);
+  });
+
+  test(`${what} while text is selected: no row comes down, and the selection stands`, async (t) => {
+    const { p, rest } = await ready(t, before, takenIdle, ['go on']);
+    const select = () => {
+      const text = document.querySelector('[data-timeline-key="A:A-r20"] .message-body p');
+      getSelection().selectAllChildren(text);
+      return getSelection().toString();
+    };
+    const selected = await p.run(select);
+    const frames = paneFrames(await p.frames(sequence.act, { count: 50, at: sequence.at }));
+    assertNoneDown(rest, frames, 'selected');
+    assert.equal(await p.run(() => getSelection().toString()), selected);
+  });
+}

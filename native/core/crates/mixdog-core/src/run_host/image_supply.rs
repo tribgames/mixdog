@@ -1,10 +1,12 @@
-//! The attachment store as the provider layer's image supply: recorded verdicts and stored bytes for the images a send carries. The
-//! send path reads manifests and verified blobs; an import (a decode) happens only for what has no verdict yet.
+//! The attachment store as the provider layer's image supply: recorded verdicts and stored bytes for the images a send carries, and
+//! the bytes of its audio and video. The send path reads manifests and verified blobs; an import (a decode) happens only for what has no verdict yet.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use mixdog_core_api::domain::image_supply::ImageSupply;
 use mixdog_core_api::domain::image_supply::SupplyError;
 use mixdog_core_base::support::on_lane_wait as on_lane;
@@ -16,18 +18,23 @@ use mixdog_image_vault::vault::ImportError;
 use mixdog_image_vault::vault::Lookup;
 use mixdog_image_vault::vault::ReadError;
 use mixdog_rt::DurabilityIo;
+use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneTokens;
+use mixdog_store::blobs::BlobError;
 use mixdog_store::blobs::BlobStore;
+use mixdog_store::blobs::digest_of_reference;
 use tokio_util::sync::CancellationToken;
 
 pub struct VaultSupply {
     vault: ImageVault,
+    blobs: BlobStore,
     durability: DurabilityIo,
+    interactive: InteractiveIo,
 }
 
 impl VaultSupply {
     pub fn new(blobs: BlobStore, data_dir: &Path, tokens: &LaneTokens) -> Self {
-        Self { vault: ImageVault::new(blobs, data_dir), durability: tokens.durability_io }
+        Self { vault: ImageVault::new(blobs.clone(), data_dir), blobs, durability: tokens.durability_io, interactive: tokens.interactive_io }
     }
 
     fn vault(&self) -> ImageVault {
@@ -79,12 +86,23 @@ impl ImageSupply for VaultSupply {
             }
         })
     }
+
+    async fn clip(&self, reference: &str) -> Result<String, SupplyError> {
+        let digest = digest_of_reference(reference).ok_or(SupplyError::Missing)?;
+        let blobs = self.blobs.clone();
+        on_lane(self.interactive, &CancellationToken::new(), move |lane| match blobs.read(lane, &digest) {
+            Ok(bytes) => Ok(STANDARD.encode(bytes)),
+            Err(BlobError::Missing { .. }) => Err(SupplyError::Missing),
+            Err(BlobError::Corrupt { .. }) => Err(SupplyError::Corrupt),
+            Err(error) => Err(SupplyError::Unavailable(error.to_string())),
+        })
+        .await
+        .map_err(unavailable)?
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use mixdog_imaging::Format;
     use mixdog_imaging::Raster;
     use mixdog_imaging::encode::encode_in_format;
@@ -132,6 +150,15 @@ mod tests {
 
         std::fs::remove_file(&blob_path).unwrap();
         assert_eq!(supply.bytes(&manifest, Choice::Original).await.unwrap_err(), SupplyError::Missing);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stored_clip_is_read_as_base64_and_a_gone_one_is_missing() {
+        let (_dir, supply) = supply();
+        let blobs = supply.blobs.clone();
+        let stored = on_lane(supply.durability, &CancellationToken::new(), move |lane| blobs.put(lane, b"a clip")).await.unwrap().unwrap();
+        assert_eq!(supply.clip(mixdog_store::blobs::hex(&stored)).await, Ok(STANDARD.encode(b"a clip")));
+        assert_eq!(supply.clip(&"0".repeat(64)).await, Err(SupplyError::Missing));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

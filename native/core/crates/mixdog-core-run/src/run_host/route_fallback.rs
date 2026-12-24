@@ -139,6 +139,10 @@ pub fn route_fallback_verdict(error: &ProviderError) -> RouteVerdict {
     if error.ws_phase.is_some() && mixdog_ai::providers::openai::error::connection_limit(error) {
         return RouteVerdict::Stay;
     }
+    // The message holds a file this model does not take: the user decides what goes instead, not another model unasked.
+    if mixdog_ai::registry::egress::media::is_media_refusal(error) {
+        return RouteVerdict::Stay;
+    }
     let exposure = error.exposure;
     if exposure.text_emitted || exposure.tool_dispatched || exposure.tool_input_cut || error.unsafe_to_retry {
         return RouteVerdict::Stay;
@@ -2691,6 +2695,17 @@ mod reconsider_tests {
         assert_eq!(surface.skipped_fallbacks[1].provider, "google");
         assert_eq!(surface.skipped_fallbacks[1].provider_name, "Gemini API");
         assert!(host.writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_refused_audio_or_video_file_never_moves_the_turn_to_another_model() {
+        let mut refused = ProviderError::new(ErrorKind::InvalidRequest, mixdog_core_api::domain::provider::DeliveryState::NotProcessed);
+        refused.status = Some(404);
+        assert_eq!(route_fallback_verdict(&refused), RouteVerdict::Hop);
+        for code in ["media-model", "media-endpoint", "media-request-too-large"] {
+            refused.code = Some(code.into());
+            assert_eq!(route_fallback_verdict(&refused), RouteVerdict::Stay, "{code}");
+        }
     }
 
     /// An absent first fallback does not end the chain: the later one that is connected takes the turn.

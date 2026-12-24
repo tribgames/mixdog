@@ -80,7 +80,7 @@ export function SessionDiffLoadingShell({
               onShowAllFiles={noop}
               onCloseChanges={() => onClose?.()}
               onOpenDiffTab={noop}
-              onCloseDiffTab={noop}
+              onCloseDiffTabs={noop}
             />
           }
           external={sessionDiffListExternal()}
@@ -220,7 +220,7 @@ export function sessionDiffStatus(
       </p>
     );
   if (loading && !ready) return <InitialSurface />;
-  if (error) return <ErrorNotice failed={failed} error={error} onRetry={onRetry} />;
+  if (error) return <ErrorNotice failed={failed} error={error} onRetry={onRetry} alone />;
   if (unsupported)
     return (
       <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>

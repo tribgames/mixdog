@@ -42,6 +42,7 @@ use regex::Regex;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::registry::egress::media;
 use crate::transport::BodyStream;
 
 use crate::providers::compat::adapter::CompatAdapter;
@@ -77,6 +78,19 @@ struct Refusal {
     body: Value,
 }
 
+impl Refusal {
+    fn detail(&self) -> &Value {
+        self.body.get("error").filter(|e| e.is_object()).unwrap_or(&self.body)
+    }
+}
+
+/// The words a refusal is told in: the typed error's message and the body's own.
+fn said<'a>(error: &'a ProviderError, refusal: &'a Refusal) -> impl Iterator<Item = &'a str> {
+    [Some(error.message.as_str()), refusal.detail().get("message").and_then(Value::as_str), refusal.body.get("error").and_then(Value::as_str)]
+        .into_iter()
+        .flatten()
+}
+
 // `isWireUnsupportedError` (`wire-route.mjs`): 405 / 501 name the endpoint itself; 400 / 404 / 415 / 422 count
 // only when the text says the endpoint or route is unsupported; a typed auth, quota, billing or parameter failure
 // never does.
@@ -100,7 +114,7 @@ fn wire_unsupported(error: &ProviderError, refusal: Option<&Refusal>) -> bool {
     if error.exposure.text_emitted || error.exposure.tool_dispatched || error.unsafe_to_retry || error.reauth_required {
         return false;
     }
-    let detail = refusal.body.get("error").filter(|e| e.is_object()).unwrap_or(&refusal.body);
+    let detail = refusal.detail();
     if detail.get("param").is_some_and(Value::is_string) {
         return false;
     }
@@ -108,11 +122,7 @@ fn wire_unsupported(error: &ProviderError, refusal: Option<&Refusal>) -> bool {
     if typed.into_iter().any(|t| NON_WIRE_ERROR_TYPE.is_match(t)) {
         return false;
     }
-    let text = [Some(error.message.as_str()), detail.get("message").and_then(Value::as_str), refusal.body.get("error").and_then(Value::as_str)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = said(error, refusal).collect::<Vec<_>>().join(" ");
     if NON_WIRE_ERROR_TEXT.is_match(&text) {
         return false;
     }
@@ -121,6 +131,12 @@ fn wire_unsupported(error: &ProviderError, refusal: Option<&Refusal>) -> bool {
         400 | 404 | 415 | 422 => ENDPOINT_WORDS.is_match(&text) && UNSUPPORTED_WORDS.is_match(&text),
         _ => false,
     }
+}
+
+/// Whether the refusal is about the audio or video `request` carries: no other wire's to answer, whatever it says of an endpoint.
+fn refuses_media(error: &ProviderError, refusal: Option<&Refusal>, request: &ModelRequest) -> bool {
+    let Some(refusal) = refusal else { return false };
+    media::kinds_of(&request.messages).into_iter().any(|kind| said(error, refusal).any(|text| media::says_unsupported(text, kind, true)))
 }
 
 /// `lowerHistoryForRoute`: the first `count` assistant turns go without their wire-native replay (provider replay,
@@ -596,6 +612,14 @@ impl ProviderAdapter for GatewayAdapter {
         }
         mixdog_image_egress::route::RouteFacts::undeclared(self.account.id().as_str(), &request.model)
     }
+    async fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        if let Ok((wire, ..)) = self.route_of(request).await
+            && let Some(engine) = self.engine(wire)
+        {
+            return engine.media_wire(request).await;
+        }
+        mixdog_core_api::domain::media_input::MediaWire::None
+    }
     /// Every gateway lowers a PDF to text (`WireGatewayProvider.nativePdf`, `OpenCodeGoProvider.nativePdf`).
     fn native_pdf(&self) -> bool {
         false
@@ -610,7 +634,7 @@ impl ProviderAdapter for GatewayAdapter {
     /// a PDF there, DeepSeek no document at all), the Gemini engine a PDF, the Chat and Responses wires the provider's
     /// own `nativePdf = false`.
     async fn media_support(&self, request: &ModelRequest) -> MediaSupport {
-        let text = MediaSupport { native_pdf: false, native_documents: None };
+        let text = MediaSupport::documents(false, None);
         let Ok((wire, _, _)) = self.route_of(request).await else { return text };
         match wire {
             Wire::Messages | Wire::Gemini => match self.engine(wire) {
@@ -704,7 +728,7 @@ impl ProviderAdapter for GatewayAdapter {
         };
         let refused = refusal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let mut error = self.classify_messages_refusal(wire, error, refused.as_ref());
-        if !wire_unsupported(&error, refused.as_ref()) {
+        if !wire_unsupported(&error, refused.as_ref()) || refuses_media(&error, refused.as_ref(), &request) {
             return Err(error);
         }
         let context = WireRouteContext { agent: !request.tools.is_empty(), exclude: vec![wire.as_str().to_owned()], ..WireRouteContext::default() };
@@ -1340,7 +1364,7 @@ mod tests {
         let mut config = AnthropicConfig::new(caps);
         config.base_url = "https://opencode.test/zen/go".into();
         config.disable_beta_headers = true;
-        let media = MediaSupport { native_pdf: false, native_documents: None };
+        let media = MediaSupport::documents(false, None);
         let messages_engine =
             AnthropicAdapter::engine(ProviderId::from("opencode-go-oauth"), config, Arc::new(GatewayHttp::new(http)), Arc::new(GoKey), media, lanes.cpu_bulk);
         let gateway =
@@ -1491,9 +1515,10 @@ impl GatewayAdapter {
         request: Arc<ModelRequest>,
         lowered_count: usize,
     ) -> Result<Arc<ModelRequest>, ProviderError> {
-        // A reroute is a new route: the images are prepared again for the wire this attempt actually takes.
-        let request = crate::registry::egress::prepare(engine, lowered(request, lowered_count)).await?;
-        Ok(self.with_ceiling(wire, request))
+        // A reroute is a new route: the images, audio and video are settled again for the wire this attempt actually takes.
+        let inputs = request.options.media_inputs;
+        let prepared = crate::registry::egress::prepare(engine, lowered(request, lowered_count), inputs).await?;
+        Ok(self.with_ceiling(wire, prepared.request))
     }
 
     /// One attempt on `wire`, with the send's own headers.

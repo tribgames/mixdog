@@ -5,7 +5,7 @@
 // Every other action lives in ⋯ regardless of width (the one exception is an
 // `inline` action such as Visualize's comment toggle). The left identity
 // takes the remaining width and ellipsizes.
-import { Check, ChevronRight, ExternalLink, Maximize2, MoreHorizontal, Minimize2, X } from 'lucide-react';
+import { ChevronRight, ExternalLink, Maximize2, MoreHorizontal, Minimize2, X } from 'lucide-react';
 import {
   createContext,
   useCallback,
@@ -20,6 +20,7 @@ import {
 import { createPortal } from 'react-dom';
 import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds } from './anchored-panel';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useRowMenuClamp } from './row-menu-geometry';
@@ -162,22 +163,26 @@ function menuNavigationTarget(key: string, enabled: HTMLButtonElement[], index: 
   return undefined;
 }
 
-/** On a phone sheet (`sheet`) the check stands at the row's end and the row keeps its glyph. */
 function DockMenuItemButton({
   item,
+  glyphColumn,
+  checkColumn,
   sheet,
   onPick,
   onOpenSubmenu,
 }: {
   item: DockAction;
+  /** Some row of the menu has an icon: the others leave its room. */
+  glyphColumn: boolean;
+  /** Some row of the menu can be checked: a right-hand text leaves the check's room. */
+  checkColumn: boolean;
   sheet: boolean;
   onPick(): void;
   onOpenSubmenu(item: DockAction): void;
 }) {
   const Glyph = item.icon;
-  let glyph: ReactNode = null;
-  if (item.checked && !sheet) glyph = <Check size={14} aria-hidden={true} />;
-  else if (Glyph) glyph = <Glyph size={16} aria-hidden={true} />;
+  const detail = item.detail || (item.badge ? String(item.badge) : '');
+  const chevron = Boolean(item.submenu) && !sheet;
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menuitemcheckbox/menuitemradio whenever `checked` is set.
     <button
@@ -201,13 +206,11 @@ function DockMenuItemButton({
         item.onSelect();
       }}
     >
-      <span className="dock-header-menu-glyph">{glyph}</span>
-      <span>{item.label}</span>
-      {(item.detail || item.badge) && (
-        <small className="dock-header-menu-detail">{item.detail || String(item.badge)}</small>
-      )}
-      {item.submenu && !sheet && <ChevronRight className="dock-header-menu-chevron" size={14} aria-hidden={true} />}
-      {sheet && item.checked && <Check className="dock-header-menu-check" size={20} aria-hidden={true} />}
+      {glyphColumn && <span className="dock-header-menu-glyph">{Glyph && <Glyph size={16} aria-hidden={true} />}</span>}
+      <span className="dock-header-menu-label">{item.label}</span>
+      {detail && <small className="dock-header-menu-detail">{detail}</small>}
+      {(item.checked !== undefined || (checkColumn && detail && !chevron)) && <MenuCheck checked={item.checked} />}
+      {chevron && <ChevronRight className="dock-header-menu-chevron" size={14} aria-hidden={true} />}
     </button>
   );
 }
@@ -260,6 +263,8 @@ export function DockOverflowMenu({
   const [submenuOf, setSubmenuOf] = useState<string | null>(null);
   const submenuItem = submenuOf === null ? undefined : items.find((item) => item.id === submenuOf);
   const shownItems = submenuItem?.submenu ?? items;
+  const glyphColumn = shownItems.some((item) => item.icon);
+  const checkColumn = shownItems.some((item) => item.checked !== undefined);
   const menuLabel = submenuItem?.label ?? triggerLabel;
   // The key listener attaches once per open, so it reads the shown level from
   // a ref; `returnTo` is the parent item a step back focuses.
@@ -414,6 +419,8 @@ export function DockOverflowMenu({
               <DockMenuItemButton
                 key={item.id}
                 item={item}
+                glyphColumn={glyphColumn}
+                checkColumn={checkColumn}
                 sheet={sheet}
                 onPick={close}
                 onOpenSubmenu={(parent) => setSubmenuOf(parent.id)}

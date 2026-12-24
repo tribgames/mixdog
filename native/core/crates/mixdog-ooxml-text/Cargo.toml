@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 mixdog-fsio = { workspace = true }
 mixdog-js = { workspace = true }
+mixdog-protocol = { workspace = true }
 # zlib-rs is the backend that words a corrupt stream as zlib does ("invalid block type"), which Node's message carries.
 flate2 = { workspace = true, features = ["zlib-rs"] }
 sha2 = { workspace = true }

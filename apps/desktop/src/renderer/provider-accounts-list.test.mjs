@@ -15,6 +15,8 @@ import {
   publishUsageDashboard,
   usagePinEntries,
 } from './provider-accounts-fixtures.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
+import { installTouchGestures } from './touch-gestures.ts';
 
 test('inline accounts list in a popup without a dialog and select an account on click', async (t) => {
   const render = harness(t);
@@ -40,32 +42,27 @@ test('inline accounts support drag-and-drop priority and keyboard reorder', asyn
   const choice = document.querySelector('[data-account-id="c"] .provider-account-choice');
   await act(async () => choice.dispatchEvent(pointer('pointerdown', ROW * 2 + 10)));
   await act(async () => choice.dispatchEvent(pointer('pointermove', ROW * 2 + 12)));
-  // 2px, under the 4px threshold: nothing lifted or captured yet, no write. Assert on
+  // 2px, under the 4px threshold: nothing marked or captured yet, no write. Assert on
   // booleans only — a DOM node in a failed assertion makes node:assert walk
   // the whole JSDOM graph.
-  assert.equal(document.querySelector('.is-lifted') === null, true);
+  const marks = () => [
+    [...document.querySelectorAll('[data-reordering]')].map((row) => row.dataset.accountId),
+    [...document.querySelectorAll('[data-drop-position]')].map(
+      (row) => `${row.dataset.dropPosition} ${row.dataset.accountId}`
+    ),
+    [...document.querySelectorAll('.drag-lift-item')].map((card) => card.dataset.accountId),
+  ];
+  assert.deepEqual(marks(), [[], [], []]);
   assert.equal(captures.taken, 0, 'no capture before the threshold');
   await act(async () => choice.dispatchEvent(pointer('pointermove', 10)));
   assert.equal(captures.taken, 1, 'captured once the drag begins');
-  const lifted = document.querySelector('[data-account-id="c"]');
-  assert.ok(lifted.classList.contains('is-lifted'), 'the grabbed row itself lifts');
-  assert.match(lifted.style.transform, /translateY\(-?\d+px\)/, 'lifted row follows the pointer');
-  assert.equal(
-    document.querySelector('.provider-accounts-list').classList.contains('mx-drop-zone'),
-    true,
-    'the list is marked as the drop zone'
-  );
-  assert.equal(lifted.querySelector('.provider-account-row').dataset.dragging, 'true');
-  assert.match(
-    document.querySelector('[data-account-id="a"]').style.transform,
-    /translateY\(32px\)/,
-    'displaced row shifts down'
-  );
+  assert.deepEqual(marks(), [['c'], ['before a'], ['c']], 'the held row itself follows the pointer, one line');
+  assert.equal(document.querySelector('.mx-drop-zone') === null, true, 'the list is no container to drop into');
+  assert.equal(document.querySelector('[data-account-id="c"] .provider-account-row').dataset.dragging, 'true');
   assert.equal(state.writes.length, 0, 'no order write until release');
   await act(async () => choice.dispatchEvent(pointer('pointerup', 10)));
   assert.deepEqual(accountOrder(state), ['c', 'a', 'b']);
-  assert.equal(document.querySelector('.is-lifted') === null, true);
-  assert.equal(document.querySelector('.mx-drop-zone') === null, true, 'the zone leaves with the drag');
+  assert.deepEqual(marks(), [[], [], []], 'the marks leave with the drag');
   assert.equal(state.pool.selectedId, 'a', 'reordering does not unexpectedly change the active account');
   await act(async () =>
     document
@@ -89,7 +86,7 @@ test('account rows are drag handles, and refuse a drag while a change is saving'
   const ROW = 80;
   layoutRows(ROW);
   const rowOf = (id) => document.querySelector(`[data-account-id="${id}"] .provider-account-row`);
-  assert.equal(rowOf('a').dataset.dragHandle, '');
+  assert.equal(rowOf('a').dataset.dragHandle, 'hold');
   assert.equal(rowOf('a').dataset.dragInvalid, undefined);
   await act(async () =>
     document
@@ -99,7 +96,7 @@ test('account rows are drag handles, and refuse a drag while a change is saving'
   assert.equal(rowOf('c').dataset.dragInvalid, '', 'a saving list shows the not-allowed cue');
   assert.equal(rowOf('c').dataset.dragHandle, undefined);
   await press(rowOf('c').querySelector('.provider-account-usage'), [ROW * 2 + 60, ROW * 2 + 50, 30]);
-  assert.equal(document.querySelector('.is-lifted') === null, true, 'no drag starts while saving');
+  assert.equal(document.querySelector('[data-reordering]') === null, true, 'no drag starts while saving');
   await act(async () => release());
   assert.deepEqual(accountOrder(state), ['b', 'a', 'c']);
   assert.equal(state.writes.length, 1, 'only the keyboard move was written');
@@ -140,7 +137,7 @@ test('an account row drags from anywhere but its actions, and a press without mo
 
   await press(row('c', '.settings-action'), [ROW * 2 + 30, ROW * 2 + 20, 10]);
   await press(row('c', '.provider-account-name'), [ROW * 2 + 30, ROW * 2 + 20, 10], 'touch');
-  assert.equal(captures.taken, 0, 'neither the actions nor a touch press start a drag');
+  assert.equal(captures.taken, 0, 'neither the actions nor a swipe start a drag');
   assert.equal(orderWrites(), 0);
   assert.deepEqual(accountOrder(state), ['a', 'b', 'c']);
 
@@ -154,6 +151,29 @@ test('an account row drags from anywhere but its actions, and a press without mo
     )
   );
   assert.deepEqual(accountOrder(state), ['a', 'c', 'b'], 'Alt+arrow moves the account from any of its controls');
+});
+
+// The rows took a mouse only: on a phone the order could not be changed.
+test('a finger held still on an account lifts it, like a provider; letting go moves it and selects nothing', async (t) => {
+  const render = harness(t);
+  const { state, api } = inlineAccountsFixture();
+  await render(React.createElement(ProviderAccountsList, { api, provider: 'touch-oauth', title: 'Touch' }));
+  t.after(installTouchGestures(window, 20));
+  const ROW = 80;
+  layoutRows(ROW);
+  const row = document.querySelector('[data-account-id="c"] .provider-account-row');
+  const select = row.querySelector('.provider-account-select');
+  const press = (type, y) => act(async () => void select.dispatchEvent(pointer(type, y, 'touch')));
+  await press('pointerdown', ROW * 2 + 30);
+  await waitFor(() => row.dataset.dragging === 'true');
+  assert.equal(document.querySelector('.drag-lift-item').dataset.accountId, 'c');
+  await press('pointermove', 10);
+  await press('pointerup', 10);
+  const click = new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+  await act(async () => void select.dispatchEvent(click));
+  assert.deepEqual(accountOrder(state), ['c', 'a', 'b']);
+  assert.equal(state.pool.selectedId, 'a');
+  assert.equal(document.querySelector('.drag-lift, [data-lifted]') === null, true);
 });
 
 test("Escape cancels a row drag before the page's own Escape handling sees it", async (t) => {
@@ -174,11 +194,11 @@ test("Escape cancels a row drag before the page's own Escape handling sees it", 
   const meters = document.querySelector('[data-account-id="c"] .provider-account-usage');
   await act(async () => meters.dispatchEvent(pointer('pointerdown', ROW * 2 + 60)));
   await act(async () => meters.dispatchEvent(pointer('pointermove', 30)));
-  assert.equal(document.querySelector('.is-lifted') === null, false);
+  assert.equal(document.querySelector('[data-reordering]') === null, false);
   await act(async () =>
     document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   );
-  assert.equal(document.querySelector('.is-lifted') === null, true);
+  assert.equal(document.querySelector('[data-reordering], [data-drop-position], .drag-lift') === null, true);
   assert.equal(pageEscapes, 0, 'the drag owns that Escape');
   await act(async () => meters.dispatchEvent(pointer('pointerup', 30)));
   assert.deepEqual(accountOrder(state), ['a', 'b', 'c']);

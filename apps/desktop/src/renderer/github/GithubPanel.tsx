@@ -301,7 +301,7 @@ export function GithubPanel({
           </button>
         )}
       </div>
-      {error && <ErrorNotice {...screenNoticeProps(error)} />}
+      {error && <ErrorNotice {...screenNoticeProps(error)} alone={!form && !detail && items.length === 0} />}
       {notice && <p role="status">{notice}</p>}
       {loading && (
         <p className="mx-empty-state" ref={emptyStateHost} role="status">
@@ -352,28 +352,30 @@ export function GithubPanel({
               {t('No items on this page.')}
             </p>
           )}
-          {/* biome-ignore lint/a11y/useSemanticElements: the list container must stay a div; role="list" gives it list semantics */}
-          <div className="github-list" role="list">
-            {items.map((item) => (
-              // biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: the item button must keep its tag; role="listitem" keeps the list structure
-              // biome-ignore lint/a11y/useSemanticElements: the item must stay a button; role="listitem" keeps the list structure
-              <button
-                type="button"
-                className="github-item"
-                role="listitem"
-                key={String(item.id)}
-                disabled={busy || loading}
-                onClick={() => void open(item)}
-              >
-                <b>{githubItemTitle(item)}</b>
-                <small>
-                  {item.number ? `#${item.number} · ` : ''}
-                  {githubItemState(item)}
-                  {item.head_branch ? ` · ${item.head_branch}` : ''}
-                </small>
-              </button>
-            ))}
-          </div>
+          {items.length > 0 && (
+            // biome-ignore lint/a11y/useSemanticElements: the list container must stay a div; role="list" gives it list semantics
+            <div className="github-list" role="list">
+              {items.map((item) => (
+                // biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: the item button must keep its tag; role="listitem" keeps the list structure
+                // biome-ignore lint/a11y/useSemanticElements: the item must stay a button; role="listitem" keeps the list structure
+                <button
+                  type="button"
+                  className="github-item"
+                  role="listitem"
+                  key={String(item.id)}
+                  disabled={busy || loading}
+                  onClick={() => void open(item)}
+                >
+                  <b>{githubItemTitle(item)}</b>
+                  <small>
+                    {item.number ? `#${item.number} · ` : ''}
+                    {githubItemState(item)}
+                    {item.head_branch ? ` · ${item.head_branch}` : ''}
+                  </small>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="github-actions">
             <button type="button" disabled={busy || loading || page <= 1} onClick={() => setPage((value) => value - 1)}>
               {t('Previous')}

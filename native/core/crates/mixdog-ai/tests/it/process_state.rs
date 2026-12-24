@@ -278,6 +278,7 @@ const VALUES: &[(&str, &str, Verdict)] = &[
     ("providers/first_byte.rs", "AT_START", Reset("FirstByteSettings::reset_process()")),
     ("oauth/single_flight.rs", "FLIGHTS", Reset("single_flight::reset()")),
     ("claude_floors.rs", "UNSUPPORTED", Reset("claude_floors::reset_process()")),
+    ("media_facts.rs", "KNOWN", Reset("media_facts::reset_known()")),
     ("client_versions.rs", "CODEX_PROBE", NotState("thread-local probe entered and restored synchronously by `SourceProbe` around `Live::resolve_web`")),
     ("client_versions.rs", "LISTING_LOOKUP", NotState("task-local: marks a model listing lookup so Codex queries live, gone with the lookup")),
     ("accounts/binding.rs", "SCOPED", NotState("task-local: the account a task runs under, gone with the task")),

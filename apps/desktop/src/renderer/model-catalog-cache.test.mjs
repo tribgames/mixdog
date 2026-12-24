@@ -91,6 +91,15 @@ test('an obsolete mixed v3 catalog cannot seed the picker after upgrade', () => 
   assert.deepEqual(readCachedModelCatalog(), { models: [], updatedAt: 0 });
 });
 
+test('a v4 catalog, saved before a listing said who takes audio or video, is read again', () => {
+  storage.set(
+    'mixdog.desktop-model-catalog.v4',
+    JSON.stringify({ updatedAt: Date.now(), models: [{ provider: 'openai', model: 'deaf' }] })
+  );
+  assert.deepEqual(readCachedModelCatalog(), { models: [], updatedAt: 0 });
+  assert.equal(cachedModelRow('openai', 'deaf'), undefined);
+});
+
 test('native Antigravity resolves only declared tiers without an exact row', () => {
   const base = {
     provider: 'acp-antigravity',

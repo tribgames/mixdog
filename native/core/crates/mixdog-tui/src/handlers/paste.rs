@@ -49,6 +49,9 @@ impl PasteResult {
     }
 }
 
+/// Said of a pasted path whose file no prompt part of the terminal holds; the path stays text.
+const DESKTOP_FILE_HINT: &str = "pasted as a path: audio, video, PDF and Office files are attached in the desktop app";
+
 /// A pasted image path: the image becomes a reference, an unreadable or missing one stays the text that was pasted.
 fn attach_image_path(host: &mut dyn PromptHost, path_text: &str) -> String {
     match host.read_image_from_path(path_text) {
@@ -73,6 +76,9 @@ fn attach_image_path(host: &mut dyn PromptHost, path_text: &str) -> String {
 /// order around the references is kept.
 pub fn process_pasted_text(host: &mut dyn PromptHost, raw: &str, return_raw: bool) -> PasteResult {
     let chunks = split_pasted_image_path_candidates(raw, host.platform());
+    if chunks.iter().any(|chunk| chunk.desktop_file) {
+        host.show_prompt_hint(DESKTOP_FILE_HINT, HintTone::Plain, None);
+    }
     if !chunks.iter().any(|chunk| chunk.image_path) {
         if should_fold_pasted_text(raw) {
             return PasteResult::Insert(host.prompt().buffers.register_text(raw));

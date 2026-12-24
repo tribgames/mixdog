@@ -180,8 +180,6 @@ const drawerProps = {
   setCommandSurface: noop,
   workbenchSideLayout: { layout: { left: railViews.map((id) => [id]), right: [] } },
   sideViewDescriptors: new Map(railViews.map((id) => [id, { id, label: id, icon: () => null }])),
-  moveWorkbenchSideGroup: noop,
-  moveWorkbenchSideView: noop,
   sidebarDiff: null,
   closeSidebarDiff: noop,
   openFileTab: noop,

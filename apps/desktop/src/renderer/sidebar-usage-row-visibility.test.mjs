@@ -270,7 +270,7 @@ async function mountRail(t) {
     onOpenSettings() {},
     usageApi,
     navigationItems: [],
-    activeNavigationId: null,
+    activeNavigationIds: [],
     onSelectNavigation() {},
   };
   const render = () => act(async () => root.render(React.createElement(ActivityRail, props)));

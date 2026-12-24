@@ -504,6 +504,7 @@
   margin-top: 2px;
 }
 .dock-scm-branch-row {
+  position: relative;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -529,7 +530,7 @@
   flex: 0 0 auto;
   color: var(--mx-icon-muted);
 }
-.dock-scm-branch-main > span {
+.dock-scm-branch-main > span:not(.mx-menu-check) {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -546,7 +547,12 @@
 .dock-scm-branch-main:disabled {
   opacity: 1;
 }
+/* Rename and Delete take the time's and the check's place while their row is
+   pointed at or focused, as in the composer's branch menu. At rest they stay
+   reachable by Tab. */
 .dock-scm-branch-action {
+  position: absolute;
+  right: 0;
   height: 20px;
   padding: 0 5px;
   border: 0;
@@ -555,10 +561,18 @@
   background: transparent;
   font-size: var(--mx-font-meta);
   opacity: 0;
+  pointer-events: none;
 }
-.dock-scm-branch-row:hover .dock-scm-branch-action,
-.dock-scm-branch-row:focus-within .dock-scm-branch-action {
+html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-row:is(:hover, :focus-within) > .dock-scm-branch-action {
+  position: static;
   opacity: 1;
+  pointer-events: auto;
+}
+html:not([data-mixdog-mobile-tabs])
+  .dock-scm-branch-row:is(:hover, :focus-within):has(> .dock-scm-branch-action)
+  > .dock-scm-branch-main
+  > :is(small, .mx-menu-check) {
+  display: none;
 }
 .dock-scm-branch-action:hover {
   color: var(--mx-text);
@@ -1474,15 +1488,10 @@
 .dock-scm-context-menu button.dock-scm-context-pin[aria-checked="true"] {
   color: var(--mx-text);
 }
-.dock-scm-context-check.is-icon {
+.dock-scm-context-icon {
   width: 16px;
   height: 16px;
-  flex-basis: 16px;
-}
-.dock-scm-context-check {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 12px;
+  flex: none;
   display: grid;
   place-items: center;
 }
@@ -2867,6 +2876,9 @@ i.dock-pr-row-checks[data-checks="pending"] {
 }
 .diff-scope-menu button {
   height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--mx-radius-sm);

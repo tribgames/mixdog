@@ -2322,6 +2322,20 @@ impl super::DraftSettings for NoDraftSettings {
     }
 }
 
+/// An intake that takes a file only on the model it names.
+pub struct TakesFilesOn(pub &'static str);
+
+#[async_trait::async_trait]
+impl super::PromptIntake for TakesFilesOn {
+    async fn admit(&self, _: &ThreadId, _: &str, model: &str, params: &Value) -> Result<(), super::IntakeRefusal> {
+        let mut parts = params["input"]["prompt"].as_array().into_iter().flatten();
+        if model == self.0 || !parts.any(|part| part["type"] == "file") {
+            return Ok(());
+        }
+        Err(super::IntakeRefusal { code: Some("media-model"), message: format!("a.wav was not sent to {model}: {model} takes no audio.") })
+    }
+}
+
 /// A task workspace that is a fixed path (no folder is made).
 pub struct FixedTaskWorkspace(pub &'static str);
 

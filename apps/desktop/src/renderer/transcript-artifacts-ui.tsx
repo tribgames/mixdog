@@ -25,6 +25,7 @@ import { fileDownloadBlockedReason, startFileDownload, useFileDownloadSupport } 
 import { fileDownloadReasonMessage } from './file-download-transfer';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { MxIcon } from './MxIcon';
+import { editorFileOpener } from '../shared/file-preview';
 import { parseLocalFileLocation } from '../shared/local-files';
 import { mediaUrl } from './studio-support';
 import { base64Bytes } from './studio-pane-support';
@@ -439,6 +440,7 @@ async function documentThumb(match: ResolvedLocalLink, name: string, session: st
     if (!file || file.binary || file.tooLarge || !file.content.trim()) return { phase: 'failed' };
     return { phase: 'table', ...delimitedSummary(file.content, delimiter) };
   }
+  if (editorFileOpener(name) === 'os') return { phase: 'failed' };
   const reply = await api?.previewDocumentPages?.(match.project, match.path, match.accessToken, {
     pages: [1],
     maxWidth: THUMBNAIL_PAGE_WIDTH,

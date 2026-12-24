@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_rooms::rooms::live::{RoomDaemon, RoomViewUpdate};
-use mixdog_core_rooms::rooms::member_turn::SubmitOptions;
+use mixdog_core_rooms::rooms::member_turn::{SubmitOptions, SubmitRefusal};
 use mixdog_core_rooms::rooms::turn_prompt::RoomPrompt;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::room_log::SessionRoomLog;
@@ -90,7 +91,7 @@ impl RoomDaemon for DirectoryRoomDaemon {
         self.directory.room_rows(&ThreadId::from(session_id)).await.map_err(failed)
     }
 
-    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, String> {
+    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, SubmitRefusal> {
         let id = options.id.as_deref().unwrap_or_default();
         let room_row = options.room_row.as_deref().unwrap_or_default();
         // The exchange that owns the submission rides the member's durable queued entry (`transcriptMeta.roomExchange`).
@@ -99,7 +100,14 @@ impl RoomDaemon for DirectoryRoomDaemon {
             meta.insert("roomExchange".into(), Value::String(exchange.to_owned()));
         }
         let thread = ThreadId::from(session_id);
-        Ok(self.directory.submit_chained_turn(&thread, &content_of(prompt), id, options.hop.unwrap_or(0), &[], &meta, room_row).await.is_some())
+        match self.directory.accept_chained_turn(&thread, &content_of(prompt), id, options.hop.unwrap_or(0), &[], &meta, room_row).await {
+            Ok(_) => Ok(true),
+            // A file the member's model does not take: the room tells which and why.
+            Err(CoreError::DomainError { code: Some(code), message: Some(reason), .. }) if code.starts_with("media-") => {
+                Err(SubmitRefusal { code: code.to_string(), reason: reason.to_string() })
+            }
+            Err(_) => Ok(false),
+        }
     }
 
     /// The room's user Stop of its frozen member submissions in `session_id` ([`SessionDirectory::stop_work`]).

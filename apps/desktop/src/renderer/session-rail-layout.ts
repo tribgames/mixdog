@@ -36,6 +36,22 @@ export function sessionRailFit({ cellWidth, railPref }: { cellWidth: number; rai
   return { width, reserve: width + SESSION_RAIL_GAP };
 }
 
+/** Whether a pane can show its panel now: 'covered' by a dock at its side, or 'none', too narrow for it. */
+export type SessionRailRoom = 'free' | 'covered' | 'none';
+const rooms = new Map<string, () => SessionRailRoom>();
+
+/** `room` answers for pane `leafId` when something asks to open in its panel, whether the panel is on or off. */
+export function registerSessionRailRoom(leafId: string, room: () => SessionRailRoom): () => void {
+  rooms.set(leafId, room);
+  return () => {
+    if (rooms.get(leafId) === room) rooms.delete(leafId);
+  };
+}
+
+export function sessionRailRoom(leafId: string): SessionRailRoom {
+  return rooms.get(leafId)?.() ?? 'none';
+}
+
 let railWidthPref: number | null = null;
 const widthListeners = new Set<() => void>();
 

@@ -30,7 +30,12 @@ async function mountRouter() {
   const hook = { current: null };
   function TestHarness() {
     hook.current = useAppSettingsRouter({
-      workbenchSideLayout: { sideOf: () => 'left' },
+      sideViewPlaces: {
+        showSideView: (id) => {
+          state.activeSideViews = { ...state.activeSideViews, left: id };
+          state.sidebarOpen = true;
+        },
+      },
       setExtensionsSection: () => {},
       setSettingsOpen: (open) => {
         state.settingsOpen = open;
@@ -41,14 +46,6 @@ async function mountRouter() {
       },
       trackSidebarPanelModule: (panel) => {
         state.loadedPanel = panel;
-      },
-      paneSideDocks: { open: () => {} },
-      focusedLeafIdRef: { current: 'leaf-1' },
-      setActiveSideViews: (update) => {
-        state.activeSideViews = update(state.activeSideViews);
-      },
-      applySidebarOpen: (open) => {
-        state.sidebarOpen = open;
       },
       setSettingsSection: (s) => {
         state.settingsSection = s;

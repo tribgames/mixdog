@@ -31,19 +31,19 @@ import type { DesktopSnapshotStore } from '../desktop-snapshot-store';
 import type { Snapshot } from '../desktop-types';
 import type { UtilityDockTab } from '../UtilityDock';
 import { sidebarDiffColumnAvailable } from '../sidebar-diff-column';
+import { SideUsageSlot } from '../side-usage-slot';
 import type { SourceControlDiffRequest } from '../SourceControlDock';
 import type { PullRequestOpenHandler } from '../PullRequestsPane';
 import { useAppDockWarmup } from '../use-app-boot';
 import { renderPaneSideDockView, sideFileEditorKept } from '../app-shell-side-dock';
 import { renderPaneProblemsView } from '../app-shell-pane-problems';
-import type { WorkbenchSide, WorkbenchSideTitleDragProps, WorkbenchSideViewId } from '../workbench-side-view-layout';
+import type { WorkbenchSide, WorkbenchSideViewId } from '../workbench-side-view-layout';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { useSessionPaneSurfaces } from '../use-session-pane-surfaces';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import type { DraftPanePrefs } from '../use-draft-pane-preferences';
 import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useSessionCatalog } from '../app-session-catalog';
-import type { useSideViewReordering } from '../app-shell-side-views';
 import type { useEditorNavigation } from '../use-editor-navigation';
 import type { createSideFileGuard } from '../side-file-guard';
 import { WorkbenchProblemsPane } from '../WorkbenchProblems';
@@ -189,10 +189,9 @@ export interface UseAppWorkbenchViewsOptions {
   paneWorkspace: ReturnType<typeof usePaneWorkspace>;
   sessionPaneSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
+  sideViewPlaces: ReturnType<typeof useAppSideDocks>['sideViewPlaces'];
   closePaneRightRegion: ReturnType<typeof useAppSideDocks>['closePaneRightRegion'];
   selectWorkbenchSideView: (viewId: WorkbenchSideViewId) => void;
-  moveWorkbenchSideGroup: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideGroup'];
-  moveWorkbenchSideView: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideView'];
   openFileTab: (project: string, rel: string, line?: number) => void;
   sideFileGuard: ReturnType<typeof createSideFileGuard>;
   handleFileDirty: (key: string, dirty: boolean) => void;
@@ -313,10 +312,9 @@ export function useAppWorkbenchViews({
   paneWorkspace,
   sessionPaneSurfaces,
   workbenchSideLayout,
+  sideViewPlaces,
   closePaneRightRegion,
   selectWorkbenchSideView,
-  moveWorkbenchSideGroup,
-  moveWorkbenchSideView,
   openFileTab,
   sideFileGuard,
   handleFileDirty,
@@ -336,10 +334,9 @@ export function useAppWorkbenchViews({
     closingDrawerFirst(closeSidebarForNavigation, dockOpenAgentSession)(sessionId, title, sessionId)
   );
   const renderWorkbenchSideView = (
-    side: WorkbenchSide,
+    side: WorkbenchSide | 'panel',
     id: WorkbenchSideViewId,
     active: boolean,
-    titleDragProps: WorkbenchSideTitleDragProps,
     pane?: {
       leafId: string;
       projectPath: string;
@@ -349,7 +346,6 @@ export function useAppWorkbenchViews({
   ): React.ReactNode => {
     const sessionSidebarProps = {
       open: active,
-      panelTitleDragProps: titleDragProps,
       sessions,
       sessionsReady: sessionCatalogReady,
       projects,
@@ -375,6 +371,7 @@ export function useAppWorkbenchViews({
       onMoveSessionToProject: moveSessionToProject,
       onDeleteSession: deleteSession,
     };
+    if (id === 'usage') return <SideUsageSlot active={active} />;
     if (id === 'sessions') return <SessionSidebar {...sessionSidebarProps} />;
     const sidebarPanel = (body: React.ReactNode) => (
       <SessionSidebar {...sessionSidebarProps} panelActive panelTitle={sideViewDescriptors.get(id)?.label}>
@@ -465,7 +462,7 @@ export function useAppWorkbenchViews({
       );
     }
     // Session-owned surfaces render in the pane dock's persistent stack.
-    if (id === 'browser' || id === 'terminal') return null;
+    if (id === 'browser' || id === 'terminal' || id === 'files') return null;
     const tab = id as UtilityDockTab;
     // A result opened from the left drawer closes it on the phone so the
     // result is visible; the pane's own right dock is unchanged.
@@ -484,7 +481,6 @@ export function useAppWorkbenchViews({
         tab={tab}
         showTitle={!pane}
         title={sideViewDescriptors.get(id)?.label}
-        titleDragProps={titleDragProps}
         sessions={sessions}
         sessionsReady={sessionCatalogReady}
         selectedSessionId={sidebarSelection.kind === 'session' ? sidebarSelection.id : ''}
@@ -510,7 +506,8 @@ export function useAppWorkbenchViews({
             : (project, rel, request) => {
                 const target = cleanDiffTarget(project, rel);
                 if (!target) return;
-                if (!sidebarDiffColumnAvailable()) {
+                // The column stands beside the left sidebar; from the side panel a diff opens as the dock's do.
+                if (side === 'panel' || !sidebarDiffColumnAvailable()) {
                   closingDrawerFirst(closeDrawer, dockOpenDiff)(project, rel, request);
                   return;
                 }
@@ -562,12 +559,11 @@ export function useAppWorkbenchViews({
         paneSideDocks,
         sessionSurfaces: sessionPaneSurfaces,
         workbenchSideLayout,
+        sideViewPlaces,
         sideViewDescriptors,
         dockBodyWarm,
         closePaneRightRegion,
         selectWorkbenchSideView,
-        moveWorkbenchSideGroup,
-        moveWorkbenchSideView,
         openFileTab,
         sideFileGuard,
         renameProjectEntry,
@@ -588,8 +584,7 @@ export function useAppWorkbenchViews({
         paneProjectPathFor,
         sessionWorkspaceCwdFor: (sessionId) =>
           sessions.find((session) => session?.id === sessionId)?.workspace?.cwd || null,
-        renderRightView: (id, active, titleDragProps, pane) =>
-          renderWorkbenchSideView('right', id, active, titleDragProps, pane),
+        renderRightView: (id, active, pane) => renderWorkbenchSideView('right', id, active, pane),
       },
       presentedLeaf
     );

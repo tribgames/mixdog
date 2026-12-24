@@ -253,7 +253,7 @@ function VisualizeTile({
       aria-label={tileAriaLabel}
       aria-current={shown ? 'true' : undefined}
       className={`transcript-visualize-tile${closed ? ' is-closed' : ''}${shown ? ' is-shown' : ''}`}
-      title={closed ? t('Open again in the side panel') : t('Show in the side panel')}
+      title={closed ? t('Open again in the utility panel') : t('Show in the utility panel')}
       data-visualize-card={tileState(closed, newest)}
       data-badge={reverted ? undefined : call.badge}
       data-reverted={reverted ? 'true' : call.changeState === 'unknown' ? 'unknown' : undefined}

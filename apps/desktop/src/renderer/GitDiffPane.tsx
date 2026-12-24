@@ -209,7 +209,7 @@ export function GitDiffPane({
       </p>
     );
   } else if (error) {
-    body = <ErrorNotice {...screenNoticeProps(error)} />;
+    body = <ErrorNotice {...screenNoticeProps(error)} alone />;
   } else if (!patch) {
     body = (
       <p className="workspace-git-diff-state mx-empty-state" ref={emptyStateHost}>

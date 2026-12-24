@@ -1,4 +1,4 @@
-import { type CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { DesktopCapability } from '../../shared/contract';
 
@@ -27,7 +27,7 @@ import {
   preloadCapabilitySettings,
 } from './capability-data';
 import { CategoryPanel } from './capability-panels';
-import { useDrawnPanelHeight, useSettingsFeeds } from './capability-settings-hooks';
+import { useSettingsFeeds } from './capability-settings-hooks';
 import { friendlyCapabilityError } from './remote-capability-guard';
 import { isHarnessCategory } from './settings-items';
 import { errorMessage } from '../editor-pane-session-errors';
@@ -370,17 +370,9 @@ export const CapabilitySettings = memo(function CapabilitySettings({
     ]
   );
 
-  const { contentRef, reservedHeight } = useDrawnPanelHeight(category);
-
   return (
     <PaneSurfaceGate ready label={t('Loading settings…')}>
-      <div
-        className="capability-settings-content"
-        ref={contentRef}
-        style={
-          reservedHeight ? ({ '--settings-panel-reserved-height': `${reservedHeight}px` } as CSSProperties) : undefined
-        }
-      >
+      <div className="capability-settings-content">
         {loadError && (
           <ErrorNotice
             failed={t("Couldn't load some settings.")}

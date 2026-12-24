@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use mixdog_js::{JsRegex, js_trim, value_to_string};
+use mixdog_protocol::hangul::HangulFormat;
+use mixdog_protocol::media::{identify_media, media_format, media_format_of_name};
 use mixdog_rt::InLane;
 use mixdog_statefile::{IoLane, WriteLane, metadata, read_range, symlink_metadata};
 use mixdog_store::blobs::BlobStore;
@@ -128,17 +130,54 @@ fn classify(name: &str, head: &[u8]) -> Option<Typ> {
         return Some(Typ { kind: "image", mime });
     }
     let pdf = head.starts_with(b"%PDF-");
-    if let Some(mime) = find(&DOCUMENT_TYPES) {
+    if let Some(mime) = find(&DOCUMENT_TYPES).or_else(|| HangulFormat::of_name(name).map(HangulFormat::mime)) {
         return Some(Typ { kind: "file", mime: if pdf { "application/pdf" } else { mime } });
     }
     if pdf {
         return Some(Typ { kind: "file", mime: "application/pdf" });
     }
     let text_ext = find(&TEXT_TYPES).is_some() || TEXT_EXTENSIONS.split(' ').any(|e| e == ext);
-    if text_ext || (ext.is_empty() && !head.is_empty() && !head.contains(&0)) {
+    if text_ext {
         return Some(Typ { kind: "text", mime: find(&TEXT_TYPES).unwrap_or("text/plain") });
     }
+    if let Some(format) = identify_media("", name, head).or_else(|| media_format_of_name(name)) {
+        return Some(Typ { kind: "file", mime: format.mime });
+    }
+    if ext.is_empty() && !head.is_empty() && !head.contains(&0) {
+        return Some(Typ { kind: "text", mime: "text/plain" });
+    }
     None
+}
+
+/// The type the whole of `bytes` shows for a file its name (and head) made `typ`; `Err` says what is wrong with it.
+fn typed_by_bytes(typ: Typ, name: &str, bytes: &[u8]) -> Result<Typ, String> {
+    // An empty file is the store's own refusal.
+    if bytes.is_empty() {
+        return Ok(typ);
+    }
+    if typ.kind == "image" {
+        let gif = || bytes.starts_with(b"GIF8").then_some("image/gif");
+        let mime =
+            crate::media::image_api::raster_mime(bytes).or_else(gif).ok_or("is named as an image, but its content is not a PNG, JPEG, GIF or WebP image")?;
+        return Ok(Typ { kind: "image", mime });
+    }
+    if typ.kind == "text" {
+        if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+            return Err("is UTF-16 text; save it as UTF-8 to attach it".to_owned());
+        }
+        if bytes.contains(&0) {
+            return Err("holds binary data, not text".to_owned());
+        }
+        if std::str::from_utf8(bytes).is_err() {
+            return Err("is not UTF-8 text".to_owned());
+        }
+        return Ok(typ);
+    }
+    if let Some(named) = media_format(typ.mime) {
+        let format = identify_media("", name, bytes).ok_or_else(|| format!("is named as {}, but its content is not audio or video", named.description()))?;
+        return Ok(Typ { kind: "file", mime: format.mime });
+    }
+    Ok(typ)
 }
 
 /// `limitsOf(kind)`: `(each, total, slot)`.
@@ -171,6 +210,8 @@ struct ContainedFile {
     typ: Option<Typ>,
     bytes: Option<Vec<u8>>,
     size: u64,
+    /// Why the file cannot be attached though its name is of an accepted type.
+    problem: Option<String>,
 }
 
 /// `decodeURI`: percent escapes decoded except those of reserved characters; `None` for a
@@ -450,6 +491,12 @@ fn conversation_attachments(messages: &Value) -> Vec<Shown> {
             found.push(Shown { id, kind, name, mime });
         }
     }
+    for handle in found.iter_mut().filter(|handle| handle.kind == "file") {
+        let untyped = handle.mime == "application/octet-stream";
+        if let Some(format) = media_format(&handle.mime).or_else(|| media_format_of_name(&handle.name).filter(|_| untyped)) {
+            format.mime.clone_into(&mut handle.mime);
+        }
+    }
     found
 }
 
@@ -467,15 +514,26 @@ fn reference_part(kind: &str, reference: &str, mime: &str, name: &str, size: u64
     Value::Object(part)
 }
 
-/// `storeAttachmentBuffer(bytes)`: the bytes stored under their content address; the reference is
-/// the digest's 64 hex digits.
-pub fn store_attachment<L: WriteLane>(blobs: &BlobStore, lane: &InLane<L>, bytes: &[u8]) -> Result<String, String> {
+/// The reference [`store_attachment`] stores `bytes` under, and its refusals, with nothing stored.
+pub fn attachment_reference(bytes: &[u8]) -> Result<String, String> {
+    check_attachment(bytes)?;
+    Ok(mixdog_store::blobs::digest_of(bytes).as_str().trim_start_matches("sha256:").to_owned())
+}
+
+fn check_attachment(bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err("prompt attachment is empty".to_owned());
     }
     if bytes.len() > MAX_BLOB_BYTES {
         return Err("prompt attachment exceeds the 64 MiB input limit".to_owned());
     }
+    Ok(())
+}
+
+/// `storeAttachmentBuffer(bytes)`: the bytes stored under their content address; the reference is
+/// the digest's 64 hex digits.
+pub fn store_attachment<L: WriteLane>(blobs: &BlobStore, lane: &InLane<L>, bytes: &[u8]) -> Result<String, String> {
+    check_attachment(bytes)?;
     let digest = blobs.put(lane, bytes).map_err(|e| e.to_string())?;
     Ok(digest.as_str().trim_start_matches("sha256:").to_owned())
 }
@@ -587,12 +645,18 @@ fn read_contained<L: IoLane>(lane: &InLane<L>, raw: &str, options: &Options, rea
         Reach::Named(outside) => admit_named(value, options, outside, "attachment")?,
     };
     let missing = || format!("attachment \"{value}\" does not exist");
-    let info = metadata(lane, &absolute).map_err(|_| missing())?;
+    let unreadable = |error: &std::io::Error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("attachment \"{value}\" cannot be read: permission denied"),
+        std::io::ErrorKind::NotFound => missing(),
+        _ => format!("attachment \"{value}\" cannot be read: {error}"),
+    };
+    let unreached = |error: &std::io::Error| if error.kind() == std::io::ErrorKind::PermissionDenied { unreadable(error) } else { missing() };
+    let info = metadata(lane, &absolute).map_err(|error| unreached(&error))?;
     if !info.is_file() {
         return Err(format!("attachment \"{value}\" is not a file"));
     }
     let opened = identity(&info);
-    let real = mixdog_workspace::pathguard::canonical(&absolute).map_err(|_| missing())?;
+    let real = mixdog_workspace::pathguard::canonical(&absolute).map_err(|error| unreached(&error))?;
     if matches!(reach, Reach::Roots) && !options.roots.iter().any(|root| within(root, &real)) {
         return Err(format!("attachment \"{value}\" is outside this session's folders"));
     }
@@ -603,22 +667,29 @@ fn read_contained<L: IoLane>(lane: &InLane<L>, raw: &str, options: &Options, rea
         return Err(format!("attachment \"{value}\" changed while it was opened"));
     }
     let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let head = read_range(lane, &real, 0, HEAD_BYTES).map_err(|e| e.to_string())?;
-    let typ = classify(&name, &head);
+    let head = read_range(lane, &real, 0, HEAD_BYTES).map_err(|error| unreadable(&error))?;
+    let mut typ = classify(&name, &head);
+    let mut problem = None;
     // At most `each + 1` bytes are ever read, whatever the file claims or grows to.
     let bytes = match typ {
-        Some(typ) => {
-            let each = limits_of(typ.kind).0 as usize;
-            let read = read_range(lane, &real, 0, each + 1).map_err(|e| e.to_string())?;
+        Some(named) => {
+            let each = limits_of(named.kind).0 as usize;
+            let read = read_range(lane, &real, 0, each + 1).map_err(|error| unreadable(&error))?;
             (read.len() <= each).then_some(read)
         }
         None => None,
     };
+    if let (Some(named), Some(bytes)) = (typ, &bytes) {
+        match typed_by_bytes(named, &name, bytes) {
+            Ok(shown) => typ = Some(shown),
+            Err(why) => problem = Some(why),
+        }
+    }
     if !same_path_and_handle(lane, &real, &opened) {
         return Err(format!("attachment \"{value}\" changed while it was read"));
     }
     let size = bytes.as_ref().map_or(info.len(), |b| b.len() as u64);
-    Ok(ContainedFile { path: real, name, typ, bytes, size })
+    Ok(ContainedFile { path: real, name, typ, bytes, size, problem })
 }
 /// `readableCandidates`: the distinct files among `candidates` that can be read inside the roots.
 fn readable_candidates<L: IoLane>(lane: &InLane<L>, candidates: &[String], options: &Options) -> Vec<Readable> {
@@ -683,7 +754,7 @@ pub fn collect_unreported_writes<L: IoLane>(lane: &InLane<L>, messages: &Value, 
 /// `collectTurnArtifacts(messages, { cwd, roots })`: the files one turn (see `turn_slice`)
 /// produced, inside the roots. A file that fits a prompt's types and limits is stored through
 /// `store` and carries its attachment `id`; otherwise it is a path-only entry. Secret files,
-/// folders and anything outside the roots are left out silently; at most eight are kept.
+/// folders and anything outside the roots are left out silently; at most eight are kept and the rest counted.
 pub fn collect_turn_artifacts<L: IoLane>(lane: &InLane<L>, messages: &Value, options: &Options, store: &dyn Fn(&[u8]) -> Result<String, String>) -> Artifacts {
     let mut files = Vec::new();
     let mut omitted = 0;
@@ -694,7 +765,7 @@ pub fn collect_turn_artifacts<L: IoLane>(lane: &InLane<L>, messages: &Value, opt
             continue;
         }
         let mut entry = path_entry(&file);
-        if let (Some(typ), Some(bytes)) = (file.typ, &file.bytes) {
+        if let (Some(typ), Some(bytes), None) = (file.typ, &file.bytes, &file.problem) {
             let storable = typ.kind != "image" || SUPPORTED_IMAGE_MIME_TYPES.contains(&typ.mime);
             if storable
                 && budget.take(typ.kind, bytes.len() as u64)
@@ -789,11 +860,14 @@ pub fn resolve_handoff_attachments<L: IoLane>(
             None => {
                 let file = read_contained(lane, reference, options, Reach::Named(outside)).map_err(|why| refused(unshown(why, reference, &known)))?;
                 let Some(typ) = file.typ else {
-                    return Err(refused(format!("attachment \"{reference}\" is not an image, PDF, Office or text file")));
+                    return Err(refused(format!("attachment \"{reference}\" is not an image, PDF, Office, audio, video or text file")));
                 };
                 let Some(bytes) = file.bytes else {
                     return Err(refused(format!("attachment \"{reference}\" is larger than the attachment limit")));
                 };
+                if let Some(why) = file.problem {
+                    return Err(refused(format!("attachment \"{reference}\" {why}")));
+                }
                 if typ.kind == "image" && !SUPPORTED_IMAGE_MIME_TYPES.contains(&typ.mime) {
                     return Err(refused(format!("attachment \"{reference}\" is not a PNG, JPEG, GIF or WebP image")));
                 }
@@ -851,6 +925,109 @@ mod tests {
         let names: Vec<&str> = found.files.iter().filter_map(|file| file["name"].as_str()).collect();
         assert_eq!((names, found.omitted), (vec!["unnamed.txt"], 0));
     }
+    /// 0.1 s of 8 kHz mono 16-bit silence.
+    fn wav() -> Vec<u8> {
+        let header = [&b"RIFF"[..], &1636_u32.to_le_bytes(), b"WAVEfmt ", &16_u32.to_le_bytes(), &[1, 0, 1, 0], &8000_u32.to_le_bytes()].concat();
+        [header, 16_000_u32.to_le_bytes().to_vec(), vec![2, 0, 16, 0], b"data".to_vec(), 1600_u32.to_le_bytes().to_vec(), vec![0; 1600]].concat()
+    }
+
+    /// `refs` handed over from a folder holding `files`, with a conversation showing `messages`.
+    fn handed(files: Vec<(&'static str, Vec<u8>)>, messages: Value, refs: Value) -> Result<Vec<Value>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        on_lane(move |lane| {
+            for (name, bytes) in files {
+                mixdog_statefile::append_file(lane, &root.join(name), &bytes).unwrap();
+            }
+            let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
+            let store = |bytes: &[u8]| Ok(mixdog_store::blobs::digest_of(bytes).as_str().trim_start_matches("sha256:").to_owned());
+            resolve_handoff_attachments(lane, &refs, &messages, &options, &OutsideReads::new(), "agent", &|_| Some(9), &store).map(|found| found.parts)
+        })
+    }
+
+    #[test]
+    fn an_audio_or_video_file_is_handed_over_as_a_file_part_of_its_canonical_type() {
+        // An MP3 frame and the next one's start; a WebM whose name says so; a WAV misnamed `.mp3` is what its bytes are.
+        let mut mp3 = vec![0; 834];
+        for at in [0, 417] {
+            mp3[at..at + 4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        }
+        let mp4 = [&[0, 0, 0, 16][..], b"ftypisom", &[0; 4]].concat();
+        let files = vec![("a.wav", wav()), ("b.mp3", mp3), ("c.mp4", mp4), ("d.mp3", wav())];
+        let parts = handed(files, Value::Null, json!(["a.wav", "b.mp3", "c.mp4", "d.mp3"])).unwrap();
+        let shown: Vec<(&str, &str)> = parts.iter().map(|part| (part["type"].as_str().unwrap(), part["mimeType"].as_str().unwrap())).collect();
+        assert_eq!(shown, [("file", "audio/wav"), ("file", "audio/mpeg"), ("file", "video/mp4"), ("file", "audio/wav")]);
+    }
+
+    #[test]
+    fn a_hangul_document_is_handed_over_as_a_file_part_of_its_type() {
+        let files = vec![("form.hwp", b"\xd0\xcf\x11\xe0".to_vec()), ("form.HWPX", b"PK\x03\x04".to_vec())];
+        let parts = handed(files, Value::Null, json!(["form.hwp", "form.HWPX"])).unwrap();
+        let shown: Vec<(&str, &str)> = parts.iter().map(|part| (part["type"].as_str().unwrap(), part["mimeType"].as_str().unwrap())).collect();
+        assert_eq!(shown, [("file", "application/x-hwp"), ("file", "application/hwp+zip")]);
+    }
+
+    #[test]
+    fn an_audio_file_the_conversation_shows_goes_on_under_its_canonical_type() {
+        let (named, untyped) = ("a".repeat(64), "b".repeat(64));
+        let part = |id: &str, name: &str, mime: &str| json!({ "type": "file", "attachmentRef": id, "filename": name, "mimeType": mime });
+        let messages =
+            json!([{ "role": "user", "content": [part(&named, "memo.wav", "audio/x-wav"), part(&untyped, "talk.mp3", "application/octet-stream")] }]);
+        let parts = handed(Vec::new(), messages, json!([named, "talk.mp3"])).unwrap();
+        assert_eq!((parts[0]["mimeType"].as_str(), parts[1]["mimeType"].as_str()), (Some("audio/wav"), Some("audio/mpeg")));
+    }
+
+    #[test]
+    fn a_file_that_is_not_what_its_name_says_is_refused_with_the_reason() {
+        let refused = |name: &'static str, bytes: &[u8]| handed(vec![(name, bytes.to_vec())], Value::Null, json!([name])).unwrap_err();
+        assert_eq!(refused("a.txt", b"ab\0cd"), "agent: attachment \"a.txt\" holds binary data, not text");
+        assert_eq!(refused("a.csv", b"\xc7\xd1\xb1\xdb\n"), "agent: attachment \"a.csv\" is not UTF-8 text");
+        assert_eq!(refused("a.md", b"\xff\xfea\0"), "agent: attachment \"a.md\" is UTF-16 text; save it as UTF-8 to attach it");
+        assert_eq!(
+            refused("a.png", b"<html>not found</html>"),
+            "agent: attachment \"a.png\" is named as an image, but its content is not a PNG, JPEG, GIF or WebP image"
+        );
+        assert_eq!(refused("a.mp3", b"<html>not found</html>"), "agent: attachment \"a.mp3\" is named as MP3 audio, but its content is not audio or video");
+        assert_eq!(refused("a.zip", b"PK\x03\x04"), "agent: attachment \"a.zip\" is not an image, PDF, Office, audio, video or text file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_may_not_be_read_says_so_and_not_that_it_is_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let refused = on_lane(move |lane| {
+            let file = root.join("a.md");
+            mixdog_statefile::append_file(lane, &file, b"x").unwrap();
+            mixdog_fsio::set_permissions(lane, &file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // A superuser reads it all the same.
+            if read_range(lane, &file, 0, 1).is_ok() {
+                return None;
+            }
+            let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
+            read_contained(lane, "a.md", &options, Reach::Named(&OutsideReads::new())).err()
+        });
+        if let Some(refused) = refused {
+            assert_eq!(refused, "attachment \"a.md\" cannot be read: permission denied");
+        }
+    }
+
+    #[test]
+    fn a_turns_audio_file_is_stored_and_one_that_is_not_audio_is_named_by_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let found = on_lane(move |lane| {
+            mixdog_statefile::append_file(lane, &root.join("memo.wav"), &wav()).unwrap();
+            mixdog_statefile::append_file(lane, &root.join("fake.mp3"), b"not sound").unwrap();
+            let messages = json!([{ "role": "assistant", "content": "See `memo.wav` and `fake.mp3`." }]);
+            let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
+            collect_turn_artifacts(lane, &messages, &options, &|_| Ok("id".to_owned()))
+        });
+        assert_eq!((found.files[0]["mimeType"].as_str(), found.files[0]["id"].as_str()), (Some("audio/wav"), Some("id")));
+        assert_eq!((found.files[1]["name"].as_str(), found.files[1].get("id")), (Some("fake.mp3"), None));
+    }
+
     #[test]
     fn a_stored_attachment_is_readable_under_its_reference() {
         let dir = tempfile::tempdir().unwrap();

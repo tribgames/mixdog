@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::actions::{ComSessions, Host, Machine};
 use crate::batch::{BatchHost, apply_batch};
+use crate::hwp;
 use crate::render::RenderEngine;
 use crate::session::create::{create_session, initial_office_operations, remove_failed_create};
 use crate::session::open::{OpenedSession, SessionCloser, SessionEnv, open_session};
@@ -134,7 +135,12 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             _ => {
                 let operations = initial_office_operations(args);
                 let read_only = operations.is_empty() && !args.get("output").is_some_and(truthy);
-                (open_session(&env, args, read_only).await?, operations, args.clone())
+                let opened = open_session(&env, args, read_only).await?;
+                // Operations of this same call were written without seeing the file as it is now: they meet the refusal.
+                if opened.reused && operations.is_empty() {
+                    hwp::reopen(self.design().lane, &mut lock(&opened.handle))?;
+                }
+                (opened, operations, args.clone())
             }
         };
         let handle = opened.handle.clone();

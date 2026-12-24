@@ -29,7 +29,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import type { LiveShellOutput } from './desktop-snapshot-store';
+import { callShellOutputs, type LiveShellOutput } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
@@ -119,9 +119,6 @@ import {
   type ToolActivityBrowserPage,
   type ToolCardModel,
 } from './transcript-tool-model';
-// biome-ignore format: @ts-expect-error must precede the specifier
-// @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { classifyToolCategory, formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { deriveToolCardModel, deriveToolOutcomeTone, splitLineDeltaTokens } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
@@ -693,17 +690,16 @@ function ToolActivityDetails({
   liveOutput?: LiveShellOutput;
 }) {
   const contentId = useId();
-  // Match the group's live shell tail to the latest running shell call when the item carries no per-call tail of its own.
-  let liveShellIndex = -1;
-  if (liveOutput) {
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      const candidate = items[i];
-      if (!toolItemDone(candidate) && desktopToolActivityCategory(candidate.name, candidate.args) === 'Shell') {
-        liveShellIndex = i;
-        break;
-      }
-    }
-  }
+  const outputs = useMemo(() => liveOutput && callShellOutputs(liveOutput), [liveOutput]);
+  useEffect(() => outputs?.follow(), [outputs]);
+  const running = (outputs ? items : []).flatMap((item, index) =>
+    !toolItemDone(item) && desktopToolActivityCategory(item.name, item.args) === 'Shell'
+      ? [activityItemKey(item, index)]
+      : []
+  );
+  const runningKey = running.join('\0');
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `runningKey` says which calls run
+  const outputOf = useMemo(() => outputs?.run(running), [outputs, runningKey]);
   return (
     <div className="tool-activity-details">
       {items.map((item, index) => {
@@ -716,7 +712,7 @@ function ToolActivityDetails({
             defaultOpen={toolActivityCallExpands(item, mode)}
             contentId={`${contentId}-item-${index}`}
             scope={scope}
-            liveOutput={index === liveShellIndex ? liveOutput : undefined}
+            liveOutput={outputOf?.get(key)}
           />
         );
       })}
@@ -1493,8 +1489,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
   const callFailedCount = Math.max(0, Number(item.callErrorCount || 0));
   const exitFailedCount = Math.max(0, Number(item.exitErrorCount || 0));
   const denied = isHookApprovalDenialToolItem(item);
-  const surface = formatToolSurface(item.name, item.args);
-  const category = classifyToolCategory(item.name, surface.args);
+  const category = desktopToolActivityCategory(item.name, item.args);
   const rawResult = item.result ?? item.rawResult;
   const count = Math.max(1, Math.round(Number(item.count || 1)));
   const model = useMemo(

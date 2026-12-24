@@ -105,6 +105,12 @@ const fire = (window, target, type, init = {}) => {
   target.dispatchEvent(event);
   return event;
 };
+/** A session row's drag begins; the sections and folders take it once its dragstart is over. */
+const startDrag = (window, target) =>
+  act(async () => {
+    fire(window, target, 'dragstart');
+    await new Promise((resolve) => setTimeout(resolve));
+  });
 const group = (document, name) =>
   [...document.querySelectorAll('.project-group')].find((el) => el.textContent.includes(name));
 const recentRow = (document, id) => document.querySelector(`.recent-session-list [data-session-id="${id}"]`);
@@ -117,7 +123,7 @@ test('dragging a session outlines only valid project folders and drops move it',
   assert.equal(group(document, 'Beta'), undefined, 'a project with no session has no folder');
 
   // The drag brings the empty project's folder out as a target.
-  await act(async () => void fire(window, recentRow(document, 'free'), 'dragstart'));
+  await startDrag(window, recentRow(document, 'free'));
   const beta = group(document, 'Beta');
   await act(async () => void fire(window, alpha, 'dragover'));
   assert.equal(alpha.dataset.sessionDrop, 'true');
@@ -133,7 +139,7 @@ test('dragging a session outlines only valid project folders and drops move it',
   await act(async () => void fire(window, recentRow(document, 'free'), 'dragend'));
 
   // A session already inside a folder gets no highlight or drop on that folder.
-  await act(async () => void fire(window, projectRow(document, 'inA'), 'dragstart'));
+  await startDrag(window, projectRow(document, 'inA'));
   await act(async () => void fire(window, alpha, 'dragover'));
   assert.equal(alpha.dataset.sessionDrop, undefined);
   await act(async () => void fire(window, alpha, 'drop'));
@@ -154,6 +160,43 @@ test('reordering folders shows the insertion state, never the session outline', 
   await act(async () => void fire(window, alpha, 'dragover', { clientY: 2 }));
   assert.equal(alpha.dataset.dropPosition, 'before');
   assert.equal(alpha.dataset.sessionDrop, undefined);
+});
+
+test('a session dragged past a row into a folder leaves one mark: the line goes, the folder is framed', async (t) => {
+  const { document, window } = await mount(t, [row('one'), row('two'), row('inA', { cwd: 'C:\\Work\\Alpha' })]);
+  const alpha = group(document, 'Alpha');
+  const marks = () => [
+    [...document.querySelectorAll('[data-drop-position]')].map((node) => node.dataset.sessionId ?? node.className),
+    [...document.querySelectorAll('[data-session-drop]')].length,
+  ];
+  const [first, second] = ['one', 'two'].map((id) => recentRow(document, id));
+  first.getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20, left: 0, right: 10, width: 10 });
+  await act(async () => void fire(window, second, 'dragstart'));
+  await act(async () => void fire(window, first, 'dragover', { clientY: 2 }));
+  assert.deepEqual(marks(), [['one'], 0]);
+  await act(async () => void fire(window, alpha, 'dragover'));
+  assert.deepEqual(marks(), [[], 1]);
+  await act(async () => void fire(window, second, 'dragend'));
+  assert.deepEqual(marks(), [[], 0]);
+});
+
+test('a dragged folder and a dragged section are lifted whole, their rows with them', async (t) => {
+  const { document, window } = await mount(t, [row('free'), row('inA', { cwd: 'C:\\Work\\Alpha' })]);
+  for (const [held, handle, id] of [
+    [group(document, 'Alpha'), '.project-folder', 'inA'],
+    [recentSection(document), '.sidebar-category-header', 'free'],
+  ]) {
+    await act(async () => void fire(window, held.querySelector(handle), 'dragstart'));
+    assert.equal(held.hasAttribute('data-lifted'), true, 'the whole group leaves a gap');
+    const card = document.querySelector('.drag-lift-item');
+    assert.equal(card.getAttribute('aria-label'), held.getAttribute('aria-label'));
+    assert.deepEqual(
+      [...card.querySelectorAll('[data-session-id]')].map((row) => row.dataset.sessionId),
+      [id]
+    );
+    await act(async () => void fire(window, held.querySelector(handle), 'dragend'));
+    assert.equal(document.querySelector('.drag-lift, [data-lifted]'), null);
+  }
 });
 
 // The host's stored list, as the desktop bridge serves it (getBotOrder / setBotOrder).

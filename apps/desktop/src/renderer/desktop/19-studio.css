@@ -353,13 +353,8 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   height: 100%;
 }
 .studio-blank {
-  height: 100%;
-  display: grid;
-  place-content: center;
-  justify-items: center;
   gap: 10px;
   color: var(--mx-text-faint);
-  text-align: center;
 }
 .studio-blank p {
   max-width: 380px;
@@ -370,7 +365,6 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
 /* An open board with nothing in it says how results get there. */
 .studio-blank--board {
   gap: 6px;
-  padding: 0 24px;
 }
 .studio-blank--board strong {
   color: var(--mx-text-soft, var(--mx-text));

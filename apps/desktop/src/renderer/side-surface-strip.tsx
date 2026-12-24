@@ -1,12 +1,11 @@
 import { Columns2, Copy, FileText as FileIcon, FolderOpen, ListTree, PanelTop, Pin, Save, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { useRef, type ReactNode } from 'react';
 import { t } from './i18n';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
 import { editorViewModeLabel, type EditorViewControls } from './editor-view-switch';
 import { DockHeaderRow, type DockAction, type DockExternalOpen } from './pane-dock-chrome';
-import { useMobileBack } from './mobile-back';
-import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
+import { ScmContextMenu } from './ScmContextMenu';
+import { tabCloseItems, useTabMenu } from './tab-close-menu';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
 import { markTabStripFades, scrollTabStripByWheel, useTabStripFades } from './tab-strip-fades';
 import './tab-strip.css';
@@ -158,70 +157,6 @@ export function sideFileActions(
   return actions;
 }
 
-/** Right-click menu of one file tab, portalled at the pointer. */
-function SideFileTabMenu({
-  x,
-  y,
-  preview,
-  onKeepOpen,
-  onCloseTab,
-  onDismiss,
-}: {
-  x: number;
-  y: number;
-  preview: boolean;
-  onKeepOpen(): void;
-  onCloseTab(): void;
-  onDismiss(): void;
-}) {
-  const menu = useRef<HTMLDivElement | null>(null);
-  useMobileBack(true, onDismiss);
-  const sheet = usePhoneSheet(true, onDismiss);
-  useEffect(() => {
-    menu.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && menu.current?.contains(event.target)) return;
-      onDismiss();
-    };
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onDismiss();
-    };
-    document.addEventListener('pointerdown', dismiss, true);
-    document.addEventListener('keydown', keydown);
-    return () => {
-      document.removeEventListener('pointerdown', dismiss, true);
-      document.removeEventListener('keydown', keydown);
-    };
-  }, [onDismiss]);
-  const choose = (run: () => void) => () => {
-    onDismiss();
-    run();
-  };
-  return createPortal(
-    <div
-      ref={menu}
-      className="dock-header-menu"
-      role="menu"
-      aria-label={t('File tab')}
-      data-phone-sheet={sheet ? '' : undefined}
-      style={sheet ? undefined : { left: x, top: y }}
-    >
-      {sheet && <PhoneSheetHead title={t('File tab')} />}
-      {preview && (
-        <button type="button" role="menuitem" onClick={choose(onKeepOpen)}>
-          <span className="dock-header-menu-glyph" />
-          <span>{t('Keep Open')}</span>
-        </button>
-      )}
-      <button type="button" role="menuitem" onClick={choose(onCloseTab)}>
-        <span className="dock-header-menu-glyph" />
-        <span>{t('Close tab')}</span>
-      </button>
-    </div>,
-    document.body
-  );
-}
-
 /** The side-dock file header: ONE row — the file tabs (monochrome icon + name,
  *  path tooltip, a dot while unsaved; the preview tab in italics) on the left,
  *  external open, expand, ⋯ and the pane close at the right. */
@@ -232,6 +167,7 @@ export function SideFileStrip({
   isDirty,
   onSelect,
   onCloseTab,
+  onCloseTabs,
   onKeep,
   onOpenInMain,
   onClose,
@@ -243,17 +179,19 @@ export function SideFileStrip({
   isDirty?(fileKey: string): boolean;
   onSelect(fileKey: string): void;
   onCloseTab(fileKey: string): void;
+  /** Closes several tabs, never all of them; `show` takes the active one's place when it is among them. */
+  onCloseTabs(fileKeys: readonly string[], show?: string): void;
   onKeep(fileKey: string): void;
   onOpenInMain?(): void;
   onClose(): void;
 }) {
-  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
-  const dismissMenu = useCallback(() => setMenu(null), []);
+  const keys = files.map(sideFileKey);
+  const { menu, closeMenu, tabMenuProps } = useTabMenu(keys);
   useZoomBarVisible();
   const activePreview = files.find((file) => file.preview && sideFileKey(file) === activeKey);
-  const menuFile = menu ? files.find((file) => sideFileKey(file) === menu.key) : undefined;
+  const menuPreview = menu && files.some((file) => file.preview && sideFileKey(file) === menu.id);
   const strip = useRef<HTMLDivElement | null>(null);
-  useTabStripFades(strip, `${activeKey}|${files.map(sideFileKey).join('|')}`);
+  useTabStripFades(strip, `${activeKey}|${keys.join('|')}`);
   return (
     <>
       <DockHeaderRow
@@ -280,10 +218,7 @@ export function SideFileStrip({
                   className={tabClass}
                   data-preview={file.preview ? 'true' : undefined}
                   onDoubleClick={file.preview ? () => onKeep(key) : undefined}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    setMenu({ key, x: event.clientX, y: event.clientY });
-                  }}
+                  {...tabMenuProps(key, name)}
                 >
                   <button
                     type="button"
@@ -318,16 +253,25 @@ export function SideFileStrip({
         )}
         onClose={onClose}
       />
-      {menu && menuFile && (
-        <SideFileTabMenu
-          x={menu.x}
-          y={menu.y}
-          preview={menuFile.preview === true}
-          onKeepOpen={() => onKeep(menu.key)}
-          onCloseTab={() => onCloseTab(menu.key)}
-          onDismiss={dismissMenu}
-        />
-      )}
+      <ScmContextMenu
+        state={
+          menu && {
+            ...menu,
+            items: tabCloseItems(
+              {
+                ids: keys,
+                id: menu.id,
+                activeId: activeKey,
+                before: menuPreview
+                  ? [{ id: 'keep-open', label: t('Keep Open'), onSelect: () => onKeep(menu.id) }]
+                  : [],
+              },
+              (closing, show) => (closing.includes(menu.id) ? onCloseTab(menu.id) : onCloseTabs(closing, show))
+            ),
+          }
+        }
+        onClose={closeMenu}
+      />
     </>
   );
 }

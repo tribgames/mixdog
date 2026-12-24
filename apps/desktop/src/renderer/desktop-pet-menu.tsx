@@ -1,7 +1,7 @@
 // The desktop pet's right-click menu, drawn inside the pet window with the
 // app's own menu look (.mx-menu / .mx-menu-item) and copy. It stands beside
 // the pet inside the resting window: the window never resizes for it.
-import { Check, Minus, Plus } from 'lucide-react';
+import { Minus, Plus } from 'lucide-react';
 import { Fragment, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   DESKTOP_PET_MENU_GAP,
@@ -13,6 +13,7 @@ import {
   type DesktopPetTheme,
 } from '../shared/desktop-pet';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { useMobileBack } from './mobile-back';
 
 /** The side of the pet its menu opens on: the right unless a menu `width`
@@ -196,7 +197,6 @@ export function PetMenu({
         <Fragment key={entry.command}>
           {entry.command === 'reset' && (
             <div className="mx-menu-item desktop-pet-menu-size desktop-pet-menu-separated" role="none">
-              <span className="desktop-pet-menu-check" aria-hidden="true" />
               <span id="desktop-pet-menu-size">{t('Size')}</span>
               <button
                 type="button"
@@ -239,10 +239,8 @@ export function PetMenu({
               onCommand(entry.command);
             }}
           >
-            <span className="desktop-pet-menu-check" aria-hidden="true">
-              {entry.checked ? <Check size={14} /> : null}
-            </span>
             <span>{entry.label}</span>
+            {entry.checked !== undefined && <MenuCheck checked={entry.checked} size={16} />}
           </button>
         </Fragment>
       ))}

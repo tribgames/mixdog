@@ -19,7 +19,8 @@ const HOST_CONFIRMED_OPTIONS: ReadonlySet<string> = new Set(['allowAllActions'])
 
 export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContext) {
   const failure = sectionError(data, 'developer');
-  if (failure) return <ErrorNotice failed={t("Couldn't load developer settings.")} error={failure} role="status" />;
+  if (failure)
+    return <ErrorNotice failed={t("Couldn't load developer settings.")} error={failure} role="status" alone />;
   const sections = rows(record(data.developer), 'sections');
   const cannotEnableLocally = isSshConnectionWindow() || isRemoteHostRenderer();
   if (!sections.length) {

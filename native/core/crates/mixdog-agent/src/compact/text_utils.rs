@@ -55,6 +55,10 @@ fn is_pdf(mime: &str, base64_data: &str) -> bool {
 }
 
 fn media_marker(part: &ContentPart) -> String {
+    if let Some(media) = mixdog_ai::media_facts::MediaPart::of(part) {
+        let name = js_trim(media.name);
+        return format!("[{}: {}]", media.kind.name(), if name.is_empty() { media.mime } else { name });
+    }
     // A part without a type label defaults to a PDF, as lowering does.
     let marker = |name: &str, mime: &str, data: &str| {
         let mime = if mime.is_empty() { "application/pdf".to_owned() } else { mime.to_lowercase() };
@@ -253,6 +257,13 @@ mod tests {
             },
         ]));
         assert_eq!(text, "compare these\n[image]\n[PDF: spec.pdf]\n[file: bundle.zip]\n[PDF: read.pdf]");
+    }
+
+    #[test]
+    fn an_audio_or_video_file_is_marked_as_what_it_is() {
+        let stored = |mime: &str, name: &str| file(BinarySource::AttachmentRef("d".repeat(64)), mime, name);
+        let text = extract_text(&user(vec![stored("audio/mpeg", "talk.mp3"), stored("video/mp4", "demo.mp4"), stored("audio/wav", "")]));
+        assert_eq!(text, "[audio: talk.mp3]\n[video: demo.mp4]\n[audio: audio/wav]");
     }
 }
 

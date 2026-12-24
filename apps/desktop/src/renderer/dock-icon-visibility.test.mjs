@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { drawnMenuRow } from './test-support/menu-rows.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useDockVisibilityMenu } from './dock-icon-visibility.tsx';
 import { WorkbenchSideIconBar } from './workbench-side-view-layout.tsx';
@@ -39,8 +40,6 @@ test('dock check menus hide and restore icons, share panes, and survive remounts
         activeRoot: 'projects',
         orientation: 'vertical',
         onSelect: (id) => actions.push(id),
-        onMoveGroup() {},
-        onMoveView() {},
       }),
       menu
     );
@@ -146,6 +145,104 @@ test('dock check menus hide and restore icons, share panes, and survive remounts
     assert.equal(document.querySelectorAll('.pane-dock-toggle').length, 4);
   } finally {
     await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('the pane strip’s menu ends with the session panel’s sections, by pointer and by keyboard, only where a panel exists', async () => {
+  const { restore } = installTestDom(null, {
+    html: "<!doctype html><div id='root'></div>",
+    jsdom: { url: 'http://localhost/' },
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node'],
+  });
+  const HIDDEN = 'mixdog.desktop.session-rail-hidden.v1';
+  const root = createRoot(document.getElementById('root'));
+  const Icon = () => React.createElement('span');
+  const descriptors = new Map(
+    ['routines', 'room'].map((id) => [id, { id, label: id === 'room' ? 'Room' : 'Routines', icon: Icon }])
+  );
+  const strip = (props) =>
+    act(async () =>
+      root.render(
+        React.createElement(PaneDockToggles, {
+          groups: [['routines'], ['room']],
+          descriptors,
+          activeRoot: null,
+          sessionBound: true,
+          onSelect() {},
+          onClose() {},
+          ...props,
+        })
+      )
+    );
+  const rightClick = (element) =>
+    act(async () =>
+      element.dispatchEvent(
+        new window.MouseEvent('contextmenu', { button: 2, clientX: 50, clientY: 50, bubbles: true, cancelable: true })
+      )
+    );
+  const key = (element, init) =>
+    act(async () =>
+      element.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+    );
+  const menus = () => [...document.querySelectorAll('[role="menu"]')];
+  const rows = (menu) => [...menu.querySelectorAll('[data-action-id]')].map(drawnMenuRow);
+  const panelRow = () => document.querySelector('[data-action-id="session-panel"]');
+  const toggle = () => document.querySelector('[data-view="session-panel"]');
+  try {
+    // A strip of other icons (a bot chat or a room) keeps its own list above the panel's row.
+    await strip({ sessionPanel: true });
+    await rightClick(toggle());
+    assert.deepEqual(rows(menus()[0]), [
+      ['Routines', 'check'],
+      ['Room', 'check'],
+      ['Side panel', 'arrow'],
+    ]);
+    assert.ok(panelRow().classList.contains('menu-separator'), 'a divider parts the panel from the icons');
+    await act(async () => panelRow().click());
+    await strip({ sessionPanel: true });
+    assert.equal(menus().length, 2, 'a strip drawn again keeps the open submenu');
+    assert.deepEqual(
+      rows(menus()[1]),
+      ['Info', 'Context', 'Goal', 'To-do', 'Agents', 'Shell', 'Outputs', 'Changes', 'Git'].map((name) => [
+        name,
+        'check',
+      ])
+    );
+    await act(async () => menus()[1].querySelector('[data-action-id="goal"]').click());
+    assert.deepEqual(menus(), [], 'a choice closes the menu');
+    assert.equal(window.localStorage.getItem(HIDDEN), '["goal"]');
+
+    // Shift+F10 on the panel toggle, then ArrowRight on the panel's row into its sections.
+    toggle().focus();
+    await key(toggle(), { key: 'F10', shiftKey: true });
+    assert.equal(document.activeElement.dataset.actionId, 'routines');
+    await act(async () => panelRow().focus());
+    await key(panelRow(), { key: 'ArrowRight' });
+    assert.equal(document.activeElement.dataset.actionId, 'info');
+    const goal = menus()[1].querySelector('[data-action-id="goal"]');
+    assert.equal(goal.getAttribute('aria-checked'), 'false');
+    await act(async () => goal.click());
+    assert.equal(window.localStorage.getItem(HIDDEN), '[]');
+    assert.equal(document.activeElement, toggle(), 'focus returns to the toggle');
+
+    // No icons of its own: the panel's row alone, with nothing to part it from.
+    await strip({ groups: [], sessionPanel: true });
+    await rightClick(toggle());
+    assert.deepEqual(rows(menus()[0]), [['Side panel', 'arrow']]);
+    assert.equal(panelRow().classList.contains('menu-separator'), false);
+    await key(document.activeElement, { key: 'Escape' });
+
+    // A pane without a session panel: its icons alone.
+    await strip({ sessionPanel: false });
+    await rightClick(document.querySelector('.pane-dock-toggles'));
+    assert.deepEqual(rows(menus()[0]), [
+      ['Routines', 'check'],
+      ['Room', 'check'],
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    window.localStorage.clear();
     restore();
   }
 });

@@ -28,6 +28,7 @@ bytes = { workspace = true }
 dunce = { workspace = true }
 mixdog-fonts = { workspace = true }
 mixdog-fsio = { workspace = true }
+mixdog-hwp = { workspace = true }
 mixdog-imaging = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-office-base = { workspace = true }
@@ -64,12 +65,14 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+cfb = "0.17"
 mixdog-exthost = { workspace = true, features = ["test-support"] }
 mixdog-protocol = { workspace = true }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 mixdog-testkit = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "sync", "time"] }
+zip = { workspace = true }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
 fancy-regex = { workspace = true, features = ["probe"] }

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState, type HTMLAttributes } from 'react';
-import { ScmContextMenu, elementMenuPoint, isContextMenuKey, pointerMenuPoint } from './ScmContextMenu';
+import {
+  ScmContextMenu,
+  type ScmContextMenuItem,
+  elementMenuPoint,
+  isContextMenuKey,
+  pointerMenuPoint,
+} from './ScmContextMenu';
 import { t } from './i18n';
 
 const STORAGE_KEY = 'mixdog.desktop.hidden-dock-icons.v1';
@@ -45,7 +51,8 @@ export function useDockIconVisibility() {
   return { isVisible: (id: string) => !hidden.includes(id), toggle };
 }
 
-export function useDockVisibilityMenu(entries: readonly DockIconEntry[], label: string) {
+/** `more` follows the icons after a divider (the pane strip's session panel). */
+export function useDockVisibilityMenu(entries: readonly DockIconEntry[], label: string, more?: ScmContextMenuItem) {
   const visibility = useDockIconVisibility();
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const close = useCallback(() => setPoint(null), []);
@@ -63,26 +70,19 @@ export function useDockVisibilityMenu(entries: readonly DockIconEntry[], label: 
       setPoint(elementMenuPoint(event.target as Element));
     },
   };
+  const items = entries.map(
+    ({ id, label: itemLabel }): ScmContextMenuItem => ({
+      id,
+      label: itemLabel,
+      checked: visibility.isVisible(id),
+      checkRole: 'menuitemcheckbox',
+      onSelect: () => visibility.toggle(id),
+    })
+  );
+  if (more) items.push({ ...more, separatorBefore: items.length > 0 });
   return {
     ...visibility,
     menuProps,
-    menu: (
-      <ScmContextMenu
-        onClose={close}
-        state={
-          point && {
-            ...point,
-            label: t(label),
-            items: entries.map(({ id, label: itemLabel }) => ({
-              id,
-              label: itemLabel,
-              checked: visibility.isVisible(id),
-              checkRole: 'menuitemcheckbox',
-              onSelect: () => visibility.toggle(id),
-            })),
-          }
-        }
-      />
-    ),
+    menu: <ScmContextMenu onClose={close} state={point && { ...point, label: t(label), items }} />,
   };
 }

@@ -405,7 +405,7 @@ export const SearchPane = memo(function SearchPane({
     // The newest finished search stays up while the next one is read (the
     // idle body before the first): no placeholder frame, no empty frame.
     if (settled) {
-      if (settled.error) return <ErrorNotice error={settled.error} role="status" />;
+      if (settled.error) return <ErrorNotice error={settled.error} role="status" alone />;
       return settled.mode === 'contents' ? (
         <SearchContentResultList
           results={settled.contents}

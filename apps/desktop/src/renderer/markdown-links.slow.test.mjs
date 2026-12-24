@@ -223,6 +223,7 @@ const LINK_ROUTES = [
   ['bare name resolved by search', 'app.ts', 'src/app.ts', 'editor', {}],
   ['spaces, # and Korean', 'docs/%ED%95%9C%EA%B8%80%20%231.md', 'docs/한글 #1.md', 'editor', {}],
   ['percent sign', 'docs/100%25.txt', 'docs/100%.txt', 'editor', {}],
+  ['Hangul document (no in-app viewer)', 'docs/a.hwp', 'docs/a.hwp', 'os', {}],
   ['archive (no in-app viewer)', 'out/a.zip', 'out/a.zip', 'os', {}],
   ['folder (no pane Explorer view)', 'output/', null, 'os', {}],
 ];

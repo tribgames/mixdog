@@ -204,7 +204,7 @@ export function PullRequestEditor({
         </button>
       </div>
       <div className="workspace-pr-editor-scroll">
-        {detailError && <ErrorNotice error={detailError} onRetry={() => reload()} />}
+        {detailError && <ErrorNotice error={detailError} onRetry={() => reload()} alone={!detail} />}
         {!detail && !detailError && (
           <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
             <ProgressSpinner size={14} aria-hidden="true" /> {t('Loading pull request…')}

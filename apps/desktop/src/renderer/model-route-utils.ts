@@ -186,6 +186,8 @@ export function routeOption(value: UnknownRecord): DesktopModelOption {
     ...(savedFast === undefined ? {} : { savedFast }),
     ...(savedEffortAuto === undefined ? {} : { savedEffortAuto }),
     ...(value.supportsVision === true ? { supportsVision: true } : {}),
+    ...(typeof value.supportsAudioInput === 'boolean' ? { supportsAudioInput: value.supportsAudioInput } : {}),
+    ...(typeof value.supportsVideoInput === 'boolean' ? { supportsVideoInput: value.supportsVideoInput } : {}),
     ...(value.defaultFast === true ? { defaultFast: true } : {}),
     ...(value.autoEffortCapable === true ? { autoEffortCapable: true } : {}),
     ...agentRouteFields(value),

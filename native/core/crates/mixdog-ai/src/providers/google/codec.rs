@@ -48,6 +48,7 @@ use super::serving::env_location;
 use super::traits::ModelTraits;
 use crate::providers::anthropic::CapsLookup;
 use crate::providers::leak::request_tool_names;
+use crate::providers::media_part::MediaRoute;
 use crate::registry::keys::Environment;
 
 pub const GEMINI_ORIGIN: &str = "https://generativelanguage.googleapis.com";
@@ -244,7 +245,7 @@ impl GoogleCodec {
         self.traits.as_ref()
     }
 
-    fn dialect(&self) -> Dialect {
+    fn dialect(&self, request: &ModelRequest) -> Dialect {
         let base = Dialect {
             owner: self.replay_owner(),
             system_role: Some("system"),
@@ -252,6 +253,7 @@ impl GoogleCodec {
             family_gated: false,
             default_tool_mode: None,
             omit_ignored_sampling: false,
+            media: MediaRoute::of(self.media_wire(request), request),
         };
         match self.target {
             Target::Gemini { .. } => Dialect { omit_ignored_sampling: true, ..base },
@@ -407,6 +409,15 @@ impl WireCodec for GoogleCodec {
             Target::Vertex { .. } => WireBranch::VertexGemini,
         }
     }
+    /// As [`Self::image_branch`]: the open models and Claude on Vertex AI have no audio or video form.
+    fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        use mixdog_core_api::domain::media_input::MediaWire;
+        match &self.target {
+            Target::Gemini { .. } | Target::Antigravity { .. } => MediaWire::Gemini,
+            Target::Vertex { .. } if self.maas_model(&request.model).is_some() || self.claude_model(&request.model).is_some() => MediaWire::None,
+            Target::Vertex { .. } => MediaWire::VertexGemini,
+        }
+    }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         if let Some(model) = self.maas_model(&request.model) {
@@ -459,7 +470,7 @@ impl GoogleCodec {
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub fn build_inner(&self, request: &ModelRequest) -> Result<Value, ProviderError> {
         self.model_id(&request.model)?;
-        let mut inner = build_request(request, &self.dialect(), self.traits.as_ref())?;
+        let mut inner = build_request(request, &self.dialect(request), self.traits.as_ref())?;
         if !matches!(self.target, Target::Antigravity { .. })
             && let Some(settings) = request.options.model_parameters.as_ref().and_then(|p| p.get("safetySettings")).filter(|v| !v.is_null())
         {

@@ -54,6 +54,7 @@ use mixdog_js::is_js_space;
 use mixdog_js::js_trim;
 use mixdog_js::json_parse;
 use mixdog_js::value_to_string;
+use mixdog_protocol::hangul::HangulFormat;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneTokens;
@@ -144,7 +145,9 @@ pub fn opens_in_os(path: &str) -> bool {
     if mixdog_workspace::preview::file_preview_type(Path::new(path)).is_some() || DOCUMENT_PREVIEW_FORMATS.contains(&extension.as_str()) {
         return false;
     }
-    EXECUTABLE_PACKAGE_EXTENSIONS.contains(&extension.as_str()) || OS_DOCUMENT_EXTENSIONS.contains(&extension.as_str())
+    EXECUTABLE_PACKAGE_EXTENSIONS.contains(&extension.as_str())
+        || OS_DOCUMENT_EXTENSIONS.contains(&extension.as_str())
+        || HangulFormat::of_extension(&extension).is_some()
 }
 
 /// `decodeURIComponent`: `None` for a malformed escape or bytes that are not UTF-8.
@@ -351,15 +354,13 @@ const MIME_EXTENSIONS: &[(&str, &str)] = &[
     ("image/webp", "webp"),
     ("image/gif", "gif"),
     ("image/bmp", "bmp"),
-    ("audio/mpeg", "mp3"),
-    ("video/mp4", "mp4"),
 ];
-/// The inert document, media and plain-text types: anything else (scripts, installers, markup a browser would run) is never handed to
-/// the OS from a file this process just wrote.
+/// The inert document, picture and plain-text types, beside the audio and video of `mixdog_protocol::media` and the Hangul documents
+/// of `mixdog_protocol::hangul`: anything else (scripts, installers, markup a browser would run) is never handed to the OS from a
+/// file this process just wrote.
 const OPENABLE_ATTACHMENT_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "tif", "tiff", "heic", "ico", "pdf", "doc", "docx", "dot", "dotx", "xls", "xlsx", "ppt", "pptx", "odt",
-    "ods", "odp", "rtf", "txt", "md", "csv", "tsv", "json", "log", "yaml", "yml", "toml", "ini", "mp3", "wav", "ogg", "flac", "m4a", "mp4", "webm", "mov",
-    "mkv",
+    "ods", "odp", "rtf", "txt", "md", "csv", "tsv", "json", "log", "yaml", "yml", "toml", "ini",
 ];
 
 /// `decodeDataUrl`: the lower-cased mime and the bytes of a base64 or percent-encoded `data:` URL.
@@ -433,11 +434,16 @@ pub fn required_attachment_file(data_url: &Value, name: &Value) -> Result<(Vec<u
         || matches!(mime.as_str(), "application/json" | "application/xml" | "application/x-yaml")
         || mime.ends_with("+json")
         || mime.ends_with("+xml");
-    let derived = MIME_EXTENSIONS.iter().find(|(known, _)| *known == mime).map(|(_, extension)| (*extension).to_owned());
+    let media = mixdog_protocol::media::media_format(&mime).map(|format| format.extension().to_owned());
+    let derived = MIME_EXTENSIONS.iter().find(|(known, _)| *known == mime).map(|(_, extension)| (*extension).to_owned()).or(media);
     let extension = [named, derived]
         .into_iter()
         .flatten()
-        .find(|candidate| OPENABLE_ATTACHMENT_EXTENSIONS.contains(&candidate.as_str()))
+        .find(|candidate| {
+            OPENABLE_ATTACHMENT_EXTENSIONS.contains(&candidate.as_str())
+                || HangulFormat::of_extension(candidate).is_some()
+                || mixdog_protocol::media::MEDIA_FORMATS.iter().any(|format| format.extensions.contains(&candidate.as_str()))
+        })
         .or_else(|| text_kind.then(|| "txt".to_owned()))
         .ok_or_else(|| type_error("attachment type cannot be opened."))?;
     Ok((bytes, attachment_base_name(name), extension))

@@ -780,8 +780,7 @@ html[data-pet-keys] .desktop-pet-menu button.mx-menu-item:focus {
   background: var(--mx-border-muted);
   pointer-events: none;
 }
-/* The app menus' check grammar (row-overflow-check): a 20px gutter, a 16px
-   check, and an unchecked option in the muted ink. */
+/* The app menus' check grammar: an unchecked option in the muted ink. */
 .desktop-pet-menu button[role="menuitemcheckbox"][aria-checked="false"] {
   color: var(--mx-text-muted);
 }
@@ -823,18 +822,6 @@ html[data-pet-keys] .desktop-pet-menu-step:focus {
   min-width: 40px;
   text-align: center;
   font-variant-numeric: tabular-nums;
-}
-/* Out-ranks 16-overlays.css `.mx-menu-item > span:not(...)` (the label's flex: 1). */
-.desktop-pet-menu .mx-menu-item > .desktop-pet-menu-check {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 20px;
-  width: 20px;
-}
-.desktop-pet-menu-check svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.75px;
 }
 /* An ease-in-out hop, sampled at its thirds (steps() replaces the easing). */
 @keyframes skin-companion-dot {

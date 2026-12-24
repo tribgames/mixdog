@@ -2,6 +2,7 @@ import {
   Bot,
   Clock,
   FileDiff,
+  FolderTree,
   GitCompare,
   Github,
   Globe,
@@ -12,6 +13,7 @@ import {
   Network,
   Package,
   PanelsTopLeft,
+  PieChart,
   Search,
   Sparkles,
   SquareTerminal,
@@ -66,6 +68,8 @@ export function createAppSideViewDescriptors(
     ['schedules', { id: 'schedules', label: t('Schedules'), icon: Clock, onPrefetch: () => onPrefetch('schedules') }],
     ['webhooks', { id: 'webhooks', label: t('Webhooks'), icon: Webhook, onPrefetch: () => onPrefetch('webhooks') }],
     ['ports', { id: 'ports', label: t('Ports'), icon: Network }],
+    ['usage', { id: 'usage', label: t('Usage'), icon: PieChart }],
+    ['files', { id: 'files', label: t('Files'), icon: FolderTree }],
     [
       'browser',
       {

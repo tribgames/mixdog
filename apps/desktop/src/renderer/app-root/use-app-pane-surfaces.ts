@@ -33,7 +33,8 @@ export function useAppPaneSurfaces(
     editorState,
     snapshotHydrated,
   } = shell;
-  const { workbenchSideLayout, paneSideDocks } = sideDocks;
+  const { workbenchSideLayout } = sideDocks;
+  const { openFolder } = sideDocks.sideViewPlaces;
   const { projects, registeredProjectPath } = projectCatalog;
   const { openSidebar, openConversationCommandSurface, sidebarOpen, toggleSidebar } = shellPanels;
   const { handleFileDirty, registerEditorSaveHandle } = editorState;
@@ -65,16 +66,15 @@ export function useAppPaneSurfaces(
   );
   const sideDockRoutes = paneSideDockLinkRoutes(workbenchSideLayout.layout.right, {
     openFileInSideDock,
-    openFolderInSideDock: paneSideDocks.openFolder,
+    openFolderInSideDock: openFolder,
     openSessionDiffInSideDock,
     openPreviewToSide,
   });
   // A server window reveals files in the focused pane's Files tree.
-  const openFolderInDock = paneSideDocks.openFolder;
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusedLeafIdRef is a ref, read for the pane focused when the callback runs
   const revealServerFile = useCallback(
-    (project: string, rel: string) => openFolderInDock(focusedLeafIdRef.current, project, rel),
-    [openFolderInDock]
+    (project: string, rel: string) => openFolder(focusedLeafIdRef.current, project, rel),
+    [openFolder]
   );
   useServerFileReveal(revealServerFile);
   const paneConversationSurface = usePaneConversationRenderer({

@@ -1844,6 +1844,7 @@
     "ChannelGetChannelSetupParams": {
       "description": "Params of `channel/getChannelSetup`.",
       "properties": {
+        "options": true,
         "threadId": {
           "type": [
             "string",
@@ -1942,6 +1943,7 @@
         "opId": {
           "type": "string"
         },
+        "options": true,
         "threadId": {
           "type": [
             "string",
@@ -1962,6 +1964,7 @@
         "opId": {
           "type": "string"
         },
+        "options": true,
         "threadId": {
           "type": [
             "string",
@@ -14740,6 +14743,13 @@
             "null"
           ]
         },
+        "mediaWire": {
+          "description": "The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mode": {
           "description": "The kind of model the listing states (`chat`, `embedding`, ...).",
           "type": [
@@ -14793,6 +14803,12 @@
             "null"
           ]
         },
+        "supportsAudioInput": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "supportsImages": {
           "type": [
             "boolean",
@@ -14812,6 +14828,12 @@
           ]
         },
         "supportsReasoningEffortUpdates": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsVideoInput": {
           "type": [
             "boolean",
             "null"

@@ -1,0 +1,163 @@
+/* Side views that stand under one another, in the left sidebar and in the side panel: the line between them and their
+   title rows. The phone combines nothing (use-app-side-docks.ts). */
+/* The panels' own border, grabbed as the edges between panes are (pane-layout.css .pane-resize-handle). */
+.side-view-sash {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 1px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+.side-view-sash:focus-visible {
+  outline: none;
+}
+/* Over the panel's 4px padding, up to its left edge's own line (session-rail.css). */
+.session-rail > .side-view-sash {
+  margin-inline: -3px -4px;
+}
+.side-view-sash::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.side-view-sash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--mx-border);
+  pointer-events: none;
+  transition: background var(--mx-motion-chrome);
+}
+.side-view-sash:is(:hover, :active, :focus-visible)::after {
+  inset: -1px 0;
+  background: var(--mx-focus);
+}
+/* The terminal draws over its part, not in it: it leaves the grabbed line above it its pixel, and stands as far from
+   the line below it as from the panel's sides. */
+.side-panel-part[data-side-part="terminal"] {
+  padding-block: 1px 4px;
+}
+
+/* A view standing with others has the smaller title row: 40px, the rows' own type. The terminal draws over its part
+   (session-terminal-surfaces.tsx), not in it. */
+.workbench-side-section[data-sectioned="true"],
+.session-terminal-tabs:has(> [data-side-view-title]) {
+  --mx-rail-panel-band: 40px;
+  --mx-rail-panel-title: var(--mx-font-item);
+}
+.side-panel-part {
+  flex: 1 1 0%;
+  border-bottom: 0;
+}
+.side-panel-view-place {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* A tab with no conversation of its own (a file, a pull request) gives its width up as a whole; the surfaces parked under
+   it, which make room by their own padding otherwise, keep the width they had. */
+.pane-cell:has(> .session-rail[data-sections="none"]:not([hidden]))
+  > .pane-surface-stack
+  > .pane-surface-handoff-layer {
+  right: var(--session-rail-reserve, 0px);
+}
+.pane-cell:has(> .session-rail[data-sections="none"]:not([hidden]))
+  :is(.pane-conversation-slot > .conversation-persistent-surface > .workspace, .studio-root) {
+  padding-right: 0;
+}
+/* The left sidebar's stored width is not this panel's. */
+.side-panel-part .sidebar.session-sidebar {
+  --session-sidebar-width: 100% !important;
+  --session-sidebar-min-width: 0px !important;
+}
+
+.side-view-title-icon {
+  flex: none;
+  color: var(--mx-icon-muted);
+}
+.side-view-take-out {
+  flex: none;
+}
+[data-side-view-title][data-menu-open] {
+  background: var(--mx-hover);
+}
+/* The keyboard's way into the view's menu. The pointer presses the row through it, so that it takes no focus. */
+.side-view-name > [role="button"] {
+  display: block;
+  padding-inline: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+/* The ring of the row's buttons, clear of the letters. */
+html[data-mx-input="keyboard"] .side-view-name > [role="button"]:focus-visible {
+  border-radius: var(--mx-radius-sm);
+  box-shadow: var(--mx-list-focus-ring);
+}
+:root
+  :is(.workbench-side-section[data-sectioned="true"], .session-terminal-tabs)
+  [data-side-view-title][data-side-view-title] {
+  padding-inline: 14px 10px;
+}
+/* The sidebar pages stand 8px in already. */
+:root .workbench-side-section[data-sectioned="true"] .session-sidebar [data-side-view-title][data-side-view-title] {
+  padding-inline: 6px 4px;
+}
+.session-terminal-tabs:has(> [data-side-view-title]) {
+  background: transparent;
+}
+/* What stands after the name ends the row; the name's ring stays round the name. */
+[data-side-view-title] > .side-view-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 auto 0 -4px;
+}
+[data-side-view-title] > .side-view-title-icon + .side-view-name {
+  margin-left: -2px;
+}
+
+/* The half of a part a held view would take (side-view-drag.ts), under what is held; its line, where the part is cut in
+   two, is drawn again over that (drag-lift.ts). */
+.side-view-drop {
+  position: fixed;
+  z-index: var(--mx-menu-z-index);
+  pointer-events: none;
+  background: color-mix(in srgb, var(--mx-accent) 14%, transparent);
+  transition:
+    top 70ms ease-out,
+    height 70ms ease-out;
+}
+.side-view-drop::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background-image: linear-gradient(var(--mx-accent), var(--mx-accent));
+}
+.side-view-drop[data-drop-edge="top"]::before {
+  top: -1px;
+}
+.side-view-drop[data-drop-edge="bottom"]::before {
+  bottom: -1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .side-view-drop {
+    transition: none;
+  }
+}
+
+/* What is held of the Usage button is this 40px tile, put under the pointer: the button may be a stack of providers,
+   which stays. */
+.activity-rail > .rail-usage-held {
+  position: fixed;
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+}

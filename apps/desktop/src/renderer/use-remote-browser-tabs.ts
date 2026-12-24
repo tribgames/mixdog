@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
 import type { DesktopBrowserTab, DesktopRemoteBrowserControl, DesktopRemoteBrowserTab } from '../shared/contract';
 import { MAIN_BROWSER_PAGE_PREFIX } from '../shared/contract-browser';
@@ -84,11 +84,17 @@ export function useRemoteBrowserTabs({
     };
   }, [active, api, tabsSupported]);
 
+  // The page streamed as of the last selection: closing several tabs selects one and closes the rest before a render.
+  const streamed = useRef(streamId);
+  streamed.current = streamId;
   const selectTab = useCallback(
     (id: string) => {
       setNewTab(false);
       if (sessionTabsSupported) void sessionTabControl({ type: 'select-tab', tabId: id });
-      else setStreamId(id);
+      else {
+        streamed.current = id;
+        setStreamId(id);
+      }
     },
     [setStreamId, sessionTabsSupported, sessionTabControl]
   );
@@ -110,7 +116,7 @@ export function useRemoteBrowserTabs({
     const index = tabs.findIndex((tab) => tab.id === id);
     if (index < 0 || tabs.length < 2 || !api?.remoteBrowserCloseTab) return;
     // Leave the page before it is released, or the live stream would recreate it.
-    if (id === streamId) selectTab((tabs[index + 1] ?? tabs[index - 1]).id);
+    if (id === streamed.current) selectTab((tabs[index + 1] ?? tabs[index - 1]).id);
     try {
       await api.remoteBrowserCloseTab(id);
       setTabs((current) => current.filter((tab) => tab.id !== id));

@@ -20,30 +20,23 @@ const LINE_CONTROLS = [
 /** Arranges one list of model providers by dragging a provider's name line:
  *  `ids` are the providers the list shows, in its order. `blockProps` go on
  *  each provider's block (a child of `listRef`), `lineProps` on its name line.
- *  Nothing marks a block or line as movable until it is lifted. */
+ *  Nothing marks a block or line as movable until it is held. */
 export function useProviderReorder<List extends HTMLElement>(ids: readonly string[], prefix = PROVIDER_PREFIX) {
-  const { drag, listRef, beginDrag, moveDrag, endDrag, holdDrag, clickCapture, clearGesture, keyDown, rowStyle } =
-    usePointerReorder<List>({
-      ids,
-      disabled: ids.length < 2,
-      onReorder: (from, to) => moveProvider(prefix, ids, ids[from], ids[to]),
-      rowSelector: '[data-provider-block]',
-      ignore: LINE_CONTROLS,
-      touch: 'hold',
-    });
-  const stateOf = (id: string) => {
-    if (!drag?.moved) return '';
-    return drag.id === id ? 'lifted' : 'aside';
-  };
+  const { listRef, beginDrag, holdDrag, clickCapture, keyDown, rowMarks, refusedId } = usePointerReorder<List>({
+    ids,
+    disabled: ids.length < 2,
+    onReorder: (from, to) => moveProvider(prefix, ids, ids[from], ids[to]),
+    rowSelector: '[data-provider-block]',
+    ignore: LINE_CONTROLS,
+    touch: 'hold',
+  });
   return {
     listRef,
-    blockProps: (id: string) => ({ 'data-provider-block': stateOf(id), style: rowStyle(ids.indexOf(id)) }),
+    blockProps: (id: string) => ({ 'data-provider-block': '', ...rowMarks(ids.indexOf(id)) }),
     lineProps: (id: string) => ({
       'data-drag-handle': 'hold',
+      'data-drag-invalid': refusedId === id ? '' : undefined,
       onPointerDown: (event: ReactPointerEvent<HTMLElement>) => beginDrag(event, id),
-      onPointerMove: moveDrag,
-      onPointerUp: endDrag,
-      onPointerCancel: clearGesture,
       onContextMenu: holdDrag,
       onClickCapture: clickCapture,
       onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {

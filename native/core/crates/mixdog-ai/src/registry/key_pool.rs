@@ -814,6 +814,9 @@ impl ProviderAdapter for KeyPoolAdapter {
     async fn media_support(&self, request: &ModelRequest) -> mixdog_core_api::domain::provider::MediaSupport {
         self.pool.primary.media_support(request).await
     }
+    async fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        self.pool.primary.media_wire(request).await
+    }
     async fn takes_vision(&self, request: &ModelRequest) -> bool {
         self.pool.primary.takes_vision(request).await
     }

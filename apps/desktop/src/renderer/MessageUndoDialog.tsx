@@ -11,6 +11,7 @@ import type {
   DesktopUndoTurnFile,
   DesktopUndoTurnFiles,
 } from '../shared/contract';
+import { emptyStateHost } from './empty-state-host';
 import { t } from './i18n';
 import type { UndoFailure } from './message-undo';
 import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
@@ -253,7 +254,7 @@ export function MessageUndoDialog({
               )}
             </>
           ) : !preview ? (
-            <p id={sentenceId} className="message-undo-loading" role="status">
+            <p id={sentenceId} className="message-undo-loading mx-empty-state" ref={emptyStateHost} role="status">
               {t('Loading…')}
             </p>
           ) : (

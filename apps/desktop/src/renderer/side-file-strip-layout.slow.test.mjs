@@ -55,7 +55,7 @@ const PAGE = `
               showChanges: true,
               focusRow: changes ? null : rows[rows.length - 1],
               tabRows: rows,
-              onShowAllFiles() {}, onCloseChanges() {}, onOpenDiffTab() {}, onCloseDiffTab() {},
+              onShowAllFiles() {}, onCloseChanges() {}, onOpenDiffTab() {}, onCloseDiffTabs() {},
             }),
           });
     flushSync(() =>

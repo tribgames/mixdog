@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
 import { showErrorToast } from './desktop-toasts';
+import { emptyStateHost } from './empty-state-host';
 
 import { PaneSurfaceGate } from './PaneSurfaceGate';
 import { t } from './i18n';
@@ -46,6 +47,7 @@ import { prefetchQuotaUsage } from './quota-usage-cache';
 import { orderedSubscriptions, SUBSCRIPTIONS, type Subscription } from './subscription-providers';
 import { useBotOrder } from './bot-order-store';
 import { useProviderReorder } from './provider-reorder';
+import { SideViewHeader, SideViewTitle } from './side-view-title';
 import {
   quotaWindows,
   subscriptionRow,
@@ -491,8 +493,8 @@ export function SidebarUsage({
     >
       {/* Same title-row grammar as the rail panels (Sessions/Projects…):
           36px header, 28px action boxes, 16px glyphs. */}
-      <header className="sidebar-usage-heading session-panel-header">
-        <span className="session-panel-title">{t('Usage')}</span>
+      <SideViewHeader className="sidebar-usage-heading session-panel-header">
+        <SideViewTitle className="session-panel-title">{t('Usage')}</SideViewTitle>
         <div className="session-panel-header-actions">
           {onOpenStats && (
             <button
@@ -534,7 +536,7 @@ export function SidebarUsage({
             <Plus size={16} aria-hidden="true" />
           </button>
         </div>
-      </header>
+      </SideViewHeader>
       <PaneSurfaceGate ready={!awaitingFirstUsage} label={t('Loading usage…')}>
         <div className="sidebar-usage-content" ref={contentRef}>
           <div id="sidebar-usage-list" className="sidebar-usage-list" ref={reorder.listRef}>
@@ -654,7 +656,7 @@ export function SidebarUsage({
           </div>
           {/* Every provider comes back as a row, connected or not: no row at all is a read that failed. */}
           {rowsPresent && !anyConnected && (
-            <div className="utility-dock-empty mx-empty-state">
+            <div className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
               <span>{t('No usage limits to show')}</span>
               {onAddProviders && (
                 <button type="button" className="mx-button is-md" onClick={onAddProviders}>
@@ -664,7 +666,7 @@ export function SidebarUsage({
             </div>
           )}
           {!rowsPresent && snapshot.status === 'unavailable' && (
-            <div className="utility-dock-empty mx-empty-state">
+            <div className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
               <span>{t("Couldn't load usage.")}</span>
             </div>
           )}

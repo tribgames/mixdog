@@ -532,9 +532,8 @@ export function ListEmpty({ text, loading = false }: { text: string; loading?: b
   );
 }
 
-/** A panel's cold-open stand-in: the loaded page's last height (or a calm
- *  default) so the landing data moves nothing, and a line that waits out the
- *  shared loader delay. */
+/** A panel's cold-open stand-in: a line in the middle of the page that waits
+ *  out the shared loader delay. */
 export function SettingsPanelPlaceholder({ label }: { label: string }) {
   return (
     <div className="settings-panel-placeholder mx-empty-state" ref={emptyStateHost} role="status" aria-busy="true">

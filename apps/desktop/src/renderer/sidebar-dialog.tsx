@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { emptyStateHost } from './empty-state-host';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { scrimDismiss } from './scrim-dismiss';
@@ -211,7 +212,7 @@ export function SidebarLoadingDialog({
             </button>
           </div>
         </header>
-        <div className="sidebar-dialog-loading" role="status">
+        <div className="sidebar-dialog-loading mx-empty-state" ref={emptyStateHost} role="status">
           <LoaderCircle size={16} aria-hidden="true" />
           <span>{t('Loading…')}</span>
         </div>

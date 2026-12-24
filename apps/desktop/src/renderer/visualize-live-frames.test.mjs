@@ -72,9 +72,7 @@ async function openWindow(t, sessions, clock = 'mocked') {
     );
   };
   const show = (sessionId, ids, active) =>
-    act(async () =>
-      applyVisualizeEvent({ sessionId, state: { sessionId, tabs: ids.map((id) => tab(id)), active } })
-    );
+    act(async () => applyVisualizeEvent({ sessionId, state: { sessionId, tabs: ids.map((id) => tab(id)), active } }));
   return {
     render,
     show,
@@ -284,7 +282,9 @@ test('a page whose address changes under it, as its session comes back, keeps it
     )
   );
   assert.deepEqual(
-    sent.filter(({ type }) => type === 'fill' || type === 'scroll-to').map(({ type, y, fields }) => [type, y ?? fields]),
+    sent
+      .filter(({ type }) => type === 'fill' || type === 'scroll-to')
+      .map(({ type, y, fields }) => [type, y ?? fields]),
     [
       ['fill', [field]],
       ['scroll-to', 300],
@@ -354,8 +354,6 @@ async function openDock(t, sessionId) {
           onSelect: noop,
           onClose: noop,
           onCloseDiff: noop,
-          onMoveGroup: noop,
-          onMoveView: noop,
           onFocusPane: noop,
           openFileTab: noop,
           renderBrowserSurface: () => React.createElement('div'),

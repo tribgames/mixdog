@@ -555,6 +555,7 @@ export function createFilesApi(ctx: DirectContext, options: FilesApiOptions = {}
         );
       }),
     readLocalFile: (path) => direct(() => op('readLocalFileAbs', [path])),
+    readStoredFile: (ref) => direct(() => svc<string | null>('readAttachmentImage', [ref])),
     folderWatch: (dir, recursive) => direct(async () => void (await op('folderWatch', [dir, recursive === true]))),
     folderUnwatch: (dir, recursive) => direct(async () => void (await op('folderUnwatch', [dir, recursive === true]))),
     subscribeFolderChanges: (listener) => {

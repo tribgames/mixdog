@@ -36,7 +36,7 @@ use super::registry::lock;
 use super::working_copy::{dirname, exists, full_path, stem};
 use super::{Backend, DesignState, Mode, Session, SessionHandle};
 use crate::contracts::assert_office_operation_contracts;
-use crate::tabular;
+use crate::{hwp, tabular};
 
 /// What a PDF is written with: the fonts it chooses among and the SVG fonts its charts are drawn with.
 pub struct CreateTools<'a, C: SessionCloser> {
@@ -387,6 +387,9 @@ async fn create_microsoft_office_session<P: WriteProof, H: OfficeHost>(
 
 /// The file a create names, its kind, and its format, which must agree with the kind.
 fn requested_create_target(args: &Value, cwd: &str) -> Result<(String, String, &'static str), String> {
+    if args.get("format").filter(|format| truthy(format)).is_some_and(|format| normalize_office_format(&value_to_string(format)) == Ok("hwp")) {
+        return Err(hwp::NO_CREATE.to_owned());
+    }
     let named = ["path", "output"].iter().find_map(|key| args.get(key).filter(|value| truthy(value))).map(value_to_string).unwrap_or_default();
     let requested = js_trim(&named);
     if requested.is_empty() {
@@ -399,6 +402,9 @@ fn requested_create_target(args: &Value, cwd: &str) -> Result<(String, String, &
         Some(format) => normalize_office_format(&value_to_string(format))?,
         None => inferred,
     };
+    if inferred == "hwp" {
+        return Err(hwp::NO_CREATE.to_owned());
+    }
     if format != inferred {
         return Err(format!("Office create format {} does not match target .{file_kind}", text_arg(args, "format")));
     }

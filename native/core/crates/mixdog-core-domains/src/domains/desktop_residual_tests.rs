@@ -240,6 +240,8 @@ fn an_attachment_stages_under_the_temp_directory_with_a_previewable_name() {
     assert_eq!(attachment_view_name(&meta("a/b:c*.md", "x/y")), "a-b-c-.md");
     assert_eq!(attachment_view_name(&meta("", "text/markdown")), "download.md");
     assert_eq!(attachment_view_name(&meta("  ..name. ", "image/gif")), "name.gif");
+    assert_eq!(attachment_view_name(&meta("memo", "audio/x-wav")), "memo.wav");
+    assert_eq!(attachment_view_name(&meta("clip", "video/quicktime")), "clip.mov");
     let temp = tempfile::tempdir().unwrap();
     let path = stage_session_attachment(temp.path(), &meta("spec.pdf", "application/pdf"), b"bytes").unwrap();
     assert_eq!(path, temp.path().join("mixdog-attachments").join("0123456789abcdef-spec.pdf"));

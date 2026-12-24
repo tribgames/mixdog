@@ -6,6 +6,7 @@ import React, { act } from 'react';
 import { resetBotOrder } from './bot-order-store.ts';
 import { SidebarUsage } from './SidebarUsage.tsx';
 import { ProvidersPanel } from './settings/provider-panel.tsx';
+import { manualFrames } from './test-support/manual-frames.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { waitFor } from './test-support/wait-for.mjs';
 import { installTouchGestures } from './touch-gestures.ts';
@@ -50,9 +51,11 @@ const dashboardOf = (connected) => ({
 /** The usage list and the Providers page over one host, whose stored list is `order`. */
 async function mount(t, { order = [], connected }) {
   resetBotOrder();
+  const frames = manualFrames();
   const { root, window, document } = installTestDom(t, {
     expose: ['HTMLElement', 'Node', 'Element', 'localStorage'],
     rootId: 'root',
+    globals: frames.globals,
   });
   t.after(() => resetBotOrder());
   const host = { order, connected, opened: 0 };
@@ -115,7 +118,11 @@ async function mount(t, { order = [], connected }) {
       Object.defineProperty(event, key, { value });
     return event;
   };
-  const fire = (node, event) => act(async () => void node.dispatchEvent(event));
+  /** An event and the frame after it, on which a drag looks where it would land. */
+  const fire = async (node, event) => {
+    await act(async () => void node.dispatchEvent(event));
+    await act(async () => void frames.run());
+  };
   return {
     host,
     connect,
@@ -188,7 +195,13 @@ test('one stored order arranges every list: a new provider is last, an unknown o
 test('dragging a name line past the threshold reorders; a click, a control on the line and Escape do not', async (t) => {
   const view = await mount(t, { connected: ['openai-oauth', 'anthropic-oauth', 'grok-oauth'] });
   const codex = view.usageName('codex');
-  const block = (key) => view.document.querySelector(`[data-usage-provider="${key}"]`);
+  const marks = () => [
+    [...view.document.querySelectorAll('[data-reordering]')].map((block) => block.dataset.usageProvider),
+    [...view.document.querySelectorAll('[data-drop-position]')].map(
+      (block) => `${block.dataset.dropPosition} ${block.dataset.usageProvider}`
+    ),
+    [...view.document.querySelectorAll('.drag-lift-item')].map((card) => card.dataset.usageProvider),
+  ];
 
   await view.fire(codex, view.pointer('pointerdown', 10));
   await view.fire(codex, view.pointer('pointermove', 13));
@@ -203,9 +216,12 @@ test('dragging a name line past the threshold reorders; a click, a control on th
 
   await view.fire(codex, view.pointer('pointerdown', 10));
   await view.fire(codex, view.pointer('pointermove', 10 + STEP * 2));
-  assert.equal(block('codex').style.transform, `translateY(${STEP * 2}px)`);
-  assert.equal(block('claude').style.transform, `translateY(-${STEP}px)`, 'a passed block makes room for it whole');
+  assert.deepEqual(marks(), [['codex'], ['after grok'], ['codex']], 'the whole block is held, one line');
+  await view.fire(codex, view.pointer('pointermove', 10 + STEP * 2, { clientX: 320 }));
+  assert.deepEqual(marks(), [['codex'], [], ['codex']], 'beside the list a release changes nothing');
+  await view.fire(codex, view.pointer('pointermove', 10 + STEP * 2));
   await view.fire(view.document.body, new view.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.deepEqual(marks(), [[], [], []]);
   await view.fire(codex, view.pointer('pointerup', 10));
   await view.click(codex);
   assert.deepEqual(view.usage(), ['codex', 'claude', 'grok']);

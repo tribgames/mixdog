@@ -52,6 +52,8 @@ pub(crate) fn digest(params: &Value) -> String {
     let mut params = params.clone();
     if let Value::Object(fields) = &mut params {
         fields.shift_remove("opId");
+        // The core's own mark, made of the routes as they stand: a send again under other routes is the same send.
+        fields.shift_remove(super::pending::WAITS_KEY);
     }
     let bytes = serde_json::to_vec(&canonical(params)).expect("json serializes");
     let hash = Sha256::digest(&bytes);

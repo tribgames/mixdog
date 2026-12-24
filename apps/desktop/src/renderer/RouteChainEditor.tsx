@@ -67,30 +67,26 @@ export function RouteChainEditor({
     const next = [...rows];
     const [entry] = next.splice(from, 1);
     next.splice(to, 0, entry);
+    return next;
+  };
+  const { listRef, beginDrag, keyDown, rowMarks, refusedId } = usePointerReorder<HTMLOListElement>({
+    ids: rows.map((_, index) => String(index)),
+    disabled: disabled || !allowFallbacks || rows.length < 2,
+    onReorder: (from, to) => save(moved(from, to)),
     // Follow-Main is a primary-only choice.
-    return next.slice(1).some((row) => row.provider === 'default') ? null : next;
-  };
-  const move = (from: number, to: number) => {
-    if (from === to) return;
-    const next = moved(from, to);
-    if (next) save(next);
-  };
-  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } =
-    usePointerReorder<HTMLOListElement>({
-      ids: rows.map((_, index) => String(index)),
-      disabled: disabled || !allowFallbacks || rows.length < 2,
-      onReorder: move,
-      touch: true,
-    });
-  const lift = drag?.moved ? drag : null;
-  const refused = lift !== null && lift.to !== lift.from && moved(lift.from, lift.to) === null;
+    accepts: (from, to) =>
+      !moved(from, to)
+        .slice(1)
+        .some((row) => row.provider === 'default'),
+    touch: true,
+  });
   const occupied = new Set(rows.filter((entry) => entry.provider && entry.model).map((entry) => routeIdentity(entry)));
   const hasAvailableProvider = models.some(
     (model) => model.provider !== 'default' && !occupied.has(routeIdentity(asRoute(model)))
   );
   const canAdd = routeChainComplete(route) && hasAvailableProvider;
   return (
-    <div className={lift ? 'route-chain-editor is-dragging' : 'route-chain-editor'}>
+    <div className="route-chain-editor">
       <header className="route-chain-heading">
         <div className="schedules-field">
           <span>{t('Model')}</span>
@@ -109,12 +105,11 @@ export function RouteChainEditor({
       <ol className="route-chain-list" ref={listRef}>
         {rows.map((entry, index) => (
           <li
-            className={lift?.from === index ? 'route-chain-row is-lifted' : 'route-chain-row'}
+            className="route-chain-row"
             // biome-ignore lint/suspicious/noArrayIndexKey: fallback entries have no id; rows are positional (reordered by index) and edits save the whole list.
             key={index}
             data-route-index={index}
-            // A refused slot keeps the other rows where they are.
-            style={refused ? undefined : rowStyle(index)}
+            {...rowMarks(index)}
           >
             {allowFallbacks && (
               <button
@@ -125,11 +120,8 @@ export function RouteChainEditor({
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 title={t('Drag or use Alt + arrow keys to reorder')}
                 data-drag-handle={disabled || rows.length < 2 ? undefined : 'grip touch'}
-                data-drag-invalid={refused && lift.from === index ? '' : undefined}
+                data-drag-invalid={refusedId === String(index) ? '' : undefined}
                 onPointerDown={(event) => beginDrag(event, String(index))}
-                onPointerMove={moveDrag}
-                onPointerUp={endDrag}
-                onPointerCancel={clearGesture}
                 onKeyDown={(event) => keyDown(event, String(index))}
               >
                 <GripVertical size={14} aria-hidden="true" />

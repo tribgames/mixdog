@@ -25,6 +25,7 @@ import type { TranscriptItem } from './desktop-types';
 import { BranchIslandSegment } from './WorktreeIslandSegment';
 import { IslandGitSegment } from './IslandGitSegment';
 import { SessionGoalHost } from './session-goal-submission';
+import type { SessionRailCategory } from './session-rail-folds';
 import { requestSessionDiffFile, requestSessionDiffList } from './session-diff-focus';
 import { useSurfaceActive } from './surface-activity';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
@@ -73,9 +74,10 @@ interface ComposerDockProps {
   /** A message sent behind the running turn waits to be read: the branch
    *  segment cannot switch. */
   pendingInput?: boolean;
-  /** The session panel shows the session's state, or session info is set to
-   *  Hidden: no island, unless for a live approval card. */
-  islandHidden?: boolean;
+  /** The sections the user hid in the session panel beside the pane; null without the panel. The panel shows the
+   *  session's state, and a section hidden there stays hidden here too, but for what must stay in reach and has no
+   *  other place: an unfinished goal, and shells while one runs. */
+  hiddenInPanel?: readonly SessionRailCategory[] | null;
   children: ReactNode;
 }
 
@@ -170,7 +172,7 @@ export function ComposerDock({
   onOpenAgentSession,
   workspace,
   pendingInput = false,
-  islandHidden = false,
+  hiddenInPanel = null,
   children,
 }: ComposerDockProps) {
   const [worktreeFlash, setWorktreeFlash] = useState<{ sessionId: string; flash: ComposerIslandFlash } | null>(null);
@@ -221,9 +223,23 @@ export function ComposerDock({
       ),
     [TurnReviewBar, reviewItems, reviewActive, reviewBusy, reviewSessionId, reviewCwd, openChanges, openChangeFile]
   );
+  const besidePanel = hiddenInPanel !== null;
+  const goalHere = !besidePanel || hiddenInPanel.includes('goal');
+  const shellsHere = !besidePanel || hiddenInPanel.includes('shells');
+  // The island's resting height and segment widths are remembered under this address: what it has beside the panel
+  // rests apart from the whole, and with nothing for it to have it remembers none.
+  let islandAddress = reviewSessionId;
+  if (besidePanel) islandAddress = '';
+  if (besidePanel && reviewSessionId && (goalHere || shellsHere)) {
+    islandAddress = `${reviewSessionId}#${goalHere ? 'goal' : ''}${shellsHere ? 'shells' : ''}`;
+  }
   const goal = useMemo(
-    () => <SessionGoalHost submissionId={goalSubmissionId}>{goalIsland}</SessionGoalHost>,
-    [goalSubmissionId, goalIsland]
+    () => (
+      <SessionGoalHost submissionId={goalSubmissionId} shows={besidePanel ? 'unfinished' : 'all'}>
+        {goalIsland}
+      </SessionGoalHost>
+    ),
+    [goalSubmissionId, goalIsland, besidePanel]
   );
   const onBranchFlash = useCallback(
     (flash: ComposerIslandFlash, owner: string) => setWorktreeFlash({ sessionId: owner, flash }),
@@ -252,22 +268,22 @@ export function ComposerDock({
   // (a reload, a session opening): no island yet, so it mounts once, whole
   // (branch segment included), instead of empty and then growing.
   const awaitingLane = Boolean(reviewSessionId) && !sessionId;
-  // The session whose island this dock carried last: across a switch, the
+  // The island this dock carried last, by its address: across a switch, the
   // incoming island reserves that island's resting height when its own
   // session has none remembered (see ComposerIsland carriedHeight).
-  const islandSession = useRef('');
+  const lastIsland = useRef('');
   // Beside the session panel the island stays only for what the panel does not
-  // carry: a live approval card, a waiting quota resume (its cancel), and an
-  // approval's result notice while it shows.
+  // show (hiddenInPanel), a live approval card, a waiting quota resume (its
+  // cancel), and an approval's result notice while it shows.
   const flashShowing = useFlashShowing(islandFlash);
-  const islandCarries = !islandHidden || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing;
-  // Hidden beside the panel, the island stays mounted with nothing in it (no box): a card docking, answered and its
-  // slot closing then change the dock's height through the slot's motion and grace, not by the island mounting and
-  // unmounting under the transcript's tail.
+  const islandCarries = goalHere || shellsHere || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing;
+  // With nothing of its own beside the panel, the island stays mounted with nothing in it (no box): a card docking,
+  // answered and its slot closing then change the dock's height through the slot's motion and grace, not by the island
+  // mounting and unmounting under the transcript's tail.
   const islandMounted = !showProjectSelector && !awaitingLane;
   const islandShown = islandMounted && islandCarries && Boolean(reviewSessionId);
   useLayoutEffect(() => {
-    if (islandShown) islandSession.current = reviewSessionId;
+    if (islandShown) lastIsland.current = islandAddress;
   });
   const surfaceActive = useSurfaceActive();
   const islandCollapsed = useRef(false);
@@ -281,16 +297,14 @@ export function ComposerDock({
     islandCollapsed.current = false;
     if (surfaceActive) syncTranscriptWidths({ dockInset: true });
   }, [goalSubmissionId, surfaceActive]);
-  const carrying = Boolean(islandSession.current) && islandSession.current !== reviewSessionId;
-  const carriedHeight = carrying ? (rememberedSlotHeight(islandSession.current) ?? 0) : 0;
-  const carriedAdvances = carrying ? rememberedSegmentAdvances(islandSession.current) : undefined;
+  const carrying = Boolean(lastIsland.current) && lastIsland.current !== islandAddress;
+  const carriedHeight = carrying ? (rememberedSlotHeight(lastIsland.current) ?? 0) : 0;
+  const carriedAdvances = carrying ? rememberedSegmentAdvances(lastIsland.current) : undefined;
   // While the lane is awaited, the slot keeps the height that island will
   // reserve at mount: dropping the slot for the wait lifted the composer by
   // the pill's height and set it back down once the lane landed.
   const awaitingSlotHeight =
-    awaitingLane && !showProjectSelector && !islandHidden
-      ? (rememberedSlotHeight(reviewSessionId) ?? carriedHeight)
-      : 0;
+    awaitingLane && !showProjectSelector && islandAddress ? (rememberedSlotHeight(islandAddress) ?? carriedHeight) : 0;
 
   return (
     <div className="composer-region">
@@ -303,23 +317,23 @@ export function ComposerDock({
         <ComposerIsland
           // One island per session whatever the panel's place: a docked card, its typed fields included, survives it.
           key={reviewSessionId}
-          // Hidden, it rests empty: no resting height is remembered for the session from it.
-          routeSessionId={islandHidden ? '' : reviewSessionId}
-          // Beside the session panel the island carries the approval card alone.
-          sessionId={islandHidden ? '' : sessionId}
+          routeSessionId={islandAddress}
+          // Hidden or with no work to show, it reads no jobs.
+          sessionId={shellsHere ? sessionId : ''}
+          runningShellsOnly={besidePanel}
           onOpenAgentSession={openAgentSession}
-          goal={islandHidden ? undefined : goal}
-          files={agentMode || islandHidden ? undefined : files}
+          goal={goalHere ? goal : undefined}
+          files={agentMode || besidePanel ? undefined : files}
           workBusy={reviewBusy || pendingInput}
-          branch={agentMode || islandHidden ? undefined : branch}
-          git={agentMode || islandHidden ? undefined : git}
+          branch={agentMode || besidePanel ? undefined : branch}
+          git={agentMode || besidePanel ? undefined : git}
           approval={dockedApproval}
           flash={islandFlash ?? (sessionId && worktreeFlash?.sessionId === sessionId ? worktreeFlash.flash : null)}
           quotaResume={quotaResume}
           heldHeight={contextBarHeight.current}
           carriedHeight={carriedHeight}
           carriedAdvances={carriedAdvances}
-          closeSnapKey={islandHidden ? '' : goalSubmissionId}
+          closeSnapKey={goalHere ? goalSubmissionId : ''}
           onCloseSnap={onIslandCloseSnap}
         />
       )}

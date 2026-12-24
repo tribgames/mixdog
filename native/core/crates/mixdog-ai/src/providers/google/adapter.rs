@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::AttemptHandle;
 use mixdog_core_api::domain::provider::Boundary;
 use mixdog_core_api::domain::provider::DeliveryState;
@@ -597,8 +598,20 @@ impl GoogleAdapter {
         let judged = self.lookup.sanitize_listed("vertex-ai", table.iter().chain(&added).cloned().collect());
         added.retain(|record| judged.iter().any(|kept| kept.id == record.id));
         let mut rows = table;
+        self.fill_media("vertex-ai", &mut rows);
         rows.extend(added);
         (rows, complete, cause)
+    }
+
+    /// Rows no catalogue enriched take the audio and video input of the model they are mapped to there, where they state none.
+    fn fill_media(&self, provider: &str, rows: &mut [ModelRecord]) {
+        for row in rows {
+            let stated = MediaInputs { audio: row.supports_audio, video: row.supports_video };
+            if !stated.complete() {
+                let inputs = stated.or(self.lookup.declared_media_inputs(provider, &row.id));
+                (row.supports_audio, row.supports_video) = (inputs.audio, inputs.video);
+            }
+        }
     }
 }
 
@@ -644,13 +657,15 @@ impl ModelListing for GoogleAdapter {
             Target::Antigravity { origin, project, client_version } => {
                 // `listModels`: a roster within its TTL answers without a fetch and is not written again.
                 if let Some(cache) = &self.roster_cache
-                    && let Some(records) = cache.load(false).await
+                    && let Some(mut records) = cache.load(false).await
                 {
+                    self.fill_media("antigravity-oauth", &mut records);
                     self.set_roster(&records);
                     return Ok(records);
                 }
                 let body = self.fetch_listing(&models::antigravity_request(origin, project, &client_version.get())).await?;
-                let records = models::antigravity_records(&body, self.codec.traits())?;
+                let mut records = models::antigravity_records(&body, self.codec.traits())?;
+                self.fill_media("antigravity-oauth", &mut records);
                 self.set_roster(&records);
                 if let Some(cache) = &self.roster_cache {
                     cache.save(&records).await;

@@ -155,8 +155,6 @@ async function mountPanel(t, { phone }) {
             activeRoot: 'sessions',
             descriptors,
             onSelect() {},
-            onMoveGroup() {},
-            onMoveView() {},
             renderView: () => React.createElement('button', { id: 'inside', type: 'button' }, 'in'),
           })
         )

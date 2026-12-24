@@ -77,7 +77,7 @@ export function rowBox(element: Element, height = element.getBoundingClientRect(
 }
 
 /** The height a turn's status line takes at the end of its reply's row, its lead included; 0 where the row has none. */
-function footerSlot(element: Element): number {
+export function footerSlot(element: Element): number {
   const height = element.querySelector(FOOTER)?.getBoundingClientRect().height ?? 0;
   return height > 0 && leadsIn(element) ? height + TRANSCRIPT_BAND_LEAD_PX : height;
 }

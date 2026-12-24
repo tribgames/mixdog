@@ -840,8 +840,6 @@ test('PaneWorkspace keeps right and bottom side docks frozen on the outgoing ses
     dockBodyWarm: false,
     closePaneRightRegion() {},
     selectWorkbenchSideView() {},
-    moveWorkbenchSideGroup() {},
-    moveWorkbenchSideView() {},
     openFileTab() {},
     sideFileGuard: { closeSideFile() {}, closeSideFileTab() {}, openFileInSideDock() {} },
     renderFileProblems: () => null,

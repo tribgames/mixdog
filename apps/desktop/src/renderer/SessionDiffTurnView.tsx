@@ -140,9 +140,12 @@ export function SessionDiffTurnView({
   const focus = tabs.focus ? tabOf(tabs.focus) : null;
   const focusRow = focus?.row ?? null;
   const visibleRows = focus ? (focusRow ? [focusRow] : []) : turn.rows;
-  const closeTab = (id: string) => {
-    const files = tabs.files.filter((asked) => tabOf(asked).id !== id);
-    if (focus?.id !== id) setTabs({ ...tabs, files });
+  /** `show` is the tab to select when the selected one is among `ids`. */
+  const closeTabs = (ids: readonly string[], show?: string) => {
+    const files = tabs.files.filter((asked) => !ids.includes(tabOf(asked).id));
+    const next = show && files.find((asked) => tabOf(asked).id === show);
+    if (!focus || !ids.includes(focus.id)) setTabs({ ...tabs, files });
+    else if (next) setTabs({ ...tabs, files, focus: next });
     else if (tabs.listOpen) setTabs({ ...tabs, files, focus: null });
     else if (files.length) setTabs({ ...tabs, files, focus: files.at(-1) as Asked });
     else leave();
@@ -192,7 +195,7 @@ export function SessionDiffTurnView({
           onShowAllFiles={showList}
           onCloseChanges={closeList}
           onOpenDiffTab={openTab}
-          onCloseDiffTab={closeTab}
+          onCloseDiffTabs={closeTabs}
         />
       }
       external={fileMode ? sessionDiffFileExternal(sessionId, cwd, focusProjectPath) : sessionDiffListExternal()}
@@ -257,7 +260,9 @@ export function SessionDiffTurnView({
   else if (focus && !focusRow) {
     body = turn.fresh ? note(t('No diff was recorded for this file.')) : <InitialSurface />;
   } else if (turn.patchError)
-    body = <ErrorNotice failed={t("Couldn't read this file's diff.")} error={turn.patchError} onRetry={turn.refresh} />;
+    body = (
+      <ErrorNotice failed={t("Couldn't read this file's diff.")} error={turn.patchError} onRetry={turn.refresh} alone />
+    );
   else if (visibleRows.length === 0) body = note(t('No changes'));
   else {
     body = (

@@ -7,6 +7,7 @@
 use mixdog_js::js_to_lowercase;
 use mixdog_js::js_trim;
 use mixdog_js::utf16_len;
+use mixdog_protocol::hangul::HangulFormat;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -266,14 +267,16 @@ const OFFICE_MIME_TYPES: [&str; 7] = [
     "application/vnd.ms-excel",
 ];
 
-/// `canonicalPromptFileMimeType` (`shared/prompt-limits.ts`): the canonical-case type of a PDF or office document, its
-/// parameters ignored; `None` for any other type. The one implementation every crate that shapes a file part uses.
+/// `canonicalPromptFileMimeType` (`shared/prompt-limits.ts`): the canonical-case type of a PDF or office document, or the
+/// one name of a Hangul, audio or video type, its parameters ignored; `None` for any other type. The one implementation
+/// every crate that shapes a file part uses.
 pub fn canonical_prompt_file_mime(mime: &str) -> Option<&'static str> {
     let base = js_to_lowercase(js_trim(mime.split(';').next().unwrap_or_default()));
     if base == "application/pdf" {
         return Some("application/pdf");
     }
-    OFFICE_MIME_TYPES.into_iter().find(|candidate| js_to_lowercase(candidate) == base)
+    let office = OFFICE_MIME_TYPES.into_iter().find(|candidate| js_to_lowercase(candidate) == base);
+    office.or_else(|| HangulFormat::of_mime(&base).map(HangulFormat::mime)).or_else(|| mixdog_protocol::media::media_format(&base).map(|format| format.mime))
 }
 
 /// `Number.isSafeInteger(n) && n > 0`.
@@ -572,8 +575,28 @@ mod canonical_file_mime {
     }
 
     #[test]
+    fn a_hangul_type_takes_its_one_name() {
+        for mime in ["application/x-hwp", "Application/HaansoftHWP; x=1", "application/vnd.hancom.hwp"] {
+            assert_eq!(canonical_prompt_file_mime(mime), Some("application/x-hwp"), "{mime}");
+        }
+        for mime in ["application/hwp+zip", "application/haansofthwpx", "application/vnd.hancom.hwpx"] {
+            assert_eq!(canonical_prompt_file_mime(mime), Some("application/hwp+zip"), "{mime}");
+        }
+    }
+
+    #[test]
+    fn an_audio_or_video_type_takes_the_shared_tables_name() {
+        assert_eq!(canonical_prompt_file_mime("Audio/X-WAV; codecs=1"), Some("audio/wav"));
+        assert_eq!(canonical_prompt_file_mime("video/mov"), Some("video/quicktime"));
+        for format in mixdog_protocol::media::MEDIA_FORMATS {
+            assert_eq!(canonical_prompt_file_mime(format.mime), Some(format.mime));
+        }
+    }
+
+    #[test]
     fn any_other_type_is_none() {
         assert_eq!(canonical_prompt_file_mime("text/plain"), None);
+        assert_eq!(canonical_prompt_file_mime("audio/midi"), None);
     }
 
     /// The boundary does not refuse a file part for its type (the loosening is intended): a phone sends `text/plain`.

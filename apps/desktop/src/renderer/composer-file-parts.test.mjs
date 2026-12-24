@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { requiredPromptContent } from '../main/ipc-validation.ts';
 import { foldAttachmentTokens, restoreAttachmentsFromRecord } from './composer-attachment-restore.ts';
-import { attachmentPolicyError } from './composer-attachments.ts';
+import { attachmentFromFile, attachmentPolicyError } from './composer-attachments.ts';
 import {
   ATTACHMENT_ACCEPT,
   MAX_COMPOSER_ATTACHMENTS,
@@ -17,6 +17,7 @@ import {
   MAX_PROMPT_FILES,
   OFFICE_MIME_BY_EXTENSION,
 } from '../shared/prompt-limits.ts';
+import { MEDIA_FORMATS } from '../shared/media-formats.ts';
 
 const base64Length = (bytes) => Math.ceil(bytes / 3) * 4;
 
@@ -31,6 +32,46 @@ test('the IPC validator accepts every OOXML MIME type the composer produces', ()
     assert.equal(content[1].mimeType, mimeType);
   }
   assert.throws(() => requiredPromptContent([filePart('application/x-msdownload')]), /unsupported/);
+});
+
+test('every audio and video format is offered, attaches as its canonical type and passes the IPC validator', async () => {
+  for (const { mime, aliases, extensions } of MEDIA_FORMATS) {
+    for (const type of [mime, ...aliases]) assert.ok(ATTACHMENT_ACCEPT.split(',').includes(type), type);
+    for (const extension of extensions) {
+      assert.ok(ATTACHMENT_ACCEPT.split(',').includes(`.${extension}`), extension);
+      const name = `clip.${extension.toUpperCase()}`;
+      const attachment = await attachmentFromFile(new File(['media'], name), { id: 4 });
+      assert.deepEqual(
+        { kind: attachment.kind, mimeType: attachment.mimeType, token: attachment.token },
+        { kind: 'media', mimeType: mime, token: `[File #4: ${name}]` }
+      );
+      const { content } = buildSubmissionContent('hear this', [attachment]);
+      assert.deepEqual(requiredPromptContent(content)[1], {
+        type: 'file',
+        data: Buffer.from('media').toString('base64'),
+        mimeType: mime,
+        filename: name,
+      });
+    }
+  }
+});
+
+test('a Hangul document is picked and sent under every name its type goes by', () => {
+  const { hwp, hwpx } = OFFICE_MIME_BY_EXTENSION;
+  assert.deepEqual([hwp, hwpx], ['application/x-hwp', 'application/hwp+zip']);
+  const accepted = ATTACHMENT_ACCEPT.split(',');
+  for (const [mimeType, canonical] of [
+    [hwp, hwp],
+    ['application/haansofthwp', hwp],
+    ['application/vnd.hancom.hwp', hwp],
+    [hwpx, hwpx],
+    ['application/haansofthwpx', hwpx],
+    ['application/vnd.hancom.hwpx', hwpx],
+  ]) {
+    assert.ok(accepted.includes(mimeType), mimeType);
+    assert.equal(requiredPromptContent([filePart(mimeType)])[0].mimeType, canonical, mimeType);
+  }
+  assert.ok(accepted.includes('.hwp') && accepted.includes('.hwpx'));
 });
 
 test('composer file limits never exceed what the IPC validator accepts', () => {
@@ -51,6 +92,8 @@ test('the composer budget rejects what the IPC combined file cap would reject', 
   const existing = [{ ...office('A'.repeat(MAX_INLINE_FILE_BASE64_TOTAL)), id: 1 }];
   assert.match(attachmentPolicyError(existing, office('AAAA')), /too large together/);
   assert.equal(attachmentPolicyError([], office('AAAA')), '');
+  const clip = { ...office('AAAA'), name: 'c.mp4', kind: 'media', mimeType: 'video/mp4' };
+  assert.match(attachmentPolicyError(existing, clip), /too large together\. Keep the total under 20 MB/);
 });
 
 test('submission sends Office and PDF attachments as file parts', () => {
@@ -75,11 +118,12 @@ test('restore returns PDF and Office file parts from the record', () => {
     content: [
       { type: 'text', text: 'x' },
       { type: 'file', data: 'JVBERg==', mimeType: 'application/pdf', filename: 'b.pdf' },
+      { type: 'file', data: 'AAAA', mimeType: 'video/mp4', filename: 'c.mp4' },
     ],
   };
   const { attachments, text } = restoreAttachmentsFromRecord(
     record,
-    'see [File #3: a.docx] and [PDF #4: b.pdf]',
+    'see [File #3: a.docx] and [PDF #4: b.pdf] [File #5: c.mp4]',
     ids()
   );
   assert.deepEqual(
@@ -87,9 +131,10 @@ test('restore returns PDF and Office file parts from the record', () => {
     [
       { id: 3, kind: 'office', mimeType: docx, token: '[File #3: a.docx]' },
       { id: 4, kind: 'pdf', mimeType: 'application/pdf', token: '[PDF #4: b.pdf]' },
+      { id: 5, kind: 'media', mimeType: 'video/mp4', token: '[File #5: c.mp4]' },
     ]
   );
-  assert.equal(text, 'see [File #3: a.docx] and [PDF #4: b.pdf]');
+  assert.equal(text, 'see [File #3: a.docx] and [PDF #4: b.pdf] [File #5: c.mp4]');
 });
 
 test('restore removes file tokens whose bytes are unavailable but keeps restored text chips', () => {

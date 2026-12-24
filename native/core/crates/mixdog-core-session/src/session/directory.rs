@@ -69,6 +69,7 @@ use super::view::SessionView;
 use mixdog_core_base::approvals::Lineage;
 
 mod create;
+pub(in crate::session) use create::refused_prompt;
 mod listed;
 mod open;
 

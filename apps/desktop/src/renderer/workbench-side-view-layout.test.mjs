@@ -1,24 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import {
-  WorkbenchSideIconBar,
   WorkbenchSidePanel,
   discardLayoutForPaneBoundRight,
   initialActiveWorkbenchSideViews,
-  moveWorkbenchSideGroup,
-  moveWorkbenchSideView,
-  nextRetainedWorkbenchSideRoots,
   normalizeWorkbenchSideViewLayout,
   pinnedRailViews,
-  normalizeSideSplitSizes,
-  resizeSideSplitSizes,
+  retainedSideViews,
   workbenchSideBarDropPlacement,
-  workbenchSidePaneDropIsNoop,
-  workbenchSidePaneDropSlot,
 } from './workbench-side-view-layout.tsx';
+import { normalizeSideSplitSizes, resizeSideSplitSizes } from './side-view-split.tsx';
 
 test('switching side groups preserves mounted controls, drafts and scroll positions', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
@@ -52,8 +45,6 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
         activeRoot,
         descriptors,
         onSelect() {},
-        onMoveGroup() {},
-        onMoveView() {},
         renderView: (id, active) => React.createElement(View, { id, active }),
       })
     );
@@ -72,8 +63,8 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
   assert.equal(document.querySelector('[data-view="projects"]'), project);
   assert.equal(activity.get('sessions'), false);
   assert.equal(activity.get('agents'), true);
-  assert.equal(session.closest('.workbench-side-panel-body').hidden, true);
-  assert.equal(session.closest('.workbench-side-panel-body').getAttribute('aria-hidden'), 'true');
+  assert.equal(session.closest('.workbench-side-section').hidden, true);
+  assert.equal(session.closest('.workbench-side-section').getAttribute('aria-hidden'), 'true');
 
   await act(async () => render('sessions'));
   assert.equal(document.querySelector('[data-view="sessions"]'), session);
@@ -82,7 +73,7 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
   assert.equal(input.value, 'unfinished draft');
   assert.equal(session.scrollTop, 47);
   assert.equal(session.querySelector('button').textContent, '1');
-  assert.equal(session.closest('.workbench-side-panel-body').hidden, false);
+  assert.equal(session.closest('.workbench-side-section').hidden, false);
   assert.equal(activity.get('sessions'), true);
   assert.equal(activity.get('agents'), false);
   assert.deepEqual(Object.fromEntries(mounts), { sessions: 1, projects: 1, agents: 1 });
@@ -95,6 +86,62 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
   await act(async () => render('sessions', true, [['sessions', 'projects']]));
   assert.equal(document.querySelector('[data-view="agents"]'), null);
   assert.equal(document.querySelector('[data-view="sessions"]'), session);
+});
+
+test('a view keeps what it holds while others are attached, taken out and reordered around it', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const mounts = [];
+  function View({ id }) {
+    // biome-ignore lint/correctness/useExhaustiveDependencies: counts mounts only, so it must run once
+    React.useEffect(() => {
+      mounts.push(id);
+    }, []);
+    return React.createElement('input', { 'data-view': id, defaultValue: '' });
+  }
+  const descriptors = new Map(
+    ['sessions', 'agents', 'search', 'usage'].map((id) => [id, { id, label: id, icon: () => null }])
+  );
+  const show = (activeRoot, groups) =>
+    act(async () =>
+      root.render(
+        React.createElement(WorkbenchSidePanel, {
+          side: 'left',
+          open: true,
+          embedded: true,
+          groups,
+          activeRoot,
+          descriptors,
+          onSelect() {},
+          renderView: (id) => React.createElement(View, { id }),
+        })
+      )
+    );
+  const parts = () =>
+    [...document.querySelectorAll('.workbench-side-section:not([hidden]), .side-view-sash')].map(
+      (part) => part.dataset.sidePart ?? '|'
+    );
+  const apart = [['sessions'], ['agents'], ['search']];
+  for (const id of ['sessions', 'search', 'agents', 'sessions']) await show(id, apart);
+  for (const field of document.querySelectorAll('[data-view]')) field.value = `${field.dataset.view} draft`;
+
+  await show('search', [['search', 'sessions'], ['agents']]);
+  assert.deepEqual(parts(), ['search', '|', 'sessions']);
+  await show('usage', [['usage', 'search', 'sessions'], ['agents']]);
+  assert.deepEqual(parts(), ['usage', '|', 'search', '|', 'sessions']);
+  await show('usage', [['sessions', 'usage', 'search'], ['agents']]);
+  assert.deepEqual(parts(), ['sessions', '|', 'usage', '|', 'search']);
+  await show('sessions', apart);
+  assert.deepEqual(parts(), ['sessions']);
+  // The first view of a hidden group leaves it for the side panel.
+  await show('sessions', [['sessions'], ['agents', 'search']]);
+  await show('sessions', [['sessions'], ['search']]);
+  await show('search', [['sessions'], ['search']]);
+
+  assert.deepEqual(mounts, ['sessions', 'search', 'agents', 'usage']);
+  assert.deepEqual([...document.querySelectorAll('[data-view]')].map((field) => field.value).sort(), [
+    'search draft',
+    'sessions draft',
+  ]);
 });
 
 test('a per-view hidden key renders only the hidden view it changed for', async (t) => {
@@ -113,8 +160,6 @@ test('a per-view hidden key renders only the hidden view it changed for', async 
           activeRoot: 'sessions',
           descriptors,
           onSelect() {},
-          onMoveGroup() {},
-          onMoveView() {},
           renderView: (id) => {
             renders.set(id, (renders.get(id) ?? 0) + 1);
             return React.createElement('div', { 'data-view': id }, mounted.has(id) ? 'rows' : '');
@@ -136,8 +181,6 @@ test('a per-view hidden key renders only the hidden view it changed for', async 
           activeRoot: id,
           descriptors,
           onSelect() {},
-          onMoveGroup() {},
-          onMoveView() {},
           renderView: (view) => React.createElement('div', { 'data-view': view }),
         })
       )
@@ -154,46 +197,28 @@ test('a per-view hidden key renders only the hidden view it changed for', async 
   assert.equal(renders.get('skills') ?? 0, skills, 'other hidden views keep their last render');
 });
 
-test('unchanged side views skip rendering while their drag handles stay current', async (t) => {
-  const { root, document, window } = installTestDom(t, { rootId: 'root' });
+test('a view on screen skips rendering while nothing it shows changed', async (t) => {
+  const { root } = installTestDom(t, { rootId: 'root' });
   let renders = 0;
-  const View = React.memo(({ titleDragProps }) => {
+  const View = React.memo(() => {
     renders++;
-    return React.createElement('span', { ...titleDragProps, 'data-drag-test': true }, 'Title');
+    return null;
   });
   const props = {
+    side: 'left',
     open: true,
     embedded: true,
     groups: [['sessions']],
     activeRoot: 'sessions',
     descriptors: new Map([['sessions', { id: 'sessions', label: 'Sessions', icon: () => null }]]),
     onSelect() {},
-    onMoveGroup() {},
-    onMoveView() {},
-    renderView: (_id, _active, titleDragProps) => React.createElement(View, { titleDragProps }),
+    renderView: () => React.createElement(View),
   };
-  const render = (side = 'left') =>
-    act(async () => root.render(React.createElement(WorkbenchSidePanel, { ...props, side })));
+  const render = () => act(async () => root.render(React.createElement(WorkbenchSidePanel, props)));
   await render();
   const before = renders;
   for (let index = 0; index < 5; index++) await render();
   assert.equal(renders, before);
-  const transfers = [];
-  const drag = async () =>
-    act(async () => {
-      const event = new window.Event('dragstart', { bubbles: true });
-      Object.defineProperty(event, 'dataTransfer', {
-        value: { setData: (type, value) => transfers.push([type, value]), setDragImage() {} },
-      });
-      document.querySelector('[data-drag-test]').dispatchEvent(event);
-    });
-  await drag();
-  assert.ok(transfers.some(([type, value]) => type === 'text/plain' && value === 'sessions'));
-  await render('right');
-  assert.equal(document.querySelector('[data-drag-test]').draggable, false);
-  transfers.length = 0;
-  await drag();
-  assert.equal(transfers.length, 0, 'a pane-bound right view must not keep the old draggable closure');
 });
 
 test('a persisted layout restores its sides and re-seats newly available views', () => {
@@ -397,67 +422,6 @@ test('side view layout keeps every available category exactly once', () => {
   );
 });
 
-test('the pane-scoped right side neither gives up nor accepts a view', () => {
-  const layout = {
-    left: [['sessions'], ['projects']],
-    right: [['source-control', 'browser']],
-  };
-  // Dragging out of the right side does nothing…
-  assert.equal(moveWorkbenchSideGroup(layout, 'source-control', 'left', 'projects', 'inside'), layout);
-  assert.equal(moveWorkbenchSideView(layout, 'browser', 'left', 'projects', 'after'), layout);
-  // …and neither does dropping a left view onto it.
-  assert.equal(moveWorkbenchSideView(layout, 'projects', 'right', 'source-control', 'after'), layout);
-  assert.equal(moveWorkbenchSideGroup(layout, 'sessions', 'right', null, 'after'), layout);
-});
-
-test('a category label extracts one view into its own icon', () => {
-  const layout = {
-    left: [['projects', 'agents', 'search']],
-    right: [['source-control']],
-  };
-  assert.deepEqual(moveWorkbenchSideView(layout, 'search', 'left', 'projects', 'before'), {
-    left: [['search'], ['projects', 'agents']],
-    right: [['source-control']],
-  });
-});
-
-test('activity icons reorder groups without combining them', () => {
-  const layout = {
-    left: [['sessions'], ['projects'], ['extensions']],
-    right: [['agents']],
-  };
-  assert.deepEqual(moveWorkbenchSideGroup(layout, 'extensions', 'left', 'projects', 'before'), {
-    left: [['sessions'], ['extensions'], ['projects']],
-    right: [['agents']],
-  });
-});
-
-test('dropping a category on an activity icon adds an independent icon', () => {
-  const layout = {
-    left: [['projects', 'search'], ['extensions']],
-    right: [['agents']],
-  };
-  assert.deepEqual(moveWorkbenchSideView(layout, 'search', 'left', 'extensions', 'after'), {
-    left: [['projects'], ['extensions'], ['search']],
-    right: [['agents']],
-  });
-});
-
-test('pane top and bottom drops combine views at the requested label position', () => {
-  const layout = {
-    left: [['projects', 'search'], ['extensions'], ['agents']],
-    right: [['source-control']],
-  };
-  assert.deepEqual(moveWorkbenchSideView(layout, 'search', 'left', 'agents', 'inside-after'), {
-    left: [['projects'], ['extensions'], ['agents', 'search']],
-    right: [['source-control']],
-  });
-  assert.deepEqual(moveWorkbenchSideGroup(layout, 'extensions', 'left', 'projects', 'inside-before'), {
-    left: [['extensions', 'projects', 'search'], ['agents']],
-    right: [['source-control']],
-  });
-});
-
 test('Studio is a rail panel that keeps a stored position and leads when pinned first', () => {
   const layout = normalizeWorkbenchSideViewLayout(
     {
@@ -495,26 +459,6 @@ test('a stored rail order drops the removed background-jobs view id on load', ()
   });
 });
 
-test('dragging a combined pane label reorders it within the group', () => {
-  const layout = {
-    left: [['projects', 'search', 'extensions']],
-    right: [['agents']],
-  };
-  assert.deepEqual(moveWorkbenchSideView(layout, 'extensions', 'left', 'projects', 'inside-after'), {
-    left: [['projects', 'extensions', 'search']],
-    right: [['agents']],
-  });
-});
-
-test('pane drop targets expose N plus one slots and hide no-op positions', () => {
-  assert.equal(workbenchSidePaneDropSlot([100, 300], 50), 0);
-  assert.equal(workbenchSidePaneDropSlot([100, 300], 200), 1);
-  assert.equal(workbenchSidePaneDropSlot([100, 300], 350), 2);
-  assert.equal(workbenchSidePaneDropIsNoop(['projects', 'search'], 'view', 'projects', 1), true);
-  assert.equal(workbenchSidePaneDropIsNoop(['projects', 'search'], 'view', 'projects', 2), false);
-  assert.equal(workbenchSidePaneDropIsNoop(['projects', 'search'], 'group', 'projects', 2), true);
-});
-
 test('activity bar drop zones use the 40/60 hysteresis', () => {
   assert.equal(workbenchSideBarDropPlacement(0.4, 'after'), 'before');
   assert.equal(workbenchSideBarDropPlacement(0.6, 'before'), 'before');
@@ -541,223 +485,20 @@ test('a sash resizes only its adjacent panes and preserves the total', () => {
   assert.deepEqual(resizeSideSplitSizes([50, 50], 0, 500, 400), [76, 24]);
 });
 
-test('visited side groups stay retained while removed groups are pruned', () => {
+test('visited views stay retained where they stand in the page, removed ones are pruned', () => {
   const groups = [['agents'], ['search'], ['source-control']];
-  assert.deepEqual(nextRetainedWorkbenchSideRoots(groups, ['agents'], 'source-control'), ['agents', 'source-control']);
-  assert.deepEqual(nextRetainedWorkbenchSideRoots(groups.slice(1), ['agents', 'source-control'], 'search'), [
-    'search',
+  assert.deepEqual(retainedSideViews(groups, ['agents'], ['source-control']), ['agents', 'source-control']);
+  assert.deepEqual(retainedSideViews(groups, ['source-control', 'agents'], ['agents']), ['source-control', 'agents']);
+  assert.deepEqual(retainedSideViews(groups.slice(1), ['agents', 'source-control'], ['search']), [
     'source-control',
+    'search',
   ]);
-});
-
-function iconBarHarness(t) {
-  const { dom, restore } = installTestDom(null, {
-    jsdom: { url: 'http://localhost/' },
-    expose: ['navigator', 'Element', 'HTMLElement'],
-  });
-
-  const root = createRoot(document.getElementById('root'));
-  t.after(async () => {
-    await act(async () => root.unmount());
-    restore();
-  });
-  const moves = [];
-  const Icon = () => React.createElement('span');
-  const descriptors = new Map([
-    ['projects', { id: 'projects', label: 'Projects', icon: Icon }],
-    ['extensions', { id: 'extensions', label: 'Workflows', icon: Icon }],
+  const joined = [['search', 'agents'], ['source-control']];
+  assert.deepEqual(retainedSideViews(joined, ['agents', 'source-control', 'search'], joined[0]), [
+    'source-control',
+    'search',
+    'agents',
   ]);
-  const transferData = new Map();
-  const dataTransfer = {
-    effectAllowed: 'none',
-    dropEffect: 'none',
-    get types() {
-      return [...transferData.keys()];
-    },
-    setData(type, value) {
-      transferData.set(type, value);
-    },
-    getData(type) {
-      return transferData.get(type) ?? '';
-    },
-    setDragImage() {},
-  };
-  const dragEvent = (type, clientY) => {
-    const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
-    Object.defineProperty(event, 'clientX', { value: 24 });
-    Object.defineProperty(event, 'clientY', { value: clientY });
-    return event;
-  };
-  const renderBar = (side) =>
-    act(async () =>
-      root.render(
-        React.createElement(WorkbenchSideIconBar, {
-          side,
-          groups: [['projects'], ['extensions']],
-          activeRoot: 'projects',
-          descriptors,
-          orientation: 'vertical',
-          onSelect() {},
-          onMoveGroup(...args) {
-            moves.push(args);
-          },
-          onMoveView(...args) {
-            moves.push(args);
-          },
-        })
-      )
-    );
-  return { moves, dragEvent, dataTransfer, renderBar };
-}
-
-test('the whole activity bar accepts a drag and drops after the last icon', async (t) => {
-  const { moves, dragEvent, dataTransfer, renderBar } = iconBarHarness(t);
-  await renderBar('left');
-  const bar = document.querySelector('.workbench-side-icon-bar');
-  const buttons = [...bar.querySelectorAll('button')];
-  assert.equal(buttons.length, 2);
-  buttons[0].getBoundingClientRect = () => ({
-    x: 0,
-    y: 0,
-    top: 0,
-    right: 48,
-    bottom: 48,
-    left: 0,
-    width: 48,
-    height: 48,
-    toJSON() {},
-  });
-  buttons[1].getBoundingClientRect = () => ({
-    x: 0,
-    y: 48,
-    top: 48,
-    right: 48,
-    bottom: 96,
-    left: 0,
-    width: 48,
-    height: 48,
-    toJSON() {},
-  });
-
-  await act(async () => {
-    buttons[0].dispatchEvent(dragEvent('dragstart', 24));
-  });
-  const over = dragEvent('dragover', 130);
-  await act(async () => {
-    bar.dispatchEvent(over);
-  });
-  assert.equal(over.defaultPrevented, true);
-  assert.equal(dataTransfer.dropEffect, 'move');
-  assert.equal(buttons[1].dataset.dropPosition, 'after');
-
-  await act(async () => {
-    bar.dispatchEvent(dragEvent('drop', 130));
-  });
-  assert.deepEqual(moves, [['projects', 'left', 'extensions', 'after']]);
-});
-
-test('the right activity bar belongs to the pane: its icons cannot be picked up and a drop changes nothing', async (t) => {
-  const { moves, dragEvent, renderBar } = iconBarHarness(t);
-  await renderBar('right');
-  const bar = document.querySelector('.workbench-side-icon-bar');
-  assert.equal(
-    [...bar.querySelectorAll('button')].some((button) => button.draggable),
-    false
-  );
-  const over = dragEvent('dragover', 130);
-  await act(async () => {
-    bar.dispatchEvent(over);
-    bar.dispatchEvent(dragEvent('drop', 130));
-  });
-  assert.equal(over.defaultPrevented, false);
-  assert.deepEqual(moves, []);
-});
-
-test('a left activity icon shows its grab handle, dims while held, refuses itself and moves with Alt+Arrow', async (t) => {
-  const { moves, dragEvent, dataTransfer, renderBar } = iconBarHarness(t);
-  await renderBar('left');
-  const bar = document.querySelector('.workbench-side-icon-bar');
-  const [projects, extensions] = bar.querySelectorAll('button');
-  projects.getBoundingClientRect = () => ({ top: 0, bottom: 48, left: 0, right: 48, width: 48, height: 48 });
-  extensions.getBoundingClientRect = () => ({ top: 48, bottom: 96, left: 0, right: 48, width: 48, height: 48 });
-  assert.equal(projects.dataset.dragHandle, '');
-  assert.equal(projects.getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
-  await act(async () => projects.dispatchEvent(dragEvent('dragstart', 24)));
-  assert.equal(projects.dataset.reordering, 'true');
-  const overSelf = dragEvent('dragover', 10);
-  await act(async () => bar.dispatchEvent(overSelf));
-  assert.equal(overSelf.defaultPrevented, false);
-  assert.equal(dataTransfer.dropEffect, 'none');
-  assert.equal(bar.querySelector('[data-drop-position]'), null);
-  await act(async () => projects.dispatchEvent(dragEvent('dragend', 10)));
-  assert.equal(bar.querySelector('[data-reordering]'), null);
-  assert.deepEqual(moves, []);
-
-  const press = async (element, key) => {
-    const event = new window.KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true });
-    await act(async () => element.dispatchEvent(event));
-    return event.defaultPrevented;
-  };
-  assert.equal(await press(projects, 'ArrowUp'), false);
-  assert.equal(await press(projects, 'ArrowDown'), true);
-  assert.equal(await press(extensions, 'ArrowUp'), true);
-  assert.deepEqual(moves, [
-    ['projects', 'left', 'extensions', 'after'],
-    ['extensions', 'left', 'projects', 'before'],
-  ]);
-
-  await renderBar('right');
-  assert.equal(bar.querySelector('[data-drag-handle], [aria-keyshortcuts]'), null);
-  assert.equal(await press(bar.querySelector('button'), 'ArrowDown'), false);
-});
-
-test('a left view held by its title dims in place, and the body refuses a drop that changes nothing', async (t) => {
-  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
-  const dataTransfer = {
-    types: [],
-    dropEffect: 'none',
-    setData(type) {
-      this.types.push(type);
-    },
-    getData: () => '',
-    setDragImage() {},
-  };
-  const dragEvent = (type) => {
-    const event = new window.Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
-    Object.defineProperty(event, 'clientY', { value: 10 });
-    return event;
-  };
-  await act(async () =>
-    root.render(
-      React.createElement(WorkbenchSidePanel, {
-        side: 'left',
-        open: true,
-        embedded: true,
-        groups: [['sessions']],
-        activeRoot: 'sessions',
-        descriptors: new Map([['sessions', { id: 'sessions', label: 'Sessions', icon: () => null }]]),
-        onSelect() {},
-        onMoveGroup() {},
-        onMoveView() {},
-        renderView: (_id, _active, titleDragProps) =>
-          React.createElement('header', { ...titleDragProps, 'data-title': true }, 'Sessions'),
-      })
-    )
-  );
-  const title = document.querySelector('[data-title]');
-  const section = title.closest('.workbench-side-section');
-  await act(async () => title.dispatchEvent(dragEvent('dragstart')));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  assert.equal(section.dataset.reordering, 'true');
-  const over = dragEvent('dragover');
-  await act(async () => section.dispatchEvent(over));
-  assert.equal(over.defaultPrevented, false, 'a lone view dropped on itself stays put');
-  assert.equal(dataTransfer.dropEffect, 'none');
-  assert.equal(document.querySelector('.workbench-side-pane-drop-overlay'), null);
-  await act(async () => title.dispatchEvent(dragEvent('dragend')));
-  assert.equal(section.hasAttribute('data-reordering'), false);
 });
 
 async function mountControlledResize(t) {
@@ -777,8 +518,6 @@ async function mountControlledResize(t) {
         activeRoot: 'sessions',
         descriptors: new Map([['sessions', { id: 'sessions', label: 'sessions', icon: () => null }]]),
         onSelect() {},
-        onMoveGroup() {},
-        onMoveView() {},
         widthOverride: 400,
         onWidthDrag: (width, phase) => calls.push([width, phase]),
         renderView: () => null,

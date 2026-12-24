@@ -570,6 +570,10 @@ pub async fn rollback_transaction<P: WriteProof, H: ComHost>(cx: &TransactionCon
         }
     } else {
         mixdog_fsio::copy(cx.lane(), &transaction.checkpoint, &facts.target).map_err(|error| error.to_string())?;
+        if facts.format == "hwp" {
+            let restored = mixdog_fsio::read(cx.lane(), &transaction.checkpoint).map_err(|error| error.to_string())?;
+            lock(handle).known_files.learn(Path::new(&facts.target), &restored);
+        }
     }
     // The checkpoint restored the document behind the snapshot version.
     lock(handle).caches.snapshot = None;

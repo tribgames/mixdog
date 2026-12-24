@@ -35,6 +35,7 @@ export { isShellTool, shellDisplayStatus, shellHeader } from './tool-card-model/
 export {
   agentActionSummary,
   agentActionTitle,
+  agentNameFromResult,
   agentResponseTitle,
   agentTerminalDetail,
   hasAgentResponseResult,

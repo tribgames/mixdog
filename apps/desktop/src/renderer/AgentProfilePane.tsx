@@ -658,7 +658,7 @@ export function AgentProfilePane({
       </p>
     );
   const page = loaded && (!stale || !error) ? loaded : null;
-  if (!page) return error ? <ErrorNotice {...screenNoticeProps(error)} /> : <InitialSurface />;
+  if (!page) return error ? <ErrorNotice {...screenNoticeProps(error)} alone /> : <InitialSurface />;
   // Every part shows the same bot: the previous one, held, until the new one is read.
   const pageAgent = agentIdOfHomeSession(page.sessionId);
   return (
