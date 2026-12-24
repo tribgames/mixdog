@@ -13,7 +13,9 @@ use mixdog_js::nodepath;
 use mixdog_js::utf16_len;
 use mixdog_mcp::skill_deps::normalize_dependencies;
 use mixdog_mcp::skills::TRIGGER_LISTING_MAX;
+use mixdog_mcp::skills::TRIGGER_RECOMMENDED_MAX;
 use mixdog_mcp::skills::parse_document;
+use mixdog_mcp::skills::reader_chars;
 use serde_json::Value;
 
 use crate::Outcome;
@@ -172,17 +174,20 @@ pub fn validate_skill_directory<P: ReadProof>(proof: &P, input: Option<&str>) ->
     if description.contains(['<', '>']) || when_to_use.contains(['<', '>']) {
         errors.push("description and when_to_use cannot contain angle brackets.".to_owned());
     }
-    if utf16_len(description) > DESCRIPTION_MAX {
+    if reader_chars(description) > DESCRIPTION_MAX {
         warnings.push(format!(
             "description is {} characters; keep this UI summary within {DESCRIPTION_MAX} and put operating details in the instructions.",
-            utf16_len(description)
+            reader_chars(description)
         ));
     }
-    if utf16_len(when_to_use) > TRIGGER_LISTING_MAX {
+    let (listed_field, listed) = if when_to_use.is_empty() { ("description", description) } else { ("when_to_use", when_to_use) };
+    let listed_length = reader_chars(listed);
+    if listed_length > TRIGGER_LISTING_MAX {
         warnings.push(format!(
-            "when_to_use is {} characters; the model's trigger cuts at {TRIGGER_LISTING_MAX}, so text past that never routes the skill.",
-            utf16_len(when_to_use)
+            "{listed_field} is {listed_length} characters; the skill list cuts it at {TRIGGER_LISTING_MAX}, so the model will not see the rest."
         ));
+    } else if !when_to_use.is_empty() && listed_length > TRIGGER_RECOMMENDED_MAX {
+        warnings.push(format!("when_to_use is {listed_length} characters; {TRIGGER_RECOMMENDED_MAX} or fewer is recommended."));
     }
     if let Some(compatibility) = field("compatibility") {
         match compatibility.as_str() {
@@ -282,11 +287,29 @@ mod tests {
         };
         let within = validate(&"B".repeat(100));
         assert!(within.ok && within.warnings.is_empty());
-        let over = validate(&"B".repeat(101));
-        assert!(over.ok);
-        assert_eq!(over.warnings.len(), 1);
+        for length in [101, 250] {
+            let long = validate(&"B".repeat(length));
+            assert!(long.ok);
+            assert_eq!(long.warnings, [format!("when_to_use is {length} characters; 100 or fewer is recommended.")]);
+        }
+        let cut = validate(&"B".repeat(251));
+        assert!(cut.ok);
+        assert_eq!(cut.warnings, ["when_to_use is 251 characters; the skill list cuts it at 250, so the model will not see the rest."]);
+        assert!(validate(&"\u{1f468}\u{200d}\u{1f469}".repeat(100)).warnings.is_empty(), "an emoji is one character");
         let missing = validate("''");
         assert!(missing.ok && missing.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_description_listed_in_place_of_a_trigger_is_reported_past_the_cut() {
+        let description = format!("description: {}", "A".repeat(251));
+        let warnings = |front: &[&str]| {
+            let (_root, dir) = skill("sample", &[("SKILL.md", &document(front, &["Do it."]))]);
+            validate_skill_directory(&Unlaned, Some(&dir)).warnings
+        };
+        let cut = "description is 251 characters; the skill list cuts it at 250, so the model will not see the rest.";
+        assert!(warnings(&["name: sample", &description]).iter().any(|warning| warning == cut));
+        assert!(!warnings(&["name: sample", &description, "when_to_use: Sample requests."]).iter().any(|warning| warning == cut));
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub struct Shipped {
 pub const SHIPPED: &[Shipped] = &[
     Shipped {
         path: "skill-creator/scripts/validate-skill.mjs",
-        sha256: "cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec",
+        sha256: "83e02b8d22ec4850822f6fee544b496e053231283a646d6220c76600d2c4aeb8",
         native: Some(Native::ValidateSkill),
     },
     Shipped {
@@ -64,6 +64,15 @@ pub const SHIPPED: &[Shipped] = &[
         native: Some(Native::ReviewDeck),
     },
 ];
+
+/// Digests of earlier shipped versions, which copies of a skill still hold, and the script each is a version of.
+const PREVIOUS: &[(&str, &str)] = &[("cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec", "skill-creator/scripts/validate-skill.mjs")];
+
+/// The shipped script whose current or earlier content has this digest.
+fn shipped_by_digest(digest: &str) -> Option<Shipped> {
+    let earlier = PREVIOUS.iter().find(|(sha256, _)| *sha256 == digest).map(|(_, path)| *path);
+    SHIPPED.iter().find(|shipped| shipped.sha256 == digest || Some(shipped.path) == earlier).copied()
+}
 
 /// The largest file looked at by content: shipped scripts are a few tens of kilobytes.
 const CONTENT_LIMIT: u64 = 1 << 20;
@@ -154,6 +163,13 @@ mod tests {
         assert_eq!(shipped_script(&Unlaned, &root.join("skill-creator/scripts/missing.mjs"), &root), None);
     }
     #[test]
+    fn a_copy_of_the_previous_validator_is_still_run_natively() {
+        let previous = shipped_by_digest("cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec").expect("known");
+        assert_eq!(previous.native, Some(Native::ValidateSkill));
+        assert_eq!(shipped_by_digest(&script_digest(b"")), None);
+    }
+
+    #[test]
     fn a_byte_identical_copy_elsewhere_is_known_by_its_content() {
         let copy = tempfile::tempdir().expect("temp dir");
         let bytes = mixdog_testkit::read(skills_root().join("test-suite/scripts/inventory.mjs"));
@@ -185,8 +201,7 @@ pub fn shipped_script<P: ReadProof>(proof: &P, path: &Path, skills_root: &Path) 
         }
     }
     mixdog_fsio::metadata(proof, &location).ok().filter(|meta| meta.is_file() && meta.len() <= CONTENT_LIMIT)?;
-    let digest = script_digest(&mixdog_fsio::read(proof, &location).ok()?);
-    SHIPPED.iter().find(|shipped| shipped.sha256 == digest).copied()
+    shipped_by_digest(&script_digest(&mixdog_fsio::read(proof, &location).ok()?))
 }
 /// Runs a native shipped script with its command-line arguments. `today` is the date `inventory` reports. The office
 /// scripts run against this process's office engine ([`crate::source_extract::install_office_engine`]), its working
