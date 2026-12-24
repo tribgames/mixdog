@@ -105,7 +105,7 @@ pub fn file_parts(file: &Map<String, Value>, text: &mut String, parts: &mut Vec<
     match inline_file_kind(mime, data, name) {
         FileKind::Pdf => parts.push(ToolPart::Document { mime: "application/pdf".to_owned(), data: bytes }),
         FileKind::Text | FileKind::Office => parts.push(ToolPart::File { mime: mime.to_owned(), data: bytes, filename: Some(name.to_owned()) }),
-        FileKind::Binary => {
+        FileKind::Binary | FileKind::Audio | FileKind::Video => {
             retract_attached(text, name);
             parts.push(ToolPart::Text(format!(
                 "Download {name} ({mime}, {} bytes) is binary and stays on disk; open it from the path listed above with read.",

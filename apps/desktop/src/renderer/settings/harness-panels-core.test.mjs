@@ -423,7 +423,7 @@ test('HarnessSystemPanel: + adds a custom rule at the end; a custom rule edits i
   assert.deepEqual(rowTitles(host), ['Tool calls', 'Short answers']);
 });
 
-test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide aside, an off-list drop is refused, Escape cancels, Alt+Arrow keeps focus while saving', async (ctx) => {
+test('HarnessSystemPanel: a dragged rule is held itself while a line marks where it lands, an off-list drop is refused, Escape cancels, Alt+Arrow keeps focus while saving', async (ctx) => {
   const calls = [];
   const files = ['alpha', 'beta', 'gamma'].map((id) => makeFile('shared', id, `${id} body`, { label: id }));
   const context = makeContext({
@@ -438,14 +438,12 @@ test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide a
   const { host, render } = await mountPanel(ctx, HarnessSystemPanel, context);
   const rect = (top, height, width = 300) => ({ top, height, bottom: top + height, left: 0, right: width, width });
   const blocks = () => [...host.querySelectorAll('.harness-block')];
-  // alpha stands open (an editor under its head); each rule sits below the ones
-  // before it and, like a real layout box, moves with its own translateY.
+  // alpha stands open (an editor under its head); each rule sits below the ones before it.
   const heightOf = (block) => (block.querySelector('.harness-row-title').textContent === 'alpha' ? 120 : 40);
-  const shift = (block) => Number(/translateY\((-?[\d.]+)px\)/.exec(block.style.transform)?.[1] ?? 0);
   const topOf = (block) =>
     blocks()
       .slice(0, blocks().indexOf(block))
-      .reduce((sum, before) => sum + heightOf(before), 0) + shift(block);
+      .reduce((sum, before) => sum + heightOf(before), 0);
   blocks()[0].parentElement.getBoundingClientRect = () => rect(0, 200);
   for (const block of blocks()) block.getBoundingClientRect = () => rect(topOf(block), heightOf(block));
   window.HTMLElement.prototype.setPointerCapture = () => {};
@@ -465,8 +463,18 @@ test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide a
   };
   const fire = (node, event) => act(async () => node.dispatchEvent(event));
   const grip = (title) => host.querySelector(`button.harness-system-grip[aria-label="Move ${title}"]`);
-  const lifted = () => blocks().map((block) => block.classList.contains('is-lifted'));
-  const shifts = () => blocks().map((block) => block.style.transform);
+  const titleOf = (block) => block.querySelector('.harness-row-title').textContent;
+  /** The held rule, the rule the line stands at and what the pointer carries. */
+  const marks = () => [
+    blocks()
+      .filter((block) => block.dataset.reordering)
+      .map(titleOf),
+    blocks()
+      .filter((block) => block.dataset.dropPosition)
+      .map((block) => `${block.dataset.dropPosition} ${titleOf(block)}`),
+    [...document.querySelectorAll('.drag-lift-item')].map(titleOf),
+  ];
+  const NO_MARKS = [[], [], []];
   const orderSaves = () => calls.filter(([capability]) => capability === 'saveHarnessMeta');
   const arrowUp = (title) =>
     fire(grip(title), new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
@@ -475,21 +483,20 @@ test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide a
   assert.equal(grip('gamma').dataset.dragHandle, 'grip touch');
   await fire(grip('gamma'), pointer('pointerdown', 10, 170));
   await fire(grip('gamma'), pointer('pointermove', 10, 50));
-  assert.deepEqual(lifted(), [false, false, true]);
-  assert.deepEqual(shifts(), ['translateY(40px)', 'translateY(40px)', 'translateY(-120px)']);
+  assert.deepEqual(marks(), [['gamma'], ['before alpha'], ['gamma']]);
   assert.equal(grip('gamma').dataset.dragging, 'true', 'the grip holds the pointer');
   await fire(grip('gamma'), pointer('pointerup', 10, 50));
   assert.deepEqual(orderSaves(), [['saveHarnessMeta', [{ order: { shared: ['gamma', 'alpha', 'beta'] } }]]]);
   assert.deepEqual(rowTitles(host), ['gamma', 'alpha', 'beta']);
-  assert.deepEqual(lifted(), [false, false, false]);
-  assert.deepEqual(shifts(), ['', '', '']);
+  assert.deepEqual(marks(), NO_MARKS);
 
   await fire(grip('beta'), pointer('pointerdown', 10, 170));
   await fire(grip('beta'), pointer('pointermove', 10, 10));
-  assert.deepEqual(shifts().slice(0, 2), ['translateY(40px)', 'translateY(40px)']);
+  assert.deepEqual(marks()[1], ['before gamma']);
   await fire(grip('beta'), pointer('pointermove', 420, 10));
+  await act(async () => new Promise((resolve) => requestAnimationFrame(resolve)));
   assert.equal(grip('beta').dataset.dragInvalid, '', 'off the list the held grip shows not-allowed');
-  assert.deepEqual(shifts().slice(0, 2), ['', ''], 'a refused drop moves no rule aside');
+  assert.deepEqual(marks()[1], [], 'a refused drop has no line');
   await fire(grip('beta'), pointer('pointerup', 420, 10));
   assert.equal(orderSaves().length, 1, 'an off-list drop keeps the order');
   assert.equal(grip('beta').dataset.dragInvalid, undefined);
@@ -497,8 +504,7 @@ test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide a
   await fire(grip('beta'), pointer('pointerdown', 10, 170));
   await fire(grip('beta'), pointer('pointermove', 10, 10));
   await fire(document.body, new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  assert.deepEqual(lifted(), [false, false, false]);
-  assert.deepEqual(shifts(), ['', '', '']);
+  assert.deepEqual(marks(), NO_MARKS);
   await fire(grip('beta'), pointer('pointerup', 10, 10));
   assert.equal(orderSaves().length, 1, 'a cancelled drag keeps the order');
 
@@ -517,7 +523,7 @@ test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide a
   // Grabbed by the top of its grip and dragged down past the next rule's middle.
   await fire(grip('beta'), pointer('pointerdown', 10, 5));
   await fire(grip('beta'), pointer('pointermove', 10, 60));
-  assert.deepEqual(shifts().slice(1), ['translateY(-40px)', '']);
+  assert.deepEqual(marks()[1], ['after gamma']);
   await fire(grip('beta'), pointer('pointerup', 10, 60));
   assert.deepEqual(orderSaves().at(-1), ['saveHarnessMeta', [{ order: { shared: ['gamma', 'beta', 'alpha'] } }]]);
 });

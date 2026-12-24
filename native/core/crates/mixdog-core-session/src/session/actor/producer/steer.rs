@@ -500,6 +500,16 @@ impl SessionActor {
         qids.iter().any(|wanted| wanted.as_str() == q.qid || sub == Some(wanted.as_str()))
     }
 
+    /// Whether the queued `entry` at `position` is not for the running turn: a message the turn's route does not take waits for
+    /// the turn on the route that does, and the person's messages queued behind it wait with it, so their order holds.
+    pub(in crate::session::actor) fn waits_for_route(&self, entry: &Value, position: usize) -> bool {
+        let running = pending::Route::of(&self.projected.header);
+        let waits = |entry: &Value| pending::waited_route(entry).is_some_and(|route| route != running);
+        waits(entry)
+            || Self::is_user_wake_entry(entry)
+                && self.projected.queue.iter().enumerate().any(|(at, q)| waits(&q.entry) && (priority_rank(&q.entry), at) < (priority_rank(entry), position))
+    }
+
     pub(super) fn steer_candidates(&self, filter: Option<&[QueuedId]>) -> Vec<QueuedId> {
         let host_prompts: Vec<QueuedId> = self
             .projected
@@ -524,6 +534,7 @@ impl SessionActor {
             .chain(host_prompts)
             .collect();
         let position = |qid: &QueuedId| self.projected.queue.iter().position(|q| q.qid == qid.as_str());
+        candidates.retain(|qid| position(qid).is_none_or(|at| !self.waits_for_route(&self.projected.queue[at].entry, at)));
         candidates.sort_by_key(|qid| (position(qid).map_or(u8::MAX, |at| priority_rank(&self.projected.queue[at].entry)), position(qid)));
         candidates
     }
@@ -597,8 +608,9 @@ impl SessionActor {
     pub(super) fn can_send_now(&mut self, turn: TurnId, qid: &QueuedId, interrupt: bool, reply: oneshot::Sender<bool>) {
         let valid = self.active(&turn)
             && !self.run.as_ref().is_some_and(|run| run.token.is_cancelled())
-            && self.projected.queue.iter().find(|q| q.qid == qid.as_str()).is_some_and(|q| {
-                !self.sending_steers.contains_key(q.qid.as_str())
+            && self.projected.queue.iter().enumerate().find(|(_, q)| q.qid == qid.as_str()).is_some_and(|(at, q)| {
+                (interrupt || !self.waits_for_route(&q.entry, at))
+                    && !self.sending_steers.contains_key(q.qid.as_str())
                     && !self.queued_stopped(q)
                     && !super::super::super::control::is_held_by_stop(&q.entry)
                     && super::super::super::control::is_prioritizable_entry(&q.entry)
@@ -1576,11 +1588,12 @@ impl SessionActor {
     /// Refreshes the session's wake snapshot (`ControlCell::wake` and `WakeHub::user_pending`) from the current queue
     /// and what the next `PreSend` drain will take.
     pub(super) fn refresh_wake_state(&self) -> (bool, Vec<(String, Option<String>)>) {
-        let user_pending = self.projected.queue.iter().any(|q| {
+        let user_pending = self.projected.queue.iter().enumerate().any(|(at, q)| {
             !self.queued_stopped(q)
                 && !self.sending_steers.contains_key(&q.qid)
                 && within_priority(&q.entry, Priority::Next)
                 && Self::is_user_wake_entry(&q.entry)
+                && !self.waits_for_route(&q.entry, at)
         });
         let (deliverable_user, deliverable) = self.presend_deliverables();
         let user_wake = user_pending || deliverable_user;
@@ -1639,7 +1652,8 @@ impl SessionActor {
             .projected
             .queue
             .iter()
-            .filter(|q| {
+            .enumerate()
+            .filter(|(at, q)| {
                 !taken.iter().any(|t| t.as_str() == q.qid)
                     && !self.steer_marked.iter().any(|s| s.as_str() == q.qid)
                     && !self.sending_steers.contains_key(q.qid.as_str())
@@ -1647,7 +1661,9 @@ impl SessionActor {
                     && !super::super::super::control::is_held_by_stop(&q.entry)
                     && within_priority(&q.entry, max_priority)
                     && !pending::is_slash_entry(&q.entry)
+                    && !self.waits_for_route(&q.entry, *at)
             })
+            .map(|(_, q)| q)
             .collect();
         rest.sort_by_key(|q| priority_rank(&q.entry));
         rest

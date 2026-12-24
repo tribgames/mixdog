@@ -349,6 +349,7 @@ use mixdog_core_base::approvals::ApprovalIds;
 use mixdog_core_base::approvals::Devices;
 
 pub use mixdog_core_session_input::AdmitAll;
+pub use mixdog_core_session_input::IntakeRefusal;
 pub use mixdog_core_session_input::PromptIntake;
 
 pub use mixdog_core_api::StartHold;

@@ -1,6 +1,7 @@
 import type { RecordValue } from './desktop-types';
 import type { ComposerAttachment } from './composer-support';
 import { discardReplacedPayloads } from './composer-draft';
+import { mediaFormat } from '../shared/media-formats';
 import { canonicalPromptFileMimeType, PDF_MIME_TYPE } from '../shared/prompt-limits';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { asRecord } from './text-format';
@@ -187,7 +188,7 @@ function restoreFileAttachments(
     restored.push({
       id,
       name: file.name,
-      kind: isPdf ? 'pdf' : 'office',
+      kind: isPdf ? 'pdf' : mediaFormat(mimeType) ? 'media' : 'office',
       mimeType,
       data: file.data,
       token,

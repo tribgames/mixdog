@@ -1855,6 +1855,47 @@ mod engine_recoveries {
         assert!(sent.iter().all(|request| body_of(request)["stream"] == Value::Bool(true)), "no request without streaming went out");
     }
 
+    /// A gateway that refuses the audio of a request is told as that refusal and asked no second time on another wire; one that does
+    /// not serve the model on this wire is still answered by the next, audio or not.
+    #[tokio::test]
+    async fn a_refusal_of_the_requests_audio_is_no_wrong_wire() {
+        use base64::Engine as _;
+        use mixdog_core_api::domain::media_input::MediaInputs;
+        use mixdog_core_api::domain::provider::{BinarySource, Content, ContentPart, Message, Role};
+        let audio = MediaInputs { audio: Some(true), video: None };
+        for (words, refused) in [
+            ("This endpoint does not support audio input", true),
+            ("This endpoint does not support video/audio input", true),
+            ("The chat completions endpoint is not supported for gpt-4o-audio-preview", false),
+        ] {
+            for status in [400, 404, 422] {
+                let dir = tempfile::tempdir().unwrap();
+                let http = Arc::new(Replay::new(move |_| (status, json!({ "error": { "message": words } }).to_string().into_bytes())));
+                let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
+                let cfg = json!({ "enabled": true, "apiKey": "k", "modelWires": { "openai/m": "chat" } });
+                let gateway = crate::registry::egress::EgressGuard::with_inputs(b.build("openrouter", &cfg).await.unwrap(), Arc::new(move |_| audio));
+                let clip = ContentPart::File {
+                    source: BinarySource::Base64(base64::engine::general_purpose::STANDARD.encode(crate::media_facts::tests::wav(1))),
+                    mime_type: "audio/wav".into(),
+                    filename: Some("a.wav".into()),
+                    text: None,
+                };
+                let mut request = turn();
+                request.model = "openai/m".into();
+                request.messages = vec![Message::new(Role::User, Content::Parts(vec![clip]))];
+                request.options.media_inputs = audio;
+                let request = Arc::new(request);
+                let error = gateway.attempt(request.clone()).await.err().expect("refused");
+                assert_eq!(request.options.send_identity.wire() == Some("chat"), refused, "{status} {words}: {}", error.message);
+                if refused {
+                    assert_eq!(http.requests.lock().unwrap().len(), 1, "sent once");
+                    assert_eq!(error.code.as_deref(), Some("media-model"));
+                    assert!(error.message.starts_with("a.wav was refused by openai/m: ") && error.message.contains(words), "{}", error.message);
+                }
+            }
+        }
+    }
+
     /// A send on a rerouted pin lowers its earlier assistant turns; the re-issue of its stalled Messages stream is the
     /// request its attempt sent, lowered the same way.
     #[tokio::test(start_paused = true)]

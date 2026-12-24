@@ -251,6 +251,27 @@ test('remote attachment limit derives from the learned uplink ceiling', () => {
   assert.match(remoteAttachmentSizeError('a.pdf', 3001, 8 * 1024 + 4000), /^a\.pdf: .*limit per attachment/);
 });
 
+test('audio and video name the limit they are over: the relay connection’s, and 20 MB', async () => {
+  const harness = installBrowserImageHarness();
+  const limits = createRelayPayloadLimits({ pending: new Map(), showToast() {} });
+  try {
+    harness.dom.window.mixdogRemoteServer = 'https://relay.example';
+    limits.learnRoutingCaps(relayUplinkCeilingFields({ capacity: 16_384, binary: 16_384, text: 16_384 }));
+    const clip = new File([new Uint8Array(10_000)], 'clip.mp4', { type: 'video/mp4' });
+    await assert.rejects(attachmentFromFile(clip, { id: 1 }), /^Error: clip\.mp4: .* limit per attachment\.$/);
+    const small = await attachmentFromFile(new File([new Uint8Array(100)], 'memo.m4a', { type: '' }), { id: 2 });
+    assert.equal(small.mimeType, 'audio/mp4');
+    const long = Object.defineProperty(new File(['x'], 'film.mov'), 'size', { value: 20 * 1024 * 1024 + 1 });
+    await assert.rejects(
+      attachmentFromFile(long, { id: 3 }),
+      /^Error: film\.mov: audio and video files must be under 20 MB\.$/
+    );
+  } finally {
+    limits.resetLearnedCaps();
+    harness.close();
+  }
+});
+
 test('browser image returns immediately while original upload is pending and reports upload failure instead of dropping it', async () => {
   const held = installBrowserImageHarness({ stage: 'hold' });
   try {

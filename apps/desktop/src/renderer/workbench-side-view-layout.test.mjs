@@ -674,7 +674,7 @@ test('the right activity bar belongs to the pane: its icons cannot be picked up 
   assert.deepEqual(moves, []);
 });
 
-test('a left activity icon shows its grab handle, dims while held, refuses itself and moves with Alt+Arrow', async (t) => {
+test('a left activity icon shows its grab handle, is held itself, refuses itself and moves with Alt+Arrow', async (t) => {
   const { moves, dragEvent, dataTransfer, renderBar } = iconBarHarness(t);
   await renderBar('left');
   const bar = document.querySelector('.workbench-side-icon-bar');
@@ -684,11 +684,18 @@ test('a left activity icon shows its grab handle, dims while held, refuses itsel
   assert.equal(projects.dataset.dragHandle, '');
   assert.equal(projects.getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
   await act(async () => projects.dispatchEvent(dragEvent('dragstart', 24)));
+  assert.equal(document.querySelector('.drag-lift-item').dataset.sideView, 'projects', 'the icon itself is held');
   assert.equal(projects.dataset.reordering, 'true');
   const overSelf = dragEvent('dragover', 10);
   await act(async () => bar.dispatchEvent(overSelf));
   assert.equal(overSelf.defaultPrevented, false);
   assert.equal(dataTransfer.dropEffect, 'none');
+  assert.equal(bar.querySelector('[data-drop-position]'), null);
+  await act(async () => bar.dispatchEvent(dragEvent('dragover', 90)));
+  assert.equal(extensions.dataset.dropPosition, 'after');
+  const overOwnPlace = dragEvent('dragover', 52);
+  await act(async () => bar.dispatchEvent(overOwnPlace));
+  assert.equal(overOwnPlace.defaultPrevented, false, 'above its neighbour it would stay');
   assert.equal(bar.querySelector('[data-drop-position]'), null);
   await act(async () => projects.dispatchEvent(dragEvent('dragend', 10)));
   assert.equal(bar.querySelector('[data-reordering]'), null);
@@ -755,9 +762,79 @@ test('a left view held by its title dims in place, and the body refuses a drop t
   await act(async () => section.dispatchEvent(over));
   assert.equal(over.defaultPrevented, false, 'a lone view dropped on itself stays put');
   assert.equal(dataTransfer.dropEffect, 'none');
-  assert.equal(document.querySelector('.workbench-side-pane-drop-overlay'), null);
+  assert.equal(document.querySelector('.pane-drop-overlay'), null);
   await act(async () => title.dispatchEvent(dragEvent('dragend')));
   assert.equal(section.hasAttribute('data-reordering'), false);
+});
+
+test('a view dragged over the stacked panes wears the pane mark, one element without a line of its own', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const dataTransfer = {
+    types: [],
+    dropEffect: 'none',
+    setData(type) {
+      this.types.push(type);
+    },
+    getData: () => '',
+    setDragImage() {},
+  };
+  const fire = (node, type, clientY = 0) =>
+    act(async () => {
+      const event = new window.Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, { dataTransfer, clientY, relatedTarget: null });
+      node.dispatchEvent(event);
+    });
+  await act(async () =>
+    root.render(
+      React.createElement(WorkbenchSidePanel, {
+        side: 'left',
+        open: true,
+        embedded: true,
+        groups: [['projects', 'agents']],
+        activeRoot: 'projects',
+        descriptors: new Map([
+          ['projects', { id: 'projects', label: 'Projects', icon: () => null }],
+          ['agents', { id: 'agents', label: 'Agents', icon: () => null }],
+        ]),
+        onSelect() {},
+        onMoveGroup() {},
+        onMoveView() {},
+        renderView: (id, _active, titleDragProps) =>
+          React.createElement('header', { ...titleDragProps, 'data-title': id }, id),
+      })
+    )
+  );
+  const title = document.querySelector('[data-title="agents"]');
+  const body = document.querySelector('.workbench-side-panel-body');
+  const place = (node, top, bottom) => {
+    node.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top });
+  };
+  place(body, 0, 200);
+  [...body.querySelectorAll('.workbench-side-section')].forEach((pane, index) => {
+    place(pane, index * 100, (index + 1) * 100);
+  });
+  const marks = () =>
+    [...body.querySelectorAll('.pane-drop-overlay')].map((mark) => [
+      mark.style.top,
+      mark.style.height,
+      mark.childElementCount,
+    ]);
+
+  await fire(title, 'dragstart');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  const held = document.querySelector('.drag-lift-item');
+  assert.equal(held.className.includes('workbench-side-section'), true, 'the whole view is held');
+  assert.equal(held.textContent, 'agents');
+  await fire(body, 'dragover', 20);
+  assert.deepEqual(marks(), [['0px', '50px', 0]]);
+  await fire(body, 'dragover', 120);
+  assert.deepEqual(marks(), [], 'its own place');
+  await fire(body, 'dragover', 20);
+  await fire(body, 'dragleave');
+  assert.deepEqual(marks(), [], 'left');
+  await fire(body, 'dragover', 20);
+  await fire(title, 'dragend');
+  assert.deepEqual(marks(), [], 'the drag ended elsewhere');
 });
 
 async function mountControlledResize(t) {

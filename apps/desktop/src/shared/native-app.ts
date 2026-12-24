@@ -23,11 +23,12 @@ export const NATIVE_NETWORK_CHANGE_EVENT = 'mixdognativenetwork';
 /** Fired on `window` by the Android shell while a dictation take records (`NativeDictationEvent` detail). */
 export const NATIVE_DICTATION_EVENT = 'mixdognativedictation';
 
-/** Fired on `window` by the Android shell for an image the user handed the page from outside it: the one the keyboard
- *  offers from the clipboard, a drop, or the clipboard's on `pasteClipboardImage` (`NativeImageEvent` detail). */
+/** Fired on `window` by the Android shell for an image, sound or video the user handed the page from outside it: the one
+ *  the keyboard offers from the clipboard, a drop, or the clipboard's on `pasteClipboardImage` (`NativeImageEvent`
+ *  detail). */
 export const NATIVE_IMAGE_EVENT = 'mixdognativeimage';
 
-/** One image: its bytes in base64, its MIME type and a file name of that type. */
+/** One file: its bytes in base64, its MIME type and a name for it. */
 export interface NativeImageEvent {
   name: string;
   type: string;

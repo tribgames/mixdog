@@ -26,6 +26,7 @@ use sha2::Digest as _;
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 
+use crate::domains::desktop_residual::extension_of_type;
 use mixdog_core_base::support::is_js_space;
 use mixdog_core_base::support::on_lane;
 
@@ -88,23 +89,10 @@ fn has_extension(name: &str) -> bool {
     name != ".." && name.rfind('.').is_some_and(|at| at > 0)
 }
 
-fn extension_of(mime_type: &str) -> &'static str {
-    match mime_type.to_lowercase().as_str() {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/gif" => ".gif",
-        "image/webp" => ".webp",
-        "application/pdf" => ".pdf",
-        "text/plain" => ".txt",
-        "text/markdown" => ".md",
-        _ => "",
-    }
-}
-
 /// `attachmentViewName(meta)`: a name that previews by its extension.
 fn view_name(name: &str, mime_type: &str) -> String {
     let name = sanitized_file_name(name);
-    if has_extension(&name) { name } else { format!("{name}{}", extension_of(mime_type)) }
+    if has_extension(&name) { name } else { format!("{name}{}", extension_of_type(mime_type)) }
 }
 
 fn refused(reason: Reason, message: &str) -> WsError {

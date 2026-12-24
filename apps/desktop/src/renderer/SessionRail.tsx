@@ -35,7 +35,7 @@ import {
 import { AgentsSection, ShellsSection } from './session-rail-jobs';
 import { useSessionRailMotion } from './session-rail-motion';
 import { OutputsSection } from './session-rail-outputs';
-import { sessionRailDragging, useRailSlice } from './session-rail-parts';
+import { useRailSlice } from './session-rail-parts';
 import { useSessionGoal } from './SessionGoalIsland';
 import type { TurnReviewSegmentView } from './TurnReview';
 
@@ -85,18 +85,7 @@ function SessionRailContent({
   const content = useRef<HTMLDivElement>(null);
   useSessionRailMotion(content, session, settling, promotion);
   return (
-    // A section let go between two sections is still a drop: the order it was dragged to stays.
-    // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop drop target for rail section reordering
-    <div
-      ref={content}
-      className="session-rail-content"
-      onDragOver={(event) => {
-        if (sessionRailDragging()) event.preventDefault();
-      }}
-      onDrop={(event) => {
-        if (sessionRailDragging()) event.preventDefault();
-      }}
-    >
+    <div ref={content} className="session-rail-content">
       {children}
     </div>
   );

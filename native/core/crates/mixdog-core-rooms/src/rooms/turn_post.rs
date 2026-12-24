@@ -103,7 +103,8 @@ pub async fn post_failures(host: &dyn RoomTurnHost, state: &TurnState) -> Result
         }
     }
     let id = format!("row_{}", host.new_id());
-    let row = json!({
+    let code = failures.iter().map(|failure| failure.code.as_str()).find(|code| !code.is_empty()).unwrap_or_default();
+    let mut row = json!({
         "id": id,
         "kind": "pass",
         "speaker": first.id,
@@ -114,6 +115,9 @@ pub async fn post_failures(host: &dyn RoomTurnHost, state: &TurnState) -> Result
         "failed": true,
         "reason": reasons,
     });
+    if !code.is_empty() {
+        row["code"] = json!(code);
+    }
     host.post(vec![row]).await
 }
 

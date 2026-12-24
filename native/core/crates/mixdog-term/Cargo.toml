@@ -15,6 +15,7 @@ path = "tests/it/main.rs"
 [dependencies]
 mixdog-fsio = { workspace = true }
 mixdog-js = { workspace = true }
+mixdog-protocol = { workspace = true }
 mixdog-termtext = { workspace = true }
 mixdog-tui-style = { workspace = true }
 base64 = { workspace = true }

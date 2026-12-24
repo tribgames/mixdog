@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { BLOB_REF_FIELDS } from '../../shared/core-lanes/blob-ref-fields.ts';
+import { localizeCodedError } from '../localized-error.ts';
+import { phoneTransferCall } from '../remote-transfer-call.ts';
 import { sizedCall } from './sized-call.ts';
 
 const FRAME = 256 * 1024;
@@ -163,6 +165,75 @@ test('still_too_large_refused', async () => {
     (e) => e instanceof TypeError && /thread\/rename is too large/.test(e.message)
   );
   assert.equal(sent.length, 0);
+});
+
+const AUTOMATION_SAVES = ['channel/saveSchedule', 'channel/saveWebhook'];
+const automationEntry = (kind, mimeType, bytes) => ({
+  threadId: 't1',
+  entry: {
+    name: 'morning',
+    instructions: 'listen',
+    attachments: [{ kind, name: 'file', mimeType, data: Buffer.alloc(bytes, 5).toString('base64') }],
+  },
+});
+
+test('a schedule or webhook saves its files of up to 20 MB, from the desktop and from the phone', async () => {
+  const limit = 20 * 1024 * 1024;
+  for (const [kind, mimeType] of [
+    ['audio', 'audio/mpeg'],
+    ['pdf', 'application/pdf'],
+  ]) {
+    for (const method of AUTOMATION_SAVES) {
+      for (const call of [sizedCall, phoneTransferCall]) {
+        const { client, sent, blobs } = harness();
+        await call(client, method, automationEntry(kind, mimeType, limit));
+        assert.equal(blobs[0].bytes.length, limit);
+        const [file] = sent[0].params.entry.attachments;
+        assert.deepEqual(file, { kind, name: 'file', mimeType, data: { $blobRef: 'sha256:1', as: 'base64' } });
+        assert.ok(frameBytes(sent[0].params) < FRAME);
+      }
+    }
+  }
+});
+
+test('a core that takes no reference there gets the file inline, or the user is told to update it', async () => {
+  // The refusal of a core whose table does not list the pointer (blob/param_refs.rs `scan`), before the method runs.
+  const olderCore = () => {
+    const made = harness();
+    const take = made.client.call;
+    made.client.call = async (method, params) => {
+      await take(method, params);
+      if (typeof params.entry.attachments[0].data === 'string') return { ok: true };
+      const data = { reason: 'invalidParams', path: '/entry/attachments/0/data', expected: 'a string' };
+      throw Object.assign(new Error('refused'), { detail: { kind: 'rpc', code: -32602, reason: data.reason, data } });
+    };
+    return made;
+  };
+  for (const method of AUTOMATION_SAVES) {
+    const fits = olderCore();
+    const params = automationEntry('audio', 'audio/mpeg', 150 * 1024);
+    assert.deepEqual(await sizedCall(fits.client, method, params), { ok: true });
+    assert.deepEqual(fits.sent.at(-1).params, params);
+
+    const over = olderCore();
+    await assert.rejects(
+      sizedCall(over.client, method, automationEntry('audio', 'audio/mpeg', 300 * 1024)),
+      (error) => /older version/.test(localizeCodedError(error)) && /older version/.test(error.message)
+    );
+    assert.equal(over.sent.length, 1);
+  }
+});
+
+test("another refusal of a call with references is the caller's", async () => {
+  const { client } = harness();
+  const refused = Object.assign(new Error('taken'), { detail: { kind: 'rpc', data: { reason: 'domainError' } } });
+  client.call = async () => {
+    throw refused;
+  };
+  await assert.rejects(
+    sizedCall(client, 'channel/saveSchedule', automationEntry('audio', 'audio/mpeg', 150 * 1024)),
+    (error) => error === refused
+  );
 });
 
 test('table_matches_rust_json', () => {

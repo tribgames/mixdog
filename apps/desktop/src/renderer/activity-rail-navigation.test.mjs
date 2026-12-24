@@ -168,7 +168,7 @@ test('pinned icons drag before and after one another, keep More last, and restor
   const selections = [];
   const entries = ['sessions', 'agents', 'schedules', 'projects', 'workflows'].map((id) => ({
     id,
-    label: id,
+    label: `Label ${id}`,
     icon: () => React.createElement('span'),
   }));
   const view = () =>
@@ -254,7 +254,9 @@ test('pinned icons drag before and after one another, keep More last, and restor
     assert.equal(bar().querySelector('[data-activity-more]').hasAttribute('data-drag-handle'), false);
     assert.equal(button('projects').hasAttribute('data-reordering'), false);
     await act(async () => button('projects').dispatchEvent(dragEvent('dragstart', 154)));
-    assert.equal(button('projects').dataset.reordering, 'true', 'the held icon dims in place');
+    assert.equal(button('projects').dataset.reordering, 'true', 'the held icon is marked');
+    assert.equal(button('projects').hasAttribute('data-lifted'), true);
+    assert.equal(document.querySelector('.drag-lift-item').dataset.sideView, 'projects', 'the icon itself is held');
     await act(async () => bar().dispatchEvent(dragEvent('dragover', 10)));
     assert.equal(button('sessions').dataset.dropPosition, 'before');
     const overSelf = dragEvent('dragover', 154);
@@ -265,6 +267,7 @@ test('pinned icons drag before and after one another, keep More last, and restor
     await act(async () => button('projects').dispatchEvent(dragEvent('dragend', 10)));
     assert.equal(bar().querySelector('[data-drop-position]'), null);
     assert.equal(bar().querySelector('[data-reordering]'), null);
+    assert.equal(document.querySelector('.drag-lift, [data-lifted]'), null);
     assert.deepEqual(order(), expected);
 
     await drag('projects', 10);

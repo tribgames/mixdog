@@ -36,6 +36,9 @@ export function splitErrorTrailer(text: string, { last = false } = {}): { messag
   }
 }
 
+/** The codes a trailer may carry. */
+export type AllowedCodes = Pick<ReadonlySet<string>, 'has'>;
+
 export interface CodedTrailer {
   message: string;
   code: string;
@@ -45,7 +48,7 @@ export interface CodedTrailer {
 /** The `{ code, params }` trailer of `error`'s message, only when its code is
  *  in `allowed` and its params (if any) are an object; any other trailer, a
  *  malformed one, or none leaves the message to be read as it is. */
-export function readCodedTrailer(error: unknown, allowed: ReadonlySet<string>): CodedTrailer | null {
+export function readCodedTrailer(error: unknown, allowed: AllowedCodes): CodedTrailer | null {
   const text = (error as { message?: unknown } | null | undefined)?.message;
   const split = typeof text === 'string' ? splitErrorTrailer(text, { last: true }) : null;
   const payload = split?.payload;
@@ -58,12 +61,12 @@ export function readCodedTrailer(error: unknown, allowed: ReadonlySet<string>): 
 }
 
 /** The `code` an error carries: its own, else its trailer's when `allowed`. */
-export function carriedErrorCode(error: unknown, allowed: ReadonlySet<string>): unknown {
+export function carriedErrorCode(error: unknown, allowed: AllowedCodes): unknown {
   const own = (error as { code?: unknown } | null | undefined)?.code;
   return typeof own === 'string' ? own : readCodedTrailer(error, allowed)?.code;
 }
 
 /** The `details` an error carries: its own, else its trailer's params. */
-export function carriedErrorDetails(error: unknown, allowed: ReadonlySet<string>): unknown {
+export function carriedErrorDetails(error: unknown, allowed: AllowedCodes): unknown {
   return (error as { details?: unknown } | null | undefined)?.details ?? readCodedTrailer(error, allowed)?.params;
 }

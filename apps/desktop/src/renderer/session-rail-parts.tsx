@@ -7,23 +7,29 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { type DragEvent, type KeyboardEvent, type ReactNode, useRef } from 'react';
 import { type PaneSlice, usePaneSlice } from './desktop-snapshot-store';
 import type { Snapshot } from './desktop-types';
+import { dropKeepsPlace, onDragOutside } from './drag-feedback';
+import { liftNativeDrag } from './drag-lift';
 import { useScrollProgress } from './scroll-progress';
-import {
-  moveSessionRailCategory,
-  releasePointerFocus,
-  type SessionRailCategory,
-  sessionRailOrderNow,
-  setSessionRailOrder,
-} from './session-rail-folds';
+import { moveSessionRailCategory, releasePointerFocus, type SessionRailCategory } from './session-rail-folds';
 import { useSurfaceActive } from './surface-activity';
 
-/** The category whose head is being dragged (drops are taken from it alone),
- *  and the arrangement it was picked up from. */
-let dragged: { category: SessionRailCategory; from: readonly SessionRailCategory[] } | null = null;
+/** The category whose head is being dragged; drops are taken from it alone. */
+let dragged: SessionRailCategory | null = null;
+/** The section that shows where a drop would put it. */
+let marked: HTMLElement | null = null;
 
-/** A category is being dragged to another place. */
-export function sessionRailDragging(): boolean {
-  return dragged !== null;
+function markDrop(section: HTMLElement | null, position: 'before' | 'after' = 'before'): void {
+  marked?.removeAttribute('data-drop-position');
+  marked = section;
+  section?.setAttribute('data-drop-position', position);
+}
+
+/** The categories the panel around `node` shows, in order. */
+function shownCategories(node: Element): SessionRailCategory[] {
+  const sections = node
+    .closest('.session-rail-content')
+    ?.querySelectorAll<HTMLElement>('.session-rail-sec[data-category]:not([data-leaving])');
+  return [...(sections ?? [])].map((section) => section.dataset.category as SessionRailCategory);
 }
 
 /** A section's own part of the lane. The panel's surface is heard too: covered, the panel hears no lane, and the commit
@@ -73,10 +79,7 @@ export function RailSection({
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!category || !event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
     const head = event.currentTarget;
-    const sections = head
-      .closest('.session-rail-content')
-      ?.querySelectorAll<HTMLElement>('.session-rail-sec:not([data-leaving])');
-    const shown = [...(sections ?? [])].map((node) => node.dataset.category as SessionRailCategory);
+    const shown = shownCategories(head);
     const down = event.key === 'ArrowDown';
     const neighbour = shown[shown.indexOf(category) + (down ? 1 : -1)];
     if (!neighbour) return;
@@ -87,11 +90,22 @@ export function RailSection({
   };
   const onDragOver = (event: DragEvent<HTMLElement>) => {
     if (!category || !dragged) return;
+    const section = event.currentTarget;
+    const box = section.getBoundingClientRect();
+    const position = event.clientY > box.top + box.height / 2 ? 'after' : 'before';
+    if (dropKeepsPlace(shownCategories(section), dragged, category, position)) {
+      markDrop(null);
+      return;
+    }
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
-    if (dragged.category === category) return;
-    const box = event.currentTarget.getBoundingClientRect();
-    moveSessionRailCategory(dragged.category, category, event.clientY > box.top + box.height / 2);
+    markDrop(section, position);
+  };
+  const onDrop = (event: DragEvent<HTMLElement>) => {
+    if (!category || !dragged || marked !== event.currentTarget) return;
+    event.preventDefault();
+    moveSessionRailCategory(dragged, category, marked.dataset.dropPosition === 'after');
+    markDrop(null);
   };
   return (
     <section
@@ -99,7 +113,9 @@ export function RailSection({
       data-category={category}
       data-open={open || undefined}
       aria-label={title}
+      data-drop-line={category ? 'row' : undefined}
       onDragOver={onDragOver}
+      onDrop={onDrop}
     >
       <div className="session-rail-hd">
         <button
@@ -116,24 +132,25 @@ export function RailSection({
           onKeyDown={onKeyDown}
           onDragStart={(event) => {
             if (!category) return;
-            dragged = { category, from: sessionRailOrderNow() };
+            const head = event.currentTarget;
+            const section = head.closest<HTMLElement>('.session-rail-sec');
+            dragged = category;
             event.dataTransfer.effectAllowed = 'move';
             event.dataTransfer.setData('text/plain', title);
-            // What is carried is the whole section, held where it was pressed.
-            const section = event.currentTarget.closest<HTMLElement>('.session-rail-sec');
-            if (!section) return;
-            const box = section.getBoundingClientRect();
-            event.dataTransfer.setDragImage(section, event.clientX - box.left, event.clientY - box.top);
-            // After the browser has taken the section's picture: its place in the column dims.
-            requestAnimationFrame(() => {
-              if (dragged) section.setAttribute('data-reordering', 'true');
-            });
-          }}
-          onDragEnd={(event) => {
-            // Let go outside the panel or cancelled with Escape: the order it was picked up from.
-            if (dragged && event.dataTransfer.dropEffect === 'none') setSessionRailOrder(dragged.from);
-            dragged = null;
-            event.currentTarget.closest<HTMLElement>('.session-rail-sec')?.removeAttribute('data-reordering');
+            liftNativeDrag(event.nativeEvent, section ?? head);
+            section?.setAttribute('data-reordering', 'true');
+            const unfollow = onDragOutside(
+              () => marked,
+              () => markDrop(null)
+            );
+            // On the head itself: a section taken out of the panel mid-drag still gets its dragend, unseen by React.
+            const onEnd = () => {
+              dragged = null;
+              markDrop(null);
+              unfollow();
+              section?.removeAttribute('data-reordering');
+            };
+            head.addEventListener('dragend', onEnd, { once: true });
           }}
         >
           <span className="session-rail-tt">{title}</span>

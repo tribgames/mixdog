@@ -42,11 +42,13 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::ProviderAdapter;
 use serde_json::Map;
 
 use super::accounted::{AccountedAdapter, AccountingDeps};
 use super::egress::EgressGuard;
+use super::egress::InputsOf;
 use crate::accounts::CredentialState;
 use crate::catalog::AdapterRows;
 use crate::catalog::CachedModelInfo;
@@ -111,6 +113,12 @@ pub trait ProviderBuilder: Send + Sync {
     /// one; `None` for a class without it (`lookupModelMeta` then never asks it for a stored row).
     fn cached_model_info(&self, _name: &str) -> Option<Arc<dyn CachedModelInfo>> {
         None
+    }
+
+    /// Whether the model the provider built under `name` serves as `model` reads audio and video, as its own listing or a
+    /// catalogue says. Unknown by default, which a route takes for no.
+    fn media_inputs(&self, _name: &str, _model: &str) -> MediaInputs {
+        MediaInputs::default()
     }
 
     /// Ids of a custom provider's additional keys (`customProviderKeyIds`). A roster that was read
@@ -313,11 +321,13 @@ impl ProviderRegistry {
     /// The adapter as it is registered and handed out: accounted when the registry accounts, and always under the egress
     /// guard, so no caller of a registered provider can send it an image its wire does not take.
     fn accounted(&self, name: &str, adapter: Arc<dyn ProviderAdapter>) -> Arc<dyn ProviderAdapter> {
+        let (builder, provider) = (Arc::clone(&self.builder), name.to_owned());
+        let inputs: InputsOf = Arc::new(move |model| builder.media_inputs(&provider, model));
         let adapter = match &self.accounting {
-            Some(deps) => AccountedAdapter::wrap(adapter, name, Arc::clone(deps)),
+            Some(deps) => AccountedAdapter::with_inputs(adapter, name, Arc::clone(deps), Arc::clone(&inputs)),
             None => adapter,
         };
-        EgressGuard::wrap(adapter)
+        EgressGuard::with_inputs(adapter, inputs)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

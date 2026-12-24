@@ -31,6 +31,8 @@ use super::profile::ToolChoicePolicy;
 use super::profile::ToolLowering;
 use super::profile::build_body;
 use crate::providers::compat::schema::report_exclusion;
+use crate::providers::media_part::MediaRoute;
+use mixdog_core_api::domain::media_input::MediaWire;
 
 const DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
 const DEFAULT_VERBOSITY: &str = "low";
@@ -128,6 +130,7 @@ fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &Reso
             tool_search_replay: ToolSearchReplay::Downgrade,
             phase: true,
             system_in_input: false,
+            media: MediaRoute::of(MediaWire::OpenAiResponses, request),
         },
         tools: if caps.native_tool_search { ToolLowering::NativeClient } else { ToolLowering::Function },
         tool_choice: ToolChoicePolicy::AutoDefault,

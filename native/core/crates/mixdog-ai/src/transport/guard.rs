@@ -17,6 +17,8 @@
 //! - a WebSocket upgrade's refusal (headers and body), its text frames, its close reason, its protocol violation and a
 //!   proxy's refusal of the tunnel.
 //!
+//! The body of a refusal loses the bytes of any file it repeats from the request as well.
+//!
 //! Every error, refusal, redirect, log line, trace and stage a provider builds from a response is built from these, so none
 //! of them holds a credential the process attached. Two bodies pass whole, by rule: a token grant (a successful answer to
 //! a token request, which has a `grant_type`, or to an exchange declared a grant: it names the credentials it issues, often
@@ -140,6 +142,55 @@ impl BodyStream for RedactedBody {
     }
 }
 
+/// The body of a refusal, handed on once it is whole and without the bytes of a file it repeats from the request: an error, an
+/// excerpt or a log line made from it holds none.
+struct Refusal {
+    inner: Box<dyn BodyStream>,
+    read: bool,
+    fault: Option<TransportFault>,
+}
+
+#[async_trait]
+impl BodyStream for Refusal {
+    async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+        if self.read {
+            return self.fault.take().map(Err);
+        }
+        let mut body = Vec::new();
+        loop {
+            match self.inner.next().await {
+                Some(Ok(chunk)) => body.extend_from_slice(&chunk),
+                end => {
+                    self.fault = end.and_then(Result::err);
+                    break;
+                }
+            }
+        }
+        self.read = true;
+        let body = match String::from_utf8(body) {
+            Ok(text) => crate::service::error_text::without_inline_data(&text).into_bytes(),
+            Err(binary) => binary.into_bytes(),
+        };
+        if body.is_empty() { self.fault.take().map(Err) } else { Some(Ok(Bytes::from(body))) }
+    }
+
+    fn hold_connection(&mut self) {
+        self.inner.hold_connection();
+    }
+
+    fn drain_on_drop(&mut self) {
+        self.inner.drain_on_drop();
+    }
+
+    fn connection(&self) -> Option<mixdog_core_api::domain::provider::ConnectionInfo> {
+        self.inner.connection()
+    }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
+    }
+}
+
 /// A body of length-prefixed binary frames (Connect, gRPC, protobuf): a credential cut out of a frame's payload would leave
 /// the frame's length wrong. Its decoder redacts the text it reads out of the frames instead.
 fn framed_binary(headers: &[(String, String)]) -> bool {
@@ -158,6 +209,9 @@ fn clean_response(mut response: HttpResponse, matcher: &Arc<Matcher>, grant: boo
         return response;
     }
     response.body = Box::new(RedactedBody { inner: response.body, stream: carried::Stream::new(matcher.clone()), ended: false, fault: None, _lease: lease });
+    if !response.is_success() {
+        response.body = Box::new(Refusal { inner: response.body, read: false, fault: None });
+    }
     response
 }
 
@@ -355,6 +409,19 @@ mod tests {
         assert_eq!(response.headers[0].1, "https://example.test/retry?key=[REDACTED]");
         assert_eq!(response.headers[1].1, "req_1");
         assert_eq!(body_of(response).await, "{\"error\":\"key [REDACTED] and [REDACTED] refused\"}");
+    }
+
+    /// A refusal that repeats the request reaches the provider's error, its excerpt and its log lines without the file; an answer
+    /// that is no refusal keeps every byte.
+    #[tokio::test]
+    async fn a_refusal_that_repeats_the_request_loses_the_files_bytes() {
+        let chunks: Vec<&'static [u8]> = vec![b"{\"error\":\"no audio\",\"data\":\"UklGRiQAAABXQVZF", b"Zm10IBAAAAABAAEAQB8AAEAfAAABAAgA\"}"];
+        let answer = |status: u16| {
+            let link = Guarded(Echo { chunks: chunks.clone(), location: "", fail_with: None, content_type: "application/json", status });
+            async move { body_of(link.send(request("https://example.test/v1", &[]), TOKEN_EXCHANGE).await.expect("answered")).await }
+        };
+        assert_eq!(answer(400).await, r#"{"error":"no audio","data":"[image data]"}"#);
+        assert_eq!(answer(200).await.as_bytes(), chunks.concat());
     }
 
     /// A Basic credential's base64 and the base64url of its `user:key` are the forms a proxy or a log echoes.

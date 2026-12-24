@@ -1,11 +1,11 @@
 import { MoreHorizontal } from 'lucide-react';
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { liftNativeDrag } from './drag-lift';
 import { ScmContextMenu } from './ScmContextMenu';
 import { t } from './i18n';
 import { useActivityRailPins } from './use-activity-rail-pins';
 import {
   pinnedRailViews,
-  setWorkbenchSideIconDragImage,
   workbenchSideBarDropTarget,
   type WorkbenchSideViewDescriptor,
   type WorkbenchSideViewId,
@@ -79,7 +79,7 @@ function usePinReorder(pins: readonly string[], savePins: (pins: string[]) => vo
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(PIN_DRAG_MIME, id);
       event.dataTransfer.setData('text/plain', id);
-      setWorkbenchSideIconDragImage(event);
+      liftNativeDrag(event.nativeEvent, event.currentTarget);
       setSource(id);
     },
     onDragEnd() {

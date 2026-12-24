@@ -11,6 +11,9 @@
 type MaterializedPastes = (Map<String, Value>, Option<Map<String, Value>>);
 
 use mixdog_app_protocol::boundary::validate::prompt::canonical_prompt_file_mime;
+use mixdog_protocol::media::identify_media;
+use mixdog_protocol::media::media_format;
+use mixdog_protocol::media::media_format_of_name;
 use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
 use serde_json::Map;
@@ -268,9 +271,19 @@ fn expand_text_tokens(text: &str, refs: &Map<String, Value>) -> Option<Vec<Value
     Some(out)
 }
 
+/// What a file labelled `mime` and called `name` is by its `bytes`, where they outrank the label: a PDF (`isPdfBuffer`), or the
+/// audio or video a file called one really is.
+pub fn mime_of_bytes(mime: &str, name: &str, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    // Only a file called audio or video is looked into: its bytes tell a WebM of sound from one of film.
+    (media_format(mime).is_some() || media_format_of_name(name).is_some()).then(|| identify_media(mime, name, bytes)).flatten().map(|format| format.mime)
+}
+
 /// `materializeInlinePart(part)` (`store.mjs:531-551`): an image or file part's inline bytes stored and the part naming them
-/// instead (a file whose bytes are a PDF labelled `application/pdf`), and with [`LongText::Stored`] a text part of
-/// [`TEXT_REFERENCE_THRESHOLD_BYTES`] or more stored as a text reference; a part that names a stored attachment, and anything
+/// instead (a file whose bytes are a PDF labelled `application/pdf`, an audio or video file labelled as its bytes are), and
+/// with [`LongText::Stored`] a text part of [`TEXT_REFERENCE_THRESHOLD_BYTES`] or more stored as a text reference; a part that names a stored attachment, and anything
 /// else, as it is.
 fn materialize_inline_part(store: &dyn PromptStore, part: &Value, long_text: LongText) -> Result<Value, String> {
     let Value::Object(fields) = part else { return Ok(part.clone()) };
@@ -293,9 +306,11 @@ fn materialize_inline_part(store: &dyn PromptStore, part: &Value, long_text: Lon
             stored.extend(store.import_image(&bytes, name)?);
             return Ok(Value::Object(stored));
         }
-        // The magic header outranks the transport label (`isPdfBuffer`).
-        if kind == Some("file") && bytes.starts_with(b"%PDF-") {
-            stored.insert("mimeType".into(), json!("application/pdf"));
+        let text = |key: &str| part.get(key).and_then(Value::as_str).unwrap_or_default();
+        if kind == Some("file")
+            && let Some(mime) = mime_of_bytes(text("mimeType"), text("filename"), &bytes)
+        {
+            stored.insert("mimeType".into(), json!(mime));
         }
         stored.extend(store.save(&bytes)?);
         return Ok(Value::Object(stored));
@@ -472,7 +487,7 @@ pub struct Submission {
 /// The longest file name a prompt part keeps (`requiredPromptContent`: `filename.slice(0, 160)`), in UTF-16 units.
 const MAX_PROMPT_FILENAME_UNITS: usize = 160;
 
-/// `canonicalPromptFileMimeType` (`shared/prompt-limits.ts`): the canonical-case type of a PDF or office type, its
+/// `canonicalPromptFileMimeType` (`shared/prompt-limits.ts`): the canonical type of a PDF, office, audio or video type, its
 /// parameters ignored. Any other type (a phone sends `text/plain`) is not refused here; it is the trimmed text.
 fn canonical_file_mime(mime: &str) -> String {
     match canonical_prompt_file_mime(mime) {
@@ -751,6 +766,19 @@ mod tests {
         // No table, nothing to expand: the prompt and the options as they came.
         let plain = materialize_prompt_submission(&NoStore, &json!("see [Pasted text #1]"), &json!({ "displayText": "x" }), LongText::Inline).unwrap();
         assert_eq!(plain, Submission { prompt: json!("see [Pasted text #1]"), options: json!({ "displayText": "x" }).as_object().cloned().unwrap() });
+    }
+
+    /// An audio or video file is labelled as its bytes are, whatever it was called; a file called neither keeps its label.
+    #[test]
+    fn an_inline_audio_file_takes_the_canonical_type_of_its_bytes() {
+        let wav = [&b"RIFF"[..], &4_u32.to_le_bytes(), b"WAVE"].concat();
+        let file = |mime: &str, name: &str| json!({ "type": "file", "data": STANDARD.encode(&wav), "mimeType": mime, "filename": name });
+        let prompt = json!([file("audio/x-wav", "a.wav"), file("application/octet-stream", "b.mp3"), file("application/x-unknown", "c.bin")]);
+        let out = materialize_prompt_submission(&Memory::default(), &prompt, &json!({}), LongText::Stored).unwrap().prompt;
+        assert_eq!(
+            (&out[0]["mimeType"], &out[1]["mimeType"], &out[2]["mimeType"]),
+            (&json!("audio/wav"), &json!("audio/wav"), &json!("application/x-unknown"))
+        );
     }
 
     /// `materializeInlinePart`: an inline image and file are stored and named by reference (a PDF by its bytes), a part that

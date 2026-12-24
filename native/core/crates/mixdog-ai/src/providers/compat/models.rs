@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_protocol::JsonValue;
 
 use super::profile::Wire;
@@ -63,6 +64,8 @@ pub struct CompatModelInfo {
     /// What the model can emit (`text`, `audio`, `image`, …) as the listing or
     /// the catalog (models.dev `modalities.output`) states it; `None` = not said.
     pub output_modalities: Option<Vec<String>>,
+    /// Whether the model reads audio and video, as the listing states its input modalities.
+    pub inputs: MediaInputs,
 }
 
 /// `Number(a ?? b ?? c)` kept when positive: the first key a row states
@@ -158,6 +161,15 @@ fn output_modalities(item: &JsonValue) -> Option<Vec<String>> {
     Some(list.iter().filter_map(|m| m.as_str().map(str::to_owned)).collect())
 }
 
+/// `architecture.input_modalities` (OpenRouter) or `modalities.input`; an empty list states nothing.
+pub(super) fn media_inputs(item: &JsonValue) -> MediaInputs {
+    let stated = item.pointer("/architecture/input_modalities").or_else(|| item.pointer("/modalities/input"));
+    match stated.and_then(JsonValue::as_array).filter(|list| !list.is_empty()) {
+        Some(list) => MediaInputs::of_modalities(list.iter().filter_map(JsonValue::as_str)),
+        None => MediaInputs::default(),
+    }
+}
+
 /// Rows of a `/models` body: `{data:[…]}` or a bare array.
 pub fn parse_models(body: &JsonValue) -> Vec<CompatModelInfo> {
     let rows = body.get("data").and_then(JsonValue::as_array).or_else(|| body.as_array());
@@ -201,6 +213,7 @@ pub fn parse_models(body: &JsonValue) -> Vec<CompatModelInfo> {
                 supports_reasoning,
                 endpoints: declared_wires(item),
                 output_modalities: output_modalities(item),
+                inputs: media_inputs(item),
             })
         })
         .collect()
@@ -341,6 +354,21 @@ mod tests {
         assert_eq!(rows[1].endpoints, Some(vec![Wire::Messages, Wire::Chat]));
         assert_eq!(rows[1].display_name.as_deref(), Some("B"));
         assert_eq!(rows[1].supports_reasoning, None);
+    }
+
+    #[test]
+    fn a_listings_input_modalities_state_audio_and_video() {
+        let rows = parse_models(&json!([
+            {"id":"openrouter","architecture":{"input_modalities":["text","image","video"]}},
+            {"id":"plain","modalities":{"input":["text","audio"]}},
+            {"id":"empty","architecture":{"input_modalities":[]}},
+            {"id":"unstated"},
+        ]));
+        let stated = |audio, video| MediaInputs { audio: Some(audio), video: Some(video) };
+        assert_eq!(
+            rows.iter().map(|row| row.inputs).collect::<Vec<_>>(),
+            [stated(false, true), stated(true, false), MediaInputs::default(), MediaInputs::default()]
+        );
     }
 
     #[test]

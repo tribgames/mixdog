@@ -513,7 +513,11 @@ for (const surface of SURFACES) {
 
   test(`agents panel (${surface.name}): the times in sight tick, those scrolled out wait, and are right once scrolled to`, async (t) => {
     const page = await islandPage(t, surface);
-    await page.evaluate(() => window.__pool(Array.from({ length: 40 }, (_, index) => window.__agent(`w${index}`))));
+    // Rows out of sight keep the time they opened with: the clock stands still from before the click until it is read.
+    await page.evaluate(() => {
+      window.__pool(Array.from({ length: 40 }, (_, index) => window.__agent(`w${index}`)));
+      window.virtualClock.hold();
+    });
     await page.click('.composer-island-seg-agents');
     const [opened, ticked, scrolled] = await page.evaluate(async () => {
       const pass = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -531,6 +535,7 @@ for (const surface of SURFACES) {
         return { times, passed: (Date.now() - start) / 1000 };
       };
       const readings = [read()];
+      window.virtualClock.release();
       await pass(5_000);
       readings.push(read());
       list.scrollTop = list.scrollHeight;

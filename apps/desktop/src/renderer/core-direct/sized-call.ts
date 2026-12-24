@@ -1,6 +1,6 @@
 // A request whose frame would exceed what the core accepts inbound: its large listed string fields are uploaded with blob/put and
 // replaced by {$blobRef, as} (mixdog-core-domains blob/param_refs.rs expands them before the method runs).
-import { BLOB_REF_FIELDS } from '../../shared/core-lanes/blob-ref-fields';
+import { BLOB_REF_FIELDS, CORE_TAKES_NO_REFERENCE_CODE } from '../../shared/core-lanes/blob-ref-fields';
 import { createRemoteByteBudget } from '../remote-file-range';
 
 /** Above this many bytes the request is measured field by field; the frame bound itself comes from the initialize reply. */
@@ -109,9 +109,17 @@ function isBase64Field(pointer: string): boolean {
   return /\/(data|base64)$/.test(pointer) || /\/pastedImages\/\*\/content$/.test(pointer);
 }
 
+/** Whether `error` is an older core's refusal of a reference, given before the method runs (blob/param_refs.rs `scan`). */
+function refusesReference(error: unknown): boolean {
+  const data = (error as { detail?: { data?: { reason?: unknown; expected?: unknown } } } | null)?.detail?.data;
+  return data?.reason === 'invalidParams' && data.expected === 'a string';
+}
+
 /**
  * Sends `method` with `params`, uploading what would not fit one inbound frame. The caller's params are not changed.
  * A request still over the frame bound once its listed fields are references throws a TypeError naming the largest field.
+ * An older core that takes no reference there gets the request inline when one frame holds it; else the call is refused
+ * with `CORE_TAKES_NO_REFERENCE_CODE`.
  */
 export async function sizedCall(client: SizedCallClient, method: string, params: unknown): Promise<unknown> {
   const send = (body: unknown): Promise<unknown> =>
@@ -166,5 +174,14 @@ export async function sizedCall(client: SizedCallClient, method: string, params:
       }
     })
   );
-  return send(body);
+  try {
+    return await send(body);
+  } catch (error) {
+    if (!uploads.length || !refusesReference(error)) throw error;
+    if (size <= frameBound) return send(params);
+    throw Object.assign(
+      new Error("The connected Mixdog is an older version that can't take a file this large.", { cause: error }),
+      { code: CORE_TAKES_NO_REFERENCE_CODE }
+    );
+  }
 }

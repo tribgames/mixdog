@@ -22,6 +22,7 @@ use std::sync::LazyLock;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::keepalive::TransportKind;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ModelListing;
@@ -197,7 +198,11 @@ pub fn codex_record(row: &Value) -> Option<ModelRecord> {
     record.default_reasoning_level = row.get("default_reasoning_level").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
     record.reasoning_levels = levels;
     record.hidden = row.get("visibility").and_then(Value::as_str) == Some("hide") || access_only;
-    record.supports_images = row.get("input_modalities").and_then(Value::as_array).map(|modalities| modalities.iter().any(|m| m.as_str() == Some("image")));
+    if let Some(modalities) = row.get("input_modalities").and_then(Value::as_array) {
+        record.supports_images = Some(modalities.iter().any(|m| m.as_str() == Some("image")));
+        let inputs = MediaInputs::of_modalities(modalities.iter().filter_map(Value::as_str));
+        (record.supports_audio, record.supports_video) = (inputs.audio, inputs.video);
+    }
     record.raw = Some(row.clone());
     Some(record)
 }
@@ -423,6 +428,21 @@ mod tests {
         assert_eq!(vision(json!({ "slug": "gpt-6.3-astra", "input_modalities": ["text", "image", "audio"] })), Some(true));
         assert_eq!(vision(json!({ "slug": "m", "input_modalities": ["text"] })), Some(false));
         assert_eq!(vision(json!({ "slug": "m" })), None);
+    }
+
+    /// The account's own list outranks the catalogue: a model it lists without audio takes none, whatever models.dev says.
+    #[test]
+    fn a_rows_input_modalities_state_audio_and_video_over_the_catalogue() {
+        let record = |row: Value| codex_record(&row).unwrap();
+        let listed = vec![
+            record(json!({ "slug": "gpt-6.3-astra", "input_modalities": ["text", "image", "audio"] })),
+            record(json!({ "slug": "older", "input_modalities": ["text", "image"] })),
+            record(json!({ "slug": "unstated" })),
+        ];
+        let modalities = json!({ "modalities": { "input": ["text", "audio", "video"] } });
+        let lookup = ListingLookup::with_models_dev(&json!({ "openai": { "models": { "older": modalities, "unstated": modalities } } }));
+        let media: Vec<_> = lookup.enrich_listed("openai-oauth", listed).iter().map(|r| (r.supports_audio, r.supports_video)).collect();
+        assert_eq!(media, [(Some(true), Some(false)), (Some(false), Some(false)), (Some(true), Some(true))]);
     }
 
     #[async_trait]

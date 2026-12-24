@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::{MemberHost, Outcome, PersistFuture, SubmitOptions, TurnCall, combined_call, member_turn};
+use super::{MemberHost, Outcome, PersistFuture, SubmitOptions, SubmitRefusal, TurnCall, combined_call, member_turn};
 use crate::rooms::calls::{RoomCall, Run};
 use crate::rooms::exchange::{Scene, Turn, TurnResult};
 use crate::rooms::turn_host::{MemberLabel, RoomRecord, RoomTurnHost, TurnState};
@@ -19,6 +19,7 @@ struct Host {
     snapshot: Value,
     switched_off: bool,
     accept: bool,
+    refusal: Option<SubmitRefusal>,
     clock: AtomicU64,
     seq: AtomicU64,
     submitted: Mutex<Vec<(String, String, SubmitOptions)>>,
@@ -38,6 +39,7 @@ impl Host {
             snapshot,
             switched_off: false,
             accept: true,
+            refusal: None,
             clock: AtomicU64::new(1000),
             seq: AtomicU64::new(0),
             submitted: Mutex::default(),
@@ -91,7 +93,7 @@ impl MemberHost for Host {
     async fn switched_off(&self, _: &str) -> Result<bool, String> {
         Ok(self.switched_off)
     }
-    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, String> {
+    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, SubmitRefusal> {
         let text = match prompt {
             RoomPrompt::Text(text) => text.clone(),
             RoomPrompt::Parts(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
@@ -100,7 +102,7 @@ impl MemberHost for Host {
         if let Some(act) = self.on_submit.lock().unwrap().as_ref() {
             act(self);
         }
-        Ok(self.accept)
+        self.refusal.clone().map_or(Ok(self.accept), Err)
     }
     async fn abort(&self, session: &str) -> Result<(), String> {
         self.aborted.lock().unwrap().push(session.to_owned());
@@ -189,6 +191,24 @@ async fn a_member_handed_a_waiting_user_message_submits_it_and_posts_its_answer(
 }
 
 #[tokio::test]
+async fn what_a_members_model_was_not_given_is_told_in_the_room_before_its_words() {
+    let notice = |code: &str| json!({ "kind": "notice", "id": code, "text": format!("told {code}"), "tone": "warn", "code": code, "params": { "count": "1", "model": "m" } });
+    let mut answered = answered("hi there");
+    let items = answered["items"].as_array_mut().unwrap();
+    items.insert(1, notice("route-switched"));
+    items.insert(1, notice("provider-images-not-sent"));
+    items.insert(0, notice("attachment-not-read"));
+    let host = Arc::new(Host::new(&["ann", "bob"], vec![user_row("u1", "hello team")], answered));
+    let state = state();
+    state.set_waiting(true);
+    run(&host, &state, &turn()).await;
+    let posted = host.posted.lock().unwrap().clone();
+    assert_eq!(posted.iter().map(|row| row["kind"].clone()).collect::<Vec<_>>(), [json!("notice"), json!("speech")], "an earlier turn's notice stays there");
+    assert_eq!((posted[0]["name"].clone(), posted[0]["text"].clone()), (json!("ANN"), json!("told provider-images-not-sent")));
+    assert_eq!((posted[0]["code"].clone(), posted[0]["params"]["count"].clone()), (json!("provider-images-not-sent"), json!("1")));
+}
+
+#[tokio::test]
 async fn with_nothing_new_and_nobody_asking_the_member_passes_without_a_turn() {
     let host = Arc::new(Host::new(&["ann"], vec![user_row("u1", "old")], answered("unused")));
     host.room.lock().unwrap().cursors.insert("ann".into(), "u1".into());
@@ -249,6 +269,24 @@ async fn a_turn_the_daemon_does_not_accept_becomes_a_held_failure_with_the_reaso
     assert_eq!((failures[0].name.as_str(), failures[0].reason.as_str()), ("ANN", "the turn was not accepted"));
     assert!(host.logs.lock().unwrap().iter().any(|line| line.contains("could not speak in room room01")));
     assert!(host.posted.lock().unwrap().is_empty(), "a failure is held for the next post, not posted now");
+}
+
+/// A file the member's model does not take: refused at the submission or by the provider in the turn, the room's row carries the
+/// refusal's own words and its code.
+#[tokio::test]
+async fn a_member_refused_for_a_file_is_told_with_the_refusals_words_and_code() {
+    let words = "a.wav was not sent to m: m takes no audio.";
+    let mut refusing = Host::new(&["ann"], vec![user_row("u1", "listen")], answered("x"));
+    refusing.refusal = Some(SubmitRefusal { code: "media-model".into(), reason: words.into() });
+    let ended = failed_snapshot(json!({ "detail": words, "errorKind": { "kind": "invalid_request", "code": "media-model" } }));
+    for host in [refusing, Host::new(&["ann"], vec![user_row("u1", "listen")], ended)] {
+        let host = Arc::new(host);
+        let state = waiting_state();
+        run(&host, &state, &turn()).await;
+        crate::rooms::turn_post::post_failures(host.as_ref(), &state).await.unwrap();
+        let row = crate::rooms::row_message::normalize_room_row(&host.posted.lock().unwrap()[0]).unwrap();
+        assert_eq!((row["failed"].clone(), row["reason"].clone(), row["code"].clone()), (json!(true), json!(words), json!("media-model")));
+    }
 }
 
 #[tokio::test]

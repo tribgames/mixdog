@@ -59,6 +59,8 @@ fn row_of(record: &ModelRecord) -> Value {
     put("cacheReadCostPerM", record.rates.cache_read.map(|v| json!(v)));
     put("cacheWriteCostPerM", record.rates.cache_write.map(|v| json!(v)));
     put("supportsVision", flag(record.vision).map(Value::Bool));
+    put("supportsAudioInput", flag(record.audio).map(Value::Bool));
+    put("supportsVideoInput", flag(record.video).map(Value::Bool));
     put("supportsFunctionCalling", flag(record.function_calling).map(Value::Bool));
     put("supportsReasoning", flag(record.reasoning).map(Value::Bool));
     put("supportsFastMode", flag(record.fast_mode).map(Value::Bool));

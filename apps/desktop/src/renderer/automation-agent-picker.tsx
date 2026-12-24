@@ -3,6 +3,7 @@ import { agentAvatar } from '../shared/core-src/runtime/shared/agent-avatar.mjs'
 import { MIXY_AGENT_ID } from '../shared/agent-contacts';
 import { agentContacts } from './agent-contacts-model';
 import { RoomMemberFace, type RoomMemberLabel } from './agent-room-parts';
+import { type AgentRoutesApi, useAgentRoutes } from './agent-routes';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
 import { OPEN_AGENTS_VIEW_EVENT, requestMixyDialog, useMixyStatus } from './mixy-identity';
@@ -46,6 +47,12 @@ export function useExecutorAgents(api: AgentsApi, active: boolean) {
     const label = (id: string) => choices.find((choice) => choice.id === id)?.name ?? id;
     return { choices, label };
   }, [values.agents]);
+}
+
+/** The route a routine's files go to, read while `wanted`: its executor's when it names one (the bot then relays the
+ *  report alone), else its bot's. */
+export function useAutomationRoute(api: AgentRoutesApi, bot: string, executor: string, wanted: boolean): RecordValue {
+  return useAgentRoutes(api, [executor || bot], wanted)[0];
 }
 
 /** The executor a saved row names; '' when the bot handles it itself. */
