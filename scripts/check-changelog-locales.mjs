@@ -160,7 +160,14 @@ const PLACES = settingsCategoriesForSurface(false).map(({ value }) => `settings:
 
 /** The banner's own rules, alike in every language. */
 function checkBannerWords(label, { notes, items, unread }, problems) {
-  for (const line of unread) problems.push(`${label}: banner line not understood: ${JSON.stringify(line)}`);
+  for (const { item, line } of unread) {
+    const empty = item && /^(picture|alt|open):$/.exec(line)?.[1];
+    if (empty) problems.push(`${label}: banner item ${item}: ${empty} is empty`);
+    // An empty sentence is named below, with a missing one.
+    else if (!item || line !== 'text:') {
+      problems.push(`${label}: banner line not understood: ${JSON.stringify(line)}`);
+    }
+  }
   if (/^<!--/m.test(notes)) {
     problems.push(`${label}: a comment the app does not read; a version has one block "<!-- release banner" ... "-->"`);
   }
@@ -170,6 +177,10 @@ function checkBannerWords(label, { notes, items, unread }, problems) {
       const width = widthOf(item[field]);
       if (!width) problems.push(`${at}: no ${field}`);
       if (width > most) problems.push(`${at}: ${field} is ${width} wide, at most ${most}`);
+    }
+    for (const [field, value] of Object.entries(item)) {
+      const end = /--!?>/.exec(value)?.[0];
+      if (end) problems.push(`${at}: ${field} has "${end}", which ends the comment there on GitHub`);
     }
     if (item.picture && !item.alt) problems.push(`${at}: the picture has no alt text`);
     if (item.alt && !item.picture) problems.push(`${at}: alt text without a picture`);

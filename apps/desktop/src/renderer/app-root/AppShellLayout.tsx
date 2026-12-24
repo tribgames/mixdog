@@ -15,6 +15,7 @@ import { SidePanelViews } from '../side-panel-views';
 import { isConversationView } from '../side-view-groups';
 import { useSideViewDrags } from '../side-view-drag';
 import { SideViewArrangementProvider } from '../side-view-title';
+import { navigationKey } from '../text-format';
 import { useMobileRemoteSurface } from '../mobile-surface';
 import { PanelBackdrop, SidebarBackdrop } from './app-backdrops';
 import { AppShellOverlays } from './AppShellOverlays';
@@ -151,6 +152,7 @@ export function AppShellLayout({
                 updaterState={updaterState}
                 openDesktopUpdate={openDesktopUpdate}
                 focusComposer={() => setComposerFocusRequest((value) => value + 1)}
+                shownKey={navigationKey(navigationSelection)}
                 workbenchSideLayout={workbenchSideLayout}
                 showInSidePanel={sideDocks.sideViewPlaces.showInSidePanel}
                 sideViewDescriptors={sideViewDescriptors}

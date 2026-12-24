@@ -24,10 +24,16 @@ export const DEFAULT_PICTURE = 'release-default.png';
 const BANNER = /^<!-- release banner[ \t]*\r?\n([\s\S]*?)^-->[ \t]*(?:\r?\n|$)/m;
 const FIELD = /^(title|text|picture|alt|open):[ \t]*(.*)$/;
 
-/** A version section's banner (docs/release-notes.md): its items, the notes without it, and the lines that say nothing here. */
-export function readBanner(section: string): { notes: string; items: ReleaseItem[]; unread: string[] } {
+/** A line of the block that says nothing here: a field left empty too. `item` counts from 1; 0 stands before the first. */
+interface UnreadLine {
+  item: number;
+  line: string;
+}
+
+/** A version section's banner (docs/release-notes.md): its items, the notes without it, and the lines not read. */
+export function readBanner(section: string): { notes: string; items: ReleaseItem[]; unread: UnreadLine[] } {
   const items: ReleaseItem[] = [];
-  const unread: string[] = [];
+  const unread: UnreadLine[] = [];
   const block = BANNER.exec(section);
   for (const line of block?.[1].split('\n') ?? []) {
     const text = line.trim();
@@ -35,8 +41,8 @@ export function readBanner(section: string): { notes: string; items: ReleaseItem
     const [, field, value] = FIELD.exec(text) ?? [];
     const item = items[items.length - 1];
     if (field === 'title') items.push({ title: value, text: '' });
-    else if (field && item && !item[field as keyof ReleaseItem]) item[field as keyof ReleaseItem] = value;
-    else unread.push(text);
+    else if (value && item && !item[field as keyof ReleaseItem]) item[field as keyof ReleaseItem] = value;
+    else unread.push({ item: items.length, line: text });
   }
   return { notes: block ? section.replace(BANNER, '') : section, items, unread };
 }

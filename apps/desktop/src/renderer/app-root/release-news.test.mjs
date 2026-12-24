@@ -30,7 +30,7 @@ text: Drag a terminal out of the window.
 
 - Notes of the release.
 `;
-const VERSIONS = ['7.4.0', '7.3.0', '7.2.0', '7.1.0'];
+const VERSIONS = ['7.6.0', '7.5.0', '7.4.0', '7.3.0', '7.2.0', '7.1.0'];
 const CHANGELOG = VERSIONS.map(notesOf).join('\n');
 // The page's record; a test runs as the version it sets there, since one that was closed stays closed.
 const page = {
@@ -39,6 +39,8 @@ const page = {
   pictures: { 'release-default.png': 'assets/changelog/release-default.png' },
 };
 globalThis.mixdogAppMeta = page;
+const { announceDrawerDismiss } = await import('../drawer-intent.ts');
+const { acquireTitleBarDim } = await import('../titlebar-dim.ts');
 const { STARTER_GUIDE_STORAGE_KEY } = await import('../starter-guide-gate.ts');
 const { SEEN_VERSION_KEY } = await import('../settings/whats-new.ts');
 const { settingsViewModule } = await import('../app-shell-components.tsx');
@@ -64,10 +66,12 @@ async function launch(t, version, { panelOpen = true } = {}) {
   function Shell() {
     const [sidebarOpen, setSidebarOpen] = React.useState(panelOpen);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
-    app.setSettingsOpen = setSettingsOpen;
+    const [shownKey, setShownKey] = React.useState('session:a');
+    Object.assign(app, { setSettingsOpen, setShownKey });
     return React.createElement(AppSidebarDrawer, {
       sidebarOpen,
       sidebarMotion: 'instant',
+      shownKey,
       openSidebar: () => setSidebarOpen(true),
       applySidebarOpen: setSidebarOpen,
       settingsOpen,
@@ -75,7 +79,7 @@ async function launch(t, version, { panelOpen = true } = {}) {
       onboardingActive: false,
       closeSidebarForNavigation() {},
       openSettings: (section) => {
-        calls.push(['settings', section]);
+        calls.push(['settings', section ?? 'general']);
         setSettingsOpen(true);
       },
       updaterState: { status: 'idle' },
@@ -102,7 +106,11 @@ async function launch(t, version, { panelOpen = true } = {}) {
   });
   await act(async () => root.render(React.createElement(Shell)));
   await until(() => one('.release-banner'), 'the banner is up');
-  return { calls, setSettingsOpen: (open) => act(async () => app.setSettingsOpen(open)) };
+  return {
+    calls,
+    setSettingsOpen: (open) => act(async () => app.setSettingsOpen(open)),
+    showSession: (id) => act(async () => app.setShownKey(`session:${id}`)),
+  };
 }
 const seen = () => window.localStorage.getItem(SEEN_VERSION_KEY);
 
@@ -162,4 +170,55 @@ test('the shortcut opens its settings page, and leaving that hands the keyboard 
   await setSettingsOpen(true);
   await setSettingsOpen(false);
   assert.equal(calls.length, 2, 'only the opening the banner asked for');
+});
+/** The notes' own load, waited for as the click waits for it, and the renders after it. */
+const notesLoaded = async () => {
+  await act(async () => {
+    const { prepareWhatsNew } = await import('../settings/whats-new-dialog.tsx');
+    await prepareWhatsNew({ version: `v${page.version}`, date: '', body: notesOf(page.version), items: [] });
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+};
+
+test('notes still loading when the banner is closed do not open', async (t) => {
+  await launch(t, '7.5.0');
+  await act(async () => {
+    one('.release-banner-notes').click();
+    one('.release-banner-close').click();
+  });
+  await notesLoaded();
+  assert.equal(one('[role="dialog"]'), null);
+  assert.equal(seen(), '7.5.0');
+});
+
+test('notes still loading when the user goes elsewhere do not open, and the banner stays', async (t) => {
+  const { showSession, calls, setSettingsOpen } = await launch(t, '7.6.0');
+  const elsewhere = {
+    'another conversation': () => showSession('b'),
+    'a view of the rail': () => click('.activity-rail [data-side-view]'),
+    'the panel dismissed': () => act(async () => announceDrawerDismiss()),
+    'another dialog': () => act(async () => acquireTitleBarDim()()),
+    Settings: () => click('.sidebar-settings-button'),
+  };
+  for (const [name, go] of Object.entries(elsewhere)) {
+    act(() => one('.release-banner-notes').click());
+    await go();
+    await notesLoaded();
+    assert.equal(one('[role="dialog"]'), null, name);
+    assert.ok(one('.release-banner'), name);
+  }
+  assert.equal(seen(), '7.0.0');
+  assert.deepEqual(calls, [['settings', 'general']]);
+  await setSettingsOpen(false);
+  await click('.release-banner-notes');
+  await until(() => one('[role="dialog"]'), 'a later press opens them');
+  await act(async () => {
+    one('[role="dialog"] footer button').click();
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+  await act(async () => {
+    await (await import('../settings/changelog-dialog.tsx')).prepareChangelog();
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  assert.equal(one('[role="dialog"]'), null, 'all changes, asked for in notes closed meanwhile, do not open');
 });

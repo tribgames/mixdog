@@ -40,7 +40,9 @@ shows and puts each item, with its picture, above them.
 | `alt`     | with a picture | What the picture shows, for who cannot see it.                                                                     |
 | `open`    | no             | `settings:<page>`, the settings page its shortcut opens. A device whose Settings lack that page shows no shortcut. |
 
-A Hangul, Han or kana character counts as two. Each entry stays on one line.
+A Hangul, Han or kana character counts as two. Each entry stays on one line, is
+left out rather than left empty, and never holds `-->`, which would end the
+comment there.
 
 A release without the comment is announced as “New version v1.2.3” with the
 common picture, so a release of fixes needs none.

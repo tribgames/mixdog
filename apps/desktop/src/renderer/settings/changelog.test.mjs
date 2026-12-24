@@ -54,9 +54,19 @@ test('a release banner block becomes the items of its version and leaves the not
 });
 
 test('readBanner names every line it cannot read', () => {
-  const { items, unread } = readBanner('<!-- release banner\nlink: x\ntitle: A\ntext: B\ntext: C\nDrag it\n-->\n');
-  assert.deepEqual(items, [{ title: 'A', text: 'B' }]);
-  assert.deepEqual(unread, ['link: x', 'text: C', 'Drag it']);
+  const { items, unread } = readBanner(
+    '<!-- release banner\nlink: x\ntitle: A\ntext: B\ntext: C\npicture:\ntitle: D\nDrag it\n-->\n'
+  );
+  assert.deepEqual(items, [
+    { title: 'A', text: 'B' },
+    { title: 'D', text: '' },
+  ]);
+  assert.deepEqual(unread, [
+    { item: 0, line: 'link: x' },
+    { item: 1, line: 'text: C' },
+    { item: 1, line: 'picture:' },
+    { item: 2, line: 'Drag it' },
+  ]);
 });
 
 test('a language takes its own words for the items, and all of them in English when it lacks one', () => {

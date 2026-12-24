@@ -88,6 +88,14 @@ test('the running version’s banner pictures ship with the common one, and no o
   assert.deepEqual(Object.keys(meta().pictures).sort(), ['release-default.png', 'then.png']);
 });
 
+test('a banner whose picture was left empty ships the common one', (t) => {
+  const { root, renderer, put, meta } = fixture(t);
+  put('CHANGELOG.md', '## v1.0.0 - 2026-01-01\n\n<!-- release banner\ntitle: A\ntext: B\npicture:\n-->\n\n- Notes.\n');
+  stampAppMeta(renderer, root);
+  verifyAppMeta(renderer, root);
+  assert.deepEqual(Object.keys(meta().pictures), ['release-default.png']);
+});
+
 test('a renderer without the metadata element is refused', (t) => {
   const { root } = fixture(t);
   const empty = join(root, 'empty');

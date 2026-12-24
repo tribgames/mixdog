@@ -42,6 +42,8 @@ interface AppSidebarDrawerProps {
   /** Opens the install confirmation for a ready desktop update. */
   openDesktopUpdate: () => void;
   focusComposer: () => void;
+  /** Names what the workspace shows. */
+  shownKey: string;
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
 
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
@@ -101,6 +103,7 @@ export function AppSidebarDrawer({
   updaterState,
   openDesktopUpdate,
   focusComposer,
+  shownKey,
   setCommandSurface,
   workbenchSideLayout,
   showInSidePanel,
@@ -134,17 +137,23 @@ export function AppSidebarDrawer({
     waits: () => desktopFeatureEnabled('settings'),
     settingsOpen,
   });
-  const openSettingsFromRail = useStableEvent((section?: Parameters<typeof openSettings>[0]) =>
+  const openSettingsFromRail = useStableEvent((section?: Parameters<typeof openSettings>[0]) => {
+    news.cancelNotes();
     requestSettingsOpen(() => {
       closeSidebarForNavigation('instant');
       openSettings(section);
-    })
-  );
+    });
+  });
+  /** The user goes elsewhere: nothing asked for before opens over it. */
+  const cancelOpens = () => {
+    cancelSettingsOpen();
+    news.cancelNotes();
+  };
   const openRailSettings = useStableEvent((section?: RailUpdateSettingsTarget) => openSettingsFromRail(section));
   const installRailDesktopUpdate = useStableEvent(() => openDesktopUpdate());
   const openRailProviders = useStableEvent(() => openSettingsFromRail('providers'));
   const openUsageStats = useStableEvent(() => {
-    cancelSettingsOpen();
+    cancelOpens();
     setCommandSurface('stats');
   });
   const closeSettings = useStableEvent(() => {
@@ -152,7 +161,7 @@ export function AppSidebarDrawer({
     setSettingsOpen(false);
   });
   const selectSideView = useStableEvent((id: WorkbenchSideViewId) => {
-    cancelSettingsOpen();
+    cancelOpens();
     sideViewDescriptors.get(id)?.onActivate?.(activeSideViews.left === id && sidebarOpen);
     selectWorkbenchSideView(id);
   });
@@ -186,8 +195,10 @@ export function AppSidebarDrawer({
   const news = useReleaseNews({
     panelOpen: sidebarOpen,
     openPanel: openSidebar,
+    place: `${shownView} ${shownKey}`,
     settingsOpen,
     openSettings: openSettingsFromRail,
+    cancelSettingsOpen,
     focusComposer,
   });
   return (

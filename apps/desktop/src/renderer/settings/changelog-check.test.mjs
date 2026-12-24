@@ -187,6 +187,30 @@ test('a missing picture, alt text or sentence, an unknown shortcut, a fifth item
   says(block(replaced(ITEM, 'text', '가'.repeat(51))), /banner item 1: text is 102 wide, at most 100/);
 });
 
+test('a field left empty is refused by its name', () => {
+  assert.match(bannerProblems(block(ITEM, replaced(ITEM, 'title', ''))), /banner item 2: no title/);
+  assert.match(bannerProblems(block(ITEM, replaced(ITEM, 'text', ''))), /banner item 2: no text/);
+  for (const field of ['picture', 'alt', 'open']) {
+    assert.match(bannerProblems(block(ITEM, replaced(ITEM, field, ''))), new RegExp(`banner item 2: ${field} is empty`));
+    assert.match(
+      checkLocaleText(withBanner(ENGLISH, block(ITEM)), withBanner(GOOD, block(replaced(GERMAN_ITEM, field, '  ')))).join('\n'),
+      new RegExp(`banner item 1: ${field} is empty`)
+    );
+  }
+});
+
+test('what would end the comment before its last line is refused in every field and language', () => {
+  for (const end of ['-->', '--!>']) {
+    for (const field of ['title', 'text', 'alt']) {
+      const says = new RegExp(`banner item 1: ${field} has "${end}", which ends the comment there on GitHub`);
+      assert.match(bannerProblems(block(replaced(ITEM, field, `A ${end} B`))), says);
+      const german = withBanner(GOOD, block(replaced(GERMAN_ITEM, field, `Ein ${end} Zeichen`)));
+      assert.match(checkLocaleText(withBanner(ENGLISH, block(ITEM)), german).join('\n'), says);
+    }
+  }
+  assert.equal(bannerProblems(block(replaced(ITEM, 'text', 'Drag A -> B -- and back.'))), '');
+});
+
 test('a banner the app could not read is named', () => {
   assert.match(bannerProblems(block()), /banner without an item/);
   assert.match(bannerProblems(block([...ITEM, 'link: x'])), /banner line not understood: "link: x"/);

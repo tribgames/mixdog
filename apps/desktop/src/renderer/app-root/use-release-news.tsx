@@ -2,26 +2,44 @@ import { type ComponentType, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { appVersion } from '../app-meta';
+import { deferredModule } from '../deferred-module';
+import { subscribeDrawerDismiss } from '../drawer-intent';
 import type { ChangelogRelease } from '../settings/changelog';
 import type { SettingsCategory } from '../settings/settings-items';
 import { useReleaseBanner } from '../settings/use-release-banner';
+import { subscribeTitleBarDim } from '../titlebar-dim';
+import { useModuleOpenRequest } from '../use-module-open-request';
 import { useStableEvent } from '../use-stable-event';
 
+const notesDialogModule = deferredModule(() => import('../settings/whats-new-dialog'));
 type NotesDialog = typeof import('../settings/whats-new-dialog').default;
+
+/** The panel is dismissed, or a dialog comes over the window. */
+function subscribeLeaving(listener: () => void): () => void {
+  const stops = [subscribeDrawerDismiss(listener), subscribeTitleBarDim(listener)];
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
 
 /** The running version's news after an update: the banner for the left panel's foot, the rail's mark while that panel is
  *  closed, and the notes the banner leads to. */
 export function useReleaseNews({
   panelOpen,
   openPanel,
+  place,
   settingsOpen,
   openSettings,
+  cancelSettingsOpen,
   focusComposer,
 }: {
   panelOpen: boolean;
   openPanel(): void;
+  /** What the panel and the workspace show: another one means the user went elsewhere. */
+  place: string;
   settingsOpen: boolean;
   openSettings(page: SettingsCategory): void;
+  cancelSettingsOpen(): void;
   /** Where the keyboard goes when the button it stood on is gone with the banner. */
   focusComposer(): void;
 }) {
@@ -29,25 +47,40 @@ export function useReleaseNews({
   const [notes, setNotes] = useState<{ Dialog: NotesDialog; release: ChangelogRelease; item: number } | null>(null);
   const [ChangelogDialog, setChangelogDialog] = useState<ComponentType<{ onClose(): void }> | null>(null);
 
+  const { request: requestNotes, cancel: cancelNotes } = useModuleOpenRequest({
+    // Never at hand: each opening waits for its notes to be parsed.
+    module: {
+      peek: () => null,
+      load: async () => {
+        const { prepareWhatsNew } = await notesDialogModule.load();
+        if (shown) await prepareWhatsNew(shown.release);
+      },
+    },
+    waits: () => true,
+    opened: settingsOpen,
+    subscribeDismiss: subscribeLeaving,
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new place is the trigger.
+  useEffect(() => cancelNotes, [cancelNotes, place]);
   const openNotes = (item: number) => {
-    if (!shown) return;
-    const { release } = shown;
-    void import('../settings/whats-new-dialog')
-      .then(async (module) => {
-        await module.prepareWhatsNew(release);
-        setNotes({ Dialog: module.default, release, item });
-        retire();
-      })
-      .catch(() => undefined);
+    cancelSettingsOpen();
+    requestNotes(() => {
+      const loaded = notesDialogModule.peek();
+      if (!loaded || !shown) return;
+      setNotes({ Dialog: loaded.default, release: shown.release, item });
+      retire();
+    });
   };
   const closeNotes = useStableEvent(() => {
     setNotes(null);
     focusComposer();
   });
+  const notesOpen = useStableEvent(() => notes !== null);
   const openChangelog = () => {
     void import('../settings/changelog-dialog')
       .then(async (module) => {
         await module.prepareChangelog();
+        if (!notesOpen()) return;
         setNotes(null);
         setChangelogDialog(() => module.default);
       })
@@ -91,6 +124,7 @@ export function useReleaseNews({
   }, [panelOpen]);
 
   const close = () => {
+    cancelNotes();
     retire();
     focusComposer();
   };
@@ -101,6 +135,7 @@ export function useReleaseNews({
     /** The version the rail's mark names. */
     railVersion: shown && !panelOpen ? shown.release.version : undefined,
     openFromRail,
+    cancelNotes,
     dialogs: (
       <>
         {notes &&
