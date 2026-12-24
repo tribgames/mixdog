@@ -106,6 +106,8 @@ Questa versione ti consente di accedere ai siti web all’interno dell’app men
 - L’app si bloccava per un attimo all’apertura di una conversazione con una risposta lunga.
 - Una pagina di accesso restava invariata dopo l’importazione degli accessi da Chrome; ora riapre la pagina a cui stavi andando.
 - Terminali e comandi non si avviavano su Windows mentre era già in esecuzione PowerShell 7 del Microsoft Store (#689).
+- L’obiettivo andava in pausa quando, durante un’attività, si inviava con «Invia ora» un messaggio in attesa (#691).
+- Una sessione in attesa di un agente restava ferma invece di proseguire il lavoro quando l’agente aveva finito (#688).
 
 ## v1.5.8 - 2026-12-20
 

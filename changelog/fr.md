@@ -107,6 +107,8 @@ Cette version vous permet de vous connecter aux sites web dans l’application p
 - L’application marquait une courte pause à l’ouverture d’une discussion contenant une longue réponse.
 - Une page de connexion restait inchangée après l’importation des identifiants depuis Chrome ; elle rouvre désormais la page vers laquelle vous alliez.
 - Les terminaux et les commandes ne démarraient pas sous Windows lorsque PowerShell 7 du Microsoft Store était déjà en cours d’exécution (#689).
+- L’objectif se mettait en pause lorsqu’un message en attente était envoyé avec « Envoyer maintenant » pendant une tâche (#691).
+- Une session qui attendait un agent restait à l’arrêt au lieu de reprendre son travail une fois celui-ci terminé (#688).
 
 ## v1.5.8 - 2026-12-20
 

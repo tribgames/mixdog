@@ -107,6 +107,8 @@ Esta versión te permite iniciar sesión en sitios web dentro de la aplicación 
 - La aplicación se detenía un momento al abrir una conversación con una respuesta larga.
 - Una página de inicio de sesión se quedaba igual tras importar inicios de sesión desde Chrome; ahora vuelve a abrir la página a la que ibas.
 - Las terminales y los comandos no se iniciaban en Windows mientras ya estaba en ejecución PowerShell 7 de Microsoft Store (#689).
+- El objetivo se pausaba al enviar con «Enviar ahora» un mensaje en espera mientras había una tarea en curso (#691).
+- Una sesión que esperaba a un agente se quedaba detenida en lugar de continuar su trabajo cuando este terminaba (#688).
 
 ## v1.5.8 - 2026-12-20
 

@@ -106,6 +106,8 @@ Bản phát hành này cho phép bạn đăng nhập vào các trang web ngay tr
 - Sửa lỗi ứng dụng bị khựng lại một lúc khi mở cuộc trò chuyện có câu trả lời dài.
 - Sửa lỗi trang đăng nhập vẫn giữ nguyên sau khi nhập thông tin đăng nhập từ Chrome; nay trang tự mở lại đúng địa chỉ bạn định truy cập.
 - Sửa lỗi terminal và lệnh không khởi chạy được trên Windows khi PowerShell 7 từ Microsoft Store đang chạy sẵn (#689).
+- Sửa lỗi mục tiêu bị tạm dừng khi gửi tin nhắn đang chờ bằng “Gửi ngay” trong lúc đang làm việc (#691).
+- Sửa lỗi phiên đang chờ agent vẫn đứng yên, không tiếp tục công việc sau khi agent đã hoàn tất (#688).
 
 ## v1.5.8 - 2026-12-20
 

@@ -106,6 +106,8 @@ Esta versão permite fazer login em sites dentro do aplicativo enquanto um agent
 - O aplicativo pausava por um momento ao abrir uma conversa com uma resposta longa.
 - Uma página de login continuava igual após importar logins do Chrome; agora ela reabre a página que você estava tentando acessar.
 - Terminais e comandos não iniciavam no Windows enquanto o PowerShell 7 da Microsoft Store já estava em execução (#689).
+- O objetivo era pausado quando uma mensagem em espera era enviada com “Enviar agora” durante uma tarefa (#691).
+- Uma sessão que aguardava um agente ficava parada em vez de continuar o trabalho depois que ele terminava (#688).
 
 ## v1.5.8 - 2026-12-20
 

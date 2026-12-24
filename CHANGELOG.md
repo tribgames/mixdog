@@ -107,6 +107,8 @@ This release lets you sign in to websites inside the app while an agent works, k
 - Fixed the app pausing for a moment when a conversation with a long reply opens.
 - Fixed a login page staying as it was after importing sign-ins from Chrome; it now opens again at the page you were going to.
 - Fixed terminals and commands not starting on Windows while PowerShell 7 from the Microsoft Store is already running (#689).
+- Fixed the Goal pausing when a message waiting behind a running turn was sent with “Send now” (#691).
+- Fixed a session staying idle instead of carrying on with its work after the agent it was waiting for finished (#688).
 
 ## v1.5.8 - 2026-12-20
 

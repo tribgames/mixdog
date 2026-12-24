@@ -106,6 +106,8 @@ Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in d
 - Beim Öffnen einer Unterhaltung mit einer langen Antwort hielt die App kurz inne.
 - Nach dem Import von Anmeldungen aus Chrome blieb eine geöffnete Anmeldeseite unverändert stehen; sie lädt jetzt wieder die ursprünglich aufgerufene Seite.
 - Terminals und Befehle starteten unter Windows nicht, solange PowerShell 7 aus dem Microsoft Store bereits lief (#689).
+- Wurde eine wartende Nachricht während einer laufenden Aufgabe mit „Jetzt senden“ abgeschickt, pausierte das Ziel (#691).
+- Sitzungen, die auf einen Agenten warteten, blieben nach dessen Abschluss stehen, statt weiterzuarbeiten (#688).
 
 ## v1.5.8 - 2026-12-20
 
