@@ -425,8 +425,10 @@ function givenUpOver(row: HTMLElement, host: HeightMotionHost): number {
 function takenAbove(box: HTMLElement, host: HeightMotionHost): number {
   let taken = -host.endLeft();
   for (let row = rowOver(box); row; row = rowOver(row)) {
-    // A streaming floor holds the row's box: what its content gained is read under it.
-    const read = takenBy(row, row.style.minHeight ? (row.firstElementChild ?? row) : row, host);
+    // A floor its row stands on past this change (transcript-list-streaming-floors.ts) is part of the row: the box is what
+    // it takes. One let go of with this change gives up the rest itself: what the content gained is read under it.
+    const letGo = row.style.minHeight && !row.querySelector('.message.streaming, [data-transcript-pending]');
+    const read = takenBy(row, letGo ? (row.firstElementChild ?? row) : row, host);
     taken += read.taken + takeEndLine(row);
     if (read.painted) return taken - givenUpOver(row, host);
   }
