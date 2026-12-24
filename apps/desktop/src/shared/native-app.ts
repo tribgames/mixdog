@@ -135,7 +135,7 @@ export interface MixdogNativeCalls extends NativeFileSaveCalls {
   /** Android only: the clipboard's images arrive as `mixdognativeimage` events; false when it holds none. */
   pasteClipboardImage: [undefined, boolean | null];
   /** Bundled pairing screen only: the relay origins the WebView may load, and the saved PCs' device ids
-   *  (Android shows no notification from any other PC). */
+   *  (a notification from any other PC is not shown; on iOS, not its text). */
   setAllowedOrigins: [{ origins: string[]; hostIds: string[] }, boolean];
 }
 

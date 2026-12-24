@@ -275,8 +275,9 @@ async function saveBook(): Promise<void> {
 }
 
 /** Tell the native side which relay origins may load (it persists them and
- *  refuses navigation to anything else) and which PCs are saved (Android shows
- *  no notification from any other). Must finish before navigating. */
+ *  refuses navigation to anything else) and which PCs are saved (a
+ *  notification from any other is not shown; on iOS, not its text). Must finish
+ *  before navigating. */
 async function syncOrigins(): Promise<void> {
   try {
     await nativeAppInfo()?.call?.('setAllowedOrigins', {

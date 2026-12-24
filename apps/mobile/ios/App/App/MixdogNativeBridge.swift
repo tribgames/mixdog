@@ -418,6 +418,7 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             }
             let args = body?["args"] as? [String: Any]
             MixdogOriginPolicy.save(args?["origins"] as? [Any] ?? [])
+            MixdogKeychain.saveHostIds(args?["hostIds"] as? [String])
             refreshUserScript()
             replyHandler(true, nil)
         case "getPushState":
@@ -566,7 +567,8 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        let hostId = notification.request.content.userInfo["mxHostId"] as? String
+        completionHandler(MixdogKeychain.showsPush(from: hostId) ? [.banner, .list, .sound] : [])
     }
 
     func userNotificationCenter(
