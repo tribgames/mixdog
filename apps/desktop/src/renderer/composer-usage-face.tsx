@@ -8,7 +8,7 @@ import type {
   UsageGraph,
   UsageName,
   UsageReset,
-} from './composer-usage-face-types';
+} from './composer-layout';
 import './composer-usage-face.css';
 import { t, uiFormatLocale } from './i18n';
 import { ProviderIcon } from './provider-display';
