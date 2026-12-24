@@ -123,6 +123,16 @@ pub fn quota_window_applies_to_model(window: &Window, model: &str) -> bool {
     }
 }
 
+/// The models `window` meters (none: a display-only meter) and those it leaves out; neither for one over every model.
+pub fn window_models(window: &Window) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    match window_scope(window) {
+        None => (None, None),
+        Some(Scope::Models(models)) => (Some(models), None),
+        Some(Scope::ModelsExcept(models, except)) => (Some(models), Some(except.to_vec())),
+        Some(Scope::Except(except)) => (None, Some(except.to_vec())),
+    }
+}
+
 fn windows_of(usage: &Option<Usage>) -> &[Window] {
     usage.as_ref().map_or(&[], |u| u.windows.as_slice())
 }
