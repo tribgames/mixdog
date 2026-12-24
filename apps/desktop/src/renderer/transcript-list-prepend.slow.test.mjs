@@ -341,6 +341,50 @@ test('parking a transcript at zero height keeps the live reply and question choi
   }
 });
 
+for (const [what, room, body] of [
+  ['a row that plays media', undefined, () => React.createElement('audio', { controls: true })],
+  [
+    'a row of a room, whose clock runs',
+    { kind: 'usage' },
+    (timers) =>
+      React.createElement(function Clock() {
+        React.useEffect(() => {
+          const timer = setInterval(() => {}, 30_000);
+          timers.add(timer);
+          return () => {
+            clearInterval(timer);
+            timers.delete(timer);
+          };
+        }, []);
+        return React.createElement('time');
+      }),
+  ],
+]) {
+  test(`a conversation put away holds no ${what.slice(2)}: it is mounted anew as the conversation returns`, async () => {
+    const timers = new Set();
+    const rows = Array.from({ length: 4 }, (_, i) => ({
+      _tag: 'AssistantPart',
+      key: `r${i}`,
+      turnKey: `turn${i}`,
+      item: { kind: 'assistant', text: `reply ${i}`, ...(i === 3 && room ? { room } : {}) },
+    }));
+    const renderRow = (row) => (row.key === 'r3' ? body(timers) : React.createElement('div', null, row.key));
+    const rig = await mountTranscript(new Map(rows.map(({ key }) => [key, 120])), `still-${what}`);
+    try {
+      await rig.render(rows, true, renderRow);
+      const mounted = rig.viewport.querySelector('audio, time');
+      assert.ok(mounted);
+      await rig.render(rows, false, renderRow);
+      assert.equal(mounted.isConnected, false);
+      assert.equal(timers.size, 0);
+      await rig.render(rows, true, renderRow);
+      assert.ok(rig.viewport.querySelector('audio, time'));
+    } finally {
+      await rig.cleanup();
+    }
+  });
+}
+
 test('a list entered at its end has the extent it keeps from its first frame: the rows it mounted teach the rows above them before that frame', async () => {
   // A shape no other test measures: every row of it is 230px, far from the fallback estimate.
   const text = '| relearn | shape |\n|---|---|\n| a | b |';

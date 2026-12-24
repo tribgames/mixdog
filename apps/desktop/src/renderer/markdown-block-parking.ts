@@ -5,6 +5,8 @@ import { markdownWorkCounts } from './markdown-work-counts';
 /** Attribute of a top-level block's element: the block's id. */
 export const UNIT_ATTRIBUTE = 'data-md-unit';
 export const PARKED_ATTRIBUTE = 'data-md-parked';
+/** A conversation kept off screen, and one under a utility tab: their blocks stay as they were put away. */
+const OFF_SCREEN = '[data-retained], [data-conversation-parked="true"]';
 
 /** Content a block cannot be rebuilt around unseen: it loads after mount, or
  *  the reader changed its state. */
@@ -283,7 +285,7 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
 
   const onEntries = (entries: IntersectionObserverEntry[]) => {
     // A surface kept off screen reports every block as out of view, and again as it returns; a box read there lays it out.
-    if (!container || !scroller || !observer || scroller.closest('[data-retained]')) return;
+    if (!container || !scroller || !observer || scroller.closest(OFF_SCREEN)) return;
     const view = scroller.getBoundingClientRect();
     // A scroller without a box (a hidden surface) says nothing about distance:
     // nothing parks, and only the observer's word can return a box.

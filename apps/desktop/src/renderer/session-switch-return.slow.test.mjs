@@ -320,6 +320,33 @@ test('back to a conversation the pane keeps: its rows are the ones it was left w
   assert.deepEqual(work.measured, [], 'nothing of the conversation it hides is measured');
 });
 
+test('a long reply left at its end and opened again at its record, as a search hit does: every frame that shows it has its blocks in view drawn', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    window.rig.core.seed('A', 4);
+    window.rig.core.seed('B', 4);
+    window.rig.core.prompt('A');
+    window.rig.core.reply('A', {
+      body: Array.from({ length: 90 }, (_, n) => `Paragraph ${n} ${'of a long settled reply '.repeat(14)}`).join('\n\n'),
+    });
+    window.rig.core.end('A');
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  for (let round = 0; round < 6; round += 1) await p.act(() => {});
+  const parked = await p.run(() => document.querySelectorAll('.transcript [data-md-parked]').length);
+  assert.ok(parked > 0, 'the blocks far above the end are parked');
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  // Opened between frames, as by a key: each frame is read as it is about to paint.
+  const [view] = await p.act(() => {
+    window.rig.watchParked();
+    window.rig.openAt('A', 'A-r5');
+  });
+  const seen = await p.run(() => window.rig.parkedSeen());
+  assert.equal(view.session, 'A');
+  assert.ok(seen.shown > 0, 'frames that show it were read');
+  assert.deepEqual(seen.blank, [], 'no frame shows a block it does not draw');
+});
+
 test('the chat text size changed while away, the reader above the end: the return is the end, followed, its rows on screen kept as rows above are measured again', async (t) => {
   const p = await rig(t);
   await leftLongSession(p, { scroll: -3000, after: COLD });

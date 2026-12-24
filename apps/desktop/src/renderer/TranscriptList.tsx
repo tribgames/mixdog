@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { currentMatchRect } from './conversation-find-highlight';
-import { useActiveRowIndexes } from './transcript-list-active-rows';
+import { rowsStandStill, useActiveRowIndexes } from './transcript-list-active-rows';
 import { useSessionsNeedingUser } from './session-attention-index';
 import { useSurfaceActive } from './surface-activity';
 import {
@@ -1327,9 +1327,9 @@ export function TranscriptList({
       // keeps its live rows alone: the others change before it is shown again.
       if (
         !shownRef.current &&
-        windowRef.current.start >= 0 &&
         prevRowsRef.current === rowsRef.current &&
-        activeIndexesRef.current.length === 0
+        activeIndexesRef.current.length === 0 &&
+        rowsStandStill(rowsRef.current, windowRef.current, spacer.current)
       ) {
         return putAwayFlowWindow(windowRef.current, visibleRangeRef.current);
       }
