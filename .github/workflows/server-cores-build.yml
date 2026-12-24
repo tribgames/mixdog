@@ -7,8 +7,8 @@
 # verification calls this workflow with read access only. The inputs are the same in every job: the mixdogd artifacts of
 # mixdogd-build.yml, package-lock.json, node-pin.json and src/. The artifact name is unique per run, so
 # call this once per run.
-# With sign_darwin (the release), every Mach-O file of the two macOS bundles is signed once, on a hosted macOS
-# runner, before any package or the release takes them: the programs run on the Macs they are uploaded to.
+# With sign_darwin (the release), every Mach-O file of the two macOS bundles is signed once, on one macOS runner,
+# before any package or the release takes them: the programs run on the Macs they are uploaded to.
 name: server-cores-build
 
 on:
@@ -24,6 +24,11 @@ on:
         required: false
         type: boolean
         default: false
+      online_runners:
+        description: "The project's own runners that are online, as `,name,name,`: the signing takes mixdog-m4-gate when listed, a hosted Mac otherwise"
+        required: false
+        type: string
+        default: ""
     secrets:
       MAC_CERTIFICATE_P12_BASE64:
         required: false
@@ -125,7 +130,9 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
-  # The Developer ID signs on a GitHub-hosted macOS runner: the set crosses no slow link of the project's own Mac, and the
+  # The Developer ID signs on the project's own Mac while it is on: a hosted one can stay unassigned until GitHub cancels the
+  # job, and the release with it (run 51484707385). It is the runner that packages and signs the app (release.yml,
+  # desktop-darwin-arm64), so two signing jobs never change the user's keychain search list side by side. The
   # two bundles are signed side by side (sign-server-cores.mjs). The release takes a signed macOS core for the run's build
   # of it only when the two are the same program apart from the signature (stage-core.mjs adoptServerCores, in
   # server-bundle-assets). The certificate secrets are in the import step alone, no step that has the keychain runs a
@@ -134,7 +141,7 @@ jobs:
     name: sign-darwin-server-cores
     needs: [server-cores]
     if: inputs.sign_darwin
-    runs-on: macos-15
+    runs-on: ${{ contains(inputs.online_runners, ',mixdog-m4-gate,') && 'mixdog-m4-gate' || 'macos-15' }}
     timeout-minutes: 30
     permissions:
       contents: read

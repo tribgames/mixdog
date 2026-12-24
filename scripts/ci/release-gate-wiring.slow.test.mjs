@@ -3802,7 +3802,10 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     graphDepsRestore.with.key,
     /^graph-deps-v1-\$\{\{ matrix\.pkey \}\}-\$\{\{ env\.RUST_VERSION \}\}-\$\{\{ steps\.cargo-lock\.outputs\.key \}\}$/
   );
-  assert.equal(graphDepsSave.if, "steps.deps-cache.outputs.cache-hit != 'true'");
+  assert.equal(
+    graphDepsSave.if,
+    "runner.environment == 'github-hosted' && steps.deps-cache.outputs.cache-hit != 'true'"
+  );
   const graphPrimaryBuild = graphBuildSteps.find((s) => s.name === 'Build primary reproducible binary');
   assert.match(
     graphPrimaryBuild.run,

@@ -430,6 +430,8 @@ jobs:
     with:
       tag: ${{ needs.plan.outputs.graph_tag }}
       sha: ${{ needs.native-commit.outputs.sha }}
+    secrets:
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
 
   # The app's release commit: the native commit with the manifests the workers left, the synchronized app version and the stamped
   # changelogs. Like native-commit it writes no branch and no tag: it is pushed to refs/mixdog-candidates/<run>/app only, and

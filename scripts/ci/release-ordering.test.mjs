@@ -202,6 +202,60 @@ test('macOS packages use separate native runners for Apple Silicon and Intel', (
   assert.equal(load('desktop-package.yml').jobs.package['runs-on'], '${{ inputs.runner }}');
 });
 
+// Run 51484707385: a hosted Mac stayed unassigned until GitHub cancelled the job, and the deploy with it.
+test('the macOS jobs of a release take the project’s own Mac while it is on, and a hosted one otherwise', () => {
+  const runnerOf = (expression, context) =>
+    new Function('needs', 'inputs', 'matrix', 'contains', 'format', `return (${/^\$\{\{(.*)\}\}$/.exec(expression)[1]});`)(
+      context.needs,
+      context.inputs,
+      context.matrix,
+      (text, part) => String(text ?? '').includes(part),
+      (template, value) => template.replace('{0}', value)
+    );
+  const graph = load('graph-release.yml').jobs;
+  const signer = load('server-cores-build.yml').jobs['sign-darwin'];
+  const install = release.jobs['verify-npm-install'];
+  const runners = (online) => {
+    const needs = { gate: { outputs: { own_runners: online } }, identity: { outputs: { own_runners: online } } };
+    const legs = (job, key) =>
+      job.strategy.matrix.include.map((matrix) => [matrix[key], runnerOf(job['runs-on'], { needs, matrix })]);
+    return Object.fromEntries([
+      ...legs(graph.build, 'pkey'),
+      ...legs(install, 'key').map(([key, runner]) => [`install ${key}`, runner]),
+      ['sign', runnerOf(signer['runs-on'], { needs, inputs: { online_runners: online } })],
+    ]);
+  };
+  const hosted = {
+    'win32-x64': 'windows-2022',
+    'win32-arm64': 'windows-2022',
+    'linux-x64': 'ubuntu-22.04',
+    'linux-arm64': 'ubuntu-22.04-arm',
+    'darwin-x64': 'macos-15',
+    'darwin-arm64': 'macos-15',
+    'install linux-arm64': 'ubuntu-22.04-arm',
+    'install darwin-arm64': 'macos-15',
+    'install win32-x64': 'windows-2022',
+    sign: 'macos-15',
+  };
+  assert.deepEqual(runners(',,'), hosted);
+  assert.deepEqual(runners(',mixdog-pc,mixdog-m4-build2,mixdog-m4-gate,'), {
+    ...hosted,
+    'darwin-x64': 'mixdog-m4-build2',
+    'darwin-arm64': 'mixdog-m4-build2',
+    'install darwin-arm64': 'mixdog-m4-build2',
+    sign: 'mixdog-m4-gate',
+  });
+  assert.equal(graph.gate.outputs.own_runners, '${{ steps.own-runners.outputs.online }}');
+  assert.equal(load('deploy.yml').jobs.graph.secrets.RUNNER_STATUS_TOKEN, '${{ secrets.RUNNER_STATUS_TOKEN }}');
+  assert.equal(release.jobs['server-cores'].with.online_runners, '${{ needs.identity.outputs.own_runners }}');
+  // The signer's runner is the app package's: two jobs that sign never share that user's keychain search list.
+  assert.equal(release.jobs['desktop-darwin-arm64'].with.runner, 'mixdog-m4-gate');
+  assert.ok(ancestors(release.jobs, 'desktop-darwin-arm64').has('server-cores'));
+  // The project's own cargo registry is neither overwritten by the hosted runners' cache nor saved into it.
+  for (const step of graph.build.steps.filter((step) => /^actions\/cache\//.test(step.uses ?? '')))
+    assert.match(step.if, /^runner\.environment == 'github-hosted'/, step.name);
+});
+
 test('the Intel prepare job saves the node_modules its package job restores, as npm ci wrote it', () => {
   const { prepare, package: pack } = load('desktop-package.yml').jobs;
   const restore = (steps) => steps.find((step) => step.id === 'desktop-node-modules');

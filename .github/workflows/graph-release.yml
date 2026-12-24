@@ -12,6 +12,10 @@ on:
         description: "The gated commit every job checks out and the tag names"
         required: true
         type: string
+    secrets:
+      # Lists the project's own runners (job `gate`); without it the macOS legs build on their hosted runner.
+      RUNNER_STATUS_TOKEN:
+        required: false
 permissions:
   contents: read
 
@@ -33,7 +37,25 @@ jobs:
       tag: ${{ steps.verify.outputs.tag }}
       version: ${{ steps.verify.outputs.version }}
       source_sha: ${{ steps.verify.outputs.source_sha }}
+      own_runners: ${{ steps.own-runners.outputs.online }}
     steps:
+      # The macOS legs build on the project's own Mac while it is on: a hosted one can stay unassigned until GitHub cancels
+      # the job, and the deploy with it (run 51484707385).
+      - name: Check which project runners are online
+        id: own-runners
+        env:
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        shell: bash
+        run: |
+          online=""
+          if [ -n "$RUNNER_STATUS_TOKEN" ]; then
+            online=$(curl -fsS --max-time 20 -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
+              | jq -r '[.runners[] | select(.status == "online") | .name] | join(",")') || online=""
+          fi
+          echo "own machines online: ${online:-none}"
+          echo "online=,$online," >> "$GITHUB_OUTPUT"
+
       - name: Resolve graph release tag
         id: resolve
         env:
@@ -195,9 +217,9 @@ jobs:
           # every other release did. The Intel image is scarce enough that
           # its queue wait plus its slower build made this single leg the
           # longest job in Deploy, and nothing here runs the produced binary.
-          - { runner: macos-15,         target: x86_64-apple-darwin,       pkey: darwin-x64,   ext: "",   rustflags: "-C link-arg=-Wl,-no_uuid" }
-          - { runner: macos-15,         target: aarch64-apple-darwin,      pkey: darwin-arm64, ext: "",   rustflags: "-C link-arg=-Wl,-no_uuid" }
-    runs-on: ${{ matrix.runner }}
+          - { runner: macos-15,         target: x86_64-apple-darwin,       pkey: darwin-x64,   ext: "",   rustflags: "-C link-arg=-Wl,-no_uuid", own: mixdog-m4-build2 }
+          - { runner: macos-15,         target: aarch64-apple-darwin,      pkey: darwin-arm64, ext: "",   rustflags: "-C link-arg=-Wl,-no_uuid", own: mixdog-m4-build2 }
+    runs-on: ${{ matrix.own && contains(needs.gate.outputs.own_runners, format(',{0},', matrix.own)) && matrix.own || matrix.runner }}
     timeout-minutes: 30
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
@@ -215,6 +237,12 @@ jobs:
             /scripts/cargo-cache-key.mjs
             /native/mixdog-graph/
             /apps/desktop/build/mixdog.ico
+
+      - name: Install Node (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
 
       # The repository's one toolchain pin: rustup reads the same file for every
       # cargo call below, so the version installed here cannot drift from it.
@@ -240,8 +268,10 @@ jobs:
       # sccache keyed on per-commit SOURCE_DATE_EPOCH and wrote hundreds of small entries that the shared 10 GB repo
       # cache evicted (0% hit rate in run 48357130516). Only third-party deps are cached; mixdog-graph itself is cleaned
       # before build and before save, and `rebuild` still verifies byte-for-byte reproducibility from a clean target dir.
+      # The project's own machine keeps its own cargo registry: the cache would unpack over it and save it whole.
       - name: Restore compiled dependencies and cargo registry
         id: deps-cache
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -298,12 +328,12 @@ jobs:
           NODE
 
       - name: Remove workspace binary before saving dependency cache
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.deps-cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo clean --manifest-path native/mixdog-graph/Cargo.toml --target "${{ matrix.target }}" -p mixdog-graph
 
       - name: Save compiled dependencies and cargo registry
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
