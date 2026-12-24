@@ -4898,7 +4898,7 @@ impl SessionActor {
                     }
                     Some(_) => {}
                     // The call the card was told with.
-                    None => run.call_id = meta.ext.remove("callId").and_then(|call| call.as_str().map(str::to_owned)),
+                    None => run.call_id = meta.ext.shift_remove("callId").and_then(|call| call.as_str().map(str::to_owned)),
                 }
                 meta.status = Some(mixdog_protocol::ItemStatus::Interrupted);
                 meta.ext.insert("withdrawn".into(), Value::Bool(true));
