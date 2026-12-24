@@ -247,6 +247,9 @@ export function useTranscriptFollow({
   const hasNewer = useCallback(() => hasNewerRef.current, []);
   const arrived = useCallback(() => signals.current.arrived, [signals]);
   const session = useCallback(() => sessionKeyRef.current, []);
+  const active = useSurfaceActive();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const { showJump, scheduleScrollState } = useJumpButtonState({
     followingRef,
     holds: endHeld,
@@ -254,6 +257,7 @@ export function useTranscriptFollow({
     session,
     atEnd: settleAtEnd,
     hasNewer,
+    shown: activeRef,
   });
   const setHasNewer = useCallback(
     (next: boolean) => {
@@ -673,9 +677,6 @@ export function useTranscriptFollow({
   // being opened at or still owes), a view with follow off that stands at the end takes follow back. A surface off
   // screen waits.
   const pane = useReaderPane();
-  const active = useSurfaceActive();
-  const activeRef = useRef(active);
-  activeRef.current = active;
   settleAtEnd.current = () => {
     if (!activeRef.current || hasNewerRef.current) return false;
     if (

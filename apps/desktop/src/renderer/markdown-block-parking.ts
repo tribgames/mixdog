@@ -5,6 +5,8 @@ import { markdownWorkCounts } from './markdown-work-counts';
 /** Attribute of a top-level block's element: the block's id. */
 export const UNIT_ATTRIBUTE = 'data-md-unit';
 export const PARKED_ATTRIBUTE = 'data-md-parked';
+/** A conversation kept off screen, and one under a utility tab: their blocks stay as they were put away. */
+const OFF_SCREEN = '[data-retained], [data-conversation-parked="true"]';
 
 /** Content a block cannot be rebuilt around unseen: it loads after mount, or
  *  the reader changed its state. */
@@ -97,6 +99,15 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
     if (overflow === 'auto' || overflow === 'scroll') return node;
   }
   return null;
+}
+
+/** By scroller: what brings back the parked blocks near its reader, per element holding some. */
+const drawsIn = new WeakMap<HTMLElement, Set<() => void>>();
+
+/** The parked blocks near the reader of `scroller` return in the commit under way: a conversation put up again with the
+ *  rows it kept may stand elsewhere in them, and the observer's report comes a frame later. */
+export function drawBlocksNearReader(scroller: HTMLElement): void {
+  for (const draw of [...(drawsIn.get(scroller) ?? [])]) draw();
 }
 
 /** A child of the reply that takes no box: a body whose parse is still to land. */
@@ -282,7 +293,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   };
 
   const onEntries = (entries: IntersectionObserverEntry[]) => {
-    if (!container || !scroller || !observer) return;
+    // A surface kept off screen reports every block as out of view, and again as it returns; a box read there lays it out.
+    if (!container || !scroller || !observer || scroller.closest(OFF_SCREEN)) return;
     const view = scroller.getBoundingClientRect();
     // A scroller without a box (a hidden surface) says nothing about distance:
     // nothing parks, and only the observer's word can return a box.
@@ -331,7 +343,12 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
     }
   };
 
+  const drawNear = () => {
+    if (boxes.size > 0) giveBack(selectionOver(), true);
+  };
+
   const stop = () => {
+    if (scroller) drawsIn.get(scroller)?.delete(drawNear);
     observer?.disconnect();
     observer = null;
     changes?.disconnect();
@@ -351,6 +368,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       for (const id of [...boxes.keys()]) set(id, null);
       return;
     }
+    const draws = drawsIn.get(scroller) ?? new Set();
+    drawsIn.set(scroller, draws.add(drawNear));
     observer = new IntersectionObserver(onEntries, {
       root: scroller,
       rootMargin: `${REACH_VIEWPORTS * 100}% 0px`,
@@ -435,13 +454,14 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       ) {
         return;
       }
+      stop();
       container = element;
       scroller = nextScroller;
       watch();
       // A holder back in the DOM with what was parked of it shows in its
       // first frame what is near the reader or selected; the observer's
       // report comes a frame later.
-      if (boxes.size > 0) giveBack(selectionOver(), true);
+      drawNear();
     },
     /** The holder left the DOM. What is parked of it stays, for its return
      *  (place). */

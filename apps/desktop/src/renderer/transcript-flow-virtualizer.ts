@@ -78,6 +78,22 @@ export function flowMountedWindowsEqual(a: FlowWindow, b: FlowWindow): boolean {
   return true;
 }
 
+/** How many rows a list put away keeps mounted. */
+const PUT_AWAY_ROWS = 24;
+
+/** What of `win` a list put away keeps mounted, to be shown again as it is: the rows in view, and those around them up
+ *  to its bound. */
+export function putAwayFlowWindow(win: FlowWindow, visible: { start: number; end: number }): FlowWindow {
+  if (win.start < 0 || win.end - win.start < PUT_AWAY_ROWS) return win;
+  const from = Math.min(Math.max(visible.start, win.start), win.end);
+  const to = Math.max(from, Math.min(visible.end, win.end));
+  const spare = Math.max(0, PUT_AWAY_ROWS - (to - from + 1));
+  const below = Math.min(spare >> 1, win.end - to);
+  const start = Math.max(win.start, from - (spare - below));
+  const end = to + below;
+  return { start, end, visibleStart: from, visibleEnd: to, pinnedOutside: [] };
+}
+
 /** The rows `win` mounts out of `count`, ascending: in-flow rows with the pinned-outside rows before and after them. */
 export function mountedFlowRows(win: FlowWindow, count: number): { index: number; pinnedOutside: boolean }[] {
   const mounted: { index: number; pinnedOutside: boolean }[] = [];

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useSurfaceActive } from './surface-activity';
 import {
   type IslandReservedSegment,
   type IslandSegmentReserves,
@@ -605,8 +606,15 @@ export function useIslandSlotPresence(
   closeSnapKey?: string,
   onCloseSnap?: () => void
 ) {
+  // A surface kept off screen has its style and layout skipped: measured, it lays its whole transcript out for nothing.
+  // What changed there is taken as it is put up again.
+  const shown = useSurfaceActive();
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const missedRef = useRef(false);
   const syncRef = useRef<((mutated?: boolean, snapClose?: boolean) => void) | null>(null);
   const closeSnapRef = useRef<(() => boolean) | null>(null);
+  const settleMissedRef = useRef<(() => boolean) | null>(null);
   const mountedRouteRef = useRef(routeSessionId);
   const mountedCloseSnapRef = useRef(closeSnapKey);
   const latestCloseSnapRef = useRef({ routeSessionId, closeSnapKey });
@@ -749,6 +757,11 @@ export function useIslandSlotPresence(
     // `mutated`: the island's content changed in the commit not yet laid out, with the composer hidden or shown by it.
     // A size change seen by the observers is already laid out, and the transcript already rides on it.
     const sync = (mutated = false, snapClose = false) => {
+      if (!shownRef.current) {
+        missedRef.current = true;
+        return;
+      }
+      missedRef.current = false;
       resizedInMotion = false;
       const mode = island.getAttribute('data-mode');
       if (pane && (mode === 'pill' || mode === 'panel')) measurePanelRoom(slot, stage, pane);
@@ -855,6 +868,8 @@ export function useIslandSlotPresence(
     };
     syncRef.current = sync;
     closeSnapRef.current = () => closeNow();
+    // Another address has its own remembered height, which the sync places.
+    settleMissedRef.current = () => sessionIdRef.current === route && closeNow();
     mountedRouteRef.current = sessionIdRef.current;
     sync();
     // A held mount starts its grace after the first frame.
@@ -884,6 +899,7 @@ export function useIslandSlotPresence(
     return () => {
       syncRef.current = null;
       closeSnapRef.current = null;
+      settleMissedRef.current = null;
       window.cancelAnimationFrame(frame);
       cancelGrace();
       stopMotion();
@@ -895,6 +911,13 @@ export function useIslandSlotPresence(
   // or an idle submit retires goal chrome (`closeSnapKey`). Closing during the
   // cleanup pass (mutation phase) hides an emptied slot before preceding sibling
   // layout effects (TranscriptList) measure the dock inset.
+  useLayoutEffect(() => {
+    if (shown && missedRef.current) syncRef.current?.(true);
+    return () => {
+      // Put up again: what left while it was off screen has no grace to hold, and the slot closes in the same pass.
+      if (shownRef.current && missedRef.current) settleMissedRef.current?.();
+    };
+  }, [shown]);
   useLayoutEffect(() => {
     const routeFlipped = mountedRouteRef.current !== routeSessionId;
     const closeSnapped = !routeFlipped && Boolean(closeSnapKey) && mountedCloseSnapRef.current !== closeSnapKey;

@@ -1716,6 +1716,27 @@ function nudge(leafId, deltaY) {
   notch(leafId, deltaY);
 }
 
+/** `rig.watchParked()`: from now on each frame that shows a transcript notes the parked blocks in its view (`blank`, by
+ *  frame), read back with `rig.parkedSeen()`. */
+let parkedSeen = null;
+function watchParked() {
+  parkedSeen = { shown: 0, blank: [] };
+  const look = () => {
+    for (const view of document.querySelectorAll('.conversation-persistent-surface .transcript')) {
+      if (view.closest('[data-retained], [data-preparing]') || view.style.visibility === 'hidden') continue;
+      const box = view.getBoundingClientRect();
+      parkedSeen.shown += 1;
+      const count = [...view.querySelectorAll('[data-md-parked]')].filter((block) => {
+        const at = block.getBoundingClientRect();
+        return at.bottom > box.top && at.top < box.bottom;
+      }).length;
+      if (count > 0) parkedSeen.blank.push(`frame ${parkedSeen.shown}: ${count}`);
+    }
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
 /** Opens the session at a stored record, as choosing a search hit does (SessionSearchDialog.tsx `openRow`). */
 function openAt(id, record, leafId = focusedNow) {
   requestTranscriptJump(id, pos(record));
@@ -1779,6 +1800,8 @@ window.rig = {
   wheel,
   nudge,
   jump,
+  watchParked,
+  parkedSeen: () => parkedSeen,
   openAt,
   agentPanel,
   memory,
