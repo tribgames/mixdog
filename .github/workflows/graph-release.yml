@@ -207,8 +207,10 @@ jobs:
           ref: ${{ inputs.sha }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
+          # Cargo lists a package's files by the ignore rules above it and cannot fetch a blob this clone left out.
           sparse-checkout: &graph-build-inputs |
             /.gitattributes
+            /.gitignore
             /rust-toolchain.toml
             /scripts/cargo-cache-key.mjs
             /native/mixdog-graph/
