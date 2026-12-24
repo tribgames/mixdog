@@ -12,11 +12,6 @@ const { restore } = installTestDom(null, {
   actEnvironment: false,
 });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-globalThis.ResizeObserver = class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-};
 window.HTMLElement.prototype.scrollIntoView = () => {};
 window.HTMLElement.prototype.attachEvent = () => {};
 window.HTMLElement.prototype.detachEvent = () => {};

@@ -14,11 +14,6 @@ installTestDom(null, {
 });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.DOMParser = window.DOMParser;
-globalThis.ResizeObserver = class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-};
 window.HTMLElement.prototype.scrollIntoView = () => {};
 globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
 globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
@@ -601,6 +596,7 @@ test('localPageSource and openSandboxedPagePreview report undeliverable resource
 test('the full-window viewer names what of a long page failed after its start was shown', async () => {
   const open = async (rest) => {
     const close = openSandboxedPagePreview({ html: '<p>its start</p>', rest }, 'site/index.html');
+    await Promise.resolve();
     const frame = document.querySelector('[role="dialog"] iframe');
     for (const type of ['mixdog-preview-ready', 'mixdog-preview-started'])
       window.dispatchEvent(new window.MessageEvent('message', { data: { type }, source: frame.contentWindow }));

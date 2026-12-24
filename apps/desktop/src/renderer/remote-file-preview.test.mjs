@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import React, { act, useEffect } from 'react';
+import { FrameSizeObserver } from './test-support/test-dom.mjs';
 
 const dom = new JSDOM('<!doctype html><body></body>');
 globalThis.DOMParser = dom.window.DOMParser;
 globalThis.document = dom.window.document;
+globalThis.ResizeObserver = FrameSizeObserver;
 
 const { createRoot } = await import('react-dom/client');
 const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
@@ -462,11 +464,12 @@ test('remote visualize media streams on the media lane, and falls back to the RP
   );
 });
 
-test('the viewer frame is sandboxed to scripts only, hands the document over on ready, and closes', () => {
+test('the viewer frame is sandboxed to scripts only, hands the document over on ready, and closes', async () => {
   globalThis.window = dom.window;
   const close = openSandboxedPagePreview('<p>x</p>', 'index.html');
   const frame = document.querySelector('iframe');
   assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
+  await Promise.resolve();
   assert.equal(frame.getAttribute('src'), '/preview-frame');
   const posted = [];
   const frameWindow = frame.contentWindow;
@@ -486,11 +489,12 @@ test('the viewer frame is sandboxed to scripts only, hands the document over on 
   assert.equal(document.querySelector('iframe'), null);
 });
 
-test('the viewer falls back to srcdoc when the frame route never answers', (t) => {
+test('the viewer falls back to srcdoc when the frame route never answers', async (t) => {
   globalThis.window = dom.window;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const close = openSandboxedPagePreview('<p>y</p>', 'index.html');
   const frame = document.querySelector('iframe');
+  await Promise.resolve();
   t.mock.timers.tick(3100);
   assert.equal(frame.getAttribute('src'), null);
   assert.equal(frame.srcdoc, sandboxedPageDocument('<p>y</p>'));
@@ -544,13 +548,14 @@ test('a link in a previewed page is handed to the app instead of blanking the fr
   assert.equal(page.sent.length, 2);
 });
 
-test('the app opens only outside web links the framed page hands over, every time', () => {
+test('the app opens only outside web links the framed page hands over, every time', async () => {
   globalThis.window = dom.window;
   const opened = [];
   dom.window.open = (...args) => opened.push(args);
   const activation = { isActive: false };
   Object.defineProperty(dom.window.navigator, 'userActivation', { configurable: true, value: activation });
   const close = openSandboxedPagePreview('<p>z</p>', 'index.html');
+  await Promise.resolve();
   const frameWindow = document.querySelector('iframe').contentWindow;
   const link = (href, source = frameWindow) =>
     dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: PREVIEW_LINK, href }, source }));

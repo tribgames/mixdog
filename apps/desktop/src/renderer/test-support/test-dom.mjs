@@ -10,6 +10,29 @@ function getJsdom() {
   return cachedJsdom;
 }
 
+/** jsdom renders no boxes, so nothing is ever measured but a page's frame and the picture over it: those are given a box at
+ *  once, as in a window that shows them (visualize-frame-size.ts), so their pages load. */
+export class FrameSizeObserver {
+  #observed = new Set();
+  #callback;
+  constructor(callback) {
+    this.#callback = callback;
+  }
+  observe(target) {
+    if (!target.matches('iframe, .visualize-last-picture')) return;
+    this.#observed.add(target);
+    queueMicrotask(() => {
+      if (this.#observed.has(target)) this.#callback([{ target, contentRect: { width: 400, height: 300 } }], this);
+    });
+  }
+  unobserve(target) {
+    this.#observed.delete(target);
+  }
+  disconnect() {
+    this.#observed.clear();
+  }
+}
+
 const BASE_GLOBALS = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT'];
 
 /**
@@ -133,15 +156,8 @@ export function installTestDom(t, options = {}) {
       frames.delete(handle);
       clearTimeout(handle);
     },
-    // jsdom has no ResizeObserver and renders no boxes, so this one never delivers. A suite that drives resizes
-    // installs its own, before this call or through `globals`.
-    ResizeObserver:
-      globalThis.ResizeObserver ??
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
+    // A suite that drives resizes installs its own, before this call or through `globals`.
+    ResizeObserver: globalThis.ResizeObserver ?? FrameSizeObserver,
     ...Object.fromEntries(expose.map((key) => [key, window[key]])),
     ...globals,
   };

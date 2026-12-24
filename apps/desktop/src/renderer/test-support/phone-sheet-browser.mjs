@@ -27,7 +27,7 @@ const noLazyChunks = {
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Chrome as people run it: Puppeteer turns off the process a frame without an origin has of its own. */
-async function launchIsolatingFrames(options) {
+export async function launchIsolatingFrames(options) {
   const defaults = await puppeteer.defaultArgs(options);
   const disabled = defaults.filter((flag) => flag.startsWith('--disable-features=') && /IsolateSandbox/.test(flag));
   return launchPuppeteerBrowser(puppeteer, { ...options, ignoreDefaultArgs: disabled });

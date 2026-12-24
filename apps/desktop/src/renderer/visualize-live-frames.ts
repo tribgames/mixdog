@@ -3,6 +3,7 @@ import { type RefObject, useEffect } from 'react';
 import type { VisualizeFeedbackPageMessage } from '../shared/visualize-feedback';
 import { registerIdleReclaim } from './idle-reclaim';
 import { visualizeCaptureRunning } from './visualize-feedback-gate';
+import { isBlankFrame } from './visualize-frame-size';
 
 /** The page frames the window keeps, shown and unseen together: the shown page and the ones viewed just before it. Each is
  *  a document of its own with its scripts, tens of MB. Shown ones always stay, so a split that shows more keeps no other. */
@@ -70,7 +71,8 @@ interface LiveBody {
 const bodies = new Set<LiveBody>();
 let unseenOrder = 0;
 
-const framesIn = ({ body }: LiveBody): number => body.current?.querySelectorAll('iframe').length ?? 0;
+const framesIn = ({ body }: LiveBody): number =>
+  [...(body.current?.querySelectorAll('iframe') ?? [])].filter((frame) => !isBlankFrame(frame)).length;
 
 /** The Visualize page frames alive in the window. */
 function visualizeLiveFrames(): number {
@@ -80,7 +82,7 @@ function visualizeLiveFrames(): number {
 }
 
 /** Lets unseen pages go, the longest unseen first and those the user filled in last, until the window keeps no more than
- *  its cap. Called as a page mounts, loads a new revision behind the shown one, or goes out of sight. */
+ *  its cap. Called as a frame is given its page, and as a page mounts or goes out of sight. */
 export function enforceVisualizeFrameCap(): void {
   let over = visualizeLiveFrames() - VISUALIZE_LIVE_FRAMES;
   if (over <= 0) return;
