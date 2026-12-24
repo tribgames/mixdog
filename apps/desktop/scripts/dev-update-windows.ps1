@@ -1382,15 +1382,8 @@ function Complete-FastRendererWatchBuild {
     }
 }
 
-function Test-LocalUnminifiedBuild {
-    # Unminified output is strictly for local-only deploy:local installs; VPS/remote (deploy-fast)
-    # and release/updater builds always stay minified.
-    return [bool]($FastDirect -and $DeployMode -eq 'deploy-local')
-}
-
 function Get-ElectronOutputCacheRoot {
-    $mode = if (Test-LocalUnminifiedBuild) { 'unminified' } else { 'minified' }
-    return Join-Path $desktopDir ".cache\dev-fast-direct-out\$mode"
+    return Join-Path $desktopDir '.cache\dev-fast-direct-out\minified'
 }
 
 function Restore-CachedElectronOutput {
@@ -1402,7 +1395,7 @@ function Restore-CachedElectronOutput {
     $targetHash = [string]$Plan.groups.$Target.hash
     $packageHash = [string]$Plan.groups.package.hash
     if ([string]::IsNullOrWhiteSpace($targetHash) -or [string]::IsNullOrWhiteSpace($packageHash)) { return $false }
-    $mode = if (Test-LocalUnminifiedBuild) { 'unminified' } else { 'minified' }
+    $mode = 'minified'
     $cacheRoot = Get-ElectronOutputCacheRoot
     $cacheDir = Join-Path $cacheRoot $Target
     $metaPath = Join-Path $cacheRoot "$Target.meta.json"
@@ -1501,7 +1494,7 @@ try {
         Copy-Item -LiteralPath $cacheDir -Destination $destination -Recurse -Force
         if ($Target -eq 'renderer') {
             # The marker is written by the build (electron.vite.config.ts); deploy-remote.ps1 ships out/renderer by it.
-            $marker = "{`"minified`":$(if ($mode -eq 'minified') { 'true' } else { 'false' })}`n"
+            $marker = "{`"minified`":true}`n"
             [IO.File]::WriteAllText((Join-Path $desktopDir 'out\.renderer-build-mode.json'), $marker, [Text.UTF8Encoding]::new($false))
         }
         return (Test-Path -LiteralPath (Join-Path $desktopDir $EntryRelativePath) -PathType Leaf)
@@ -1526,7 +1519,7 @@ function Save-CachedElectronOutput {
     $targetHash = [string]$Plan.groups.$Target.hash
     $packageHash = [string]$Plan.groups.package.hash
     if ([string]::IsNullOrWhiteSpace($targetHash) -or [string]::IsNullOrWhiteSpace($packageHash)) { return }
-    $mode = if (Test-LocalUnminifiedBuild) { 'unminified' } else { 'minified' }
+    $mode = 'minified'
     $cacheRoot = Get-ElectronOutputCacheRoot
     $cacheDir = Join-Path $cacheRoot $Target
     $metaPath = Join-Path $cacheRoot "$Target.meta.json"
@@ -1649,10 +1642,7 @@ function Invoke-SelectedElectronBuild {
         if (-not [string]::IsNullOrWhiteSpace($BuildInputsManifestPath)) {
             $env:MIXDOG_BUILD_INPUTS_MANIFEST = $BuildInputsManifestPath
         }
-        if (Test-LocalUnminifiedBuild) {
-            $env:MIXDOG_DEV_UNMINIFIED = '1'
-        }
-        elseif ($FastDirect) {
+        if ($FastDirect) {
             Remove-Item Env:MIXDOG_DEV_UNMINIFIED -ErrorAction SilentlyContinue
         }
         & npx.cmd electron-vite build
