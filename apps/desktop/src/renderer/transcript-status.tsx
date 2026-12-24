@@ -695,7 +695,7 @@ const TOKEN_STEPS = 4;
 
 /** The waits on the person (an approval, a question it asked) the core published for the running turn, which its clock
  *  leaves out: the closed ones, and the one open since `pausedSince`. */
-function personWaitMs(activity: unknown, nowMs: number): number {
+export function personWaitMs(activity: unknown, nowMs: number): number {
   const record = asRecord(activity);
   const closed = Number(record?.pausedMs) || 0;
   const since = Number(record?.pausedSince) || 0;
@@ -1449,14 +1449,19 @@ function compactionDivider(item: TranscriptItem, label: string): ReactNode {
   );
 }
 
+/** A finished turn's own working time, its waits on the person left out (the core's `elapsedMs`), in whole seconds and at
+ *  least one; null when its end names none. */
+export function finishedTurnMs(end: TranscriptItem): number | null {
+  const elapsedMs = Number(end.elapsedMs);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  return Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000;
+}
+
 function completedLabel(item: TranscriptItem, label: string): string {
   if (item.kind !== 'turndone') return translateStatusLabel(label) || label || t('Complete');
-  // The turn's own working time, its waits on the person left out (the core's `elapsedMs`), in whole seconds and at least one.
-  const elapsedMs = Number(item.elapsedMs);
-  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return t('Complete');
-  return t('Worked for {{elapsed}}', {
-    elapsed: formatTurnDuration(Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000),
-  });
+  const elapsedMs = finishedTurnMs(item);
+  if (elapsedMs === null) return t('Complete');
+  return t('Worked for {{elapsed}}', { elapsed: formatTurnDuration(elapsedMs) });
 }
 
 export function CompletionStatus({
