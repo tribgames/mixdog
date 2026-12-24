@@ -26,6 +26,7 @@ use super::shadow::ShadowRepos;
 use super::shadow::TreeReview;
 use super::shadow::canonical_path;
 use super::shadow::nul_list;
+use super::shadow::path_arg_chunks;
 use super::shadow::pending_content;
 use super::shadow::safe_relative_path;
 use super::shadow::shadow_key;
@@ -320,10 +321,20 @@ impl ShadowSnapshot {
             return Ok(());
         }
         let paths: Vec<&str> = pending.iter().map(|(p, _)| p.as_str()).collect();
-        let mut args = vec!["ls-tree", "-r", "-z", "--name-only", tree.as_str(), "--"];
-        args.extend(&paths);
-        let listed = self.root.shadow_run(&args, Vec::new()).await?;
-        let present: HashSet<String> = nul_list(&listed.stdout).iter().map(|p| shadow_key(p)).collect();
+        // Without `-r` a path lists one entry at most, so the answer grows with the paths, not with the repository.
+        let mut present: HashSet<String> = HashSet::new();
+        for chunk in path_arg_chunks(&paths) {
+            let mut args = vec!["ls-tree", "-z", tree.as_str(), "--"];
+            args.extend(chunk);
+            let listed = self.root.shadow_run(&args, Vec::new()).await?;
+            for entry in nul_list(&listed.stdout) {
+                if let Some((kind, path)) = entry.split_once('\t')
+                    && !kind.contains(" tree ")
+                {
+                    present.insert(shadow_key(path));
+                }
+            }
+        }
         // A leading ':' is pathspec magic to ls-tree and check-ignore.
         let literal = paths.iter().all(|p| !p.starts_with(':'));
         let tracked = self.root.source_tracked();

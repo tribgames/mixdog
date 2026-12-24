@@ -69,6 +69,8 @@ type R<T> = Result<T, String>;
 const COMMAND_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const PATCH_OUTPUT_SLACK_BYTES: u64 = 64 * 1024;
 const PATCH_BATCH_FILES: usize = 32;
+/// Windows starts no process whose command line passes 32,767 characters.
+const PATH_ARGS_MAX_BYTES: usize = 16 * 1024;
 pub(super) const MAX_UNTRACKED_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOOL_BASELINE_BYTES: usize = PATCH_EDIT_MAX_BYTES;
 const SHADOW_GC_PRUNE: &str = "7.days.ago";
@@ -287,6 +289,47 @@ fn plain(path: String) -> String {
     }
 }
 
+/// Whether `paths` can follow a Git command as arguments.
+fn fits_command_line(paths: &[String]) -> bool {
+    paths.iter().map(|path| path.len() + 1).sum::<usize>() <= PATH_ARGS_MAX_BYTES
+}
+
+/// `paths` in runs that can each follow a Git command as arguments.
+pub(super) fn path_arg_chunks<'a>(paths: &'a [&'a str]) -> Vec<&'a [&'a str]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (at, path) in paths.iter().enumerate() {
+        if at > start && bytes + path.len() + 1 > PATH_ARGS_MAX_BYTES {
+            chunks.push(&paths[start..at]);
+            (start, bytes) = (at, 0);
+        }
+        bytes += path.len() + 1;
+    }
+    if start < paths.len() {
+        chunks.push(&paths[start..]);
+    }
+    chunks
+}
+
+/// The `update-index -z --index-info` lines of the rows of `diff-tree -r -z` that name a path of `scope`, or one under it.
+fn scoped_index_entries(raw: &[u8], scope: &HashSet<String>) -> Vec<u8> {
+    let mut entries = Vec::new();
+    let mut fields = raw.split(|b| *b == 0);
+    while let (Some(row), Some(path)) = (fields.next(), fields.next()) {
+        let row = String::from_utf8_lossy(row);
+        // `:<old mode> <new mode> <old oid> <new oid> <status>`; a deletion's new mode and oid are zeros.
+        let columns: Vec<&str> = row.split(' ').collect();
+        let [_, mode, _, oid, _] = columns[..] else { continue };
+        let key = shadow_key(&String::from_utf8_lossy(path));
+        if scope.contains(&key) || key.match_indices('/').any(|(at, _)| scope.contains(&key[..at])) {
+            entries.extend_from_slice(format!("{mode} {oid}\t").as_bytes());
+            entries.extend_from_slice(path);
+            entries.push(0);
+        }
+    }
+    entries
+}
+
 /// The `(path, blob oid)` of every `.gitignore`, root or nested, in `ls-tree -r -z` output.
 fn gitignore_blobs_in_tree_listing(ls_tree_z: &[u8]) -> Vec<(String, String)> {
     let mut gitignore_entries: Vec<(String, String)> = Vec::new();
@@ -433,6 +476,12 @@ struct Capture {
     tree: String,
 }
 
+struct LastDiff {
+    baseline: String,
+    paths: Option<Vec<String>>,
+    review: TreeReview,
+}
+
 #[derive(Default)]
 struct RootState {
     initialized: bool,
@@ -446,6 +495,7 @@ struct RootState {
     last_capture: Option<Capture>,
     /// The SHA-256 of the index bytes `write-tree` last left here, and the tree they write.
     index_tree: Option<(String, String)>,
+    last_diff: Option<LastDiff>,
     /// Scratch index names a capture could not remove; every later capture tries again.
     stale_scratch: Vec<PathBuf>,
     last_excluded: std::collections::HashMap<String, super::ports::ExcludedPathEntry>,
@@ -1872,7 +1922,8 @@ impl Root {
         exclude?;
         self.st().line_ending_args = line_ending;
         self.refresh_source_tracked(true).await?;
-        // Scratch indexes of a process that ended midway; none of this one's exists before the first use.
+        // Scratch indexes of a process that ended midway; none of this one's exists before the first use, and no other process
+        // runs over a data directory this one holds the lock of.
         let dir = self.git_dir.clone();
         let _ = self
             .disk()
@@ -1882,7 +1933,7 @@ impl Root {
                     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                         let name = entry.file_name();
                         let name = name.to_string_lossy();
-                        if name.starts_with("index.capture-") || name.starts_with("index.baseline-") {
+                        if ["index.capture-", "index.baseline-", "index.scope-"].iter().any(|scratch| name.starts_with(scratch)) {
                             let _ = std::fs::remove_file(entry.path());
                         }
                     }
@@ -2131,11 +2182,16 @@ impl Root {
         };
         let stamp = self.st().change_stamp;
         let (mut paths, stat_dirty_tracked, excluded_untracked, non_utf8) = self.changed_worktree_paths().await?;
-        for rel in tool_paths {
-            match self.disk().lstat(Path::new(&nodepath::resolve_host(&[&self.root, rel]))).await {
-                Ok(Some(stat)) if stat.is_file || stat.is_symlink => paths.push(rel.clone()),
-                Ok(_) => {}
-                Err(e) => return Err(e.to_string()),
+        let explicit: Vec<&String> = tool_paths.iter().collect();
+        for chunk in explicit.chunks(16) {
+            let fulls: Vec<PathBuf> = chunk.iter().map(|rel| PathBuf::from(nodepath::resolve_host(&[&self.root, rel.as_str()]))).collect();
+            let stats = futures::future::join_all(fulls.iter().map(|full| self.disk().lstat(full))).await;
+            for (rel, stat) in chunk.iter().zip(stats) {
+                match stat {
+                    Ok(Some(stat)) if stat.is_file || stat.is_symlink => paths.push((*rel).clone()),
+                    Ok(_) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
             }
         }
         let mut excluded_map: std::collections::HashMap<String, super::ports::ExcludedPathEntry> = std::collections::HashMap::new();
@@ -2261,6 +2317,8 @@ impl Root {
             async move { self.run_args(args?, input, &options, false).await }
         };
         run(vec!["read-tree", tree], Vec::new()).await?;
+        let absent_oid = "0".repeat(tree.len());
+        let mut index_info = Vec::new();
         for (path, content, recorded, noop) in entries {
             if *noop {
                 files.push(serde_json::json!({"path": path, "oid": null}));
@@ -2271,12 +2329,12 @@ impl Root {
                 let out = run(vec!["hash-object", "-w", "--stdin", "--path", path], bytes.clone()).await?;
                 oid = Some(clean(&String::from_utf8_lossy(&out.stdout)).to_owned());
             }
-            match &oid {
-                Some(oid) => run(vec!["update-index", "--add", "--cacheinfo", "100644", oid, path], Vec::new()).await?,
-                None => run(vec!["update-index", "--force-remove", "--", path], Vec::new()).await?,
-            };
+            // Mode 0 removes the entry.
+            let (mode, object) = oid.as_deref().map_or(("0", absent_oid.as_str()), |oid| ("100644", oid));
+            index_info.extend_from_slice(format!("{mode} {object}\t{path}\0").as_bytes());
             files.push(serde_json::json!({"path": path, "oid": oid}));
         }
+        run(vec!["update-index", "-z", "--index-info"], index_info).await?;
         let out = run(vec!["write-tree"], Vec::new()).await?;
         Ok(clean(&String::from_utf8_lossy(&out.stdout)).to_owned())
     }
@@ -2377,11 +2435,54 @@ impl Root {
         Ok(bounded_from_sections(files, &sections.unwrap_or_default(), whole))
     }
 
-    /// `diffTreesUnlocked`: the review of `current` against `baseline`, scoped to `paths`.
+    /// `diffTreesUnlocked`: the review of `current` against `baseline`, scoped to `paths`. Trees never
+    /// change, so the last pair asked about answers again without Git.
     pub(super) async fn diff_trees(&self, baseline: &str, current: &str, paths: Option<&[String]>) -> R<TreeReview> {
         if baseline.is_empty() || current.is_empty() || baseline == current {
             return Ok(TreeReview { current_tree: current.to_owned(), ..TreeReview::default() });
         }
+        if let Some(last) = &self.st().last_diff
+            && last.baseline == baseline
+            && last.review.current_tree == current
+            && last.paths.as_deref() == paths
+        {
+            return Ok(last.review.clone());
+        }
+        let review = match paths {
+            Some(p) if !fits_command_line(p) => {
+                let scoped = self.scoped_tree(baseline, current, p).await?;
+                if scoped == baseline { TreeReview::default() } else { self.diff_tree_pair(baseline, &scoped, None).await? }
+            }
+            _ => self.diff_tree_pair(baseline, current, paths).await?,
+        };
+        let review = TreeReview { current_tree: current.to_owned(), ..review };
+        self.st().last_diff = Some(LastDiff { baseline: baseline.to_owned(), paths: paths.map(<[String]>::to_vec), review: review.clone() });
+        Ok(review)
+    }
+
+    /// `baseline` with only the changes `current` made to `paths`: a scope of any size, in a fixed number of Git processes.
+    async fn scoped_tree(&self, baseline: &str, current: &str, paths: &[String]) -> R<String> {
+        let scope: HashSet<String> = paths.iter().map(|p| shadow_key(p)).collect();
+        let raw = self.shadow(&["diff-tree", "-r", "-z", "--no-renames", baseline, current], Vec::new()).await?;
+        let entries = scoped_index_entries(&raw.stdout, &scope);
+        if entries.is_empty() {
+            return Ok(baseline.to_owned());
+        }
+        let index = self.git_dir.join(format!("index.scope-{}-{}", std::process::id(), self.repos.temp_seq.fetch_add(1, Ordering::SeqCst) + 1));
+        let written = async {
+            self.shadow_at(&index, &["read-tree", baseline], Vec::new(), false).await?;
+            self.shadow_at(&index, &["update-index", "-z", "--index-info"], entries, false).await?;
+            let out = self.shadow_at(&index, &["write-tree"], Vec::new(), false).await?;
+            Ok::<_, String>(clean(&String::from_utf8_lossy(&out.stdout)).to_owned())
+        }
+        .await;
+        let mut lock = index.clone().into_os_string();
+        lock.push(".lock");
+        self.remove_scratch(vec![index, PathBuf::from(lock)]).await;
+        written
+    }
+
+    async fn diff_tree_pair(&self, baseline: &str, current: &str, paths: Option<&[String]>) -> R<TreeReview> {
         // A scoped review restricts the range to the paths its session owns: the baseline describes
         // the whole worktree, concurrent sessions included.
         let pathspec: Vec<String> = match paths {
