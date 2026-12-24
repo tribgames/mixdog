@@ -43,8 +43,6 @@ pub(super) enum CarryMode {
     Existing { compact: bool },
     New { compact: bool },
     Recovery { rows: Vec<Value> },
-    /// A fork that shows its base's history: `rows` are what the model was told at the fork point.
-    Linked { compact: bool, rows: Vec<(mixdog_core_api::ids::ItemId, Value)> },
 }
 
 /// The heir's route (`inheritanceRouteTarget`): only a route naming a provider and a model has one.
@@ -124,29 +122,30 @@ impl<'a> CopyMark<'a> {
 }
 
 fn carry_mark(before: &Map<String, Value>, source_fields: &Map<String, Value>, source: &ThreadId) -> (Map<String, Value>, Vec<&'static str>) {
-    let mut sources: std::collections::BTreeSet<String> = offload_sources::sources(before).into_iter().collect();
-    sources.extend(offload_sources::sources(source_fields));
-    sources.insert(offload_sources::safe_segment(source.as_str()));
     let mut marking = Map::new();
     marking.insert(offload_sources::INHERITING.into(), json!(source.as_str()));
     marking.insert(offload_sources::INHERITING_BOOT.into(), json!(offload_sources::boot()));
-    let mut unset = Vec::new();
-    if offload_sources::holds_set(source_fields) {
-        offload_sources::set_sources(&mut marking, sources.into_iter().collect());
-    } else {
-        marking.insert(offload_sources::SOURCES.into(), json!(sources));
-        unset.push(offload_sources::SOURCES_RULES);
-    }
+    let unset = carry_sources(&mut marking, before, source_fields, source);
     (marking, unset)
 }
 
-/// [`carry_mark`] in the header of a thread not written yet.
-pub(super) fn mark_carry(header: &mut Map<String, Value>, source_fields: &Map<String, Value>, source: &ThreadId) {
-    let (marking, unset) = carry_mark(header, source_fields, source);
-    for key in unset {
-        header.shift_remove(key);
+/// Sets in `out` the sessions whose sidecars an heir of `source` may name, beside those it named `before`; the keys to unset with it.
+pub(super) fn carry_sources(
+    out: &mut Map<String, Value>,
+    before: &Map<String, Value>,
+    source_fields: &Map<String, Value>,
+    source: &ThreadId,
+) -> Vec<&'static str> {
+    let mut sources: std::collections::BTreeSet<String> = offload_sources::sources(before).into_iter().collect();
+    sources.extend(offload_sources::sources(source_fields));
+    sources.insert(offload_sources::safe_segment(source.as_str()));
+    if offload_sources::holds_set(source_fields) {
+        offload_sources::set_sources(out, sources.into_iter().collect());
+        Vec::new()
+    } else {
+        out.insert(offload_sources::SOURCES.into(), json!(sources));
+        vec![offload_sources::SOURCES_RULES]
     }
-    header.extend(marking);
 }
 
 fn system_rows(rows: &[Value]) -> Vec<Value> {
@@ -229,10 +228,7 @@ impl SessionDirectory {
         // Counted before the heir is read: a row it takes after the count refuses the commit, one before is read here.
         let seen = handle.conversation_rows().await?;
         let live = handle.turn_messages_snapshot();
-        // A linked heir holds its base's conversation already; what it took since is refused by the commit's count.
-        let linked = matches!(mode, CarryMode::Linked { .. });
-        let holds = !linked && super::route_session::has_user_conversation(&self.rows_of(heir.as_str()).await?);
-        if holds || super::route_session::has_user_conversation(&live) {
+        if super::route_session::has_user_conversation(&self.rows_of(heir.as_str()).await?) || super::route_session::has_user_conversation(&live) {
             return Err(refused(HELD_CONVERSATION));
         }
         self.deps().sensitive.carry(source, heir);
@@ -272,26 +268,9 @@ impl SessionDirectory {
         seen: u64,
     ) -> Result<(usize, bool), Carry> {
         let existing = matches!(mode, CarryMode::Existing { .. });
-        let linked = match &mode {
-            CarryMode::Linked { rows, .. } => {
-                let kept = rows.iter().filter(|(_, body)| body.get("role").and_then(Value::as_str) != Some("system"));
-                Some(kept.map(|(iid, _)| iid.clone()).collect::<Vec<_>>())
-            }
-            _ => None,
-        };
         let (carried, set, compacted) = self.fit_rows(source, handle, snapshot, mode).await.map_err(|error| Carry { error, appended: false })?;
         let ctx = CallContext::internal(if existing { "inheritance" } else { "inheritance-durable" });
         let count = carried.len();
-        if let Some(ids) = linked {
-            // A row carried as it was keeps its id: a rewind and a later compaction name it by that.
-            let mut ids = if compacted || ids.len() != count { Vec::new() } else { ids }.into_iter();
-            let rows = carried.into_iter().map(|body| (ids.next(), body)).collect();
-            let unset = json!([offload_sources::INHERITING, offload_sources::INHERITING_BOOT]);
-            return match handle.commit_context(rows, Value::Object(set), unset, seen).await {
-                Ok(()) => Ok((count, compacted)),
-                Err(error) => Err(Carry { error, appended: true }),
-            };
-        }
         let params = json!({
             "messages": carried,
             "set": set,
@@ -332,16 +311,11 @@ impl SessionDirectory {
         if clean(held.get("title")).is_empty() && !source_title.is_empty() {
             set.insert("title".into(), json!(source_title));
         }
-        let (compact, source_rows) = match mode {
+        let compact = match mode {
             CarryMode::Recovery { rows } => return Ok((rows, set, false)),
-            CarryMode::Existing { compact } | CarryMode::New { compact } => (compact, source.completed_history(snapshot).await?),
-            CarryMode::Linked { compact, rows } => (compact, rows.into_iter().map(|(_, body)| body).collect::<Vec<_>>()),
+            CarryMode::Existing { compact } | CarryMode::New { compact } => compact,
         };
-        // Forked ahead of the first prompt: a new conversation, which that prompt opens and names.
-        if matches!(snapshot.cut, Some((_, false))) && !super::route_session::has_user_conversation(&source_rows) {
-            set.shift_remove("title");
-            return Ok((inheritable(source_rows), set, false));
-        }
+        let source_rows = source.completed_history(snapshot).await?;
         let source_system = system_rows(&source_rows);
         let heir_system = system_rows(&self.rows_of(heir.as_str()).await?);
         let system_differs = !source_system.is_empty() && !heir_system.is_empty() && source_system != heir_system;
@@ -395,7 +369,8 @@ impl SessionDirectory {
                     // The compactor summarizes the rows the fit was measured on (`fitConversationForHeir(carrySource, ...)`): the
                     // committed turns as bound to the heir's prefix, behind the system blocks the source's requests lead with.
                     let measured: Vec<Value> = system.iter().cloned().chain(carried.iter().cloned()).collect();
-                    let compacted = self.deps().compaction.compact_for_heir(&source.id, &measured, budget, compact, Some(&target.provider)).await;
+                    let copy_to = target.session.as_ref().map(|heir| (heir, target.provider.as_str()));
+                    let compacted = self.deps().compaction.compact_for_heir(&source.id, &measured, budget, compact, copy_to).await;
                     match compacted.ok().flatten().map(inheritable).filter(|rows| super::route_session::has_user_conversation(rows)) {
                         Some(rows) => Some(bind(rows).await),
                         None => None,

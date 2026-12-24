@@ -206,7 +206,8 @@ async fn a_completion_on_an_idle_thread_wakes_it_with_the_completion_as_the_turn
     assert!(prompt_list(&handle).is_empty(), "a completion is no prompt");
 }
 
-/// The fork continues the source's stored history, so it still opens with that history once the source is deleted.
+/// The fork carries the source's conversation as `inheritFrom` does (a copy, not a shared lineage), so it still opens with
+/// that history once the source is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_base_stays_readable_by_its_fork() {
     let data = tempfile::tempdir().expect("data dir");
@@ -225,6 +226,32 @@ async fn a_deleted_base_stays_readable_by_its_fork() {
     let second = SessionDirectory::new(rig.deps_on(store));
     let reopened = second.open_handle(&fork, &CallContext::internal("test")).await.expect("the fork opens");
     assert_eq!(rows(&reopened).len(), 2, "the base's history shows in the fork");
+}
+
+/// A fork made at a message continues its source's stored history, and keeps it when the source is deleted; the fork can be
+/// forked again into that history then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_at_a_message_outlives_its_source() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let rig = Rig::new();
+    rig.set_script(answers());
+    let directory = SessionDirectory::new(rig.deps_on(store.clone()));
+    let source = start_thread(&directory).await;
+    echoed(&source, "one").await;
+    echoed(&source, "two").await;
+    let first = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
+    let fork = fork_of(&directory, &source, "op-fork", through_last(&source).await).await;
+    echoed(&fork, "three").await;
+    let told = contents_told(&fork).await;
+    assert_eq!(told.len(), 6);
+    source.request(request("thread/delete", json!({ "threadId": source.id, "opId": "op-del" }), "op-del")).await.expect("thread/delete");
+
+    let second = SessionDirectory::new(rig.deps_on(store));
+    let reopened = second.open_handle(&fork.id, &CallContext::internal("test")).await.expect("the fork opens");
+    assert_eq!(contents_told(&reopened).await, told);
+    let again = fork_of(&second, &reopened, "op-again", first).await;
+    assert_eq!(contents_told(&again).await, told[..2], "a fork that ends in the deleted source's history");
 }
 
 /// A fork shows every row its source shows up to the point it was asked at, those a compaction took out of the context
@@ -281,7 +308,7 @@ async fn a_fork_shows_the_history_a_compaction_took_out_of_the_context() {
     assert!(whole.len() >= 7, "{whole:?}");
     let context = told(&source).await;
 
-    let copy = fork(&source, "op-whole", json!({})).await;
+    let copy = fork(&source, "op-whole", through_last(&source).await).await;
     assert_eq!(shown(&copy.id).await, whole, "the rows ahead of the compaction show too");
     assert_eq!(told(&copy).await, context, "its model is told what the source's was");
     assert_eq!(said(&copy.cell.view.load_full().items.iter().map(|item| ThreadItem::clone(item)).collect::<Vec<_>>()), whole);
@@ -304,7 +331,7 @@ async fn a_fork_shows_the_history_a_compaction_took_out_of_the_context() {
     let before = fork(&source, "op-before", json!({ "beforePosition": position(&iids[2]) })).await;
     assert_eq!(shown(&before.id).await, whole[..2]);
 
-    let again = fork(&copy, "op-again", json!({})).await;
+    let again = fork(&copy, "op-again", through_last(&copy).await).await;
     assert_eq!(shown(&again.id).await, whole, "a fork of a fork");
     turn(&again, "five", "op-five").await;
     eventually_on!(&[&again.cell.stepped], || settled_idle(&again).then_some(())).await;
@@ -343,6 +370,9 @@ async fn a_fork_opens_the_attachments_of_the_history_it_inherits() {
     }));
     turn(&source, "three", "op-three").await;
     eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    rig.set_script(echo());
+    turn(&source, "four", "op-four").await;
+    eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
 
     let host = DesktopAttachmentHost::new(directory.clone(), source.deps.attachments.0.clone(), &mixdog_rt::testing::tokens());
     let named = async |id: &ThreadId| -> Vec<String> {
@@ -357,18 +387,33 @@ async fn a_fork_opens_the_attachments_of_the_history_it_inherits() {
     let token = CancellationToken::new();
     let read = mixdog_core_base::support::on_lane_wait(source.deps.lanes.io, &token, move |lane| store.history_rows(lane, &id));
     let (_, stored) = read.await.expect("lane").expect("rows");
-    let reply = stored.iter().find(|row| row.role.as_ref().is_some_and(|role| role.as_str() == "assistant")).expect("the first reply");
-    let through = json!(super::super::reads::record_position(reply.iid.as_str()));
-    for (op, cut) in [("op-whole", None), ("op-early", Some(through))] {
-        let mut params = json!({ "threadId": source.id, "opId": op });
-        if let Some(cut) = cut {
-            params["throughPosition"] = cut;
-        }
+    let replies: Vec<_> = stored.iter().filter(|row| row.role.as_ref().is_some_and(|role| role.as_str() == "assistant")).collect();
+    let position = |at: usize| super::super::reads::record_position(replies[at].iid.as_str());
+    for (op, through) in [("op-whole", position(replies.len() - 1)), ("op-early", position(0))] {
+        let params = json!({ "threadId": source.id, "opId": op, "throughPosition": through });
         let Reply::Value(value) = source.request(request("thread/fork", params, op)).await.expect("thread/fork") else { panic!("thread/fork answers a value") };
         let fork = ThreadId::from(value["thread"]["id"].as_str().expect("fork id"));
         assert_eq!(named(&fork).await, pasted, "{op}");
         assert_eq!(host.attachment_bytes(&pasted[0]).await.as_deref(), Some(&b"a pasted block"[..]), "{op}");
     }
+
+    // A fork ahead of the prompt hands it back whole.
+    let content = json!([
+        { "type": "text", "text": "again [Pasted text #1 +1 lines]" },
+        { "type": "text", "textKind": "paste", "attachmentRef": pasted[0], "sizeBytes": 14 },
+    ]);
+    let append = CoreRequest {
+        method: Method("thread/inheritedRows/append"),
+        params: json!({ "messages": [{ "role": "user", "content": content }] }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    source.request(append).await.expect("the prompt is appended");
+    let before = through_last(&source).await["throughPosition"].clone();
+    let params = json!({ "threadId": source.id, "opId": "op-back", "beforePosition": before });
+    let Reply::Value(value) = source.request(request("thread/fork", params, "op-back")).await.expect("thread/fork") else { panic!("a value") };
+    assert!(value["restoredPrompt"]["text"].as_str().is_some_and(|text| text.starts_with("again [Pasted text #1 +1 lines]")), "{value}");
+    assert_eq!(value["restoredPrompt"]["pastedTexts"]["1"]["text"], "a pasted block", "{value}");
 }
 
 /// The ids of the prompts and replies `id` shows.
@@ -402,6 +447,12 @@ async fn position_of(handle: &SessionHandle, role: &str, nth: usize) -> String {
     super::super::reads::record_position(iid.as_str())
 }
 
+/// The point of a fork through the last row the model of `handle` is told.
+async fn through_last(handle: &SessionHandle) -> Value {
+    let rows = handle.history_context().read().await.expect("context");
+    json!({ "throughPosition": super::super::reads::record_position(rows.last().expect("a row").0.as_str()) })
+}
+
 /// A fork rewound into what it inherited, or cleared, is forked as it stands: the rows it gave up stay gone, also once it
 /// gives up more of them after it was forked, and after a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -418,7 +469,7 @@ async fn a_fork_of_a_fork_cut_into_its_base_holds_what_its_source_shows() {
     }
     let mut held = Vec::new();
     for how in ["rewind", "clear"] {
-        let child = fork_of(&directory, &source, &format!("op-child-{how}"), json!({})).await;
+        let child = fork_of(&directory, &source, &format!("op-child-{how}"), through_last(&source).await).await;
         if how == "rewind" {
             let item = child.view_items()[4].id().clone();
             child.request(request("thread/rewind", json!({ "threadId": child.id, "opId": "op-rw", "itemId": item }), "op-rw")).await.expect("rewind");
@@ -430,10 +481,10 @@ async fn a_fork_of_a_fork_cut_into_its_base_holds_what_its_source_shows() {
         let shown = said_in(&directory, &child.id).await;
         assert_eq!(shown.len(), if how == "rewind" { 6 } else { 2 }, "{how}");
         let told = told_to(&child).await;
-        let grandchild = fork_of(&directory, &child, &format!("op-grand-{how}"), json!({})).await;
+        let grandchild = fork_of(&directory, &child, &format!("op-grand-{how}"), through_last(&child).await).await;
         assert_eq!(said_in(&directory, &grandchild.id).await, shown, "{how}");
         assert_eq!(told_to(&grandchild).await.len(), told.len(), "{how}");
-        let last = fork_of(&directory, &grandchild, &format!("op-last-{how}"), json!({})).await;
+        let last = fork_of(&directory, &grandchild, &format!("op-last-{how}"), through_last(&grandchild).await).await;
         assert_eq!(said_in(&directory, &last.id).await, shown, "{how}: a fork further down");
         if how == "rewind" {
             let item = child.view_items()[2].id().clone();
@@ -522,15 +573,12 @@ async fn a_fork_through_a_turn_leaves_out_the_compactions_after_it() {
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
             run.port.compacted(compaction_record("sum3", 5, 4)).await.expect("the compaction");
+            run.port.commit_item(visible_row("after", "assistant", json!({ "role": "assistant", "content": "went on" }))).await.expect("the reply");
             RunOutcome::Completed(Default::default())
         })
     }));
     echoed(&source, "four").await;
-    let (store, id, token) = (source.deps.store.clone(), source.id.clone(), CancellationToken::new());
-    let read = mixdog_core_base::support::on_lane_wait(source.deps.lanes.io, &token, move |lane| store.history_rows(lane, &id));
-    let (_, stored) = read.await.expect("lane").expect("rows");
-    let last = stored.iter().rfind(|row| row.role.as_ref().is_some_and(|role| role.as_str() == "user")).expect("the prompt");
-    let through = json!({ "throughPosition": super::super::reads::record_position(last.iid.as_str()) });
+    let through = through_last(&source).await;
     let during = contents_told(&source).await;
     let fork = fork_of(&directory, &source, "op-during", through).await;
     assert_eq!((contents_told(&fork).await, compaction_rows(&fork).len()), (during, 2), "a compaction during the turn");
@@ -566,13 +614,8 @@ async fn a_fork_keeps_the_skill_grants_of_the_turns_it_holds() {
     let started = turn(&source, "three", "op-three").await;
     grant("publish", started["turnId"].as_str().expect("the turn").to_owned()).await;
 
-    let cases: [(&str, Value, &[&str]); 5] = [
-        ("op-through", through, &["deploy"]),
-        ("op-ahead", ahead, &["deploy"]),
-        ("op-first", first, &[]),
-        ("op-whole", whole, &["deploy", "ship"]),
-        ("op-running", json!({}), &["deploy", "ship"]),
-    ];
+    let cases: [(&str, Value, &[&str]); 4] =
+        [("op-through", through, &["deploy"]), ("op-ahead", ahead, &["deploy"]), ("op-first", first, &[]), ("op-whole", whole, &["deploy", "ship"])];
     for (op, cut, kept) in cases {
         let fork = fork_of(&directory, &source, op, cut).await;
         assert_eq!(invoked(&fork.cell.header.load()), kept, "{op}");
@@ -580,8 +623,8 @@ async fn a_fork_keeps_the_skill_grants_of_the_turns_it_holds() {
     assert_eq!(invoked(&source.cell.header.load()), ["deploy", "ship", "publish"], "the source keeps its own");
 }
 
-/// Holds each composition of an empty thread's surface while the gate is shut.
-struct HeldSurface(tokio::sync::watch::Receiver<bool>);
+/// Holds each composition of an empty thread's surface while the gate is shut, and tells when one is reached.
+struct HeldSurface(tokio::sync::watch::Receiver<bool>, Arc<tokio::sync::Notify>);
 
 #[async_trait::async_trait]
 impl super::super::EmptyToolSurface for HeldSurface {
@@ -589,115 +632,159 @@ impl super::super::EmptyToolSurface for HeldSurface {
         let _ = self.0.clone().wait_for(|held| !held).await;
         Ok(true)
     }
+
+    async fn compose_unstored(&self, _: &ThreadId, header: mixdog_store::schema::record::Header) -> Result<mixdog_store::schema::record::Header, String> {
+        self.1.notify_one();
+        let _ = self.0.clone().wait_for(|held| !held).await;
+        Ok(header)
+    }
 }
 
-/// A directory whose forks stop halfway while the returned sender holds `true`, a source of one turn, and the fork asked of
-/// it, with the thread it is made on.
-async fn half_made_fork(
-    data: &std::path::Path,
-) -> (
-    Rig,
-    Arc<dyn super::super::ThreadStore>,
-    Arc<SessionDirectory>,
-    tokio::sync::watch::Sender<bool>,
-    tokio::task::JoinHandle<Result<Reply, CoreError>>,
-    Arc<SessionHandle>,
-) {
-    let store = real_store(data).await;
+/// Nothing of a fork exists for anyone before what its model is told is stored; what leaves it the moment it can be opened
+/// leaves its model's context too. A rewind of its source meanwhile takes nothing from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_the_moment_a_fork_is_loaded_leaves_its_models_context_too() {
+    let data = tempfile::tempdir().expect("data dir");
     let rig = Rig::new();
     let (hold, held) = tokio::sync::watch::channel(false);
-    let mut deps = rig.deps_parts(store.clone());
-    deps.empty_surface = Arc::new(HeldSurface(held));
+    let mut deps = rig.deps_parts(real_store(data.path()).await);
+    let composing: Arc<tokio::sync::Notify> = Arc::default();
+    deps.empty_surface = Arc::new(HeldSurface(held, composing.clone()));
     let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
     let source = start_thread(&directory).await;
-    rig.set_script(echo());
-    turn(&source, "one", "op-one").await;
-    eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    let stored = || std::fs::read_dir(data.path().join("sessions")).expect("the sessions").count();
+    let params = json!({ "threadId": source.id, "opId": "op-f", "throughPosition": position_of(&source, "assistant", 0).await });
+    let (before, folders): (std::collections::HashSet<ThreadId>, _) = (directory.loaded_ids().into_iter().collect(), stored());
     hold.send_replace(true);
-    let before: std::collections::HashSet<ThreadId> = directory.loaded_ids().into_iter().collect();
-    let asked = tokio::spawn(async move { source.request(request("thread/fork", json!({ "threadId": source.id, "opId": "op-f" }), "op-f")).await });
+    let asked = tokio::spawn({
+        let source = source.clone();
+        async move { source.request(request("thread/fork", params, "op-f")).await }
+    });
+    composing.notified().await;
+    assert_eq!((directory.loaded_ids().len(), stored()), (before.len(), folders), "nothing of the fork can be opened yet");
+    let clear = |handle: &SessionHandle, op: &str| CoreRequest {
+        method: Method("thread/clear"),
+        params: json!({ "threadId": handle.id, "opId": op }),
+        op: Some(OpId::from(op)),
+        ctx: CallContext::internal("test"),
+    };
+    source.request(clear(&source, "op-source")).await.expect("the source is cleared");
+    hold.send_replace(false);
     let heir = loop {
         if let Some(id) = directory.loaded_ids().into_iter().find(|id| !before.contains(id)) {
-            break id;
+            break directory.open_handle(&id, &CallContext::internal("test")).await.expect("the fork is loaded");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
     };
-    let heir = directory.open_handle(&heir, &CallContext::internal("test")).await.expect("the fork is loaded");
-    (rig, store, directory, hold, asked, heir)
-}
-
-/// A process that ends while it makes a fork leaves a thread whose model is told what it shows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fork_left_unfinished_tells_its_model_what_it_shows() {
-    let data = tempfile::tempdir().expect("data dir");
-    let (rig, store, _directory, _hold, asked, heir) = half_made_fork(data.path()).await;
-    let second = SessionDirectory::new(rig.deps_on(store));
-    let reopened = second.open_handle(&heir.id, &CallContext::internal("test")).await.expect("it opens");
-    assert_eq!(rows(&reopened).len(), 2);
-    assert_eq!(told_to(&reopened).await.len(), 2);
-    asked.abort();
-}
-
-/// A message sent to a fork still being made is answered once it is made, after the conversation it continues.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_message_sent_to_a_fork_being_made_follows_what_it_inherits() {
-    let data = tempfile::tempdir().expect("data dir");
-    let (_rig, _store, _directory, hold, asked, heir) = half_made_fork(data.path()).await;
-    let early = tokio::spawn({
-        let heir = heir.clone();
-        async move { turn(&heir, "early", "op-early").await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(!early.is_finished(), "the message waits for the fork");
-    hold.send_replace(false);
+    assert_eq!(contents_told(&heir).await, ["one", "re: \"one\""], "it was asked for before its source was cleared");
+    heir.request(clear(&heir, "op-cut")).await.expect("the removal");
     asked.await.expect("joined").expect("the fork is made");
-    early.await.expect("the message is taken");
-    eventually_on!(&[&heir.cell.stepped], || (settled_idle(&heir) && rows(&heir).len() == 4).then_some(())).await;
-    let told = told_to(&heir).await;
-    assert_eq!(told.len(), 4, "{told:?}");
-    let prompts: Vec<_> = told.iter().filter(|body| body["role"] == "user").map(|body| body["content"].clone()).collect();
-    assert_eq!(prompts, [json!("one"), json!("early")]);
+    assert_eq!(said_in(&directory, &heir.id).await.len(), 0);
+    assert!(contents_told(&heir).await.is_empty(), "{:?}", contents_told(&heir).await);
 }
 
-/// What is taken out of a fork still being made leaves its model's context too. An undo previewed before the fork was made
-/// takes nothing out: its reader is shown the conversation as it stands now, and asked again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_fork_rewound_or_undone_while_it_is_made_tells_its_model_what_it_shows() {
-    async fn undo_params(heir: &SessionHandle, op: &str) -> Value {
-        let position = position_of(heir, "user", 0).await;
-        let preview = json!({ "threadId": heir.id, "position": position });
-        let Reply::Value(preview) = heir.request(request("thread/undo/preview", preview, op)).await.expect("the preview") else { panic!("a value") };
-        json!({ "threadId": heir.id, "position": position, "previewToken": preview["previewToken"], "mode": "conversationOnly", "opId": op })
-    }
-    for method in ["thread/rewind", "thread/undo"] {
-        let data = tempfile::tempdir().expect("data dir");
-        let (_rig, _store, directory, hold, asked, heir) = half_made_fork(data.path()).await;
-        let undo = method == "thread/undo";
-        let params = if undo {
-            undo_params(&heir, "op-cut").await
-        } else {
-            json!({ "threadId": heir.id, "itemId": heir.view_items()[0].id(), "opId": "op-cut" })
-        };
-        let cut = tokio::spawn({
-            let heir = heir.clone();
-            async move { heir.request(request(method, params, "op-cut")).await }
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert!(!cut.is_finished(), "{method} waits for the fork");
-        hold.send_replace(false);
-        asked.await.expect("joined").expect("the fork is made");
-        let Reply::Value(answer) = cut.await.expect("joined").expect(method) else { panic!("a value") };
-        if undo {
-            assert_eq!(answer["outcome"]["kind"], "scopeChanged", "{answer}");
-            assert_eq!(said_in(&directory, &heir.id).await.len(), 2);
-            assert_eq!(told_to(&heir).await.len(), 2);
-            let again = undo_params(&heir, "op-again").await;
-            let Reply::Value(answer) = heir.request(request(method, again, "op-again")).await.expect(method) else { panic!("a value") };
-            assert_eq!(answer["outcome"]["kind"], "committed", "{answer}");
+/// A fork at a message is not summarized while it is made, however little its route takes: the compactor that would do it
+/// works, and writes its archives, as the source. The fork compacts itself before its first request, as any session does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_of_a_long_conversation_does_not_run_its_sources_compactor() {
+    let data = tempfile::tempdir().expect("data dir");
+    let (rig, _directory, _source, _fork) = fork_of_a_long_conversation(data.path()).await;
+    assert!(lock(&rig.compaction.heir_asked).is_empty(), "the source's compactor ran for the fork");
+}
+
+/// What a hit of the session search names in a fork of a summarized conversation is in the history the fork shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_hit_in_a_fork_of_a_summarized_conversation_has_its_place() {
+    let data = tempfile::tempdir().expect("data dir");
+    let (_rig, directory, source, fork) = fork_of_a_long_conversation(data.path()).await;
+    for (iid, body) in fork.history_context().read().await.expect("context") {
+        // A summary is told to the model and shown as the compaction's own divider.
+        if !body["content"].as_str().is_some_and(|text| text.starts_with("[summary]")) {
+            assert!(directory.history_row(&fork.id, iid.as_str()).await.expect("read").is_some(), "{} names no row: {body}", iid.as_str());
         }
-        assert_eq!(said_in(&directory, &heir.id).await.len(), 0, "{method}");
-        assert_eq!(told_to(&heir).await.len(), 0, "{method}");
     }
+    assert_eq!(contents_told(&fork).await, contents_told(&source).await);
+}
+
+/// A summarized conversation that kept its last prompt, too long for its route, and a fork through its last turn.
+async fn fork_of_a_long_conversation(data: &std::path::Path) -> (Rig, SessionDirectory, Arc<SessionHandle>, Arc<SessionHandle>) {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data).await));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    echoed(&source, "two").await;
+    // The compaction kept the last prompt as it was, under its own id.
+    let rows = source.history_context().read().await.expect("context");
+    let (kept, body) = rows.iter().rfind(|(_, body)| body["role"] == "user").expect("the second prompt").clone();
+    let mut compaction = compaction_record("sum", 5, 4);
+    compaction.replacement.push((kept, body));
+    directory.commit_compaction(&source.id, rows.iter().map(|(iid, _)| iid.clone()).collect(), compaction, None).await.expect("a compaction");
+    echoed(&source, "three").await;
+    let told = contents_told(&source).await;
+    assert_eq!(told.len(), 4, "{told:?}");
+    *lock(&rig.inherit.basis) = Some((10, 5, true));
+    lock(&rig.inherit.measured).insert(4, (10, 20, true));
+    *lock(&rig.inherit.budget) = Some(10);
+    *lock(&rig.compaction.heir_rows) = Some(told_to(&source).await.split_off(1));
+
+    let through = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
+    let fork = fork_of(&directory, &source, "op-long", through).await;
+    (rig, directory, source, fork)
+}
+
+/// A rewind of a later turn of a fork keeps the card of an earlier turn's launch: its row was written after that turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewind_in_a_fork_keeps_the_card_of_a_launch_it_still_shows() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    let source = start_thread(&directory).await;
+    rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let body =
+                json!({ "role": "assistant", "content": "launched", "toolCalls": [{ "id": format!("call-{}", run.turn), "name": "agent", "arguments": {} }] });
+            run.port.commit_item(visible_row(&format!("a-{}", run.turn), "assistant", body)).await.expect("the reply");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let launched = echoed(&source, "one").await;
+    echoed(&source, "two").await;
+    let card = |turn: &str| {
+        let opened = json!({ "ownerTurnId": turn, "launchCallId": format!("call-{turn}") });
+        json!({ "kind": "tool", "name": "visualize", "args": {}, "result": "shown", "openedBy": opened })
+    };
+    directory.record_owner_open(&source.id, "card".into(), card(&launched)).await.expect("the card");
+    let last = echoed(&source, "three").await;
+    directory.record_owner_open(&source.id, "late".into(), card(&last)).await.expect("the last turn's card");
+
+    let shown = async |id: &ThreadId| -> Vec<String> {
+        let (store, id, token) = (source.deps.store.clone(), id.clone(), CancellationToken::new());
+        let read = mixdog_core_base::support::on_lane_wait(source.deps.lanes.io, &token, move |lane| store.history_rows(lane, &id));
+        let (_, rows) = read.await.expect("lane").expect("rows");
+        rows.iter().map(|row| row.iid.as_str().to_owned()).filter(|iid| iid.starts_with("card") || iid.starts_with("late")).collect()
+    };
+    let fork = fork_of(&directory, &source, "op-card", json!({ "throughPosition": position_of(&source, "assistant", 2).await })).await;
+    assert_eq!(shown(&fork.id).await, ["card", "late"]);
+    let rewind = async |to: usize, op: &'static str| {
+        let prompt = fork
+            .view_items()
+            .iter()
+            .filter(|item| matches!(***item, mixdog_protocol::ThreadItem::UserMessage { .. }))
+            .nth(to)
+            .expect("the prompt")
+            .id()
+            .clone();
+        fork.request(request("thread/rewind", json!({ "threadId": fork.id, "opId": op, "itemId": prompt }), op)).await.expect("the rewind");
+    };
+    rewind(2, "op-back-3").await;
+    assert_eq!(shown(&fork.id).await, ["card"], "the last turn's card went with it");
+    rewind(1, "op-back-2").await;
+    assert_eq!(shown(&fork.id).await, ["card.1"], "the launch is still in the conversation");
+    assert_eq!(shown(&source.id).await, ["card", "late"], "the source keeps its own");
 }
 
 /// A fork ahead of the first prompt is a conversation with nothing in it yet, which goes on as a new one does.
@@ -713,6 +800,7 @@ async fn a_fork_ahead_of_the_first_prompt_starts_empty() {
     let cut = json!({ "beforePosition": position_of(&source, "user", 0).await });
     let fork = fork_of(&directory, &source, "op-first", cut).await;
     assert!(said_in(&directory, &fork.id).await.is_empty());
+    assert!(fork.cell.header.load().get("title").is_none(), "its first prompt names it");
     assert!(told_to(&fork).await.is_empty());
     assert!(mixdog_store::offload_sources::mark(&**fork.cell.header.load()).is_none());
     turn(&fork, "again", "op-again").await;
@@ -746,8 +834,8 @@ async fn a_fork_keeps_the_cards_of_the_launches_it_inherits() {
     let card = json!({ "kind": "tool", "name": "visualize", "args": {}, "result": "shown", "openedBy": { "launchCallId": "call-1" } });
     directory.record_owner_open(&source.id, "card".into(), card).await.expect("the card");
 
-    let early = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
-    for (op, cut) in [("op-early", early), ("op-whole", json!({}))] {
+    let (early, whole) = (position_of(&source, "assistant", 0).await, through_last(&source).await);
+    for (op, cut) in [("op-early", json!({ "throughPosition": early })), ("op-whole", whole)] {
         let fork = fork_of(&directory, &source, op, cut).await;
         let store = fork.deps.store.clone();
         let (id, token) = (fork.id.clone(), CancellationToken::new());
@@ -757,34 +845,125 @@ async fn a_fork_keeps_the_cards_of_the_launches_it_inherits() {
     }
 }
 
-/// A conversation that goes on while it is forked: each fork holds what was said when it was asked for.
+/// A conversation that goes on while it is forked: a fork of an earlier turn holds that turn, whatever is written after it. The
+/// turn that runs cannot be forked through, only ahead of its prompt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_conversation_that_goes_on_can_be_forked() {
     let data = tempfile::tempdir().expect("data dir");
-    let store = real_store(data.path()).await;
     let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps_on(store));
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
     let source = start_thread(&directory).await;
-    rig.set_script(echo());
-    turn(&source, "first", "op-first").await;
-    eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    rig.set_script(answers());
+    echoed(&source, "first").await;
+    let first = contents_told(&source).await;
+    let through = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
     let talking = tokio::spawn({
         let source = source.clone();
         async move {
-            for at in 0..30 {
-                turn(&source, "more", &format!("op-more-{at}")).await;
-                eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+            for at in 0..10 {
+                echoed(&source, &format!("more-{at}")).await;
             }
         }
     });
     let mut forks = 0;
     while !talking.is_finished() || forks == 0 {
-        let op = format!("op-fork-{forks}");
-        let reply = source.request(request("thread/fork", json!({ "threadId": source.id, "opId": op }), &op)).await;
-        assert!(matches!(reply, Ok(Reply::Value(_))), "fork {forks}: {:?}", reply.err());
+        let fork = fork_of(&directory, &source, &format!("op-fork-{forks}"), through.clone()).await;
+        assert_eq!(contents_told(&fork).await, first, "fork {forks}");
         forks += 1;
     }
     talking.await.expect("the turns");
+
+    let answered = contents_told(&source).await;
+    let (release, half): (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) = Default::default();
+    let (gate, stored) = (release.clone(), half.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (gate, stored) = (gate.clone(), stored.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let reply = |iid: String| visible_row(&iid, "assistant", json!({ "role": "assistant", "content": "so far" }));
+            run.port.commit_item(reply(format!("a-{}", run.turn))).await.expect("a reply");
+            run.port.writes_landed().await.expect("stored");
+            stored.notify_one();
+            gate.notified().await;
+            run.port.commit_item(reply(format!("b-{}", run.turn))).await.expect("the last reply");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(&source, "running", "op-running").await;
+    half.notified().await;
+    let last = position_of(&source, "assistant", answered.len() / 2).await;
+    let params = json!({ "threadId": source.id, "opId": "op-half", "throughPosition": last });
+    let refused = source.request(request("thread/fork", params, "op-half")).await.expect_err("the turn still runs");
+    assert!(refused.to_string().contains("still running"), "{refused}");
+    let ahead = json!({ "beforePosition": position_of(&source, "user", answered.len() / 2).await });
+    let ahead = fork_of(&directory, &source, "op-ahead", ahead).await;
+    assert_eq!(contents_told(&ahead).await, answered);
+    release.notify_one();
+    eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    assert_eq!(contents_told(&source).await.len(), answered.len() + 3, "the turn went on");
+    assert_eq!(contents_told(&ahead).await, answered);
+}
+
+/// A fork writes nothing of its source: every file of the source's folder is as it was, and none is added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_leaves_its_sources_files_as_they_are() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    echoed(&source, "two").await;
+    let folder = data.path().join("sessions").join(source.id.as_str());
+    let files = || -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let entries = std::fs::read_dir(&folder).expect("the source's folder").map(|entry| entry.expect("entry").path());
+        entries.filter(|path| path.is_file()).map(|path| (path.clone(), std::fs::read(&path).expect("readable"))).collect()
+    };
+    // What the source itself still has to save lands first.
+    let (tx, landed) = tokio::sync::oneshot::channel();
+    source.inbox.send(super::super::actor::Inbox::WritesLanded { tx }).await.expect("asked");
+    assert!(landed.await.expect("answered").is_ok());
+    let before = files();
+    assert!(!before.is_empty());
+    for (op, cut) in [
+        ("op-through", json!({ "throughPosition": position_of(&source, "assistant", 1).await })),
+        ("op-before", json!({ "beforePosition": position_of(&source, "user", 1).await })),
+    ] {
+        let fork = fork_of(&directory, &source, op, cut).await;
+        echoed(&fork, "next").await;
+        let changed: Vec<_> = files().into_iter().filter(|(path, bytes)| before.get(path) != Some(bytes)).map(|(path, _)| path).collect();
+        assert!(changed.is_empty(), "{op}: {changed:?}");
+    }
+}
+
+/// A point is one message of the conversation as it stands, and the fork takes nothing else of the caller's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_at_no_message_or_with_more_than_a_message_is_refused() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    echoed(&source, "two").await;
+    let (reply, prompt) = (position_of(&source, "assistant", 1).await, position_of(&source, "user", 1).await);
+    let loaded = directory.loaded_ids().len();
+    let refused = async |op: &str, cut: Value| {
+        let mut params = json!({ "threadId": source.id, "opId": op });
+        params.as_object_mut().unwrap().extend(cut.as_object().cloned().unwrap());
+        assert!(source.request(request("thread/fork", params, op)).await.is_err(), "{op}");
+        assert_eq!(directory.loaded_ids().len(), loaded, "{op}");
+    };
+    refused("op-none", json!({ "beforePosition": "h1:0:no-such-row" })).await;
+    refused("op-reply", json!({ "beforePosition": reply })).await;
+    refused("op-both", json!({ "beforePosition": prompt, "throughPosition": reply })).await;
+    refused("op-compact", json!({ "throughPosition": reply, "compact": true })).await;
+    refused("op-into", json!({ "throughPosition": reply, "intoThreadId": "other" })).await;
+    let item =
+        source.view_items().iter().filter(|item| matches!(***item, mixdog_protocol::ThreadItem::UserMessage { .. })).nth(1).expect("the prompt").id().clone();
+    source.request(request("thread/rewind", json!({ "threadId": source.id, "opId": "op-rw", "itemId": item }), "op-rw")).await.expect("rewind");
+    refused("op-gone", json!({ "throughPosition": reply })).await;
+    refused("op-gone-prompt", json!({ "beforePosition": prompt })).await;
 }
 
 /// A turn's compaction of a session whose prompt is rebuilt is stored with its fold marked owed, in the compaction's own

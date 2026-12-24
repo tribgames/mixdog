@@ -77,7 +77,7 @@ use super::turn_draft::RunDraft;
 /// UI window rows read at open (P §5.3).
 const WINDOW_ROWS: usize = 200;
 /// Fork depth followed for the lineage; a deeper chain is a damaged catalog.
-const MAX_LINEAGE: usize = 64;
+pub(super) const MAX_LINEAGE: usize = 64;
 
 /// [`RecordCodec`] = `encode_record` (FORMAT.md §5.1 with the §4.2 body-slot rule).
 pub struct StoreCodec;
@@ -2774,7 +2774,6 @@ impl StoreThreads {
     }
 
     pub(super) fn search_shape(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Arc<LogShape>, CoreError> {
-        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         self.shape(lane, id)
     }
@@ -2933,10 +2932,7 @@ impl StoreThreads {
         }
     }
 
-    /// `[session, base, base's base, …]` with each base's fork point (FORMAT.md §5.3), or where a base that is itself a fork
-    /// had been rewound into its own base by the time it was forked: what it no longer showed is not inherited. That is read
-    /// from the index, so the caller waited for the thread's own rows ahead of the read gate: a base's rows up to the fork
-    /// point are indexed before the fork's first ([`Projector::taken_of`]).
+    /// `[session, base, base's base, …]` with each base's fork point (FORMAT.md §5.3).
     fn lineage(&self, lane: &InLane<InteractiveIo>, fold: &Fold) -> Result<Vec<LineageLevel>, CoreError> {
         let mut levels = vec![LineageLevel { session: fold.session.clone(), end: None }];
         let mut base = fold.base.clone();
@@ -2951,12 +2947,8 @@ impl StoreThreads {
             let head = log::read_head(lane, &dir).map_err(|e| internal("lineage", &e))?;
             let tail = log::read_tail(lane, head, &self.blobs, &self.index).map_err(|e| internal("lineage", &e))?;
             base = tail.anchor_fold().base.clone();
-            let end = level.end_ordinal_exclusive.min(bound);
-            if base.is_some() {
-                let inherited = self.index.inherited_end_on_lane(lane, level.session.as_str(), level.end_ordinal_exclusive);
-                bound = inherited.map_err(|e| internal("lineage", &e))?.map_or(end, |cut| cut.min(end));
-            }
-            levels.push(LineageLevel { session: level.session.as_str().to_owned(), end: Some(end) });
+            levels.push(LineageLevel { session: level.session.as_str().to_owned(), end: Some(level.end_ordinal_exclusive.min(bound)) });
+            bound = bound.min(level.cut.unwrap_or(u64::MAX));
         }
         Ok(levels)
     }
@@ -3193,12 +3185,16 @@ impl StoreThreads {
     }
 
     /// Hidden-row-inclusive undo snapshot across the full stored lineage, independent of visible-only
-    /// transcript reads. The wait for the thread's own rows covers those it inherits ([`Projector::taken_of`]).
+    /// transcript reads.
     fn read_undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
         let lineage = self.lineage(lane, &opened.fold)?;
+        if lineage.len() > 1 {
+            let ancestors: Vec<&str> = lineage[1..].iter().map(|level| level.session.as_str()).collect();
+            self.wait(lane, self.projector.caught_up_all(&ancestors))?;
+        }
         let cut = opened.fold.base_cut;
         let lineage_ids: Vec<(ThreadId, Option<u64>)> = lineage.iter().map(|level| (ThreadId::from(level.session.clone()), level.end)).collect();
         let (ids, alias) = match super::reads::history_cursor_iid(shown) {
@@ -3754,7 +3750,7 @@ impl ThreadStore for StoreThreads {
 
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError> {
         let _gate = self.read_gate(id)?;
-        Ok(self.open(lane, id)?.fold.log_id.clone())
+        Ok(log::open_log(lane, &self.dir(id.as_str()), &self.blobs, &self.index).map_err(|e| Self::open_error(id, e))?.fold.log_id.clone())
     }
 
     fn read_window(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, head: &HeadRead) -> Result<WindowRead, CoreError> {
@@ -3998,74 +3994,6 @@ impl ThreadStore for StoreThreads {
         Ok(StoredMessages { history_rev: read.history_rev, tail_ordinal: read.tail_ordinal, rows: rows.collect::<Result<_, CoreError>>()? })
     }
 
-    fn fork_base(
-        &self,
-        lane: &InLane<InteractiveIo>,
-        id: &ThreadId,
-        end: u64,
-        cut: Option<(&str, bool)>,
-        active: Option<&str>,
-    ) -> Result<Option<mixdog_store::schema::record::Base>, CoreError> {
-        use super::seams::StoredUndoTarget;
-        use mixdog_store::schema::record::Base;
-
-        // The level and ordinal of the row `iid`, or of what first follows its turn, a row or a compaction (`None`: nothing does).
-        let place = |iid: &str, through: bool| -> Result<Option<Option<(usize, u64)>>, CoreError> {
-            let read = self.read_undo_history(lane, id, &super::reads::record_position(iid))?;
-            let StoredUndoTarget::Found { row, suffix, .. } = read.target else {
-                return Ok(None);
-            };
-            if !through {
-                return Ok(Some(Some((row.level, row.ordinal))));
-            }
-            let last = match &row.record.turn {
-                Some(turn) => suffix.iter().rposition(|at| at.record.turn.as_ref() == Some(turn)).unwrap_or(0),
-                // Rows of no turn (a conversation an earlier build copied) run up to the next prompt.
-                None => {
-                    let user = |at: &super::seams::StoredUndoRow| at.record.role.as_ref().is_some_and(|role| role.as_str() == "user");
-                    suffix.iter().skip(1).position(user).unwrap_or(suffix.len().saturating_sub(1))
-                }
-            };
-            let next = suffix.get(last + 1).map(|at| (at.level, at.ordinal));
-            let last = suffix.get(last).unwrap_or(&row);
-            let lineage: Vec<LineageLevel> =
-                read.lineage.iter().map(|(session, end)| LineageLevel { session: session.as_str().to_owned(), end: *end }).collect();
-            let turn = row.record.turn.as_ref().map(|turn| turn.as_str());
-            let _gate = self.read_gate(id)?;
-            let compacted = self.index.compaction_after_turn_on_lane(lane, &lineage, read.base_cut, (last.level, last.ordinal), turn);
-            let compacted = compacted.map_err(|e| internal("fork", &e))?;
-            Ok(Some(next.into_iter().chain(compacted).min_by_key(|at| at.1)))
-        };
-        let mut at = (0, end);
-        if let Some(iid) = active {
-            at = place(iid, false)?.flatten().ok_or_else(super::actor::history_conflict)?;
-        }
-        if let Some((iid, through)) = cut {
-            let named = place(iid, through)?
-                .ok_or_else(|| mixdog_core_base::support::failed("inheritance", "inheritFrom: that message is no longer in this conversation, so it cannot be forked from"))?;
-            at = named.filter(|named| named.1 < at.1).unwrap_or(at);
-        }
-        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
-        let _gate = self.read_gate(id)?;
-        let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
-        if lineage.len() + 1 >= MAX_LINEAGE {
-            return Ok(None);
-        }
-        let (level, end_ordinal_exclusive) = at;
-        let session = &lineage[level].session;
-        let log_id = match level {
-            0 => opened.fold.log_id.clone(),
-            _ => log::open_log(lane, &self.dir(session), &self.blobs, &self.index).map_err(|error| Self::open_error(id, error))?.fold.log_id,
-        };
-        let text = |_| internal("fork", &"a malformed session id");
-        Ok(Some(Base {
-            session: mixdog_store::schema::bounded::Text::try_from(session.as_str()).map_err(text)?,
-            log_id: mixdog_store::schema::bounded::Text::try_from(log_id.as_str()).map_err(text)?,
-            end_ordinal_exclusive,
-        }))
-    }
-
     fn history_tail(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, want: usize) -> Result<(u64, Vec<ItemRecord>, bool), CoreError> {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
@@ -4097,10 +4025,6 @@ impl ThreadStore for StoreThreads {
         let (shape, cursor) = match after {
             Some(after) => *after.0.downcast::<(Arc<LogShape>, PageCursor)>().expect("turn history cursor"),
             None => {
-                // The shape is kept for later reads, and its lineage is read from an index that holds the thread's rows.
-                if self.projector.settled_watermarks(&[id.as_str().to_owned()]).is_none() {
-                    return Ok(None);
-                }
                 let shape = self.shape(lane, id)?;
                 if !shape.is_current() {
                     return Ok(None);

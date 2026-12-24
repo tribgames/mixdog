@@ -64,6 +64,7 @@ impl DirInner {
             let held = mixdog_store::offload_sources::sources(&header);
             mixdog_store::offload_sources::set_sources(&mut header, held);
         }
+        let based = spec.base.is_some();
         let log_id = uuid::Uuid::new_v4().simple().to_string()[..24].to_owned();
         let op = op_ref(spec.op.as_ref(), &spec.method, &spec.params, spec.op_audience)?;
         // Only a control start holds its id before the create.
@@ -78,6 +79,9 @@ impl DirInner {
             control,
             header: Slot::Inline(header.clone()),
         });
+        if based {
+            return self.create_on_base(&id, session).await;
+        }
         let mut state = SessionState::new(self.deps.limits.view_items);
         state.header = Arc::new(header.clone());
         let lineage = self.lineage_of(&id, &header);
@@ -137,50 +141,27 @@ impl DirInner {
             _ => Err(CoreError::ThreadClosing { thread_id: id }),
         }
     }
-}
 
-impl DirInner {
-    /// A new thread whose history continues `base`: its first record is written, then it is opened from its log, as a thread
-    /// that inherits rows is.
-    pub(in crate::session) async fn create_linked(
-        &self,
-        id: &ThreadId,
-        mut header: Header,
-        base: mixdog_store::schema::record::Base,
-    ) -> Result<Arc<SessionHandle>, CoreError> {
-        let failed = |error: super::super::seams::BarrierError| match error {
-            super::super::seams::BarrierError::Failed { io_kind, .. } | super::super::seams::BarrierError::Indeterminate { io_kind, .. } => {
-                CoreError::BarrierFailed { scope: "thread".into(), io_kind }
-            }
-        };
-        header.insert("id".into(), Value::String(id.as_str().to_owned()));
-        header.entry(mixdog_protocol::tool_call_ids::CALL_EPOCH_KEY).or_insert(json!(0));
-        let log_id = uuid::Uuid::new_v4().simple().to_string()[..24].to_owned();
-        let record = Arc::new(Record::Session(SessionRecord {
-            v: SESSION_RECORD_VERSION,
-            id: Text::try_from(id.as_str()).map_err(|_| invalid("threadId"))?,
-            log_id: Text::try_from(log_id.as_str()).expect("24 hex"),
-            base: Some(base),
-            origin: None,
-            op: None,
-            control: false,
-            header: Slot::Inline(header),
-        }));
-        let token = mixdog_rt::CancellationToken::new();
+    /// A thread that shows rows its own log does not hold: its first record is written before any runtime of it exists, then it is
+    /// opened from the store as every stored thread is.
+    async fn create_on_base(&self, id: &ThreadId, session: Record) -> Result<Arc<SessionHandle>, CoreError> {
+        use super::super::seams::BarrierError;
+        use mixdog_core_base::support::on_lane_wait;
+        let (token, record) = (CancellationToken::new(), Arc::new(session));
         let (codec, encoding) = (self.deps.codec.clone(), record.clone());
-        let encoded = mixdog_core_base::support::on_lane_wait(self.deps.lanes.cpu, &token, move |lane| codec.encode(lane, &encoding)).await??;
+        let encoded = on_lane_wait(self.deps.lanes.cpu, &token, move |lane| codec.encode(lane, &encoding)).await??;
         let (store, thread) = (self.deps.store.clone(), id.clone());
         let first = super::super::seams::CommitRecord { record, encoded };
-        let retired = mixdog_core_base::support::on_lane_wait(self.deps.lanes.durability, &token, move |lane| {
-            store.create_log(lane, &thread, &first).map(|(log, _)| log.retire(lane))
-        })
-        .await?
-        .map_err(failed)?;
+        let written = on_lane_wait(self.deps.lanes.durability, &token, move |lane| store.create_log(lane, &thread, &first).map(|(log, _)| log.retire(lane)));
+        let retired = written.await?.map_err(|error| match error {
+            BarrierError::Failed { io_kind, .. } => CoreError::BarrierFailed { scope: "thread".into(), io_kind },
+            BarrierError::Indeterminate { .. } => CoreError::StorageIndeterminate { scope: "thread".into() },
+        })?;
         if let Err(error) = retired.await {
-            tracing::warn!("fork {}: its first writer did not settle: {error}", id.as_str());
+            tracing::warn!("session {}: its first writer did not settle: {error}", id.as_str());
         }
         self.deps.store.indexed(id).await?;
-        self.open(id, &CallContext::internal("inheritance")).await
+        self.open(id, &CallContext::internal("thread/fork")).await
     }
 }
 

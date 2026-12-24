@@ -123,6 +123,10 @@ pub struct Base {
     pub session: Id,
     pub log_id: LogId,
     pub end_ordinal_exclusive: u64,
+    /// For a base that continues a base of its own: where that inherited history ended for it at the fork (its fork point, or
+    /// lower once it was rewound into it). What it had given up by then is not inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<u64>,
 }
 
 /// Self-identification of a migration target (FORMAT.md §10.4).

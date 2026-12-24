@@ -611,7 +611,7 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// unknown or deleted one.
     fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;
 
-    /// The `log_id` of a session `read_header` found.
+    /// The `log_id` of a session `read_header` found, or of a base, deleted or not.
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError>;
 
     /// J2.
@@ -683,20 +683,6 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// The live model messages of `span` in thread `id`'s own log, **including hidden (`visible = false`) rows** and those a
     /// compaction took out of the model context. No default, as [`undo_history`](Self::undo_history) has none.
     fn own_messages(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, span: MessageSpan) -> Result<StoredMessages, CoreError>;
-
-    /// Where a fork of thread `id` branches off its stored history: at `end`, ahead of the running turn's input `active`,
-    /// or at the row `cut` names (`true`: past the end of that row's turn, ahead of a compaction after it; `false`: ahead of the row),
-    /// whichever comes first. `None`: this store has no lineage to branch from, and a fork copies the conversation instead.
-    fn fork_base(
-        &self,
-        _lane: &InLane<InteractiveIo>,
-        _id: &ThreadId,
-        _end: u64,
-        _cut: Option<(&str, bool)>,
-        _active: Option<&str>,
-    ) -> Result<Option<mixdog_store::schema::record::Base>, CoreError> {
-        Ok(None)
-    }
 
     /// A bounded scan of the same records as [`Self::history_rows`], newest first. `None` means the store cannot
     /// provide one consistent scan; the caller discards any partial result and uses the whole-history read.
@@ -1204,6 +1190,12 @@ pub trait NewThreadPlace: Send + Sync + 'static {
 #[async_trait::async_trait]
 pub trait EmptyToolSurface: Send + Sync + 'static {
     async fn refresh_empty(&self, thread: &ThreadId) -> Result<bool, String>;
+
+    /// The same for a thread not stored yet, whose first record keeps the answer: `header` with its prompt and tools composed. It
+    /// starts with a conversation, whose thinking is owed a rebind when they are not what `header` came with.
+    async fn compose_unstored(&self, _thread: &ThreadId, header: mixdog_store::schema::record::Header) -> Result<mixdog_store::schema::record::Header, String> {
+        Ok(header)
+    }
 }
 
 /// What a room member's thread tells the room it sits in. Each call carries the room id and comes

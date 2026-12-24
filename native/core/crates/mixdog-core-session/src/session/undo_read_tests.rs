@@ -414,10 +414,10 @@ async fn forked_lineage_reports_ancestor_checkpoint_ownership_and_respects_fork_
     assert_eq!(scope.turns[3].review, UndoTurnReview::Checkpoint { checkpoint_id: "c-wake-in".into(), owner: child.clone() });
 }
 
-/// Real store: a write its base still waits to have indexed holds no read of a fork of a fork, and what its base had given
-/// up of its own base by then stays out of it.
+/// Real store: what a fork's base had given up of its own base when it was forked stays out of the fork, in its history and in
+/// what its model is told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fork_of_a_rewound_fork_is_read_while_a_write_of_its_base_waits_for_the_index() {
+async fn a_fork_of_a_rewound_fork_reads_none_of_what_the_rewind_took_from_its_base() {
     let tokens = mixdog_rt::testing::tokens();
     let data = tempfile::tempdir().expect("data dir");
     let threads = open_store(data.path(), tokens).await;
@@ -435,14 +435,13 @@ async fn a_fork_of_a_rewound_fork_is_read_while_a_write_of_its_base_waits_for_th
         user_prompt("m-u", "t-m", "three", None, None),
         assistant_msg("m-a", "t-m", "re: three"),
     ];
-    let middle = create_thread(&threads, tokens, "thr-middle", LOG_ID_CHILD, on("thr-oldest", LOG_ID_BASE, 5), middle).await;
+    create_thread(&threads, tokens, "thr-middle", LOG_ID_CHILD, on("thr-oldest", LOG_ID_BASE, 5), middle).await;
     let newest = vec![user_prompt("n-u", "t-n", "four", None, None)];
-    create_thread(&threads, tokens, "thr-newest", "6f3e4c1a2d9f5e7c8a0b1234", on("thr-middle", LOG_ID_CHILD, 9), newest).await;
+    let mut base = on("thr-middle", LOG_ID_CHILD, 9);
+    // Where the middle's own inherited history ends by then: at the rewind's cut.
+    base.as_mut().expect("a base")["cut"] = json!(3);
+    create_thread(&threads, tokens, "thr-newest", "6f3e4c1a2d9f5e7c8a0b1234", base, newest).await;
     threads.projected().await;
-
-    let (reached, release) = threads.hold_index();
-    reached.await.expect("the index is held");
-    append_rows(tokens, &middle, vec![user_prompt("m-u2", "t-m2", "later", None, None)]).await;
 
     let (store, id): (Arc<dyn ThreadStore>, _) = (threads.clone(), ThreadId::from("thr-newest"));
     let undo = {
@@ -455,7 +454,6 @@ async fn a_fork_of_a_rewound_fork_is_read_while_a_write_of_its_base_waits_for_th
     assert_eq!(suffix.iter().map(|row| row.record.iid.as_str()).collect::<Vec<_>>(), expected);
     let context = super::run::read_context(&store, &lanes(tokens), &id).await.expect("the model context");
     assert_eq!(context.iter().map(|(iid, _)| iid.as_str()).collect::<Vec<_>>(), expected);
-    drop(release);
 }
 
 /// Real store: each ineligible row kind is rejected with its specific reason, while a queued

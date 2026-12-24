@@ -279,15 +279,15 @@ pub trait ManualCompaction: Send + Sync {
     /// `compactConversationForHeir` (`inheritance.mjs`): `rows`, the conversation of `source` the carry measured (its committed
     /// turns as bound to the heir's prefix, `carrySource`, after the source's system blocks), compacted to fit `budget_tokens`
     /// by the source's compactor, on a copy - nothing of the source is touched. `summarize` (an explicitly chosen compacted
-    /// carry) summarizes whatever the size. The rows of the result, system blocks included; `None` when the compaction yields
-    /// no conversation.
+    /// carry) summarizes whatever the size. `copy_to`: the heir, whose tool-result folder takes what the compaction archives, and
+    /// its provider. The rows of the result, system blocks included; `None` when the compaction yields no conversation.
     async fn compact_for_heir(
         &self,
         source: &ThreadId,
         rows: &[Value],
         budget_tokens: u64,
         summarize: bool,
-        copy_to: Option<&str>,
+        copy_to: Option<(&ThreadId, &str)>,
     ) -> Result<Option<Vec<Value>>, CoreError>;
     /// `session.postCompactHook({ trigger })`, best-effort.
     async fn post_compact(&self, thread: &ThreadId, trigger: &str);

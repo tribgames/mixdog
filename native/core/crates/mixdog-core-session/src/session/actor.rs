@@ -419,8 +419,6 @@ pub(crate) struct ForkSource {
     pub revision: HistoryRevision,
     pub header: Header,
     pub active_input: Option<mixdog_core_api::ids::ItemId>,
-    /// The row a fork stops at; `true` keeps it and the rest of its turn, `false` stops ahead of it.
-    pub cut: Option<(mixdog_core_api::ids::ItemId, bool)>,
     /// The gate held this plan and holds the thread's turns for its clear ([`Waiting::Plan`]) until this is dropped.
     pub _hold: Option<ClearHold>,
 }
@@ -474,6 +472,16 @@ fn undo_cancelled() -> CoreError {
 /// The refusal of a start whose queued work left the queue before it ran ([`SessionActor::left_queue`]).
 fn left_queue_refusal() -> CoreError {
     coded("session", TURN_STOPPED, "The queued entry left the queue before the turn started.")
+}
+
+/// The header a fork of a thread starts from. It is a conversation of its own: the external agent's session, any pending undo
+/// and the open turn loop stay the source's.
+pub(super) fn fork_header(source: &Header) -> Header {
+    let mut header = source.clone();
+    for key in [super::turn_ops::AGENT_SESSION, super::undo::PENDING_UNDO_KEY, super::undo::RETAINED_UNDO_KEY, super::turn_loop::HEADER_KEY] {
+        header.shift_remove(key);
+    }
+    header
 }
 
 pub(super) fn history_conflict() -> CoreError {
