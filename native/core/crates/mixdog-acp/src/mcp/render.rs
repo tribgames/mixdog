@@ -672,7 +672,7 @@ fn non_image_file_text(filename: Option<&str>, mime_type: &str, base64_data: &st
             }
             None => file_text::file_fallback_text(filename, &mime, base64_data),
         },
-        file_text::FileKind::Binary => NON_IMAGE_KEPT_PLACEHOLDER.to_owned(),
+        file_text::FileKind::Binary | file_text::FileKind::Audio | file_text::FileKind::Video => NON_IMAGE_KEPT_PLACEHOLDER.to_owned(),
     }
 }
 

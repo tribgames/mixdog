@@ -281,11 +281,12 @@ function SessionDiffSource({
       onShowAllFiles={tabs.showAllFiles}
       onCloseChanges={tabs.closeChanges}
       onOpenDiffTab={tabs.openDiffTab}
-      onCloseDiffTab={(path) =>
-        tabs.closeDiffTab(
-          path,
+      onCloseDiffTabs={(paths, show) =>
+        tabs.closeDiffTabs(
+          paths,
           tabRows.map((row) => row.path),
-          focusRow?.path
+          focusRow?.path,
+          show
         )
       }
     />

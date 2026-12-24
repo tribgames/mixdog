@@ -9,6 +9,7 @@ pub mod prompt;
 pub mod records;
 pub mod relay;
 pub mod signature;
+mod telegram;
 pub mod tunnel;
 
 #[cfg(test)]

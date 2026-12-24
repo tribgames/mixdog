@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::keepalive::TransportKind;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::MediaSupport;
@@ -1042,9 +1043,9 @@ impl DefaultProviderBuilder {
         // What each gateway's Messages engine declares (`openrouter.mjs` `nativePdf: true`, `deepseek.mjs` `nativePdf` and
         // `nativeDocuments: false`; `wire-gateway.mjs:64`, `opencode-go.mjs`, `command-code-oauth.mjs:109` take a PDF as text).
         let media = match name {
-            "openrouter" => MediaSupport { native_pdf: true, native_documents: None },
-            "deepseek" => MediaSupport { native_pdf: false, native_documents: Some(false) },
-            _ => MediaSupport { native_pdf: false, native_documents: None },
+            "openrouter" => MediaSupport::documents(true, None),
+            "deepseek" => MediaSupport::documents(false, Some(false)),
+            _ => MediaSupport::documents(false, None),
         };
         AnthropicAdapter::engine(ProviderId::from(name), config, http, credential, media, self.env.gzip_lane)
             .with_images(self.fitter())
@@ -1476,7 +1477,7 @@ impl DefaultProviderBuilder {
         // Node's cache is always in the plugin data folder (`makeModelCache`'s `getPluginData()`), whatever
         // `ANTIGRAVITY_OAUTH_CREDENTIALS_PATH` says about the credential file.
         let cache = crate::providers::google::roster_cache::RosterCache::new(self.env.accounts.data_dir().to_path_buf(), self.env.io);
-        Ok(adapter(built.with_roster_cache(cache).restore_roster().await))
+        Ok(adapter(built.with_listing_lookup(self.env.listing.clone()).with_roster_cache(cache).restore_roster().await))
     }
 
     fn build_custom(&self, name: &str, cfg: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
@@ -1626,7 +1627,7 @@ impl DefaultProviderBuilder {
         config.extra_headers = vec![("accept".to_owned(), "application/json".to_owned())];
         let rewriter = CustomRewriter { config: request.clone(), wire: Protocol::Anthropic, reasoning: reasoning.clone() };
         // A custom provider's engines take a PDF as text (`provider.nativePdf = false`).
-        let media = MediaSupport { native_pdf: false, native_documents: None };
+        let media = MediaSupport::documents(false, None);
         AnthropicAdapter::engine(
             ProviderId::from(name),
             config,
@@ -1893,6 +1894,17 @@ impl ProviderBuilder for DefaultProviderBuilder {
     /// `antigravity-oauth`, `grok-oauth`, `mimo-oauth` and `command-code-oauth` define none.
     fn cached_model_info(&self, name: &str) -> Option<Arc<dyn CachedModelInfo>> {
         self.capabilities.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).cloned()
+    }
+
+    /// The provider's own stored row of the model, then its roster and the catalogues.
+    fn media_inputs(&self, name: &str, model: &str) -> MediaInputs {
+        let stated = |key: &str, row: &Value| row.get(key).and_then(Value::as_bool);
+        let own = self
+            .cached_model_info(name)
+            .and_then(|info| info.cached_row(model))
+            .map(|row| MediaInputs { audio: stated("supportsAudioInput", &row), video: stated("supportsVideoInput", &row) });
+        let own = own.unwrap_or_default();
+        if own.complete() { own } else { own.or(self.env.listing.media_inputs(name, model)) }
     }
 
     async fn custom_key_ids(&self, name: &str) -> Result<Vec<String>, String> {

@@ -9,6 +9,7 @@ mod media_office;
 mod office_browser;
 mod office_journal;
 mod office_run;
+mod office_text;
 mod ooxml;
 mod pdf;
 mod pdf_ocr;
@@ -26,7 +27,7 @@ use serde_json::Value;
 use crate::error::CodedError;
 use crate::registry::Registry;
 
-/// Registers the document methods: `ooxml.text`, `media.officeText`, the image calls and the PDF calls (`pdf.inspect`, `pdf.render`, `pdf.ocr`,
+/// Registers the document methods: `ooxml.text` and `media.officeText` (Hangul documents included), the image calls and the PDF calls (`pdf.inspect`, `pdf.render`, `pdf.ocr`,
 /// `media.pdfText`, `media.pdfCounts`). The office and syntax families register themselves as their tasks land.
 pub fn register_document_methods(registry: &mut Registry) {
     ooxml::register(registry);

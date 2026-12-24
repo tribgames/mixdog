@@ -86,6 +86,9 @@ impl<R: Rewriter> WireCodec for RewriteCodec<R> {
     fn image_branch(&self, request: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         self.inner.image_branch(request)
     }
+    fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        self.inner.media_wire(request)
+    }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         let request = self.rewriter.prepare(request);

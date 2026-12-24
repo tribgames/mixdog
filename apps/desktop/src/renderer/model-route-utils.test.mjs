@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { parseModelRef, preferredModelEffort, preferredModelParameters, routeOption } from './model-route-utils.ts';
+import { normalizedProviderModels } from '../shared/desktop-transcript-limits.ts';
 
 test('model route refs preserve effort, fast mode, and parameters', () => {
   assert.deepEqual(parseModelRef('openai/gpt-5@high+fast?temperature=1&style=brief'), {
@@ -14,6 +15,20 @@ test('model route refs preserve effort, fast mode, and parameters', () => {
   assert.equal(parseModelRef('openai/gpt-5@high+fast+noauto?style=brief').effortAuto, false);
   assert.equal(routeOption({ id: 'gpt-5', provider: 'openai', savedEffortAuto: false }).savedEffortAuto, false);
   assert.equal('savedEffortAuto' in routeOption({ id: 'gpt-5', provider: 'openai' }), false);
+});
+
+test('a model row keeps audio and video input as yes, no and unstated', () => {
+  const media = ({ supportsAudioInput, supportsVideoInput }) => [supportsAudioInput, supportsVideoInput];
+  const row = { id: 'm', provider: 'openai', supportsAudioInput: true, supportsVideoInput: false };
+  const unstated = { id: 'n', provider: 'openai', supportsAudioInput: null };
+  assert.deepEqual([row, unstated].map(routeOption).map(media), [
+    [true, false],
+    [undefined, undefined],
+  ]);
+  assert.deepEqual(normalizedProviderModels([row, unstated]).map(media), [
+    [true, false],
+    [undefined, undefined],
+  ]);
 });
 
 test('preferred model effort uses saved effort, else high clamped to nearest supported level, ignoring catalog defaultEffort', () => {

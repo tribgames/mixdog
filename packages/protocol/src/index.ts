@@ -734,7 +734,7 @@ export type ChannelGetChannelSettingsParams = { threadId?: ThreadId, options?: J
 /**
  * Params of `channel/getChannelSetup`.
  */
-export type ChannelGetChannelSetupParams = { threadId?: ThreadId, };
+export type ChannelGetChannelSetupParams = { threadId?: ThreadId, options?: JsonValue, };
 
 /**
  * Params of `channel/getChannelWorkerStatus`.
@@ -759,12 +759,12 @@ export type ChannelRunWebhookNowParams = { opId: OpId, threadId?: ThreadId, name
 /**
  * Params of `channel/saveSchedule`.
  */
-export type ChannelSaveScheduleParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, };
+export type ChannelSaveScheduleParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, options?: JsonValue, };
 
 /**
  * Params of `channel/saveWebhook`.
  */
-export type ChannelSaveWebhookParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, };
+export type ChannelSaveWebhookParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, options?: JsonValue, };
 
 /**
  * Params of `channel/setScheduleEnabled`.
@@ -5450,7 +5450,7 @@ runtimeContextWindow: number | null, maxOutputTokens: number | null,
 /**
  * The row's own prices, USD per million tokens; absent when not finite.
  */
-inputCostPerM: number | null, outputCostPerM: number | null, cacheReadCostPerM: number | null, cacheWriteCostPerM: number | null, supportsReasoning: boolean | null, reasoningLevels: Array<string>, defaultReasoningLevel: string | null, supportsImages: boolean | null, hidden: boolean, raw: JsonValue | null,
+inputCostPerM: number | null, outputCostPerM: number | null, cacheReadCostPerM: number | null, cacheWriteCostPerM: number | null, supportsReasoning: boolean | null, reasoningLevels: Array<string>, defaultReasoningLevel: string | null, supportsImages: boolean | null, supportsAudioInput: boolean | null, supportsVideoInput: boolean | null, hidden: boolean, raw: JsonValue | null,
 /**
  * The kind of model the listing states (`chat`, `embedding`, ...).
  */
@@ -5466,7 +5466,11 @@ aliasTarget: string | null,
 /**
  * The wire id(s) the picker id is sent under.
  */
-wire: string | { [level: string]: string } | null, picker: ProxyPicker, firstResponseBudget: ProxyBudget | null, };
+wire: string | { [level: string]: string } | null, picker: ProxyPicker, firstResponseBudget: ProxyBudget | null,
+/**
+ * The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.
+ */
+mediaWire: string | null, };
 
 /**
  * One display-only transcript notice (`StreamEvent::Notice`).

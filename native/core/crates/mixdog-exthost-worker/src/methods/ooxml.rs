@@ -1,4 +1,4 @@
-//! `ooxml.text` (`ooxmlText` of `src/ext-host/methods.mjs`): the text of a .docx, .pptx, .xlsx or .xlsm.
+//! `ooxml.text` (`ooxmlText` of `src/ext-host/methods.mjs`): the text of a .docx, .pptx, .xlsx, .xlsm, .hwp or .hwpx.
 //!
 //! Without `maxPartBytes` and `maxContainerBytes` (the read tool) the answer is the text, or the `Error: ...` line the tool
 //! shows. With either (provider lowering) an unreadable file or package answers `null`.
@@ -7,12 +7,12 @@ use mixdog_fsio::Unlaned;
 use mixdog_ooxml_text::DEFAULT_MAX_OUTPUT_BYTES;
 use mixdog_ooxml_text::ExtractOptions;
 use mixdog_ooxml_text::Limits;
-use mixdog_ooxml_text::extract_ooxml_text;
-use mixdog_ooxml_text::try_extract_ooxml_text_from_buffer;
 use serde_json::Value;
 use serde_json::json;
 
 use super::js_string;
+use super::office_text::file_text;
+use super::office_text::try_buffer_text;
 use crate::ctx::CallCtx;
 use crate::error::CodedError;
 use crate::registry::HandlerResult;
@@ -41,7 +41,7 @@ fn text(ctx: CallCtx) -> HandlerResult {
         params.get("maxOutputBytes").and_then(json_whole_bytes).map_or(DEFAULT_MAX_OUTPUT_BYTES, |bytes| usize::try_from(bytes).unwrap_or(usize::MAX));
     if params.get("maxPartBytes").is_none() && params.get("maxContainerBytes").is_none() {
         let options = ExtractOptions { max_output_bytes };
-        return Ok(Outcome::value(json!({"text": extract_ooxml_text(&Unlaned, &file, &options)})));
+        return Ok(Outcome::value(json!({"text": file_text(&Unlaned, &file, &options)})));
     }
     let filename = match params.get("filename") {
         None | Some(Value::Null) => file.to_string_lossy().into_owned(),
@@ -53,7 +53,7 @@ fn text(ctx: CallCtx) -> HandlerResult {
     let Ok(bytes) = mixdog_fsio::read(&Unlaned, &file) else {
         return Ok(Outcome::value(json!({"text": null})));
     };
-    Ok(Outcome::value(json!({"text": try_extract_ooxml_text_from_buffer(&bytes, &filename, &limits)})))
+    Ok(Outcome::value(json!({"text": try_buffer_text(&bytes, &filename, &limits)})))
 }
 
 #[cfg(test)]

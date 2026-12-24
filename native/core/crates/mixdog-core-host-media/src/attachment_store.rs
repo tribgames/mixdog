@@ -21,6 +21,7 @@ use mixdog_core_api::domain::ext::{DocumentText, PdfCounts, PdfIntake};
 // answered as a store that is unavailable.
 use mixdog_core_base::support::on_lane_wait as on_lane;
 use mixdog_protocol::ThreadId;
+use mixdog_protocol::media::media_format;
 use mixdog_rt::{DurabilityIo, InLane, InteractiveIo, LaneTokens};
 use mixdog_statefile::IoLane;
 use mixdog_store::blobs::{BlobStore, LaneBlobs, digest_of_reference};
@@ -170,7 +171,8 @@ struct Rule {
 
 /// `MIME_EXTENSIONS` (attachments/attachment-file-name.mjs) for the types the image codec does not own: the formats it
 /// decodes (PNG, JPEG, GIF, WebP, TIFF, SVG, AVIF) take their media type and extensions from
-/// `mixdog_imaging::Format`, so the two cannot disagree. BMP and HEIC/HEIF are named here: they are recognised as
+/// `mixdog_imaging::Format`, so the two cannot disagree, and audio and video take theirs from
+/// `mixdog_protocol::media`. BMP and HEIC/HEIF are named here: they are recognised as
 /// attachments but are not decoded images.
 const RULES: &[(&str, Rule)] = &[
     ("image/bmp", Rule { exts: &[".bmp"], strict: true }),
@@ -191,6 +193,7 @@ const RULES: &[(&str, Rule)] = &[
     ("application/json", Rule { exts: &[".json"], strict: false }),
     ("application/zip", Rule { exts: &[".zip"], strict: false }),
     ("application/x-hwp", Rule { exts: &[".hwp"], strict: false }),
+    ("application/hwp+zip", Rule { exts: &[".hwpx"], strict: false }),
 ];
 
 /// `safeBaseName`: the last path component, control characters and `<>:"|?*` (a run of them) made
@@ -256,19 +259,21 @@ pub fn attachment_file_name(name: &str, mime_type: &str, fallback: &str) -> Stri
         base.insert(0, '_');
     }
     let mime = mixdog_js::js_to_lowercase(mixdog_js::js_trim(mime_type.split(';').next().unwrap_or("")));
-    let rule: Option<(&[&str], bool)> = mixdog_imaging::Format::from_media_type(&mime)
-        .map(|format| (format.extensions(), true))
-        .or_else(|| RULES.iter().find(|(m, _)| *m == mime).map(|(_, rule)| (rule.exts, rule.strict)));
     let mut keep = extname(&base);
     if mixdog_js::utf16_len(keep) > MAX_EXTENSION_LENGTH {
         keep = "";
     }
     let ext = mixdog_js::js_to_lowercase(keep);
-    if let Some((exts, strict)) = rule
-        && (ext.is_empty() || (strict && !exts.contains(&ext.as_str())))
-    {
-        let keep = exts[0];
-        return mixdog_js::slice_utf16(&base, MAX_NAME_LENGTH - keep.len()) + keep;
+    let rule: Option<(&[&str], bool)> = mixdog_imaging::Format::from_media_type(&mime)
+        .map(|format| (format.extensions(), true))
+        .or_else(|| RULES.iter().find(|(m, _)| *m == mime).map(|(_, rule)| (rule.exts, rule.strict)));
+    let own = match (rule, media_format(&mime)) {
+        (Some((exts, strict)), _) => (ext.is_empty() || (strict && !exts.contains(&ext.as_str()))).then(|| exts[0].to_owned()),
+        (None, Some(media)) => (!media.names(ext.trim_start_matches('.'))).then(|| format!(".{}", media.extension())),
+        (None, None) => None,
+    };
+    if let Some(own) = own {
+        return mixdog_js::slice_utf16(&base, MAX_NAME_LENGTH - own.len()) + &own;
     }
     if mixdog_js::utf16_len(&base) <= MAX_NAME_LENGTH { base } else { mixdog_js::slice_utf16(&base, MAX_NAME_LENGTH - mixdog_js::utf16_len(keep)) + keep }
 }
@@ -482,6 +487,18 @@ mod tests {
         // A name that already carries one of the type's extensions keeps it; a foreign one gets the type's after it.
         assert_eq!(named("photo.jpeg", "image/jpeg", "x"), "photo.jpeg");
         assert_eq!(named("photo.png", "image/avif", "x"), "photo.png.avif");
+        // Audio and video take the shared table's extension; sound in a container video shares keeps the video's.
+        for (name, mime, want) in [
+            ("memo", "audio/mpeg", "memo.mp3"),
+            ("memo", "audio/x-wav", "memo.wav"),
+            ("memo", "audio/3gpp", "memo.3gp"),
+            ("clip", "video/quicktime", "clip.mov"),
+            ("clip.exe", "video/mp4", "clip.exe.mp4"),
+            ("talk.webm", "audio/webm;codecs=opus", "talk.webm"),
+            ("talk.M4B", "audio/mp4", "talk.M4B"),
+        ] {
+            assert_eq!(named(name, mime, "x"), want, "{mime}");
+        }
         // Every format the codec decodes agrees with its own table.
         for format in mixdog_imaging::Format::ALL {
             assert_eq!(mixdog_imaging::Format::from_media_type(format.media_type()), Some(format));

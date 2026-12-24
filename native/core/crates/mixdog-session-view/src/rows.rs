@@ -1471,6 +1471,7 @@ fn room_row_text(room: Opt, body: &str) -> String {
     let who = [names.as_str(), text(fld(room, "name")), text(fld(room, "speaker"))].into_iter().find(|name| !name.is_empty()).unwrap_or("agent");
     match text(fld(room, "kind")) {
         "user" | "speech" => body.to_owned(),
+        "notice" => format!("{who} · {body}"),
         "pass" if truthy(fld(room, "failed")) => format!("{who} · no reply"),
         "pass" => format!("{who} · pass"),
         "cap" if truthy(fld(room, "usage")) => "Paused: the usage limit was reached.".to_owned(),
@@ -1937,6 +1938,9 @@ mod tests {
         assert_eq!(row["room"]["id"], "m1");
         let pass = json!({ "type": "roomRow", "id": "r2", "room": { "kind": "pass", "name": "bo", "failed": true }, "meta": {} });
         assert_eq!(row_of(&pass).unwrap().value["text"], "bo · no reply");
+        let notice = json!({ "type": "roomRow", "id": "r4", "text": "1 image was not sent.", "room": { "kind": "notice", "name": "bo", "code": "provider-images-not-sent", "params": { "count": "1" } }, "meta": {} });
+        let row = row_of(&notice).unwrap().value;
+        assert_eq!((row["text"].clone(), row["room"]["code"].clone()), (json!("bo · 1 image was not sent."), json!("provider-images-not-sent")));
         let user = json!({ "type": "roomRow", "id": "r3", "text": "yo", "room": { "kind": "user", "fromSession": true }, "meta": { "messageId": "m3" } });
         let row = row_of(&user).unwrap().value;
         assert_eq!((row["kind"].clone(), row["id"].clone(), row["sender"].clone()), (json!("user"), json!("m3"), json!("lead")));

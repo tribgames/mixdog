@@ -55,6 +55,7 @@ import {
   type DesktopWorkspaceTextWrite,
   type ToolApprovalDecision,
 } from '../shared/contract';
+import { MEDIA_FORMATS } from '../shared/media-formats';
 import {
   canonicalPromptFileMimeType,
   MAX_PROMPT_FILE_BASE64_LENGTH,
@@ -659,16 +660,16 @@ export const CAPABILITY_ARITY = {
   saveOpenAIUsageSessionKey: [1, 1],
   authenticateProvider: [2, 2],
   forgetProviderAuth: [1, 2],
-  getChannelSetup: [0, 0],
+  getChannelSetup: [0, 1],
   setWebhookConfig: [1, 1],
-  saveSchedule: [1, 1],
+  saveSchedule: [1, 2],
   deleteSchedule: [1, 1],
   setScheduleEnabled: [2, 2],
   runScheduleNow: [1, 1],
   runWebhookNow: [1, 1],
   retryRoutineDelivery: [2, 2],
   testWebhook: [1, 1],
-  saveWebhook: [1, 1],
+  saveWebhook: [1, 2],
   deleteWebhook: [1, 1],
   setWebhookEnabled: [2, 2],
   clear: [0, 0],
@@ -1956,8 +1957,10 @@ const MIME_EXTENSIONS = new Map<string, string>([
   ...IMAGE_TYPES.filter((type) => (type.providerTakes || type.extension === 'bmp') && type.primary).map(
     (type): [string, string] => [type.mime, type.extension]
   ),
-  ['audio/mpeg', 'mp3'],
-  ['video/mp4', 'mp4'],
+  ...MEDIA_FORMATS.filter((format) => format.extensions.length).map((format): [string, string] => [
+    format.mime,
+    format.extensions[0],
+  ]),
 ]);
 // Allowlist of inert document, media and plain-text types. Anything else
 // (scripts, installers, control-panel items, markup a browser would run) is
@@ -1967,7 +1970,7 @@ const OPENABLE_ATTACHMENT_EXTENSIONS = new Set([
   ...IMAGE_TYPES.filter((type) => !type.markup).map((type) => type.extension),
   ...['pdf', 'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf'],
   ...['txt', 'md', 'csv', 'tsv', 'json', 'log', 'yaml', 'yml', 'toml', 'ini'],
-  ...['mp3', 'wav', 'ogg', 'flac', 'm4a', 'mp4', 'webm', 'mov', 'mkv'],
+  ...MEDIA_FORMATS.flatMap((format) => format.extensions),
 ]);
 
 /** Decodes a base64 or percent-encoded `data:` URL. */

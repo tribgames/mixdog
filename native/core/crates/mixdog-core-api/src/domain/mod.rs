@@ -30,6 +30,7 @@ pub mod keepalive;
 pub mod login;
 pub mod login_page;
 pub mod media;
+pub mod media_input;
 pub mod ownership;
 pub mod prepared_request;
 pub mod process;

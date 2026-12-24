@@ -9,6 +9,7 @@
 //! readings reach the review through [`AuthorReads`]; the author crate (or the caller that holds both) answers it.
 
 use mixdog_js::{is_js_space, js_to_lowercase, js_trim, math, number_to_radix, number_to_string, string_to_number, to_number_of, utf16_len, value_to_string};
+use mixdog_office_base::formats::is_unpaged_format;
 use mixdog_office_base::values::truthy;
 use mixdog_office_design::composition::review_office_composition_sequence;
 use mixdog_office_design::design_system::resolve_office_design;
@@ -583,7 +584,7 @@ pub fn review_office_design(
     with_profile(&mut out);
     out.insert("issues".into(), Value::Array(issues));
     out.insert("composition".into(), field(&composition_review, "summary").cloned().unwrap_or(Value::Null));
-    out.insert("requiresVisualInspection".into(), json!(!["csv", "tsv"].contains(&normalized_format.as_str())));
+    out.insert("requiresVisualInspection".into(), json!(!is_unpaged_format(&normalized_format)));
     out.insert("modelReview".into(), json!(MODEL_REVIEW));
     Ok(Value::Object(out))
 }

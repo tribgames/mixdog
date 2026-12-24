@@ -345,6 +345,35 @@ async fn a_coded_notice_raised_inside_an_attempt_reaches_the_observer_as_coded_n
     );
 }
 
+/// History a model is not given is told once for the session: the next turn's send raises the same notice and nobody sees it,
+/// also after the session was saved and read back. Another model's is told.
+#[tokio::test]
+async fn what_the_history_loses_is_told_once_for_a_model_and_not_again_on_the_next_turn() {
+    let left_out = |model: &str, scope: &str| {
+        serde_json::json!({
+            "tone": "warn",
+            "message": format!("left out for {model}"),
+            "code": "provider-images-not-sent",
+            "params": { "count": "2", "model": model, "scope": scope, "kinds": "image,audio", "reason": "unsupported" },
+        })
+    };
+    let mut header = serde_json::Map::new();
+    for (raised, shown) in
+        [(left_out("deaf", "history"), 1), (left_out("deaf", "history"), 0), (left_out("other", "history"), 1), (left_out("deaf", "message"), 1)]
+    {
+        let provider = Scripted::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        provider.raised.lock().unwrap().push(("notice", raised.clone()));
+        let h = Harness { provider, ..Harness::new(Vec::new()) };
+        let carry = RunCarry::from_saved(&header);
+        let tools = ToolSet::new(Vec::new());
+        let run = Run::new(h.run_env(), h.cancel.clone(), h.provider.clone(), tools, h.tool_env(), config(), vec![AgentMessage::user("go")], carry);
+        let output = finish(run).await;
+        let seen = h.observer.events().into_iter().filter(|event| matches!(event, RunEvent::Stage(Stage::CodedNotice { .. }))).count();
+        assert_eq!(seen, shown, "{raised}");
+        header.extend(output.carry.to_saved());
+    }
+}
+
 /// The count belongs to the logical send: a send that returns a recovered partial turn (a completed call, then a cut)
 /// ends it, and the next request's one overload is the first, not the third.
 #[tokio::test(start_paused = true)]

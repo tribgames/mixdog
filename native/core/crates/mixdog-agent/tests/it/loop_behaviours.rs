@@ -1527,7 +1527,12 @@ impl MediaText for Files {
         Ok(messages)
     }
     fn text_form(&self, part: &ContentPart) -> Result<Option<String>, Box<ProviderError>> {
-        Ok(matches!(part, ContentPart::File { .. }).then(|| "file text".to_owned()))
+        Ok(match part {
+            ContentPart::File { filename: Some(name), .. } if name == "gone.mp3" => Some("[attachment unavailable: gone.mp3]".to_owned()),
+            ContentPart::File { mime_type, .. } if mime_type.starts_with("audio/") => Some("[file not sent inline: a.mp3]".to_owned()),
+            ContentPart::File { .. } => Some("file text".to_owned()),
+            _ => None,
+        })
     }
 }
 
@@ -1571,6 +1576,21 @@ fn a_stored_image_reference_is_left_for_the_route_and_a_file_with_a_text_form_is
     assert_eq!(sent[0].content, Content::Parts(vec![stored]));
     let sent = assert_text_only_input(&model(None), &Files, parts(vec![file()]), false, false).unwrap();
     assert_eq!(sent[0].content, Content::Parts(vec![ContentPart::Text("file text".into(), None)]));
+}
+
+#[test]
+fn an_audio_file_reaches_the_provider_boundary_as_itself_and_a_gone_one_as_unavailable() {
+    let audio = |name: &str| ContentPart::File {
+        source: mixdog_core_api::domain::provider::BinarySource::AttachmentRef("b".repeat(64)),
+        mime_type: "audio/mpeg".into(),
+        filename: Some(name.into()),
+        text: None,
+    };
+    let sent = assert_text_only_input(&model(None), &Files, parts(vec![audio("a.mp3")]), false, false).unwrap();
+    assert_eq!(sent[0].content, Content::Parts(vec![audio("a.mp3")]), "the boundary refuses it, naming the file and the model");
+    let sent = assert_text_only_input(&model(None), &Files, parts(vec![ContentPart::Text("hi".into(), None), audio("gone.mp3")]), false, false).unwrap();
+    let Content::Parts(sent) = &sent[0].content else { panic!("parts") };
+    assert_eq!(sent[1], ContentPart::Text("[attachment unavailable: gone.mp3]".into(), None));
 }
 
 #[test]

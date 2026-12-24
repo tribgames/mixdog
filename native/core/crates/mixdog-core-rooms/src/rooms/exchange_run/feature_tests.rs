@@ -101,7 +101,7 @@ impl MemberHost for Host {
     async fn switched_off(&self, _: &str) -> Result<bool, String> {
         Ok(false)
     }
-    async fn submit(&self, _: &str, _: &RoomPrompt, _: &SubmitOptions) -> Result<bool, String> {
+    async fn submit(&self, _: &str, _: &RoomPrompt, _: &SubmitOptions) -> Result<bool, crate::rooms::member_turn::SubmitRefusal> {
         Ok(true)
     }
     async fn abort(&self, _: &str) -> Result<(), String> {

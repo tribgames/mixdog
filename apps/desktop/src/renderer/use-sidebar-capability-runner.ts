@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 
+import { channelErrorCode } from '../shared/channel-error-codes';
 import type { DesktopApi, DesktopCapability } from '../shared/contract';
 import { t } from './i18n';
 import { localizeCodedError } from './localized-error';
 import { showErrorToast, showLocalizedErrorToast, showNoticeToast } from './notifications';
-import { errorSummary, type ScreenNotice } from './ErrorNotice';
+import { record, rows } from './record-utils';
+import { errorMessageText, errorSummary, type ScreenNotice } from './ErrorNotice';
 
 /** A save whose editor can close before it settles: its failure shows inline
  *  only while `showErrorInline()` holds, as a toast otherwise. */
@@ -32,13 +34,28 @@ const FAILED_ACTION: Partial<Record<DesktopCapability, () => string>> = {
   setWebSearchRoute: () => t("Couldn't save the route."),
 };
 
+/** The name of the file whose reference `args` sent and the PC no longer has whole. */
+function lostFile(reason: unknown, [entry]: readonly unknown[]): string {
+  const refusal = record(record(record(reason).detail).data);
+  if (refusal.reason !== 'blobNotFound' && refusal.reason !== 'blobCorrupt') return '';
+  const file = rows(record(entry).attachments).find(({ data }) => record(data).$blobRef === refusal.digest);
+  return String(file?.name ?? '');
+}
+
 /** A failed panel call: a coded refusal in its own words (with the raw
  *  failure behind details), else the raw failure headed by the call that
- *  failed. */
-function capabilityNotice(capability: DesktopCapability, reason: unknown): ScreenNotice {
+ *  failed; the core's reason for refusing a schedule or webhook, or the file it
+ *  no longer has, stands under that headline. */
+function capabilityNotice(capability: DesktopCapability, reason: unknown, args: readonly unknown[]): ScreenNotice {
   const coded = localizeCodedError(reason);
   if (coded) return { summary: coded, error: reason };
   const failed = FAILED_ACTION[capability]?.();
+  if (failed && channelErrorCode(reason)) return { summary: failed, recovery: errorMessageText(reason), error: reason };
+  const name = lostFile(reason, args);
+  if (failed && name) {
+    const recovery = t('{{name}} could not be read back. Remove it and attach it again.', { name });
+    return { summary: failed, recovery, error: reason };
+  }
   return failed ? { failed, error: reason } : { error: reason };
 }
 
@@ -79,7 +96,7 @@ export function useSidebarCapabilityRunner({
         onSuccess?.();
       }
     } catch (reason) {
-      const notice = capabilityNotice(capability, reason);
+      const notice = capabilityNotice(capability, reason, args);
       if (settlement === 'toast' || (save && !save.showErrorInline())) {
         const scope = `${toastScope}:${capability}`;
         if (typeof notice !== 'string' && !notice.summary) {

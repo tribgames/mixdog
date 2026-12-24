@@ -234,12 +234,14 @@ impl Quick<'_> {
         row.insert("contextWindow".into(), either("contextWindow"));
         row.insert("outputTokens".into(), either("outputTokens"));
         // An explicit value (an override's false included) wins; the catalog fills the rest.
-        match present(model.get("supportsVision")).or_else(|| present(meta.get("supportsVision"))) {
-            Some(vision) => {
-                row.insert("supportsVision".into(), vision.clone());
-            }
-            None => {
-                row.shift_remove("supportsVision");
+        for key in ["supportsVision", "supportsAudioInput", "supportsVideoInput"] {
+            match present(model.get(key)).or_else(|| present(meta.get(key))) {
+                Some(stated) => {
+                    row.insert(key.into(), stated.clone());
+                }
+                None => {
+                    row.shift_remove(key);
+                }
             }
         }
         for key in ["supportsReasoning", "supportsFunctionCalling", "supportsPromptCaching"] {

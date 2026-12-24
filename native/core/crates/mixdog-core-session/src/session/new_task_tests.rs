@@ -337,6 +337,37 @@ async fn a_refused_attempt_marks_its_receipt_and_frees_the_id() {
     // The write that frees the id is flushed too.
     assert!(receipts.writes.lock().unwrap().contains(&("reserved".to_owned(), true)));
 }
+/// A first message its model does not take is refused before anything of the thread exists: no thread, no worktree, and for a new task
+/// the receipt frees the id, so that the draft goes out once it is changed.
+#[tokio::test(start_paused = true)]
+async fn a_first_message_the_model_does_not_take_leaves_nothing_behind() {
+    let rig = Rig::new();
+    let runs = counting(&rig);
+    let mut deps = rig.deps_parts(rig.store.clone());
+    let place = Arc::new(super::testing::RecordingPlace::default());
+    deps.new_place = place.clone();
+    deps.prompt_intake = Arc::new(super::testing::TakesFilesOn("hears"));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let listen = json!([{ "type": "text", "text": "listen" }, { "type": "file", "data": "UklGRg==", "mimeType": "audio/wav", "filename": "a.wav" }]);
+    for options in [json!({}), json!({ "clientSubmissionId": "sub-clip" })] {
+        let start = directory.request(CoreRequest {
+            method: Method("thread/start"),
+            params: json!({
+                "opId": "op-clip", "kind": "task", "projectPath": "/ws", "draft": { "worktree": { "create": true } },
+                "initialInput": { "prompt": listen, "options": options },
+            }),
+            op: Some(OpId::from("op-clip")),
+            ctx: CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, CancellationToken::new()),
+        });
+        let Err(refused) = within("the refusal", start).await else { panic!("the message is refused") };
+        assert!(matches!(&refused, CoreError::DomainError { code: Some(code), .. } if code.as_ref() == "media-model"), "{refused:?}");
+        assert!(directory.loaded_ids().is_empty(), "no thread");
+        assert!(place.entered.lock().unwrap().is_empty(), "no worktree");
+    }
+    assert!(stored(&rig, "sub-clip").expect("receipt").refused());
+    within("the changed draft", submit(&directory, "op-words", "sub-clip", "only words", json!({}))).await.expect("sent");
+    assert_eq!((directory.loaded_ids().len(), runs.load(Ordering::SeqCst)), (1, 1));
+}
 /// A receipt that is already on disk when the core starts (the one Node wrote, carried over by the migration under the same name and
 /// bytes) is answered as Node answers it: `accepted` replays the session and sends nothing.
 #[tokio::test(start_paused = true)]

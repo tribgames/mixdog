@@ -1022,6 +1022,9 @@ export interface DesktopApi {
    *  bounded original for a paired phone; null when missing, unreadable or not
    *  an image. */
   readAttachmentThumbnail?(attachmentRef: string): Promise<string | null>;
+  /** The `size` bytes the PC keeps under a content hash, as base64: a schedule's or webhook's file, which its row names by
+   *  that reference. Null when the PC no longer has them. */
+  readStoredFile?(ref: string, size: number): Promise<string | null>;
   /** An attachment a message of this session carries, by id (the content hash
    *  recorded in the message metadata, or an older image's own reference),
    *  read from the host's attachment store as a `data:` URL. Rejects for an id

@@ -48,6 +48,7 @@ use crate::run::AgentError;
 use crate::run::ContextOverflow;
 use crate::run::RetryStates;
 use crate::run::Run;
+use crate::text_only::UnreadFile;
 
 #[cfg(test)]
 mod stream_gate_tests;
@@ -920,6 +921,7 @@ impl Run {
     /// The request as every attempt sends it: stored text attachments become their text (the saved messages keep the
     /// reference), and a text-only route degrades and checks it.
     async fn prepare_request(&mut self, request: Arc<ModelRequest>) -> Result<Result<Arc<ModelRequest>, Box<ProviderError>>, AgentError> {
+        let mut unread = Vec::new();
         let request = match self.config.attachments.clone() {
             Some(resolver) => {
                 let mut built = (*request).clone();
@@ -932,14 +934,18 @@ impl Run {
                         // The engine this request goes to says what it takes as a document (a gateway's Messages
                         // engine differs from its Chat wire).
                         let support = self.provider.media_support(&request).await;
-                        let resolved =
-                            or_cancelled(&self.cancel, crate::attachments::resolve_media_attachments(messages, resolver.as_ref(), support.native_pdf))
-                                .await
-                                .ok_or(AgentError::Aborted)?;
+                        let resolved = or_cancelled(
+                            &self.cancel,
+                            crate::attachments::resolve_media_attachments(messages, resolver.as_ref(), support.native_pdf, &mut unread),
+                        )
+                        .await
+                        .ok_or(AgentError::Aborted)?;
                         // `preparePdfTextForProvider`, and the text of an Office file, for every provider.
                         match (resolved, self.config.file_text.clone()) {
                             (Ok(messages), Some(media)) => {
-                                or_cancelled(&self.cancel, media.prepare_for_route(messages, support)).await.ok_or(AgentError::Aborted)?
+                                let prepared = or_cancelled(&self.cancel, media.prepare_for_route(messages, support)).await.ok_or(AgentError::Aborted)?;
+                                unread.extend(media.take_unread());
+                                prepared
                             }
                             (resolved, _) => resolved,
                         }
@@ -960,6 +966,7 @@ impl Run {
             Some(text_only) => {
                 let built = (*request).clone();
                 let prepared = or_cancelled(&self.cancel, crate::text_only::prepare_text_only_request(&text_only, built)).await.ok_or(AgentError::Aborted)?;
+                unread.extend(text_only.media.take_unread());
                 match prepared {
                     Ok(done) => Arc::new(done),
                     Err(error) => return Ok(Err(error)),
@@ -967,6 +974,7 @@ impl Run {
             }
             None => request,
         };
+        self.tell_unread(unread);
         Ok(Ok(request))
     }
 
@@ -1339,6 +1347,9 @@ impl Run {
                         }
                         structured
                     });
+                    if notice.as_ref().is_some_and(|notice| self.already_told(notice)) {
+                        return;
+                    }
                     self.show_notice(message, payload.get("tone").and_then(serde_json::Value::as_str) == Some("warn"), notice);
                 }
             }
@@ -1353,6 +1364,37 @@ impl Run {
                 }));
             }
             _ => {}
+        }
+    }
+
+    /// Whether the session knows already that the model is not given what `notice` names. What a message being sent loses is
+    /// told every time, and counts as told for the requests that send the message again as history.
+    fn already_told(&self, notice: &crate::env::NoticePayload) -> bool {
+        if notice.code != mixdog_ai::registry::egress::IMAGES_NOT_SENT {
+            return false;
+        }
+        let param = |key: &str| notice.params.get(key).map_or("", String::as_str);
+        let route = format!("{}/{}/{}", self.provider.id().as_str(), param("model"), param("reason"));
+        let fresh = self.carry.told.first(param("kinds").split(',').map(|kind| format!("{route}/{kind}")));
+        !fresh && param("scope") == "history"
+    }
+
+    /// Tells the user of the attached files the model gets no content of, each once.
+    fn tell_unread(&self, unread: Vec<UnreadFile>) {
+        for file in unread {
+            if !self.carry.told.first([format!("unread/{}/{}", file.reason, file.name)]) {
+                continue;
+            }
+            let why = match file.reason {
+                UnreadFile::MISSING => "its stored copy is gone",
+                UnreadFile::TIMEOUT => "reading it took too long",
+                UnreadFile::CONVERSION if !file.detail.is_empty() => file.detail.as_str(),
+                _ => "no text could be read from it",
+            };
+            let text = format!("The model was not given the content of {}: {}.", file.name, why.trim_end_matches('.'));
+            let notice =
+                crate::env::NoticePayload::new("attachment-not-read").param("file", &file.name).param("reason", file.reason).detail(file.detail.clone());
+            self.show_notice(&text, true, Some(notice));
         }
     }
 

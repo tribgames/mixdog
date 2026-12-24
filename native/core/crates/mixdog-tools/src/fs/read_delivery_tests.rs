@@ -543,6 +543,29 @@ async fn binary_preview_honors_byte_offset_and_reports_past_eof() {
     assert!(past.contains("offset 199 past end of file"), "{past}");
 }
 
+/// 8 kHz mono 16-bit silence.
+fn wav(seconds: u32) -> Vec<u8> {
+    let data = 16_000 * seconds;
+    let header = [&b"RIFF"[..], &(data + 36).to_le_bytes(), b"WAVEfmt ", &16_u32.to_le_bytes(), &[1, 0, 1, 0], &8000_u32.to_le_bytes()].concat();
+    let body = [&16_000_u32.to_le_bytes()[..], &[2, 0, 16, 0], b"data", &data.to_le_bytes(), &vec![0; data as usize]].concat();
+    [header, body].concat()
+}
+
+/// A sound file is named by its format, length and size, never previewed as bytes; past the buffered cap too.
+#[tokio::test]
+async fn an_audio_file_is_described_and_said_to_need_attaching() {
+    let (_dir, ctx) = workspace(vec![("memo.wav", wav(65)), ("long.wav", wav(700))]).await;
+    let tool = ReadTool::new(None, None);
+    for (args, facts) in [
+        (serde_json::json!({ "file_path": "memo.wav" }), "WAV audio, 1:05 long, 1040044 bytes."),
+        (serde_json::json!({ "file_path": "memo.wav", "offset": 17 }), "WAV audio, 1:05 long, 1040044 bytes."),
+        (serde_json::json!({ "file_path": "long.wav" }), "WAV audio, 11:40 long, 11200044 bytes."),
+    ] {
+        let out = run(&tool, &ctx, args).await;
+        assert!(out.contains(facts) && out.contains("attached") && !out.contains("52 49 46 46"), "{out}");
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn different_case_and_absolute_spellings_of_one_path_merge_on_windows() {

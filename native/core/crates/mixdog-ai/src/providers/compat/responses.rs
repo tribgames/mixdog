@@ -16,6 +16,7 @@ use mixdog_protocol::{JsonObject, JsonValue, ProviderId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::providers::media_part::MediaRoute;
 use crate::providers::openai::config::WireContext;
 use crate::providers::openai::continuation::ContinuationSpec;
 use crate::providers::openai::decoder::{Framing, ResponsesDecoder};
@@ -160,6 +161,7 @@ impl CompatResponsesCodec {
 
     fn responses_profile(&self, request: &ModelRequest, info: Option<&CompatModelInfo>) -> ResponsesProfile {
         let mut profile = ResponsesProfile::gateway(self.owner.clone());
+        profile.input.media = MediaRoute::of(self.media_wire(request), request);
         if self.profile.responses == ResponsesShape::Xai {
             profile.order = ORDER_ROUTED.to_vec();
             profile.prompt_cache_key = true;
@@ -356,6 +358,9 @@ impl WireCodec for CompatResponsesCodec {
     }
     fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         mixdog_image_egress::route::WireBranch::OpenAiResponses
+    }
+    fn media_wire(&self, _: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        mixdog_core_api::domain::media_input::MediaWire::responses(self.base_url())
     }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {

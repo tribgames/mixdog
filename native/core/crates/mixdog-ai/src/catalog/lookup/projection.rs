@@ -19,8 +19,10 @@ const LITELLM_NUMBERS: [&str; 11] = [
     "output_cost_per_video_token",
     "output_cost_per_second",
 ];
-const LITELLM_FLAGS: [&str; 7] = [
+const LITELLM_FLAGS: [&str; 9] = [
     "supports_vision",
+    "supports_audio_input",
+    "supports_video_input",
     "supports_function_calling",
     "supports_web_search",
     "supports_websearch",

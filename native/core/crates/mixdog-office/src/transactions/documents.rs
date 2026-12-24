@@ -13,6 +13,7 @@ use mixdog_office_base::values::{sha256, truthy};
 use serde_json::{Map, Value, json};
 
 use crate::bounded::stable_json;
+use crate::hwp;
 
 /// How many changes a diff lists before it says it is truncated.
 pub const DIFF_LIMIT: usize = 500;
@@ -160,6 +161,7 @@ pub fn operation_document_paths(format: &str, operation: &Value, result: &Value)
         _ if is_tabular_format(format) => workbook_paths(operation, result),
         "pptx" => pptx_paths(operation, result),
         "pdf" => pdf_paths(operation),
+        "hwp" => hwp::operation_paths(operation, result),
         _ => vec!["/".to_owned()],
     }
 }

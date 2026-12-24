@@ -881,13 +881,33 @@
           "utf8"
         ]
       }
+    },
+    "hwp": {
+      "paths": [
+        "field:NAME",
+        "t3r2c1",
+        "t3",
+        "control:N",
+        "line:N"
+      ],
+      "operations": {
+        "common": [
+          "replace_text",
+          "set_field",
+          "set_table_cell"
+        ],
+        "office": [],
+        "portable": []
+      },
+      "properties": {}
     }
   },
   "backends": [
     "microsoft-office-com",
     "mixdog-ooxml",
     "mixdog-tabular",
-    "mixdog-pdf"
+    "mixdog-pdf",
+    "mixdog-hwp"
   ],
   "virtualOperations": [
     "compose_document",
@@ -3318,6 +3338,54 @@
         "propertyBackends": {},
         "notes": ""
       }
+    },
+    "hwp": {
+      "replace_text": {
+        "required": [
+          "find",
+          "replace"
+        ],
+        "optional": [],
+        "oneOf": [],
+        "propertySets": [],
+        "propertyBackends": {},
+        "notes": "Replaces every match within one paragraph, case-sensitive; only the matched characters change, so the text around them keeps its formatting. A match that runs across an object or a field's edge is left and counted."
+      },
+      "set_field": {
+        "required": [
+          "field",
+          "text"
+        ],
+        "optional": [],
+        "oneOf": [],
+        "propertySets": [],
+        "propertyBackends": {},
+        "notes": "field is the address a snapshot lists (field:NAME, field:NAME#2 for the second of that name) or the bare name; a click-here field (누름틀) and a table cell that carries a field name take it. text replaces the whole value and empty text clears it. A check box, radio button or combo box cannot be set: the user sets it in Hangul."
+      },
+      "set_table_cell": {
+        "required": [
+          "text"
+        ],
+        "optional": [
+          "cell",
+          "table",
+          "row",
+          "col"
+        ],
+        "oneOf": [
+          [
+            "cell"
+          ],
+          [
+            "table",
+            "row",
+            "col"
+          ]
+        ],
+        "propertySets": [],
+        "propertyBackends": {},
+        "notes": "cell is the address a snapshot lists (t3r2c1: table 3, row 2, column 1), or name table, row and col, counted from 1. A merged cell is addressed by its first row and column. text replaces the whole cell and a newline starts a new paragraph; the cell's formatting stays."
+      }
     }
   },
   "fieldAliases": {
@@ -3355,6 +3423,16 @@
       },
       "set_table_cell_style": {
         "column": "col"
+      }
+    },
+    "hwp": {
+      "set_field": {
+        "name": "field",
+        "value": "text"
+      },
+      "set_table_cell": {
+        "column": "col",
+        "value": "text"
       }
     }
   },

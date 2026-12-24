@@ -17,6 +17,7 @@ indexmap = { workspace = true, features = ["serde"] }
 mixdog-core-api = { workspace = true }
 mixdog-fonts = { workspace = true }
 mixdog-fsio = { workspace = true }
+mixdog-hwp = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-office-author = { workspace = true }
 mixdog-office-base = { workspace = true }
@@ -36,6 +37,9 @@ mixdog-statefile = { workspace = true }
 mixdog-xlsx-formula = { workspace = true }
 
 [dev-dependencies]
+# The Hangul test documents are built by `mixdog-hwp`'s own fixture.
+cfb = "0.17"
+zip = { workspace = true }
 tempfile = { workspace = true }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 tokio = { workspace = true, features = ["rt", "sync"] }

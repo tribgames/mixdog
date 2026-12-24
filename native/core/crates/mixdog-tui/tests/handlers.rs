@@ -582,6 +582,16 @@ fn paste_inserts_short_text_raw_folds_large_text_and_resolves_image_paths_into_a
 }
 
 #[test]
+fn a_pasted_audio_or_document_path_stays_text_with_one_hint_to_the_desktop_app() {
+    let mut host = paste_host();
+    assert_eq!(handle_prompt_paste(&mut host, "/tmp/p/memo.mp3\n/tmp/p/spec.pdf", PasteSource::Paste), PasteResult::Raw);
+    let hint = "pasted as a path: audio, video, PDF and Office files are attached in the desktop app";
+    assert_eq!(host.hints(), [(hint.to_owned(), "plain".to_owned())]);
+    assert_eq!(handle_prompt_paste(&mut host, "read spec.pdf first", PasteSource::Paste), PasteResult::Raw);
+    assert_eq!(host.hints().len(), 1);
+}
+
+#[test]
 fn the_clipboard_shortcut_reads_the_clipboard_and_a_paste_with_text_is_not_read_again() {
     let mut host = paste_host();
     host.clip_text = Ok("from clipboard".to_owned());

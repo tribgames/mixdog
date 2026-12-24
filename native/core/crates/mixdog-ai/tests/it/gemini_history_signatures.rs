@@ -39,6 +39,7 @@ fn dialect() -> Dialect {
         family_gated: false,
         default_tool_mode: None,
         omit_ignored_sampling: false,
+        media: Default::default(),
     }
 }
 

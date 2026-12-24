@@ -39,6 +39,9 @@ mod tests {
         // A page's library (ECharts, Mermaid) and a snapshot of every session are each over one frame.
         assert_eq!(fields("projectFs/localPage/virtual"), ["/files/*/dataBase64"]);
         assert_eq!(fields("host/state/set"), ["/value"]);
+        for save in ["channel/saveSchedule", "channel/saveWebhook"] {
+            assert_eq!(fields(save), ["/entry/attachments/*/data"]);
+        }
     }
 
     #[test]

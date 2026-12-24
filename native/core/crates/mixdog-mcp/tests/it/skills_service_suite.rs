@@ -453,10 +453,10 @@ async fn a_name_only_entry_keeps_every_skill_of_the_name_off_as_before() {
     assert_eq!(s.offered().await, ["plugin:acme:setup"]);
 }
 
-/// The ten shipped built-ins that need a feature follow it: no entry, name-only or of their source, turns them off.
+/// The eleven shipped built-ins that need a feature follow it: no entry, name-only or of their source, turns them off.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_feature_bound_builtins_ignore_the_disabled_list() {
-    const BOUND: [&str; 10] = ["browser-use", "code-tidy", "computer-use", "docx", "image", "pdf", "pptx", "video", "visualize", "xlsx"];
+    const BOUND: [&str; 11] = ["browser-use", "code-tidy", "computer-use", "docx", "hwp", "image", "pdf", "pptx", "video", "visualize", "xlsx"];
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/defaults/skills");
     let s = sources(&[], &[], &[], Some(shipped), &["browser", "tidy", "computer", "office", "media", "visualize"]);
     let entries: Vec<String> = BOUND.iter().flat_map(|name| [(*name).to_owned(), format!("builtin:{name}")]).collect();

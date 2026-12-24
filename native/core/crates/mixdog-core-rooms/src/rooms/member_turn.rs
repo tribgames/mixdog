@@ -19,6 +19,7 @@ use super::calls::{RoomCall, Settled};
 use super::exchange::{Answer, Turn, TurnResult};
 use super::rows::rows_since_cursor;
 use super::turn_answer::spoken_text;
+use super::turn_answer::unsent_notices;
 use super::turn_host::{Failure, MemberLabel, RoomRecord, RoomTurnHost, TurnState};
 use super::turn_post::{HaltFuture, HaltOutcome, Polled, Speech, poll_for_answer, post_speech};
 use super::turn_prompt::{PromptInput, PromptMember, RoomPrompt, room_turn_prompt, str_of};
@@ -58,8 +59,8 @@ pub trait MemberHost: RoomTurnHost {
     async fn member_session(&self, member: &MemberLabel) -> Result<String, String>;
     /// Whether the member's bot is switched off now (it may be turned off mid-exchange).
     async fn switched_off(&self, agent_id: &str) -> Result<bool, String>;
-    /// `false`: the daemon did not accept the turn.
-    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, String>;
+    /// `false`: the daemon did not accept the turn; a refusal that names its reason is the error.
+    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, SubmitRefusal>;
     async fn abort(&self, session_id: &str) -> Result<(), String>;
     /// A user Stop of exactly the member submissions `submissions` in `session_id` (`stop_work` on the member session): each is
     /// frozen wherever it is, or tombstoned before it arrives, under a durable cancelled disposition; unrelated member work is
@@ -72,6 +73,19 @@ pub trait MemberHost: RoomTurnHost {
     /// Starts the room's save: what must happen now (recording the call, submitting the lane job)
     /// happens before this returns, and the returned future is the save finishing.
     fn persist(&self) -> PersistFuture;
+}
+
+/// Why a member got no turn: the words, and the code of a refusal a client shows by its own text (else empty).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SubmitRefusal {
+    pub code: String,
+    pub reason: String,
+}
+
+impl From<String> for SubmitRefusal {
+    fn from(reason: String) -> Self {
+        Self { code: String::new(), reason }
+    }
 }
 
 /// A save in progress.
@@ -321,7 +335,7 @@ impl Ctx {
     }
 
     /// The try block of `memberTurn`: an `Err` is the catch block's.
-    async fn attempt(self: &Arc<Self>, turn: &Turn, call: Option<&TurnCall>, rows: &[Value], shown: &[Value], waiting: bool) -> Result<Attempt, String> {
+    async fn attempt(self: &Arc<Self>, turn: &Turn, call: Option<&TurnCall>, rows: &[Value], shown: &[Value], waiting: bool) -> Result<Attempt, SubmitRefusal> {
         let host = &self.host;
         let session = host.member_session(&self.member).await?;
         *self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = session.clone();
@@ -375,7 +389,7 @@ impl Ctx {
             origin: (call.is_some_and(|call| call.relay_only) && shown_user.is_none()).then_some(AGENT_REPORT_ORIGIN),
         };
         if !host.submit(&session, &prompt, &options).await? {
-            return Err("the turn was not accepted".to_owned());
+            return Err("the turn was not accepted".to_owned().into());
         }
         // The member's session now holds every row up to the newest: a cut short restores the
         // cursor, never this.
@@ -470,8 +484,9 @@ pub async fn member_turn(
 
 impl Ctx {
     /// The catch block of `memberTurn`: the answer the failed attempt ends the turn with.
-    async fn failed_attempt(self: &Arc<Self>, error: String) -> Answer {
-        self.host.log(&format!("{} could not speak in room {}: {error}", self.agent_id, self.host.room_id()));
+    async fn failed_attempt(self: &Arc<Self>, error: SubmitRefusal) -> Answer {
+        let SubmitRefusal { code, reason } = error;
+        self.host.log(&format!("{} could not speak in room {}: {reason}", self.agent_id, self.host.room_id()));
         if self.state.stop() {
             Answer::of(TurnResult::Stopped)
         } else if self.gone() {
@@ -480,7 +495,7 @@ impl Ctx {
             of_halt(self.cut_short().await)
         } else {
             self.outcome.failed.store(true, Ordering::SeqCst);
-            self.state.push_failure(Failure { id: self.agent_id.clone(), name: self.member.name.clone(), reason: error });
+            self.state.push_failure(Failure { id: self.agent_id.clone(), name: self.member.name.clone(), reason, code });
             Answer { failed: true, ..Answer::of(TurnResult::Pass) }
         }
     }
@@ -534,6 +549,24 @@ impl Ctx {
             save_in_background(host);
             return Ok(retired(host, state, cut));
         }
+        let unsent: Vec<Value> = unsent_notices(&snapshot)
+            .into_iter()
+            .map(|notice| {
+                json!({
+                    "id": format!("row_{}", host.new_id()),
+                    "kind": "notice",
+                    "speaker": agent_id,
+                    "name": ctx.member.name,
+                    "at": host.now(),
+                    "text": notice["text"],
+                    "code": notice["code"],
+                    "params": notice["params"],
+                })
+            })
+            .collect();
+        if !unsent.is_empty() {
+            host.post(unsent).await?;
+        }
         // A relay of the member's own work is no turn to pass either.
         let relay = call.is_some_and(|call| !call.relay.is_empty());
         let text = spoken_text(&answer, waiting || relay);
@@ -566,6 +599,7 @@ impl Ctx {
                 id: agent_id.to_owned(),
                 name: ctx.member.name.clone(),
                 reason: done.get("detail").and_then(Value::as_str).unwrap_or("").to_owned(),
+                code: done.pointer("/errorKind/code").and_then(Value::as_str).filter(|code| code.starts_with("media-")).unwrap_or("").to_owned(),
             });
             return Ok(retired(host, state, Answer { failed: true, ..Answer::of(TurnResult::Pass) }));
         }

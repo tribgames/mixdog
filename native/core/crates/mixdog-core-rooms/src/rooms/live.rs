@@ -27,7 +27,7 @@ use super::config::{AskError, MemberName, parse_room_ask};
 use super::exchange::Decision;
 use super::exchange_run::{RoomExchangeHost, RoomHosts, SupervisorStep};
 use super::maintainer::Maintainer;
-use super::member_turn::{MemberHost, PersistFuture, SubmitOptions};
+use super::member_turn::{MemberHost, PersistFuture, SubmitOptions, SubmitRefusal};
 use super::records::{RoomDoc, RoomRecord as Stored, RoomStore, Rooms, Running, TurnFields};
 use super::row_message::{normalize_room_row, room_row_message};
 use super::runner::RoomRowsSource;
@@ -54,7 +54,7 @@ pub trait RoomDaemon: Send + Sync {
     /// The room rows of a log session in log order (`roomRowsOfItems` of `readItems`).
     async fn room_rows(&self, session_id: &str) -> Result<Vec<Value>, String>;
     /// A member's turn; false when the daemon did not accept it.
-    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, String>;
+    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, SubmitRefusal>;
     /// The member's session as the turn wait reads it, with the `toolApproval` it shows
     /// (`agent-room-turn.ts:270`, `:278`).
     async fn read_snapshot(&self, session_id: &str) -> Result<Value, String>;
@@ -901,7 +901,7 @@ impl MemberHost for View {
         Ok(self.labels().await?.get(agent_id).is_some_and(|label| label.disabled))
     }
 
-    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, String> {
+    async fn submit(&self, session_id: &str, prompt: &RoomPrompt, options: &SubmitOptions) -> Result<bool, SubmitRefusal> {
         self.shared.ports.daemon.submit(session_id, prompt, options).await
     }
 

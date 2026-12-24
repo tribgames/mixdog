@@ -11,7 +11,9 @@ use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_base::support::on_lane_wait;
 use mixdog_protocol::message_class::user_text::attachment_text;
+use tokio_util::sync::CancellationToken;
 
 use crate::domains::ai_admin::model_proxy::StoreAttachments;
 
@@ -30,13 +32,15 @@ impl AttachmentText for StoreAttachments {
             // A blob that is gone or corrupt will never be readable: it lowers to its stand-in
             // (`unavailableAttachmentText`, media-normalization.mjs:438). Anything else may pass.
             Err(ReadError::Permanent) => Ok(Some(unavailable(filename.as_deref(), mime_type))),
-            Err(ReadError::Other(message)) => {
-                let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-                error.message = message;
-                Err(Box::new(error))
-            }
+            Err(ReadError::Other(message)) => Err(unsent(message)),
         }
     }
+}
+
+fn unsent(message: String) -> Box<ProviderError> {
+    let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+    error.message = message;
+    Box::new(error)
 }
 
 fn unavailable(filename: Option<&str>, mime_type: &str) -> String {
@@ -50,10 +54,17 @@ fn unavailable_of(filename: Option<&str>, mime_type: &str, kind: &str) -> String
 }
 
 impl StoreAttachments {
+    /// `bytes` as base64, made on the lane: a file can be tens of megabytes.
+    async fn base64(&self, bytes: Vec<u8>) -> Result<String, Box<ProviderError>> {
+        use base64::Engine;
+        on_lane_wait(self.interactive, &CancellationToken::new(), move |_| base64::engine::general_purpose::STANDARD.encode(bytes))
+            .await
+            .map_err(|error| unsent(error.to_string()))
+    }
+
     /// `readAttachmentBase64` and the lowering of a part whose blob it cannot read
     /// (media-normalization.mjs `imageInfo`, `fileInfo`, `unavailableAttachmentText`).
     async fn media_part(&self, part: &ContentPart, native_pdf: bool) -> Result<Option<ContentPart>, Box<ProviderError>> {
-        use base64::Engine;
         use mixdog_core_api::domain::provider::ImageSource;
         let ContentPart::File { source: BinarySource::AttachmentRef(reference), mime_type, filename, text: None } = part else {
             return Ok(None);
@@ -65,14 +76,10 @@ impl StoreAttachments {
             Err(ReadError::Permanent) => {
                 return Ok(Some(ContentPart::Text(unavailable_of(filename.as_deref(), mime_type, if image { "image" } else { "file" }), None)));
             }
-            Err(ReadError::Other(message)) => {
-                let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-                error.message = message;
-                return Err(Box::new(error));
-            }
+            Err(ReadError::Other(message)) => return Err(unsent(message)),
         };
         if image {
-            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let data = self.base64(bytes).await?;
             return Ok(Some(ContentPart::Image(ImageSource::Base64 { data, mime_type: label, width: None, height: None })));
         }
         // The bytes decide a PDF before the label does (`bytesDecideMime`); a file without a type is a PDF.
@@ -81,7 +88,7 @@ impl StoreAttachments {
         if mime == "application/pdf" && !native_pdf {
             return Ok(None);
         }
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let data = self.base64(bytes).await?;
         Ok(Some(ContentPart::File { source: BinarySource::Base64(data), mime_type: mime, filename: filename.clone(), text: None }))
     }
 }
@@ -89,7 +96,6 @@ impl StoreAttachments {
 #[cfg(test)]
 mod tests {
     use mixdog_core_api::domain::provider::TextAttachment;
-    use tokio_util::sync::CancellationToken;
 
     use super::*;
 
@@ -147,6 +153,15 @@ mod tests {
         let gone = store.media_of(&file("0".repeat(64), "image/png", "C:\\d\\gone.png"), true).await.unwrap();
         assert_eq!(gone, Some(ContentPart::Text("[attachment unavailable: gone.png]".into(), None)));
         assert!(store.media_of(&file("bad".into(), "image/png", "x"), true).await.is_err(), "a transient failure is an error");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_media_is_encoded_on_the_lane() {
+        let (_dir, store, clip) = stored("a clip").await;
+        let file = ContentPart::File { source: BinarySource::AttachmentRef(clip), mime_type: "video/mp4".into(), filename: None, text: None };
+        // Job 0 is the read, job 1 the encoding.
+        let _refused = mixdog_rt::testing::refuse_nth_job_on_this_thread(1);
+        assert!(store.media_of(&file, true).await.is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -8,6 +8,45 @@ use super::completions;
 use super::run::SteerInput;
 use super::run::SteerMode;
 
+/// The provider and model a turn runs on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Route {
+    pub provider: String,
+    pub model: String,
+}
+
+impl Route {
+    /// The route `header` stands on.
+    pub(crate) fn of(header: &serde_json::Map<String, Value>) -> Self {
+        let named = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        Self { provider: named("provider"), model: named("model") }
+    }
+
+    /// The pick `header` holds for the next turn; what it does not name stays the header's.
+    pub(crate) fn picked(header: &serde_json::Map<String, Value>) -> Option<Self> {
+        let pick = header.get("pendingRoute")?.as_object()?;
+        let named = |key: &str| pick.get(key).and_then(Value::as_str).filter(|name| !name.is_empty()).map(str::to_owned);
+        Some(Self { model: named("model")?, provider: named("provider").unwrap_or_else(|| Self::of(header).provider) })
+    }
+}
+
+/// Where the core keeps the route a message waits for when the route of the turn running at its acceptance does not take it: on
+/// the `turn/start` params the handle passes the actor (whatever a caller put there is replaced), and on the queue entry.
+pub(crate) const WAITS_KEY: &str = "waitsForRoute";
+
+pub(crate) fn record_wait(value: &mut Value, route: Option<&Route>) {
+    if let Some(object) = value.as_object_mut() {
+        object.shift_remove(WAITS_KEY);
+        if let Some(Route { provider, model }) = route {
+            object.insert(WAITS_KEY.into(), serde_json::json!({ "provider": provider, "model": model }));
+        }
+    }
+}
+
+pub(crate) fn waited_route(value: &Value) -> Option<Route> {
+    value.get(WAITS_KEY)?.as_object().map(Route::of)
+}
+
 /// Delivery ids for a queued entry: any preserved ids from a durable dispatch intent, else its submission/queue id.
 pub(crate) fn delivery_ids_of(qid: QueuedId, entry: &Value) -> Vec<QueuedId> {
     super::control::dispatch_delivery_ids(entry).unwrap_or_else(|| vec![submission_of(qid, entry)])

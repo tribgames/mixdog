@@ -4,7 +4,7 @@
 use mixdog_js::js_to_lowercase;
 
 /// `FILE_KIND_TO_FORMAT`, in the order Node lists it.
-pub const FILE_KIND_TO_FORMAT: [(&str, &str); 15] = [
+pub const FILE_KIND_TO_FORMAT: [(&str, &str); 17] = [
     ("docx", "docx"),
     ("dotx", "docx"),
     ("docm", "docx"),
@@ -20,10 +20,12 @@ pub const FILE_KIND_TO_FORMAT: [(&str, &str); 15] = [
     ("csv", "csv"),
     ("tsv", "tsv"),
     ("pdf", "pdf"),
+    ("hwp", "hwp"),
+    ("hwpx", "hwp"),
 ];
 
 /// `FORMATS`: the distinct values of [`FILE_KIND_TO_FORMAT`].
-pub const FORMATS: [&str; 6] = ["docx", "xlsx", "pptx", "csv", "tsv", "pdf"];
+pub const FORMATS: [&str; 7] = ["docx", "xlsx", "pptx", "csv", "tsv", "pdf", "hwp"];
 
 /// `TABULAR_FORMATS`.
 pub const TABULAR_FORMATS: [&str; 2] = ["csv", "tsv"];
@@ -37,6 +39,11 @@ pub fn is_tabular_format(format: &str) -> bool {
 
 pub fn is_ooxml_format(format: &str) -> bool {
     OOXML_FORMATS.contains(&format)
+}
+
+/// The formats no page image can be made of here: their review reads the document's structure.
+pub fn is_unpaged_format(format: &str) -> bool {
+    is_tabular_format(format) || format == "hwp"
 }
 
 /// The binary formats of Office 97-2003 are not packages: nothing here reads them directly. `open` converts one to its
@@ -143,6 +150,7 @@ mod tests {
         assert_eq!(distinct, FORMATS);
         assert!(is_tabular_format("csv") && !is_tabular_format("pdf"));
         assert!(is_ooxml_format("pptx") && !is_ooxml_format("pdf"));
+        assert!(is_unpaged_format("hwp") && is_unpaged_format("tsv") && !is_unpaged_format("docx"));
     }
 
     #[test]
@@ -150,6 +158,7 @@ mod tests {
         assert_eq!(document_format("a/b/report.DOCX"), Ok("docx"));
         assert_eq!(document_format("sheet.xltm"), Ok("xlsx"));
         assert_eq!(document_file_kind("deck.potm").as_deref(), Ok("potm"));
+        assert_eq!((document_format("form.HWPX"), document_format("form.hwp")), (Ok("hwp"), Ok("hwp")));
         assert_eq!(normalize_office_format("TSV"), Ok("tsv"));
     }
 

@@ -2,6 +2,7 @@
 //! plus the task's own checklist items the author answers.
 
 use mixdog_js::{js_to_lowercase, js_trim, to_number_of};
+use mixdog_office_base::formats::is_unpaged_format;
 use serde_json::{Map, Value, json};
 
 use crate::issue::issue_with;
@@ -183,7 +184,7 @@ fn default_checklist_items(format: &str, audit_profile: &str, issues: &[Value], 
         let matched: Vec<&Value> = issues.iter().filter(|entry| strict_equals(field(entry, "code"), Some(&missing))).collect();
         items.push(rule_checklist_item("checks-sheet", "Financial model includes a Checks sheet with explicit tie-outs.", &matched));
     }
-    if !matches!(format, "csv" | "tsv") {
+    if !is_unpaged_format(format) {
         items.push(render_coverage_item(visual_coverage));
     }
     items

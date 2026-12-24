@@ -710,7 +710,7 @@ impl SessionDirectory {
             return Err(failed("session", "The new task request ended with the shutdown."));
         };
         if let Err(error) = &started {
-            if first && !matches!(step, Step::Sending) {
+            if (first && !matches!(step, Step::Sending)) || super::directory::refused_prompt(error) {
                 let _ = request.reset().await;
             }
             self.discard_unstored(&id, step, enters).await;

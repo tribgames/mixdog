@@ -50,6 +50,9 @@ impl WireCodec for Codec {
     fn transport(&self) -> mixdog_core_api::domain::keepalive::TransportKind {
         mixdog_core_api::domain::keepalive::TransportKind::Http1
     }
+    fn media_wire(&self, _: &ModelRequest) -> MediaWire {
+        MediaWire::OpenAiResponses
+    }
     fn encode(&self, _: &ModelRequest) -> Result<mixdog_core_api::domain::provider::WireRequest, ProviderError> {
         unreachable!()
     }
@@ -145,6 +148,14 @@ impl ProviderBuilder for Builds {
     async fn oauth_credentials_usable(&self, _name: &str) -> Result<bool, String> {
         Ok(false)
     }
+    fn media_inputs(&self, name: &str, model: &str) -> MediaInputs {
+        assert_eq!(name, "openai");
+        match model {
+            "hears" => MediaInputs { audio: Some(true), video: Some(true) },
+            "deaf" => MediaInputs { audio: Some(false), video: Some(false) },
+            _ => MediaInputs::default(),
+        }
+    }
 }
 
 /// The attachment store as the guard sees it: verdicts from the real validator, bytes by digest, no disk.
@@ -223,6 +234,22 @@ async fn registered() -> (Arc<Recording>, Arc<dyn ProviderAdapter>, Arc<Supply>)
     let registry = ProviderRegistry::new(Arc::new(Builds(recording.clone())));
     registry.init_providers(json!({"openai": {"enabled": true}}).as_object().unwrap()).await.unwrap();
     (recording, registry.get("openai").await.expect("registered"), supply)
+}
+
+/// A registered provider answers for audio and video by the model's inputs and its wire's together, beside its own documents;
+/// a guard told no model's inputs takes neither.
+#[tokio::test]
+async fn the_registry_joins_the_models_inputs_to_what_its_wire_carries() {
+    use mixdog_core_api::domain::media_input::NoMedia;
+    let (recording, provider, _) = registered().await;
+    let asked = |model: &str| ModelRequest { model: model.into(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+    let support = provider.media_support(&asked("hears")).await;
+    assert!(support.native_pdf);
+    assert_eq!(support.audio.map(|audio| audio.formats.len()), Ok(5));
+    assert_eq!(support.video, Err(NoMedia::Endpoint));
+    assert_eq!(provider.media_support(&asked("deaf")).await.audio, Err(NoMedia::Model));
+    assert_eq!(provider.media_support(&asked("unlisted")).await.audio, Err(NoMedia::Unknown));
+    assert_eq!(EgressGuard::wrap(recording).media_support(&asked("hears")).await.audio, Err(NoMedia::Unknown));
 }
 
 fn picture(format: Format) -> Vec<u8> {
@@ -383,10 +410,22 @@ async fn a_route_without_vision_never_touches_the_store_even_for_missing_or_refu
                 "tone": "warn",
                 "message": "2 image(s) of this message were not sent to m: m takes no images.",
                 "code": "provider-images-not-sent",
-                "params": { "count": "2", "model": "m" },
+                "params": { "count": "2", "model": "m", "scope": "message", "kinds": "image", "reason": "unsupported", "image": "2" },
             }))
         )]
     );
+}
+
+/// The notice that `count` earlier images are not sent to `m`.
+fn images_of_history(count: usize) -> (&'static str, Option<Value>) {
+    let count = count.to_string();
+    let payload = json!({
+        "tone": "warn",
+        "message": format!("{count} image(s) from earlier in this conversation are not sent to m: m does not take them here. The conversation keeps them."),
+        "code": "provider-images-not-sent",
+        "params": { "count": count, "model": "m", "scope": "history", "kinds": "image", "reason": "unsupported", "image": count },
+    });
+    ("notice", Some(payload))
 }
 
 /// The notices the send of `request` raised and nobody took yet.
@@ -419,7 +458,7 @@ async fn an_earlier_tool_results_screenshot_goes_to_a_model_that_reads_no_image_
     let sent = recording.seen.lock().unwrap().last().cloned().expect("the request went out");
     assert_eq!(sent.messages[2].content, Content::Parts(vec![ContentPart::Text("screenshot".into(), None), ContentPart::Text(OMITTED_IMAGE.into(), None)]));
     assert_eq!(sent.messages[1].assistant_blocks.as_ref().unwrap()[1], json!({ "type": "text", "text": OMITTED_IMAGE }));
-    assert!(notices(&request).is_empty(), "no image of the person's message was left out");
+    assert_eq!(notices(&request), [images_of_history(2)], "the tool's image and the reply's recorded one");
     assert_eq!(request.messages[2].content, Content::Parts(screenshot));
     *recording.route.lock().unwrap() = (WireBranch::CompatChat, Vision::Yes);
     let _ = provider.attempt(request).await;
@@ -449,7 +488,7 @@ async fn a_new_messages_images_go_as_the_omission_text_with_one_notice_naming_ho
                 "tone": "warn",
                 "message": "2 image(s) of this message were not sent to m: m takes no images.",
                 "code": "provider-images-not-sent",
-                "params": { "count": "2", "model": "m" },
+                "params": { "count": "2", "model": "m", "scope": "message", "kinds": "image", "reason": "unsupported", "image": "2" },
             }))
         )]
     );
@@ -464,7 +503,7 @@ async fn a_new_messages_images_go_as_the_omission_text_with_one_notice_naming_ho
     let answered = Arc::new(answered);
     let _ = provider.attempt(answered.clone()).await;
     assert_eq!(recording.seen.lock().unwrap().last().unwrap().messages[0].content, sent.messages[0].content);
-    assert!(notices(&answered).is_empty(), "an earlier message's images are left out without a notice");
+    assert_eq!(notices(&answered), [images_of_history(2)]);
 }
 
 #[tokio::test]

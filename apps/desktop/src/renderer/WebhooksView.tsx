@@ -30,6 +30,7 @@ import './routines.css';
 import {
   AutomationAttachButton,
   AutomationAttachmentChips,
+  AutomationMediaRefusal,
   attachmentsFromRecords,
   type AutomationAttachment,
 } from './automation-attachments';
@@ -38,14 +39,14 @@ import { SidebarPanelAction } from './session-sidebar-sections';
 import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
 import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
-import { useSidebarReferences } from './sidebar-reference-cache';
+import { AUTOMATION_FILES_BY_REFERENCE, useSidebarReferences } from './sidebar-reference-cache';
 import { copyTextToClipboard } from './text-format';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { CompactSwitch } from './settings/capability-controls';
 import type { RecordValue } from './desktop-types';
 import { emptyStateHost } from './empty-state-host';
 
-type WebhooksApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'listProjects' | 'getTaskWorkspace'>>;
+type WebhooksApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'getSnapshot' | 'listProjects' | 'getTaskWorkspace'>>;
 
 const parserOptions = () => [
   { value: 'generic', label: t('Generic JSON') },
@@ -436,6 +437,7 @@ function WebhookEditor({
               />
             </div>
           </div>
+          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
           <div className="schedules-field">
             <span>{t('Project')}</span>
             <small>{t('Project used for each run.')}</small>
@@ -641,7 +643,7 @@ export function WebhooksPane({
   });
   const saveWebhook = async (entry: RecordValue) => {
     const submitted = editor;
-    const result = await run('saveWebhook', [entry], {
+    const result = await run('saveWebhook', [entry, AUTOMATION_FILES_BY_REFERENCE], {
       showErrorInline: () => submitted !== null && shownEditor.current === submitted,
     });
     if (result === undefined) return;

@@ -184,8 +184,11 @@ async function pushed(api: SidebarReferenceApi, section: string): Promise<unknow
   return store ? awaitEntry(store, { section, key: null }) : undefined;
 }
 
+/** Asked with each read and save of the schedules and webhooks: their files by reference, not their bytes. */
+export const AUTOMATION_FILES_BY_REFERENCE = { attachments: 'reference' } as const;
+
 const LOADERS: { [K in SidebarReferenceKey]: Loader<K> } = {
-  channelSetup: async (api) => record(await capability(api, 'getChannelSetup')),
+  channelSetup: async (api) => record(await capability(api, 'getChannelSetup', [AUTOMATION_FILES_BY_REFERENCE])),
   // The route picker and settings read the same catalog: one shared fetch.
   quickProviderModels: (api, force) => fetchProviderModels(api, { quick: false, force }),
   projects: async (api) => {

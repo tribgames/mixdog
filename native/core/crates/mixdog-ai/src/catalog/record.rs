@@ -24,6 +24,24 @@ pub enum Capability {
     No,
 }
 
+impl Capability {
+    pub fn of(stated: Option<bool>) -> Self {
+        match stated {
+            Some(true) => Self::Yes,
+            Some(false) => Self::No,
+            None => Self::Unknown,
+        }
+    }
+
+    pub fn stated(self) -> Option<bool> {
+        match self {
+            Self::Yes => Some(true),
+            Self::No => Some(false),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// Cost per million tokens; each rate may be absent.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +171,11 @@ pub struct ModelRecord {
     pub output_tokens: Option<u64>,
     pub rates: Rates,
     pub vision: Capability,
+    /// Whether the model reads audio and video files; a record saved before these were kept is unknown.
+    #[serde(default)]
+    pub audio: Capability,
+    #[serde(default)]
+    pub video: Capability,
     pub function_calling: Capability,
     pub reasoning: Capability,
     pub fast_mode: Capability,
@@ -197,6 +220,8 @@ impl ModelRecord {
             output_tokens: None,
             rates: Rates::default(),
             vision: Capability::Unknown,
+            audio: Capability::Unknown,
+            video: Capability::Unknown,
             function_calling: Capability::Unknown,
             reasoning: Capability::Unknown,
             fast_mode: Capability::Unknown,

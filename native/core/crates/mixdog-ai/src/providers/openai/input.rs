@@ -25,6 +25,7 @@ use serde_json::json;
 
 use super::effort::EffortProjection;
 use crate::providers::file_text::{FileKind, file_fallback_text, file_kind};
+use crate::providers::media_part::MediaRoute;
 /// Synthetic output for a call whose result never committed (cancel/abort).
 const CANCELLED_OUTPUT: &str = mixdog_core_api::domain::provider::MISSING_TOOL_RESULT;
 
@@ -59,6 +60,8 @@ pub struct LowerOptions {
     pub phase: bool,
     /// System messages stay in `input` as `role: "system"` items.
     pub system_in_input: bool,
+    /// The audio and video this request can carry, and their form.
+    pub media: MediaRoute,
 }
 
 /// Names the client-side search tool is declared under.
@@ -118,15 +121,16 @@ fn unavailable_label(filename: Option<&str>, mime: &str) -> String {
     [name, mime, "file"].into_iter().find(|v| !v.is_empty()).unwrap_or("file").to_owned()
 }
 
-/// `normalizeContentForOpenAIResponses` for a file: a PDF is an `input_file`, any other file its text or description.
-fn file_part(assistant: bool, filename: Option<&str>, mime_type: &str, data: &str) -> Value {
+/// `normalizeContentForOpenAIResponses` for a file: a PDF is an `input_file`, audio and video `media` takes their own part, any
+/// other file its text or description.
+fn file_part(assistant: bool, media: &MediaRoute, filename: Option<&str>, mime_type: &str, data: &str) -> Value {
     match file_kind(mime_type, data, filename) {
         FileKind::Pdf => pdf_file_part(filename, data),
-        _ => text_part(assistant, file_fallback_text(filename, mime_type, data)),
+        _ => media.part(filename, mime_type, data).unwrap_or_else(|| text_part(assistant, file_fallback_text(filename, mime_type, data))),
     }
 }
 
-fn normalize_part(part: &ContentPart, assistant: bool) -> Option<Value> {
+fn normalize_part(part: &ContentPart, assistant: bool, media: &MediaRoute) -> Option<Value> {
     match part {
         ContentPart::Text(text, _) => (!text.is_empty()).then(|| text_part(assistant, text.as_str())),
         // The media type is the one the image's bytes have (`prepare_images`, before the request is built).
@@ -134,32 +138,32 @@ fn normalize_part(part: &ContentPart, assistant: bool) -> Option<Value> {
         ContentPart::Image(ImageSource::Url(url)) => Some(json!({"type": "input_image", "image_url": url})),
         ContentPart::Image(ImageSource::FileId(id)) => Some(json!({"type": "input_image", "file_id": id})),
         ContentPart::File { source, mime_type, filename, .. } => Some(match source {
-            BinarySource::Base64(data) => file_part(assistant, filename.as_deref(), mime_type, data),
+            BinarySource::Base64(data) => file_part(assistant, media, filename.as_deref(), mime_type, data),
             // The product path reads a stored file before the body is built; one still a
             // reference here could not be (`unavailableAttachmentText`).
             BinarySource::AttachmentRef(_) => text_part(assistant, format!("[attachment unavailable: {}]", unavailable_label(filename.as_deref(), mime_type))),
         }),
         ContentPart::Document { source, title } => Some(match source {
-            DocumentSource::Base64 { media_type, data } => file_part(assistant, title.as_deref(), media_type, data),
+            DocumentSource::Base64 { media_type, data } => file_part(assistant, media, title.as_deref(), media_type, data),
             DocumentSource::Text { data, .. } => text_part(assistant, data.as_str()),
             DocumentSource::Content(value) => text_part(assistant, value.to_string()),
         }),
     }
 }
 
-pub(super) fn normalize_content(content: &Content, assistant: bool) -> Vec<Value> {
+fn normalize_content(content: &Content, assistant: bool, media: &MediaRoute) -> Vec<Value> {
     match content {
         Content::Text(text) if text.is_empty() => Vec::new(),
         Content::Text(text) => vec![text_part(assistant, text.as_str())],
-        Content::Parts(parts) => parts.iter().filter_map(|part| normalize_part(part, assistant)).collect(),
+        Content::Parts(parts) => parts.iter().filter_map(|part| normalize_part(part, assistant, media)).collect(),
     }
 }
 
 /// A tool result is either plain text or, when it carries media, the ordered
 /// `input_*` items the Responses wire accepts inside `output`.
-fn tool_output(content: &Content) -> Value {
-    let items = normalize_content(content, false);
-    let has_media = items.iter().any(|item| matches!(item.get("type").and_then(Value::as_str), Some("input_image" | "input_file")));
+fn tool_output(content: &Content, media: MediaRoute) -> Value {
+    let items = normalize_content(content, false, &media.in_tool_result());
+    let has_media = items.iter().any(|item| matches!(item.get("type").and_then(Value::as_str), Some("input_image" | "input_file" | "input_audio")));
     if has_media { Value::Array(items) } else { Value::String(content_text(content)) }
 }
 
@@ -321,7 +325,7 @@ impl Lowering<'_> {
     }
 
     fn push_tool_result(&mut self, message: &Message, call_id: &str) {
-        let output = tool_output(&message.content);
+        let output = tool_output(&message.content, self.opts.media);
         if self.custom_calls.contains(call_id) {
             self.out.push(json!({
                 "type": "custom_tool_call_output",
@@ -565,7 +569,8 @@ pub fn lower_from(messages: &[Message], opts: &LowerOptions, extras: &LowerExtra
             Role::System => {
                 if opts.system_in_input {
                     lowering.flush_media();
-                    lowering.out.push(wire_message(opts.codex_parity, "system", normalize_content(&message.content, false), None));
+                    let content = normalize_content(&message.content, false, &MediaRoute::default());
+                    lowering.out.push(wire_message(opts.codex_parity, "system", content, None));
                 }
                 continue;
             }
@@ -593,7 +598,8 @@ pub fn lower_from(messages: &[Message], opts: &LowerOptions, extras: &LowerExtra
         if let Some(carried) = extras.reasoning_by_index.get(&index) {
             lowering.out.extend(carried.iter().cloned());
         }
-        let content = normalize_content(&message.content, assistant);
+        let media = if assistant { MediaRoute::default() } else { opts.media };
+        let content = normalize_content(&message.content, assistant, &media);
         if assistant && !message.tool_calls.is_empty() {
             let has_content = match &message.content {
                 Content::Text(text) => !text.is_empty(),
