@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.9 - 2026-12-24
+
 Esta versão permite fazer login em sites dentro do aplicativo enquanto um agente trabalha, mantém os chats e painéis estáveis enquanto o conteúdo chega e abre páginas grandes no celular em cerca de um segundo.
 
 ### Novos recursos

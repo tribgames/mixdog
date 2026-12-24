@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.9 - 2026-12-24
+
 Cette version vous permet de vous connecter aux sites web dans l’application pendant qu’un agent travaille, garde les discussions et les panneaux stables à l’arrivée du contenu et ouvre les grandes pages sur téléphone en une seconde environ.
 
 ### Nouvelles fonctionnalités

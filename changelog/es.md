@@ -5,6 +5,8 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+## v1.5.9 - 2026-12-24
+
 Esta versión te permite iniciar sesión en sitios web dentro de la aplicación mientras trabaja un agente, mantiene estables los chats y paneles a medida que llega el contenido y abre páginas grandes en teléfonos en alrededor de un segundo.
 
 ### Nuevas funciones
