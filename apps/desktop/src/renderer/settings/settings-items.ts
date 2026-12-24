@@ -115,6 +115,7 @@ export type SettingsCategory =
   | 'shortcuts'
   | 'about'
   | 'display'
+  | 'composer'
   | 'work'
   | 'worktrees'
   | 'delegation';
@@ -182,6 +183,13 @@ export const SETTINGS_CATEGORIES = [
     label: 'Display',
     group: 'Basics',
     items: ['link-preview'],
+  },
+  // What shows around the message field, and where. The phone has one choice for it, on Display.
+  {
+    value: 'composer',
+    label: 'Composer',
+    group: 'Basics',
+    items: [],
   },
   // Context owns session lifecycle. The Memory master itself lives once in
   // General; curated memories are managed with their project.
@@ -318,9 +326,9 @@ export const SETTINGS_CATEGORIES = [
   },
 ] as const satisfies ReadonlyArray<SettingsCategoryItem>;
 
-/** Device-local pages a remote surface lists under "This device" (Theme, Display)
+/** Device-local pages a remote surface lists under "This device" (Theme, Display, Composer)
  *  instead of among the connected PC's pages. */
-const DEVICE_PAGES = new Set<SettingsCategory>(['skin', 'display']);
+const DEVICE_PAGES = new Set<SettingsCategory>(['skin', 'display', 'composer']);
 export const DEVICE_SETTINGS_CATEGORIES: ReadonlyArray<SettingsCategoryItem> = SETTINGS_CATEGORIES.filter((category) =>
   DEVICE_PAGES.has(category.value)
 );
@@ -332,7 +340,7 @@ const MOVED_EXTENSION_CATEGORIES = new Set<SettingsCategory>(['git', 'skills', '
 const LOCAL_SETTINGS_CATEGORIES = SETTINGS_CATEGORIES.filter(
   (category) => !MOVED_EXTENSION_CATEGORIES.has(category.value)
 );
-// On a remote surface Theme and Display are device pages (DEVICE_SETTINGS_CATEGORIES), not the PC's.
+// On a remote surface the device pages (DEVICE_SETTINGS_CATEGORIES) are not the PC's.
 const REMOTE_OPEN_SETTINGS_CATEGORIES = LOCAL_SETTINGS_CATEGORIES.filter(
   (category) => !DEVICE_PAGES.has(category.value)
 );

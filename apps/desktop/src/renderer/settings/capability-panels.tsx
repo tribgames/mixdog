@@ -13,6 +13,7 @@ import { updaterBusyNotice } from '../use-desktop-updater';
 import { AboutPanel } from './about-panel';
 import { AuthPanel } from './auth-panel';
 import { BuiltInFeaturesPanel } from './built-in-features-panel';
+import { ComposerStudioPanel } from './composer-studio';
 import { ConnectionPanel } from './connection-panel';
 import { DeveloperPanel } from './developer-panel';
 import { writeDesktopStatus } from './desktop-status-cache';
@@ -74,6 +75,7 @@ export function CategoryPanel({ category, context }: { category: CapabilityCateg
   if (category === 'developer') return <DeveloperPanel {...context} />;
   if (category === 'about') return <AboutPanel active={context.active} />;
   if (category === 'display') return <DisplayPanel {...context} />;
+  if (category === 'composer') return <ComposerStudioPanel {...context} />;
   if (category === 'skin') return <SkinPanel {...context} />;
   if (category === 'bots') return <BotsPanel {...context} />;
   if (category === 'work') return <WorkPanel {...context} />;

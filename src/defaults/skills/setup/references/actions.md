@@ -473,8 +473,10 @@ markers are read with `status desktop`.
   Also `timeFormat` (system|12h|24h), `sidePanelPosition` (right|bottom|auto),
   `uiSize` (px, 12–21, step 0.5, default 14), `codeSize` (10–20), `codeLigatures`
   (bool) and `chatTextSize` (small|default|large|extra-large). Also
-  `composerStyle` (simple|basic|detail; the UI label "Normal" is `basic`) and
-  `questionAnswerConfirm` (bool: a single-choice pick waits for Send/Next).
+  `composerStyle` (simple|basic|detail|two; the UI labels "Normal" and "Two rows"
+  are `basic` and `two`; it starts the composer's layout over, and a layout the
+  user arranged reads as `custom`) and `questionAnswerConfirm` (bool: a
+  single-choice pick waits for Send/Next).
   The UI label "Light" is `theme: "white"`.
   Importing, exporting or removing a theme file and choosing a skin picture
   or its plate/accent/photo stay in the UI.

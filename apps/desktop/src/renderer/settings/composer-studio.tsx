@@ -1,0 +1,368 @@
+// Settings → Composer: what shows around the message field, arranged in a preview of it. Every change applies at once.
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import {
+  applyPreset,
+  type ComposerLayout,
+  getComposerLayout,
+  moveItem,
+  placeOf,
+  PRESET_IDS,
+  type PresetId,
+  presetOf,
+  separatorKind,
+  setComposerLayout,
+  spareSeparator,
+  subscribeComposerLayout,
+} from '../composer-layout';
+import { routeLabelParts } from '../composer-route-label';
+import { resolveContextDisplayUsage } from '../context-usage';
+import { t } from '../i18n';
+import { useDraftRouteChoices } from '../model-controls';
+import { record } from '../record-utils';
+import { useProviderUsage, useProviderUsages } from '../use-provider-usage';
+import { useStableCallback } from '../use-stable-callback';
+import { Group, ToggleRow } from './capability-controls';
+import type { PanelContext } from './capability-data';
+import { useElementDrag, useGlide, useRankDrag } from './composer-studio-drag';
+import {
+  elementName,
+  elementNote,
+  isDrawn,
+  isUsage,
+  PICKERS,
+  PIECE,
+  Piece,
+  type StudioData,
+  type StudioScene,
+  TrayFace,
+} from './composer-studio-elements';
+import { StudioFaces } from './composer-studio-faces';
+import { StudioHiding } from './composer-studio-hiding';
+import { firstEnd, stepAcross, stepWithin } from './composer-studio-moves';
+import { StudioPreview, useStageSize, useZoneFits } from './composer-studio-preview';
+import { portaledMenuOpen } from './dialog-modality';
+import './composer-studio.css';
+
+const TRAY: readonly string[] = [
+  'goal',
+  'agents',
+  'shells',
+  'outputs',
+  'time',
+  'others',
+  'project',
+  'route',
+  'model',
+  'branch',
+  'files',
+  'git',
+  'pull',
+  'context',
+  'tokens',
+  'speed',
+  'cache',
+];
+const OPENERS: readonly string[] = ['open:terminal', 'open:browser', 'open:files', 'open:visualize'];
+
+/** Shown until a conversation has filled some. */
+const SAMPLE_CONTEXT: StudioData['context'] = { percent: 42, used: 84_000, limit: 200_000 };
+
+/** The page tells the workflow and the mode; it does not change them. */
+const readOnly = () => undefined;
+
+const MOVES: Record<string, (layout: ComposerLayout, id: string, isShown: (id: string) => boolean) => ComposerLayout> =
+  {
+    ArrowLeft: (layout, id, isShown) => stepWithin(layout, id, -1, isShown),
+    ArrowRight: (layout, id, isShown) => stepWithin(layout, id, 1, isShown),
+    ArrowUp: (layout, id) => stepAcross(layout, id, -1),
+    ArrowDown: (layout, id) => stepAcross(layout, id, 1),
+  };
+
+/** Its button in the preview, or its chip in the tray; one line or dot out of use stands in for another. */
+function focusOf(id: string): string {
+  const kind = separatorKind(id);
+  const chip = kind ? `button[data-studio-id^="${kind}:"]` : `button[data-studio-id="${id}"]`;
+  return `[data-studio-id="${id}"] > .composer-studio-face, ${chip}`;
+}
+
+/** Settings keeps its page mounted while it is closed, yet opens afresh: closed, there is nothing here to keep. */
+export function ComposerStudioPanel({ snapshot, active = true }: PanelContext) {
+  return active ? <ComposerStudio snapshot={snapshot} /> : null;
+}
+
+function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
+  const layout = useSyncExternalStore(subscribeComposerLayout, getComposerLayout);
+  const [saved, setSaved] = useState(true);
+  const [scene, setScene] = useState<StudioScene>('conversation');
+  const [width, setWidth] = useState<number | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [provider, setProvider] = useState<string | null>(null);
+  const [focus, setFocus] = useState<{ on: string } | null>(null);
+  const board = useRef<HTMLDivElement>(null);
+  const stand = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
+  const { zoom, full } = useStageSize(stage);
+  const mark = useGlide(board, zoom);
+
+  const route = record(snapshot);
+  const inUse = {
+    provider: String(route.sessionProvider ?? route.provider ?? ''),
+    model: String(route.sessionModel ?? route.model ?? ''),
+    account: String(route.accountPin || ''),
+  };
+  const usages = useProviderUsages(inUse);
+  const own = useProviderUsage(null, inUse);
+  const { percent, used, limit } = resolveContextDisplayUsage(route);
+  const talking = scene === 'conversation';
+  const choices = useDraftRouteChoices({
+    workflow: talking && route.workflow ? record(route.workflow) : null,
+    mode: (talking && snapshot?.orchestrationMode) || null,
+    disabled: true,
+    onWorkflow: readOnly,
+    onMode: readOnly,
+  });
+  const data: StudioData = {
+    usages,
+    own: usages.find((usage) => usage.subscription === provider) ?? own ?? usages[0] ?? null,
+    context: percent === null ? SAMPLE_CONTEXT : { percent, used, limit },
+    route: routeLabelParts(choices),
+  };
+
+  const save = (next: ComposerLayout, on?: string) => {
+    mark();
+    setSaved(setComposerLayout(next));
+    if (on) setFocus({ on });
+  };
+  useLayoutEffect(() => {
+    if (focus) board.current?.querySelector<HTMLElement>(focus.on)?.focus({ preventScroll: true });
+  }, [focus]);
+  const pick = (id: string | null) => {
+    mark();
+    setPicked(id);
+    setProvider(null);
+  };
+  const dropped = (next: ComposerLayout, id: string) => {
+    save(next, focusOf(id));
+    pick(isUsage(id) && !placeOf(layout, id) && placeOf(next, id) ? id : null);
+  };
+  const isListed = (id: string) => isDrawn(id, 'conversation', data);
+  const elements = useElementDrag({ root: board, stand, layout, mark, onDrop: dropped });
+  const ranks = useRankDrag({ root: board, stand, layout, isListed, mark, onDrop: (next) => save(next) });
+  const shown = elements.held?.layout ?? ranks.held?.layout ?? layout;
+  const held = elements.held?.id ?? null;
+  const open = picked !== null && held === null && placeOf(layout, picked) !== null ? picked : null;
+  const keep = [held, open, ...(scene === 'new-task' ? PICKERS : [])].filter((id) => id !== null);
+  const fits = useZoneFits(dock, shown, zoom, keep, open);
+  const isShown = (id: string) =>
+    isDrawn(id, scene, data) && !Object.values(fits).some(({ hidden }) => hidden.includes(id));
+  const close = () => {
+    pick(null);
+    if (open) setFocus({ on: focusOf(open) });
+  };
+
+  const keyDown = (event: ReactKeyboardEvent<HTMLElement>, id: string) => {
+    let next = layout;
+    if (event.altKey && MOVES[event.key]) next = MOVES[event.key](layout, id, isShown);
+    else if (event.key === 'Delete' || event.key === 'Backspace') next = moveItem(layout, id, null);
+    else return;
+    event.preventDefault();
+    if (next !== layout) save(next, focusOf(id));
+  };
+  const add = (id: string) => {
+    const target = firstEnd(layout, id);
+    if (target) dropped(moveItem(layout, id, target), id);
+  };
+  const isDressed = (id: string) => id === 'context' || isUsage(id);
+
+  /** A press anywhere but on the settings that are open, or on their element, closes them. */
+  const closeOutside = (event: ReactPointerEvent<HTMLElement>) => {
+    const target = event.target as Element;
+    if (!open || !event.currentTarget.contains(target)) return;
+    if (!target.closest(`.composer-studio-faces, [data-studio-id="${open}"] > .composer-studio-face`)) pick(null);
+  };
+  const onEscape = useStableCallback((event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    if (portaledMenuOpen(board.current) || board.current?.querySelector('[data-reordering-list]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  });
+  useEffect(() => {
+    if (!open) return undefined;
+    // Window capture runs ahead of Settings' own Escape, which would close the page.
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [open, onEscape]);
+
+  const spares: string[] = [spareSeparator(shown, 'line'), spareSeparator(shown, 'dot')];
+  if (held && separatorKind(held) && !spares.includes(held)) spares.push(held);
+  const usageIds = usages.length ? ['usage', ...usages.map((usage) => `usage:${usage.subscription}`)] : [];
+  const tray = [TRAY, [...usageIds, 'cost'], [...OPENERS, ...spares]].map((ids) =>
+    ids.filter((id) => !placeOf(shown, id))
+  );
+  const chip = (id: string) => (
+    <button
+      key={id}
+      type="button"
+      {...PIECE}
+      data-studio-id={id}
+      data-separator={separatorKind(id) ? '' : undefined}
+      data-held={held === id || undefined}
+      data-tooltip={elementNote(id, data)}
+      data-drag-handle="grip touch"
+      aria-label={elementName(id, data)}
+      aria-keyshortcuts="Alt+ArrowUp"
+      onPointerDown={(event) => elements.begin(event, id)}
+      onClickCapture={elements.clickCapture}
+      onClick={() => add(id)}
+      onKeyDown={(event) => keyDown(event, id)}
+    >
+      <Piece>
+        <TrayFace id={id} layout={shown} data={data} />
+      </Piece>
+    </button>
+  );
+  let controls = (
+    <div className="composer-studio-tray">
+      {tray.map((ids, row) =>
+        ids.length ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the three rows never change places
+          <div key={row} className="composer-studio-chips">
+            {ids.map(chip)}
+          </div>
+        ) : null
+      )}
+    </div>
+  );
+  if (open)
+    controls = (
+      <StudioFaces
+        key={open}
+        id={open}
+        layout={layout}
+        data={data}
+        onProvider={(subscription) => {
+          mark();
+          setProvider(subscription);
+        }}
+        onChange={save}
+        onBack={close}
+      />
+    );
+  else if (width !== null)
+    controls = (
+      <StudioHiding
+        layout={shown}
+        data={data}
+        held={ranks.held?.id ?? null}
+        isListed={isListed}
+        isShown={isShown}
+        begin={ranks.begin}
+        clickCapture={ranks.clickCapture}
+        onChange={save}
+      />
+    );
+
+  return (
+    <div
+      className="composer-studio"
+      style={{ '--studio-zoom': zoom, '--studio-width': `${Math.min(width ?? full, full)}px` } as CSSProperties}
+      onPointerDownCapture={closeOutside}
+    >
+      <Group>
+        <div
+          ref={board}
+          className="composer-studio-board"
+          data-lifting={held !== null || undefined}
+          data-over={elements.held?.over ?? undefined}
+        >
+          <StudioPreview
+            stage={stage}
+            dock={dock}
+            layout={shown}
+            fits={fits}
+            data={data}
+            scene={scene}
+            onScene={(next) => {
+              mark();
+              setScene(next);
+            }}
+            held={held}
+            picked={open}
+            zoom={zoom}
+            full={full}
+            width={width}
+            onWidth={setWidth}
+            begin={elements.begin}
+            clickCapture={elements.clickCapture}
+            press={(id) => isDressed(id) && pick(open === id ? null : id)}
+            remove={(id) => save(moveItem(layout, id, null), focusOf(id))}
+            keyDown={keyDown}
+          />
+          {controls}
+          {!saved && (
+            <p className="settings-error" role="alert">
+              {t('The setting could not be saved.')}
+            </p>
+          )}
+        </div>
+      </Group>
+      <Group>
+        <div className="mixdog-settings__row composer-studio-looks">
+          <span className="mixdog-settings__row-title">{t('Basic look')}</span>
+          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the row; only the group role is wanted */}
+          <div role="group" aria-label={t('Basic look')}>
+            {PRESET_IDS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={presetOf(layout) === preset}
+                onClick={() => save(applyPreset(layout, preset))}
+              >
+                <LookThumb preset={preset} />
+                {LOOKS[preset].name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <ToggleRow
+          title={t('Hide the island while the side panel is open')}
+          checked={layout.hideIslandBesidePanel}
+          onChange={(hideIslandBesidePanel) => save({ ...layout, hideIslandBesidePanel })}
+        />
+      </Group>
+      <div ref={stand} className="composer-studio-stand" aria-hidden="true" inert />
+    </div>
+  );
+}
+
+const LOOKS: Record<PresetId, { name: string; below: readonly number[] }> = {
+  simple: { name: t('Simple'), below: [0, 16] },
+  basic: { name: t('Normal'), below: [34, 16] },
+  detail: { name: t('Detailed'), below: [34, 9, 16] },
+  two: { name: t('Two rows'), below: [34, 9] },
+};
+
+function LookThumb({ preset }: { preset: PresetId }) {
+  return (
+    <span className="composer-studio-thumb" data-look={preset} aria-hidden="true">
+      <i style={{ width: 48 }} />
+      <i data-bar="" />
+      <span>
+        {LOOKS[preset].below.map((width) => (
+          <i key={width} style={{ width }} />
+        ))}
+      </span>
+    </span>
+  );
+}

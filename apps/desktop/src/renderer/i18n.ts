@@ -163,6 +163,9 @@ i18next.addResourceBundle('en', 'translation', {
   'Checks: Passed': 'passed',
   'Checks: Failed': 'failed',
   'Checks: Running': 'running',
+  'Zone: Island': 'Island',
+  'Zone: Composer': 'Composer',
+  'Zone: Below': 'Below',
   'Session send: Sent to {{name}}': 'Sent to {{name}}',
   'Turn changes: {{count}} files changed_other': '{{count}} files changed',
   // The undo of a message row and of a turn's changes card: one verb, apart from the editor's generic Undo.
