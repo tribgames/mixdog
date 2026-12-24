@@ -163,13 +163,9 @@ fn fresh_snapshot_path(dir: &Path, shell_path: &str) -> PathBuf {
         "sh"
     };
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let suffix = {
-        use sha2::Digest;
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let digest = sha2::Sha256::digest(format!("{stamp}:{}:{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
-        digest.iter().take(3).map(|b| format!("{b:02x}")).collect::<String>()
-    };
-    dir.join(format!("snapshot-{tag}-{stamp}-{suffix}.sh"))
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("snapshot-{tag}-{stamp}-{:x}-{sequence:x}.sh", std::process::id()))
 }
 
 /// Where a snapshot is requested from.
