@@ -190,6 +190,8 @@ export function sessionNoticeText(notice: SessionNotice): string | null {
         date: params.date || '',
       });
     case 'provider-images-not-sent': {
+      // A param not known here says more (earlier messages, another kind of file), and so does the notice's own text.
+      if (Object.keys(params).some((name) => name !== 'count' && name !== 'model')) return null;
       const count = params.count || '1';
       const model = params.model || '';
       return count === '1'

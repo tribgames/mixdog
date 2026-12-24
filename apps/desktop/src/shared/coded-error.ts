@@ -7,6 +7,7 @@
 import { appendCodedTrailer, carriedErrorDetails, readCodedTrailer } from './error-trailer';
 import { fileErrorCode } from './file-error-codes';
 import { MCP_CODES, mcpErrorCode } from './mcp-error-codes';
+import { MEDIA_CODES, mediaErrorCode } from './media-error-codes';
 import { MEMORY_RUNTIME_CODES, memoryErrorCode } from './memory-error-codes';
 import { remoteErrorCode } from './remote-error-codes';
 import { ROOM_CODE_PARAMS, ROOM_CODES, roomErrorCode } from './room-error-codes';
@@ -18,13 +19,14 @@ import {
 } from './schedule-error-codes';
 import { VOICE_CODES, voiceErrorCode } from './voice-error-codes';
 
-/** The codes a page translates, so the only ones whose message carries a trailer. */
+/** The codes a page decides on, so the only ones whose message carries a trailer. */
 const TRAILER_CODES: ReadonlySet<string> = new Set([
   ...ROOM_CODES,
   ...SCHEDULE_CODES,
   ...MEMORY_RUNTIME_CODES,
   ...VOICE_CODES,
   ...MCP_CODES,
+  ...MEDIA_CODES,
 ]);
 
 /** The display params each code declares public; only these codes forward
@@ -51,7 +53,8 @@ export function codedErrorParams(code: unknown, value: unknown): CodedErrorParam
   return Object.keys(params).length ? params : undefined;
 }
 
-/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice or MCP), or undefined. */
+/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice, MCP or media), or
+ *  undefined. */
 export function codedErrorCode(error: unknown): string | undefined {
   return (
     fileErrorCode(error) ??
@@ -60,7 +63,8 @@ export function codedErrorCode(error: unknown): string | undefined {
     scheduleErrorCode(error) ??
     memoryErrorCode(error) ??
     voiceErrorCode(error) ??
-    mcpErrorCode(error)
+    mcpErrorCode(error) ??
+    mediaErrorCode(error)
   );
 }
 

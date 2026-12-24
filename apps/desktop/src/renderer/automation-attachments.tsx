@@ -7,9 +7,14 @@ import {
   officeMimeForName,
   SUPPORTED_IMAGE_TYPES,
 } from './composer-attachments';
-import { ATTACHMENT_ACCEPT, MAX_IMAGE_FILE_BYTES, MAX_OFFICE_FILE_BYTES, MAX_PDF_FILE_BYTES } from './composer-support';
+import {
+  DOCUMENT_ATTACHMENT_ACCEPT,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_OFFICE_FILE_BYTES,
+  MAX_PDF_FILE_BYTES,
+} from './composer-support';
 import { fileLooksLikeText } from './file-content';
-import { canonicalPromptFileMimeType, MAX_PROMPT_FILE_BASE64_TOTAL, PDF_MIME_TYPE } from '../shared/prompt-limits';
+import { canonicalDocumentMimeType, MAX_PROMPT_FILE_BASE64_TOTAL, PDF_MIME_TYPE } from '../shared/prompt-limits';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
 
@@ -107,7 +112,7 @@ export async function readAutomationFiles(
     if (file.size === 0) return { attachments: next, error: t('{{name}}: the file is empty.', { name }) };
     const mimeKind = (file.type || '').split(';', 1)[0].trim().toLowerCase();
     const isPdf = mimeKind === PDF_MIME_TYPE || /\.pdf$/i.test(name);
-    const officeMime = officeMimeForName(name) || canonicalPromptFileMimeType(mimeKind);
+    const officeMime = officeMimeForName(name) || canonicalDocumentMimeType(mimeKind);
     const extensionImage = IMAGE_MIME_BY_EXTENSION[fileExtension(name)];
     const imageType =
       extensionImage && (!mimeKind || mimeKind === 'application/octet-stream') ? extensionImage : mimeKind;
@@ -179,7 +184,7 @@ export function AutomationAttachButton({
         hidden
         aria-hidden="true"
         tabIndex={-1}
-        accept={ATTACHMENT_ACCEPT}
+        accept={DOCUMENT_ATTACHMENT_ACCEPT}
         onChange={(event) => {
           const files = event.currentTarget.files;
           event.currentTarget.value = '';

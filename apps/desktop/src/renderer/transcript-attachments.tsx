@@ -6,6 +6,7 @@ import {
   persistentImagePreviews,
   previewKey,
 } from './image-preview-store';
+import { mediaFormat } from '../shared/media-formats';
 import { AttachmentCard, composerCardMeta } from './attachment-card';
 import {
   extractFileMarkers,
@@ -748,7 +749,7 @@ export function SentAttachments({
         if (stored.kind === 'text-file' && stored.text !== undefined) {
           content = stored.text;
           meta = composerCardMeta({ kind: 'text', data: stored.text });
-        } else if ((stored.kind === 'pdf' || stored.kind === 'office') && stored.dataUrl) {
+        } else if ((stored.kind === 'pdf' || stored.kind === 'office' || stored.kind === 'media') && stored.dataUrl) {
           content = stored.dataUrl.split(',')[1] || '';
           meta = composerCardMeta({ kind: stored.kind, data: content });
         }
@@ -795,9 +796,10 @@ export function ReturnedAttachments({ records }: { records: TranscriptItem['atta
             />
           );
         }
-        let kind: 'text-file' | 'pdf' | 'office' = 'office';
+        let kind: 'text-file' | 'pdf' | 'office' | 'media' = 'office';
         if (record.kind === 'text') kind = 'text-file';
         else if (record.mimeType === 'application/pdf') kind = 'pdf';
+        else if (mediaFormat(String(record.mimeType || ''))) kind = 'media';
         const source = { kind, name: record.name, stored: storedAttachmentRef(session, record.id) } as const;
         return (
           <AttachmentCard

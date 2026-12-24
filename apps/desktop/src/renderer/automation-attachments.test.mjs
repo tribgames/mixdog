@@ -42,6 +42,19 @@ test('Office files are stored as kind office with the inferred OOXML MIME type',
   ]);
 });
 
+test('a schedule takes no audio or video', async () => {
+  for (const file of [
+    new File([new Uint8Array([0, 0, 0, 24])], 'clip.mp4', { type: 'video/mp4' }),
+    new File([new Uint8Array([0, 1, 2, 3])], 'memo.mp3', { type: 'audio/mpeg' }),
+  ]) {
+    const { attachments, error } = await readAutomationFiles([file], []);
+    assert.deepEqual(attachments, []);
+    assert.match(error, /is not a supported attachment/);
+  }
+  const { DOCUMENT_ATTACHMENT_ACCEPT } = await import('./composer-support.tsx');
+  assert.doesNotMatch(DOCUMENT_ATTACHMENT_ACCEPT, /audio|video|mp4/);
+});
+
 test('legacy Office files are stored as kind office with their legacy MIME types', async () => {
   const files = [
     new File(['x'], 'a.doc', { type: '' }),

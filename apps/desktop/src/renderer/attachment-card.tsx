@@ -1,5 +1,6 @@
-import { X } from 'lucide-react';
+import { Music, Video, X } from 'lucide-react';
 import { useEffect, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { mediaFormatOfName } from '../shared/media-formats';
 import { textLineCount, type ComposerAttachment } from './composer-support';
 import {
   ContentMinimap,
@@ -18,7 +19,7 @@ import { MxIcon } from './MxIcon';
 import { sha256Hex } from './sha256';
 import { byteSize } from './text-format';
 
-type AttachmentCardKind = 'image' | 'pasted' | 'text' | 'pdf' | 'office';
+type AttachmentCardKind = 'image' | 'pasted' | 'text' | 'pdf' | 'office' | 'media';
 
 /** Tone, type word and prose/code reading of a non-image card; `code` is that reading when `text` is only a part. */
 function attachmentCardType(
@@ -112,6 +113,14 @@ function PdfFirstPage({
   }, [data, contentId, contentDigest]);
   if (page.data === data && page.src) return <PdfPage src={page.src} />;
   return shown ? <PdfPage src={shown} /> : <DocSheet tone={tone} />;
+}
+
+/** A sound or video file's icon in the thumbnail's place; the drawn sheet when its name does not say which it is. */
+function MediaIcon({ name, tone }: { name: string; tone: FileTone }) {
+  const media = mediaFormatOfName(name)?.kind;
+  if (!media) return <DocSheet tone={tone} />;
+  const Icon = media === 'audio' ? Music : Video;
+  return <Icon size={28} strokeWidth={1.5} color="var(--mx-icon-muted)" aria-hidden="true" />;
 }
 
 /** Card kind of a composer or automation attachment. */
@@ -233,6 +242,7 @@ export function AttachmentCard({
         />
       );
     else if (kind === 'pdf' && pageUrl) thumbnail = <PdfPage src={pageUrl} />;
+    else if (kind === 'media') thumbnail = <MediaIcon name={name} tone={type.tone} />;
     if (!tooltip && meta) hover = pasted ? label : `${name} · ${meta}`;
     const parts = (
       <>

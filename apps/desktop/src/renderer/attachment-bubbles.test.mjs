@@ -52,6 +52,15 @@ const office = (id, name = 'plan.docx') => ({
   token: `[File #${id}: ${name}]`,
   chipOnly: true,
 });
+const media = (id, name, mimeType) => ({
+  id,
+  name,
+  kind: 'media',
+  mimeType,
+  data: DOCX,
+  token: `[File #${id}: ${name}]`,
+  chipOnly: true,
+});
 const textFile = (id, name = 'main.ts') => ({
   id,
   name,
@@ -71,8 +80,8 @@ const pastedText = (id) => ({
   chipOnly: true,
 });
 
-// What the composer sends for each kind. Video, audio and other files it
-// cannot inline, and folders, go in as their path (words the user can edit);
+// What the composer sends for each kind. Files it cannot attach, and folders,
+// go in as their path (words the user can edit);
 // a voice recording is dictated into the draft as text.
 const CASES = [
   { kind: 'pasted image', draft: '', attachments: [image(1)], cards: ['image'], text: '' },
@@ -88,7 +97,9 @@ const CASES = [
   { kind: 'office document', draft: '', attachments: [office(1)], cards: ['office'], text: '' },
   { kind: 'text / code file', draft: '', attachments: [textFile(1)], cards: ['text'], text: '' },
   { kind: 'pasted text', draft: '', attachments: [pastedText(1)], cards: ['pasted'], text: '' },
-  { kind: 'video (path)', draft: 'C:\\clips\\demo.mp4', attachments: [], cards: [], text: 'C:\\clips\\demo.mp4' },
+  { kind: 'audio', draft: '', attachments: [media(1, 'memo.mp3', 'audio/mpeg')], cards: ['media'], text: '' },
+  { kind: 'video', draft: '', attachments: [media(1, 'demo.mp4', 'video/mp4')], cards: ['media'], text: '' },
+  { kind: 'large video (path)', draft: 'C:\\clips\\demo.mp4', attachments: [], cards: [], text: 'C:\\clips\\demo.mp4' },
   {
     kind: 'mixed attachments',
     draft: '',
@@ -146,6 +157,17 @@ const visibleText = (html) =>
     .replace(/<svg[\s\S]*?<\/svg>/g, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&');
+
+test('a sound or video chip is the file chip with its own icon', () => {
+  const card = (attachment) => {
+    const { settled } = rowsOf({ kind: attachment.name, draft: '', attachments: [attachment] });
+    return renderToStaticMarkup(React.createElement(TranscriptRow, { item: settled[0] }));
+  };
+  assert.match(card(media(1, 'memo.opus', 'audio/ogg')), /attachment-card-shot"><svg[^>]*lucide-music/);
+  const video = card(media(1, 'demo.mkv', 'video/x-matroska'));
+  assert.match(video, /attachment-card-shot"><svg[^>]*lucide-video/);
+  assert.match(video, /attachment-card-name">demo\.mkv<.*file-type-word file-tone-file">MKV</);
+});
 
 test('each image part names its pasted entry by id, in the order sent, whatever order the ids are in', async () => {
   const { promptRestoreRecord } = await import('./steer-actions.ts');

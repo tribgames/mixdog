@@ -9,8 +9,10 @@ import {
   type SetStateAction,
 } from 'react';
 import type { RecordValue } from './desktop-types';
+import { mediaFormatOfName } from '../shared/media-formats';
 import { absolutePathsForDragPayload, localFilesFromPaths } from './file-drag';
 import {
+  assertAttachable,
   attachmentFromFile,
   attachmentPolicy,
   attachmentPolicyError,
@@ -21,6 +23,7 @@ import {
   notifyPendingAttachmentRemoved,
   OversizedComposerFileError,
   RejectedComposerFileError,
+  UnreadableComposerFileError,
   UnsupportedComposerFileError,
 } from './composer-attachments';
 import { t } from './i18n';
@@ -140,23 +143,42 @@ export function withPageCount(chip: ComposerAttachment, pages: number): Composer
 const withLine = (current: string, line: string) => [current, line].filter(Boolean).join('\n');
 
 /** The combined inline size limit each kind counts toward. */
-const INLINE_BUDGET_OF = { image: 'image', pdf: 'file', office: 'file', text: 'text' } as const satisfies Record<
-  ComposerAttachment['kind'],
-  string
->;
+const INLINE_BUDGET_OF = {
+  image: 'image',
+  pdf: 'file',
+  office: 'file',
+  media: 'file',
+  text: 'text',
+} as const satisfies Record<ComposerAttachment['kind'], string>;
 const INLINE_BUDGET_LIMIT = {
   image: MAX_INLINE_IMAGE_BASE64_TOTAL,
   file: MAX_INLINE_FILE_BASE64_TOTAL,
   text: MAX_INLINE_TEXT_TOTAL,
 };
 
+/** The composer already holds as many attachments as a message takes. */
+class ComposerFileCountError extends Error {}
+
+function overCountLine(names: string[], asPaths: boolean): string {
+  const values = { count: MAX_COMPOSER_ATTACHMENTS, names: names.join(', ') };
+  return asPaths
+    ? t('Attach up to {{count}} items at a time. Added as paths instead: {{names}}.', values)
+    : t('Attach up to {{count}} items at a time. Not attached: {{names}}.', values);
+}
+
+// Not a failure: the read tool opens these types from disk, whatever their size.
+const tooLargeLine = (name: string) =>
+  t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name });
+
+const fileLabel = (file: File) => file.name || 'Pasted file';
+
 /** Turns picked, pasted or dropped files into chips; files run concurrently
  *  and each chip appears as soon as its own file is ready while keeping the
- *  order the user gave them. In an SSH window each file attaches as soon as its
- *  own upload commits. A file that cannot be attached falls back to inserting
- *  its path, and one the composer left behind (`abandoned`) is reported as
- *  dropped. `signal` aborts when the composer is reset: a server upload stops
- *  there. */
+ *  order the user gave them. In an SSH window a file is checked before it is
+ *  uploaded, and attaches as soon as its own upload commits. A file that cannot
+ *  be attached says why and, when that is not its contents, goes by its path;
+ *  one the composer left behind (`abandoned`) is reported as dropped. `signal`
+ *  aborts when the composer is reset: a server upload stops there. */
 async function ingestComposerFiles(
   ctx: IngestContext,
   files: File[],
@@ -173,6 +195,8 @@ async function ingestComposerFiles(
   ctx.setAttachmentInfo('');
   const fallbackPathsByIndex: (string | undefined)[] = new Array(files.length);
   const droppedByIndex: (File | undefined)[] = new Array(files.length);
+  const overCountByIndex: ('path' | 'left out' | undefined)[] = new Array(files.length);
+  let unsupportedType = false;
   const serverWindow = isSshConnectionWindow();
   const appendError = (message: string) => setAttachmentError((current) => withLine(current, message));
   const appendRefusal = ctx.refuseAttachment;
@@ -189,9 +213,9 @@ async function ingestComposerFiles(
     pendingBudgets[index] = null;
     wakeSlotWaiters();
   };
-  const mustWaitForEarlier = (index: number, attachment: ComposerAttachment): boolean => {
+  const mustWaitForEarlier = (index: number, attachment?: ComposerAttachment): boolean => {
     const current = attachmentsRef.current;
-    const bucket = INLINE_BUDGET_OF[attachment.kind];
+    const bucket = attachment && INLINE_BUDGET_OF[attachment.kind];
     let earlierPendingSlots = 0;
     let earlierInBucket = 0;
     for (let i = 0; i < index; i++) {
@@ -207,7 +231,7 @@ async function ingestComposerFiles(
     ) {
       return true;
     }
-    if (earlierInBucket === 0) return false;
+    if (!attachment || !bucket || earlierInBucket === 0) return false;
     const used = current.reduce(
       (sum, item) => sum + (INLINE_BUDGET_OF[item.kind] === bucket ? attachmentDataLength(item) : 0),
       0
@@ -218,8 +242,8 @@ async function ingestComposerFiles(
   // Reserve slots and combined size budgets in the user's order: a file
   // attaches immediately whenever enough room remains for every earlier pending
   // file too; otherwise it waits until earlier files settle so a fast later
-  // file cannot push an earlier one over any limit.
-  const waitForBudget = async (index: number, attachment: ComposerAttachment): Promise<void> => {
+  // file cannot push an earlier one over any limit. Without `attachment` only the slots count.
+  const waitForBudget = async (index: number, attachment?: ComposerAttachment): Promise<void> => {
     while (!abandoned() && mustWaitForEarlier(index, attachment)) {
       await new Promise<void>((resolve) => {
         const wake = () => {
@@ -232,19 +256,47 @@ async function ingestComposerFiles(
   };
   signal.addEventListener('abort', wakeSlotWaiters, { once: true });
 
-  const attachOne = async (index: number, file: File, serverPath?: string): Promise<void> => {
-    if (abandoned()) {
-      droppedByIndex[index] = file;
-      settleSlot(index, 'failed');
+  /** Says why a file did not become a chip, and keeps its `path` when that can stand in for it. */
+  const leaveOut = (index: number, file: File, reason: unknown, path = ''): void => {
+    if (reason instanceof RejectedComposerFileError) {
+      appendRefusal(reason.message);
       return;
     }
-    let unsupported = false;
-    // The limit an attachable file is over, in words: with a path it goes by that path instead.
-    let oversized = '';
+    const name = fileLabel(file);
+    if (path) fallbackPathsByIndex[index] = path;
+    if (reason instanceof ComposerFileCountError) {
+      overCountByIndex[index] = path ? 'path' : 'left out';
+    } else if (reason instanceof UnsupportedComposerFileError) {
+      unsupportedType = true;
+      appendRefusal(
+        path
+          ? t(
+              "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.",
+              { name }
+            )
+          : t("{{name}}: this file type can't be attached.", { name })
+      );
+    } else if (reason instanceof OversizedComposerFileError) {
+      if (path) ctx.setAttachmentInfo((current) => withLine(current, tooLargeLine(name)));
+      else appendRefusal(reason.message);
+    } else if (reason instanceof UnreadableComposerFileError) {
+      appendRefusal(
+        path ? t('{{name}}: the file could not be read, so its path was added instead.', { name }) : reason.message
+      );
+    } else {
+      appendError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const attachOne = async (index: number, file: File, serverPath?: string): Promise<void> => {
     try {
-      if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
-        throw new Error(`Attach up to ${MAX_COMPOSER_ATTACHMENTS} items at a time.`);
+      // A file no slot may be left for is not read before the earlier ones took theirs.
+      await waitForBudget(index);
+      if (abandoned()) {
+        droppedByIndex[index] = file;
+        return;
       }
+      if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) throw new ComposerFileCountError();
       const inline = await attachmentFromFile(file, {
         id: ids[index],
         cancelled: abandoned,
@@ -272,65 +324,27 @@ async function ingestComposerFiles(
             }
           : inline;
       const policy = attachmentPolicy(attachmentsRef.current, attachment);
-      if (policy.oversized) {
-        if (inline.pendingPageCount) cancelPendingPageCount(inline.pendingPageCount);
-        oversized = policy.error;
-      } else if (insertAttachment(attachment, new Set(ids.slice(index + 1)))) {
+      if (!policy.error && insertAttachment(attachment, new Set(ids.slice(index + 1)))) {
         settleSlot(index, 'attached');
         return;
-      } else if (inline.pendingPageCount) {
-        cancelPendingPageCount(inline.pendingPageCount);
       }
+      if (inline.pendingPageCount) cancelPendingPageCount(inline.pendingPageCount);
+      throw policy.oversized ? new OversizedComposerFileError(policy.error) : new ComposerFileCountError();
     } catch (reason) {
       if (abandoned()) {
         droppedByIndex[index] = file;
         return;
       }
-      if (reason instanceof RejectedComposerFileError) {
-        appendRefusal(reason.message);
-        return;
-      }
-      if (reason instanceof UnsupportedComposerFileError) {
-        unsupported = true;
-      } else if (reason instanceof OversizedComposerFileError) {
-        oversized = reason.message;
-      } else {
-        appendError(reason instanceof Error ? reason.message : String(reason));
-      }
+      // Native selections retain their OS path; materialized internal drops
+      // need the source path carried separately from their in-memory File.
+      leaveOut(
+        index,
+        file,
+        reason,
+        sourcePaths?.get(file) || serverPath || (serverWindow ? '' : window.mixdogDesktop?.folderPathForFile?.(file))
+      );
     } finally {
       settleSlot(index, 'failed');
-    }
-    const name = file.name || 'Pasted file';
-    // Native selections retain their OS path; materialized internal drops
-    // need the source path carried separately from their in-memory File.
-    const path =
-      sourcePaths?.get(file) || serverPath || (serverWindow ? '' : window.mixdogDesktop?.folderPathForFile?.(file));
-    if (path) {
-      fallbackPathsByIndex[index] = path;
-      if (unsupported) {
-        appendRefusal(
-          t(
-            "{{name}}: this file type can't be attached. Its path was added, but the AI can't read this type directly.",
-            {
-              name,
-            }
-          )
-        );
-      } else if (oversized) {
-        // Not a failure: the read tool opens these types from disk, whatever their size.
-        ctx.setAttachmentInfo((current) =>
-          withLine(
-            current,
-            t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name })
-          )
-        );
-      }
-    } else if (unsupported) {
-      appendRefusal(t("{{name}}: this file type can't be attached.", { name }));
-    } else if (oversized) {
-      appendRefusal(oversized);
-    } else {
-      setAttachmentError((current) => `${current} ${name}: local file path is unavailable.`);
     }
   };
 
@@ -338,8 +352,30 @@ async function ingestComposerFiles(
   if (serverWindow) {
     const toUpload: { index: number; file: File }[] = [];
     const indexByFile = new Map<File, number[]>();
+    const refusals = await Promise.all(
+      files.map(async (file) => {
+        if (sourcePaths?.has(file)) return undefined;
+        return assertAttachable(file).catch((reason: unknown) => reason);
+      })
+    );
+    if (abandoned()) {
+      signal.removeEventListener('abort', wakeSlotWaiters);
+      reportDroppedFiles(files);
+      return;
+    }
+    let room = MAX_COMPOSER_ATTACHMENTS - attachmentsRef.current.length;
     files.forEach((file, index) => {
-      if (sourcePaths?.has(file)) {
+      // A file over its size limit takes no slot: it goes by the path it is uploaded to.
+      const oversized = refusals[index] instanceof OversizedComposerFileError;
+      let refusal = oversized ? undefined : refusals[index];
+      if (!refusal && !oversized) {
+        if (room > 0) room -= 1;
+        else if (!sourcePaths?.has(file)) refusal = new ComposerFileCountError();
+      }
+      if (refusal) {
+        leaveOut(index, file, refusal);
+        settleSlot(index, 'failed');
+      } else if (sourcePaths?.has(file)) {
         tasks.push(attachOne(index, file));
       } else {
         toUpload.push({ index, file });
@@ -392,6 +428,13 @@ async function ingestComposerFiles(
   if (dropped.length) {
     reportDroppedFiles(dropped);
     return;
+  }
+  if (unsupportedType) {
+    appendRefusal(t('You can attach images (PNG, JPEG, GIF, WebP), PDFs, Office files, audio, video and text files.'));
+  }
+  for (const outcome of ['path', 'left out'] as const) {
+    const names = files.filter((_file, index) => overCountByIndex[index] === outcome).map(fileLabel);
+    if (names.length) appendRefusal(overCountLine(names, outcome === 'path'));
   }
   const fallbackPaths = fallbackPathsByIndex.filter((path): path is string => Boolean(path));
   ctx.insertAbsolutePaths(fallbackPaths);
@@ -501,7 +544,7 @@ export function useComposerAttachments({
     [setAttachmentError]
   );
   const reportDroppedFiles = useCallback(
-    (files: File[]) => reportDroppedNames(files.map((file) => file.name || 'Pasted file')),
+    (files: File[]) => reportDroppedNames(files.map(fileLabel)),
     [reportDroppedNames]
   );
   const reportDroppedPaths = useCallback(
@@ -808,7 +851,14 @@ export function useComposerAttachments({
           return;
         }
         setAttachmentError('');
-        const loaded = await localFilesFromPaths(window.mixdogDesktop, paths);
+        setAttachmentInfo('');
+        const leftOut = { count: [] as string[], size: [] as string[] };
+        const loaded = await localFilesFromPaths(
+          window.mixdogDesktop,
+          paths,
+          MAX_COMPOSER_ATTACHMENTS,
+          (entry, limit) => leftOut[limit].push(entry.name)
+        );
         if (abandoned()) {
           reportDroppedPaths(paths);
           return;
@@ -822,21 +872,27 @@ export function useComposerAttachments({
         if (loaded.errors.length) {
           setAttachmentError((current) => [...loaded.errors, current].filter(Boolean).join('\n'));
         }
+        if (leftOut.count.length) refuseAttachment(overCountLine(leftOut.count, true));
+        if (leftOut.size.length) {
+          setAttachmentInfo((current) => withLine(current, leftOut.size.map(tooLargeLine).join('\n')));
+        }
       });
     },
-    [ingestTracked, insertAbsolutePaths, reportDroppedPaths, trackPending, setAttachmentError]
+    [ingestTracked, insertAbsolutePaths, refuseAttachment, reportDroppedPaths, trackPending, setAttachmentError]
   );
 
   const attachProjectPaths = useCallback(
     async (projectPath: string, paths: string[]) => {
-      const imagePaths = paths.filter(isSupportedComposerImagePath);
-      insertProjectMentions(paths.filter((path) => !isSupportedComposerImagePath(path)));
-      if (!imagePaths.length) return;
+      // What the read tool cannot show the model from a mention: pictures, sound and video.
+      const attaches = (path: string) => isSupportedComposerImagePath(path) || Boolean(mediaFormatOfName(path));
+      const attached = paths.filter(attaches);
+      insertProjectMentions(paths.filter((path) => !attaches(path)));
+      if (!attached.length) return;
       await attachLocalPaths(
         absolutePathsForDragPayload({
           kind: 'project',
           projectPath,
-          paths: imagePaths,
+          paths: attached,
         })
       );
     },
@@ -947,6 +1003,7 @@ export function useComposerAttachments({
     attachmentError,
     setAttachmentError,
     attachmentErrorClassified,
+    refuseAttachment,
     attachmentInfo,
     setAttachmentInfo,
     draggingFiles,

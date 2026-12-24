@@ -4,6 +4,7 @@
 import { Folder } from 'lucide-react';
 
 import type { DesktopProjectSummary } from '../shared/contract';
+import { MEDIA_FORMATS } from '../shared/media-formats';
 import {
   MAX_PROMPT_FILE_BASE64_TOTAL,
   MAX_PROMPT_FILE_BYTES,
@@ -34,8 +35,8 @@ export function pastedTextFields(id: number, text: string): Pick<ComposerAttachm
 export type ComposerAttachment = {
   id: number;
   name: string;
-  /** `pdf` and `office` both travel as `file` prompt parts. */
-  kind: 'image' | 'text' | 'pdf' | 'office';
+  /** `media` is audio or video (`mimeType` tells which). See `isFileKind`. */
+  kind: 'image' | 'text' | 'pdf' | 'office' | 'media';
   mimeType: string;
   data: string;
   token: string;
@@ -72,6 +73,11 @@ export type ComposerAttachment = {
   parked?: ParkedPayload;
 };
 
+/** Whether an attachment of `kind` travels as a `file` prompt part, and so counts toward the combined file limit. */
+export function isFileKind(kind: ComposerAttachment['kind']): boolean {
+  return kind !== 'image' && kind !== 'text';
+}
+
 /** A chip whose payload waits in the parked-payload store, not read back yet. */
 export function attachmentUnread(attachment: Pick<ComposerAttachment, 'data' | 'parked'>): boolean {
   return Boolean(attachment.parked) && attachment.data === '';
@@ -93,16 +99,22 @@ export const MAX_COMPOSER_ATTACHMENTS = 8;
 export const MAX_INLINE_FILE_BYTES = 750_000;
 export const MAX_INLINE_TEXT_TOTAL = 850_000;
 export const MAX_INLINE_IMAGE_BASE64_TOTAL = MAX_PROMPT_IMAGE_BASE64_TOTAL;
-// PDFs and Office files attach as file parts, 20 MiB per file; the combined
+// PDFs, Office, audio and video files attach as file parts, 20 MiB per file; the combined
 // base64 size matches what the IPC prompt validator accepts.
 export const MAX_PDF_FILE_BYTES = MAX_PROMPT_FILE_BYTES;
 export const MAX_OFFICE_FILE_BYTES = MAX_PROMPT_FILE_BYTES;
+export const MAX_MEDIA_FILE_BYTES = MAX_PROMPT_FILE_BYTES;
 export const MAX_INLINE_FILE_BASE64_TOTAL = MAX_PROMPT_FILE_BASE64_TOTAL;
 export const MAX_IMAGE_FILE_BYTES = 12_000_000;
-export const ATTACHMENT_ACCEPT =
+/** What a schedule or webhook takes: everything the composer does but audio and video. */
+export const DOCUMENT_ATTACHMENT_ACCEPT =
   'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,.docx,.pptx,.xlsx,.xlsm,.doc,.xls,.ppt,' +
   `${OFFICE_MIME_TYPES.join(',')},` +
   'text/*,.md,.mdx,.txt,.log,.json,.jsonl,.yaml,.yml,.toml,.xml,.csv,.tsv,.js,.jsx,.mjs,.cjs,.ts,.tsx,.mts,.cts,.py,.rb,.rs,.go,.java,.kt,.swift,.cs,.cpp,.cc,.c,.h,.hh,.hpp,.sh,.zsh,.ps1,.bat,.cmd,.sql,.css,.scss,.sass,.html,.htm,.vue,.svelte,.env,.ini,.conf,.cfg,.gql,.graphql';
+export const ATTACHMENT_ACCEPT = [
+  DOCUMENT_ATTACHMENT_ACCEPT,
+  ...MEDIA_FORMATS.flatMap(({ mime, extensions }) => [mime, ...extensions.map((extension) => `.${extension}`)]),
+].join(',');
 export const MAX_SUBMIT_TEXT_LENGTH = 950_000;
 export const MAX_PERSISTED_PROMPT_HISTORY = 100;
 export const COMPOSER_PROJECT_PATHS_MIME = MIXDOG_PROJECT_PATHS_MIME;
