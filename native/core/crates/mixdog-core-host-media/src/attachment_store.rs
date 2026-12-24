@@ -191,6 +191,7 @@ const RULES: &[(&str, Rule)] = &[
     ("application/json", Rule { exts: &[".json"], strict: false }),
     ("application/zip", Rule { exts: &[".zip"], strict: false }),
     ("application/x-hwp", Rule { exts: &[".hwp"], strict: false }),
+    ("application/hwp+zip", Rule { exts: &[".hwpx"], strict: false }),
 ];
 
 /// `safeBaseName`: the last path component, control characters and `<>:"|?*` (a run of them) made

@@ -10,6 +10,7 @@
 //! [`media::office_text_for_file`] is the text of an attached file in a lowered request.
 
 mod docx;
+pub mod hangul;
 pub mod legacy;
 pub mod media;
 mod numfmt;
@@ -17,6 +18,9 @@ mod pptx;
 mod scan;
 mod xlsx;
 mod zip;
+
+pub use zip::CONTAINER_MAX_INFLATED_BYTES;
+pub use zip::PART_MAX_INFLATED_BYTES;
 
 use std::io;
 use std::path::Path;
@@ -69,7 +73,7 @@ pub(crate) enum Failure {
 }
 
 /// `capOutput`: the text cut at `max_output_bytes` (on a UTF-8 boundary) and marked.
-pub(crate) fn cap_output(text: &str, max_output_bytes: usize) -> String {
+pub fn cap_output(text: &str, max_output_bytes: usize) -> String {
     if text.len() <= max_output_bytes {
         return text.to_owned();
     }
@@ -159,23 +163,25 @@ fn os_message(error: &io::Error, syscall: &str, path: &Path) -> String {
 /// Extracts plain text from a `.docx`, `.pptx` or `.xlsx`/`.xlsm` file. Always returns a flat string (batch-safe);
 /// failures return an `Error: ...` string. The file is read with the caller's lane proof.
 pub fn extract_ooxml_text<P: ReadProof>(proof: &P, path: &Path, options: &ExtractOptions) -> String {
+    match read_office_file(proof, path) {
+        Ok(bytes) => extract_ooxml_text_from_buffer(&bytes, &path.to_string_lossy(), options),
+        Err(line) => line,
+    }
+}
+
+/// The bytes of an Office file within [`OFFICE_MAX_BYTES`], or the `Error: ...` line that says why not.
+pub fn read_office_file<P: ReadProof>(proof: &P, path: &Path) -> Result<Vec<u8>, String> {
     let failed = |message: String| format!("Error: office extraction failed — {message}");
-    let metadata = match mixdog_fsio::metadata(proof, path) {
-        Ok(metadata) => metadata,
-        Err(error) => return failed(os_message(&error, "stat", path)),
-    };
+    let metadata = mixdog_fsio::metadata(proof, path).map_err(|error| failed(os_message(&error, "stat", path)))?;
     if metadata.len() > OFFICE_MAX_BYTES {
-        return match size_refusal(metadata.len()) {
+        return Err(match size_refusal(metadata.len()) {
             Failure::Format(message) | Failure::Other(message) => format!("Error: {message}"),
-        };
+        });
     }
     if metadata.is_dir() {
-        return failed("EISDIR: illegal operation on a directory, read".to_owned());
+        return Err(failed("EISDIR: illegal operation on a directory, read".to_owned()));
     }
-    match mixdog_fsio::read(proof, path) {
-        Ok(bytes) => extract_ooxml_text_from_buffer(&bytes, &path.to_string_lossy(), options),
-        Err(error) => failed(os_message(&error, "open", path)),
-    }
+    mixdog_fsio::read(proof, path).map_err(|error| failed(os_message(&error, "open", path)))
 }
 
 #[cfg(test)]

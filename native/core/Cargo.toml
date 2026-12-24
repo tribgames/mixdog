@@ -76,6 +76,7 @@ members = [
     "crates/mixdog-ssh",
     "crates/mixdog-connections",
     "crates/mixdog-exthost-worker",
+    "crates/mixdog-hwp",
     "crates/mixdog-highlight",
     "crates/mixdog-imaging",
     "crates/mixdog-image-egress",
@@ -333,6 +334,7 @@ mixdog-xlsx-formula = { path = "crates/mixdog-xlsx-formula" }
 mixdog-pdf = { path = "crates/mixdog-pdf" }
 mixdog-exthost-worker = { path = "crates/mixdog-exthost-worker" }
 mixdog-highlight = { path = "crates/mixdog-highlight" }
+mixdog-hwp = { path = "crates/mixdog-hwp" }
 mixdog-imaging = { path = "crates/mixdog-imaging" }
 mixdog-image-egress = { path = "crates/mixdog-image-egress" }
 mixdog-image-vault = { path = "crates/mixdog-image-vault" }
@@ -469,6 +471,8 @@ zstd = "0.13"
 zlib-rs = "0.6" # already in the tree as flate2's backend; strategies flate2 does not expose
 zip = { version = "9", default-features = false, features = ["deflate"] } # WP-SVC-MISC: tidy engine archives
 oem_cp = { version = "2", default-features = false, features = ["alloc"] } # CP437 entry names of ZIPs without the UTF-8 flag, as zip 2 decoded them
+# The Hangul document engine (.hwp/.hwpx), used by mixdog-hwp alone. Default features off: PDF import, web fonts and the wasm API.
+rhwp = { version = "=0.9.3", default-features = false }
 zeroize = "1" # s2b-scaffold: mixdog-ssh (1.9.1 already in the lock and the workspace-hack)
 # WP-WEBRTC: sans-I/O WebRTC stack and its async layer (same release, pinned together), libvpx
 # VP8 encoder (prebuilt static libvpx, checksum-verified at build), pure-Rust JPEG decoder.

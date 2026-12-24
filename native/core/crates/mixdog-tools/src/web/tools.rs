@@ -332,6 +332,8 @@ mod binary_store {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
             "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
+            "application/x-hwp" | "application/haansofthwp" | "application/vnd.hancom.hwp" => Some("hwp"),
+            "application/hwp+zip" | "application/haansofthwpx" | "application/vnd.hancom.hwpx" => Some("hwpx"),
             "application/msword" => Some("doc"),
             "application/vnd.ms-excel" => Some("xls"),
             "application/vnd.ms-powerpoint" => Some("ppt"),

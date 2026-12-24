@@ -26,6 +26,9 @@ Full license texts live in `LICENSES/`:
   closure of the native binaries with its version, licence expression and
   copyright lines, followed by the licence texts those crates carry beyond MIT
   and Apache-2.0 (see the Rust crates section below).
+- `LICENSES/LatinModernMath-GUST.txt` — the GUST Font License and the LaTeX
+  Project Public License 1.3c for the Latin Modern Math letter outlines linked
+  into the native binaries with the `rhwp` crate.
 - `LICENSES/libvpx-BSD-3-Clause.txt` — the libvpx licence and patent grant
   for the prebuilt libvpx linked into the native binaries.
 - `LICENSES/highlightjs-vue-BSD-3-Clause.txt` — BSD-3-Clause licence for the
@@ -488,7 +491,7 @@ strings do (`CollatorBorrowed::compare_raw_utf16`; `src/elements.rs`,
 
 ## Rust crates
 
-The Rust core links about 760 third-party crates (`native/core/Cargo.lock`; the
+The Rust core links about 820 third-party crates (`native/core/Cargo.lock`; the
 normal and build dependencies of `mixdogd`, `mixdog`, `mixdog-askpass` and
 `mixdog-relay` on the targets they are released for, listed by
 `scripts/rust-crates-notice.mjs`). Most are MIT OR Apache-2.0, as is usual for
@@ -501,7 +504,9 @@ attribution and source files (whichever license of a choice is taken), and
 reproduces, from the crates' own files, each license and attribution text other
 than MIT and Apache-2.0: BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode License
 v3 and the ICU license, MPL-2.0, CDLA-Permissive-2.0 (`webpki-roots`), CC0-1.0,
-the `ring` / BoringSSL terms and the other texts a crate ships.
+the `ring` / BoringSSL terms, the IJG License (`rhwp-jpeg-encoder` and
+`rhwp-zune-jpeg`; this software is based in part on the work of the Independent
+JPEG Group) and the other texts a crate ships.
 
 MPL-2.0 crates (`avif-parse`, `cssparser`, `cssparser-macros`, `dtoa-short`,
 `nucleo-matcher`, `option-ext`, `selectors`) are used unmodified; their source is
@@ -551,6 +556,31 @@ Rust; the encoder's structure (blocks, zigzag, entropy symbols, marker layout)
 follows `image` 0.25.9 (MIT OR Apache-2.0, in
 `LICENSES/rust-crates-NOTICE.txt`) and is not libjpeg's. No libjpeg source file
 is distributed.
+
+## GUST Font License — Latin Modern Math letter outlines
+
+`rhwp` 0.9.3 (MIT), the engine of `native/core/crates/mixdog-hwp`, compiles
+`RHWP LMM Variable Outline` into the binaries: the A-Z, a-z and italic a-z
+outlines of Latin Modern Math 1.959, Copyright 2012-2014 B. Jackowski,
+P. Strzelczyk, P. Pianowski (on behalf of TeX users groups), and shapes of its
+operators as source tables. The GUST Font License is the LaTeX Project Public
+License 1.3c or later with a request that derived fonts be renamed; the crate
+subset the font, removed its hinting and layout tables and renamed it, and
+Mixdog changes nothing further. The original font is at
+<https://www.gust.org.pl/projects/e-foundry/lm-math>. Full text:
+`LICENSES/LatinModernMath-GUST.txt`.
+
+The crate package also carries character widths measured from URW Nimbus Roman
+(AGPL-3.0 with a font exception). Mixdog calls none of the layout code that
+reads them, and the linker leaves them out of the binaries.
+
+## Hancom — published Hangul document format
+
+`native/core/crates/mixdog-hwp` reads distribution documents (배포용 문서) as
+Hancom's published format describes them (`한글 문서 파일 구조 - 배포용 문서`,
+revision 1.2, 2014-10-09), which asks products built from it to state:
+본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여
+개발하였습니다.
 
 ## GPL-2.0 with the Liberation font exception
 

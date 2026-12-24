@@ -35,7 +35,9 @@ use sha2::{Digest, Sha256};
 
 // The kinds of a file and their classification are the provider builders': one function for both sides.
 pub use mixdog_ai::providers::file_text::{FileKind, MAX_PDF_BYTES, base64_byte_length, inline_file_kind};
+use mixdog_ooxml_text::hangul::HangulFormat;
 use mixdog_ooxml_text::legacy::{is_legacy_office_buffer, legacy_office_label_package, ooxml_label_package, ooxml_mime_by_package};
+use mixdog_ooxml_text::media::hangul_format_of_base64;
 
 /// What the attachment store recorded about a stored attachment (Node keeps these on the part).
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -162,6 +164,9 @@ enum Lookup {
 /// The package kind (`docx`, `xlsx`, `pptx`) `file` converts to when it is a legacy Office file: labelled legacy by MIME type or
 /// extension (always converted, or explained), or labelled as an OOXML package while its bytes are an OLE file (a renamed one).
 fn legacy_kind(file: &FileInfo) -> Option<&'static str> {
+    if HangulFormat::of_mime(&file.mime).is_some() {
+        return None;
+    }
     let legacy = legacy_office_label_package(&file.mime, &file.filename);
     let kind = if legacy.is_empty() { ooxml_label_package(&file.mime, &file.filename) } else { legacy };
     if kind.is_empty() {
@@ -252,10 +257,13 @@ fn mime_of(raw: &str) -> String {
     if m.is_empty() { "application/pdf".to_owned() } else { m }
 }
 
-/// `fileInfo`'s MIME type: the label, or `application/pdf` when the bytes are a PDF.
+/// `fileInfo`'s MIME type: the label, or the type the bytes have when they are a PDF or a Hangul document.
 fn sniffed_mime(raw: &str, data: &str) -> String {
     let mime = mime_of(raw);
-    if inline_file_kind(&mime, data, "") == FileKind::Pdf { "application/pdf".to_owned() } else { mime }
+    if inline_file_kind(&mime, data, "") == FileKind::Pdf {
+        return "application/pdf".to_owned();
+    }
+    hangul_format_of_base64(data).map_or(mime, |format| format.mime().to_owned())
 }
 
 /// `fileFallbackText` for a text file or a description; an Office file passes its extraction.
@@ -1239,6 +1247,33 @@ mod tests {
         let Content::Parts(parts) = &prepared[0].content else { panic!("parts") };
         assert_eq!(parts[0], ContentPart::Text(format!("--- a.docx ({DOCX}, 6 bytes) ---\nEXTRACTED"), None));
         assert_eq!(parts[1], ContentPart::Text("--- a.xlsx (application/octet-stream, 6 bytes) ---\nEXTRACTED".to_owned(), None));
+    }
+
+    /// A Hangul document is the text of its extraction whatever it is called: one with a `.doc` name and label is no legacy
+    /// Office file to convert.
+    #[tokio::test]
+    async fn a_hangul_document_lowers_to_its_text_under_any_label() {
+        let mut hwp = vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+        hwp.resize(512, 0);
+        hwp.extend(b"HWP Document File");
+        let stored = |name: &'static str, bytes: Vec<u8>, mime: &str| (name, bytes, mime.to_owned());
+        let mut hwpx = b"PK\x03\x04".to_vec();
+        hwpx.resize(30, 0);
+        hwpx.extend(b"mimetypeapplication/hwp+zip");
+        for (name, bytes, mime) in [
+            stored("a.hwp", hwp.clone(), "application/haansofthwp"),
+            stored("b.hwp", hwp.clone(), "application/octet-stream"),
+            stored("c.doc", hwp, "application/msword"),
+            stored("d.zip", hwpx, "application/zip"),
+        ] {
+            let docs = LegacyDocs::answering(LegacyDocs::package());
+            let data = STANDARD.encode(bytes);
+            let part = ContentPart::File { source: BinarySource::Base64(data), mime_type: mime, filename: Some(name.into()), text: None };
+            let l = legacy_lowering(docs.clone(), "t", true);
+            let ContentPart::Text(text, _) = lowered(&l, part).await else { panic!("{name} has no text form") };
+            assert!(text.starts_with(&format!("--- {name} (application/")) && text.ends_with("---\nEXTRACTED"), "{text}");
+            assert!(docs.asked.lock().unwrap().is_empty(), "{name} went to the legacy converter");
+        }
     }
 
     /// Two sessions attaching at once: each conversion is its own call, so neither waits for the other (a gate that opens only
