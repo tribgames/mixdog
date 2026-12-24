@@ -656,7 +656,7 @@ impl SessionActor {
             self.submitter = submitter;
             let originals_missing = super::super::staged_originals::drop_missing(&mut params.input, &missing);
             if typed {
-                self.deps.turn_starts.person_typed(&self.id);
+                self.person_typed();
             }
             return Ok(Plan { kind: PlanKind::StartRun(params.input, originals_missing, op_ref, typed), value, after: None, prompt: user_prompt });
         }
@@ -714,7 +714,7 @@ impl SessionActor {
             self.deps.wakes.user_input(&self.id);
         }
         if typed {
-            self.deps.turn_starts.person_typed(&self.id);
+            self.person_typed();
         }
         Ok(Plan { kind: PlanKind::Records(records, Vec::new()), value, after: None, prompt: user_prompt })
     }
