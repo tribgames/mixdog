@@ -4,6 +4,8 @@
 #[cfg(feature = "crash-gates")]
 mod boot_fault;
 mod log_filter;
+#[cfg(target_os = "macos")]
+mod nano_zone;
 mod projector;
 
 #[cfg(all(feature = "alloc-profile", windows))]
@@ -155,6 +157,8 @@ fn main() -> ExitCode {
     mixdog_rt::abort_on_panic();
     mixdog_rt::set_app_version(mixdog_cli::VERSION);
     let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    nano_zone::leave();
     match cli.command {
         Command::Serve { desktop_confirmation_pipe, owner_stdin } => {
             #[cfg(all(feature = "alloc-profile", windows))]

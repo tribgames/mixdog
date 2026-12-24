@@ -52,13 +52,17 @@ jobs:
           echo "TMPDIR=$tmp" >> "$GITHUB_ENV"
 
       - name: Unit tests
-        run: "cargo test -p mixdog-daemon-lifecycle --lib -- ownership:: barrier:: verdict:: discovery::"
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi # as in release-gate.yml core-tests-macos
+          cargo test -p mixdog-daemon-lifecycle --lib -- ownership:: barrier:: verdict:: discovery::
 
       # A text search's read of a FIFO, a socket or a terminal waits with poll beside its thread's interrupt, which its
       # cancel fires (no signal); reads that ignore the cancel are given up, a volume's within a stated bound, charged to
       # the mount they read on (mixdog-workspace localfs).
       - name: Search read cancel
-        run: "cargo test -p mixdog-workspace --lib -- localfs::unix_io:: localfs::tests::a_producer_in_a_blocked_pipe_read localfs::tests::ten_thousand_reads localfs::tests::ten_thousand_searches_queued localfs::tests::nine_running_searches localfs::tests::a_search_past_the_queue_capacity"
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi # as in release-gate.yml core-tests-macos
+          cargo test -p mixdog-workspace --lib -- localfs::unix_io:: localfs::tests::a_producer_in_a_blocked_pipe_read localfs::tests::ten_thousand_reads localfs::tests::ten_thousand_searches_queued localfs::tests::nine_running_searches localfs::tests::a_search_past_the_queue_capacity
 
       # The bundled Postgres runtime, from the release the manifest names (the same asset `ensure_runtime` would download), checked against the manifest's hash.
       - name: Postgres runtime
@@ -91,7 +95,9 @@ jobs:
       # the `pg` profile (the same command the merge check runs).
       - name: Composed core over Postgres
         timeout-minutes: 20
-        run: cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon --features replay-controls,test-hooks
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi # as in release-gate.yml core-tests-macos
+          cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon --features replay-controls,test-hooks
 
       - name: Clippy
         run: cargo clippy -p mixdog-app-server-daemon --features replay-controls,test-hooks --all-targets -- -D warnings

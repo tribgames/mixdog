@@ -1007,7 +1007,9 @@ jobs:
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/computer.json
-        run: node scripts/ci/run-nextest.mjs --junit native/mixdog-computer/target/nextest/ci/junit.xml --list -- --manifest-path native/mixdog-computer/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci -- --no-tests=fail
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi # as in core-tests-macos
+          node scripts/ci/run-nextest.mjs --junit native/mixdog-computer/target/nextest/ci/junit.xml --list -- --manifest-path native/mixdog-computer/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci -- --no-tests=fail
       - name: Check that no ignored test of the Computer Use backend is unreviewed
         shell: bash
         env:
@@ -2081,7 +2083,9 @@ jobs:
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/spawn.json
-        run: node scripts/ci/run-nextest.mjs --junit native/mixdog-spawn/target/nextest/ci/junit.xml --list -- --manifest-path native/mixdog-spawn/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --features core-test -- --no-tests=fail
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi # as in core-tests-macos
+          node scripts/ci/run-nextest.mjs --junit native/mixdog-spawn/target/nextest/ci/junit.xml --list -- --manifest-path native/mixdog-spawn/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --features core-test -- --no-tests=fail
       - name: Check that no ignored test of the process manager is unreviewed
         shell: bash
         env:
@@ -3507,6 +3511,10 @@ jobs:
       # ignored-test profile schedules (`pg`, `services-pg`, `handoff`).
       - name: List the build (unfiltered, and per profile that runs ignored tests)
         id: ignored-audit
+        env:
+          # The system allocator's nano zone can give one block to two owners, which aborted test programs at random
+          # (native/core/crates/mixdog-cli/src/nano_zone.rs). A listing runs them too.
+          MallocNanoZone: "0"
         run: |
           rm -rf rust-lists && mkdir -p rust-lists
           # which invocation made the listing: this job, at this commit (cli.mjs reconcile checks it against the plan's list leg)
@@ -3548,6 +3556,8 @@ jobs:
         env:
           SERVICES_PG: ${{ contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'services-pg') }}
           PG: ${{ contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'pg') }}
+          # As for the listing above.
+          MallocNanoZone: "0"
           RUSTC_WORKSPACE_WRAPPER: ""
         run: |
           target_dir="${CARGO_TARGET_DIR:-native/core/target}"
@@ -3595,6 +3605,8 @@ jobs:
           RUNNER_ENV: ${{ runner.environment }}
           MIXDOG_TEST_OTHER_VOLUME: ${{ runner.temp }}
           MIXDOG_SLOT: ci
+          # As for the listing above.
+          MallocNanoZone: "0"
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/ci.json
           # The parallel front end was the build's alone: a test that starts cargo starts the plain compiler.
           RUSTC_WORKSPACE_WRAPPER: ""
@@ -3685,6 +3697,8 @@ jobs:
         if: ${{ !cancelled() && steps.ignored-audit.outcome == 'success' }}
         env:
           MIXDOG_SLOT: handoff
+          # As for the listing above.
+          MallocNanoZone: "0"
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/handoff.json
           RUSTC_WORKSPACE_WRAPPER: ""
         run: |
@@ -4915,7 +4929,9 @@ jobs:
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/tree-helper-unit.json
           MIXDOG_SLOT: tree-helper-unit
-        run: node scripts/ci/run-nextest.mjs --junit scripts/rust-core/tree-helper/target/nextest/ci/junit.xml --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi # as in core-tests-macos
+          node scripts/ci/run-nextest.mjs --junit scripts/rust-core/tree-helper/target/nextest/ci/junit.xml --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
       - name: Process-tree helper (the POSIX process-group and mark sweep, or the Windows job object)
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/process-tree.json

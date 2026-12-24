@@ -198,6 +198,10 @@ winresource = "0.1"
 # `serve` leaves the console it was given and claims the desktop app's AppUserModelID (Task Manager's grouping).
 windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Shell"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The start of `mixdogd` in its own place without the allocator's nano zone (src/nano_zone.rs).
+libc = { workspace = true }
+
 [target.'cfg(unix)'.dev-dependencies]
 # The SIGTERM a test sends to the exec it runs in a process of its own (src/exec/tests.rs).
 libc = { workspace = true }

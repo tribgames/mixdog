@@ -1635,6 +1635,44 @@ function removedManifests(run) {
   const words = compact(run).split(/\s+/).map(unquote);
   return new Set(words.flatMap((word, at) => (word === '--manifest-path' ? [posix.normalize(words[at + 1])] : [])));
 }
+// The nano zone of macOS's allocator can give one block to two owners (native/core/crates/mixdog-cli/src/nano_zone.rs). A
+// listing runs the test programs too, unless it is of the binaries alone.
+test('every workflow: exactly the steps that run our Rust test programs on macOS turn the nano zone off, on macOS only', () => {
+  const ON_MACOS = 'if [[ "$RUNNER_OS" == macOS ]]; then export MallocNanoZone=0; fi #';
+  const RUNS = /run-nextest\.mjs|cargo test\b|cargo nextest run\b|cargo nextest list (?!.*--list-type binaries-only)/;
+  const off = [];
+  for (const file of readdirSync(new URL('.github/workflows/', ROOT)).filter((name) => name.endsWith('.yml'))) {
+    const workflow = parse(read(`.github/workflows/${file}`));
+    assert.equal(workflow.env?.MallocNanoZone, undefined, file);
+    for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+      assert.equal(job.env?.MallocNanoZone, undefined, `${file}#${name}`);
+      const systems = JSON.stringify([job['runs-on'], job.strategy]);
+      // core-real's systems are the selector's (core-select.mjs `core_real_matrix`), so its text names none.
+      const macos = name === 'core-real' || /macos|-m4-/.test(systems);
+      const macosOnly = macos && !job.strategy;
+      for (const step of stepsOf(job)) {
+        const at = `${file}#${name}: ${step.name}`;
+        const runs = macos && RUNS.test(step.run ?? '');
+        assert.equal(step.env?.MallocNanoZone, runs && macosOnly ? '0' : undefined, at);
+        assert.equal((step.run ?? '').startsWith(ON_MACOS), runs && !macosOnly, at);
+        if (runs) off.push(at);
+      }
+    }
+  }
+  assert.deepEqual(off.sort(), [
+    'release-gate.yml#computer-backend: Unit tests',
+    'release-gate.yml#core-real: Unit tests of the process-tree helper',
+    'release-gate.yml#core-tests-macos: List the build (unfiltered, and per profile that runs ignored tests)',
+    'release-gate.yml#core-tests-macos: Run the hand-off scenarios (against the mixdogd of the build)',
+    'release-gate.yml#core-tests-macos: Run the tests',
+    'release-gate.yml#core-tests-macos: Start the PostgreSQL profiles beside the tests',
+    "release-gate.yml#spawn: Test the process manager with the core's features",
+    'runtime-platform-smoke.yml#rust-onnx-runtime: Embed the probe string with the shipped model',
+    'rust-core-unix.yml#unix: Composed core over Postgres',
+    'rust-core-unix.yml#unix: Search read cancel',
+    'rust-core-unix.yml#unix: Unit tests',
+  ]);
+});
 test('every workflow: a build in a kept build folder is preceded by the removal of the programs an earlier build left', () => {
   const kept = [];
   const keepsRecorded = [];

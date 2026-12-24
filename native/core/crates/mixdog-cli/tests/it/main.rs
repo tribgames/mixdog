@@ -10,5 +10,8 @@ mod crash_record;
 mod graph_worker;
 #[path = "../helpers.rs"]
 mod helpers;
+#[cfg(target_os = "macos")]
+#[path = "../nano_zone.rs"]
+mod nano_zone;
 #[path = "../search_worker.rs"]
 mod search_worker;
