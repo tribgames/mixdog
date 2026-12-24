@@ -82,38 +82,52 @@ const hostApi = (): OrderApi | undefined => {
   return typeof api?.invokeCapability === 'function' ? (api as OrderApi) : undefined;
 };
 
-/** The host's order has been read and nothing since announced a change. */
+/** The host's order has been read, and a list has listened for changes since. */
 let loaded = false;
-/** The one read in flight, shared by every hook that mounts meanwhile. */
-let loading: Promise<void> | null = null;
+/** How a read ended; an overtaken one (by a newer read or a write) told nothing. */
+type ReadEnd = 'read' | 'failed' | 'overtaken';
+/** The latest read in flight, shared by every hook that mounts meanwhile. */
+let loading: Promise<ReadEnd> | null = null;
 
 /** Read the host's order. An older host has none: keep what is shown. */
-async function readBotOrder(api: OrderApi): Promise<void> {
+function readBotOrder(api: OrderApi): Promise<ReadEnd> {
   generation += 1;
   const mine = generation;
-  try {
-    const reply = (await api.invokeCapability({ capability: 'getBotOrder', args: [] })) as
-      | { value?: { order?: unknown } }
-      | undefined;
-    if (mine !== generation) return;
-    publish(parseBotOrder(reply?.value?.order));
-    loaded = true;
-  } catch {
-    // No such capability, or the link lapsed.
-  }
+  const ask = async (): Promise<ReadEnd> => {
+    try {
+      const reply = (await api.invokeCapability({ capability: 'getBotOrder', args: [] })) as
+        | { value?: { order?: unknown } }
+        | undefined;
+      if (mine !== generation) return 'overtaken';
+      publish(parseBotOrder(reply?.value?.order));
+      loaded = watchers > 0;
+      return 'read';
+    } catch {
+      // No such capability, or the link lapsed.
+      return mine === generation ? 'failed' : 'overtaken';
+    }
+  };
+  const read = ask().finally(() => {
+    if (loading === read) loading = null;
+  });
+  loading = read;
+  return read;
 }
 
 /** The order for a hook that mounts: the cached read, or the one in flight,
  *  else a single new read. Every mounting list shares it (a phone paid one
  *  ~8 KB relay round trip per list). */
-function loadBotOrder(api: OrderApi): Promise<void> {
-  if (loaded) return Promise.resolve();
-  if (loading) return loading;
-  const mine: Promise<void> = readBotOrder(api).finally(() => {
-    if (loading === mine) loading = null;
-  });
-  loading = mine;
-  return mine;
+async function loadBotOrder(api: OrderApi): Promise<void> {
+  if (!loaded) await (loading ?? readBotOrder(api));
+}
+
+/** Waits until no read is in flight; whether the host's order is known then. */
+async function latestOrderKnown(api: OrderApi): Promise<boolean> {
+  for (;;) {
+    const end = await (loading ?? readBotOrder(api));
+    if (end !== 'overtaken') return end === 'read' || loaded;
+    if (loaded && !loading) return true;
+  }
 }
 
 /** The Bots page's three sections. Their order rides in the SAME stored list
@@ -235,18 +249,53 @@ export function sharedSidebarOrder(
   return known.sort((left, right) => (rank.get(entryOf(prefix, left)) ?? 0) - (rank.get(entryOf(prefix, right)) ?? 0));
 }
 
-/** Store `ids` as the shared order of `prefix`, replacing the one stored. The
+/** Store what `next` makes of the shared list (null: nothing to change). The
  *  list goes to the host whole, so it is written over what the host holds, once
- *  that is read; a host that cannot be read is not written, and the lists here
- *  show the order all the same. */
-export function setSharedSidebarOrder(prefix: string, ids: readonly string[]): void {
-  const next = () => [...current.filter((entry) => !entry.startsWith(prefix)), ...ids.map((id) => entryOf(prefix, id))];
+ *  the latest read of that is in; a host that cannot be read is not written.
+ *  The lists here show the order at once in every case. */
+function commitOverHost(next: () => string[] | null): void {
+  const apply = (store: (order: string[]) => void) => {
+    const order = next();
+    if (order) store(order);
+  };
   const api = hostApi();
-  if (!api || loaded) {
-    commit(next());
+  if (!api || (loaded && !loading)) {
+    apply(commit);
     return;
   }
-  void loadBotOrder(api).then(() => (loaded ? commit(next()) : publish(next())));
+  apply(publish);
+  void latestOrderKnown(api).then((known) => {
+    if (known) apply(commit);
+  });
+}
+
+/** Store `ids` as the shared order of `prefix`, replacing the one stored. */
+export function setSharedSidebarOrder(prefix: string, ids: readonly string[]): void {
+  commitOverHost(() => [
+    ...current.filter((entry) => !entry.startsWith(prefix)),
+    ...ids.map((id) => entryOf(prefix, id)),
+  ]);
+}
+
+/** The model providers' orders ride in the same stored list: `provider:<id>`
+ *  for every list of providers in use (the usage lists, the Providers page), and
+ *  `provider-unconnected:<id>` for that page's card of providers without an
+ *  account. Kept apart, arranging that card never decides where a provider
+ *  stands once connected, nor moves the place of one that was disconnected. */
+export const PROVIDER_PREFIX = 'provider:';
+export const UNCONNECTED_PROVIDER_PREFIX = 'provider-unconnected:';
+
+/** `ids` in the order stored for `prefix`, then the ones it does not name as they came. */
+export function providerOrder(prefix: string, ids: readonly string[], order: readonly string[] = current): string[] {
+  return [...new Set([...(sharedSidebarOrder(prefix, ids, order) ?? []), ...ids])];
+}
+
+/** Move provider `fromId` onto `toId`'s place among `shownIds`; the stored
+ *  providers this list does not show (disconnected, removed, another section's)
+ *  keep theirs. */
+export function moveProvider(prefix: string, shownIds: readonly string[], fromId: string, toId: string): void {
+  const entries = shownIds.map((id) => entryOf(prefix, id));
+  commitOverHost(() => movedBotOrder(current, entries, entryOf(prefix, fromId), entryOf(prefix, toId)));
 }
 
 /** Shares `ids` as the order of `prefix` when the host, once read, holds none:

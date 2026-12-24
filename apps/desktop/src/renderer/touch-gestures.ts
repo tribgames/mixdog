@@ -1,5 +1,6 @@
 // Touch has no hover and no right button. Two consequences are corrected here,
-// for touch input only (mouse and pen are never touched):
+// for touch input only (a mouse is never touched, a pen only where its long-press
+// lifts a row, as a finger's does):
 //
 // - Tap through hidden controls. A tap first moves the emulated mouse, which
 //   applies :hover, and the browser hit-tests again for the click. A control
@@ -31,9 +32,12 @@ const CONTROL_SELECTOR = [
 ].join(', ');
 /** Text fields keep the platform's own long-press (selection, paste). */
 const EDITABLE_SELECTOR = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
+/** A handle that lifts its row by the long-press (pointer-reorder.ts, touch: 'hold'). */
+const HOLD_HANDLE_SELECTOR = '[data-drag-handle~="hold"]';
 
 interface Press {
   id: number;
+  pointerType: string;
   origin: Element;
   x: number;
   y: number;
@@ -57,13 +61,13 @@ export function installTouchGestures(
   };
   const sameTouch = (event: Event): event is PointerEvent =>
     Boolean(press) &&
-    (event as PointerEvent).pointerType === 'touch' &&
+    (event as PointerEvent).pointerType === press?.pointerType &&
     (event as PointerEvent).pointerId === press?.id;
   /** The mouse events a touch press produces arrive after its pointerup. */
   const fromPress = (event: Event): boolean => {
     if (!press || own.has(event)) return false;
     const pointerType = (event as PointerEvent).pointerType;
-    if (pointerType && pointerType !== 'touch') return false;
+    if (pointerType && pointerType !== press.pointerType) return false;
     return press.endedAt === 0 || Date.now() - press.endedAt < RELEASE_WINDOW_MS;
   };
   const swallow = (event: Event): void => {
@@ -93,16 +97,28 @@ export function installTouchGestures(
   };
 
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== 'touch') return;
+    const origin = event.target instanceof win.Element ? event.target : null;
+    const { pointerType } = event;
+    if (pointerType !== 'touch' && !(pointerType === 'pen' && origin?.closest(HOLD_HANDLE_SELECTOR))) return;
+    // Beside a finger still resting on its menu or lifted row, another one changes nothing.
+    if (!event.isPrimary && press?.opened && press.endedAt === 0) return;
     stopTimer();
     disarmScrollGuard();
-    const origin = event.target instanceof win.Element ? event.target : null;
     // A second finger makes a pinch or a pan, never a press.
     if (!event.isPrimary || !origin) {
       press = null;
       return;
     }
-    press = { id: event.pointerId, origin, x: event.clientX, y: event.clientY, timer: 0, opened: false, endedAt: 0 };
+    press = {
+      id: event.pointerId,
+      pointerType,
+      origin,
+      x: event.clientX,
+      y: event.clientY,
+      timer: 0,
+      opened: false,
+      endedAt: 0,
+    };
     if (!origin.closest(EDITABLE_SELECTOR)) press.timer = win.setTimeout(openMenu, longPressMs);
   };
   const onPointerMove = (event: PointerEvent): void => {

@@ -1,10 +1,12 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useRef,
   useState,
 } from 'react';
+import { TOUCH_SLOP_PX } from './remote-touch-gestures';
 
 /** Pointer-driven reorder of a vertical list of rows (of any height): the grabbed
  *  row lifts and follows the pointer, the rows it passes slide out of its way,
@@ -15,6 +17,8 @@ import {
  *  beginDrag(e, id)}`, `onPointerMove={moveDrag}`, `onPointerUp={endDrag}`,
  *  `onPointerCancel={clearGesture}`, `onKeyDown={(e) => keyDown(e, id)}`
  *  (Alt+ArrowUp/Down moves one place, never from a text field); `style={rowStyle(index)}` on each row.
+ *  A handle that also acts on a click adds `onClickCapture={clickCapture}`.
+ *  Only a primary pointer starts a drag, and until that ends no other pointer has a say in it.
  *  Escape, the window losing focus or the handle losing its capture cancels a drag. Once the pointer moves the
  *  handle captures it and carries data-dragging="true", so a handle marked data-drag-handle
  *  (drag-feedback.css) keeps the grabbing cursor wherever the pointer goes. */
@@ -23,10 +27,14 @@ export type DragState = {
   from: number;
   to: number;
   offset: number; // pointer Y − row top at grab time
+  startX: number;
   startY: number;
   rowHeight: number;
+  gap: number; // space between two rows
   y: number; // current pointer Y
   moved: boolean;
+  pointerId: number;
+  hold: boolean; // a touch or pen press that lifts by the long-press, not by moving
 };
 const DRAG_THRESHOLD_PX = 4;
 
@@ -41,8 +49,10 @@ export type PointerReorderOptions = {
   rowSelector?: string;
   /** A press inside these stays with the control it hit. */
   ignore?: string;
-  /** Touch and pen presses drag too; give the handle data-drag-handle="grip touch" (or "touch" on a row that is its own handle). */
-  touch?: boolean;
+  /** Touch and pen presses drag too; give the handle data-drag-handle="grip touch" (or "touch" on a row that is its own handle).
+   *  'hold': such a press lifts only by the app's long-press (touch-gestures.ts), so a swipe over the handle still
+   *  scrolls; the handle adds `onContextMenu={holdDrag}` and data-drag-handle="hold". */
+  touch?: boolean | 'hold';
 };
 
 export function usePointerReorder<List extends HTMLElement = HTMLElement>({
@@ -57,10 +67,12 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
   const listRef = useRef<List>(null);
   const gesture = useRef<DragState | null>(null);
   const handle = useRef<HTMLElement | null>(null);
-  const captured = useRef<{ pointerId: number; onLost: () => void } | null>(null);
+  const captured = useRef<{ pointerId: number; onLost(event: Event): void } | null>(null);
   const liftedRow = useRef<HTMLElement | null>(null);
   // Each row's resting midpoint from the list top, measured before anything moves.
   const middles = useRef<number[]>([]);
+  // The last press on a handle became a drag.
+  const dragged = useRef(false);
   const frame = useRef(0);
   const paintLift = () => {
     frame.current = 0;
@@ -69,8 +81,11 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
       liftedRow.current.style.transform = `translateY(${state.y - state.startY}px)`;
   };
   const beginDrag = (event: ReactPointerEvent<HTMLElement>, id: string) => {
+    if (event.isPrimary === false || gesture.current?.moved) return;
+    dragged.current = false;
     if (disabled || !ids || event.button !== 0) return;
-    if (event.pointerType !== 'mouse' && !touch) return;
+    const byTouch = event.pointerType !== 'mouse';
+    if (byTouch && !touch) return;
     const index = ids.indexOf(id);
     if (index < 0) return;
     const target = event.target as Element;
@@ -81,14 +96,11 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     const rect = row.getBoundingClientRect();
     const list = listRef.current;
     const listTop = list?.getBoundingClientRect().top ?? 0;
-    middles.current = list
-      ? [...list.children]
-          .filter((child) => child.matches(rowSelector))
-          .map((child) => {
-            const box = child.getBoundingClientRect();
-            return box.top + box.height / 2 - listTop;
-          })
+    const boxes = list
+      ? [...list.children].filter((child) => child.matches(rowSelector)).map((child) => child.getBoundingClientRect())
       : [];
+    middles.current = boxes.map((box) => box.top + box.height / 2 - listTop);
+    const [upper, lower] = boxes.slice(Math.max(index - 1, 0));
     handle.current = event.currentTarget;
     liftedRow.current = row;
     gesture.current = {
@@ -96,32 +108,73 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
       from: index,
       to: index,
       offset: event.clientY - rect.top,
+      startX: event.clientX,
       startY: event.clientY,
       rowHeight: rect.height,
+      gap: lower ? lower.top - upper.top - upper.height : 0,
       y: event.clientY,
       moved: false,
+      pointerId: event.pointerId,
+      hold: byTouch && touch === 'hold',
     };
+  };
+  // The handle is captured only now, so a press that never lifts stays a click on what it pressed.
+  // False when the pointer is gone and cannot be captured: its gesture is over.
+  const lift = (state: DragState): boolean => {
+    const held = handle.current;
+    if (!held) return false;
+    try {
+      held.setPointerCapture(state.pointerId);
+    } catch {
+      clearGesture();
+      return false;
+    }
+    state.moved = true;
+    dragged.current = true;
+    // The touched child's own capture, taken over here, reports its loss through the handle.
+    const onLost = (event: Event) => {
+      if (event.target === held) clearGesture(event as PointerEvent);
+    };
+    captured.current = { pointerId: state.pointerId, onLost };
+    held.addEventListener('lostpointercapture', onLost);
+    held.dataset.dragging = 'true';
+    window.getSelection()?.removeAllRanges();
+    return true;
+  };
+  const holdDrag = (event: ReactMouseEvent<HTMLElement>) => {
+    const state = gesture.current;
+    if (!state?.hold) return;
+    if (!state.moved) {
+      if (!lift(state)) return;
+      setDrag({ ...state });
+    }
+    // Claimed, so touch-gestures.ts holds the page still under the finger and drops the release's click.
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  /** The click a drag's release makes on the handle is the drag's; one from the keyboard is not. */
+  const clickCapture = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!dragged.current || event.detail === 0) return;
+    dragged.current = false;
+    event.preventDefault();
+    event.stopPropagation();
   };
   const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const state = gesture.current;
-    if (!state || !ids || !listRef.current) return;
+    if (!state || event.pointerId !== state.pointerId || !ids || !listRef.current) return;
     // Released outside every row before the drag began: that press is over.
     if (!(event.buttons & 1)) {
       clearGesture();
       return;
     }
-    const moved = state.moved || Math.abs(event.clientY - state.startY) > DRAG_THRESHOLD_PX;
-    if (!moved) return;
-    if (!state.moved) {
-      // Captured only now, so a press that never moves stays a click on what it pressed.
-      const held = handle.current;
-      if (held) {
-        held.setPointerCapture(event.pointerId);
-        captured.current = { pointerId: event.pointerId, onLost: () => clearGesture() };
-        held.addEventListener('lostpointercapture', captured.current.onLost);
-        held.dataset.dragging = 'true';
-      }
-      window.getSelection()?.removeAllRanges();
+    if (state.hold && !state.moved) {
+      if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) > TOUCH_SLOP_PX) clearGesture();
+      return;
+    }
+    const lifting = !state.moved;
+    if (lifting) {
+      if (Math.abs(event.clientY - state.startY) <= DRAG_THRESHOLD_PX) return;
+      if (!lift(state)) return;
     }
     // The lifted row passes a neighbour once its leading edge crosses that row's resting middle.
     const top = event.clientY - state.offset - listRef.current.getBoundingClientRect().top;
@@ -129,10 +182,9 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     let to = state.from;
     while (to < last && top + state.rowHeight >= middles.current[to + 1]) to += 1;
     if (to === state.from) while (to > 0 && top < middles.current[to - 1]) to -= 1;
-    const slotChanged = !state.moved || to !== state.to;
+    const slotChanged = lifting || to !== state.to;
     state.y = event.clientY;
     state.to = to;
-    state.moved = true;
     if (slotChanged) {
       // Paint the lift synchronously with the slot change so the row never
       // shows one frame in place while its neighbours already shifted.
@@ -145,7 +197,9 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
       frame.current = requestAnimationFrame(paintLift);
     }
   };
-  const clearGesture = () => {
+  /** Drops the gesture; an event of a pointer other than its own changes nothing. */
+  const clearGesture = (event?: { pointerId: number }) => {
+    if (event && event.pointerId !== gesture.current?.pointerId) return;
     if (frame.current) {
       cancelAnimationFrame(frame.current);
       frame.current = 0;
@@ -166,9 +220,9 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     gesture.current = null;
     setDrag(null);
   };
-  const endDrag = () => {
+  const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const state = gesture.current;
-    if (!state) return;
+    if (!state || event.pointerId !== state.pointerId) return;
     const { from, to, moved } = state;
     clearGesture();
     if (moved && !disabled) onReorder(from, to);
@@ -213,11 +267,21 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
   );
   const rowStyle = (index: number): React.CSSProperties | undefined => {
     if (!drag?.moved || index === drag.from) return undefined;
-    if (drag.from < drag.to && index > drag.from && index <= drag.to)
-      return { transform: `translateY(-${drag.rowHeight}px)` };
-    if (drag.from > drag.to && index >= drag.to && index < drag.from)
-      return { transform: `translateY(${drag.rowHeight}px)` };
+    const step = drag.rowHeight + drag.gap;
+    if (drag.from < drag.to && index > drag.from && index <= drag.to) return { transform: `translateY(-${step}px)` };
+    if (drag.from > drag.to && index >= drag.to && index < drag.from) return { transform: `translateY(${step}px)` };
     return undefined;
   };
-  return { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle };
+  return {
+    drag,
+    listRef,
+    beginDrag,
+    moveDrag,
+    endDrag,
+    holdDrag,
+    clickCapture,
+    clearGesture,
+    keyDown,
+    rowStyle,
+  };
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { resetBotOrder, useBotOrder } from './bot-order-store.ts';
+import { moveProvider, PROVIDER_PREFIX, resetBotOrder, useBotOrder } from './bot-order-store.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -119,4 +119,64 @@ test('a settings change rereads once for all lists, and a list that mounts later
   await act(async () => root.render(lists(1)));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.equal(asked.length, 3);
+});
+
+/** A host whose reads answer when told to; `drop` puts provider b above a. */
+function slowHost(t) {
+  const { root, dom, listeners } = boot(t);
+  const reads = [];
+  const writes = [];
+  dom.window.mixdogDesktop.invokeCapability = async ({ capability, args }) => {
+    if (capability === 'setBotOrder') return void writes.push(args[0]);
+    return new Promise((resolve) => reads.push((order) => resolve({ value: { order } })));
+  };
+  return {
+    reads,
+    writes,
+    render: (count) => act(async () => root.render(count ? lists(count) : null)),
+    answer: (index, order) => act(async () => reads[index](order)),
+    change: () =>
+      act(async () => {
+        for (const listener of [...listeners]) listener({ scope: 'desktop' });
+      }),
+    drop: () => act(async () => moveProvider(PROVIDER_PREFIX, ['a', 'b'], 'b', 'a')),
+    shown: () => document.querySelector('[data-probe]').textContent,
+  };
+}
+
+test('a drop while a change overtakes the first read is sent, over the newer answer', async (t) => {
+  const host = slowHost(t);
+  await host.render(1);
+  await host.change();
+  assert.equal(host.reads.length, 2);
+  await host.drop();
+  assert.equal(host.shown(), 'provider:b,provider:a', 'the drop shows at once');
+  await host.answer(0, ['stale']);
+  assert.deepEqual(host.writes, [], 'nothing is written over a list not yet read');
+  await host.answer(1, ['bot', 'provider:a', 'provider:b', 'provider:gone']);
+  assert.deepEqual(host.writes, [['bot', 'provider:b', 'provider:a', 'provider:gone']]);
+  assert.equal(host.shown(), 'bot,provider:b,provider:a,provider:gone');
+});
+
+test('a drop during a later reread keeps the change that reread brings', async (t) => {
+  const host = slowHost(t);
+  await host.render(1);
+  await host.answer(0, ['provider:a', 'provider:b']);
+  await host.change();
+  await host.drop();
+  assert.equal(host.shown(), 'provider:b,provider:a');
+  await host.answer(1, ['provider:a', 'provider:b', 'pin:lead']);
+  assert.deepEqual(host.writes, [['provider:b', 'provider:a', 'pin:lead']]);
+});
+
+test('a drop is sent although its list closes before the host has answered', async (t) => {
+  const host = slowHost(t);
+  await host.render(1);
+  await host.drop();
+  await host.render(0);
+  await host.answer(0, ['bot']);
+  await host.answer(1, ['bot']);
+  assert.deepEqual(host.writes, [['bot', 'provider:b', 'provider:a']]);
+  await host.render(1);
+  assert.equal(host.reads.length, 3, 'changes went unheard meanwhile, so the next list reads afresh');
 });

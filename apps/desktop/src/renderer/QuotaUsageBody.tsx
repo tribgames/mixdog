@@ -55,7 +55,8 @@ import {
   usageModelTitle,
 } from './UsageStatsSurface';
 import { usageModelKey } from './usage-model-tier';
-import { subscriptionLabel, subscriptionRank } from './subscription-providers';
+import { useBotOrder } from './bot-order-store';
+import { subscriptionLabel, subscriptionOrder } from './subscription-providers';
 import {
   StatsValue,
   localDayKey,
@@ -721,6 +722,7 @@ const QUOTA_REFERENCE_KEYS = ['providerSetup'] as const satisfies readonly Sideb
 export function QuotaUsageBody({ api }: { api: QuotaApi }) {
   const { values: references } = useSidebarReferences(window.mixdogDesktop, QUOTA_REFERENCE_KEYS, true);
   const providerNames = useMemo(() => customProviderDisplayNames(references.providerSetup), [references.providerSetup]);
+  const providerOrder = useBotOrder();
   // A provider meter that opened the dialog picks the subscription; otherwise
   // the one shown last does.
   const [query, setQuery] = useState<QuotaQuery>(() => openingQuotaQuestion());
@@ -789,8 +791,9 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     setQuery({ ...query, provider, account, window: label, ...(keepsAnchor ? {} : { anchor: undefined }), ...next });
   };
 
-  const subscriptionOptions = [...new Set(subscriptions.map((row) => String(row.provider || '')))]
-    .sort((a, b) => Number(b === provider) - Number(a === provider) || subscriptionRank(a) - subscriptionRank(b))
+  const subscriptionIds = subscriptions.map((row) => String(row.provider || ''));
+  const subscriptionOptions = subscriptionOrder(subscriptionIds, providerOrder)
+    .sort((a, b) => Number(b === provider) - Number(a === provider))
     .map((id) => ({ value: id, label: subscriptionName(id, providerNames) }));
   const rosterRank = (row: Row) => (typeof row.accountRank === 'number' ? row.accountRank : Number.MAX_SAFE_INTEGER);
   const accountOptions = subscriptions

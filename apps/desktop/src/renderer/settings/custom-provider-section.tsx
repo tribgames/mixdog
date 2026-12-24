@@ -9,6 +9,7 @@ import { DialogCloseGlyphs } from '../ui/primitives';
 import { providerLabel, type PanelContext, type RecordValue } from './capability-data';
 import { record, rows } from '../record-utils';
 import { useMobileBack } from '../mobile-back';
+import { useProviderReorder } from '../provider-reorder';
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { CustomModelEditor } from './custom-model-editor';
 import { ExtensionAction } from './extension-detail';
@@ -46,9 +47,9 @@ function isCustomProvider(provider: RecordValue): boolean {
   return provider.custom === true;
 }
 
-/** The Providers page's order: OAuth providers, the
- *  API-key providers, then custom providers (local providers last). Every
- *  list that names providers takes its order from here. */
+/** The Providers page's groups: OAuth providers, the
+ *  API-key providers, then custom providers (local providers last), each in the
+ *  setup's order; the page itself shows them as the user arranged them. */
 export function providerPageGroups(setup: RecordValue) {
   const allApi = rows(setup.api);
   return {
@@ -59,7 +60,7 @@ export function providerPageGroups(setup: RecordValue) {
   };
 }
 
-/** Provider ids in the Providers page's order. */
+/** Provider ids by the Providers page's groups, in the setup's order. */
 export function providerPageOrder(setup: RecordValue): string[] {
   const groups = providerPageGroups(setup);
   return [...groups.oauth, ...groups.otherApi, ...groups.custom, ...groups.local].map((provider) =>
@@ -842,6 +843,7 @@ export function CustomProvidersSection({
   confirm: PanelContext['confirm'];
   busy: boolean;
 }) {
+  const reorder = useProviderReorder<HTMLElement>(providers.map((provider) => String(provider.id)));
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   // The provider as it was when its editor opened: deleted elsewhere meanwhile,
@@ -863,7 +865,7 @@ export function CustomProvidersSection({
     return 'Connected';
   };
   return (
-    <section className="settings-group settings-custom-providers">
+    <section className="settings-group settings-custom-providers" ref={reorder.listRef}>
       <header>
         <div className="settings-group-head">
           <h3>{t('Custom providers')}</h3>
@@ -886,8 +888,9 @@ export function CustomProvidersSection({
         const id = String(provider.id);
         const total = customModels(provider).length;
         return (
-          <div className="settings-group-body" key={id}>
+          <div className="settings-group-body" key={id} {...reorder.blockProps(id)}>
             <ResourceRow
+              rowProps={reorder.lineProps(id)}
               title={providerLabel(provider)}
               description={`${protocolLabel(provider.protocol)} · ${String(provider.baseURL || '')} · ${t('Models: {{total}}', { total })}`}
               status={status(provider)}

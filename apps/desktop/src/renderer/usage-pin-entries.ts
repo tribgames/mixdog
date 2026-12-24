@@ -3,7 +3,7 @@
 // for the flyout chunk.
 import { t } from './i18n';
 import { record } from './record-utils';
-import { SUBSCRIPTIONS, type Subscription } from './subscription-providers';
+import { orderedSubscriptions, SUBSCRIPTIONS, type Subscription } from './subscription-providers';
 import { expandableAccounts, type UsageAccount, type UsageAccountPool } from './usage-account-pools';
 import type { UsageRecord } from './usage-dashboard-store';
 import { usageNumber } from './usage-format';
@@ -127,13 +127,15 @@ export function usagePinRosterFromSetup(setup: unknown): UsagePinRosterEntry[] {
 }
 
 /** Real entries, plus a neutral slot of the same shape for every roster
- *  provider whose quota is not known yet, in subscription order. */
+ *  provider whose quota is not known yet, in the subscriptions' shared order
+ *  (`stored`, bot-order-store). */
 export function usagePinEntriesWithRoster(
   real: readonly UsagePinEntry[],
   roster: readonly UsagePinRosterEntry[],
-  mode: UsageRailBars
+  mode: UsageRailBars,
+  stored: readonly string[]
 ): UsagePinEntry[] {
-  return SUBSCRIPTIONS.flatMap((subscription): UsagePinEntry[] => {
+  return orderedSubscriptions(stored).flatMap((subscription): UsagePinEntry[] => {
     const entry = real.find((candidate) => candidate.key === subscription.key);
     if (entry) return [entry];
     const known = roster.find((candidate) => candidate.key === subscription.key);

@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type HTMLAttributes, type ReactNode, type Ref, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { registerMobileBack } from '../mobile-back';
@@ -20,6 +20,7 @@ export function Group({
   description,
   actions,
   className,
+  bodyRef,
   children,
 }: {
   title?: string;
@@ -28,6 +29,8 @@ export function Group({
   actions?: ReactNode;
   /** Added to `settings-group`. */
   className?: string;
+  /** The card holding the rows. */
+  bodyRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   return (
@@ -45,7 +48,9 @@ export function Group({
           {description && <p>{description}</p>}
         </header>
       )}
-      <div className="settings-group-body">{children}</div>
+      <div className="settings-group-body" ref={bodyRef}>
+        {children}
+      </div>
     </section>
   );
 }
@@ -465,6 +470,7 @@ export function ResourceRow({
   className = '',
   plainStatus = false,
   badges,
+  rowProps,
 }: {
   title: string;
   description?: string;
@@ -477,12 +483,14 @@ export function ResourceRow({
   className?: string;
   /** Status as plain muted text (green only when positive) instead of a pill. */
   plainStatus?: boolean;
+  /** Added to the row itself (a provider's own drag, provider-reorder.ts). */
+  rowProps?: HTMLAttributes<HTMLElement>;
 }) {
   let state: ReturnType<typeof settingsStatus> | null = null;
   if (status) state = settingsStatus(status);
   else if (selected) state = settingsStatus('Active');
   return (
-    <div className={`settings-resource ${className}`.trim()} aria-current={selected ? 'true' : undefined}>
+    <div className={`settings-resource ${className}`.trim()} aria-current={selected ? 'true' : undefined} {...rowProps}>
       <div>
         <div className="settings-resource-title">
           <b>{title}</b>
