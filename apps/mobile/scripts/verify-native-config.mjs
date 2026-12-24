@@ -70,6 +70,7 @@ for (const file of [
   'App/MixdogNativeBridge.swift',
   'App/MixdogViewController.swift',
   'App/AppDelegate.swift',
+  'App/SceneDelegate.swift',
   'Shared/NativePushCrypto.swift',
   'Shared/MixdogKeychain.swift',
   'NotificationService/NotificationService.swift',
@@ -99,6 +100,24 @@ check(
   'extension point'
 );
 check(read('ios/App/App/Info.plist').includes('remote-notification'), 'remote-notification background mode');
+// An app built with the iOS 27 SDK starts only with a scene manifest, and opened URLs then reach the scene delegate alone.
+const infoPlist = read('ios/App/App/Info.plist');
+const sceneDelegate = read('ios/App/App/SceneDelegate.swift');
+check(
+  infoPlist.includes('<key>UIApplicationSceneManifest</key>') &&
+    infoPlist.includes('<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>') &&
+    /<key>UISceneStoryboardFile<\/key>\s*<string>Main<\/string>/u.test(infoPlist),
+  'scene manifest'
+);
+check(
+  /willConnectTo[\s\S]*loadViewIfNeeded\(\)[\s\S]*connectionOptions\.urlContexts/u.test(sceneDelegate) &&
+    sceneDelegate.includes('ApplicationDelegateProxy.shared.application(.shared, open:'),
+  'ios opened URLs reach Capacitor on a cold and a warm start'
+);
+check(
+  read('ios/App/Podfile').includes("build_settings.delete('IPHONEOS_DEPLOYMENT_TARGET')"),
+  'Podfile keeps every pod at the platform version (Xcode 27 refuses targets below iOS 15)'
+);
 
 // Origin allow-list: no wildcard navigation, bridge restricted to allowed origins.
 check(!('allowNavigation' in (config.server ?? {})), 'capacitor.config.json must not set server.allowNavigation');

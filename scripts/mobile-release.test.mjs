@@ -225,6 +225,27 @@ test('Release archives iOS beside the desktop and gates TestFlight upload and re
   }
 });
 
+test('iOS is archived, exported and proved on the hosted Mac with Xcode 27, and no older Xcode stands in', () => {
+  const archive = workflow('mobile-ios.yml').jobs.archive;
+  const publish = workflow('release.yml').jobs['publish-mobile-ios'];
+  for (const job of [archive, publish]) {
+    assert.equal(job['runs-on'], 'xcode-27');
+    const xcode = job.steps.findIndex((step) => step.name === 'Require Xcode 27 or later');
+    assert.match(job.steps[xcode].run, /if \[ "\$major" -lt 27 \]; then[\s\S]*exit 1/);
+    const builds = job.steps.findIndex((step) => /xcodebuild (?:archive|-exportArchive)/.test(step.run ?? ''));
+    assert.ok(xcode >= 0 && xcode < builds);
+    assert.ok(job.steps.every((step) => !/DEVELOPER_DIR|xcode-select/.test(step.run ?? '')));
+  }
+  const text = readFileSync(new URL('../.github/workflows/mobile-ios-simulator.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(text, /secrets\./, 'the simulator proof needs no signing secret');
+  const proof = parseYaml(text);
+  assert.deepEqual(proof.permissions, { contents: 'read' });
+  assert.equal(proof.jobs.simulator['runs-on'], 'xcode-27');
+  assert.ok(
+    proof.jobs.simulator.steps.some((step) => /check-ios-simulator\.mjs --require-ios=27/.test(step.run ?? ''))
+  );
+});
+
 test('Release builds Android beside the desktop, publishes it after the desktop and gives the relay the resolved APK link', () => {
   const release = workflow('release.yml');
   const androidJob = release.jobs['mobile-android'];

@@ -126,6 +126,17 @@ npm run sync:ios       # build web, cap sync ios (+ pod install, macOS)
   `en-US`/`ko` from `testflight/what-to-test.*.txt`, adds the build to the
   external group (`TESTFLIGHT_EXTERNAL_GROUP_ID` variable/secret, default
   `ef50f70b-0be0-484c-80f0-a5c178e63bef`) and submits it for beta app review.
+  Both the archive and the upload run on GitHub's hosted `xcode-27` Mac, since
+  App Store Connect takes only the iOS 27 SDK from April 2027 and the project's
+  own Mac has Xcode 26. When GitHub has no such Mac free it cancels the queued
+  job before its first step: that release ships no iOS build (and none with an
+  older SDK), while desktop, Android and the relay go out as usual. To finish it,
+  re-run the cancelled job on that Deploy run within 7 days; the jobs after it
+  follow.
+- `.github/workflows/mobile-ios-simulator.yml` — run by hand, or by a push to an
+  `ios-*-sdk` branch; needs no secret. Builds the app with Xcode 27 and starts it
+  in iOS simulators (`scripts/check-ios-simulator.mjs`). Run it before a release
+  that changes the native iOS project, a Capacitor version or the Xcode version.
 
 ## Repository secrets
 
@@ -189,6 +200,9 @@ with it (a revoked signature fails processing with ITMS-90035).
   additional (idempotent) user script; WebKit cannot remove scripts, so a
   forgotten host keeps a stale script until relaunch — it is still refused
   navigation and every native call.
+- On iOS `Browser.open` resolves but shows nothing: Capacitor 7 presents it in a
+  window that belongs to no scene. Only the Android update screen uses it; iOS
+  opens web pages with the native `openExternalUrl`.
 - Xcode and the Android SDK were not available when this was written: the
   native projects are statically checked (`npm run verify:native`) and the Java
   decryptor was verified on a JVM against the shared vector, but neither

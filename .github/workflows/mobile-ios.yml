@@ -62,7 +62,9 @@ concurrency:
 jobs:
   archive:
     if: ${{ !inputs.rehearsal }}
-    runs-on: mixdog-m4-gate
+    # Hosted: Xcode 27 needs macOS 26.6, newer than mixdog-m4-gate's. With no hosted Mac free GitHub cancels the job after a
+    # while: iOS is then not released, and nothing builds it with an older SDK instead (README.md, CI).
+    runs-on: xcode-27
     timeout-minutes: 120
     defaults:
       run:
@@ -91,39 +93,18 @@ jobs:
             security list-keychains -d user -s "${keep[@]}"
           fi
 
-      # App Store Connect takes the iOS 26 SDK until April 2027 and the iOS 27 SDK (Xcode 27) from then on (ITMS-90725).
-      - name: Select the newest Xcode from 26 up
+      # The image's default Xcode is a released one; a beta or release candidate installed beside it is not taken. From April 2027
+      # App Store Connect refuses uploads built with an SDK older than iOS 27 (ITMS-90725).
+      - name: Require Xcode 27 or later
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          xcode=""
-          best=0
-          best_rank=0
-          for candidate in /Applications/Xcode.app /Applications/Xcode_*.app; do
-            [ -d "$candidate/Contents/Developer" ] || continue
-            ver="$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version | awk 'NR==1 { print $2 }')"
-            case "$ver" in
-              ''|*[!0-9.]*) continue ;;
-            esac
-            IFS=. read -r major minor patch _ <<< "$ver"
-            [ -n "$major" ] || continue
-            # The version itself ranks the installs: their folder names sort as text (26.10 before 26.4).
-            rank=$(( 10#$major * 1000000 + 10#${minor:-0} * 1000 + 10#${patch:-0} ))
-            if [ "$major" -ge 26 ] && [ "$rank" -gt "$best_rank" ]; then
-              best="$major"
-              best_rank="$rank"
-              xcode="$candidate"
-            fi
-          done
-          if [ -z "$xcode" ]; then
-            echo "::error title=Xcode 26 or later not found::No Xcode 26 or later installation found under /Applications."
+          version="$(xcodebuild -version)"
+          echo "$version"
+          major="$(awk 'NR==1 { split($2, v, "."); print v[1] }' <<< "$version")"
+          if [ "$major" -lt 27 ]; then
+            echo "::error title=Xcode 27 or later required::The runner's default is Xcode $major."
             exit 1
           fi
-          if [ "$best" -lt 27 ]; then
-            echo "::warning title=Xcode 27 not installed::App Store Connect refuses uploads built with Xcode $best from April 2027 (ITMS-90725). Install Xcode 27 on this runner."
-          fi
-          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
 
       - name: Resolve version
         id: version
