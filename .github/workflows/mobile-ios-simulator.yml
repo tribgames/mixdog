@@ -77,13 +77,13 @@ jobs:
 
       - name: Start it on the newest and the oldest installed iOS and open links into it
         run: |
-          node scripts/check-ios-simulator.mjs --require-ios=27 --shots="$RUNNER_TEMP/shots" \
+          node scripts/check-ios-simulator.mjs --require-ios=27 --evidence="$RUNNER_TEMP/evidence" \
             "$RUNNER_TEMP/simulator/Build/Products/Debug-iphonesimulator/App.app"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
-          name: mobile-ios-simulator-shots
-          path: ${{ runner.temp }}/shots
+          name: mobile-ios-simulator-evidence
+          path: ${{ runner.temp }}/evidence
           if-no-files-found: ignore
           retention-days: 7
