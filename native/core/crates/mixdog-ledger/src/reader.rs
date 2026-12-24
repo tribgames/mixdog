@@ -242,9 +242,9 @@ impl UsageReader {
         self.run_named("unpriced_pending", ReadLane::Maintenance, move |conn| unpriced_records(conn, now, None)).await
     }
 
-    /// The unpriced records timed after `latest`, the newest one of the last check.
-    pub async fn unpriced_after(self: &Arc<Self>, now: i64, latest: Option<i64>) -> Result<Pending> {
-        self.run_named("unpriced_after", ReadLane::Maintenance, move |conn| unpriced_records(conn, now, latest)).await
+    /// The unpriced records the check `last` did not examine: appended after it, or timed after its newest one.
+    pub async fn unpriced_after(self: &Arc<Self>, now: i64, last: Pending) -> Result<Pending> {
+        self.run_named("unpriced_after", ReadLane::Maintenance, move |conn| unpriced_records(conn, now, Some(last))).await
     }
 
     #[cfg(test)]
@@ -260,6 +260,19 @@ impl UsageReader {
     /// The rows a repair examines (`selectUsageRepairCandidates`).
     pub async fn repair_candidates(self: &Arc<Self>, options: RepairOptions) -> Result<Vec<Candidate>> {
         self.run_named("repair_candidates", ReadLane::Maintenance, move |conn| select_candidates(conn, &options)).await
+    }
+
+    /// [`Self::repair_candidates`] for what the check `last` did not examine; every unpriced record when some of it cannot be
+    /// found any more in the snapshot they are read from.
+    pub(crate) async fn repair_candidates_after(self: &Arc<Self>, options: RepairOptions, last: Pending) -> Result<Vec<Candidate>> {
+        self.run_named("repair_candidates", ReadLane::Maintenance, move |conn| {
+            if last.finds_all(unpriced_records(conn, options.through_ts, Some(last))?) {
+                select_candidates(conn, &RepairOptions { since_ts: last.latest, appended_after: Some(last.appended), ..options })
+            } else {
+                select_candidates(conn, &options)
+            }
+        })
+        .await
     }
 
     /// The change token of a group of sessions (see [`read_usage_token`]).
