@@ -2673,6 +2673,12 @@ pub trait ProviderAdapter: Send + Sync {
     async fn media_wire(&self, request: &ModelRequest) -> super::media_input::MediaWire {
         self.codec().media_wire(request)
     }
+    /// Learns what [`Self::media_wire`] and the model's inputs are answered from, for a provider whose listing states them and
+    /// is not read yet. Asked only for a file that goes to `request`'s model; `Err` is why it could not be learned. Nothing to
+    /// learn by default; a wrapper forwards its inner provider's.
+    async fn learn_media(&self, _request: &ModelRequest) -> Result<(), ProviderError> {
+        Ok(())
+    }
     /// Whether the route `request` goes to takes an image at all. A model without vision gets the fixed omitted text for a
     /// stored image and its blob is never read (Node's `degradeMediaParts` lowers the part, not the file), so a blob that is
     /// gone reads "omitted" like any other. True by default.

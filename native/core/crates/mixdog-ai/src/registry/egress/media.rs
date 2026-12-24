@@ -10,6 +10,7 @@
 //!
 //! A stored file stays its reference until it is settled, on what is remembered of it: only the bytes of a file that goes are read.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -54,6 +55,8 @@ pub const OMITTED_VIDEO: &str = "[video omitted: not sent to this model]";
 pub const REFUSED: &str = "media-model";
 /// The provider refused the request's audio or video as too large.
 pub const REFUSED_TOO_LARGE: &str = "media-request-too-large";
+/// The provider could not read the file it was given.
+pub const REFUSED_FILE: &str = "media-format";
 
 /// Whether `error` is about the request's audio or video: decided here or by the provider, and the same on every try.
 pub fn is_media_refusal(error: &ProviderError) -> bool {
@@ -77,8 +80,22 @@ struct Clip {
     left_out: Option<Why>,
 }
 
-/// The files a request carries, by kind and name.
-pub(super) type Carried = Vec<(MediaKind, String)>;
+impl Clip {
+    fn file(&self) -> File {
+        File { kind: self.kind, name: self.name.clone(), bytes: self.item.map_or(0, |item| item.bytes) }
+    }
+}
+
+/// A file as it is known again in the next request, whether its bytes are inline there or stored.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(super) struct File {
+    pub kind: MediaKind,
+    pub name: String,
+    bytes: u64,
+}
+
+/// The files a request carries.
+pub(super) type Carried = Vec<File>;
 
 pub(super) struct Settled {
     pub request: Arc<ModelRequest>,
@@ -234,13 +251,13 @@ fn cannot_go(clip: &Clip, support: &MediaSupport, model: &str) -> Option<(&'stat
     }
 }
 
-/// `request` with its audio and video settled for a route that takes `support` on `wire`. `refused` tells the kinds the provider
-/// has refused this model already: an earlier file of one is left out, a new one is tried.
+/// `request` with its audio and video settled for a route that takes `support` on `wire`. `refused` tells why the provider has
+/// refused this model a file already: one of an earlier message is left out, a new one is tried.
 pub(super) fn settle(
     request: Arc<ModelRequest>,
     support: MediaSupport,
     wire: MediaWire,
-    refused: impl Fn(MediaKind) -> bool,
+    refused: impl Fn(&File) -> Option<Why>,
 ) -> Result<Settled, ProviderError> {
     let messages = &request.messages;
     let mut clips = clips_of(messages);
@@ -259,8 +276,9 @@ pub(super) fn settle(
         let support = if messages[clip.message].role == Role::Tool { &in_tool_result } else { &support };
         match cannot_go(clip, support, &request.model) {
             Some(blocker) if new => blocked.push(blocker),
-            None if new || !refused(clip.kind) => {}
-            _ => clip.left_out = Some(Why::Unsupported),
+            Some(_) => clip.left_out = Some(Why::Unsupported),
+            None if new => {}
+            None => clip.left_out = refused(&clip.file()),
         }
         // Counted from here on, where a file without a length must weigh something.
         if let Some(item) = &mut clip.item {
@@ -275,7 +293,7 @@ pub(super) fn settle(
         return Err(refusal(code, blocked.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(" ")));
     }
     let left_out: Vec<(MediaKind, Why)> = clips.iter().filter_map(|clip| Some((clip.kind, clip.left_out?))).collect();
-    let carried = clips.iter().filter(|clip| clip.left_out.is_none()).map(|clip| (clip.kind, clip.name.clone())).collect();
+    let carried = clips.iter().filter(|clip| clip.left_out.is_none()).map(Clip::file).collect();
     if left_out.is_empty() {
         return Ok(Settled { request, left_out, carried });
     }
@@ -348,22 +366,34 @@ fn over_the_limits(request: &ModelRequest, clips: &mut [Clip], support: &MediaSu
     None
 }
 
-/// The audio and video a provider refused at run time, by session, model and kind. The next request leaves the earlier files of
-/// that kind out as history, so one refused message does not end every turn after it.
+/// What a provider answered one session about the audio and video of one model.
 #[derive(Default)]
-pub(super) struct Refused(Mutex<HashSet<(String, String, MediaKind)>>);
+struct Answered {
+    /// The kinds it does not take.
+    kinds: HashSet<MediaKind>,
+    /// The files it did not take, though it takes their kind.
+    files: HashMap<File, Why>,
+    taken: HashSet<File>,
+}
+
+/// The audio and video a provider refused at run time, by session and model. The next request leaves those files out as history,
+/// so one refused message does not end every turn after it.
+#[derive(Default)]
+pub(super) struct Refused(Mutex<HashMap<(String, String), Answered>>);
 
 impl Refused {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String, MediaKind)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Answered>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn has(&self, session: &str, model: &str, kind: MediaKind) -> bool {
-        self.lock().iter().any(|(s, m, k)| s == session && m == model && *k == kind)
+    pub(super) fn why(&self, session: &str, model: &str, file: &File) -> Option<Why> {
+        let answered = self.lock();
+        let answered = answered.get(&(session.to_owned(), model.to_owned()))?;
+        if answered.kinds.contains(&file.kind) { Some(Why::Unsupported) } else { answered.files.get(file).copied() }
     }
 
     pub(super) fn forget(&self, session: &str) {
-        self.lock().retain(|(s, _, _)| s != session);
+        self.lock().retain(|(s, _), _| s != session);
     }
 }
 
@@ -408,19 +438,32 @@ pub(super) struct Attempt {
     pub carried: Carried,
 }
 
+/// What a provider refuses of the audio or video of a request.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Refuses {
+    Kind,
+    /// More than it takes, counted over every file of the request.
+    Size,
+    /// A file it cannot read.
+    File,
+    /// The request, without a word about the file.
+    Unsaid,
+}
+
 impl Attempt {
     /// `error`, or what it is when it refuses this request's audio or video: the end of the send, in plain words and with the
     /// provider's own. Another try of the same request, or of one without the file, is not made.
     pub(super) fn told(&self, error: ProviderError) -> ProviderError {
-        let Some((code, kinds)) = self.refuses(&error) else { return error };
-        if code == REFUSED
-            && let Some(session) = &self.session
-        {
-            self.refused.lock().extend(kinds.iter().map(|kind| (session.clone(), self.model.clone(), *kind)));
-        }
-        let files: Vec<String> = self.carried.iter().filter(|(kind, _)| kinds.contains(kind)).map(|(kind, name)| file_name(name, *kind)).collect();
+        let Some((what, kinds)) = self.refuses(&error) else { return error };
+        let refused = self.leave_out(what, &kinds);
+        let (code, why) = match what {
+            Refuses::Kind => (REFUSED, "the provider does not take it for this model"),
+            Refuses::Size => (REFUSED_TOO_LARGE, "the provider finds it too large or too long"),
+            Refuses::File => (REFUSED_FILE, "the provider cannot read it"),
+            Refuses::Unsaid => return error,
+        };
+        let files: Vec<String> = refused.iter().map(|file| file_name(&file.name, file.kind)).collect();
         let words = error.message.trim();
-        let why = if code == REFUSED { "the provider does not take it for this model" } else { "the provider finds it too large or too long" };
         let mut told = error.clone();
         told.kind = ErrorKind::InvalidRequest;
         told.code = Some(code.to_owned());
@@ -434,26 +477,68 @@ impl Attempt {
         told
     }
 
-    fn refuses(&self, error: &ProviderError) -> Option<(&'static str, Vec<MediaKind>)> {
+    /// The files `what` is about, which the next requests of the session leave out as history. No provider names the file: one it
+    /// cannot read is one it has not taken before, if there is any.
+    fn leave_out(&self, what: Refuses, kinds: &[MediaKind]) -> Vec<File> {
+        let mut files: Vec<File> = self.carried.iter().filter(|file| kinds.contains(&file.kind)).cloned().collect();
+        let Some(session) = &self.session else { return files };
+        let mut refused = self.refused.lock();
+        let answered = refused.entry((session.clone(), self.model.clone())).or_default();
+        let why = match what {
+            Refuses::Kind => {
+                answered.kinds.extend(kinds);
+                return files;
+            }
+            Refuses::Size => Why::Limit,
+            Refuses::File | Refuses::Unsaid => {
+                if what == Refuses::Unsaid || files.iter().any(|file| !answered.taken.contains(file)) {
+                    files.retain(|file| !answered.taken.contains(file));
+                }
+                Why::Unsupported
+            }
+        };
+        answered.files.extend(files.iter().map(|file| (file.clone(), why)));
+        files
+    }
+
+    fn refuses(&self, error: &ProviderError) -> Option<(Refuses, Vec<MediaKind>)> {
+        // OpenAI's codes for an audio file it does not take, beside `audio_too_large`.
+        const UNREADABLE: [&str; 3] = ["invalid_audio", "audio_too_short", "missing_audio_sample_rate"];
         let request_refusal = matches!(error.kind, ErrorKind::InvalidRequest | ErrorKind::Unknown | ErrorKind::RequestTooLarge | ErrorKind::Transient)
             && error.transport.is_none();
         if !request_refusal || is_media_refusal(error) || error.image_refusal.is_some() || error.tail_refusal.is_some() {
             return None;
         }
         let said = format!("{} {}", error.code.as_deref().unwrap_or(""), error.message).to_ascii_lowercase();
-        let mut kinds: Vec<MediaKind> = [MediaKind::Audio, MediaKind::Video].into_iter().filter(|kind| self.carried.iter().any(|(k, _)| k == kind)).collect();
+        let carried: Vec<MediaKind> =
+            [MediaKind::Audio, MediaKind::Video].into_iter().filter(|kind| self.carried.iter().any(|file| file.kind == *kind)).collect();
+        let of = |what: Refuses, about: &dyn Fn(MediaKind) -> bool| {
+            let kinds: Vec<MediaKind> = carried.iter().copied().filter(|kind| about(*kind)).collect();
+            (!kinds.is_empty()).then_some((what, kinds))
+        };
         if said.contains("audio_too_large") || said.contains("video_too_large") {
-            kinds.retain(|kind| said.contains(kind.name()));
-            return Some((REFUSED_TOO_LARGE, kinds)).filter(|(_, kinds)| !kinds.is_empty());
+            return of(Refuses::Size, &|kind| said.contains(kind.name()));
+        }
+        if UNREADABLE.iter().any(|code| said.contains(code)) {
+            return of(Refuses::File, &|kind| kind == MediaKind::Audio);
         }
         let final_answer = matches!(error.status, Some(400 | 404 | 405 | 415 | 422 | 501));
-        kinds.retain(|kind| says_unsupported(&said, *kind, final_answer));
-        Some((REFUSED, kinds)).filter(|(_, kinds)| !kinds.is_empty())
+        of(Refuses::Kind, &|kind| says_unsupported(&said, kind, final_answer)).or_else(|| match error.kind {
+            ErrorKind::RequestTooLarge => of(Refuses::Size, &|_| true),
+            ErrorKind::InvalidRequest if matches!(error.status, Some(400 | 415 | 422)) => of(Refuses::Unsaid, &|_| true),
+            _ => None,
+        })
     }
 
     fn taken(&self) {
         if let Some(session) = &self.session {
-            self.refused.lock().retain(|(s, m, k)| !(s == session && *m == self.model && self.carried.iter().any(|(kind, _)| kind == k)));
+            let mut refused = self.refused.lock();
+            let answered = refused.entry((session.clone(), self.model.clone())).or_default();
+            for file in &self.carried {
+                answered.kinds.remove(&file.kind);
+                answered.files.remove(file);
+                answered.taken.insert(file.clone());
+            }
         }
     }
 }

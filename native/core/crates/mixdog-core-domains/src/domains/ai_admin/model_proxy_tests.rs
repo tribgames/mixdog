@@ -1167,13 +1167,62 @@ async fn hearing_pc(inputs: MediaInputs) -> (Loopback, Arc<Hearing>) {
     (pc, hearing)
 }
 
-/// The server's provider for `pc` as its registry hands it out, once the PC's models are listed.
-async fn on_the_server(pc: impl ModelProxyTransport + 'static) -> Arc<dyn p::ProviderAdapter> {
+/// The client generation, moved on by a PC that connects.
+struct Epoch(tokio::sync::watch::Sender<u64>);
+
+impl mixdog_core_api::ClientEpoch for Epoch {
+    fn client_epoch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.subscribe()
+    }
+}
+
+/// The server's provider for `pc` as its registry hands it out after a start: nothing has listed the PC's models.
+async fn on_the_server_with(pc: impl ModelProxyTransport + 'static, epoch: Arc<Epoch>) -> Arc<dyn p::ProviderAdapter> {
     use mixdog_ai::registry::providers::ProviderBuilder as _;
-    let builder = Arc::new(crate::domains::ai_admin::model_proxy_adapter::ProxiedBuilder::new(Arc::new(pc), Arc::new(NoStore)));
+    let builder = Arc::new(crate::domains::ai_admin::model_proxy_adapter::ProxiedBuilder::new(Arc::new(pc), Arc::new(NoStore), epoch));
     let adapter = builder.build("mock", &json!({})).await.unwrap();
-    adapter.models().unwrap().list_models().await.unwrap();
     mixdog_ai::registry::egress::EgressGuard::with_inputs(adapter, Arc::new(move |model| builder.media_inputs("mock", model)))
+}
+
+async fn on_the_server(pc: impl ModelProxyTransport + 'static) -> Arc<dyn p::ProviderAdapter> {
+    on_the_server_with(pc, Arc::new(Epoch(tokio::sync::watch::channel(1).0))).await
+}
+
+/// The PC the server is connected to, which another one takes the place of; none at first.
+#[derive(Clone, Default)]
+struct Connected(Arc<Mutex<Option<Arc<dyn ModelProxyTransport>>>>);
+
+#[async_trait]
+impl ModelProxyTransport for Connected {
+    async fn execute(&self, call: Value, events: &mut (dyn FnMut(Value) + Send), cancel: &CancellationToken) -> Result<Value, ProxyError> {
+        let pc = self.0.lock().unwrap().clone();
+        match pc {
+            Some(pc) => pc.execute(call, events, cancel).await,
+            None => Err(ProxyError::Absent("model proxy unavailable: no desktop client is connected to run model calls".into())),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_pc_takes_is_asked_of_the_pc_connected_now() {
+    let (pc, epoch) = (Connected::default(), Arc::new(Epoch(tokio::sync::watch::channel(1).0)));
+    let server = on_the_server_with(pc.clone(), epoch.clone()).await;
+    let Err(absent) = server.attempt(a_voice_note()).await else { panic!("no PC is connected") };
+    assert_eq!((absent.code.as_deref(), absent.should_retry), (None, Some(false)), "the file is not what is wrong");
+    assert!(absent.message.contains("no desktop client is connected"), "{}", absent.message);
+    assert!(server.learn_media(&a_voice_note()).await.is_err(), "the intake leaves it to the send");
+
+    *pc.0.lock().unwrap() = Some(Arc::new(Older(hearing_pc(HEARS).await.0)));
+    epoch.0.send_modify(|generation| *generation += 1);
+    let Err(refused) = server.attempt(a_voice_note()).await else { panic!("an older PC states no form for the file") };
+    assert_eq!(refused.code.as_deref(), Some("media-endpoint"));
+
+    let (updated, hearing) = hearing_pc(HEARS).await;
+    *pc.0.lock().unwrap() = Some(Arc::new(updated));
+    epoch.0.send_modify(|generation| *generation += 1);
+    let sent = server.attempt(a_voice_note()).await;
+    assert!(sent.is_ok(), "{:?}", sent.err());
+    assert_eq!(hearing.given.lock().unwrap().len(), 1);
 }
 
 fn a_voice_note() -> Arc<p::ModelRequest> {
@@ -1227,9 +1276,9 @@ fn an_unknown_media_form_of_a_newer_pc_is_none() {
     let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
     (row.supports_audio_input, row.media_wire) = (Some(true), Some("somethingLater".into()));
     let listed = ListedMedia::default();
-    listed.hear("mock", &[row.clone()], true);
+    listed.hear("mock", &[row.clone()], true, 0);
     assert_eq!(listed.of("mock", "m"), (MediaInputs { audio: Some(true), video: None }, MediaWire::None));
     row.media_wire = Some("openAiResponses".into());
-    listed.hear("mock", &[row], true);
+    listed.hear("mock", &[row], true, 0);
     assert_eq!(listed.of("mock", "m").1, MediaWire::OpenAiResponses);
 }

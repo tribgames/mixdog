@@ -22,7 +22,7 @@ use super::turn_answer::spoken_text;
 use super::turn_answer::unsent_notices;
 use super::turn_host::{Failure, MemberLabel, RoomRecord, RoomTurnHost, TurnState};
 use super::turn_post::{HaltFuture, HaltOutcome, Polled, Speech, poll_for_answer, post_speech};
-use super::turn_prompt::{PromptInput, PromptMember, RoomPrompt, room_turn_prompt, str_of};
+use super::turn_prompt::{PromptInput, PromptMember, RoomPrompt, room_turn_prompt, str_of, without_media};
 use super::usage::room_usage_limit;
 
 #[cfg(test)]
@@ -237,6 +237,7 @@ impl Ctx {
             if let Some(seen) = room.seen.as_mut() {
                 seen.retain(|member, _| *member != self.agent_id);
             }
+            room.refused.remove(&self.agent_id);
         }
         let session = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         if !session.is_empty() {
@@ -299,6 +300,11 @@ fn of_halt(outcome: HaltOutcome) -> Answer {
     })
 }
 
+/// Whether the member's intake refused the prompt for its audio or video.
+fn refuses_media(submitted: &Result<bool, SubmitRefusal>) -> bool {
+    submitted.as_ref().is_err_and(|refusal| refusal.code.starts_with("media-"))
+}
+
 /// What the try block of a turn came to.
 enum Attempt {
     Return(Answer),
@@ -334,6 +340,18 @@ impl Ctx {
         })
     }
 
+    /// `shown` without the audio and video this member's model has refused before; `None` when it was refused none of them.
+    fn without_refused(&self, shown: &[Value]) -> Option<Vec<Value>> {
+        let refused = self.room().refused.get(&self.agent_id).cloned().unwrap_or_default();
+        let lighter = |row: &Value| refused.contains(str_of(row, "id")).then(|| without_media(row)).flatten();
+        shown.iter().any(|row| lighter(row).is_some()).then(|| shown.iter().map(|row| lighter(row).unwrap_or_else(|| row.clone())).collect())
+    }
+
+    fn note_refused(&self, shown: &[Value]) {
+        let rows = shown.iter().filter(|row| without_media(row).is_some()).map(|row| str_of(row, "id").to_owned());
+        self.room().refused.entry(self.agent_id.clone()).or_default().extend(rows);
+    }
+
     /// The try block of `memberTurn`: an `Err` is the catch block's.
     async fn attempt(self: &Arc<Self>, turn: &Turn, call: Option<&TurnCall>, rows: &[Value], shown: &[Value], waiting: bool) -> Result<Attempt, SubmitRefusal> {
         let host = &self.host;
@@ -344,9 +362,6 @@ impl Ctx {
             return Ok(Attempt::Return(of_halt(self.left().await)));
         }
         let prompt = self.prompt(turn, call, shown, waiting);
-        if let Some(last) = rows.last() {
-            self.room().cursors.insert(self.agent_id.clone(), str_of(last, "id").to_owned());
-        }
         // Every covered call's watch follows this turn, durably, before the turn can start; a
         // record that fails throws, so the turn is never submitted and its calls end failed.
         if let Some(call) = call.filter(|call| !call.id.is_empty()) {
@@ -358,7 +373,6 @@ impl Ctx {
         // Switched off while its session, the room history or the call records were awaited: still
         // no turn, and the rows it was not handed stay new.
         if host.switched_off(&self.agent_id).await? {
-            self.restore_cursor();
             self.outcome.removed.store(true, Ordering::SeqCst);
             return Ok(Attempt::Return(Answer::of(TurnResult::Unavailable)));
         }
@@ -388,13 +402,32 @@ impl Ctx {
             // prompt-cache warmer does not learn from it.
             origin: (call.is_some_and(|call| call.relay_only) && shown_user.is_none()).then_some(AGENT_REPORT_ORIGIN),
         };
-        if !host.submit(&session, &prompt, &options).await? {
+        let mut accepted = host.submit(&session, &prompt, &options).await;
+        // A file told as refused already does not take the turn again: the rows go with a text in its place. The whole prompt is
+        // tried first, for a member whose model was changed since.
+        if refuses_media(&accepted)
+            && let Some(lighter) = self.without_refused(shown)
+        {
+            if let Some(halt) = self.halted() {
+                return Ok(Attempt::Return(of_halt(halt.await)));
+            }
+            accepted = host.submit(&session, &self.prompt(turn, call, &lighter, waiting), &options).await;
+        }
+        if refuses_media(&accepted) {
+            self.note_refused(shown);
+        }
+        if !accepted? {
             return Err("the turn was not accepted".to_owned().into());
         }
         // The member's session now holds every row up to the newest: a cut short restores the
-        // cursor, never this.
-        if let Some(handed) = rows.last().map(|row| str_of(row, "id")).filter(|id| !id.is_empty()) {
-            self.room().seen.get_or_insert_with(HashMap::new).insert(self.agent_id.clone(), handed.to_owned());
+        // cursor, never what it has seen. A turn that was not accepted moves neither.
+        {
+            let mut room = self.room();
+            room.refused.remove(&self.agent_id);
+            if let Some(handed) = rows.last().map(|row| str_of(row, "id")).filter(|id| !id.is_empty()) {
+                room.cursors.insert(self.agent_id.clone(), handed.to_owned());
+                room.seen.get_or_insert_with(HashMap::new).insert(self.agent_id.clone(), handed.to_owned());
+            }
         }
         // A Stop sealed the exchange while this turn was being accepted: the submission is in its frozen set, and the same
         // targeted stop freezes exactly it (joining the Stop's own), never the member's unrelated work.

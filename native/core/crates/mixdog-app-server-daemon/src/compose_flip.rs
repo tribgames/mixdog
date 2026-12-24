@@ -2229,6 +2229,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         transport: Arc::new(mixdog_core_domains::domains::ai_admin::model_proxy_service::HostProxyTransport { host: b.host.clone() }),
         attachments: attachments.clone(),
         providers: Arc::new(mixdog_core::run_host::proxy_providers::HostProxyProviders::for_registry(b.host.clone(), b.client_epoch.clone(), now_ms.clone())),
+        epoch: b.client_epoch.clone(),
     });
     let (registry, default_builder) =
         compose_parts::provider_registry(&process, builder_env, Arc::new(mixdog_exthost::ExtImageCodec::new(b.ext_host.clone())), model_proxy_client); // run-host-26

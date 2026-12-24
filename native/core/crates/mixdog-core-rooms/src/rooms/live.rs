@@ -212,6 +212,7 @@ impl Live {
                 members: stored.config.members.clone(),
                 cursors: stored.cursors.clone(),
                 seen,
+                refused: HashMap::new(),
                 share_tools: stored.config.share_tools,
                 last_speaker: stored.last_speaker.clone(),
                 last_at: stored.last_at,
@@ -246,6 +247,7 @@ impl Live {
         if let Some(seen) = record.seen.as_mut() {
             seen.retain(|id, _| members.contains(id));
         }
+        record.refused.retain(|id, _| members.contains(id));
         let mut extra = lock(&self.extra);
         extra.max_rounds = stored.config.max_rounds;
         extra.max_messages = stored.config.max_messages;
@@ -266,6 +268,7 @@ impl Live {
         let mut record = lock(&self.record);
         record.cursors.clear();
         record.seen = None;
+        record.refused.clear();
         record.last_speaker = None;
         record.last_at = stored.last_at;
         let mut extra = lock(&self.extra);

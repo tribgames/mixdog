@@ -3,7 +3,11 @@
 //! the only requests, consecutive peer messages share one `<room-transcript>` block marked as
 //! data, and a user row's stored file references follow its words as prompt parts.
 
+use mixdog_ai::media_facts::MediaPart;
+use mixdog_ai::registry::egress::media::{OMITTED_AUDIO, OMITTED_VIDEO};
+use mixdog_core_api::domain::provider::{BinarySource, ContentPart};
 use mixdog_js::{js_trim, slice_utf16};
+use mixdog_protocol::media::MediaKind;
 use serde_json::{Map, Value, json};
 
 use super::config::{ROOM_INSTRUCTION_LIMIT, ROOM_PASS_REPLY};
@@ -127,6 +131,37 @@ pub(crate) fn stored_parts(value: Option<&Value>) -> Vec<Value> {
         parts.push(Value::Object(out));
     }
     parts
+}
+
+/// What a stored part that is an audio or video file holds, as the member's intake tells one.
+fn media_kind(part: &Value) -> Option<MediaKind> {
+    let file = ContentPart::File {
+        source: BinarySource::AttachmentRef(str_of(part, "attachmentRef").to_owned()),
+        mime_type: str_of(part, "mimeType").to_owned(),
+        filename: text_field(part, "filename").map(str::to_owned),
+        text: None,
+    };
+    (str_of(part, "type") == "file").then(|| MediaPart::of(&file).map(|media| media.kind)).flatten()
+}
+
+/// `row` with a text in the place of each audio and video file it carries; `None` when it carries none for the member.
+pub(super) fn without_media(row: &Value) -> Option<Value> {
+    if truthy(row, "seen") {
+        return None;
+    }
+    let (media, kept): (Vec<Value>, Vec<Value>) = stored_parts(row.get("parts")).into_iter().partition(|part| media_kind(part).is_some());
+    if media.is_empty() {
+        return None;
+    }
+    let mut lines = vec![str_of(row, "text")];
+    lines.extend(media.iter().filter_map(media_kind).map(|kind| match kind {
+        MediaKind::Audio => OMITTED_AUDIO,
+        MediaKind::Video => OMITTED_VIDEO,
+    }));
+    let mut row = row.clone();
+    row["text"] = json!(lines.join("\n"));
+    row["parts"] = Value::Array(kept);
+    Some(row)
 }
 
 struct Intro<'a> {

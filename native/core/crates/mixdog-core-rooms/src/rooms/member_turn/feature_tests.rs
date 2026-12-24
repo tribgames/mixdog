@@ -20,6 +20,8 @@ struct Host {
     switched_off: bool,
     accept: bool,
     refusal: Option<SubmitRefusal>,
+    /// The prompts `refusal` is the answer to.
+    refuses: fn(&RoomPrompt) -> bool,
     clock: AtomicU64,
     seq: AtomicU64,
     submitted: Mutex<Vec<(String, String, SubmitOptions)>>,
@@ -40,6 +42,7 @@ impl Host {
             switched_off: false,
             accept: true,
             refusal: None,
+            refuses: |_| true,
             clock: AtomicU64::new(1000),
             seq: AtomicU64::new(0),
             submitted: Mutex::default(),
@@ -102,7 +105,7 @@ impl MemberHost for Host {
         if let Some(act) = self.on_submit.lock().unwrap().as_ref() {
             act(self);
         }
-        self.refusal.clone().map_or(Ok(self.accept), Err)
+        self.refusal.clone().filter(|_| (self.refuses)(prompt)).map_or(Ok(self.accept), Err)
     }
     async fn abort(&self, session: &str) -> Result<(), String> {
         self.aborted.lock().unwrap().push(session.to_owned());
@@ -286,6 +289,44 @@ async fn a_member_refused_for_a_file_is_told_with_the_refusals_words_and_code() 
         crate::rooms::turn_post::post_failures(host.as_ref(), &state).await.unwrap();
         let row = crate::rooms::row_message::normalize_room_row(&host.posted.lock().unwrap()[0]).unwrap();
         assert_eq!((row["failed"].clone(), row["reason"].clone(), row["code"].clone()), (json!(true), json!(words), json!("media-model")));
+    }
+}
+
+/// The turn that refused a file was handed nothing: the next one has every row, with a text where the refused file was, and the
+/// file itself again once the member's model takes it.
+#[tokio::test]
+async fn after_a_refused_file_the_members_next_turn_has_every_row_it_has_not_read() {
+    let clip = |name: &str| json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "audio/wav", "filename": name });
+    let mut asked = user_row("u1", "what is said here");
+    asked["parts"] = json!([clip("a.wav")]);
+    let holds_file = |prompt: &RoomPrompt| matches!(prompt, RoomPrompt::Parts(parts) if parts.iter().any(|part| part["type"] == "file"));
+    let refusal = SubmitRefusal { code: "media-model".into(), reason: "a.wav was not sent to m: m takes no audio.".into() };
+    let host = |rows: &[Value], refuses: Option<SubmitRefusal>, room: Option<&Arc<Host>>| {
+        let mut host = Host::new(&["ann", "bob"], rows.to_vec(), answered("I read it"));
+        (host.refusal, host.refuses) = (refuses, holds_file);
+        if let Some(room) = room {
+            host.room = room.room.clone();
+        }
+        Arc::new(host)
+    };
+    for model_changed in [false, true] {
+        let first = host(std::slice::from_ref(&asked), Some(refusal.clone()), None);
+        let state = waiting_state();
+        let (answer, _) = run(&first, &state, &turn()).await;
+        assert!(answer.failed && state.failures()[0].code == "media-model", "the refusal is told once");
+        assert_eq!(first.room.lock().unwrap().cursors.get("ann"), None);
+
+        let rows = [asked.clone(), json!({ "kind": "speech", "id": "s1", "speaker": "bob", "text": "it is a song", "at": 2 }), user_row("u2", "and you?")];
+        let next = host(&rows, (!model_changed).then(|| refusal.clone()), Some(&first));
+        let state = waiting_state();
+        let (answer, _) = run(&next, &state, &turn()).await;
+        assert_eq!((answer.result, state.failures().len()), (TurnResult::Speech, 0));
+        let submitted = next.submitted.lock().unwrap().clone();
+        let prompt = &submitted.last().unwrap().1;
+        assert!(["what is said here", "it is a song", "and you?"].iter().all(|words| prompt.contains(words)), "{prompt}");
+        assert_eq!(prompt.contains("[audio omitted: not sent to this model]"), !model_changed, "{prompt}");
+        let room = next.room.lock().unwrap();
+        assert_eq!((room.cursors.get("ann").map(String::as_str), room.refused.len()), (Some("u2"), 0));
     }
 }
 

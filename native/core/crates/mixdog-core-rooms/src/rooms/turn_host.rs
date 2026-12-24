@@ -1,7 +1,7 @@
 //! What a member's turn in a room needs from the room host, and the state of the exchange it runs in
 //! (`RunState`, `RoomTurnHost`, `MemberLabel` of `apps/desktop/src/main/agent-room-turn.ts`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -57,6 +57,8 @@ pub struct RoomRecord {
     /// The last row id each member was handed.
     pub cursors: HashMap<String, String>,
     pub seen: Option<HashMap<String, String>>,
+    /// The rows whose audio or video each member's model refused, already told in the room, until its session takes a prompt.
+    pub refused: HashMap<String, HashSet<String>>,
     pub share_tools: bool,
     pub last_speaker: Option<String>,
     pub last_at: Option<i64>,

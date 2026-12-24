@@ -14,6 +14,7 @@ use mixdog_ai::registry::providers::ProviderRegistry;
 use mixdog_ai::service::model_proxy::{redacted_text, without_attachment_references};
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, MODEL_PROXY_INLINE_MAX_BYTES, ReadError, inline_attachments};
 use mixdog_app_protocol::v2::model_proxy as w;
+use mixdog_core_api::ClientEpoch;
 use mixdog_core_api::domain::cache_tail::{
     Admission, Claim, Cold, ColdRequest, Counters, Digest, Marker, Permit, Purpose, Resolution, TailGate, TailGateHandle, TailRefusal, TailRoute, Verdict,
     WireManifest, Zone,
@@ -1713,24 +1714,56 @@ async fn media_wire_out(adapter: &dyn p::ProviderAdapter, model: &str) -> Option
     }
 }
 
+/// What a PC's listings state of a provider's models.
+#[derive(Default)]
+struct Listed {
+    /// The client generation the PC was asked under.
+    generation: u64,
+    /// The PC listed every model it has.
+    complete: bool,
+    models: HashMap<String, (MediaInputs, MediaWire)>,
+}
+
 /// The audio and video each model of the PC takes, as its listings state it: what the model reads and the form its endpoint
 /// takes. One table for all the stand-ins of a registry, so a provider built anew keeps what was listed.
 #[derive(Default)]
-pub struct ListedMedia(Mutex<HashMap<String, HashMap<String, (MediaInputs, MediaWire)>>>);
+pub struct ListedMedia {
+    listed: Mutex<HashMap<String, Listed>>,
+    /// The client generation; without one the PC is always the same.
+    epoch: Option<Arc<dyn ClientEpoch>>,
+}
 
 impl ListedMedia {
-    pub fn of(&self, provider: &str, model: &str) -> (MediaInputs, MediaWire) {
-        let listed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        listed.get(provider).and_then(|models| models.get(model)).copied().unwrap_or_default()
+    pub fn new(epoch: Arc<dyn ClientEpoch>) -> Self {
+        Self { listed: Mutex::default(), epoch: Some(epoch) }
     }
 
-    fn hear(&self, provider: &str, models: &[w::ProxyModel], complete: bool) {
-        let mut listed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn listed(&self) -> std::sync::MutexGuard<'_, HashMap<String, Listed>> {
+        self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn generation(&self) -> u64 {
+        self.epoch.as_ref().map_or(0, |epoch| *epoch.client_epoch().borrow())
+    }
+
+    pub fn of(&self, provider: &str, model: &str) -> (MediaInputs, MediaWire) {
+        self.listed().get(provider).and_then(|listed| listed.models.get(model)).copied().unwrap_or_default()
+    }
+
+    /// Whether the PC connected now has said what it takes for `model`, by naming it or by a complete listing without it.
+    pub fn knows(&self, provider: &str, model: &str) -> bool {
+        let generation = self.generation();
+        self.listed().get(provider).is_some_and(|listed| listed.generation == generation && (listed.complete || listed.models.contains_key(model)))
+    }
+
+    fn hear(&self, provider: &str, models: &[w::ProxyModel], complete: bool, generation: u64) {
+        let mut listed = self.listed();
         let kept = listed.entry(provider.to_owned()).or_default();
-        if complete {
-            kept.clear();
+        if complete || kept.generation != generation {
+            *kept = Listed { generation, ..Listed::default() };
         }
-        kept.extend(models.iter().map(|m| {
+        kept.complete |= complete;
+        kept.models.extend(models.iter().map(|m| {
             // A form this server does not know is one whose limits and formats it cannot check.
             let wire = m.media_wire.as_deref().and_then(|name| serde_json::from_value(name.into()).ok()).unwrap_or_default();
             (m.id.clone(), (MediaInputs { audio: m.supports_audio_input, video: m.supports_video_input }, wire))
@@ -1759,7 +1792,8 @@ impl ProxyListing {
     }
 
     #[allow(clippy::result_large_err, reason = "preserve canonical ProviderError/CoreError payloads and the established domain error contract without boxing")]
-    async fn ask(&self, refresh: bool) -> Result<p::ListedRoster, p::ProviderError> {
+    pub(super) async fn ask(&self, refresh: bool) -> Result<p::ListedRoster, p::ProviderError> {
+        let generation = self.media.generation();
         let call = serde_json::to_value(w::ProxyCall::ListModels { provider: self.provider.clone(), refresh })
             .map_err(|e| transient(&e.to_string(), p::DeliveryState::NotSent))?;
         let answer = ask_pc(self.transport.as_ref(), call).await.map_err(told_as_on_the_pc)?;
@@ -1768,7 +1802,7 @@ impl ProxyListing {
         {
             w::ProxyAnswer::Models { models, complete, reason } => {
                 let complete = complete == Some(true);
-                self.media.hear(&self.provider, &models, complete);
+                self.media.hear(&self.provider, &models, complete, generation);
                 let mut budgets = self.budgets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if complete {
                     budgets.clear();

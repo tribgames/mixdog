@@ -935,7 +935,7 @@ pub fn provider_registry(
     let registry = match client {
         None => ProviderRegistry::new(builder.clone()),
         Some(client) => {
-            let proxied = mixdog_core_domains::domains::ai_admin::model_proxy_adapter::ProxiedBuilder::new(client.transport, client.attachments);
+            let proxied = mixdog_core_domains::domains::ai_admin::model_proxy_adapter::ProxiedBuilder::new(client.transport, client.attachments, client.epoch);
             ProviderRegistry::new(Arc::new(proxied)).with_remote(client.providers)
         }
     };
@@ -950,6 +950,8 @@ pub struct ModelProxyClient {
     pub attachments: Arc<dyn mixdog_ai::service::model_proxy_inline::AttachmentReader>,
     /// The PC's provider config (`loadModelProxyProviderConfig`).
     pub providers: Arc<dyn mixdog_ai::registry::providers::RemoteProviders>,
+    /// The generation of the PC behind `transport`.
+    pub epoch: Arc<dyn mixdog_core_api::ClientEpoch>,
 }
 /// Builds every row whose inputs exist. `process` is the one `ProcessServices` of the daemon.
 pub fn ready_rows(process: &ProcessServices, input: ReadyIn) -> ReadyRows {

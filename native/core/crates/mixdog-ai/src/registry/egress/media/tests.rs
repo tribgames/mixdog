@@ -45,12 +45,12 @@ fn request(messages: Vec<Message>) -> Arc<ModelRequest> {
 }
 
 fn settled(messages: Vec<Message>, support: MediaSupport, wire: MediaWire) -> Result<Settled, ProviderError> {
-    settle(request(messages), support, wire, |_| false)
+    settle(request(messages), support, wire, |_| None)
 }
 
 /// The names of the clips a settled request still holds.
 fn names(settled: &Settled) -> Vec<&str> {
-    settled.carried.iter().map(|(_, name)| name.as_str()).collect()
+    settled.carried.iter().map(|file| file.name.as_str()).collect()
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn a_runtime_message_after_the_persons_own_does_not_make_it_history() {
 fn an_earlier_messages_audio_is_left_out_as_the_same_text_on_every_request_and_sent_again_after_a_switch_back() {
     let history = vec![user(vec![text("listen"), clip("a.wav", 1)]), reply(), user(vec![text("and now")])];
     let original = request(history.clone());
-    let once = settle(Arc::clone(&original), on(MediaWire::None, DEAF), MediaWire::None, |_| false).unwrap();
+    let once = settle(Arc::clone(&original), on(MediaWire::None, DEAF), MediaWire::None, |_| None).unwrap();
     assert_eq!(once.request.messages[0].content, Content::Parts(vec![text("listen"), text(OMITTED_AUDIO)]));
     assert_eq!(once.left_out, [(MediaKind::Audio, Why::Unsupported)]);
     assert_eq!(original.messages, history, "the conversation is not rewritten");
@@ -403,15 +403,90 @@ async fn a_providers_refusal_of_audio_ends_the_send_in_plain_words_and_the_next_
     assert!(clips_of(&last.messages).len() == 2, "both files go");
 }
 
+/// The names of the clips the provider was given last.
+fn given(inner: &Provider) -> Vec<String> {
+    clips_of(&inner.attempts.lock().unwrap().last().unwrap().messages).into_iter().map(|clip| clip.name).collect()
+}
+
+fn completes() -> Answer {
+    Answer::Streams(vec![Ok(StreamEvent::Completed { stop: None, pricing_model: None, request_ms: None })])
+}
+
+/// The outcome of a send of `messages` that the provider meets with `answer`, read to its end.
+async fn sent(
+    inner: &Provider,
+    guarded: &Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>,
+    messages: Vec<Message>,
+    answer: Answer,
+) -> Result<(), ProviderError> {
+    *inner.answer.lock().unwrap() = Some(answer);
+    let mut stream = guarded.attempt(in_session(messages)).await?;
+    while let Some(event) = stream.next().await {
+        event?;
+    }
+    Ok(())
+}
+
+/// The provider counts every clip of the request (OpenAI's 64 MiB of decoded audio), so all it was given go with the refused one:
+/// the next clip would be refused beside them.
 #[tokio::test]
-async fn audio_the_provider_finds_too_large_is_told_apart_and_not_taken_for_a_model_that_hears_nothing() {
-    let (inner, guarded) = provider(Answer::Streams(vec![Err(bad_request(Some("audio_too_large"), "The audio is too large."))]));
-    let mut stream = guarded.attempt(in_session(vec![user(vec![clip("a.wav", 1)])])).await.unwrap();
-    let Some(Err(refused)) = stream.next().await else { panic!("the stream ends in the refusal") };
+async fn after_audio_the_provider_finds_too_large_the_conversation_goes_on_without_it_and_another_model_is_sent_it() {
+    let (inner, guarded) = provider(completes());
+    sent(&inner, &guarded, vec![user(vec![clip("a.wav", 1)])], completes()).await.unwrap();
+    let mut history = vec![user(vec![clip("a.wav", 1)]), reply(), user(vec![clip("b.wav", 1)])];
+    let too_large = Answer::Streams(vec![Err(bad_request(Some("audio_too_large"), "The audio is too large."))]);
+    let refused = sent(&inner, &guarded, history.clone(), too_large).await.err().expect("the stream ends in the refusal");
     assert_eq!(refused.code.as_deref(), Some(REFUSED_TOO_LARGE));
-    assert!(refused.message.starts_with("a.wav was refused by m: the provider finds it too large or too long."), "{}", refused.message);
-    let _ = guarded.attempt(in_session(vec![user(vec![clip("a.wav", 1)]), reply(), user(vec![text("next")])])).await;
-    assert_eq!(clips_of(&inner.attempts.lock().unwrap().last().unwrap().messages).len(), 1, "the model still takes audio");
+    assert!(refused.message.starts_with("a.wav, b.wav was refused by m: the provider finds it too large or too long."), "{}", refused.message);
+
+    history.push(user(vec![text("then read it yourself")]));
+    let next = in_session(history.clone());
+    let _ = guarded.attempt(Arc::clone(&next)).await.unwrap();
+    let shown = inner.attempts.lock().unwrap().last().unwrap().clone();
+    assert_eq!(shown.messages[2].content, Content::Parts(vec![text(OMITTED_AUDIO)]));
+    assert!(given(&inner).is_empty());
+    assert_eq!(next.options.send_identity.take_stages().iter().filter(|(stage, _)| *stage == "notice").count(), 1);
+    // A session that was unloaded and opened again is the same conversation.
+    guarded.release_unloaded_session("s");
+    history.extend([reply(), user(vec![clip("c.wav", 1)])]);
+    sent(&inner, &guarded, history.clone(), completes()).await.unwrap();
+    assert_eq!(given(&inner), ["c.wav"], "the model still takes audio");
+
+    let mut switched = Arc::unwrap_or_clone(in_session(history));
+    switched.model = "other".into();
+    let _ = guarded.attempt(Arc::new(switched)).await.unwrap();
+    assert_eq!(given(&inner), ["a.wav", "b.wav", "c.wav"], "another model is sent them all");
+}
+
+/// A refusal of one file leaves the files the model took before; one that says nothing of the file stays the provider's own.
+#[tokio::test]
+async fn a_file_the_provider_does_not_read_is_left_out_alone_whatever_it_says_of_it() {
+    let mut too_big = bad_request(None, "Payload Too Large");
+    (too_big.kind, too_big.status) = (ErrorKind::RequestTooLarge, Some(413));
+    let unsaid = bad_request(None, "Request contains an invalid argument.");
+    for (answer, code, after) in [
+        (bad_request(Some("invalid_audio_data"), "Invalid audio data."), Some(REFUSED_FILE), vec!["a.wav"]),
+        (unsaid.clone(), None, vec!["a.wav"]),
+        (too_big, Some(REFUSED_TOO_LARGE), vec![]),
+    ] {
+        let (inner, guarded) = provider(completes());
+        let mut history = vec![user(vec![clip("a.wav", 1)])];
+        sent(&inner, &guarded, history.clone(), completes()).await.unwrap();
+        history.extend([reply(), user(vec![clip("b.wav", 1)])]);
+        let refused = sent(&inner, &guarded, history.clone(), Answer::Refuses(answer.clone())).await.err().expect("refused");
+        assert_eq!(refused.code.as_deref(), code);
+        if code.is_none() {
+            assert_eq!(refused, answer);
+        }
+        history.push(user(vec![text("go on")]));
+        sent(&inner, &guarded, history.clone(), completes()).await.unwrap();
+        assert_eq!(given(&inner), after, "{answer:?}");
+        // The same words about a request whose files were all taken before are about something else.
+        history.extend([reply(), user(vec![text("more")])]);
+        assert_eq!(sent(&inner, &guarded, history.clone(), Answer::Refuses(unsaid.clone())).await, Err(unsaid.clone()));
+        sent(&inner, &guarded, history, completes()).await.unwrap();
+        assert_eq!(given(&inner), after);
+    }
 }
 
 /// What a provider repeats of the request, cut off or not, is in no error a route ends in, at once or in its stream, with audio or

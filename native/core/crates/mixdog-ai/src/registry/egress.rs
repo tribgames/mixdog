@@ -165,13 +165,13 @@ pub(crate) struct Prepared {
 /// `request` with every image, audio and video file settled for the route `adapter` sends it on, for a model of `inputs`, and the
 /// notice of what was left out raised on the send.
 pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelRequest>, inputs: MediaInputs) -> Result<Prepared, ProviderError> {
-    prepare_with(adapter, request, inputs, &media::Refused::default()).await
+    prepare_with(adapter, request, &|_: &str| inputs, &media::Refused::default()).await
 }
 
 async fn prepare_with(
     adapter: &dyn ProviderAdapter,
     request: Arc<ModelRequest>,
-    inputs: MediaInputs,
+    inputs: &(dyn Fn(&str) -> MediaInputs + Send + Sync),
     refused: &media::Refused,
 ) -> Result<Prepared, ProviderError> {
     let mut left_out = LeftOut::default();
@@ -180,12 +180,14 @@ async fn prepare_with(
         left_out.raise(&request);
         return Ok(Prepared { request, carried: Vec::new() });
     }
+    let learned = adapter.learn_media(&request).await;
     let wire = adapter.media_wire(&request).await;
-    let support = adapter.media_support(&request).await.with_media(inputs, wire);
+    let support = adapter.media_support(&request).await.with_media(inputs(&request.model), wire);
     let supply = supply();
     let request = media::learn(request, &support, supply.as_ref()).await?;
     let (session, model) = (request.options.session_id.clone().unwrap_or_default(), request.model.clone());
-    let settled = media::settle(request, support, wire, |kind| refused.has(&session, &model, kind))?;
+    // A refusal on what could not be learned is the failure to learn it.
+    let settled = media::settle(request, support, wire, |file| refused.why(&session, &model, file)).map_err(|refusal| learned.err().unwrap_or(refusal))?;
     for (kind, why) in settled.left_out {
         let counts = if why == media::Why::Limit { &mut left_out.limit } else { &mut left_out.unsupported };
         counts[if kind == MediaKind::Audio { 1 } else { 2 }] += 1;
@@ -271,8 +273,7 @@ struct Route {
 
 impl Route {
     async fn prepare(&self, request: Arc<ModelRequest>) -> Result<Prepared, ProviderError> {
-        let inputs = (self.inputs)(&request.model);
-        prepare_with(self.inner.as_ref(), request, inputs, &self.refused).await
+        prepare_with(self.inner.as_ref(), request, self.inputs.as_ref(), &self.refused).await
     }
 
     /// What tells the provider's refusal of the audio and video of an attempt; nothing for one that carries none.
@@ -388,8 +389,8 @@ impl ProviderAdapter for EgressGuard {
         self.route.refused.forget(session_id);
         self.inner.release_session(session_id);
     }
+    /// What the provider refused of the session's files stays known until the session ends.
     fn release_unloaded_session(&self, session_id: &str) {
-        self.route.refused.forget(session_id);
         self.inner.release_unloaded_session(session_id);
     }
     fn begin_loop(&self) {
@@ -419,6 +420,9 @@ impl ProviderAdapter for EgressGuard {
     }
     async fn media_wire(&self, request: &ModelRequest) -> MediaWire {
         self.inner.media_wire(request).await
+    }
+    async fn learn_media(&self, request: &ModelRequest) -> Result<(), ProviderError> {
+        self.inner.learn_media(request).await
     }
     async fn takes_vision(&self, request: &ModelRequest) -> bool {
         self.inner.takes_vision(request).await
