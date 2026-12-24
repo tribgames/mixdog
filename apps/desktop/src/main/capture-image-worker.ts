@@ -637,7 +637,9 @@ function resolveSharpEntryUrl(): string {
   return pathToFileURL(req.resolve('sharp')).href;
 }
 
-const DEFAULT_WORKER_IDLE_MS = 60_000;
+/** On Windows libvips leaves its TLS slots behind each time it unloads, and a process that has none left aborts (#699):
+ *  the worker that loaded it stays. */
+const DEFAULT_WORKER_IDLE_MS = process.platform === 'win32' ? Number.POSITIVE_INFINITY : 60_000;
 
 export interface CaptureImageWorkerLike {
   readonly threadId: number;
