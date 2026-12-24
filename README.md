@@ -9,12 +9,8 @@
 <h1 align="center">Mixdog</h1>
 
 <p align="center">
-  The open-source coding agent that uses 63% fewer tokens.
-  <br>
-  <a href="#installation"><b>Download ↓</b></a>
+  The all-in-one desktop app to orchestrate multi-model coding agents.
 </p>
-
-https://github.com/user-attachments/assets/af515dc9-b0fb-4b6a-aaa1-1d82db792ed0
 
 <p align="center">
   <a href="https://github.com/tribgames/mixdog/releases/latest/download/mixdog-desktop-win-x64.exe"><img src="https://raw.githubusercontent.com/tribgames/mixdog/main/docs/assets/download-windows.svg" alt="Download for Windows" height="48"></a>
@@ -23,7 +19,7 @@ https://github.com/user-attachments/assets/af515dc9-b0fb-4b6a-aaa1-1d82db792ed0
   &nbsp;
   <a href="https://github.com/tribgames/mixdog/releases/latest/download/mixdog-desktop-linux-x86_64.AppImage"><img src="https://raw.githubusercontent.com/tribgames/mixdog/main/docs/assets/download-linux.svg" alt="Download for Linux" height="48"></a>
   <br>
-  <sub>macOS button is for Apple Silicon (M1 and later). Intel Mac? <a href="https://github.com/tribgames/mixdog/releases/latest/download/mixdog-desktop-mac-x64.dmg">Download for Intel Mac</a>. Linux button is the x64 AppImage; .deb and ARM64 builds are listed below.</sub>
+  <sub>Open source · Native Rust harness · Bring Claude, ChatGPT, Grok, Muse Code, Gemini, API keys, or a local GPU. <a href="#installation">Intel Mac, .deb &amp; ARM64 builds</a>.</sub>
 </p>
 
 <p align="center">
@@ -39,32 +35,128 @@ https://github.com/user-attachments/assets/af515dc9-b0fb-4b6a-aaa1-1d82db792ed0
   <a href="#documentation"><b>Docs</b></a>
 </p>
 
-## Highlights
+https://github.com/user-attachments/assets/af515dc9-b0fb-4b6a-aaa1-1d82db792ed0
 
-- [63% fewer tokens](#benchmarks) than Codex CLI on the same model, at the
-  same success rate.
-- [**Auto reasoning effort**](docs/auto-reasoning-effort.md) — each message
-  and tool step gets the effort it needs, judged in about 0.1 s by a 150 MB
-  model that runs locally on the CPU. On by default.
-- Use the **Claude, ChatGPT, Grok, or Muse Code** subscription you already have, API
-  keys, or local models on your own GPU.
-- Mix models by role and scale from **Solo to Swarm** — a strong model leads
-  while cheaper ones search, edit, and review in parallel. Switch the workflow
-  or mode mid-conversation, and set fallback models for usage limits.
-- **Bots and rooms** — your own bots with their own models, tools, and
-  permissions, group rooms where they talk together, and a representative bot
-  that sits above the composer on your desktop.
-- A full workspace: editor, terminals, Git and GitHub, code graph, and
-  language servers, with themes and photo skins.
-- Keeps working on its own with **Goals, schedules, and webhooks** — and
-  continues from your phone, end-to-end encrypted.
-- Goes beyond code with **browser and desktop control**, Office and PDF
-  documents, and image and video generation.
-- Runs on Windows, macOS, and Linux. No config files.
+## Features
+
+<table>
+<tr>
+<td width="45%" valign="middle">
+
+### Multi-model orchestration
+
+Give one prompt. A strong lead plans while faster workers search, edit, and verify in parallel — alongside a built-in editor, terminals, Git, browser, and desktop control in one window.
+
+[63% fewer tokens →](#benchmarks)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-team.webp" alt="Parallel sub-agents running in Mixdog" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### Built-in Rust harness
+
+No external CLIs or config files. Sign in with Claude, ChatGPT, Grok, or Muse Code (or connect Gemini, API keys, or a local GPU), set models and fallbacks per role, and edit prompts, rules, and tools in-app.
+
+[Auto reasoning effort →](docs/auto-reasoning-effort.md)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-harness.webp" alt="Role-based model and harness configuration" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### Always-on bots &amp; routines
+
+Create role-based bots with their own models and permissions, group rooms where they collaborate, plus Goals, cron schedules, and webhooks that keep work moving even with the window closed.
+
+[Docs →](#documentation)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-bots.webp" alt="Resident bots and scheduled routines" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### Remote SSH &amp; phone handoff
+
+Connect directly to SSH servers from the desktop app, or scan a QR code to pick up any session from your phone, end-to-end encrypted.
+
+[SSH servers →](docs/ssh-remote.md)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-remote.webp" alt="QR phone pairing and remote connection" width="100%" />
+</td>
+</tr>
+</table>
+
+## Benchmarks
+
+<p align="center">
+  <picture>
+    <source
+      media="(prefers-color-scheme: dark)"
+      srcset="https://raw.githubusercontent.com/tribgames/mixdog/main/design/promo/tb21-sol-vs-codex-dark.svg"
+    >
+    <source
+      media="(prefers-color-scheme: light)"
+      srcset="https://raw.githubusercontent.com/tribgames/mixdog/main/design/promo/tb21-sol-vs-codex-light.svg"
+    >
+    <img
+      alt="Bar chart: Mixdog vs Codex CLI on Terminal-Bench 2.1"
+      src="https://raw.githubusercontent.com/tribgames/mixdog/main/design/promo/tb21-sol-vs-codex-light.svg"
+    >
+  </picture>
+</p>
+
+<p align="center">
+  <i>All 89 Terminal-Bench 2.1 tasks × 5 trials on GPT-5.6 Sol xhigh, scored by the official Harbor verifier.</i>
+</p>
+
+Mixdog used fewer tokens on 87 of 89 tasks, backed by [context efficiency](docs/context-efficiency.md) and local 0.1 s [Auto reasoning effort](docs/auto-reasoning-effort.md). With Claude Opus 5, it solved 2 more tasks than Claude Code at 19% lower cost. Every verdict, log, and script is published in [`benchmarks/terminal-bench-2.1/`](benchmarks/terminal-bench-2.1/).
+
+<details>
+<summary><b>Benchmark history</b></summary>
+
+Newest first. Each run links to its details, records, and caveats.
+
+| Run                                                                        | Model · trials            | vs          | Score           | Cost     | Final context             | Time / trial |
+| -------------------------------------------------------------------------- | ------------------------- | ----------- | --------------- | -------- | ------------------------- | ------------ |
+| [2026-10-15](benchmarks/terminal-bench-2.1/#bench-log)                     | GPT-6.1 Sol xhigh · `k=1` | Codex CLI   | 77 vs 78 /89    | **−55%** | **−68%** (10.8K vs 33.6K) | 344s vs 380s |
+| [2026-08-25](benchmarks/terminal-bench-2.1/#gpt-56-sol-xhigh-vs-codex-cli) | GPT-5.6 Sol xhigh · `k=5` | Codex CLI   | 385 vs 383 /445 | **−39%** | **−46%** (18.5K vs 34.3K) | 415s vs 437s |
+| [2026-08-25](benchmarks/terminal-bench-2.1/#claude-opus-5-vs-claude-code)  | Claude Opus 5 · `k=1`     | Claude Code | 79 vs 77 /89    | **−19%** | **−28%** (27.6K vs 38.2K) | 610s vs 708s |
+
+The 2026-10-15 run is the first full run with the
+[effort judge](docs/auto-reasoning-effort.md) active on OpenAI routes, with web
+search on for both sides. It is a single pass, so the `k=5` chart above stays
+the reference.
+
+</details>
 
 ## Installation
 
-Download the desktop app:
+Download the desktop app with the buttons above, or install the CLI:
+
+```bash
+npm install -g mixdog
+```
+
+Then sign in with a ChatGPT, Claude, Grok, or Muse Code account, or paste an API key. A five-step tutorial walks you through the rest.
+
+> [!NOTE]
+> The Windows installer and app are code-signed, and the Mac app is signed and
+> notarized. If SmartScreen still appears, choose **More info → Run anyway**.
+
+<details>
+<summary>All desktop builds (Windows, Apple Silicon / Intel Mac, Linux AppImage / .deb)</summary>
 
 | Platform                | Download                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,12 +168,7 @@ Download the desktop app:
 | Linux (ARM64, AppImage) | [`mixdog-desktop-linux-arm64.AppImage`](https://github.com/tribgames/mixdog/releases/latest/download/mixdog-desktop-linux-arm64.AppImage)   |
 | Linux (ARM64, .deb)     | [`mixdog-desktop-linux-arm64.deb`](https://github.com/tribgames/mixdog/releases/latest/download/mixdog-desktop-linux-arm64.deb)             |
 
-Then sign in with a ChatGPT, Claude, Grok, or Muse Code account, or paste an API key. A
-five-step tutorial walks you through the rest.
-
-> [!NOTE]
-> The Windows installer and app are code-signed, and the Mac app is signed and
-> notarized. If SmartScreen still appears, choose **More info → Run anyway**.
+</details>
 
 <details>
 <summary>Supported providers</summary>
@@ -116,53 +203,6 @@ shell networking — headless exec is not an offline sandbox. Run
 
 </details>
 
-## Benchmarks
-
-<p align="center">
-  <picture>
-    <source
-      media="(prefers-color-scheme: dark)"
-      srcset="https://raw.githubusercontent.com/tribgames/mixdog/main/design/promo/tb21-sol-vs-codex-dark.svg"
-    >
-    <source
-      media="(prefers-color-scheme: light)"
-      srcset="https://raw.githubusercontent.com/tribgames/mixdog/main/design/promo/tb21-sol-vs-codex-light.svg"
-    >
-    <img
-      alt="Bar chart: Mixdog vs Codex CLI on Terminal-Bench 2.1"
-      src="https://raw.githubusercontent.com/tribgames/mixdog/main/design/promo/tb21-sol-vs-codex-light.svg"
-    >
-  </picture>
-</p>
-
-<p align="center">
-  <i>All 89 Terminal-Bench 2.1 tasks × 5 trials on GPT-5.6 Sol xhigh, scored by the official Harbor verifier.</i>
-</p>
-
-Mixdog used fewer tokens on 87 of 89 tasks. With Claude Opus 5, it solved 2
-more tasks than Claude Code at 19% lower cost. Every verdict, log, and script
-is published in [`benchmarks/terminal-bench-2.1/`](benchmarks/terminal-bench-2.1/),
-and [Context efficiency](docs/context-efficiency.md) explains where the
-savings come from.
-
-<details>
-<summary><b>Benchmark history</b></summary>
-
-Newest first. Each run links to its details, records, and caveats.
-
-| Run                                                                        | Model · trials            | vs          | Score           | Cost     | Final context             | Time / trial |
-| -------------------------------------------------------------------------- | ------------------------- | ----------- | --------------- | -------- | ------------------------- | ------------ |
-| [2026-10-15](benchmarks/terminal-bench-2.1/#bench-log)                     | GPT-6.1 Sol xhigh · `k=1` | Codex CLI   | 77 vs 78 /89    | **−55%** | **−68%** (10.8K vs 33.6K) | 344s vs 380s |
-| [2026-08-25](benchmarks/terminal-bench-2.1/#gpt-56-sol-xhigh-vs-codex-cli) | GPT-5.6 Sol xhigh · `k=5` | Codex CLI   | 385 vs 383 /445 | **−39%** | **−46%** (18.5K vs 34.3K) | 415s vs 437s |
-| [2026-08-25](benchmarks/terminal-bench-2.1/#claude-opus-5-vs-claude-code)  | Claude Opus 5 · `k=1`     | Claude Code | 79 vs 77 /89    | **−19%** | **−28%** (27.6K vs 38.2K) | 610s vs 708s |
-
-The 2026-10-15 run is the first full run with the
-[effort judge](docs/auto-reasoning-effort.md) active on OpenAI routes, with web
-search on for both sides. It is a single pass, so the `k=5` chart above stays
-the reference.
-
-</details>
-
 ## Documentation
 
 - [Context efficiency](docs/context-efficiency.md)
@@ -177,8 +217,8 @@ the reference.
 ## Feedback
 
 Found a bug or missing a feature?
-[Open an issue](https://github.com/tribgames/mixdog/issues). If Mixdog saves
-you tokens, a star helps others find it.
+[Open an issue](https://github.com/tribgames/mixdog/issues). If Mixdog earns
+a spot in your workflow, a star helps others find it.
 
 ## Sponsor
 
