@@ -528,7 +528,7 @@ export function SessionTerminalTabs({
       {place?.attachedLeafId !== undefined ? (
         <SideViewArrangementProvider value={place.arrangement}>
           <SideViewScope id="terminal" leafId={place.attachedLeafId} active={active}>
-            <SideViewHeader className="session-panel-header">
+            <SideViewHeader className="session-panel-header" editing={renamingId !== ''}>
               <SideViewTitle className="session-panel-title">{t('Terminal')}</SideViewTitle>
               {state.tabs.length > 1 && toolbar}
               <div className="session-panel-header-actions">

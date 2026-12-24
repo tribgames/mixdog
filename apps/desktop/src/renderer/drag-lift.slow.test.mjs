@@ -24,7 +24,9 @@ const HARNESS = `
   import { AgentActivityTree } from "./agent-activity-groups";
   import { liftItem } from "./drag-lift";
   import { AgentGroupList } from "./island-agent-list";
+  import { openSessionTerminalTab } from "./session-terminal-tabs";
   import { SessionRailCard } from "./SessionRailCard";
+  import { SessionTerminalTabs } from "./SessionTerminalTabs";
   import { SessionSidebar } from "./session-sidebar";
   import { SidebarUsage } from "./SidebarUsage";
   import { useSideViewDrags } from "./side-view-drag";
@@ -101,7 +103,10 @@ const HARNESS = `
         parts={groups[0].map((id) => ({ id, render: () => <Long id={"right-" + id} /> }))} />
     </div>;
   };
-  const Page = { sides: Sides, sidebar: Sidebar, filed: () => <Sidebar rows={filed} />, rows: Rows, panel: Panel }[location.hash.slice(1)];
+  const attached = { arrangement: { layout: { left: [views], right: [], panel: ["terminal"] }, descriptors }, attachedLeafId: "L" };
+  const Terminal = () => <SessionTerminalTabs sessionId="s" cwd="C:/work" active={false} place={attached} />;
+  openSessionTerminalTab("s", "", "C:/work");
+  const Page = { sides: Sides, terminal: Terminal, sidebar: Sidebar, filed: () => <Sidebar rows={filed} />, rows: Rows, panel: Panel }[location.hash.slice(1)];
   createRoot(document.getElementById("root")).render(<Page />);
 `;
 
@@ -133,10 +138,17 @@ async function open(t, surface, ready) {
   await page.setViewport({ width: 340, height: 900 });
   await page.setRequestInterception(true);
   page.on('request', (request) =>
-    request.respond({
-      contentType: 'text/html',
-      body: '<!doctype html><html data-mixdog-theme="basic"><body><div id="root" style="height:100%"></div></body></html>',
-    })
+    request.respond(
+      request.url().endsWith('/TerminalPane')
+        ? {
+            contentType: 'text/javascript',
+            body: 'export default () => null; export const terminalPaintsAtOnce = () => false;',
+          }
+        : {
+            contentType: 'text/html',
+            body: '<!doctype html><html data-mixdog-theme="basic"><body><div id="root" style="height:100%"></div></body></html>',
+          }
+    )
   );
   await page.goto(`http://mixdog.test/#${surface}`);
   await page.addStyleTag({ content: content.css });
@@ -400,4 +412,33 @@ test('views keep what they are scrolled to while another is put above them, on b
   });
   await arrange('sessions', [['agents', 'projects'], ['sessions']]);
   assert.equal((await scrolls())['left-sessions'], 300, 'a hidden view was not moved');
+});
+
+test('the name of a tab of an attached terminal is edited as text: the pointer selects it, its menu is its own', async (t) => {
+  const page = await open(t, 'terminal', '.browser-tab-select');
+  await page.evaluate(() => {
+    window.seen = [];
+    for (const type of ['dragstart', 'contextmenu'])
+      window.addEventListener(type, (event) => window.seen.push([type, event.defaultPrevented]));
+    document
+      .querySelector('.browser-tab-select')
+      .dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  });
+  const field = await page.waitForSelector('.browser-tab-rename');
+  await field.evaluate((input) => {
+    input.value = 'Build server';
+    input.setSelectionRange(0, 0);
+  });
+  const box = await field.boundingBox();
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 8, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 30, y, { steps: 4 });
+  await page.mouse.move(box.x + 50, y, { steps: 4 });
+  await page.mouse.up();
+  const selected = () => field.evaluate((input) => input.selectionEnd - input.selectionStart);
+  assert.ok((await selected()) > 2, `${await selected()} letters are selected`);
+  await page.mouse.click(box.x + 20, y, { button: 'right' });
+  assert.deepEqual(await page.evaluate(() => window.seen), [['contextmenu', false]]);
+  assert.equal(await page.$('[role="menu"]'), null);
 });

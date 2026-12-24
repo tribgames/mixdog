@@ -14,6 +14,7 @@ import {
   useState,
 } from 'react';
 import { t } from './i18n';
+import { isEditableTarget } from './RowOverflowMenu';
 import {
   elementMenuPoint,
   isContextMenuKey,
@@ -77,7 +78,8 @@ export function sideViewMenuItems(arrangement: SideViewArrangement, id: Workbenc
   return items;
 }
 
-/** Right-click, the menu key and Shift+F10 on `id`'s title or icon, with the menu they open. */
+/** Right-click, the menu key and Shift+F10 on `id`'s title or icon, with the menu they open. A text field in the title
+ *  keeps its own. */
 export function useSideViewMenu(id: WorkbenchSideViewId | null) {
   const arrangement = useSideViewArrangement();
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
@@ -88,15 +90,15 @@ export function useSideViewMenu(id: WorkbenchSideViewId | null) {
     menuProps: {
       // Closed, the menu hands the focus back: to what held it before the press (macOS: with Ctrl), not to the title or icon.
       onMouseDown: (event: MouseEvent<HTMLElement>) => {
-        if (event.button === 2 || event.ctrlKey) event.preventDefault();
+        if ((event.button === 2 || event.ctrlKey) && !isEditableTarget(event.target)) event.preventDefault();
       },
       onContextMenu: (event: MouseEvent<HTMLElement>) => {
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || isEditableTarget(event.target)) return;
         event.preventDefault();
         setPoint(pointerMenuPoint(event));
       },
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-        if (event.defaultPrevented || !isContextMenuKey(event)) return;
+        if (event.defaultPrevented || !isContextMenuKey(event) || isEditableTarget(event.target)) return;
         event.preventDefault();
         setPoint(elementMenuPoint(event.target as Element));
       },
@@ -134,8 +136,13 @@ type TitleParts = { icon: ReactNode; label: HTMLAttributes<HTMLElement> | null }
 const PLAIN_TITLE: TitleParts = { icon: null, label: null };
 const TitleContext = createContext<TitleParts>(PLAIN_TITLE);
 
-/** The view's title row: what it holds, then its × at the end. */
-export function SideViewHeader({ children, ...header }: ComponentPropsWithoutRef<'header'>) {
+/** The view's title row: what it holds, then its × at the end. `editing`: a text field is open in it, whose text the
+ *  pointer selects, so the row does not pick the view up. */
+export function SideViewHeader({
+  children,
+  editing = false,
+  ...header
+}: ComponentPropsWithoutRef<'header'> & { editing?: boolean }) {
   const scope = useContext(ScopeContext);
   const arrangement = useSideViewArrangement();
   const { menuProps, menu, open, openAt } = useSideViewMenu(scope?.id ?? null);
@@ -169,8 +176,8 @@ export function SideViewHeader({ children, ...header }: ComponentPropsWithoutRef
         {...menuProps}
         data-side-view-title={id}
         data-menu-open={open || undefined}
-        data-drag-handle=""
-        draggable
+        data-drag-handle={editing ? undefined : ''}
+        draggable={!editing}
         onDragStart={(event) => {
           // The terminal draws beside its part, not in it.
           const view = event.currentTarget.closest<HTMLElement>('[data-side-part], .session-terminal-tabs');

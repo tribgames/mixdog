@@ -78,6 +78,35 @@ test('a menu opened by the pointer takes no focus to the title, so that none is 
   assert.equal(press({ button: 0 }), false, 'a press can still become a drag');
 });
 
+test('a text field open in the title is a text field: its text is not dragged as the view, its menu is its own', async (t) => {
+  const { document, render } = mount(t);
+  const row = (editing) =>
+    h(
+      SideViewArrangementProvider,
+      { value: arrangement({ panel: ['usage'] }) },
+      h(
+        SideViewScope,
+        { id: 'usage', active: true },
+        h(SideViewHeader, { editing }, h(SideViewTitle, {}, 'usage'), editing && h('input'))
+      )
+    );
+  await render(row(true));
+  const header = document.querySelector('[data-side-view-title]');
+  assert.equal(header.draggable, false);
+  const field = document.querySelector('input');
+  for (const event of [
+    new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 }),
+    new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'F10', shiftKey: true }),
+    new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+  ]) {
+    await act(async () => field.dispatchEvent(event));
+    assert.equal(event.defaultPrevented, false, event.type);
+  }
+  assert.deepEqual(menuItems(document), []);
+  await render(row(false));
+  assert.equal(header.draggable, true);
+});
+
 test('a view alone in its place has neither icon nor take-out button, and is offered the other side only where it fits', async (t) => {
   const { document, render } = mount(t);
   const openMenu = () =>

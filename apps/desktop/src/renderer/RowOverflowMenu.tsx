@@ -47,7 +47,7 @@ type RowOverflowOpener = (point?: { x: number; y: number }) => void;
 /** Each mounted menu registers its opener under its trigger button. */
 const rowOverflowOpeners = new WeakMap<Element, RowOverflowOpener>();
 
-function isEditableTarget(target: EventTarget | null): boolean {
+export function isEditableTarget(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null;
   return Boolean(element && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)));
 }
