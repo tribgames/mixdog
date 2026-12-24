@@ -14,6 +14,7 @@ import { Composer, OrchestrationModeSelect, WorkflowSelect } from './Composer';
 import { NewTaskRoutePicker } from './composer-route-label';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useSessionRouteChoices } from './model-controls';
+import { useAgentRoom } from './agent-room-store';
 import type { ComposerPickers } from './ComposerZone';
 import type { ComposerSurface } from './composer-surface-layout';
 import { useComposerLayout } from './composer-zones';
@@ -501,15 +502,17 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   }
   // The user may keep the island whole beside the panel.
   const islandInPanel = useComposerLayout().hideIslandBesidePanel && composerRailTaken;
+  const room = useAgentRoom(routeSessionId) !== null;
   const surface = useMemo<ComposerSurface>(
     () => ({
       draft: contextControls,
       chat: agentMode,
+      room,
       lineBesidePanel: composerRailShown,
       islandBesidePanel: islandInPanel,
       branchPicker: composerRailShown && !infoInPanel && !agentMode,
     }),
-    [contextControls, agentMode, composerRailShown, islandInPanel, infoInPanel]
+    [contextControls, agentMode, room, composerRailShown, islandInPanel, infoInPanel]
   );
   return (
     <>

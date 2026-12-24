@@ -57,6 +57,24 @@ test('beside the session panel: the line keeps what the panel does not have, the
   assert.equal(held(detail, { lineBesidePanel: true, branchPicker: true })['below-left'], undefined);
 });
 
+test('the model and the route of an island hidden beside the panel go to the line, in a new task too', () => {
+  const beside = { lineBesidePanel: true, islandBesidePanel: true };
+  const line = (places, surface) => held(layoutOf(places), surface)['below-right'];
+  const both = { 'island-start': [['model', 'context']], 'island-mid': [['goal', 'route']] };
+  assert.deepEqual(held(layoutOf(both), beside), { 'island-mid': ['goal shells'], 'below-right': ['route model'] });
+  assert.deepEqual(held(layoutOf(both), { ...beside, draft: true }), {
+    'island-mid': ['goal shells'],
+    'below-left': ['project branch'],
+    'below-right': ['route model'],
+  });
+  assert.deepEqual(line({ 'island-end': [['model']], 'below-right': [['route', 'cost']] }, beside), ['route model']);
+  assert.deepEqual(line({ 'island-end': [['route']], 'below-right': [['model']] }, beside), ['route model']);
+  assert.equal(line(both, { ...beside, islandBesidePanel: false }), undefined, 'an island that stays keeps them');
+  assert.equal(line({ 'composer-left': [['model', 'route']] }, beside), undefined, 'the field does too');
+  // A bot's chat has no route.
+  assert.deepEqual(line(both, { ...beside, chat: true }), ['model']);
+});
+
 test('a bot’s chat and a group room show only what they have, where the layout puts it', () => {
   const layout = layoutOf({
     'island-mid': [['goal', 'agents', 'branch'], ['files']],
@@ -71,6 +89,19 @@ test('a bot’s chat and a group room show only what they have, where the layout
     'below-right': ['model'],
   });
   assert.equal(routineReadout(layout), 'speed');
+  const room = { chat: true, room: true };
+  assert.deepEqual(held(layout, { ...room, serverAccount: true }), {
+    'island-mid': ['goal agents'],
+    'below-left': ['speed dot:1'],
+  });
+  for (const [preset, zones] of Object.entries({ simple: [], basic: ['below'], detail: ['below'], two: ['below'] })) {
+    const view = composerView(layoutOf(PRESETS[preset]), room);
+    assert.deepEqual(
+      ['composer', 'below'].filter((zone) => zoneDraws(view, zone)),
+      zones,
+      preset
+    );
+  }
 });
 
 test('a waiting resume and the server account show whatever the layout', () => {

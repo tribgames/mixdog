@@ -40,12 +40,20 @@
 
 /* The picker of a model that does not show keeps a box: what opens it from elsewhere (/model) puts its sheet there. */
 .composer-unseen-model,
-.composer-item[data-item="model"][data-folded],
-[data-empty]:has(> .composer-item[data-item="model"][data-folded]) {
+[data-zone]:not([data-measuring]) .composer-item[data-item="model"][data-folded],
+[data-zone]:not([data-measuring]) [data-empty]:has(> .composer-item[data-item="model"][data-folded]) {
   position: absolute;
   right: 0;
   bottom: 0;
   display: block;
+  visibility: hidden;
+}
+/* So does one in the island, while an open panel or a notice stands in the pill's place. */
+.composer-island:not([data-measuring-rest]) > .composer-island-pill[hidden]:has(.composer-item[data-item="model"]) {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  overflow: hidden;
   visibility: hidden;
 }
 

@@ -25,6 +25,8 @@ export interface ComposerSurface {
   draft?: boolean;
   /** A bot's chat or a group room, which has a few of the elements only. */
   chat?: boolean;
+  /** A group room: each member has its own model, so neither the model, its context nor its account shows. */
+  room?: boolean;
   /** The session panel stands beside the conversation and shows what the line under the composer would. */
   lineBesidePanel?: boolean;
   /** Beside that panel, with "Hide the island" on: only what the panel leaves out. */
@@ -83,19 +85,26 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
   const line = [...zonePlaces('composer'), ...zonePlaces('below')];
   let shown = layout;
   if (surface.chat) {
-    shown = only(shown, PLACES, ['goal', 'agents', 'shells', 'model', 'context', routineReadout(shown)]);
+    const routed = surface.room ? [] : ['model', 'context'];
+    shown = only(shown, PLACES, ['goal', 'agents', 'shells', ...routed, routineReadout(shown)]);
   }
   if (surface.lineBesidePanel) shown = only(shown, line, ['route', 'model']);
   if (surface.islandBesidePanel) {
+    const inIsland = (id: string) => zonePlaces('island').some((place) => place === placeOf(shown, id));
+    // The line, drawn while the panel does not show them itself, has the two the hidden island held.
+    const [route, model] = ['route', 'model'].map((id) => (inIsland(id) ? [id] : []));
     shown = changePlaces(shown, zonePlaces('island'), (_, place) =>
       place === 'island-mid' ? [['goal', 'shells']] : []
     );
+    if (route.length + model.length > 0) {
+      shown = changePlaces(shown, ['below-right'], ([first = []]) => [[...route, ...first, ...model]]);
+    }
   }
   let pickers: string[] = [];
   if (surface.draft) pickers = NEW_TASK_PICKERS.filter((id) => !placeOf(shown, id));
   else if (surface.branchPicker && !placeOf(shown, 'branch')) pickers = ['branch'];
   if (pickers.length) shown = atStart(shown, 'below-left', pickers);
-  if (surface.serverAccount) {
+  if (surface.serverAccount && !surface.room) {
     const place = placeOf(shown, 'model');
     shown = place
       ? changePlaces(shown, [place], (capsules) =>

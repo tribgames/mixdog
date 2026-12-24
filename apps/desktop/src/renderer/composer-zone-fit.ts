@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect } from 'react';
+import { type RefObject, useLayoutEffect, useMemo } from 'react';
 import {
   evictOldest,
   FIT_EXPAND_MARGIN_PX,
@@ -12,14 +12,16 @@ import {
   sizeReserves,
 } from './composer-island-layout';
 import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
-import { fitZone, type FoldStep, idleSeparators, separatorKind, type Zone, type ZoneMeasure } from './composer-layout';
+import { fitZone, idleSeparators, separatorKind, type Zone, type ZoneFit, type ZoneMeasure } from './composer-layout';
 import { type ComposerView, isPinned } from './composer-surface-layout';
+import { useSurfaceActive } from './surface-activity';
 
 /** The boxes 15-composer-zones.css gives a zone, in px; a separator's own is read with the elements. */
 const SPACING = { items: 2, capsules: 7, places: 8 };
 /** The room of a capsule's frame around its items; only the island draws one. */
 const CAPSULE = 10;
 const MEASURES_MAX = 200;
+const PET_RESERVE = '--island-pet-reserve';
 
 const ITEM = '.composer-item';
 /** A capsule of the island, or a place of the other zones: what separators part things in. */
@@ -35,13 +37,25 @@ interface Measure {
   /** How many of the steps' forms are read, from the words on. */
   forms: number;
 }
-type ZoneFit = { step: FoldStep; hidden: readonly string[] };
 /** Told what a zone hides, whenever it is fitted. */
 export type ZoneHidden = (zone: Zone, hidden: readonly string[]) => void;
 
 /** Each content's widths by what decides them (contentKey): a zone drawn again with the same content reads nothing. */
 const measures = new Map<string, Measure>();
 const zoneFits = new Set<() => void>();
+/** How many font faces had loaded when `measures` was read. */
+let facesRead = 0;
+
+/** Type that landed since, whoever was on screen then, starts the widths over. */
+function forgetOtherType(): void {
+  let loaded = 0;
+  document.fonts?.forEach?.((face) => {
+    if (face.status === 'loaded') loaded += 1;
+  });
+  if (loaded === facesRead) return;
+  facesRead = loaded;
+  measures.clear();
+}
 
 /** Fits every shown composer again, in the caller's layout effect: a pane whose width changed in this commit. */
 export function syncZoneFits(): void {
@@ -92,33 +106,36 @@ function rememberedMeasure(key: string): Measure {
   return known;
 }
 
-/** One zone of a mounted composer. `content` holds its items; the island's is the pill inside the frame that folds. */
+/** One zone of a mounted composer. `content` holds its items; the island's is the pill inside the frame that folds. What it
+ *  shows outlasts a time off screen, when it watches nothing. */
 class ZoneFitter {
-  private readonly content: HTMLElement;
   private readonly zone: Zone;
   private readonly view: ComposerView;
-  private readonly frame: HTMLElement;
-  private readonly stage: HTMLElement | null;
-  private readonly padding: number;
   private readonly onHidden: ZoneHidden | undefined;
+  private content!: HTMLElement;
+  private frame!: HTMLElement;
+  private stage: HTMLElement | null = null;
+  private padding = 0;
   private room = 0;
   /** Of the settings page's preview, drawn under a CSS `zoom`: boxes are read in it, the room is not. */
   private scale = 1;
-  private shown: ZoneFit | null = null;
+  private shown: ZoneFit | undefined;
 
-  constructor(content: HTMLElement, zone: Zone, view: ComposerView, onHidden?: ZoneHidden) {
-    this.content = content;
+  constructor(zone: Zone, view: ComposerView, onHidden?: ZoneHidden) {
     this.zone = zone;
     this.view = view;
     this.onHidden = onHidden;
+  }
+
+  watch(content: HTMLElement): () => void {
+    this.content = content;
+    const { zone } = this;
     const island = zone === 'island' ? content.parentElement : null;
     this.frame = island ?? content;
     this.stage = island?.parentElement ?? null;
     const style = window.getComputedStyle(content);
     this.padding = island ? 0 : Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight) || 0;
-  }
-
-  watch(): () => void {
+    forgetOtherType();
     this.resize();
     const resized = new ResizeObserver(() => this.resize());
     resized.observe(this.stage ?? this.content);
@@ -142,7 +159,7 @@ class ZoneFitter {
     const slot = this.stage?.parentElement;
     if (slot) changed.observe(slot, { attributeFilter: ['data-presence'] });
     const reread = () => {
-      measures.clear();
+      forgetOtherType();
       this.fit();
     };
     document.fonts?.addEventListener?.('loadingdone', reread);
@@ -160,7 +177,7 @@ class ZoneFitter {
 
   private resize(): void {
     const reserve = this.stage ? petIslandReserveFor(this.frame) : 0;
-    this.stage?.style.setProperty('--island-pet-reserve', `${reserve}px`);
+    this.stage?.style.setProperty(PET_RESERVE, `${reserve}px`);
     const room = (this.stage ?? this.content).clientWidth - this.padding - 2 * reserve;
     const moved = room !== this.room;
     this.room = room;
@@ -191,24 +208,20 @@ class ZoneFitter {
   private fitContent(): void {
     this.scale = this.content.currentCSSZoom ?? 1;
     const measure = rememberedMeasure(contentKey(this.content, this.zone, this.scale));
-    let next = this.solve(measure, this.room);
-    const rank = (fit: ZoneFit) => fit.step + fit.hidden.length;
-    if (this.shown && rank(next) < rank(this.shown)) {
-      // What gave way comes back only with room to spare, and not while a segment still to come is not counted whole.
-      const spared = this.content.querySelector(PENDING)
-        ? this.shown
-        : this.solve(measure, this.room - FIT_EXPAND_MARGIN_PX);
-      next = rank(spared) < rank(this.shown) ? spared : this.shown;
-    }
+    const fit = this.solve(measure);
     this.frame.removeAttribute('data-measuring');
-    this.shown = next;
-    this.draw(measure, next);
+    this.shown = fit;
+    this.draw(measure, fit);
   }
 
   /** The words are read first; the narrower forms only where the words do not fit. */
-  private solve(measure: Measure, room: number): ZoneFit {
+  private solve(measure: Measure): ZoneFit {
     if (measure.forms === 0) this.read(measure, 1);
-    const fitted = () => fitZone(this.view.layout, this.zone, { ...measure, room, keep: this.view.keep });
+    const { room, shown } = this;
+    const { layout, keep } = this.view;
+    // Nothing comes back while a segment still to come is not counted whole.
+    const spare = this.content.querySelector(PENDING) ? Number.POSITIVE_INFINITY : FIT_EXPAND_MARGIN_PX;
+    const fitted = () => fitZone(layout, this.zone, { ...measure, room, keep, shown, spare });
     const fit = fitted();
     if (fit.step === 0 || measure.forms === FOLD_FORMS) return fit;
     this.read(measure, FOLD_FORMS);
@@ -304,8 +317,17 @@ class ZoneFitter {
   }
 }
 
+/** Takes off what the fit wrote on an island: on a phone another one decides (useIslandFit). */
+export function leaveZone(island: HTMLElement): void {
+  const stage = island.parentElement;
+  island.removeAttribute('data-composer-fold');
+  for (const element of [island, stage]) element?.removeAttribute('data-bare');
+  for (const name of [REST_WIDTH, REST_HEIGHT, PET_RESERVE]) stage?.style.removeProperty(name);
+}
+
 /** Folds a zone of the PC's composer into its room: `fitZone` decides, from the items' natural widths. It works on the
- *  drawn zone, outside React, so neither a keystroke nor a streamed value renders or reads anything for it. */
+ *  drawn zone, outside React, so neither a keystroke nor a streamed value renders or reads anything for it. A surface kept
+ *  off screen fits nothing; the commit that shows it does. */
 export function useZoneFit(
   content: RefObject<HTMLElement | null>,
   zone: Zone,
@@ -313,8 +335,10 @@ export function useZoneFit(
   enabled = true,
   onHidden?: ZoneHidden
 ): void {
+  const active = useSurfaceActive();
+  const fitter = useMemo(() => new ZoneFitter(zone, view, onHidden), [zone, view, onHidden]);
   useLayoutEffect(() => {
-    if (!enabled || !content.current) return undefined;
-    return new ZoneFitter(content.current, zone, view, onHidden).watch();
-  }, [content, zone, view, enabled, onHidden]);
+    if (!enabled || !active || !content.current) return undefined;
+    return fitter.watch(content.current);
+  }, [content, fitter, enabled, active]);
 }

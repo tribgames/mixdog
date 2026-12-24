@@ -363,6 +363,11 @@ export function moveInHiding(layout: ComposerLayout, zone: Zone, id: string, ind
 export type FoldStep = 0 | 1 | 2 | 3 | 4 | 5;
 const FOLD_STEPS: readonly FoldStep[] = [0, 1, 2, 3, 4, 5];
 
+export interface ZoneFit {
+  step: FoldStep;
+  hidden: readonly string[];
+}
+
 export interface ZoneMeasure {
   room: number;
   /** Each element's width at step 0, 1, …; a shorter list stays at its last. One without widths is not drawn. */
@@ -382,6 +387,9 @@ export interface ZoneMeasure {
   keep?: readonly string[];
   /** The room taken at step 0, 1, … by what stands in the zone whatever its layout says; it never hides. */
   fixed?: readonly number[];
+  /** The fit the zone shows: what gave way in it comes back only with `spare` px of room left over. */
+  shown?: ZoneFit;
+  spare?: number;
 }
 
 const widthAt = (widths: readonly number[], step: FoldStep) => widths[Math.min(step, widths.length - 1)] ?? 0;
@@ -393,7 +401,7 @@ const inRow = (widths: number[], gap: number) =>
 export function fitZone(
   layout: ComposerLayout,
   zone: Zone,
-  { room, widths, spacing, keep = [], fixed = [] }: ZoneMeasure
+  { room, widths, spacing, keep = [], fixed = [], shown, spare = 0 }: ZoneMeasure
 ): { step: FoldStep; hidden: string[] } {
   const order = hidingOrder(layout, zone).filter((id) => widths.get(id)?.length);
   const hidden: string[] = [];
@@ -412,7 +420,8 @@ export function fitZone(
           spacing.capsules
         )
       );
-    return inRow(places, spacing.places) + widthAt(fixed, step) <= room;
+    const returns = shown && (step < shown.step || shown.hidden.some(isShown));
+    return inRow(places, spacing.places) + widthAt(fixed, step) + (returns ? spare : 0) <= room;
   };
   const step = FOLD_STEPS.find(fits);
   if (step !== undefined) return { step, hidden };

@@ -241,6 +241,25 @@ test('what stands in a zone beside its layout takes room at every step and never
   assert.deepEqual(fit(99), { step: 5, hidden: ['git'] });
 });
 
+test('what gave way comes back only with room to spare, whatever else a zone holds by now', () => {
+  const layout = layoutOf({ 'island-mid': ['git files agents goal'] });
+  const only = (...ids) => new Map(ids.map((id) => [id, [20, 20, 20, 10]]));
+  const fit = (room, ids, shown, spare = 5) =>
+    fitZone(layout, 'island', { room, widths: only(...ids), spacing, shown, spare });
+  const all = ['git', 'files', 'agents', 'goal'];
+  assert.deepEqual(fit(84, all, { step: 3, hidden: [] }), { step: 3, hidden: [] });
+  assert.deepEqual(fit(85, all, { step: 3, hidden: [] }), { step: 0, hidden: [] });
+  assert.deepEqual(fit(80, all, { step: 0, hidden: [] }), { step: 0, hidden: [] }, 'what stands needs none');
+  assert.deepEqual(fit(34, all, { step: 5, hidden: ['git'] }), { step: 5, hidden: ['git'] });
+  assert.deepEqual(fit(45, all, { step: 5, hidden: ['git'] }), { step: 3, hidden: [] });
+  assert.deepEqual(fit(1_000, all, { step: 5, hidden: ['git'] }, Number.POSITIVE_INFINITY), {
+    step: 5,
+    hidden: ['git'],
+  });
+  // The two that had gone have nothing to tell any more, and others stand there.
+  assert.deepEqual(fit(10, ['agents', 'goal'], { step: 5, hidden: ['git', 'files'] }), { step: 5, hidden: ['agents'] });
+});
+
 test('until a layout is stored it is the preset the earlier style names', () => {
   assert.equal(presetOf(getComposerLayout()), 'detail');
   setComposerStyle('simple');

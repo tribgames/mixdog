@@ -25,6 +25,7 @@ const { publishCatalogApprovalSessions } = await import('./session-catalog-appro
 const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
 const { DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT } = await import('./side-view-groups.ts');
 const { SideViewArrangementProvider } = await import('./side-view-title.tsx');
+const { SurfaceActiveContext } = await import('./surface-activity.ts');
 const { applyVisualizeEvent, onVisualizeRevealRequested, visualizeStateFor } = await import('./visualize-store.ts');
 
 const NOW = 1_800_000_000_000;
@@ -58,7 +59,7 @@ async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBE
   function Beside() {
     return h('i');
   }
-  const render = (more = {}) =>
+  const render = ({ active = true, ...more } = {}) =>
     act(async () =>
       root.render(
         h(
@@ -71,9 +72,13 @@ async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBE
               PaneKeyContext.Provider,
               { value: 'pane-1' },
               h(
-                React.Profiler,
-                { id, onRender: () => painted.push(host.textContent) },
-                h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
+                SurfaceActiveContext.Provider,
+                { value: active },
+                h(
+                  React.Profiler,
+                  { id, onRender: () => painted.push(host.textContent) },
+                  h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
+                )
               ),
               h(Beside)
             )
@@ -329,6 +334,7 @@ function fakeRepositories(t, folders) {
     reads,
     opened,
     round,
+    statuses: () => statuses,
     shows: (view, text) => until(() => view.text() === text, `shows ${text}`),
     asked: (count) => until(() => reads.length >= count, `${count} reads`),
     /** Changes the folder and has its status read again. */
@@ -434,6 +440,43 @@ test('pull: panes and remounts share a folder’s answer, until a turn has ended
   await mount(t, 'pull', { sessionId: 's3', projectPath: cwd });
   await hub.round();
   assert.equal(hub.reads.length, 2, 'a conversation whose turn ended after the answer');
+});
+
+test('pull: a folder is watched once, for both forms and every pane, and not at all off screen', async (t) => {
+  const cwd = '/repo/watched';
+  const hub = fakeRepositories(t, { [cwd]: { branch: 'topic', prs: [pullRequest(692, 'topic')] } });
+  const { addEventListener, removeEventListener } = window;
+  t.after(() => Object.assign(window, { addEventListener, removeEventListener }));
+  let watchers = 0;
+  for (const [name, own, step] of [
+    ['addEventListener', addEventListener, 1],
+    ['removeEventListener', removeEventListener, -1],
+  ]) {
+    window[name] = (type, ...rest) => {
+      if (type === 'mixdog:git-changed') watchers += step;
+      return own.call(window, type, ...rest);
+    };
+  }
+  await lane('s1', { items: [ended('e1', Date.now() - HOUR)] });
+  const words = await mount(t, 'pull', { projectPath: cwd });
+  const figures = await mount(t, 'pull', { projectPath: cwd, compact: true });
+  await hub.shows(words, '#692passed');
+  await hub.shows(figures, '#692');
+  assert.equal(watchers, 1);
+
+  for (const view of [words, figures]) await view.render({ active: false });
+  assert.equal(watchers, 0);
+  const statuses = hub.statuses();
+  await act(async () => window.dispatchEvent(new window.Event('mixdog:git-changed')));
+  await lane('s1', { items: [ended('e1', Date.now() - HOUR), ended('e2', Date.now() + SECOND)] });
+  await hub.round();
+  assert.deepEqual([hub.statuses(), hub.reads.length], [statuses, 1]);
+
+  words.painted.length = 0;
+  await words.render();
+  assert.equal(words.painted[0], '#692passed', 'what was known stands from the first paint');
+  await hub.asked(2);
+  assert.ok(hub.statuses() > statuses, 'and is read again');
 });
 
 test('pull: what happens during a read is asked for once it is over', async (t) => {

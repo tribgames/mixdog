@@ -19,8 +19,6 @@ export type ComposerPickers = Partial<Record<'project' | 'route' | 'branch', Rea
 export type ComposerZoneSource = ComposerModelControlProps & {
   usageReadout?: ReactNode;
   pickers?: ComposerPickers;
-  /** A group room: each member has its own model, so neither the model nor its context shows. */
-  room?: boolean;
   /** The provider account the route is pinned to; its limits are the ones that count. */
   account?: string | null;
   projectPath: string;
@@ -59,7 +57,7 @@ function ExtraElement({
 }
 
 function itemNodes({ view, ...source }: ComposerZoneSource & { view: ComposerView }): ItemNodes {
-  const { usageReadout, pickers, room, account, projectPath, projectLabel, modelAside, ...controls } = source;
+  const { usageReadout, pickers, account, projectPath, projectLabel, modelAside, ...controls } = source;
   const { layout } = view;
   return (id, place) => {
     switch (id) {
@@ -77,11 +75,11 @@ function itemNodes({ view, ...source }: ComposerZoneSource & { view: ComposerVie
         );
       }
       case SERVER_ACCOUNT:
-        return room ? null : <ServerAccountBadge />;
+        return <ServerAccountBadge />;
       case 'model':
-        return room ? null : <ComposerModelPicker {...controls} sheetAlign={sheetAlign(place)} />;
+        return <ComposerModelPicker {...controls} sheetAlign={sheetAlign(place)} />;
       case 'context':
-        return !room && modelAside ? (
+        return modelAside ? (
           <ContextFaceContext.Provider value={layout.context}>
             <span className="composer-model-aside">{modelAside}</span>
           </ContextFaceContext.Provider>

@@ -9,18 +9,23 @@ import { pageAssets } from './page-assets.mjs';
 import { freshPage } from './shared-chrome.mjs';
 
 const PAGE = `
-import React from 'react';
+import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { publishAgentRooms } from './agent-room-store.ts';
 import { preloadSessionGoalIsland, PaneContextIndicator, PaneGoalIsland } from './app-snapshot-views.tsx';
 import { preloadTurnReview } from './ComposerDock.tsx';
 import { applyPreset, getComposerLayout, hidingOrder, setComposerLayout } from './composer-layout.ts';
+import { composerView } from './composer-surface-layout.ts';
+import { useZoneFit } from './composer-zone-fit.ts';
+import { ZonePlaces } from './composer-zones.tsx';
 import { ComposerUsageReadout } from './composer-usage-readout.tsx';
 import { ConversationComposerDock } from './conversation-pane-composer-dock.tsx';
 import { requestOpenModelPicker } from './model-picker-event.ts';
 import { publishInheritedOrchestrationMode } from './orchestration-mode-store.ts';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
 import { ComposerStudioPanel } from './settings/composer-studio.tsx';
+import { SurfaceActiveContext } from './surface-activity.ts';
 import { publishUsageDashboard } from './usage-dashboard-store.ts';
 import { storeWorkflowOptions } from './workflow-options-cache.ts';
 
@@ -72,6 +77,8 @@ window.mixdogDesktop = new Proxy(api, {
 const noop = () => {};
 const actions = new Proxy({ composerInvokeResult: (action) => action() }, { get: (own, name) => own[name] ?? noop });
 const WORKFLOWS = ['Default', 'Review', 'Design'];
+const offerWorkflows = (count) =>
+  storeWorkflowOptions(WORKFLOWS.slice(0, count).map((name, index) => ({ value: name, label: name, active: index === 0 })));
 let scene = {};
 const lane = (outputTokens) => ({
   sessionId: 's1', provider: MODEL.provider, model: MODEL.model, effort: 'xhigh', busy: true, cwd: CWD,
@@ -96,6 +103,7 @@ const root = createRoot(document.getElementById('root'));
 const studio = createRoot(document.getElementById('studio'));
 let outputTokens = 84000;
 let shows = 0;
+let active = true;
 const draw = () => {
   const draft = Boolean(scene.draft);
   const sessionId = draft ? '' : 's1';
@@ -104,6 +112,7 @@ const draw = () => {
     : lane(outputTokens);
   if (!draft) defaultSessionLaneStore.apply({ sessionId, snapshot });
   root.render(
+    <SurfaceActiveContext.Provider value={active}>
     <main key={shows} className="conversation" style={{ height: '100%', justifyContent: 'flex-end' }}>
       <ConversationComposerDock
         snapshot={snapshot} routeSnapshot={snapshot} sessionAddress={sessionId} selectedSessionId={sessionId}
@@ -114,7 +123,7 @@ const draw = () => {
         contextIndicator={<PaneContextIndicator sessionId={sessionId} hidden={false} onViewDetails={noop} />}
         usageReadout={<ComposerUsageReadout snapshot={snapshot} onOpenUsage={noop} />}
         goalIsland={<PaneGoalIsland sessionId={sessionId} hidden={false} />}
-        paneLeafId="" draftMode={draft} draftId={draft ? 'd1' : ''} reviewActive dropTargetRef={{ current: null }}
+        paneLeafId="" agentMode={Boolean(scene.room)} draftMode={draft} draftId={draft ? 'd1' : ''} reviewActive dropTargetRef={{ current: null }}
         routeProject={CWD} onOpenSessionDiff={noop} settledItems={[]} openFile={noop} recoveryScope="s1" heldItems={[]}
         hasConversation={!draft}
         island={{ wrapSubmit: (submit) => submit, approval: null, islandFlash: null, quotaCard: null,
@@ -123,6 +132,7 @@ const draw = () => {
           holdSlashCommand: noop, actions }}
       />
     </main>
+    </SurfaceActiveContext.Provider>
   );
   if (scene.studio) studio.render(<ComposerStudioPanel key={shows} snapshot={snapshot} active />);
 };
@@ -140,10 +150,12 @@ const settled = async () => {
 window.show = async (next) => {
   scene = next;
   shows += 1;
+  active = true;
+  publishAgentRooms(next.room ? [{ id: 's1', agentRoom: { id: 'r1', name: 'Room', members: ['gh'], memberNames: { gh: 'GitHub' } } }] : []);
   const { preset = 'detail', places, hiding } = next;
   const layout = applyPreset(getComposerLayout(), preset);
   setComposerLayout(places ? { ...layout, places: { ...applyPreset(layout, 'simple').places, 'island-mid': [], 'below-right': [], ...places }, hiding: hiding ?? {} } : layout);
-  storeWorkflowOptions(WORKFLOWS.slice(0, next.workflows ?? 1).map((name, index) => ({ value: name, label: name, active: index === 0 })));
+  offerWorkflows(next.workflows ?? 1);
   document.getElementById('root').style.width = (next.width ?? 768) + 'px';
   flushSync(draw);
   await settled();
@@ -159,6 +171,34 @@ window.stream = async (tokens) => {
   await frame();
 };
 window.settled = settled;
+window.offerWorkflows = offerWorkflows;
+/** Keeps the pane off screen as a workspace does another tab, or brings it back in one commit. */
+window.setActive = (on) => {
+  active = on;
+  flushSync(draw);
+  document.getElementById('root').style.contentVisibility = on ? '' : 'hidden';
+};
+/** A line of plain boxes instead: boxes has the width of each element that shows. Tells what it hides, and by how much
+ *  the rest runs over. */
+let plainView;
+function PlainLine({ width, boxes }) {
+  const line = useRef(null);
+  useZoneFit(line, 'below', plainView);
+  const box = (id) => (boxes[id] ? <b style={{ display: 'block', flex: 'none', width: boxes[id], height: 20 }} /> : null);
+  return (
+    <div ref={line} className="composer-zone" data-zone="below" style={{ display: 'flex', width }}>
+      <ZonePlaces zone="below" layout={plainView.layout} nodeOf={box} />
+    </div>
+  );
+}
+window.plainLine = async (ids, width, boxes) => {
+  if (ids) plainView = composerView({ ...getComposerLayout(), hiding: {}, places: { ...applyPreset(getComposerLayout(), 'simple').places, 'below-right': [], 'below-left': [ids] } }, {});
+  flushSync(() => studio.render(<PlainLine width={width} boxes={boxes} />));
+  await frame();
+  await frame();
+  const line = document.querySelector('#studio .composer-zone');
+  return { hidden: [...line.querySelectorAll('[data-folded]')].map((item) => item.dataset.item), over: Math.max(0, line.scrollWidth - line.clientWidth) };
+};
 window.hidingOrder = (zone) => hidingOrder(getComposerLayout(), zone);
 window.requestModel = requestOpenModelPicker;
 /** What each place shows, in order: an element by its id, a line as |, a dot as ·, a capsule of the island in brackets. */

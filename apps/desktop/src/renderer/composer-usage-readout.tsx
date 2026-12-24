@@ -374,8 +374,9 @@ function ReadoutMark({ icon: Icon }: { icon: ReadoutItem['icon'] }) {
 }
 
 function ReadoutItems({ items }: { items: ReadoutItem[] }): ReactNode {
-  return items.map((item) => (
-    <span key={item.label} className="composer-readout-item" role="img" title={item.label} aria-label={item.label}>
+  return items.map((item, index) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: the label holds the value, and a value that changes must not mount its item anew
+    <span key={index} className="composer-readout-item" role="img" title={item.label} aria-label={item.label}>
       <ReadoutMark icon={item.icon} />
       {item.room ? (
         <span className="composer-readout-steady" data-fit={item.room.text}>

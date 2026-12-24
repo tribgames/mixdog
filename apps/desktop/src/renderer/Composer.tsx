@@ -1091,7 +1091,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     attachments,
   ]);
   const phone = useMobileRemoteSurface();
-  const view = useComposerView({ ...surface, chat: agentMode || Boolean(roomMembers) });
+  const room = Boolean(roomMembers);
+  const view = useComposerView({ ...surface, chat: agentMode || room, room });
   // Two rows: a phone's coding card, or a PC's field that holds something of the user's layout.
   const card = phone ? !roomMembers : !bare && zoneHolds(view, 'composer');
   const inputTraySnap = attachmentTraySnap + storeTraySnapRef.current;
@@ -1132,7 +1133,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     ...modelControlProps,
     usageReadout,
     pickers,
-    room: Boolean(roomMembers),
     account,
     projectPath: projectScope,
     projectLabel,
@@ -1364,9 +1364,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           <ComposerUnseenModel {...modelControlProps} />
         )}
       </form>
-      {phone && (
-        <ComposerModelLine usageReadout={usageReadout} sessionChoices={sessionChoices} room={Boolean(roomMembers)} />
-      )}
+      {phone && <ComposerModelLine usageReadout={usageReadout} sessionChoices={sessionChoices} room={room} />}
       {!phone && !bare && zoneDraws(view, 'below') && <ComposerZone zone="below" view={view} {...zoneSource} />}
       {!phone && <ComposerIslandItems view={view} {...zoneSource} />}
       {(!agentMode || mediaRefusal) && (

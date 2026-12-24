@@ -41,19 +41,20 @@ export function useComposerLayout(): ComposerLayout {
 export function useComposerView(surface: ComposerSurface): ComposerView {
   const layout = useComposerLayout();
   const serverAccount = useConnectionLink()?.modelLogin === 'server';
-  const { draft, chat, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume } = surface;
+  const { draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume } = surface;
   return useMemo(
     () =>
       composerView(layout, {
         draft,
         chat,
+        room,
         lineBesidePanel,
         islandBesidePanel,
         branchPicker,
         quotaResume,
         serverAccount,
       }),
-    [layout, draft, chat, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume, serverAccount]
+    [layout, draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume, serverAccount]
   );
 }
 

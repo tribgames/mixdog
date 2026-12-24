@@ -24,7 +24,7 @@ import {
 import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
 import { ZONES } from './composer-layout';
 import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
-import { useZoneFit } from './composer-zone-fit';
+import { leaveZone, useZoneFit } from './composer-zone-fit';
 import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
@@ -324,9 +324,17 @@ export const ComposerIsland = memo(function ComposerIsland({
   const view = useComposerView({ ...surface, quotaResume: Boolean(quotaResume) });
   useIslandFit(islandRef, pillRef, phone);
   useZoneFit(pillRef, 'island', view, !phone);
-  const [tabHost] = useState(() => (phone || typeof document === 'undefined' ? undefined : createTabHost()));
+  const [pcTabHost] = useState(() => (typeof document === 'undefined' ? undefined : createTabHost()));
+  const tabHost = phone ? undefined : pcTabHost;
+  // A mounted island can change sides: a foldable opens, a split window widens.
   useLayoutEffect(() => {
-    if (tabHost) islandRef.current?.append(tabHost);
+    const island = islandRef.current;
+    if (!tabHost || !island) return undefined;
+    island.append(tabHost);
+    return () => {
+      tabHost.remove();
+      leaveZone(island);
+    };
   }, [tabHost]);
   const heldHeightRef = useRef(heldHeight);
   const carriedHeightRef = useRef(carriedHeight);

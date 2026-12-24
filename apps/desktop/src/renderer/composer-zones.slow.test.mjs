@@ -276,12 +276,255 @@ test('a waiting quota resume folds after the words around it, and always tells t
   assert.deepEqual([...new Set(sweep.map(({ step }) => step))], [0, 3, 4, 5]);
 });
 
-test('typing and a streamed speed read no box of the zones', async (t) => {
+test('a pane kept off screen watches and reads nothing in its zones, and stands right in the commit that shows it', async (t) => {
+  const page = await dockPage(t);
+  await page.evaluate(() => {
+    const inZone = (node) => node instanceof Element && node.closest('.composer-zone, .composer-island-pill') !== null;
+    const live = new Map();
+    for (const { prototype } of [ResizeObserver, MutationObserver]) {
+      const { observe, disconnect } = prototype;
+      prototype.observe = function (target, options) {
+        live.set(this, [...(live.get(this) ?? []), target]);
+        observe.call(this, target, options);
+      };
+      prototype.disconnect = function () {
+        live.delete(this);
+        disconnect.call(this);
+      };
+    }
+    let fonts = 0;
+    for (const [name, step] of [
+      ['addEventListener', 1],
+      ['removeEventListener', -1],
+    ]) {
+      const own = document.fonts[name];
+      document.fonts[name] = function (...args) {
+        fonts += step;
+        own.apply(this, args);
+      };
+    }
+    // The slot's height has a watcher of its own on the pill's box (useIslandSlotPresence).
+    const byFit = ([observer, targets]) =>
+      targets.filter((node) =>
+        node.matches?.(
+          observer instanceof MutationObserver
+            ? '.composer-zone, .composer-island-pill'
+            : '.composer-zone, .composer-place'
+        )
+      );
+    window.watching = () => ({ zones: [...live].flatMap(byFit).length, fonts });
+    window.reads = 0;
+    const markup = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    Object.defineProperty(Element.prototype, 'innerHTML', {
+      ...markup,
+      get() {
+        if (inZone(this)) window.reads += 1;
+        return markup.get.call(this);
+      },
+    });
+    const box = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      if (inZone(this)) window.reads += 1;
+      return box.call(this);
+    };
+  });
+  await show(page, { width: 1160 });
+  const seen = await page.evaluate(async () => {
+    const state = () => ({ steps: [window.stepOf('island'), window.stepOf('below')], shown: window.read() });
+    const shown = window.watching();
+    // Folded by a hair: what gave way waits for room to spare, and does after a time off screen too.
+    let width = 1160;
+    while (window.stepOf('island') === 0) {
+      width -= 8;
+      await window.resize(width);
+    }
+    await window.resize(width + 8);
+    const kept = window.stepOf('island');
+    window.setActive(false);
+    const hidden = window.watching();
+    window.setActive(true);
+    const back = window.stepOf('island');
+
+    window.setActive(false);
+    window.reads = 0;
+    await window.resize(400);
+    await window.stream(97_000);
+    window.offerWorkflows(2);
+    await window.settled();
+    const { reads } = window;
+    window.setActive(true);
+    return { shown, kept, hidden, back, reads, first: state(), later: await window.settled().then(state) };
+  });
+  assert.ok(seen.shown.zones > 0 && seen.shown.fonts > 0, JSON.stringify(seen.shown));
+  assert.deepEqual(seen.hidden, { zones: 0, fonts: 0 });
+  assert.equal(seen.reads, 0);
+  assert.equal(seen.kept, 3);
+  assert.equal(seen.back, seen.kept);
+  assert.deepEqual(seen.first, seen.later, 'nothing moves after it');
+  await show(page, { width: 400, workflows: 2 });
+  assert.deepEqual(seen.first.shown, await page.evaluate(() => window.read()), 'as one that was on screen all along');
+});
+
+test('a group room has no row and no bar for what it does not show', async (t) => {
+  const page = await dockPage(t);
+  const island = { 'island-mid': '[goal agents shells]' };
+  const own = { 'island-start': [['context']], 'island-mid': [['goal']], 'composer-right': [['model']] };
+  for (const [scene, zones] of [
+    [{ preset: 'simple' }, { island }],
+    [{ preset: 'basic' }, { island, below: { 'below-left': 'tokens' } }],
+    [{ preset: 'detail' }, { island, below: { 'below-left': 'tokens' } }],
+    [{ preset: 'two' }, { island, below: { 'below-left': 'tokens' } }],
+    [{ places: own }, { island: { 'island-mid': '[goal]' } }],
+  ]) {
+    const name = JSON.stringify(scene);
+    assert.deepEqual(await show(page, { ...scene, room: true }), zones, name);
+    const drawn = await page.evaluate(() => ({
+      field: document.querySelector('form.composer').getBoundingClientRect().height,
+      spread: document.querySelector('.composer-island').hasAttribute('data-spread'),
+    }));
+    assert.deepEqual(drawn, { field: 42, spread: false }, name);
+  }
+});
+
+test('/model opens at the composer wherever the layout has the model, folded, behind a panel or not', async (t) => {
+  const page = await dockPage(t);
+  const rest = [['goal', 'agents', 'shells', 'files', 'git']];
+  const first = ['model', 'context', 'route', 'git'];
+  const layouts = {
+    'a capsule of its own': { 'island-start': [['model']], 'island-mid': rest },
+    'the last of three capsules': {
+      'island-start': [['goal']],
+      'island-mid': [['agents', 'shells']],
+      'island-end': [['git'], ['model']],
+    },
+    'the one capsule': { 'island-mid': [['model', ...rest[0]]] },
+    'the field': { 'composer-left': rest, 'composer-right': [['model']] },
+    'the line': { 'below-left': rest, 'below-right': [['model']] },
+    nowhere: { 'below-left': rest },
+  };
+  for (const [name, places] of Object.entries(layouts)) {
+    const hiding = { island: first, composer: first, below: first };
+    for (const [width, open] of [
+      [1000, false],
+      [1000, true],
+      [190, false],
+    ]) {
+      await show(page, { width: 1000, places, hiding });
+      if (open) {
+        await page.click('.composer-island-seg-agents');
+        await page.evaluate(() => window.settled());
+      }
+      const seen = await page.evaluate(async (room) => {
+        await window.resize(room);
+        const item = document.querySelector('[data-item="model"]');
+        const box = (node) => node.getBoundingClientRect();
+        const anchor = box(document.querySelector('.model-trigger'));
+        const form = box(document.querySelector('form.composer'));
+        // The place the model stood in alone, as a read of the widths lays it out.
+        const alone = item?.hasAttribute('data-folded') ? item.closest('[data-empty]') : null;
+        const zone = alone?.closest('[data-zone]');
+        zone?.setAttribute('data-measuring', '');
+        const position = alone ? getComputedStyle(alone).position : 'static';
+        zone?.removeAttribute('data-measuring');
+        window.requestModel();
+        return {
+          folded: item?.hasAttribute('data-folded'),
+          position,
+          anchored:
+            anchor.width > 0 &&
+            anchor.height > 0 &&
+            anchor.left < form.right &&
+            anchor.right > form.left &&
+            anchor.bottom > form.top - 60 &&
+            anchor.top < form.bottom + 60,
+          anchor: { ...anchor.toJSON() },
+        };
+      }, width);
+      const at = `${name}, ${width}px${open ? ', a panel open' : ''}: ${JSON.stringify(seen)}`;
+      if (name !== 'nowhere') assert.equal(seen.folded, width === 190, at);
+      assert.equal(seen.anchored, true, at);
+      assert.equal(seen.position, 'static', at);
+      await page.waitForSelector('.route-sheet');
+      const sheet = await page.$eval('.route-sheet', (node) => node.getBoundingClientRect().toJSON());
+      assert.ok(sheet.width > 0 && Math.abs(sheet.bottom - seen.anchor.top) < 60, `${at} ${JSON.stringify(sheet)}`);
+    }
+  }
+});
+
+test('a composer that changes between a PC and a phone opens its panels in sight on either side', async (t) => {
+  const page = await dockPage(t);
+  const layout = (phone) =>
+    page.evaluate((on) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', on);
+      return document.querySelector('.composer-region') && window.settled();
+    }, phone);
+  const panels = [
+    ['.session-goal-trigger', '.session-goal-drawer'],
+    ['.composer-island-seg-branch', '.composer-island-branch-panel'],
+    ['.composer-island-git button', '.composer-island-git-panel'],
+    ['.turn-review-segment', '.turn-review-files-panel'],
+    ['.composer-island-seg-agents', '.composer-island-panel'],
+  ];
+  /** Each panel's box, opened on the side the composer is on. */
+  const opened = async (at) => {
+    const boxes = {};
+    for (const [segment, panel] of panels) {
+      await page.click(`.composer-island ${segment}`);
+      await page.evaluate(() => window.settled());
+      boxes[panel] = await page.evaluate((selector) => {
+        const node = document.querySelector(`.composer-island ${selector}`);
+        const { left, top, width, height } = node?.getBoundingClientRect() ?? {};
+        return { shown: node?.checkVisibility({ visibilityProperty: true }) ?? false, left, top, width, height };
+      }, panel);
+      const { shown, width, height } = boxes[panel];
+      assert.ok(shown && width > 200 && height > 40, `${at}: ${panel} ${JSON.stringify(boxes[panel])}`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => document.querySelector('.composer-island').dataset.mode === 'pill');
+      await page.evaluate(() => window.settled());
+    }
+    return boxes;
+  };
+  const mounted = {};
+  for (const phone of [false, true]) {
+    await layout(phone);
+    await show(page, { width: 768 });
+    mounted[phone] = await opened(phone ? 'a phone' : 'a PC');
+  }
+  // From the phone it is on now, and back.
+  for (const phone of [false, true, false]) {
+    await layout(phone);
+    const at = phone ? 'changed to a phone' : 'changed to a PC';
+    assert.deepEqual(await opened(at), mounted[phone], at);
+  }
+});
+
+test('what gave way waits for room to spare, and other elements never run over for it', async (t) => {
+  const page = await dockPage(t);
+  const line = (...args) => page.evaluate((...given) => window.plainLine(...given), ...args);
+  const ids = ['cost', 'speed', 'shells', 'goal', 'model'];
+  const boxes = { cost: 60, speed: 80, model: 60 };
+  assert.deepEqual(await line(ids, 130, boxes), { hidden: ['cost', 'speed'], over: 0 });
+  assert.deepEqual(await line(null, 142 + 23, boxes), { hidden: ['cost', 'speed'], over: 0 });
+  assert.deepEqual(await line(null, 142 + 24, boxes), { hidden: ['cost'], over: 0 });
+  assert.deepEqual(await line(null, 130, boxes), { hidden: ['cost', 'speed'], over: 0 });
+  assert.deepEqual(await line(null, 130, { shells: 60, goal: 60, model: 60 }), { hidden: ['shells'], over: 0 });
+});
+
+test('typing and a streamed speed fit no zone', async (t) => {
   const page = await dockPage(t);
   await show(page, {});
   await page.focus('form.composer textarea');
   const reads = await page.evaluate(() => {
     window.zoneReads = 0;
+    window.speedItem = document.querySelector('[data-item="speed"] .composer-readout-item');
+    const markup = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    Object.defineProperty(Element.prototype, 'innerHTML', {
+      ...markup,
+      get() {
+        if (this.closest('[data-zone]')) window.zoneReads += 1;
+        return markup.get.call(this);
+      },
+    });
     const own = Element.prototype.getBoundingClientRect;
     Element.prototype.getBoundingClientRect = function read() {
       if (this.closest?.('[data-zone]')) window.zoneReads += 1;
@@ -297,4 +540,5 @@ test('typing and a streamed speed read no box of the zones', async (t) => {
   await page.evaluate(() => window.settled());
   assert.notEqual(await page.$eval('[data-item="speed"]', (node) => node.textContent), before, 'the speed moved on');
   assert.equal(await page.evaluate(() => window.zoneReads), 0, 'streaming');
+  assert.equal(await page.evaluate(() => window.speedItem.isConnected), true, 'the item stands, its figure changes');
 });
