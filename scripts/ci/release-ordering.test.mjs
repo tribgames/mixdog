@@ -68,6 +68,7 @@ test('the relay and gate wait only for their programs, but publication waits for
   const all = [...unix, 'windows'];
   assert.equal(calls.length, all.length);
   assert.deepEqual(platformsBefore('stage-relay'), ['linux-x64']);
+  // The gate's macOS core-real runs on the machine of the arm64 build and downloads that build (core-select.mjs REAL).
   assert.deepEqual(platformsBefore('coverage-gate'), ['linux-x64', 'macos-arm64']);
   assert.deepEqual(platformsBefore('server-cores'), unix);
   for (const job of ['desktop-windows', 'pack-npm', 'push-release-refs', 'publish'])

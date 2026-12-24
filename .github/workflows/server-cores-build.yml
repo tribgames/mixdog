@@ -74,6 +74,7 @@ jobs:
           pattern: mixdogd-*-{linux-gnu,apple-darwin}
       # The digests of the run's mixdogd programs, as `shasum -a 256` prints them: a package on the machine that built its
       # mixdogd takes the kept copy only when its bytes have this digest (desktop-package.yml), and downloads it otherwise.
+      # The artifact's name does not match mixdogd-*: a job that stages the targets would take it for one of them.
       - name: Record the digests of the run's mixdogd programs
         run: |
           set -euo pipefail
@@ -82,7 +83,7 @@ jobs:
           cat "$RUNNER_TEMP/mixdogd-digests/mixdogd.sha256"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: mixdogd-digests
+          name: mixdog-core-digests
           path: ${{ runner.temp }}/mixdogd-digests/mixdogd.sha256
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}

@@ -8,7 +8,8 @@ inputs:
   pattern:
     description: Which mixdogd-<target> artifacts to take (the server bundles take the Unix targets only).
     required: false
-    default: mixdogd-*
+    # Ends in the last part of a target: the gate's mixdogd-dev-<gate>-<commit>[-windows] artifacts are of the same run.
+    default: mixdogd-*-{linux-gnu,apple-darwin,windows-msvc}
   target:
     description: The one target to take, in place of a pattern (a package takes its own).
     required: false

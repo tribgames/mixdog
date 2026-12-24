@@ -500,9 +500,16 @@ export function gateRunners(runners, event) {
 // core-real's systems, with the target of the shipped mixdogd the release's call boots.
 const REAL = {
   linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
-  // On non-release runs, mixdog-m4-gate handles macOS core-real; on release/shipped calls (`reserveForMixdogd`), stay on
-  // hosted macos-15 so core-real never blocks signing/packaging on mixdog-m4-gate.
-  macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
+  // mixdog-m4-gate handles macOS core-real, but not on a release's call: signing and packaging take that runner. The release's
+  // runs on mixdog-m4-build2, which has built the arm64 mixdogd by then: release.yml calls the gate once that build has ended, and
+  // no build, signing or packaging of the release takes that runner after it.
+  macos: {
+    runner: 'macos-15',
+    ownRunner: 'mixdog-m4-gate',
+    releaseRunner: 'mixdog-m4-build2',
+    unix: true,
+    target: 'aarch64-apple-darwin',
+  },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
 function jobMatrices({
@@ -912,12 +919,12 @@ export function selectCore({
     linuxShippingDone: gate === 'release',
   });
   const daemonOnPc2 = mixdogdWindowsMatrix.some((entry) => entry.runner === 'mixdog-pc2');
-  // During a release/shipped call (`reserveForMixdogd`), keep `core-real (macos)` off `mixdog-m4-gate` (run on hosted
-  // `macos-15`) so it never blocks signing/packaging on `mixdog-m4-gate`.
+  // Only the call named `release` starts after the release's arm64 mixdogd build: a reserved call without a name stays hosted.
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
-    const { ownRunner, ...system } = REAL[os];
-    const useOwn = Boolean(ownRunner) && ownMachines.includes(ownRunner) && !reserveForMixdogd;
-    return { os, ...system, runner: useOwn ? ownRunner : system.runner };
+    const { ownRunner, releaseRunner, ...system } = REAL[os];
+    const releaseOwn = gate === 'release' ? releaseRunner : undefined;
+    const own = reserveForMixdogd ? releaseOwn : ownRunner;
+    return { os, ...system, runner: ownMachines.includes(own) ? own : system.runner };
   });
   // `mixdog-pc-linux2` is WSL on the PC that builds core-tests (windows), the full gate's longest job (median 894 s, ending
   // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median

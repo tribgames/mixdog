@@ -616,12 +616,12 @@ jobs:
       # server-bundle-assets), and publish waits for it.
       # On the project's own Mac, the mixdogd and mixdog-askpass that machine built for this run (mixdogd-build.yml keeps its
       # build folder there) are taken instead of downloaded, only when the copies in this job's folder have the digests of
-      # the run's programs (server-cores-build.yml, artifact mixdogd-digests); otherwise the artifact is downloaded.
+      # the run's programs (server-cores-build.yml, artifact mixdog-core-digests); otherwise the artifact is downloaded.
       - name: Download the digests of the run's mixdogd programs
         if: runner.environment == 'self-hosted' && runner.os == 'macOS'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: mixdogd-digests
+          name: mixdog-core-digests
           digest-mismatch: error
           path: ${{ runner.temp }}/mixdogd-digests
       - name: Take the mixdogd this machine built

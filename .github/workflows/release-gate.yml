@@ -4693,12 +4693,14 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
-      # Keep the release target folder outside the checkout on the project's own machine: other jobs on mixdog-m4-gate
+      # Keep the release target folder outside the checkout on the project's own machine: other jobs on its runner
       # run a clean checkout that would delete native/core/target, so every store miss compiled all crates from scratch.
+      # A release's call has a folder of its own: it runs on another runner of the same Mac than the other gates' (core-select.mjs
+      # REAL), and the removal below would take the programs a gate beside it is building.
       - name: Keep the build folder outside the checkout (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
-          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-core-real-build/target-${{ matrix.os }}"
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-core-real-build/target-${{ matrix.os }}${{ inputs.gate == 'release' && '-release' || '' }}"
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
@@ -4716,10 +4718,11 @@ jobs:
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
       # The macOS shipping build is the gate's last job to finish: with 4 jobs on the M4's 10 cores its timings averaged 8.5 ready
       # crates waiting for a job slot through the first 11 of 13 minutes (run 50697300765), while the Mac's other gate jobs end minutes earlier.
+      # A release's call builds only the process-tree helper, beside that release's x64 build, signing and packaging on the same Mac.
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
         run: |
-          if [[ "${{ matrix.os }}" == macos && "${{ env.SHIPPING }}" != true ]]; then
+          if [[ "${{ matrix.os }}" == macos && ( "${{ env.SHIPPING }}" != true || "${{ env.SHIPPED_BUILD }}" == true ) ]]; then
             echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
             echo "MIXDOG_RUSTC_THREADS=2" >> "$GITHUB_ENV"
           elif [[ "${{ matrix.os }}" == macos ]]; then

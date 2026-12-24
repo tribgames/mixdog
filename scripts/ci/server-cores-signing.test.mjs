@@ -1,8 +1,10 @@
 // Apple's notary inspects the programs inside the macOS server bundles every macOS app carries, and every desktop
 // package carries the same bundles: a release signs them once, with the app's Developer ID, before any package
 // takes the run's `server-cores` artifact.
+// @test-input ../../.github/workflows/
+// @test-input ../../.github/actions/
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { parse } from 'yaml';
@@ -107,16 +109,16 @@ test('a release packages the macOS server bundles only as signed by the Develope
 // The package on the project's own Mac takes the mixdogd that machine built only as the bytes of the run's artifact.
 test('a package takes a kept mixdogd only when it has the digest of the run’s mixdogd, and downloads it otherwise', () => {
   const inputs = inputsOf(load('release.yml').jobs['server-cores']);
-  assert.deepEqual(producersOf('mixdogd-digests', inputs), ['server-cores']);
+  assert.deepEqual(producersOf('mixdog-core-digests', inputs), ['server-cores']);
   const cores = build.jobs['server-cores'].steps;
   const stages = cores.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
   const records = cores.findIndex((step) => /sha256sum -- \*\/release\/mixdogd \*\/release\/mixdog-askpass/.test(step.run ?? ''));
-  const uploads = cores.findIndex((step) => step.with?.name === 'mixdogd-digests');
+  const uploads = cores.findIndex((step) => step.with?.name === 'mixdog-core-digests');
   assert.ok(stages >= 0 && stages < records && records < uploads, 'the digests are of the artifacts this run downloaded');
   assert.equal(cores[uploads].if, undefined, 'every call records them');
 
   const pack = load('desktop-package.yml').jobs.package.steps;
-  const takesDigests = pack.findIndex((step) => step.with?.name === 'mixdogd-digests');
+  const takesDigests = pack.findIndex((step) => step.with?.name === 'mixdog-core-digests');
   const kept = pack.findIndex((step) => step.id === 'mixdogd-kept');
   const download = pack.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
   assert.ok(takesDigests >= 0 && takesDigests < kept && kept < download);
@@ -130,6 +132,109 @@ test('a package takes a kept mixdogd only when it has the digest of the run’s 
   assert.match(run, /\[\[ ! "\$expected" =~ \^\[0-9a-f\]\{64\}\$ \]\] \|\| \[ "\$actual" != "\$expected" \]/);
   assert.match(run, /rm -f "\$staged\/mixdogd" "\$staged\/mixdog-askpass"\n\s+echo "taken=false"/);
   assert.match(run, /for program in mixdogd mixdog-askpass; do/);
+});
+
+// Run 51506459518: `mixdogd-*` also took the digests of the programs, and the job staged that artifact as a target.
+test('the stage-mixdogd action takes the mixdogd-<target> artifacts and can match no other artifact', () => {
+  const ANY = Symbol('any');
+  const braces = (pattern) => {
+    const group = /^(.*?)\{([^{}]*)\}(.*)$/.exec(pattern);
+    return group ? group[2].split(',').flatMap((part) => braces(`${group[1]}${part}${group[3]}`)) : [pattern];
+  };
+  // What an expression can yield: the string literals it chooses between, the digits of a commit or of a run, or anything.
+  const symbolsOf = (name, env) =>
+    String(name)
+      .split(/(\$\{\{.*?\}\})/)
+      .reduce(
+        (names, part) => {
+          const expression = /^\$\{\{\s*(.*?)\s*\}\}$/.exec(part)?.[1];
+          let yields = [[...part]];
+          if (expression !== undefined) {
+            const literals = /^[^']+ && '([^']*)' \|\| '([^']*)'$/.exec(expression);
+            const variable = /^env\.(\w+)$/.exec(expression);
+            if (variable && env[variable[1]] !== undefined) yields = symbolsOf(env[variable[1]], env);
+            else if (literals) yields = [[...literals[1]], [...literals[2]]];
+            else if (/^(inputs\.ref|github\.sha|inputs\.ref \|\| github\.sha)$/.test(expression))
+              yields = [[...'0'.repeat(40)]];
+            else if (/^github\.run_(id|attempt)$/.test(expression)) yields = [['1']];
+            else yields = [[ANY]];
+          }
+          return names.flatMap((head) => yields.map((tail) => [...head, ...tail]));
+        },
+        [[]]
+      );
+  const overlaps = (a, b) => {
+    if (!a.length && !b.length) return true;
+    if (a[0] === ANY) return overlaps(a.slice(1), b) || (b.length > 0 && overlaps(a, b.slice(1)));
+    if (b[0] === ANY) return overlaps(b, a);
+    return a.length > 0 && a[0] === b[0] && overlaps(a.slice(1), b.slice(1));
+  };
+  const canMatch = (pattern, name, env = {}) =>
+    braces(pattern).some((glob) => {
+      const symbols = [...glob].map((char) => (char === '*' ? ANY : char));
+      return symbolsOf(name, env).some((candidate) => overlaps(symbols, candidate));
+    });
+  assert.equal(canMatch('mixdogd-*', 'mixdogd-digests'), true);
+  assert.equal(
+    canMatch('mixdogd-*', 'mixdogd-dev-${{ env.KEY }}', { KEY: '${{ inputs.gate }}-${{ github.sha }}' }),
+    true
+  );
+  assert.equal(canMatch('mixdogd-*-{linux-gnu,apple-darwin}', 'mixdogd-${{ matrix.kind }}'), true);
+  assert.equal(canMatch('mixdogd-*', 'mixdog-entry-${{ matrix.target }}'), false);
+
+  const github = new URL('../../.github/', import.meta.url);
+  const read = (path) => parse(readFileSync(new URL(path, github), 'utf8'));
+  const action = read('actions/stage-mixdogd/action.yml');
+  const steps = [
+    ...readdirSync(new URL('workflows/', github))
+      .filter((file) => /\.ya?ml$/.test(file))
+      .flatMap((file) => {
+        const workflow = load(file);
+        return Object.entries(workflow.jobs).flatMap(([job, body]) =>
+          (body.steps ?? []).map((step) => ({
+            at: `${file} ${job}`,
+            step,
+            env: { ...workflow.env, ...body.env, ...step.env },
+          }))
+        );
+      }),
+    ...readdirSync(new URL('actions/', github)).flatMap((name) =>
+      (read(`actions/${name}/action.yml`).runs.steps ?? []).map((step) => ({ at: name, step, env: step.env ?? {} }))
+    ),
+  ];
+  const uses = steps.filter(({ step }) => step.uses === './.github/actions/stage-mixdogd');
+  const patterns = [
+    ...new Set(
+      uses
+        .filter(({ step }) => !step.with?.target)
+        .map(({ step }) => step.with?.pattern ?? action.inputs.pattern.default)
+    ),
+  ];
+  assert.ok(patterns.includes(action.inputs.pattern.default) && patterns.length > 1, 'the uses were found');
+
+  const targets = Object.values(load('mixdogd-build.yml').jobs).flatMap((job) =>
+    (job.strategy?.matrix.include ?? []).map((leg) => leg.target)
+  );
+  const taken = (pattern) => targets.filter((target) => canMatch(pattern, `mixdogd-${target}`));
+  assert.deepEqual(taken(action.inputs.pattern.default), targets, 'the default takes every target');
+  for (const pattern of patterns)
+    for (const target of targets.filter((name) => !name.includes('windows')))
+      assert.ok(taken(pattern).includes(target), `${pattern} takes ${target}`);
+
+  const uploads = steps.filter(({ step }) => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.ok(
+    uploads.some(({ step }) => step.with.name === 'mixdog-core-digests'),
+    'the uploads were found'
+  );
+  for (const { at, step, env } of uploads) {
+    if (at.startsWith('mixdogd-build.yml ') && step.with.name === 'mixdogd-${{ matrix.target }}') continue;
+    for (const pattern of patterns)
+      assert.equal(
+        canMatch(pattern, step.with?.name ?? 'artifact', env),
+        false,
+        `${at} uploads ${step.with?.name}, which ${pattern} can match`
+      );
+  }
 });
 
 test('the Linux verification builds its bundles without the macOS signer', () => {

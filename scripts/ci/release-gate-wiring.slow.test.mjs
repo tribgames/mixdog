@@ -4095,6 +4095,11 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
   assert.equal(coreRealSteps[keepIdx].if, "runner.environment == 'self-hosted'");
   assert.equal(coreRealSteps[stampIdx].if, coreRealSteps[keepIdx].if);
   assert.equal(coreRealSteps[forgetIdx].if, coreRealSteps[keepIdx].if);
+  // A release's call runs on another runner of the same Mac than the other gates' core-real, whose programs it must not remove.
+  assert.match(
+    coreRealSteps[keepIdx].run,
+    /target-\$\{\{ matrix\.os \}\}\$\{\{ inputs\.gate == 'release' && '-release' \|\| '' \}\}"/
+  );
   const manifests = removedManifests(coreRealSteps[forgetIdx].run);
   assert.deepEqual([...manifests].sort(), ['native/core/Cargo.toml', 'scripts/rust-core/tree-helper/Cargo.toml']);
 });
