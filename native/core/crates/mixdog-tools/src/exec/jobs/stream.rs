@@ -29,6 +29,8 @@ pub(super) struct Cursor {
     /// The introducer of an escape sequence cut by the end of the last read.
     pub(super) ansi: String,
     pub(super) fold: CarriageReturnFolder,
+    /// The stream's failure lines before `offset`.
+    pub(super) failures: usize,
     /// What memory dropped of the unread range from `offset` (`Stream::keep_dropped`).
     pub(super) dropped: Option<Dropped>,
 }
@@ -37,6 +39,7 @@ impl Cursor {
     pub(super) fn new(oem: Option<Label>) -> Self {
         Self {
             offset: 0,
+            failures: 0,
             decoder: ShellStreamDecoder::new(oem, None),
             sniffer: Sniffer::new(oem),
             committed: false,
@@ -83,6 +86,8 @@ pub(super) struct Stream {
     pub(super) window: Option<(u64, Vec<u8>)>,
     /// Whether any non-whitespace output has ever arrived on this stream, tracked before truncation.
     pub(super) has_non_whitespace: bool,
+    /// The lines that decide the outcome, kept as they pass, whatever memory drops.
+    pub(super) outcomes: OutcomeScan,
     /// Stateful decoder carried across chunks while scanning for the first non-whitespace character.
     ws_decoder: Option<ShellStreamDecoder>,
 }
@@ -100,6 +105,7 @@ impl Stream {
             first: Vec::new(),
             window: None,
             has_non_whitespace: false,
+            outcomes: OutcomeScan::default(),
             ws_decoder: None,
         }
     }
@@ -116,6 +122,7 @@ impl Stream {
     pub(super) fn push(&mut self, bytes: &[u8]) {
         self.scan_non_whitespace(bytes);
         self.extend_window(bytes);
+        self.outcomes.push(bytes);
         self.buf.extend_from_slice(bytes);
         self.keep_last(MEMORY_CAP, COMPACT_SLACK);
     }
@@ -207,6 +214,7 @@ impl Stream {
         self.dead = 0;
         self.first = Vec::new();
         self.window = None;
+        self.outcomes = OutcomeScan::default();
         self.cursor = Cursor { offset: end, ..Cursor::new(self.oem) };
     }
 
@@ -214,6 +222,7 @@ impl Stream {
     pub(super) fn retained_bytes(&self) -> usize {
         self.buf.capacity()
             + self.first.capacity()
+            + self.outcomes.retained_bytes()
             + self.window.as_ref().map_or(0, |(_, w)| w.capacity())
             + self.cursor.ansi.capacity()
             + self.cursor.dropped.as_ref().map_or(0, |d| d.head.capacity())
@@ -285,6 +294,49 @@ impl Stream {
     /// Newlines before `at`, which memory holds.
     pub(super) fn lines_before(&self, at: u64) -> usize {
         self.dropped_lines + count_newlines(self.slice(self.base, at))
+    }
+
+    /// Newlines before `start`, those memory dropped counted from what `dropped` kept.
+    fn line_base(&self, start: u64, dropped: Option<&Dropped>) -> usize {
+        match dropped {
+            Some(kept) if start < self.base => kept.lines_before,
+            _ if start == 0 => 0,
+            _ => self.lines_before(start.max(self.base)),
+        }
+    }
+
+    /// The failure lines that end before `at`, which memory holds, the line `at` divides not counted.
+    fn failures_before(&self, at: u64) -> usize {
+        if at == 0 {
+            return 0;
+        }
+        let line = self.slice(self.base, at).iter().rposition(|b| *b == b'\n').map_or(self.base, |nl| self.base + nl as u64 + 1);
+        self.outcomes.failures.saturating_sub(failures_in(self.slice(line, self.end())))
+    }
+
+    /// The kept outcome lines after the first `base` lines, as they are shown.
+    fn outcomes_after(&self, base: usize, label: Option<Label>) -> Vec<Candidate<'static>> {
+        let shown = |bytes: &[u8]| {
+            let mut decoder = ShellStreamDecoder::new(self.oem, label);
+            let text = decoder.write(bytes) + &decoder.end();
+            CarriageReturnFolder::default().fold(strip_ansi(&text).trim_end_matches('\r'))
+        };
+        // The kept end of a long line may start inside a character.
+        let whole_from = |end: &[u8]| match label {
+            None | Some("utf-8") => end.iter().take(3).take_while(|b| **b & 0xc0 == 0x80).count(),
+            Some(_) => end[..end.len() / 2].iter().position(|b| *b < 0x40).unwrap_or(0),
+        };
+        self.outcomes
+            .rows()
+            .into_iter()
+            .filter(|row| row.line > base)
+            .map(|row| Candidate {
+                line: row.line,
+                text: Cow::Owned(shown(&row.bytes)),
+                rest: row.end.as_ref().map(|(end, line_bytes)| LineRest { end: shown(&end[whole_from(end)..]), line_bytes: *line_bytes }),
+                kind: row.kind,
+            })
+            .collect()
     }
 
     /// Up to `EDGE_READ_BYTES` from `start`; those memory dropped are what `dropped` kept of them.
@@ -449,18 +501,19 @@ pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: 
     let mut earlier = String::new();
     if replay && read_end - start > FULL_READ_BYTES as u64 {
         start = aligned(stream, read_end - FULL_READ_BYTES as u64, label).min(read_end);
-        earlier = omission_marker(&Omitted { lines: stream.lines_before(start), bytes: start as usize, path: &path });
+        earlier = earlier_output(stream.lines_before(start), start as usize, stream.failures_before(start), stream.outcomes_after(0, label), &path);
         cursor.decoder = ShellStreamDecoder::new(stream.oem, label);
     }
     let flush = options.terminal && read_end == size;
     let mut range = read_range(stream, &mut cursor, start, read_end, flush, label, &path, name == "stderr");
     if !replay {
         cursor.offset = read_end;
+        cursor.failures = stream.failures_before(read_end);
         cursor.dropped = None;
         stream.cursor = cursor;
     }
     let piece = std::mem::replace(&mut range.piece, Piece::empty());
-    let section = (!piece.is_empty()).then(|| (format!("[{name}]\n{}", if earlier.is_empty() { String::new() } else { format!("{earlier}\n") }), piece));
+    let section = (!piece.is_empty()).then(|| (format!("[{name}]\n{}", earlier), piece));
     (section, range)
 }
 
@@ -471,9 +524,11 @@ pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: 
 pub(super) fn read_range(stream: &Stream, cursor: &mut Cursor, start: u64, end: u64, flush: bool, label: Option<Label>, path: &str, stderr: bool) -> Range {
     let digest_text = |text: String| if stderr { collapse_line_ending_warnings(Cow::Owned(text)).into_owned() } else { text };
     let total = (end - start) as usize;
+    let base = stream.line_base(start, cursor.dropped.as_ref());
     if total <= FULL_READ_BYTES {
         let text = decode_visible(cursor, stream.slice(start, end), flush);
-        return Range { piece: text_piece(&text, path, stderr), bytes: total, lines: count_newlines(&text), text: digest_text(text) };
+        let redraws = std::mem::take(&mut cursor.fold.redraws);
+        return Range { piece: text_piece(&text, base, redraws, path, stderr), bytes: total, lines: count_newlines(&text), text: digest_text(text) };
     }
     let head_bytes = stream.head(start, cursor.dropped.as_ref());
     let head_text = decode_visible(cursor, &head_bytes, false);
@@ -483,5 +538,15 @@ pub(super) fn read_range(stream: &Stream, cursor: &mut Cursor, start: u64, end: 
     cursor.fold = CarriageReturnFolder::default();
     let tail_text = decode_visible(cursor, stream.slice(tail_start, end), flush);
     let lines = stream.newlines(start, end, cursor.dropped.as_ref());
-    Range { piece: edges_piece(&head_text, &tail_text, total, lines, path, stderr), bytes: total, lines, text: digest_text(tail_text) }
+    cursor.fold.redraws = 0;
+    let edges = Edges {
+        head: head_text,
+        tail: tail_text.clone(),
+        total_bytes: total,
+        total_lines: lines,
+        base,
+        outcomes: stream.outcomes_after(base, label),
+        failures: stream.failures_before(end).saturating_sub(cursor.failures),
+    };
+    Range { piece: edges_piece(edges, path, stderr), bytes: total, lines, text: digest_text(tail_text) }
 }

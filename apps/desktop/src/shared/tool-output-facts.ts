@@ -885,7 +885,7 @@ export interface GitPatchOutput {
  *  git tool's output, or a shell git run's once its exit marker is off; null
  *  for any other output. Only the final line end goes, since a hunk may end in
  *  a blank context line (a lone space). A shell line cut at its width
- *  (`… [N chars cut]`) keeps the hunk counts whole but not the line, so it is
+ *  (`… [N chars cut] …`) keeps the hunk counts whole but not the line, so it is
  *  no patch either. */
 export function gitPatchOutput(normalizedName: string, command: string, rawOutput: unknown): GitPatchOutput | null {
   if (typeof rawOutput !== 'string') return null;
@@ -894,7 +894,7 @@ export function gitPatchOutput(normalizedName: string, command: string, rawOutpu
   const step = shellGitStep(normalizedName, command);
   if (!step) return null;
   const body = text.slice(shellExitHead(text)?.text.length ?? 0);
-  if (/ … \[\d+ chars cut\]$/m.test(body)) return null;
+  if (/ … \[\d+ chars cut\](?: … |$)/m.test(body)) return null;
   if (isCompletePatch(body)) return { patch: body, header: '' };
   const subcommand = gitSubcommand(step);
   const split = subcommand === 'show' || subcommand === 'log' ? splitCommitHeaders(body) : null;
