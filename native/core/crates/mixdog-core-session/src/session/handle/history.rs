@@ -137,6 +137,12 @@ impl SessionHandle {
             (None, Some(position)) if params.into_thread_id.is_none() && params.route.is_none() && params.compact != Some(true) => (position, true),
             _ => return Err(CoreError::InvalidParams { path: "params".into(), expected: "one position, and nothing of the new session beside it".into() }),
         };
+        // A bot has one chat, and what is asked of it there is held with it: its log and its members' sessions in a room too.
+        let own = mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some()
+            || mixdog_core_base::rooms::ids::is_room_thread_session_id(self.id.as_str());
+        if own || mixdog_store::agent_mode::session_mode_of(&**self.cell.header.load()) == "agent" {
+            return Err(refused("inheritFrom: a bot has one chat, so it cannot be forked from a message"));
+        }
         let directory = self.directory.upgrade().ok_or_else(|| self.closing())?;
         // Asked before the write below lands: a turn that ends meanwhile may have stored its end after it.
         let running = self.cell.run.load_full().map(|run| run.turn.clone());
@@ -211,7 +217,11 @@ impl SessionHandle {
         let mut header = super::super::actor::fork_header(&source);
         heir_place(&directory.deps, &mut header).await?;
         root_heir_identity(&mut header);
-        // It is a task of its own, also when it leaves a bot's chat.
+        // The sub-agents the source ran, and its own row as a worker, are the source's.
+        for key in [mixdog_store::archived_agent::HEADER_KEY, "worker"] {
+            header.shift_remove(key);
+        }
+        // It is a task of its own, whichever client its source is from.
         if !header.get("desktopSession").is_some_and(Value::is_object) {
             header.insert("desktopSession".into(), json!({ "classification": "task", "projectPath": null }));
         }

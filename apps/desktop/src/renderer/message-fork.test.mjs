@@ -24,6 +24,7 @@ const { TranscriptRow } = await import('./transcript-row.tsx');
 const { MessageUndoProvider, useSessionUndo } = await import('./message-undo.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 const { stashedComposerDraft, takeStashedComposerAttachments } = await import('./composer-draft.ts');
+const { publishAgentModeSessions } = await import('./agent-chat-mode.ts');
 const { OPEN_IMPORTED_SESSION_EVENT } = await import('./import-conversation-events.ts');
 
 const entry = () => document.querySelector('[data-action-id="fork"]');
@@ -108,6 +109,22 @@ test('a reply that ends its turn forks through itself', async (t) => {
   await openMenu(element);
   await act(async () => entry().click());
   assert.deepEqual(asked, [['reply-source', null, { throughPosition: 'pos-a1' }]]);
+});
+
+test('a bot’s chat, which is its only one, offers no fork', async (t) => {
+  window.mixdogDesktop = { inheritSession: async () => assert.fail('forked') };
+  publishAgentModeSessions([{ id: 'sess_run', sessionMode: 'agent' }]);
+  t.after(() => publishAgentModeSessions([]));
+  const item = setHistoryPositions({ kind: 'assistant', id: 'a1', text: 'Fixed.' }, 'pos-a1', 'pos-a1');
+  const completion = { kind: 'turndone', id: 'd1', status: 'complete', elapsedMs: 1_000 };
+  const rows = () => [
+    React.createElement(TranscriptRow, { key: 'prompt', item: prompt() }),
+    React.createElement(TranscriptRow, { key: 'reply', item, completion }),
+  ];
+  const menus = (element) => element.querySelectorAll('button[aria-label="More actions"]').length;
+  assert.equal(menus(await mounted(t, 'sess_task', ...rows())), 2);
+  for (const chat of ['sess_home_lead', 'sess_room_room01', 'sess_run'])
+    assert.equal(menus(await mounted(t, chat, ...rows())), 0, chat);
 });
 
 test('a failed fork’s error goes when the next fork is asked for', async (t) => {

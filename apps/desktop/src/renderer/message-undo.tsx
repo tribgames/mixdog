@@ -33,6 +33,7 @@ import type {
   DesktopUndoRequest,
   DesktopUndoResult,
 } from '../shared/contract';
+import { useAgentChatSession } from './agent-chat-mode';
 import type { RecordValue, Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { fileReasonText, MessageUndoDialog, notCoveredLines } from './MessageUndoDialog';
@@ -864,7 +865,9 @@ export function MessageUndoProvider({
   const available = enabled && Boolean(sessionId && host?.previewUndo && host.undoToPoint) && !locked;
 
   // A fork only reads this session, so neither a running turn nor a pending undo holds it back.
-  const forkable = enabled && Boolean(sessionId && host?.inheritSession);
+  // A bot has one chat: none of it continues in another.
+  const botChat = useAgentChatSession(sessionId);
+  const forkable = enabled && !botChat && Boolean(sessionId && host?.inheritSession);
   const forking = useRef(false);
   /** A new session holding the conversation up to the pressed message, opened at once. */
   const fork = useCallback(

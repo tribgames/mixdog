@@ -4544,7 +4544,10 @@ impl ThreadStore for StoreThreads {
         };
         let start = record.base.as_ref().map_or(0, |b| b.end_ordinal_exclusive);
         let fold = Fold::from_session(record, header, FramePos { ordinal: start, file_no: 0, offset: 0 });
-        self.wait(lane, self.index.upsert(CatalogHead::of(&fold), DirtyMark::Set)).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
+        let head = CatalogHead::of(&fold);
+        // A row on a base holds that base from its own transaction on; a base being removed is no base any more.
+        let row = async { if head.base_session.is_some() { self.index.create_fork(head).await } else { self.index.upsert(head, DirtyMark::Set).await } };
+        self.wait(lane, row).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
         // The row's mark is this activation's before the log exists: its retirement clears that mark and no other.
         let activation = mixdog_store::sqlite::new_activation();
         self.wait(lane, self.index.mark_dirty(id.as_str(), &fold.log_id, activation)).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;

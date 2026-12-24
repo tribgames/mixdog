@@ -623,8 +623,8 @@ async fn a_fork_keeps_the_skill_grants_of_the_turns_it_holds() {
     assert_eq!(invoked(&source.cell.header.load()), ["deploy", "ship", "publish"], "the source keeps its own");
 }
 
-/// Holds each composition of an empty thread's surface while the gate is shut, and tells when one is reached.
-struct HeldSurface(tokio::sync::watch::Receiver<bool>, Arc<tokio::sync::Notify>);
+/// Holds each composition of an empty thread's surface while the gate is shut, and tells which thread one is reached for.
+struct HeldSurface(tokio::sync::watch::Receiver<bool>, tokio::sync::mpsc::UnboundedSender<ThreadId>);
 
 #[async_trait::async_trait]
 impl super::super::EmptyToolSurface for HeldSurface {
@@ -633,8 +633,8 @@ impl super::super::EmptyToolSurface for HeldSurface {
         Ok(true)
     }
 
-    async fn compose_unstored(&self, _: &ThreadId, header: mixdog_store::schema::record::Header) -> Result<mixdog_store::schema::record::Header, String> {
-        self.1.notify_one();
+    async fn compose_unstored(&self, id: &ThreadId, header: mixdog_store::schema::record::Header) -> Result<mixdog_store::schema::record::Header, String> {
+        let _ = self.1.send(id.clone());
         let _ = self.0.clone().wait_for(|held| !held).await;
         Ok(header)
     }
@@ -648,8 +648,8 @@ async fn a_removal_the_moment_a_fork_is_loaded_leaves_its_models_context_too() {
     let rig = Rig::new();
     let (hold, held) = tokio::sync::watch::channel(false);
     let mut deps = rig.deps_parts(real_store(data.path()).await);
-    let composing: Arc<tokio::sync::Notify> = Arc::default();
-    deps.empty_surface = Arc::new(HeldSurface(held, composing.clone()));
+    let (tell, mut composing) = tokio::sync::mpsc::unbounded_channel();
+    deps.empty_surface = Arc::new(HeldSurface(held, tell));
     let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
     let source = start_thread(&directory).await;
     rig.set_script(answers());
@@ -662,7 +662,7 @@ async fn a_removal_the_moment_a_fork_is_loaded_leaves_its_models_context_too() {
         let source = source.clone();
         async move { source.request(request("thread/fork", params, "op-f")).await }
     });
-    composing.notified().await;
+    composing.recv().await.expect("composing");
     assert_eq!((directory.loaded_ids().len(), stored()), (before.len(), folders), "nothing of the fork can be opened yet");
     let clear = |handle: &SessionHandle, op: &str| CoreRequest {
         method: Method("thread/clear"),
@@ -683,6 +683,89 @@ async fn a_removal_the_moment_a_fork_is_loaded_leaves_its_models_context_too() {
     asked.await.expect("joined").expect("the fork is made");
     assert_eq!(said_in(&directory, &heir.id).await.len(), 0);
     assert!(contents_told(&heir).await.is_empty(), "{:?}", contents_told(&heir).await);
+}
+
+/// A source deleted while a fork of it is made takes its history with it: the fork is refused, and nothing of it is listed
+/// or stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fork_whose_source_is_deleted_while_it_is_made_leaves_nothing() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let (hold, held) = tokio::sync::watch::channel(true);
+    let mut deps = rig.deps_parts(real_store(data.path()).await);
+    let (tell, mut composing) = tokio::sync::mpsc::unbounded_channel();
+    deps.empty_surface = Arc::new(HeldSurface(held, tell));
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    let params = json!({ "threadId": source.id, "opId": "op-f", "throughPosition": position_of(&source, "assistant", 0).await });
+    let asked = tokio::spawn({
+        let source = source.clone();
+        async move { source.request(request("thread/fork", params, "op-f")).await }
+    });
+    let heir = composing.recv().await.expect("composing");
+    let reply = source.request(request("thread/delete", json!({ "threadId": source.id, "opId": "op-del" }), "op-del")).await.expect("thread/delete");
+    assert!(matches!(reply, Reply::Value(Value::Bool(true))), "{reply:?}");
+    hold.send_replace(false);
+    assert!(asked.await.expect("joined").is_err(), "its history is gone");
+    assert!(directory.session_meta(&heir).await.expect("the catalog").is_none(), "it is listed");
+    let folders: Vec<_> = std::fs::read_dir(data.path().join("sessions")).expect("the sessions").map(|entry| entry.expect("entry").file_name()).collect();
+    assert!(folders.is_empty(), "{folders:?}");
+}
+
+/// What its source ran is its source's: a fork is no parent of the sub-agents whose results the source keeps, and no worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_owns_neither_its_sources_archived_agents_nor_its_worker_row() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let store = real_store(data.path()).await;
+    let directory = SessionDirectory::new(rig.deps_on(store.clone()));
+    let Value::Object(header) = json!({
+        "createdAt": 1, "updatedAt": 1, "cwd": "/tasks",
+        "archivedAgentResults": { "sess_child": { "result": "done" } },
+        "worker": { "agent": "scout", "tag": "scout-1", "parentSessionId": "sess_boss" },
+    }) else {
+        unreachable!()
+    };
+    let id = ThreadId::from("sess_source".to_owned());
+    directory.create_with_id(id.clone(), header, json!({})).await.expect("source");
+    let source = directory.handle(&id).expect("loaded");
+    give_conversation(&source).await;
+    let fork = fork_of(&directory, &source, "op-fork", through_last(&source).await).await;
+    let held = fork.cell.header.load_full();
+    assert_eq!((held.get("archivedAgentResults"), held.get("worker")), (None, None));
+    assert_eq!(store.archived_agent_parents(&ThreadId::from("sess_child".to_owned())).await.expect("the parents"), [id]);
+}
+
+/// A bot has one chat: neither its own, nor a room's log or a member's session there, nor any other session in a bot's mode is
+/// forked at a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_chat_is_not_forked_at_a_message() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    for (id, mode) in [("sess_home_lead", None), ("sess_room_room01", None), ("sess_rmem_room01_ada", None), ("sess_run", Some("agent"))] {
+        let mut header = mixdog_store::schema::record::Header::new();
+        for (key, value) in [("createdAt", json!(1)), ("updatedAt", json!(1)), ("cwd", json!("/bot"))] {
+            header.insert(key.into(), value);
+        }
+        if let Some(mode) = mode {
+            header.insert("sessionMode".into(), json!(mode));
+        }
+        let thread = ThreadId::from(id.to_owned());
+        directory.create_with_id(thread.clone(), header, json!({})).await.expect("the chat");
+        let chat = directory.handle(&thread).expect("loaded");
+        give_conversation(&chat).await;
+        let loaded = directory.loaded_ids().len();
+        for (op, cut) in [("through", through_last(&chat).await), ("before", json!({ "beforePosition": position_of(&chat, "user", 0).await }))] {
+            let mut params = json!({ "threadId": id, "opId": op });
+            params.as_object_mut().unwrap().extend(cut.as_object().cloned().unwrap());
+            let refused = chat.request(request("thread/fork", params, op)).await.expect_err("a bot has one chat");
+            assert!(format!("{refused:?}").contains("a bot has one chat"), "{id} {op}: {refused:?}");
+        }
+        assert_eq!(directory.loaded_ids().len(), loaded, "{id}");
+    }
 }
 
 /// A fork at a message is not summarized while it is made, however little its route takes: the compactor that would do it

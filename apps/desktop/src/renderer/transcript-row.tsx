@@ -319,31 +319,23 @@ export function showsResponseFooter(item: TranscriptItem, completion?: Transcrip
 }
 
 /** The message's "More actions" menu; forking lives there instead of as a button of its own. */
-function ForkControl({ onFork, className = 'message-actions' }: { onFork(): void; className?: string }) {
+function ForkControl({ onFork }: { onFork(): void }) {
   return (
     <RowOverflowMenu
       label={t('More actions')}
       tooltip={t('More actions')}
-      className={className}
+      className="message-actions"
       items={[{ id: 'fork', label: t('Fork from here'), onSelect: onFork }]}
     />
   );
 }
 
 /** Forks a new session holding the conversation through this reply's turn. */
-export function ReplyForkControl({
-  item,
-  completion,
-  className,
-}: {
-  item: TranscriptItem;
-  completion?: TranscriptItem;
-  className?: string;
-}) {
+function ReplyForkControl({ item, completion }: { item: TranscriptItem; completion?: TranscriptItem }) {
   const fork = useMessageUndo()?.fork;
   const position = historyPositionOf(item) ?? historyPositionOf(completion);
   if (!fork || !position) return null;
-  return <ForkControl className={className} onFork={() => fork({ throughPosition: position })} />;
+  return <ForkControl onFork={() => fork({ throughPosition: position })} />;
 }
 
 /** The response footer: the turn's status line and copy control. One
