@@ -3,7 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom, toolModulesSource } from './test-support/test-dom.mjs';
 
-async function mountSchedules(t, invokeCapability) {
+async function mountSchedules(t, invokeCapability, { agents = [], leadStatus = {}, ...host } = {}) {
   const { document, root, window } = installTestDom(t, {
     rootId: 'root',
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'CustomEvent', 'FormData'],
@@ -16,12 +16,13 @@ async function mountSchedules(t, invokeCapability) {
   resetSidebarReferenceCache();
   t.after(resetSidebarReferenceCache);
   const source = toolModulesSource();
-  source.publishSection('agents', []);
+  source.publishSection('agents', agents);
   source.publishSection('projects', []);
   const api = {
+    ...host,
     sections: source.sections,
     async invokeCapability(request) {
-      if (request.capability === 'getLeadStatus') return { value: { created: true } };
+      if (request.capability === 'getLeadStatus') return { value: { created: true, ...leadStatus } };
       return invokeCapability(request);
     },
   };
@@ -334,6 +335,115 @@ test('an uncoded refusal while Custom is selected goes to the footer, not under 
   assert.match(footer.textContent, /Couldn't save the schedule\./);
   await act(async () => footer.querySelector('[aria-expanded]').click());
   assert.match(footer.querySelector('.error-notice-details').textContent, /schedule name contains invalid character/);
+});
+
+const MEMO = { kind: 'audio', name: 'memo.mp3', mimeType: 'audio/mpeg', data: 'SUQz' };
+const CLIP = { kind: 'video', name: 'clip.mp4', mimeType: 'video/mp4', data: 'AAAA' };
+const mediaSchedule = (fields) => ({
+  name: 'listen',
+  whenCron: '0 9 * * *',
+  instructions: 'Listen',
+  owner: 'lead',
+  attachments: [MEMO, CLIP],
+  ...fields,
+});
+
+test('a reopened schedule shows its audio and video as chips and saves them again', async (t) => {
+  const saves = [];
+  const { document, submit } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [mediaSchedule()] } };
+    if (capability === 'saveSchedule') saves.push(args[0]);
+    return { value: capability === 'saveSchedule' ? mediaSchedule() : null };
+  });
+  await act(async () => document.querySelector('.routines-open').click());
+  const cards = [...document.querySelectorAll('.schedules-editor-dialog .attachment-card')];
+  assert.deepEqual(
+    cards.map((card) => card.querySelector('svg.lucide').getAttribute('class')),
+    ['lucide lucide-music', 'lucide lucide-video']
+  );
+  assert.match(cards[0].textContent, /memo\.mp3/);
+  await act(async () => submit());
+  assert.deepEqual(saves[0].attachments, [MEMO, CLIP]);
+});
+
+test("the editor says when the model a schedule's files go to takes none of them", async (t) => {
+  const row = (model, takes) => ({
+    provider: 'openai',
+    model,
+    display: model,
+    supportsAudioInput: takes,
+    supportsVideoInput: takes,
+  });
+  const route = (model) => ({ provider: 'openai', model });
+  const schedules = [
+    mediaSchedule({ name: 'by-mixy' }),
+    mediaSchedule({ name: 'by-worker', executorAgentId: 'worker' }),
+    mediaSchedule({ name: 'by-bot', owner: 'reporter' }),
+    mediaSchedule({ name: 'by-text', owner: 'reporter', attachments: [] }),
+  ];
+  const { document } = await mountSchedules(
+    t,
+    ({ capability }) => ({ value: capability === 'getChannelSetup' ? { schedules } : null }),
+    {
+      leadStatus: { route: route('hears') },
+      agents: [
+        { id: 'worker', label: 'Worker', route: route('deaf') },
+        { id: 'reporter', label: 'Reporter', custom: true, kind: 'bot', route: route('mute') },
+      ],
+    }
+  );
+  const { writeCachedModelCatalog } = await import('./model-catalog-cache.ts');
+  await act(async () => writeCachedModelCatalog([row('hears', true), row('deaf', false), row('mute', false)]));
+  const said = {};
+  for (const { name } of schedules) {
+    const open = [...document.querySelectorAll('.routines-open')].find((item) => item.textContent.includes(name));
+    await act(async () => open.click());
+    said[name] = document.querySelector('.schedules-editor-dialog .schedules-field-error')?.textContent ?? '';
+    await act(async () => document.querySelector('[aria-label="Close schedule editor"]').click());
+  }
+  const refusal = (model) => `${model} can't take audio or video. Choose another model or remove memo.mp3, clip.mp4.`;
+  assert.deepEqual(said, {
+    'by-mixy': '',
+    'by-worker': refusal('deaf'),
+    'by-bot': refusal('mute'),
+    'by-text': '',
+  });
+});
+
+test('Mixy without a model of its own is judged by the Main model', async (t) => {
+  const { document } = await mountSchedules(
+    t,
+    ({ capability }) => ({ value: capability === 'getChannelSetup' ? { schedules: [mediaSchedule()] } : null }),
+    { getSnapshot: async () => ({ provider: 'openai', model: 'deaf' }) }
+  );
+  const { writeCachedModelCatalog } = await import('./model-catalog-cache.ts');
+  await act(async () =>
+    writeCachedModelCatalog([{ provider: 'openai', model: 'deaf', display: 'deaf', supportsAudioInput: false }])
+  );
+  await act(async () => document.querySelector('.routines-open').click());
+  await act(async () => new Promise(setImmediate));
+  assert.equal(
+    document.querySelector('.schedules-editor-dialog .schedules-field-error')?.textContent,
+    "deaf can't take audio. Choose another model or remove memo.mp3."
+  );
+});
+
+test("a save the core refuses shows the core's reason under the headline, once", async (t) => {
+  const words = 'attachment "memo.mp3" is not an audio or video file of a known format';
+  const { ipcErrorEnvelope, ipcErrorFromEnvelope } = await import('../shared/coded-error.ts');
+  const { document, submit } = await mountSchedules(t, ({ capability }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [mediaSchedule()] } };
+    if (capability !== 'saveSchedule') return { value: null };
+    const refusal = ipcErrorFromEnvelope(ipcErrorEnvelope(Object.assign(new Error(words), { code: 'CHANNEL_FAILED' })));
+    // `contextBridge` hands the page the message alone.
+    throw new Error(refusal?.message ?? words);
+  });
+  await act(async () => document.querySelector('.routines-open').click());
+  await act(async () => submit());
+  const notice = document.querySelector('.schedules-editor-dialog footer .error-notice');
+  assert.match(notice.textContent, /Couldn't save the schedule\./);
+  assert.equal(notice.querySelector('.error-notice-recovery')?.textContent, words);
+  assert.equal(notice.querySelector('[aria-expanded]'), null, 'nothing more is held back');
 });
 
 test('preset schedules open on their preset and save its cron', async (t) => {

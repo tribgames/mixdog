@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
 
+import { channelErrorCode } from '../shared/channel-error-codes';
 import type { DesktopApi, DesktopCapability } from '../shared/contract';
 import { t } from './i18n';
 import { localizeCodedError } from './localized-error';
 import { showErrorToast, showLocalizedErrorToast, showNoticeToast } from './notifications';
-import { errorSummary, type ScreenNotice } from './ErrorNotice';
+import { errorMessageText, errorSummary, type ScreenNotice } from './ErrorNotice';
 
 /** A save whose editor can close before it settles: its failure shows inline
  *  only while `showErrorInline()` holds, as a toast otherwise. */
@@ -34,11 +35,13 @@ const FAILED_ACTION: Partial<Record<DesktopCapability, () => string>> = {
 
 /** A failed panel call: a coded refusal in its own words (with the raw
  *  failure behind details), else the raw failure headed by the call that
- *  failed. */
+ *  failed; the core's reason for refusing a schedule or webhook stands under
+ *  that headline. */
 function capabilityNotice(capability: DesktopCapability, reason: unknown): ScreenNotice {
   const coded = localizeCodedError(reason);
   if (coded) return { summary: coded, error: reason };
   const failed = FAILED_ACTION[capability]?.();
+  if (failed && channelErrorCode(reason)) return { summary: failed, recovery: errorMessageText(reason), error: reason };
   return failed ? { failed, error: reason } : { error: reason };
 }
 

@@ -41,6 +41,7 @@ test('fileChipKind falls back to the extension', () => {
   assert.equal(fileChipKind({ token: '', tokenKind: 'PDF', name: 'x' }), 'pdf');
   assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'r.DOCX' }), 'office');
   assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'a.ts' }), 'text-file');
+  assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'memo.M4A' }), 'media');
 });
 
 test('menu items per attachment kind', () => {
@@ -60,6 +61,19 @@ test('menu items per attachment kind', () => {
 
 test('only a type the app cannot preview keeps "open with default app"', () => {
   assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }), ['open-default', 'save']);
+  // Sound and video the app plays open in it; the rest go to the OS app, never to the text editor.
+  const stored = { sessionId: 's1', id: 'b'.repeat(64) };
+  const run = async () => {};
+  const withStore = { ...all, openStored: run, openStoredDefault: run, saveStored: run };
+  for (const [name, opener] of [
+    ['memo.mp3', 'open'],
+    ['clip.mp4', 'open'],
+    ['clip.avi', 'open-default'],
+    ['memo.aiff', 'open-default'],
+  ]) {
+    assert.deepEqual(ids({ kind: 'media', name, dataUrl: 'data:x;base64,AA' }), [opener, 'save'], name);
+    assert.deepEqual(ids({ kind: 'media', name, stored }, withStore), [opener, 'save'], name);
+  }
   const { openFile, ...remote } = { ...all, deviceSave: true };
   assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }, remote), ['save']);
 });

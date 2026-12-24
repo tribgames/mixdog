@@ -1,7 +1,8 @@
 // Right-click menu model shared by the sent-message chips and the composer's
 // pending chips. Item selection is pure (`attachmentMenuItems`): an item is
 // present only when the chip's data and the matching action both exist.
-import { editorFileOpener } from '../shared/file-preview';
+import { editorFileOpener, filePreviewTypeForPath } from '../shared/file-preview';
+import { mediaFormatOfName } from '../shared/media-formats';
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import type { ComposerAttachment } from './composer-support';
 import { t } from './i18n';
@@ -23,7 +24,7 @@ type AttachmentMenuBase =
   | { kind: 'image-marker'; name: string }
   | { kind: 'pasted-text'; name: string; text?: string }
   | { kind: 'text-file'; name: string; text?: string }
-  | { kind: 'pdf' | 'office'; name: string; dataUrl?: string };
+  | { kind: 'pdf' | 'office' | 'media'; name: string; dataUrl?: string };
 
 /** The side effects a menu item can trigger; a missing one omits its item. */
 export interface AttachmentMenuActions {
@@ -58,6 +59,13 @@ export function composerAttachmentSource(attachment: ComposerAttachment): Attach
       : { kind: 'text-file', name, text: data };
   }
   return { kind, name, dataUrl: `data:${mimeType};base64,${data}` };
+}
+
+/** Whether the app itself shows the attachment. A sound or video it cannot play is nothing its text editor opens
+ *  either. */
+function opensInApp({ kind, name }: AttachmentMenuSource): boolean {
+  if (kind === 'media') return filePreviewTypeForPath(name) !== null;
+  return (kind !== 'pdf' && kind !== 'office') || editorFileOpener(name) === 'editor';
 }
 
 function textDataUrl(text: string, mimeType = 'text/plain'): string {
@@ -106,9 +114,9 @@ export function attachmentMenuItems(
   // same file, ahead of any bytes this window happens to hold.
   const { stored } = source;
   if (stored) {
-    const previewable = source.kind !== 'pdf' && source.kind !== 'office' ? true : editorFileOpener(name) === 'editor';
-    if (previewable) add('open', t('Open'), actions.openStored && (() => actions.openStored!(stored, name)), fail);
-    else {
+    if (opensInApp(source)) {
+      add('open', t('Open'), actions.openStored && (() => actions.openStored!(stored, name)), fail);
+    } else {
       add(
         'open-default',
         t('Open with default app'),
@@ -162,10 +170,11 @@ export function attachmentMenuItems(
       break;
     }
     case 'pdf':
-    case 'office': {
+    case 'office':
+    case 'media': {
       const url = source.dataUrl;
       if (!url) break;
-      openIn(url, editorFileOpener(name) === 'editor');
+      openIn(url, opensInApp(source));
       add('save', saveLabel(t('Save file as…')), actions.saveAs && (() => actions.saveAs!(url, name)), fail);
       break;
     }
@@ -200,16 +209,17 @@ export function extractFileMarkers(text: string): { text: string; chips: FileMar
 const OFFICE_EXTENSION = /\.(docx?|xlsx?|xlsm|pptx?)$/i;
 
 /** Kind of a file chip when the sent message kept no data for it. */
-export function fileChipKind(chip: FileMarkerChip): 'text-file' | 'pdf' | 'office' {
+export function fileChipKind(chip: FileMarkerChip): 'text-file' | 'pdf' | 'office' | 'media' {
   if (chip.tokenKind === 'PDF' || /\.pdf$/i.test(chip.name)) return 'pdf';
+  if (mediaFormatOfName(chip.name)) return 'media';
   return OFFICE_EXTENSION.test(chip.name) ? 'office' : 'text-file';
 }
 
 export interface SentAttachmentData {
-  kind: 'text' | 'pdf' | 'office';
+  kind: 'text' | 'pdf' | 'office' | 'media';
   name: string;
   mimeType: string;
-  /** Raw text for `text`, base64 for `pdf`/`office`. */
+  /** Raw text for `text`, base64 for the others. */
   data: string;
   /** True for a folded paste; false for an attached text file. */
   paste: boolean;

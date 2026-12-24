@@ -1,14 +1,17 @@
-import { Fragment, type ReactNode, useMemo } from 'react';
+import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { agentAvatar } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
 import { MIXY_AGENT_ID } from '../shared/agent-contacts';
+import type { DesktopApi } from '../shared/contract';
 import { agentContacts } from './agent-contacts-model';
 import { RoomMemberFace, type RoomMemberLabel } from './agent-room-parts';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
 import { OPEN_AGENTS_VIEW_EVENT, requestMixyDialog, useMixyStatus } from './mixy-identity';
 import { OpenSelect } from './OpenSelect';
+import { record } from './record-utils';
 import { useSidebarReferences } from './sidebar-reference-cache';
 import { DEFAULT_AGENT_IDS, agentRosterOf } from './workflows-agent-rows';
+import { useLeadMainRoute } from './workflows-main-route';
 import { emptyStateHost } from './empty-state-host';
 import './mixy-first.css';
 
@@ -46,6 +49,42 @@ export function useExecutorAgents(api: AgentsApi, active: boolean) {
     const label = (id: string) => choices.find((choice) => choice.id === id)?.name ?? id;
     return { choices, label };
   }, [values.agents]);
+}
+
+const UNKNOWN_ROUTE: RecordValue = {};
+
+/** The route a routine's files go to, read while `wanted`: its executor's when it names one (the bot then relays the
+ *  report alone), else its bot's. An agent without a model of its own runs on Main's. Empty until it is known. */
+export function useAutomationRoute(
+  api: (NonNullable<AgentsApi> & Partial<Pick<DesktopApi, 'getSnapshot'>>) | undefined,
+  bot: string,
+  executor: string,
+  wanted: boolean
+): RecordValue {
+  const { values } = useSidebarReferences(api, AGENT_KEYS, wanted, false);
+  const mixy = wanted && !executor && bot === MIXY_AGENT_ID;
+  const [mainRoute] = useLeadMainRoute(mixy, api);
+  const [mixyRoute, setMixyRoute] = useState<RecordValue | null>(null);
+  useEffect(() => {
+    if (!mixy || !api?.invokeCapability) return undefined;
+    let live = true;
+    api.invokeCapability({ capability: 'getLeadStatus', args: [] }).then(
+      (status) => {
+        if (live) setMixyRoute(record(record(status?.value).route));
+      },
+      () => undefined
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, mixy]);
+  if (!wanted) return UNKNOWN_ROUTE;
+  // Mixy is no catalog row. Every other row's `route` is the agent's own, else Main's.
+  if (mixy) {
+    if (!mixyRoute) return UNKNOWN_ROUTE;
+    return mixyRoute.model ? mixyRoute : mainRoute;
+  }
+  return record(values.agents.find((row) => row.id === (executor || bot))?.route);
 }
 
 /** The executor a saved row names; '' when the bot handles it itself. */

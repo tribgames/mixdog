@@ -341,7 +341,7 @@ function presentReasons(
     .filter(Boolean);
   // A collapsed notice keeps every body behind its expander (a busy or rate-limited provider's own sentence too);
   // otherwise a caller's own headline, a presented reason, or a type whose body explains more than its headline. A
-  // body that only repeats the presentation's sentence is not shown twice.
+  // body that only repeats the presentation's sentence, or the line under it, is not shown twice.
   const explains = Boolean(
     collapsed ||
       headline ||
@@ -353,7 +353,8 @@ function presentReasons(
       (!dreaminaCreditLimit && latest.showDetails)
   );
   const sentence = chosen || localizeErrorCopy(latest.summary);
-  const details = explains && (raw.length > 1 || Boolean(raw[0] && raw[0] !== sentence)) ? raw : [];
+  const details =
+    explains && (raw.length > 1 || Boolean(raw[0] && raw[0] !== sentence && raw[0] !== recovery)) ? raw : [];
   // Only a classified failure knows whether retrying helps; others keep their role's mark.
   const severity =
     headline || presented
