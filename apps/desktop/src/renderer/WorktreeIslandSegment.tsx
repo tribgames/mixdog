@@ -12,6 +12,7 @@ import {
   useBranchMenuData,
   WorktreeCarryDialog,
 } from './branch-menu';
+import { showsBranch } from './checkout-branch';
 import { type ComposerIslandFlash, splitCountPhrase } from './ComposerIsland';
 import { IslandSegmentPending, IslandTab, useComposerIslandTab } from './composer-island-state';
 import { t } from './i18n';
@@ -32,16 +33,6 @@ import {
   worktreeFailureText,
 } from './worktree-branch-model';
 
-/** A git checkout the segment can name. A project-folder workspace may carry
- *  its branch without repoCommonDir; a detached HEAD is told from "not a
- *  repository" by repoCommonDir alone. Outside a repository the workspace
- *  holds no git field at all (only a pending project move, say). */
-function showsBranch(workspace: DesktopSessionWorkspace): boolean {
-  return Boolean(
-    workspace.branch || workspace.repoCommonDir || workspace.worktreeId || workspace.transition?.state === 'recovery'
-  );
-}
-
 /** A workspace that tells its folder is no git repository, unlike one that names no folder or is in the
  *  middle of a move. */
 const outsideRepository = (workspace: DesktopSessionWorkspace) =>
@@ -49,10 +40,6 @@ const outsideRepository = (workspace: DesktopSessionWorkspace) =>
   Boolean(workspace.cwd) &&
   workspace.repoCommonDir === null &&
   workspace.transition?.state === 'idle';
-
-/** The branch a workspace has checked out ('' detached); undefined while it is not known. */
-export const checkedOutBranch = (workspace: DesktopSessionWorkspace | null | undefined): string | undefined =>
-  workspace && showsBranch(workspace) ? (workspace.branch ?? '') : undefined;
 
 function branchPresentation(workspace: DesktopSessionWorkspace | null) {
   if (!workspace || !showsBranch(workspace)) return null;

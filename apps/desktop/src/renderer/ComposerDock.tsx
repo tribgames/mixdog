@@ -21,7 +21,8 @@ import { ComposerQuotaCard, type ComposerQuotaCardModel } from './ComposerQuotaC
 import { ComposerTray } from './ComposerTray';
 import type { DesktopSessionWorkspace } from '../shared/contract';
 import type { TranscriptItem } from './desktop-types';
-import { BranchIslandSegment, checkedOutBranch } from './WorktreeIslandSegment';
+import { checkedOutBranch } from './checkout-branch';
+import { BranchIslandSegment } from './WorktreeIslandSegment';
 import { IslandGitSegment } from './IslandGitSegment';
 import { SessionGoalHost } from './session-goal-submission';
 import type { SessionRailCategory } from './session-rail-folds';

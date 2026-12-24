@@ -144,8 +144,9 @@ export function IslandGitSegment({
   if (!shown) {
     // Undecided while the changes read (or, with nothing to commit, the
     // ahead count) is out. A status read that ended without a status (it
-    // failed) decides it absent.
-    const decided = !sessionId || !cwd || (changes.ready && (!changes.repository || !awaitingAhead || heldHere));
+    // failed) decides it absent, and so does a changes read that failed with nothing known before it.
+    const decided =
+      !sessionId || !cwd || changes.failed || (changes.ready && (!changes.repository || !awaitingAhead || heldHere));
     return decided ? null : <IslandSegmentPending kind="git" />;
   }
 

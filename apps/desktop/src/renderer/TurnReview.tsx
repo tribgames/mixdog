@@ -77,7 +77,7 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   const turn = useTurnReviewSummaries({ items, reviewScope, reviewState, revertedBoundary, turnBoundaryKey });
   const { authoritativeWorktreeSnapshot, transcriptSummary, agentSources, agentSummary } = turn;
   const sessionScoped = variant === 'segment';
-  const { shownSummary, headlineStats, sources, segmentLabel, sourcePicker, emptyText, ready, unlistedCount } =
+  const { shownSummary, headlineStats, sources, segmentLabel, sourcePicker, emptyText, ready, failed, unlistedCount } =
     useShownTurnReview({
       sessionScoped,
       sessionId,
@@ -120,7 +120,7 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   // Another host decides on an empty source itself (its picker stays reachable); keep cached data visible while revalidating.
   if (renderSegment && variant === 'segment') return !ready ? null : renderSegment(segmentView());
   if (!reviewVisible) {
-    const undecided = sessionScoped ? !ready : entryPending;
+    const undecided = sessionScoped ? !ready && !failed : entryPending;
     return undecided ? <IslandSegmentPending kind="files" /> : null;
   }
   if (variant === 'segment' && !expanded) {

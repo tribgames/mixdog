@@ -153,6 +153,7 @@ const PANELS_PAGE = `
   const statusOf = (path) => statuses[path] ?? { ...base, root: path, files: [] };
   let statusLatency = 0;
   let statusFails = false;
+  let reviewFails = false;
   // The entry's own review read, held unanswered while set; counted as it is asked.
   let reviewHeld = false;
   let heldReviews = 0;
@@ -163,7 +164,7 @@ const PANELS_PAGE = `
     sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} },
     // A status read answers what the checkout was when it started, after the time a real git status takes.
     gitStatus: async (path) => { const read = statusOf(path); if (statusLatency) await new Promise((resolve) => setTimeout(resolve, statusLatency)); if (statusFails) throw new Error('fatal: Unable to create index.lock'); return read; },
-    gitReview: async (path) => ({ repository: true, root: path, base: 'HEAD', files: statusOf(path).files.map((f) => ({ ...f, untracked: false })) }),
+    gitReview: async (path) => { if (reviewFails) throw new Error('offline'); return { repository: true, root: path, base: 'HEAD', files: statusOf(path).files.map((f) => ({ ...f, untracked: false })) }; },
     invokeCapability: async (request) => {
       if (request.capability === 'getBranchMenu') return { value: { workspace, branches: [], occupancy: [], retainedWorktree: null } };
       if (reviewHeld && request.capability === 'getTurnReviewDiff') {
@@ -184,12 +185,13 @@ const PANELS_PAGE = `
   const root = createRoot(document.getElementById('dock'));
   // The session's checkout (its workspace folder), which the Git segment reads.
   let branch = 'feature/panels';
+  let project = cwd;
   window.__checkout = (folder) => flushSync(() => root.render(
     React.createElement(ComposerDock, {
       sessionId: id, reviewSessionId: id, goalSubmissionId: '', showProjectSelector: false,
       goalIsland: React.createElement(SessionGoalIsland, { snapshot: { sessionId: id, goal, todo } }),
       reviewItems, reviewActive: true, reviewBusy: false,
-      reviewCwd: cwd, workspace: { ...workspace, branch, cwd: folder }, onOpenSessionDiff: () => {},
+      reviewCwd: project, workspace: { ...workspace, branch, cwd: folder }, onOpenSessionDiff: () => {},
       children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
     })));
   window.__checkout(cwd);
@@ -298,6 +300,27 @@ const PANELS_PAGE = `
       frames.push(parts());
     }
     return { heldReviews, frames };
+  };
+  // The session mounted anew in a folder whose changes were never read, the reads failing until told otherwise.
+  window.__openUnread = (folder) => {
+    reviewFails = true;
+    project = folder;
+    flushSync(() => root.render(null));
+    window.__checkout(folder);
+  };
+  window.__reviewsAnswer = () => {
+    reviewFails = false;
+    window.dispatchEvent(new Event('mixdog:git-changed'));
+  };
+  window.__slot = async () => {
+    for (let i = 0; i < 40; i += 1) await frame();
+    const slot = document.querySelector('.composer-island-slot');
+    return {
+      slot: box(slot).height,
+      own: box(slot.querySelector('.composer-island-stage')).height,
+      files: Boolean(slot.querySelector('.turn-review-segment')),
+      undecided: slot.querySelectorAll('[data-island-pending]').length,
+    };
   };
   // Another checkout's status as git reads it.
   window.__folderStatus = (folder, patch) => { statuses[folder] = { ...statusOf(folder), ...patch }; };
@@ -820,6 +843,32 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+test('on a crowded phone a first changes read that fails lets the height kept for its line go; a later one brings the files in', async (t) => {
+  const page = await islandPage(
+    t,
+    { name: 'phone 230', viewport: { width: 230, height: 740 }, phone: true },
+    'panelsJs'
+  );
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
+  await page.waitForSelector('.composer-island-pill .turn-review-segment');
+  const { rested, failed, read } = await page.evaluate(async () => {
+    const rested = await window.__slot();
+    window.__folderStatus('/repo/unread', {
+      files: ['a.ts', 'b.ts', 'c.ts'].map((path) => ({ path, status: 'M', additions: 11, deletions: 2 })),
+    });
+    window.__openUnread('/repo/unread');
+    const failed = await window.__slot();
+    window.__reviewsAnswer();
+    return { rested, failed, read: await window.__slot() };
+  });
+  assert.equal(failed.undecided, 0, 'the failed read decides');
+  assert.equal(failed.files, false);
+  // Two lines, one without the files and Git.
+  assert.ok(failed.slot < rested.slot - 20, `the slot is let go: ${rested.slot} -> ${failed.slot}`);
+  assert.ok(Math.abs(failed.slot - failed.own) <= 1, JSON.stringify(failed));
+  assert.deepEqual(read, rested);
+});
 
 test('Git segment: another branch in the same folder never shows the commits of the branch left, though its status read fails', async (t) => {
   const page = await islandPage(t, SURFACES[1], 'panelsJs');

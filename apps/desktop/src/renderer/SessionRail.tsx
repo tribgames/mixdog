@@ -11,7 +11,7 @@ import { contextSlice, goalSlice, todoSlice } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { showDesktopToast } from './notifications';
 import type { RouteSessionChoice } from './route-editor-panes';
-import { checkedOutBranch } from './WorktreeIslandSegment';
+import { checkedOutBranch } from './checkout-branch';
 import { useSessionChangesSettled } from './session-changes-store';
 import { todoPresent, todoProgress } from './session-goal-presentation';
 import { SessionGoalHost } from './session-goal-submission';
