@@ -56,6 +56,7 @@ import {
 } from './transcript-list-reader-place';
 import {
   captureInnerReadingAnchor,
+  heldRowOffset,
   innerReadingPoint,
   isAnchorScrollClamped,
   measureAnchorDrift,
@@ -853,6 +854,10 @@ export function TranscriptList({
       if (rect.bottom > viewRect.top + 0.5) {
         const viewportTop = rect.top - viewRect.top;
         const documentTop = logicalTop + viewportTop;
+        const heldBy = (edge: LiveAnchor['edge'], drawnAt: number, inner?: LiveAnchor['inner']): LiveAnchor => {
+          const viewportOffset = heldRowOffset(anchorRef.current, row.key, edge, drawnAt);
+          return { key: row.key, index: i, documentEdge: logicalTop + viewportOffset, viewportOffset, edge, inner };
+        };
         if (rect.top < viewRect.top - 0.5) {
           const isStreamingRow =
             (row._tag === 'AssistantPart' && row.live) || Boolean(el.querySelector('.message.streaming'));
@@ -865,42 +870,14 @@ export function TranscriptList({
             (openedHeaderRef.current?.yielded && openedHeaderRef.current.key === row.key) ||
             holdsReaderTop(hostRef, { key: row.key, start: documentTop, end: documentTop + rect.height }, logicalTop)
           ) {
-            pinnedFirst.push({
-              key: row.key,
-              index: i,
-              documentEdge: documentTop,
-              viewportOffset: viewportTop,
-              edge: 'top',
-              inner,
-            });
+            pinnedFirst.push(heldBy('top', viewportTop, inner));
           } else if (isStreamingRow || rect.bottom >= visibleBottom - 0.5) {
-            crossing.push({
-              key: row.key,
-              index: i,
-              documentEdge: documentTop,
-              viewportOffset: viewportTop,
-              edge: 'top',
-              inner,
-            });
+            crossing.push(heldBy('top', viewportTop, inner));
           } else {
-            const viewportBottom = rect.bottom - viewRect.top;
-            crossing.push({
-              key: row.key,
-              index: i,
-              documentEdge: logicalTop + viewportBottom,
-              viewportOffset: viewportBottom,
-              edge: 'bottom',
-              inner,
-            });
+            crossing.push(heldBy('bottom', rect.bottom - viewRect.top, inner));
           }
         } else {
-          inside.push({
-            key: row.key,
-            index: i,
-            documentEdge: documentTop,
-            viewportOffset: viewportTop,
-            edge: 'top',
-          });
+          inside.push(heldBy('top', viewportTop));
         }
       }
     }
@@ -1027,7 +1004,11 @@ export function TranscriptList({
         }
         return;
       }
-      scrollReaderBy(element, logicalTop, drift, forceNative, anchor.index);
+      const landed = scrollReaderBy(element, logicalTop, drift, forceNative, anchor.index);
+      // Kept as they are while a new width is still to be taken in, they are read again from the view as moved here, and by
+      // the browser's clamp when the drift was read on screen.
+      for (const kept of candidates)
+        kept.documentEdge = clamped ? landed + kept.viewportOffset : kept.documentEdge + landed - logicalTop;
       captureLiveAnchor();
     },
     [captureLiveAnchor, deviation, scrollReaderBy, viewport, widthPending]
@@ -2122,9 +2103,9 @@ export function TranscriptList({
       scrollFromEnd(before - top);
       if (!followingRef.current && deviation.amount() === 0 && leaveEndRoom()) h.applySpacers();
       if (!followingRef.current && !h.pendingPlace) {
-        if (top !== before && widthPending(root)) {
-          // The lines go back to where they stood at the width before, less what the reader scrolled since. A content
-          // that ended above the view as its lines grew longer took the view up with it: that is no scroll.
+        if (top !== before) {
+          // The lines go back to where they stood, less what the reader scrolled since. A content that ended above the view
+          // as its lines grew longer took the view up with it: that is no scroll.
           const end = Math.max(0, root.scrollHeight + Math.max(0, deviation.amount()) - root.clientHeight);
           scrollAnchors(anchorRef.current, top - (before > end + 1 ? end : before));
         }

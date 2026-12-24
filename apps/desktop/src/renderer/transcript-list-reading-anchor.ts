@@ -26,6 +26,22 @@ export function scrollAnchors(anchors: readonly LiveAnchor[], by: number): void 
   }
 }
 
+/** Whether a line drawn at `offset` is still where it is held: a scroll and a row's end each land on a whole device pixel,
+ *  and what both miss by would add up over the corrections of a drag. What the reader scrolls is taken off the held places
+ *  first (`scrollAnchors`). */
+const standsWhereHeld = (held: number, offset: number): boolean => Math.abs(held - offset) < 1;
+
+/** Where a row's `edge`, drawn at `offset`, is held. */
+export function heldRowOffset(
+  before: readonly LiveAnchor[],
+  key: unknown,
+  edge: LiveAnchor['edge'],
+  offset: number
+): number {
+  const held = before.find((anchor) => anchor.key === key && anchor.edge === edge)?.viewportOffset;
+  return held !== undefined && standsWhereHeld(held, offset) ? held : offset;
+}
+
 /** True when the browser clamped `nativeTop` against a `nativeMaxTop` that
  *  dropped below the anchor's recorded logical offset. */
 export function isAnchorScrollClamped(
@@ -87,8 +103,9 @@ function heldCharacterTop(range: Range, { node, offset }: NonNullable<InnerReadi
   return (drawnCharacter(range, node, offset) ?? drawnCharacter(range, node, offset, -1))?.top;
 }
 
-/** The first line of text in `block` that begins in the view. `held` is kept while its character stands on that line:
- *  taken anew at every width of a drag, the start of the line would walk back through the text. */
+/** The first line of text in `block` that begins in the view. `held` is kept while its character stands on that line, or
+ *  on the one the rounding of a correction took just over the top: taken anew at every width of a drag, the start of the
+ *  line would walk through the text. */
 function firstLineInView(
   block: HTMLElement,
   viewRect: DOMRect,
@@ -100,13 +117,15 @@ function firstLineInView(
     text,
   });
   const range = block.ownerDocument.createRange();
+  const heldTop = held && block.contains(held.node) ? heldCharacterTop(range, held) : undefined;
+  if (held && heldTop !== undefined && heldTop < viewRect.top - 0.5 && heldTop > viewRect.top - 1.5)
+    return at(held, heldTop);
   const walker = block.ownerDocument.createTreeWalker(block, 4 /* NodeFilter.SHOW_TEXT */);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     range.selectNodeContents(node);
     const line = [...range.getClientRects()].find((rect) => rect.height > 0 && rect.top >= viewRect.top - 0.5);
     if (!line) continue;
     if (line.top >= viewRect.bottom) return undefined;
-    const heldTop = held && block.contains(held.node) ? heldCharacterTop(range, held) : undefined;
     if (held && heldTop !== undefined && Math.abs(heldTop - line.top) < 0.5) return at(held, heldTop);
     let first = 0;
     let last = node.length - 1;
@@ -122,7 +141,7 @@ function firstLineInView(
 }
 
 /** The block or line of a crossing row at the top of the view. `held`, what the row was held by, is returned as it is
- *  while it stands within half a pixel of its place: that much is not corrected, and would add up over a drag. */
+ *  while it stands where it is held. */
 export function captureInnerReadingAnchor(
   rowEl: HTMLElement,
   viewRect: DOMRect,
@@ -133,7 +152,7 @@ export function captureInnerReadingAnchor(
     held?.node === next.node &&
     held.text === next.text &&
     held.ratio === next.ratio &&
-    Math.abs(held.viewportOffset - next.viewportOffset) < 0.5
+    standsWhereHeld(held.viewportOffset, next.viewportOffset)
     ? held
     : next;
 }
