@@ -24,7 +24,14 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ElementCount, ElementSegment } from '../composer-element-parts';
-import { type ComposerLayout, type ElementId, separatorKind, usageFaceOf } from '../composer-layout';
+import {
+  appearsIn,
+  type ComposerLayout,
+  type ElementId,
+  type LayoutScene,
+  separatorKind,
+  usageFaceOf,
+} from '../composer-layout';
 import { ContextFaceView, mostUsedLimit, UsageAmountPart, UsageFaceView, UsageLogoPart } from '../composer-usage-face';
 import { ComposerRouteLabel, RouteLabelFace, type RouteLabelParts } from '../composer-route-label';
 import {
@@ -39,6 +46,7 @@ import { Separator, ZoneForms } from '../composer-zones';
 import { t } from '../i18n';
 import { IslandSegLabel, StateMark } from '../island-marks';
 import { MxIcon } from '../MxIcon';
+import { OrchestrationModeSelect, WorkflowSelect } from '../model-controls';
 import { OpenSelect } from '../OpenSelect';
 import { ModelRouteLabel, ProviderIcon } from '../provider-display';
 import { GoalRing } from '../SessionGoalIsland';
@@ -59,24 +67,6 @@ export interface StudioData {
   route: RouteLabelParts | null;
 }
 
-/** A conversation under way, or a new task before its first message. */
-export type StudioScene = 'conversation' | 'new-task';
-
-/** What a new task has nothing to tell of yet. */
-const LATER: readonly string[] = [
-  'goal',
-  'agents',
-  'shells',
-  'outputs',
-  'time',
-  'files',
-  'git',
-  'pull',
-  'tokens',
-  'speed',
-  'cache',
-  'cost',
-];
 export const isUsage = (id: string) => id === 'usage' || id.startsWith('usage:');
 
 export function usageOf(id: string, data: StudioData): ProviderUsage | null {
@@ -85,10 +75,11 @@ export function usageOf(id: string, data: StudioData): ProviderUsage | null {
 }
 
 /** Whether an element has something to show; an id this version does not know has not. */
-export function isDrawn(id: string, scene: StudioScene, data: StudioData): boolean {
+export function isDrawn(id: string, scene: LayoutScene, data: StudioData): boolean {
+  if (!appearsIn(id, scene)) return false;
   if (isUsage(id)) return usageOf(id, data) !== null;
   if (id === 'route') return data.route !== null;
-  return (id === 'context' || id in ELEMENTS) && !(scene === 'new-task' && LATER.includes(id));
+  return id === 'context' || id in ELEMENTS;
 }
 
 const SAMPLE = { project: 'mixdog', branch: 'main' };
@@ -192,6 +183,7 @@ const branch = segment('composer-island-seg-branch', () => (
   </>
 ));
 const modelLabel = () => <ModelRouteLabel model="Claude Opus 5.6" effort="xhigh" />;
+const inert = { disabled: false, invokeResult: async () => undefined, applySnapshot: noop, onDraftChange: noop };
 
 const ELEMENTS: Record<Exclude<ElementId, `usage:${string}` | 'usage' | 'context'>, StudioElement> = {
   goal: {
@@ -286,7 +278,15 @@ const ELEMENTS: Record<Exclude<ElementId, `usage:${string}` | 'usage' | 'context
   route: {
     name: () => t('Workflow'),
     face: ({ route }) => route && <RouteLabelFace parts={route} />,
-    control: ({ route }, picker) => route && <ComposerRouteLabel parts={route} picker={picker} />,
+    control: ({ route }, picker) =>
+      picker ? (
+        <>
+          <WorkflowSelect {...inert} />
+          <OrchestrationModeSelect {...inert} />
+        </>
+      ) : (
+        route && <ComposerRouteLabel parts={route} />
+      ),
     named: true,
   },
   model: {

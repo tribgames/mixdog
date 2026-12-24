@@ -27,6 +27,7 @@ const {
   PRESETS,
   placeOf,
   presetOf,
+  SCENE_PRESETS,
   setComposerLayout,
   spareSeparator,
   subscribeComposerLayout,
@@ -35,8 +36,10 @@ const {
 const { setComposerStyle } = await import('./composer-style-preference.ts');
 
 const KEY = 'mixdog.desktop.composer-layout.v1';
-const store = (value) => window.localStorage.setItem(KEY, typeof value === 'string' ? value : JSON.stringify(value));
-const stored = () => JSON.parse(window.localStorage.getItem(KEY));
+const NEW_TASK_KEY = 'mixdog.desktop.new-task-composer-layout.v1';
+const store = (value, key = KEY) =>
+  window.localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+const stored = (key = KEY) => JSON.parse(window.localStorage.getItem(key));
 const detail = () => applyPreset(getComposerLayout(), 'detail');
 /** A layout holding only what is given, each capsule written as `goal line:1 git`. */
 const layoutOf = (places) => ({
@@ -46,6 +49,9 @@ const layoutOf = (places) => ({
   ),
 });
 const at = (layout, place) => layout.places[place].map((capsule) => capsule.join(' '));
+/** The places that hold something. */
+const held = (layout) =>
+  Object.fromEntries(PLACES.filter((place) => layout.places[place].length).map((place) => [place, at(layout, place)]));
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -203,6 +209,28 @@ test('a zone folds step by step, only as far as it must', () => {
   assert.deepEqual(fit(1), { step: 5, hidden: ['tokens'] }, 'the last one stays');
 });
 
+test('a zone that wraps folds for its widest place alone, and hides only in a place that is too full', () => {
+  const widths = new Map([
+    ['project', [50, 20]],
+    ['model', [60, 50, 40]],
+    ['usage', [40, 30, 20]],
+  ]);
+  const fit = (places, room) =>
+    fitZone(layoutOf(places), 'below', { room, widths, spacing, wraps: true, keep: ['project', 'model'] });
+  const apart = { 'below-left': ['project'], 'below-right': ['usage model'] };
+  for (const [room, step] of Object.entries({ 158: 0, 100: 0, 99: 1, 79: 2, 60: 2 })) {
+    assert.deepEqual(fit(apart, Number(room)), { step, hidden: [] }, `${room}px`);
+  }
+  assert.deepEqual(fit(apart, 59), { step: 5, hidden: ['usage'] });
+  assert.deepEqual(fit({ 'below-left': ['project tokens'], 'below-right': ['usage model'] }, 60).hidden, []);
+  // One place with the model and a picker has two rows of its own.
+  const together = { 'below-left': ['project usage model'] };
+  for (const [room, step] of Object.entries({ 150: 0, 100: 0, 90: 0, 89: 1, 50: 1, 49: 2 })) {
+    assert.deepEqual(fit(together, Number(room)), { step, hidden: [] }, `${room}px`);
+  }
+  assert.deepEqual(fit(together, 39), { step: 5, hidden: ['usage'] });
+});
+
 test('elements hide in the order of the zone and take their separators and capsules with them', () => {
   const layout = layoutOf({ 'island-mid': ['goal line:1 git', 'files dot:1 branch'] });
   const widths = new Map(['goal', 'git', 'files', 'branch'].map((id) => [id, [10]]));
@@ -270,6 +298,47 @@ test('until a layout is stored it is the preset the earlier style names', () => 
   assert.equal(presetOf(getComposerLayout()), 'two');
 });
 
+test('a new task starts from a look of its own, whatever the earlier style or the conversation has', () => {
+  const line = { 'below-left': ['project route branch'], 'below-right': ['model context'] };
+  for (const style of ['simple', 'basic', 'detail']) {
+    setComposerStyle(style);
+    assert.deepEqual(held(getComposerLayout('new-task')), line, style);
+  }
+  // A conversation arranged before the two were apart.
+  store({ places: { 'island-mid': [['branch', 'goal']], 'composer-left': [['model', 'project']] }, hiding: {} });
+  assert.deepEqual(held(getComposerLayout()), { 'island-mid': ['branch goal'], 'composer-left': ['model project'] });
+  assert.deepEqual(held(getComposerLayout('new-task')), line);
+  store({ preset: 'two' });
+  assert.deepEqual(held(getComposerLayout('new-task')), line);
+  store({ preset: 'detail' }, NEW_TASK_KEY);
+  assert.deepEqual(held(getComposerLayout('new-task')), line, 'a look it does not have is the default one');
+});
+
+test('a conversation and a new task are arranged apart, and each returns to its own look', () => {
+  const [talk, fresh] = [getComposerLayout(), getComposerLayout('new-task')];
+  const other = moveItem(moveInHiding(talk, 'below', 'model', 0), 'cost', { place: 'below-left', beside: 0 });
+  setComposerLayout({ ...editContextFace(other, { tokens: 'of' }), hideIslandBesidePanel: false });
+  assert.equal(getComposerLayout('new-task'), fresh);
+
+  const conversation = getComposerLayout();
+  const own = moveItem(fresh, 'branch', { place: 'island-mid', beside: 0 });
+  setComposerLayout(editUsageFace(own, 'claude', { reset: 'clock' }), 'new-task');
+  assert.equal(getComposerLayout(), conversation);
+  assert.deepEqual(held(getComposerLayout('new-task'))['island-mid'], ['branch']);
+  assert.equal(usageFaceOf(getComposerLayout('new-task'), 'claude').reset, 'clock');
+  assert.equal(usageFaceOf(getComposerLayout(), 'claude').reset, 'words');
+  assert.equal(presetOf(getComposerLayout('new-task'), 'new-task'), null);
+
+  for (const preset of SCENE_PRESETS['new-task']) {
+    setComposerLayout(applyPreset(getComposerLayout('new-task'), preset, 'new-task'), 'new-task');
+    assert.equal(presetOf(getComposerLayout('new-task'), 'new-task'), preset);
+    assert.deepEqual([stored(NEW_TASK_KEY).preset, stored(NEW_TASK_KEY).places], [preset, undefined]);
+  }
+  assert.equal(getComposerLayout(), conversation);
+  setComposerLayout(applyPreset(getComposerLayout('new-task'), 'basic', 'new-task'), 'new-task');
+  assert.deepEqual(getComposerLayout('new-task'), fresh, 'the default look again');
+});
+
 test('a preset is stored by name until its places change, and what is stored reads back the same', () => {
   setComposerLayout(editUsageFace(detail(), 'claude', { reset: 'clock', limits: 'most' }));
   assert.equal(usageFaceOf(getComposerLayout(), 'claude').limits, 'most');
@@ -294,9 +363,13 @@ test('listeners hear a change of this window and of another one', () => {
   assert.equal(presetOf(getComposerLayout()), 'two');
   window.dispatchEvent(new window.StorageEvent('storage', { key: 'something.else' }));
   assert.equal(heard, 2);
+  store({ preset: 'two' }, NEW_TASK_KEY);
+  window.dispatchEvent(new window.StorageEvent('storage', { key: NEW_TASK_KEY }));
+  assert.equal(heard, 3);
+  assert.equal(presetOf(getComposerLayout('new-task'), 'new-task'), 'two');
   stop();
   setComposerLayout(detail());
-  assert.equal(heard, 2);
+  assert.equal(heard, 3);
 });
 
 test('a layout that cannot be stored holds in memory', (t) => {
@@ -305,7 +378,10 @@ test('a layout that cannot be stored holds in memory', (t) => {
   });
   assert.equal(setComposerLayout(applyPreset(getComposerLayout(), 'two')), false);
   assert.equal(presetOf(getComposerLayout()), 'two');
+  assert.equal(presetOf(getComposerLayout('new-task'), 'new-task'), 'basic', 'the other one is untouched');
   write.mock.restore();
+  assert.equal(setComposerLayout(getComposerLayout('new-task'), 'new-task'), true);
+  assert.equal(presetOf(getComposerLayout()), 'two');
   assert.equal(setComposerLayout(detail()), true);
   assert.equal(presetOf(getComposerLayout()), 'detail');
 });

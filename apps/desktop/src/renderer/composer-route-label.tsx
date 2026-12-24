@@ -1,11 +1,8 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { InitialSurface } from './InitialSurface';
 import { ComposerRouteChoices } from './composer-route-choices';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { t } from './i18n';
 import { getComposerStyle, subscribeComposerStyle } from './composer-style-preference';
-import { useDraftRouteChoices } from './model-controls';
-import { MxIcon } from './MxIcon';
 import { routeMenuTrigger } from './route-menu-trigger';
 
 export type RouteLabelParts = { workflow: string; mode: string };
@@ -51,18 +48,15 @@ export function RouteLabelFace({ parts }: { parts: RouteLabelParts }) {
 
 /** Beside the model trigger (`modelBeside`) the label stands in for it and
  *  opens its menu. With that trigger elsewhere, or folded away, the label
- *  opens its own menu of the `choices`. `picker`: a new task's, marked as
- *  one like the project and branch beside it. */
+ *  opens its own menu of the `choices`. */
 export function ComposerRouteLabel({
   parts,
   choices,
   modelBeside = false,
-  picker = false,
 }: {
   parts: RouteLabelParts;
   choices?: RouteSessionChoice[];
   modelBeside?: boolean;
-  picker?: boolean;
 }) {
   const title = parts.workflow ? `${parts.workflow} · ${parts.mode}` : parts.mode;
   const button = useRef<HTMLButtonElement>(null);
@@ -74,8 +68,6 @@ export function ComposerRouteLabel({
         ref={button}
         type="button"
         className="composer-route-label"
-        data-picker={picker ? '' : undefined}
-        disabled={picker && choices?.every((choice) => choice.disabled)}
         data-menu-trigger-proxy={own ? undefined : ''}
         title={title}
         aria-label={`${t('Workflow and delegation')}: ${title}`}
@@ -88,7 +80,6 @@ export function ComposerRouteLabel({
         }}
       >
         <RouteLabelFace parts={parts} />
-        {picker && <MxIcon name="chevron-down" size={14} />}
       </button>
       {open && choices && (
         <ComposerRouteChoices
@@ -102,11 +93,4 @@ export function ComposerRouteLabel({
       )}
     </>
   );
-}
-
-/** A new task's workflow and delegation, picked where a conversation shows them. */
-export function NewTaskRoutePicker(draft: Parameters<typeof useDraftRouteChoices>[0]) {
-  const choices = useDraftRouteChoices(draft);
-  const parts = routeLabelParts(choices);
-  return parts ? <ComposerRouteLabel parts={parts} choices={choices} picker /> : <InitialSurface variant="control" />;
 }

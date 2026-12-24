@@ -1,9 +1,13 @@
-/** The user's layout as one conversation's composer draws it: what stands there besides the user's own elements, and what
- *  the conversation leaves out. The widths decide nothing here (composer-zone-fit.ts does). */
+/** The user's layout as one composer draws it: what stands there besides the user's own elements, and what the
+ *  conversation leaves out. The widths decide nothing here (composer-zone-fit.ts does). */
 import {
+  appearsIn,
   type Capsule,
   type ComposerLayout,
+  holdsModelAndPicker,
   isElement,
+  NEW_TASK_KEPT,
+  NEW_TASK_PICKERS,
   type Place,
   placeOf,
   PLACES,
@@ -16,12 +20,10 @@ export const QUOTA_RESUME = 'quota-resume';
 export const SERVER_ACCOUNT = 'server-account';
 export const isPinned = (id: string) => id === QUOTA_RESUME || id === SERVER_ACCOUNT;
 
-/** Chosen before the first message, so a new task shows them whatever its layout. */
-const NEW_TASK_PICKERS = ['project', 'route', 'branch'];
 const READOUTS = ['tokens', 'speed', 'cache'];
 
 export interface ComposerSurface {
-  /** A new task: nothing is sent yet. */
+  /** A new task: nothing is sent yet, and its layout is its own. */
   draft?: boolean;
   /** A bot's chat or a group room, which has a few of the elements only. */
   chat?: boolean;
@@ -41,6 +43,9 @@ export interface ComposerView {
   layout: ComposerLayout;
   /** The elements no width hides. */
   keep: readonly string[];
+  /** The row that takes more rows where it runs out of room: a new task's that holds its model with its pickers, none of
+   *  which may hide. */
+  wraps: Zone | null;
 }
 
 /** The one readout a bot's chat has, its routines, stands where the first of the readouts does. */
@@ -71,10 +76,10 @@ function changePlaces(
   return { ...layout, places: next };
 }
 
-const only = (layout: ComposerLayout, places: readonly Place[], kept: readonly (string | undefined)[]) =>
+const only = (layout: ComposerLayout, places: readonly Place[], isKept: (id: string) => boolean) =>
   changePlaces(layout, places, (capsules) =>
     capsules
-      .map((capsule) => capsule.filter((id) => !isElement(id) || kept.includes(id)))
+      .map((capsule) => capsule.filter((id) => !isElement(id) || isKept(id)))
       .filter((capsule) => capsule.some(isElement))
   );
 
@@ -86,9 +91,13 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
   let shown = layout;
   if (surface.chat) {
     const routed = surface.room ? [] : ['model', 'context'];
-    shown = only(shown, PLACES, ['goal', 'agents', 'shells', ...routed, routineReadout(shown)]);
+    const chat = ['goal', 'agents', 'shells', ...routed, routineReadout(shown)];
+    shown = only(shown, PLACES, (id) => chat.includes(id));
   }
-  if (surface.lineBesidePanel) shown = only(shown, line, ['route', 'model']);
+  if (surface.lineBesidePanel) {
+    const kept = ['model', ...(surface.draft ? NEW_TASK_PICKERS : ['route'])];
+    shown = only(shown, line, (id) => kept.includes(id));
+  }
   if (surface.islandBesidePanel) {
     const inIsland = (id: string) => zonePlaces('island').some((place) => place === placeOf(shown, id));
     // The line, drawn while the panel does not show them itself, has the two the hidden island held.
@@ -101,8 +110,10 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
     }
   }
   let pickers: string[] = [];
-  if (surface.draft) pickers = NEW_TASK_PICKERS.filter((id) => !placeOf(shown, id));
-  else if (surface.branchPicker && !placeOf(shown, 'branch')) pickers = ['branch'];
+  if (surface.draft) {
+    shown = only(shown, PLACES, (id) => appearsIn(id, 'new-task'));
+    pickers = NEW_TASK_PICKERS.filter((id) => !placeOf(shown, id));
+  } else if (surface.branchPicker && !placeOf(shown, 'branch')) pickers = ['branch'];
   if (pickers.length) shown = atStart(shown, 'below-left', pickers);
   if (surface.serverAccount && !surface.room) {
     const place = placeOf(shown, 'model');
@@ -113,5 +124,8 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
       : atStart(shown, 'below-right', [SERVER_ACCOUNT]);
   }
   if (surface.quotaResume) shown = atStart(shown, 'island-mid', [QUOTA_RESUME]);
-  return { layout: shown, keep: surface.draft ? NEW_TASK_PICKERS : [] };
+  if (!surface.draft) return { layout: shown, keep: [], wraps: null };
+  const rows = ['composer', 'below'] as const;
+  const wraps = rows.find((zone) => holdsModelAndPicker(ZONES[zone].flatMap((place) => shown.places[place].flat())));
+  return { layout: shown, keep: NEW_TASK_KEPT, wraps: wraps ?? null };
 }

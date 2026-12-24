@@ -175,10 +175,23 @@
   display: flex;
   flex: none;
   align-items: center;
+  /* A new task's workflow and mode are two controls, as far apart as a place keeps its items. */
+  gap: 2px;
   border-radius: var(--mx-radius-pill);
 }
 .composer-zone .composer-studio-item {
   border-radius: var(--mx-radius-md);
+}
+/* What holds a control that gives way in a full row (15-composer-zones.css) gives way with it. */
+.composer-zone[data-fit~="branch-cap"] .composer-studio-item:has(.composer-route-workflow) {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.composer-zone[data-fit~="branch-cap"]
+  .composer-place:has(.composer-route-workflow)
+  .composer-studio-item:has(.composer-branch-context) {
+  min-width: 52px;
+  flex-shrink: 1000;
 }
 .composer-studio-drawn {
   display: contents;

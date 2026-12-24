@@ -12,12 +12,19 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type ComposerLayout, idleSeparators, placeOf, separatorKind, type Zone } from '../composer-layout';
+import {
+  type ComposerLayout,
+  idleSeparators,
+  type LayoutScene,
+  placeOf,
+  separatorKind,
+  type Zone,
+} from '../composer-layout';
 import { composerView, zoneDraws, zoneHolds } from '../composer-surface-layout';
 import { useZoneFit, type ZoneHidden } from '../composer-zone-fit';
 import { ZonePlaces } from '../composer-zones';
 import { t } from '../i18n';
-import { elementControl, elementName, isDrawn, type StudioData, type StudioScene } from './composer-studio-elements';
+import { elementControl, elementName, isDrawn, type StudioData } from './composer-studio-elements';
 import { Segmented } from './skin-panel';
 
 /** The composer's width in a wide pane. */
@@ -57,8 +64,9 @@ interface PreviewProps extends StudioItemHandlers {
   /** Told what each zone hides for want of room. */
   onHidden: ZoneHidden;
   data: StudioData;
-  scene: StudioScene;
-  onScene(scene: StudioScene): void;
+  /** Whose layout it is. */
+  scene: LayoutScene;
+  onScene(scene: LayoutScene): void;
   /** The element held by the pointer: its place shows, empty. */
   held: string | null;
   /** The element whose display settings are open. */
@@ -77,8 +85,9 @@ export function StudioPreview(props: PreviewProps) {
   const fresh = scene === 'new-task';
   const narrow = width !== null;
   const view = useMemo(() => {
-    const { keep, ...drawn } = composerView(layout, { draft: fresh });
-    return { ...drawn, keep: [...keep, held, picked].filter((id) => id !== null) };
+    const { keep, wraps, ...drawn } = composerView(layout, { draft: fresh });
+    // What is held is dropped into one row.
+    return { ...drawn, wraps: held === null ? wraps : null, keep: [...keep, held, picked].filter((id) => id !== null) };
   }, [layout, fresh, held, picked]);
   const island = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLDivElement>(null);
@@ -89,7 +98,7 @@ export function StudioPreview(props: PreviewProps) {
   const twoRows = zoneHolds(view, 'composer');
   const faint = narrow
     ? []
-    : Object.values(layout.places).flatMap((capsules) => capsules.flatMap((c) => idleSeparators(c)));
+    : Object.values(view.layout.places).flatMap((capsules) => capsules.flatMap((c) => idleSeparators(c)));
 
   const zone = (id: Zone) => (
     <ZonePlaces
@@ -124,7 +133,7 @@ export function StudioPreview(props: PreviewProps) {
 
   return (
     <div ref={stage} className="composer-studio-stage" data-scene={scene}>
-      <Segmented<StudioScene>
+      <Segmented<LayoutScene>
         label={t('Preview')}
         value={scene}
         options={[
@@ -159,7 +168,12 @@ export function StudioPreview(props: PreviewProps) {
             <span className="composer-tool" aria-hidden="true">
               <Plus size={16} />
             </span>
-            <div ref={field} className="composer-zone" data-zone="composer">
+            <div
+              ref={field}
+              className="composer-zone"
+              data-zone="composer"
+              data-wraps={view.wraps === 'composer' || undefined}
+            >
               {zone('composer')}
             </div>
             <span className="composer-primary-actions" aria-hidden="true">
@@ -176,6 +190,7 @@ export function StudioPreview(props: PreviewProps) {
           ref={line}
           className="composer-zone composer-model-line"
           data-zone="below"
+          data-wraps={view.wraps === 'below' || undefined}
           data-gone={zoneDraws(view, 'below') ? undefined : ''}
         >
           {zone('below')}

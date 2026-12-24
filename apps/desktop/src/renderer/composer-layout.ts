@@ -1,5 +1,8 @@
 /** What shows around the composer and where: the model the composer and its settings page share. */
-import { getComposerStyle } from './composer-style-preference';
+import { type ComposerStyle, getComposerStyle } from './composer-style-preference';
+
+/** A new task, before its first message, is arranged apart from a conversation: each has a layout of its own. */
+export type LayoutScene = 'conversation' | 'new-task';
 
 /** The rows of a zone share its room and its order of hiding. */
 export const ZONES = {
@@ -39,6 +42,27 @@ export const ELEMENTS = [
 ] as const;
 export type ElementId = (typeof ELEMENTS)[number] | `usage:${string}`;
 export type SeparatorKind = 'line' | 'dot';
+/** What tells of a conversation, and what opens beside one: before the first message there is nothing of it. */
+const CONVERSATION_ONLY: readonly string[] = [
+  'goal',
+  'agents',
+  'shells',
+  'outputs',
+  'time',
+  'files',
+  'git',
+  'pull',
+  'tokens',
+  'speed',
+  'cache',
+  'cost',
+  'open:terminal',
+  'open:browser',
+  'open:visualize',
+] satisfies ElementId[];
+/** Whether an element can show in a scene: the composer draws no other, and its settings offer no other. */
+export const appearsIn = (id: string, scene: LayoutScene) =>
+  scene === 'conversation' || !CONVERSATION_ONLY.includes(id);
 /** Numbered, so that each of several is told apart: `line:1`, `dot:2`. */
 export type SeparatorId = `${SeparatorKind}:${number}`;
 /** Ids that stand together, in order. One this version does not know is kept and never drawn. */
@@ -146,6 +170,36 @@ export const PRESETS = {
 } satisfies Record<string, Places>;
 export type PresetId = keyof typeof PRESETS;
 export const PRESET_IDS = Object.keys(PRESETS) as PresetId[];
+
+/** Chosen before the first message, so a new task shows them whatever its layout. */
+export const NEW_TASK_PICKERS: Capsule = ['project', 'route', 'branch'];
+/** What no width hides in a new task. */
+export const NEW_TASK_KEPT: Capsule = [...NEW_TASK_PICKERS, 'model'];
+/** Whether a new task's model has to share its room with pickers that never hide either. */
+export const holdsModelAndPicker = (ids: Capsule) =>
+  ids.includes('model') && ids.some((id) => NEW_TASK_PICKERS.includes(id));
+const NEW_TASK: Places = {
+  ...NOTHING,
+  'below-left': [NEW_TASK_PICKERS],
+  'below-right': [['model', 'context']],
+};
+const NEW_TASK_TWO: Places = {
+  ...NOTHING,
+  'composer-left': [['model', 'context']],
+  'below-left': [NEW_TASK_PICKERS],
+};
+
+/** The presets that differ in a scene: a new task has no readouts and no route label, so it has the same look in all but
+ *  `two`. */
+export const SCENE_PRESETS: Record<LayoutScene, readonly PresetId[]> = {
+  conversation: PRESET_IDS,
+  'new-task': ['basic', 'two'],
+};
+
+function presetPlaces(scene: LayoutScene, preset: PresetId): Places {
+  if (scene === 'conversation') return PRESETS[preset];
+  return preset === 'two' ? NEW_TASK_TWO : NEW_TASK;
+}
 
 /** First to go first. Each zone's default order is this one, of the elements it holds. */
 const DEFAULT_HIDING = [
@@ -286,16 +340,20 @@ export function moveItem(layout: ComposerLayout, id: string, target: DropTarget 
 }
 
 /** Starts over from a preset: its places, the default faces and orders of hiding. */
-export function applyPreset(layout: ComposerLayout, preset: PresetId): ComposerLayout {
-  return { ...layout, places: PRESETS[preset], hiding: {}, usage: {}, context: DEFAULT_CONTEXT_FACE };
+export function applyPreset(
+  layout: ComposerLayout,
+  preset: PresetId,
+  scene: LayoutScene = 'conversation'
+): ComposerLayout {
+  return { ...layout, places: presetPlaces(scene, preset), hiding: {}, usage: {}, context: DEFAULT_CONTEXT_FACE };
 }
 
 /** The preset whose places these are, whichever lines and dots stand in them. */
-export function presetOf(layout: ComposerLayout): PresetId | null {
+export function presetOf(layout: ComposerLayout, scene: LayoutScene = 'conversation'): PresetId | null {
   const text = (places: Places) =>
     JSON.stringify(PLACES.map((place) => places[place].map((capsule) => capsule.map((id) => separatorKind(id) ?? id))));
   const own = text(layout.places);
-  return PRESET_IDS.find((preset) => text(PRESETS[preset]) === own) ?? null;
+  return SCENE_PRESETS[scene].find((preset) => text(presetPlaces(scene, preset)) === own) ?? null;
 }
 
 export function usageFaceOf(layout: ComposerLayout, subscription: string): UsageFace {
@@ -385,6 +443,9 @@ export interface ZoneMeasure {
   };
   /** Elements that must not hide, such as the pickers of a new task. */
   keep?: readonly string[];
+  /** Places that do not fit side by side stand in rows of their own, and one that holds the model with pickers takes two
+   *  (ComposerView.wraps). */
+  wraps?: boolean;
   /** The room taken at step 0, 1, … by what stands in the zone whatever its layout says; it never hides. */
   fixed?: readonly number[];
   /** The fit the zone shows: what gave way in it comes back only with `spare` px of room left over. */
@@ -396,43 +457,78 @@ const widthAt = (widths: readonly number[], step: FoldStep) => widths[Math.min(s
 const inRow = (widths: number[], gap: number) =>
   widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, widths.length - 1);
 
+/** How many rows a wrapping place breaks into. */
+function rowsOf(widths: number[], gap: number, room: number): number {
+  let rows = 1;
+  let taken = 0;
+  for (const width of widths) {
+    if (taken > 0 && taken + gap + width > room) {
+      rows += 1;
+      taken = width;
+    } else taken += (taken > 0 ? gap : 0) + width;
+  }
+  return rows;
+}
+
 /** The first step at which a zone fits its room, and past the last one which elements hide; the last that shows
  *  stays. */
 export function fitZone(
   layout: ComposerLayout,
   zone: Zone,
-  { room, widths, spacing, keep = [], fixed = [], shown, spare = 0 }: ZoneMeasure
+  { room, widths, spacing, keep = [], wraps = false, fixed = [], shown, spare = 0 }: ZoneMeasure
 ): { step: FoldStep; hidden: string[] } {
   const order = hidingOrder(layout, zone).filter((id) => widths.get(id)?.length);
   const hidden: string[] = [];
   const isShown = (id: string) => order.includes(id) && !hidden.includes(id);
+  const widthOf = (id: string, step: FoldStep) => {
+    const kind = separatorKind(id);
+    return kind ? spacing[kind] : widthAt(widths.get(id) ?? [], step);
+  };
+  const roomAt = (step: FoldStep) => {
+    const returns = shown && (step < shown.step || shown.hidden.some(isShown));
+    return room - widthAt(fixed, step) - (returns ? spare : 0);
+  };
+  const fitsAlone = (place: Place, step: FoldStep) => {
+    const ids = drawnCapsules(layout.places[place], isShown).flat();
+    const own = ids.map((id) => widthOf(id, step));
+    const free = roomAt(step);
+    if (!holdsModelAndPicker(ids)) return inRow(own, spacing.items) <= free;
+    return own.every((width) => width <= free) && rowsOf(own, spacing.items, free) <= 2;
+  };
   const fits = (step: FoldStep) => {
-    const widthOf = (id: string) => {
-      const kind = separatorKind(id);
-      return kind ? spacing[kind] : widthAt(widths.get(id) ?? [], step);
-    };
     const places = ZONES[zone]
       .map((place) => drawnCapsules(layout.places[place], isShown))
       .filter((capsules) => capsules.length > 0)
       .map((capsules) =>
         inRow(
-          capsules.map((capsule) => spacing.capsule + inRow(capsule.map(widthOf), spacing.items)),
+          capsules.map(
+            (capsule) =>
+              spacing.capsule +
+              inRow(
+                capsule.map((id) => widthOf(id, step)),
+                spacing.items
+              )
+          ),
           spacing.capsules
         )
       );
-    const returns = shown && (step < shown.step || shown.hidden.some(isShown));
-    return inRow(places, spacing.places) + widthAt(fixed, step) + (returns ? spare : 0) <= room;
+    if (inRow(places, spacing.places) <= roomAt(step)) return true;
+    return wraps && ZONES[zone].every((place) => fitsAlone(place, step));
   };
   const step = FOLD_STEPS.find(fits);
   if (step !== undefined) return { step, hidden };
   for (const id of order) {
     if (fits(5) || hidden.length === order.length - 1) break;
-    if (!keep.includes(id)) hidden.push(id);
+    const crowded = !wraps || !fitsAlone(placeOf(layout, id) as Place, 5);
+    if (crowded && !keep.includes(id)) hidden.push(id);
   }
   return { step: 5, hidden };
 }
 
-const LAYOUT_KEY = 'mixdog.desktop.composer-layout.v1';
+const LAYOUT_KEYS: Record<LayoutScene, string> = {
+  conversation: 'mixdog.desktop.composer-layout.v1',
+  'new-task': 'mixdog.desktop.new-task-composer-layout.v1',
+};
 const CHANGE_EVENT = 'mixdog:composer-layout-changed';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -488,22 +584,22 @@ function readContextFace(stored: unknown): ContextFace {
   return contextShows(face) ? face : plain;
 }
 
-function parseLayout(raw: string | null): ComposerLayout {
+function parseLayout(raw: string | null, scene: LayoutScene, unnamed: ComposerStyle): ComposerLayout {
   let stored: unknown = null;
   try {
     stored = JSON.parse(raw ?? 'null');
   } catch {
-    // An unreadable layout is the one the earlier style names.
+    // An unreadable layout is the default one.
   }
   const value = isRecord(stored) ? stored : {};
-  const preset = PRESET_IDS.find((id) => id === value.preset) ?? getComposerStyle();
+  const preset = SCENE_PRESETS[scene].find((id) => id === value.preset) ?? unnamed;
   const hiding: ComposerLayout['hiding'] = {};
   for (const zone of Object.keys(ZONES) as Zone[]) {
     const order = isRecord(value.hiding) ? stringsOf(value.hiding[zone]) : [];
     if (order.length) hiding[zone] = order;
   }
   return {
-    places: isRecord(value.places) ? readPlaces(value.places) : PRESETS[preset],
+    places: isRecord(value.places) ? readPlaces(value.places) : presetPlaces(scene, preset),
     hiding,
     usage: Object.fromEntries(
       Object.entries(isRecord(value.usage) ? value.usage : {}).map(([key, face]) => [key, readUsageFace(face)])
@@ -514,46 +610,55 @@ function parseLayout(raw: string | null): ComposerLayout {
 }
 
 /** An untouched preset is stored by its name, so a later version of it reaches those who use it. */
-function storedForm({ places, ...rest }: ComposerLayout) {
+function storedForm({ places, ...rest }: ComposerLayout, scene: LayoutScene) {
   const own = JSON.stringify(mapPlaces((place) => places[place]));
-  const preset = PRESET_IDS.find((id) => JSON.stringify(PRESETS[id]) === own);
+  const preset = SCENE_PRESETS[scene].find((id) => JSON.stringify(presetPlaces(scene, id)) === own);
   return preset ? { preset, ...rest } : { places, ...rest };
 }
 
-let held: { source: string; layout: ComposerLayout } | null = null;
+const held: Partial<Record<LayoutScene, { source: string; layout: ComposerLayout }>> = {};
 /** A layout that could not be stored holds in memory for this window. */
-let unstored: ComposerLayout | null = null;
+const unstored: Partial<Record<LayoutScene, ComposerLayout>> = {};
 
-/** The same object until the layout changes, as `useSyncExternalStore` needs. */
-export function getComposerLayout(): ComposerLayout {
-  if (unstored) return unstored;
+/** The same object until the scene's layout changes, as `useSyncExternalStore` needs. */
+export function getComposerLayout(scene: LayoutScene = 'conversation'): ComposerLayout {
+  const kept = unstored[scene];
+  if (kept) return kept;
   let raw: string | null = null;
   try {
-    raw = window.localStorage.getItem(LAYOUT_KEY);
+    raw = window.localStorage.getItem(LAYOUT_KEYS[scene]);
   } catch {
-    // Without storage the layout is the one the earlier style names.
+    // Without storage the layout is the default one.
   }
-  const source = `${getComposerStyle()}:${raw}`;
-  if (held?.source !== source) held = { source, layout: parseLayout(raw) };
-  return held.layout;
+  // A conversation's default is the one the earlier style names; that style never changed a new task.
+  const unnamed = scene === 'conversation' ? getComposerStyle() : 'basic';
+  const source = `${unnamed}:${raw}`;
+  const last = held[scene];
+  if (last?.source === source) return last.layout;
+  const layout = parseLayout(raw, scene, unnamed);
+  held[scene] = { source, layout };
+  return layout;
 }
 
 /** False when the layout holds for this window only. */
-export function setComposerLayout(layout: ComposerLayout): boolean {
+export function setComposerLayout(layout: ComposerLayout, scene: LayoutScene = 'conversation'): boolean {
   try {
-    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(storedForm(layout)));
-    unstored = null;
+    window.localStorage.setItem(LAYOUT_KEYS[scene], JSON.stringify(storedForm(layout, scene)));
+    delete unstored[scene];
   } catch {
-    unstored = layout;
+    unstored[scene] = layout;
   }
   window.dispatchEvent(new window.Event(CHANGE_EVENT));
-  return unstored === null;
+  return !unstored[scene];
 }
 
 export function subscribeComposerLayout(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== LAYOUT_KEY && event.key !== null) return;
-    unstored = null;
+    const changed = (Object.keys(LAYOUT_KEYS) as LayoutScene[]).filter(
+      (scene) => event.key === LAYOUT_KEYS[scene] || event.key === null
+    );
+    if (!changed.length) return;
+    for (const scene of changed) delete unstored[scene];
     listener();
   };
   window.addEventListener(CHANGE_EVENT, listener);

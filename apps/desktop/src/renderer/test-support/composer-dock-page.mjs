@@ -1,5 +1,5 @@
-/** The whole dock of a PC conversation in Chrome, in the user's layout, and beside it the settings page that shows the same
- *  one: `dockPage` opens the page, `show` draws a scene. The dock's figures are the page's samples. */
+/** The whole dock of a PC conversation or a new task in Chrome, in the user's layout, and beside it the settings page that
+ *  shows the same one: `dockPage` opens the page, `show` draws a scene. The dock's figures are the page's samples. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,8 @@ import { createRoot } from 'react-dom/client';
 import { publishAgentRooms } from './agent-room-store.ts';
 import { preloadSessionGoalIsland, PaneContextIndicator, PaneGoalIsland } from './app-snapshot-views.tsx';
 import { preloadTurnReview } from './ComposerDock.tsx';
-import { applyPreset, getComposerLayout, hidingOrder, setComposerLayout } from './composer-layout.ts';
+import { noteDraftPromotion } from './composer-draft.ts';
+import { applyPreset, getComposerLayout, hidingOrder, PLACES, setComposerLayout } from './composer-layout.ts';
 import { composerView } from './composer-surface-layout.ts';
 import { useZoneFit } from './composer-zone-fit.ts';
 import { ZonePlaces } from './composer-zones.tsx';
@@ -86,7 +87,7 @@ const lane = (outputTokens) => ({
   ...(scene.todo
     ? { goal: null, todo: { completed: 1, total: 10, phases: [{ name: 'Work', tasks: Array.from({ length: 10 }, (_, index) => ({ content: 'Task ' + index, status: index ? 'pending' : 'completed' })) }] } }
     : { goal: { id: 'g1', objective: 'Ship it', title: 'Ship it', status: 'active', elapsedMs: 60000, timeUsedMs: 60000, updatedAt: now } }),
-  shellJobs: { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now }] },
+  shellJobs: { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now - 10_000 }] },
   stats: {
     usageReadout: { input: 89900000, cacheRead: 4405000000, cacheWrite: 0, output: 5100000, requestMs: 1000000, requestOutputTokens: outputTokens },
     currentContextTokens: 84000, currentContextSource: 'last_api_request', currentContextUpdatedAt: now,
@@ -147,18 +148,31 @@ const settled = async () => {
   }
 };
 
-window.show = async (next) => {
+/** Draws a scene in the layout that is stored. */
+window.reshow = async (next) => {
   scene = next;
   shows += 1;
-  active = true;
-  publishAgentRooms(next.room ? [{ id: 's1', agentRoom: { id: 'r1', name: 'Room', members: ['gh'], memberNames: { gh: 'GitHub' } } }] : []);
-  const { preset = 'detail', places, hiding } = next;
-  const layout = applyPreset(getComposerLayout(), preset);
-  setComposerLayout(places ? { ...layout, places: { ...applyPreset(layout, 'simple').places, 'island-mid': [], 'below-right': [], ...places }, hiding: hiding ?? {} } : layout);
-  offerWorkflows(next.workflows ?? 1);
-  document.getElementById('root').style.width = (next.width ?? 768) + 'px';
   flushSync(draw);
   await settled();
+  return window.read();
+};
+window.show = async (next) => {
+  active = true;
+  publishAgentRooms(next.room ? [{ id: 's1', agentRoom: { id: 'r1', name: 'Room', members: ['gh'], memberNames: { gh: 'GitHub' } } }] : []);
+  const kind = next.draft ? 'new-task' : 'conversation';
+  const { preset = next.draft ? 'basic' : 'detail', places, hiding } = next;
+  const layout = applyPreset(getComposerLayout(kind), preset, kind);
+  const nothing = Object.fromEntries(PLACES.map((place) => [place, []]));
+  setComposerLayout(places ? { ...layout, places: { ...nothing, ...places }, hiding: hiding ?? {} } : layout, kind);
+  offerWorkflows(next.workflows ?? 1);
+  document.getElementById('root').style.width = (next.width ?? 768) + 'px';
+  await window.reshow(next);
+};
+/** The new task on screen becomes the conversation its first message opens, in one commit. */
+window.firstSend = () => {
+  noteDraftPromotion('d1', 's1');
+  scene = { ...scene, draft: false };
+  flushSync(draw);
 };
 window.resize = async (width) => {
   document.getElementById('root').style.width = width + 'px';
