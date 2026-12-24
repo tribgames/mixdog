@@ -223,7 +223,7 @@ fn the_screen_reports_of_the_desktop_reach_the_screen_sessions() {
 }
 
 #[test]
-fn remote_viewing_lists_the_visualize_panels_paired_devices_view() {
+fn remote_viewing_lists_the_visualize_panels_and_the_conversations_paired_devices_view() {
     let registry = DeviceRegistry::default();
     registry.connect_local(1, "desk", mixdog_remote::registry::LocalKind::Desktop);
     registry.connect_relay(2, "peer-a");
@@ -235,11 +235,12 @@ fn remote_viewing_lists_the_visualize_panels_paired_devices_view() {
         foreground: None,
     };
     registry.report_screen(2, report(&panels));
-    assert_eq!(remote_viewing_value(&registry), json!({ "sessionIds": [] }), "a peer that is not paired shows nothing");
+    let nothing = json!({ "sessionIds": [], "conversationIds": [] });
+    assert_eq!(remote_viewing_value(&registry), nothing, "a peer that is not paired shows nothing");
     registry.attach_peer("peer-a", "cred-a", "Pixel", "Safari");
-    assert_eq!(remote_viewing_value(&registry), json!({ "sessionIds": ["a", "b"] }), "the screen set is not the panel set");
+    assert_eq!(remote_viewing_value(&registry), json!({ "sessionIds": ["a", "b"], "conversationIds": ["screen"] }), "the screen set is not the panel set");
     registry.disconnect(2);
-    assert_eq!(remote_viewing_value(&registry), json!({ "sessionIds": [] }));
+    assert_eq!(remote_viewing_value(&registry), nothing);
 }
 
 /// The visualize state the desktop sets is folded into the core's copy of its panes, whatever the section publishes: the

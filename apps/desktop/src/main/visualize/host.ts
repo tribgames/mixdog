@@ -346,6 +346,8 @@ export function createDesktopVisualize(options: {
   publishRemote?(event: VisualizeHostEvent): void;
   /** Whether a paired remote device is showing this session's visualize tabs. */
   remoteViewing?(sessionId: string): Promise<boolean>;
+  /** Whether a paired remote device has this session's conversation in view, its panel open or not. */
+  remoteConversation?(sessionId: string): Promise<boolean>;
   /** Version history folder (the app's data folder); absent = no history. */
   versionsDirectory?: string;
   /** A session's working directory (reopening a closed tab from its card). */
@@ -364,6 +366,8 @@ export function createDesktopVisualize(options: {
     requireWindow,
     remoteViewing: async (sessionId: string) => Boolean(await options.remoteViewing?.(sessionId).catch(() => false)),
   };
+  const remoteConversation = async (sessionId: string) =>
+    Boolean(await options.remoteConversation?.(sessionId).catch(() => false));
 
   // Console output and frame navigations of the displayed pages arrive on the
   // main window's webContents; observed once per webContents.
@@ -557,7 +561,7 @@ export function createDesktopVisualize(options: {
       const window = liveWindow();
       const desktop = window ? await desktopScreenState(window, sessionId, tab) : 'hidden';
       if (desktop === 'visible' || (await viewer.remoteViewing(sessionId))) return 'visible';
-      return desktop;
+      return (await remoteConversation(sessionId)) ? 'remote' : desktop;
     },
     // The window's own state, then the sessions its renderer reports painting
     // (one per pane, read only while the window is in front), else a paired
@@ -565,9 +569,10 @@ export function createDesktopVisualize(options: {
     async sessionReach(sessionId) {
       if (await viewer.remoteViewing(sessionId)) return 'shown';
       const window = liveWindow();
+      if (window && isSessionOnScreen(window, sessionId)) return 'shown';
+      if (await remoteConversation(sessionId)) return 'remote';
       if (!window || window.isMinimized() || !window.isVisible()) return 'hidden';
-      if (!window.isFocused()) return 'background';
-      return isSessionOnScreen(window, sessionId) ? 'shown' : 'not-open';
+      return window.isFocused() ? 'not-open' : 'background';
     },
     capture: captureBody,
     chooseExportPath: (request) => chooseExportPath(requireWindow, request),
