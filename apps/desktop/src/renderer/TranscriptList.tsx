@@ -182,6 +182,7 @@ const INITIAL_ENTRY_OVERSCAN_ROWS = 4;
 // How far above the view an entering conversation waits for its rows to be laid out as they will stay.
 const ENTRY_LEAD_MAX_PX = 300;
 const ENTRY_LEAD_RATIO = 0.35;
+const entryLeadOf = (viewportHeight: number) => Math.min(viewportHeight * ENTRY_LEAD_RATIO, ENTRY_LEAD_MAX_PX);
 
 /** Normal-flow spacer virtualized transcript timeline; one instance per session. */
 export function TranscriptList({
@@ -267,6 +268,11 @@ export function TranscriptList({
   const lastWidthRef = useRef(0);
   const lastHeightRef = useRef(0);
   const laidOutRef = useRef(false);
+  /** Not painted since it was last put up: at its end it mounts the rows of the view first (`entryLeadOf`). */
+  const unpaintedRef = useRef(true);
+  /** The rows it held when it was last put away: those it mounts again. */
+  const heldWindowRef = useRef<FlowWindow | null>(null);
+  if (!shown) unpaintedRef.current = true;
   const prevShownRef = useRef(shown);
   const prevFollowingRef = useRef(following);
   const rowElementsDirtyRef = useRef(true);
@@ -565,7 +571,7 @@ export function TranscriptList({
         win,
         range: visibleRangeRef.current,
         bottomInset: bottomInset.current,
-        entryLead: Math.min((lastHeightRef.current || element.clientHeight) * ENTRY_LEAD_RATIO, ENTRY_LEAD_MAX_PX),
+        entryLead: entryLeadOf(lastHeightRef.current || element.clientHeight),
         rowElements: rowElementsRef.current,
         isMeasured: (key) => exactRowHeightsRef.current.has(key) || model.hasMeasured(key),
       });
@@ -613,6 +619,7 @@ export function TranscriptList({
         key: unknown;
         el: HTMLDivElement;
         box: RowBox;
+        trackStreaming: boolean;
         pending: boolean;
       }[] = [];
       const eased = easing.map((el) => rowBox(el));
@@ -625,6 +632,7 @@ export function TranscriptList({
           key: target.key,
           el: target.el,
           box: rowBox(target.el, rect.height),
+          trackStreaming: target.trackStreaming,
           pending: Boolean(target.el.querySelector('[data-transcript-pending]')),
         });
       }
@@ -645,6 +653,15 @@ export function TranscriptList({
         changed.delete(entry.el);
         const height = endRowOnPixel(entry.el, entry.box);
         rememberRowHeight(entry.el, height);
+        // Rows drawn anew at another height (the text size, the skin): those past the view are not as they were either.
+        if (
+          unpaintedRef.current &&
+          !entry.trackStreaming &&
+          model.hasMeasured(entry.key) &&
+          Math.abs(model.sizeAt(entry.index) - height) >= 0.5
+        ) {
+          unpaintedRef.current = false;
+        }
         if (model.setMeasuredSize(entry.key, height)) resized = true;
         learnRowSizeAt(entry.el, entry.index, height);
       }
@@ -1277,7 +1294,7 @@ export function TranscriptList({
             : pendingPlace.top;
         scrollTop = Math.max(0, start - topOffset);
       }
-      return model.computeWindow({
+      const place = {
         scrollTop,
         scrollInset: laidOutRef.current ? readScrollInset() : scrollInsetRef.current,
         viewportHeight: vh,
@@ -1289,10 +1306,23 @@ export function TranscriptList({
         surfaceActive: shownRef.current,
         previous: prevWin,
         useHysteresis,
-        ...(vh > 0
-          ? transcriptReach(vh, hasScrollGestureRef.current() ? readerScrollRef.current.px : 0)
-          : { overscanRows: INITIAL_ENTRY_OVERSCAN_ROWS }),
+      };
+      if (vh <= 0) return model.computeWindow({ ...place, overscanRows: INITIAL_ENTRY_OVERSCAN_ROWS });
+      const held = followingRef.current ? heldWindowRef.current : null;
+      const next = model.computeWindow({
+        ...place,
+        ...(held ? { previous: held, useHysteresis: true } : {}),
+        ...transcriptReach(vh, hasScrollGestureRef.current() ? readerScrollRef.current.px : 0),
       });
+      if (!unpaintedRef.current || !followingRef.current) return next;
+      if (prevWin && prevWin.start >= 0 && prevWin.start <= next.start && prevWin.end >= next.end) return next;
+      const lead = entryLeadOf(vh);
+      const first = model.computeWindow({ ...place, overscanPx: lead, leastPx: lead });
+      // A row whose height is not known yet moves the end as it mounts: it mounts before the paint.
+      for (let i = next.start; i >= 0 && i <= next.end; i += 1) {
+        if ((i < first.start || i > first.end) && !model.hasMeasured(rowsRef.current[i]?.key)) return next;
+      }
+      return first;
     },
     [activeIndexesRef, deviation, model, pendingPlace, readScrollInset, selectionPinnedIndexes, viewport]
   );
@@ -1371,6 +1401,39 @@ export function TranscriptList({
     [computeNextWindow, markFlowLayoutPending, syncOffscreenAttributes]
   );
   updateWindowRef.current = commitWindowIfChanged;
+
+  // The rows past the view mount in a frame of their own once the view has painted: together they held the switch, and
+  // every key pressed in it, for as long as both took.
+  // A cover can stay for good (a stored preview no live read answers), so its end is heard and no frame looks for it.
+  useEffect(() => {
+    const element = viewport.current;
+    if (!shown || !element) return undefined;
+    let frame = 0;
+    const fill = () => {
+      unpaintedRef.current = false;
+      if (laidOutRef.current) updateWindowRef.current(-1, true);
+      heldWindowRef.current = null;
+    };
+    const afterPaint = () => {
+      frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(fill);
+      });
+    };
+    if (element.style.visibility !== 'hidden') {
+      afterPaint();
+      return () => window.cancelAnimationFrame(frame);
+    }
+    const uncovered = new MutationObserver(() => {
+      if (element.style.visibility === 'hidden') return;
+      uncovered.disconnect();
+      afterPaint();
+    });
+    uncovered.observe(element, { attributes: true, attributeFilter: ['style'] });
+    return () => {
+      uncovered.disconnect();
+      window.cancelAnimationFrame(frame);
+    };
+  }, [shown, viewport]);
 
   const prevRowsRef = useRef(rows);
   const renderWindow = useMemo<FlowWindow>(() => {
@@ -1488,6 +1551,7 @@ export function TranscriptList({
     const windowChanged = !flowMountedWindowsEqual(prevWin, renderWindow);
     const rowsChanged = prevRowsRef.current !== rows;
     const shownChanged = prevShownRef.current !== shown;
+    if (shownChanged && !shown) heldWindowRef.current = prevWin;
     const followingChanged = prevFollowingRef.current !== following;
     const elementsDirty = rowElementsDirtyRef.current;
     const entryDirty = entryRowsDirtyRef.current;
@@ -2096,7 +2160,11 @@ export function TranscriptList({
         owedPlaceRef.current = null;
         settleOwedPlaceRef.current();
       }
-      if (hasScrollGestureRef.current()) yieldedKeyRef.current = null;
+      if (hasScrollGestureRef.current()) {
+        yieldedKeyRef.current = null;
+        unpaintedRef.current = false;
+        heldWindowRef.current = null;
+      }
       const now = performance.now();
       const { px, at } = readerScrollRef.current;
       readerScrollRef.current = { px: (now - at < GESTURE_WINDOW_MS ? px : 0) + Math.abs(top - before), at: now };

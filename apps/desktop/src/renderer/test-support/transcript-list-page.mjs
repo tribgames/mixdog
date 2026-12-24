@@ -25,8 +25,8 @@ const HARNESS = `
   const steer = { actions: { sendNow() {}, cancel() {}, retry() {} }, draft: { current: null }, canSendNow: true };
   const noop = () => {};
   const session = 'work';
-  // nudges: by row key, a box put at the end of what the row draws.
-  let state = { items: [], busy: true, liveItem: null, nudges: {}, active: true, visit: 0, dock: 0 };
+  // nudges: by row key, a box put at the end of what the row draws. provisional: the rows are a stored preview.
+  let state = { items: [], busy: true, liveItem: null, nudges: {}, active: true, visit: 0, dock: 0, provisional: false };
   const listeners = new Set();
   const store = {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -35,7 +35,7 @@ const HARNESS = `
   const pane = {};
 
   function Shell() {
-    const { items, busy, liveItem, nudges, active, visit, dock } = useSyncExternalStore(store.subscribe, store.get);
+    const { items, busy, liveItem, nudges, active, visit, dock, provisional } = useSyncExternalStore(store.subscribe, store.get);
     const viewport = useRef(null);
     const content = useRef(null);
     const scrollToEndRef = useRef(noop);
@@ -67,7 +67,7 @@ const HARNESS = `
     }, [nudges, renderTranscriptRow]);
     const revealed = useTranscriptReveal({
       identity: session, visit, enabled: active, draft: false, viewport, content,
-      hasScrollGesture: follow.hasScrollGesture, pinned: follow.following,
+      hasScrollGesture: follow.hasScrollGesture, pinned: follow.following, provisional,
     });
     useLayoutEffect(() => { if (revealed) pane.onReveal?.(); }, [revealed, visit]);
     return <SurfaceActiveContext.Provider value={active}><SteerContext.Provider value={steer}>
