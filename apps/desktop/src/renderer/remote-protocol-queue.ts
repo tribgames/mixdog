@@ -56,6 +56,8 @@ const PARALLEL_READS = new Set([
   // unknown-method barrier it waited for a 3.7s catalog read and held the
   // thirteen resume reads queued after it.
   'getQuotaAutoResume',
+  // A log line: it must not hold the reads a start still has out.
+  'reportConnectionTimeline',
 ]);
 
 // The model catalog is 140 KB and takes seconds while a provider is slow or offline; in the general lane one boot-time load held 14 calls for 3.7s.

@@ -98,6 +98,13 @@ export interface NativeAppUpdateState {
   lastCheckAt?: number;
 }
 
+/** Wall-clock ms, each answered once: absent when taken already. */
+export interface NativeLaunchTimes {
+  processStartedAt?: number;
+  /** When the bundled PC picker last opened a page. */
+  pickerLeftAt?: number;
+}
+
 export interface MixdogNativeCalls extends NativeFileSaveCalls {
   /** Android only. Older shells answer `null` (or never answer): no update feature. */
   getAppUpdate: [{ check?: boolean }, NativeAppUpdateState | null];
@@ -125,6 +132,16 @@ export interface MixdogNativeCalls extends NativeFileSaveCalls {
   peekPendingActions: [{ hostId: string }, NativeNotificationAction[]];
   ackPendingAction: [{ id: string }, boolean];
   openHostPicker: [undefined, boolean];
+  /** Bundled pairing screen only: it opens a PC's page now. */
+  pickerLeft: [undefined, boolean | null];
+  /** Bundled pairing screen only: the PC a launch opens by itself, '' for one the user chose. Kept until that PC connects,
+   *  so a launch after one that never did shows the PC list. */
+  setPendingLaunch: [{ hostId: string }, boolean | null];
+  getPendingLaunch: [undefined, string | null];
+  /** This page's PC connected; older shells answer `null`. */
+  pcConnected: [{ hostId: string }, boolean | null];
+  /** Older shells answer `null`. */
+  takeLaunchTimes: [undefined, NativeLaunchTimes | null];
   /** Android only: capture starts now; false without the mic permission or a mic, `null` from older shells. */
   startDictation: [{ take: number }, boolean | null];
   /** The take's audio, or `null` when it captured none. */

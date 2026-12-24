@@ -261,6 +261,16 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   // The app's launch opened this PC by itself with others saved: the relay's word that it is not connected, before any
   // connection, shows the app's PC list instead of a wait for it.
   let listIfOffline = takeOfflineListMark();
+  if (listIfOffline && nativeAppInfo()?.call) {
+    ctx.pcList = {
+      open: () =>
+        void nativeAppInfo()
+          ?.call?.('openHostPicker')
+          .catch(() => undefined),
+      keepAcrossReload: () =>
+        history.replaceState(history.state, '', `${location.pathname}${location.search}${OFFLINE_LIST_MARK}`),
+    };
+  }
   // The connection's one fault boundary toward whichever recorder it is given: nothing a recorder does reaches the connection.
   const note = (event: (timeline: ConnectionTimeline) => void): void => {
     try {
@@ -544,9 +554,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         markRemoteDesktopOffline();
         if (!listIfOffline || ctx.everConnected) return;
         listIfOffline = false;
-        void nativeAppInfo()
-          ?.call?.('openHostPicker')
-          .catch(() => undefined);
+        ctx.pcList?.open();
       },
       resyncHint: (word) => {
         if (generation !== pairingGeneration) return;

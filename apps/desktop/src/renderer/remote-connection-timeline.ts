@@ -85,11 +85,15 @@ export interface ConnectionTimeline {
   away(reason: string): void;
   /** The pairing or the client ended: the current socket is forgotten too. */
   end(reason: string): void;
-  /** The boot cover is gone: a confirmed wait is usable on the next frame. */
-  coverHidden(): void;
+  /** The boot cover is gone: a confirmed wait is usable on the next frame. `paintAwaited`: the first conversation is still to
+   *  paint. */
+  coverHidden(paintAwaited?: boolean): void;
+  conversationPainted(): void;
+  /** When this page's first conversation painted (wall clock); `awaited` while it is still to come. */
+  firstPaint(): { readonly awaited: boolean; readonly wallMs?: number };
   /** Newest first; the same array until the next record. */
   records(): readonly ConnectionTimelineRecord[];
-  /** Told after a record was added, never inside the call that added it. */
+  /** Told after a record was added or the first conversation painted, never inside the call that did it. */
   subscribe(listener: () => void): () => void;
 }
 
@@ -149,6 +153,7 @@ export function createConnectionTimeline(
   let wait: Wait | null = null;
   let leg: Leg | null = null;
   let coverHidden = false;
+  let paint: { readonly awaited: boolean; readonly wallMs?: number } = { awaited: false };
   let nextId = 1;
   let history: readonly ConnectionTimelineRecord[] = [];
   const listeners = new Set<() => void>();
@@ -342,10 +347,17 @@ export function createConnectionTimeline(
       leg = null;
       if (wait) finish(wait, reason);
     }),
-    coverHidden: guard(() => {
+    coverHidden: guard((paintAwaited = false) => {
       coverHidden = true;
+      if (paint.wallMs === undefined) paint = { awaited: paintAwaited };
       if (wait) usableNext(wait);
     }),
+    conversationPainted: guard(() => {
+      if (paint.wallMs !== undefined) return;
+      paint = { awaited: false, wallMs: Math.round(finite(clock.wallNow())) };
+      tell();
+    }),
+    firstPaint: () => paint,
     records: () => history,
     subscribe: (listener) => {
       listeners.add(listener);

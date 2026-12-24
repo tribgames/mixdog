@@ -138,6 +138,8 @@ interface RemotePairingScreenDeps {
    *  ready, redialing on its own for as long as that takes; the rejection
    *  (a pairing the PC refused) carries the text this screen shows. */
   verifyConnection: () => Promise<void>;
+  /** The phone app's PC list, absent on a page the user opened to pair or picked. Read at mount: set after this screen is made. */
+  pcList?: () => { open: () => void; keepAcrossReload: () => void } | undefined;
 }
 
 const savePendingClaim = async (storageKey: string, claimId: string, keyPair: RelayClaimKeyPair): Promise<void> => {
@@ -520,8 +522,12 @@ export const createRemotePairingScreen = (
         fine,
         actions: [{ role: 'cancel', label: earlyUiT('Cancel'), primary: false }],
       });
+      const pcList = deps.pcList?.();
+      let listShown = false;
       // A browser tab that connects directly has /connect to go back to.
-      const canGoBack = direct || preview !== null;
+      const canGoBack = direct || preview !== null || pcList !== undefined;
+      const backActions = (): PairingAction[] =>
+        canGoBack ? [{ role: 'back', label: earlyUiT('Cancel'), primary: false }] : [];
       const retryView = (title: string, sub: string): PairingView => ({
         title,
         sub,
@@ -530,7 +536,7 @@ export const createRemotePairingScreen = (
           recovery
             ? { role: 'reload', label: earlyUiT('Reload page'), primary: true }
             : { role: 'ask', label: earlyUiT('Connect again'), primary: true },
-          ...(canGoBack ? [{ role: 'back' as const, label: earlyUiT('Cancel'), primary: false }] : []),
+          ...backActions(),
         ],
       });
       const eventView = (event: PairingEvent): PairingView => {
@@ -561,10 +567,15 @@ export const createRemotePairingScreen = (
       const offerView = ({ version }: ReleaseOffer, busy = false): PairingView => ({
         title: earlyUiT('New version v{{version}}', { version }),
         steps: [],
-        actions: [{ role: 'update', label: earlyUiT('Update'), primary: true, busy }],
+        actions: [{ role: 'update', label: earlyUiT('Update'), primary: true, busy }, ...(pcList ? backActions() : [])],
       });
       const paint = (view: PairingView): void => paintPairingView(layer, style, view, onAction);
-      const report: PairingReport = (event) => paint(eventView(event));
+      const report: PairingReport = (event) => {
+        paint(eventView(event));
+        if (event.kind !== 'offline' || !pcList || listShown) return;
+        listShown = true;
+        pcList.open();
+      };
       // Superseding the run stops its polling; a retry starts a fresh one.
       const supersede = (): void => {
         abortRun(layer);
@@ -585,10 +596,12 @@ export const createRemotePairingScreen = (
         if (role === 'ask') start();
         else if (role === 'update' && offer) {
           paint(offerView(offer, true));
+          pcList?.keepAcrossReload();
           void offer.open().then((opening) => {
             if (!opening) paint(endedView());
           });
         } else if (role === 'reload') {
+          pcList?.keepAcrossReload();
           // Shipped workers cache the route root, even on reload, but never its explicit index URL.
           const url = new URL(location.href);
           const route = /^\/d\/[^/]+(?:\/|$)/.exec(url.pathname)?.[0].replace(/\/?$/, '/') ?? '/';
@@ -598,8 +611,10 @@ export const createRemotePairingScreen = (
             url.pathname = index;
             location.replace(url.href);
           }
-        } else if (role === 'back') location.assign('/connect');
-        else cancel();
+        } else if (role === 'back') {
+          if (pcList) pcList.open();
+          else location.assign('/connect');
+        } else cancel();
       }
 
       document.body.appendChild(layer);

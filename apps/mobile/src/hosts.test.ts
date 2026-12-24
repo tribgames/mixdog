@@ -7,7 +7,6 @@ import {
   emptyHostBook,
   fetchHostPresence,
   extractPairingLink,
-  launchTarget,
   pairingTextFromAppUrl,
   parseCodeInput,
   redeemCode,
@@ -88,25 +87,6 @@ const twoPcs = () => {
   book = rememberHost(book, { url: `https://a.example/d/${DEVICE}/`, deviceId: DEVICE }, 2, 'Desk');
   return book;
 };
-
-test('launch: one saved PC opens without a lookup; with several, an offline last PC yields the list', async () => {
-  let asked = 0;
-  const presence = (states: Record<string, boolean>) => async () => {
-    asked += 1;
-    return new Map(Object.entries(states));
-  };
-  assert.equal(await launchTarget(emptyHostBook(), presence({})), '');
-  const one = rememberHost(emptyHostBook(), { url: `https://a.example/d/${DEVICE}/`, deviceId: DEVICE }, 1);
-  assert.equal(await launchTarget(one, presence({ [one.last]: false })), one.last);
-  assert.equal(asked, 0, 'a single PC never waits on the network');
-
-  const book = twoPcs();
-  const desk = `https://a.example/d/${DEVICE}/`;
-  assert.equal(book.last, desk);
-  assert.equal(await launchTarget(book, presence({ [desk]: true })), desk);
-  assert.equal(await launchTarget(book, presence({ [desk]: false })), '', 'offline last PC: the list');
-  assert.equal(await launchTarget(book, presence({})), desk, 'unknown state keeps the last PC');
-});
 
 test('presence: one lookup per relay, keyed by host, unknown when the relay cannot answer', async () => {
   const book = twoPcs();

@@ -17,10 +17,12 @@ import {
   page,
   readyRelaySocket,
   resetPage,
+  settleTurns,
   subscribeRemoteConnectionState,
   timelineRig,
   windowListeners,
 } from './phone-boot-fixtures.ts';
+import { reportConnectionTimings } from '../../desktop/src/renderer/remote-connection-report.ts';
 
 test('a return that begins before the suspended socket’s background close lands is timed on its own new socket', async () => {
   resetPage();
@@ -58,6 +60,57 @@ test('a return that begins before the suspended socket’s background close land
     assert.equal(sockets.length, 2);
     assert.deepEqual(rig.summary()[0], { path: 'return', ended: undefined, phases: ['dial', ...HANDSHAKE] });
     assert.equal(rig.timeline.records()[0].retries, 0, 'the old socket’s close is not a retry of the return');
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a cold start and a return each reach the PC as one line, after the screen is usable', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const rig = timelineRig({ coldStart: true });
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    timeline: rig.timeline,
+    updateRequired() {},
+  });
+  reportConnectionTimings(rig.timeline, {
+    platform: 'web',
+    appVersion: '',
+    pageVersion: '1.0.0',
+    launchTimes: async () => null,
+    live: () => boot.sendLink().live(),
+    send: (text) => boot.client()?.notify('remote/connectionTimeline', { text }),
+  });
+  const lines = () =>
+    sockets.map(({ methods }) => methods.filter((method) => method === 'remote/connectionTimeline').length);
+  try {
+    await boot.synced();
+    rig.timeline.coverHidden();
+    await rig.framed();
+    await settleTurns();
+    assert.deepEqual(lines(), [0], 'nothing before the screen is usable');
+    rig.paint();
+    await sockets[0].asked('remote/connectionTimeline');
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+    await rig.framed();
+    rig.paint();
+    await sockets[1].asked('remote/connectionTimeline');
+    await settleTurns();
+    assert.deepEqual(lines(), [1, 1]);
   } finally {
     boot.resetPairing();
     resetPage();

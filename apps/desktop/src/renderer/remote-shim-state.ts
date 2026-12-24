@@ -262,6 +262,8 @@ export interface RemoteShimServices {
   waitForCredential: () => Promise<void>;
   wsUrl: () => string;
   ensureClientRegistration: () => Promise<void>;
+  /** The phone app's PC list, on a page the app opened by itself with other PCs saved. */
+  pcList?: { open: () => void; keepAcrossReload: () => void };
   // Spelled out, not taken from remote-pairing-screen.ts: its surface probes import React, which the phone's own check never installs.
   showPairingScreen: (message: string, autoAsk?: boolean, title?: string, recovery?: 'reload' | ReleaseOffer) => void;
   adoptApproval: (credential: string, material: RelayE2EEPairingMaterial) => Promise<boolean>;

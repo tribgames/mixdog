@@ -70,6 +70,8 @@ interface Boot {
     minimized: number;
     cookies: Record<'url' | 'key' | 'value' | 'expires', string>[];
     openUrl?: (event: { url: string }) => void;
+    /** The PC a launch opened by itself that has not connected since, as the native side keeps it. */
+    pending: string;
   };
 }
 
@@ -84,6 +86,7 @@ async function boot(options: {
   update?: unknown;
   saveFails?: boolean;
   presence?: Record<string, boolean>;
+  pending?: string;
   settle: (b: Boot) => boolean;
 }): Promise<Boot> {
   const navigations: string[] = [];
@@ -103,8 +106,10 @@ async function boot(options: {
   win.setTimeout = (fn: () => void, ms: number) => timers.push({ fn, ms });
   win.mixdogNative = {
     platform: 'android',
-    call: async (method: string, args?: { origins?: string[]; hostIds?: string[] }) => {
+    call: async (method: string, args?: { origins?: string[]; hostIds?: string[]; hostId?: string }) => {
       if (method === 'setAllowedOrigins') Object.assign(mx, { origins: args?.origins, hostIds: args?.hostIds });
+      if (method === 'setPendingLaunch') mx.pending = args?.hostId ?? '';
+      if (method === 'getPendingLaunch') return mx.pending;
       return method === 'getAppUpdate' ? (options.update ?? null) : null;
     },
   };
@@ -117,6 +122,7 @@ async function boot(options: {
     stored: undefined as string | undefined,
     minimized: 0,
     cookies: [],
+    pending: options.pending ?? '',
   };
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, __mx: mx });
   Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US', userAgent: '' }, configurable: true });
@@ -167,23 +173,21 @@ test('a single saved PC opens without asking the relay anything', async () => {
   assert.deepEqual(b.mx.requests, []);
 });
 
-test('with several saved PCs, an online last PC still opens straight away', async () => {
-  const b = await boot({
-    saved: SAVED_TWO,
-    presence: { [ID]: true, [ID2]: false },
-    settle: (x) => x.navigations.length > 0,
+for (const [label, presence] of [
+  ['online', { [ID]: true, [ID2]: false }],
+  ['offline', { [ID]: false, [ID2]: true }],
+  ['unknown to an unreachable relay', undefined],
+] as const) {
+  test(`with several saved PCs, the last PC (${label}) opens straight away, no relay asked first`, async () => {
+    const b = await boot({ saved: SAVED_TWO, presence, settle: (x) => x.navigations.length > 0 });
+    assert.equal(b.navigations.length, 1);
+    assert.equal(b.everDrawn(), false);
+    assert.deepEqual(b.mx.requests, []);
   });
-  assert.equal(b.navigations.length, 1);
-  assert.equal(b.everDrawn(), false);
-  assert.deepEqual(b.mx.requests, ['https://relay.example.com/pair-code/presence'], 'one lookup per relay');
-});
+}
 
-test('with several saved PCs, an offline last PC lands on the saved-PC list and a tap opens another', async () => {
-  const b = await boot({
-    saved: SAVED_TWO,
-    presence: { [ID]: false, [ID2]: true },
-    settle: (x) => x.actions().length > 0,
-  });
+test('the saved-PC list shows the offline last PC as offline, and a tap opens another', async () => {
+  const b = await offlineList();
   assert.equal(b.navigations.length, 0, 'the offline PC is not opened');
   assert.deepEqual(b.actions(), LIST);
   const rows = [...b.screen.querySelectorAll<HTMLElement>('.mxp-pc')];
@@ -245,8 +249,14 @@ const pressBack = (b: Boot): string => {
 const click = (b: Boot, action: string) =>
   (b.screen.querySelector(`[data-action="${action}"]`) as HTMLButtonElement).click();
 const LIST = ['open-pc', 'forget-pc', 'open-pc', 'forget-pc', 'scan', 'enter-code'];
+/** The list a launch comes back to when its PC is offline. */
 const offlineList = () =>
-  boot({ saved: SAVED_TWO, presence: { [ID]: false, [ID2]: true }, settle: (x) => x.actions().includes('open-pc') });
+  boot({
+    saved: SAVED_TWO,
+    search: '?manage=1',
+    presence: { [ID]: false, [ID2]: true },
+    settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline',
+  });
 
 test('Back on the service worker’s offline frame asks for the PC list, never leaves the app on it', async () => {
   // sw-shell.js's answer to a navigation with no network and no saved shell.
@@ -396,12 +406,6 @@ test('repeated steps and opens never stack history entries', async () => {
   assert.equal(backState(), false);
 });
 
-test('with several saved PCs, a relay that cannot answer keeps opening the last PC', async () => {
-  const b = await boot({ saved: SAVED_TWO, settle: (x) => x.navigations.length > 0 });
-  assert.equal(b.navigations.length, 1);
-  assert.equal(b.everDrawn(), false);
-});
-
 test('an update offer shows instead of opening the saved PC', async () => {
   const b = await boot({
     saved: SAVED,
@@ -447,17 +451,12 @@ const pcRows = (b: Boot) =>
     row.querySelector('.mxp-pc-meta')?.textContent,
   ]);
 
-for (const [label, presence] of [
-  ['online', { [ID]: true, [ID2]: false }],
-  ['unknown to an unreachable relay', undefined],
-] as const) {
-  test(`with several saved PCs, the last PC (${label}) opened at launch carries the mark that brings the list back`, async () => {
-    const b = await boot({ saved: SAVED_TWO, url: HOST, presence, settle: opened });
-    assert.ok(opened(b));
-    assert.equal(win().location.hash, OFFLINE_LIST_MARK);
-    assert.equal(b.everDrawn(), false);
-  });
-}
+test('with several saved PCs, the last PC opened at launch carries the mark that brings the list back', async () => {
+  const b = await boot({ saved: SAVED_TWO, url: HOST, presence: { [ID]: false, [ID2]: true }, settle: opened });
+  assert.ok(opened(b));
+  assert.equal(win().location.hash, OFFLINE_LIST_MARK);
+  assert.equal(b.everDrawn(), false);
+});
 
 test('a single saved PC opens at launch without the mark', async () => {
   const b = await boot({ saved: SAVED, url: HOST, settle: opened });
@@ -468,9 +467,9 @@ test('a single saved PC opens at launch without the mark', async () => {
 test('a PC picked from the list opens without the mark, the offline last PC included', async () => {
   const b = await boot({
     saved: SAVED_TWO,
-    url: HOST,
+    url: `${HOST}?manage=1`,
     presence: { [ID]: false, [ID2]: true },
-    settle: (x) => x.actions().includes('open-pc'),
+    settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline',
   });
   b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
   await settleUntil(() => opened(b));
@@ -496,6 +495,54 @@ test('the list a launch is sent back to keeps the last PC, shown offline, and op
   await settleUntil(() => b.navigations.length > 0);
   assert.equal(b.navigations.length, 1);
   assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
+});
+
+test('a last PC that never connected since a launch opened it gives the list at the next launch', async () => {
+  const first = await boot({ saved: SAVED_TWO, settle: (x) => x.navigations.length > 0 });
+  assert.equal(first.mx.pending, ID, 'kept before its page takes over');
+  const next = await boot({
+    saved: first.mx.stored,
+    pending: first.mx.pending,
+    presence: { [ID]: false, [ID2]: true },
+    settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline' || x.navigations.length > 0,
+  });
+  assert.equal(next.navigations.length, 0);
+  assert.deepEqual(next.actions(), LIST);
+  next.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
+  await settleUntil(() => next.navigations.length > 0);
+  assert.equal(next.navigations.length, 1);
+  assert.equal(next.mx.pending, '', 'the user’s own choice opens at the next launch');
+});
+
+test('postponing an update does not open a last PC that never connected', async () => {
+  const b = await boot({
+    saved: SAVED_TWO,
+    pending: ID,
+    platform: 'android',
+    update: { status: 'available', version: '9.9.9' },
+    settle: (x) => x.actions().includes('update-later'),
+  });
+  click(b, 'update-later');
+  for (let i = 0; i < 40; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(b.navigations.length, 0);
+  assert.deepEqual(b.actions(), LIST);
+});
+
+test('a launch that did not connect another PC, or the only one, holds nothing back', async () => {
+  for (const [saved, pending] of [
+    [SAVED_TWO, ID2],
+    [SAVED, ID],
+  ]) {
+    const b = await boot({ saved, pending, settle: (x) => x.navigations.length > 0 });
+    assert.equal(b.navigations.length, 1);
+    assert.equal(b.everDrawn(), false);
+    assert.deepEqual(b.mx.requests, []);
+  }
+});
+
+test('a launch whose PC brought the list back opens it again next time', async () => {
+  const b = await boot({ saved: SAVED_TWO, pending: ID, search: '?manage=1', settle: (x) => x.mx.pending === '' });
+  assert.equal(b.mx.pending, '');
 });
 
 const trash = (b: Boot, name: string) =>
