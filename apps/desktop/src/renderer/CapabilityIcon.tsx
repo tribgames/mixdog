@@ -13,6 +13,7 @@ const CAPABILITY_ARTWORK = {
   pptx: '#d24726',
   docx: '#2b6fd1',
   xlsx: '#21a366',
+  hwp: '#1aa5d8',
   image: '#ba9af3',
   video: '#df91b8',
   goal: '#e9af70',
@@ -53,6 +54,7 @@ const SKILL_ARTWORK: Record<string, CapabilityArtwork> = {
   pptx: 'pptx',
   docx: 'docx',
   xlsx: 'xlsx',
+  hwp: 'hwp',
   image: 'image',
   video: 'video',
   audio: 'voice',
@@ -69,7 +71,7 @@ const WRENCH =
   'M5.17 16.71 11.08 10.8A4.4 4.4 0 0 1 16.88 4.93L13.69 8.12 15.88 10.31 19.07 7.12A4.4 4.4 0 0 1 13.2 12.92L7.29 18.83A1.5 1.5 0 0 1 5.17 16.71Z';
 
 function Artwork({ kind }: { kind: CapabilityArtwork }) {
-  if (kind === 'pdf' || kind === 'pptx' || kind === 'docx' || kind === 'xlsx') {
+  if (kind === 'pdf' || kind === 'pptx' || kind === 'docx' || kind === 'xlsx' || kind === 'hwp') {
     return (
       <>
         <path d={PAGE} {...PLATE} />
@@ -86,6 +88,8 @@ function Artwork({ kind }: { kind: CapabilityArtwork }) {
           {kind === 'pptx' && <path d="M6.75 17.5v-5h1.9a1.5 1.5 0 0 1 0 3h-1.9" />}
           {kind === 'docx' && <path d="m5.25 12.5 1.2 4.75 2.05-3.5 2.05 3.5 1.2-4.75" />}
           {kind === 'xlsx' && <path d="m6.25 12.5 4.5 5m0-5-4.5 5" />}
+          {/* The Hangul letter hieut. */}
+          {kind === 'hwp' && <path d="M7.5 12h2M5.5 13.9h6M8.5 15.6a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z" />}
         </g>
       </>
     );

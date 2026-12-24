@@ -87,6 +87,7 @@ export function useAppWorkbenchHubs(
         selectWorkbenchSideView,
         closePaneRightRegion,
         focusLeaf: paneWorkspace.focusLeaf,
+        focusedLeafId: paneWorkspace.focusedLeafId,
       }),
     lastSessionStorageKey: LAST_SESSION_KEY,
   });
@@ -132,8 +133,6 @@ export function useAppWorkbenchHubs(
     revealedProject,
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   } = useSidebarHubWiring(shell, nav, lifecycle, commands, context, tabWorkflow, quickAccessProjectPath);
 
   return {
@@ -157,8 +156,6 @@ export function useAppWorkbenchHubs(
     revealedProject,
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   };
 }
 

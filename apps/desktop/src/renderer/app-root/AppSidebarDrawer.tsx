@@ -8,13 +8,11 @@ import { OPEN_AGENTS_VIEW_EVENT } from '../mixy-identity';
 import { useEdgeSwipeDrawers } from '../use-edge-swipe-drawers';
 import { isMobileDeviceSurface, useMobileRemoteSurface } from '../mobile-surface';
 import { RemotePcCard, remotePcSurface } from '../RemotePcSwitcher';
-import {
-  WorkbenchSidePanel,
-  type WorkbenchSide,
-  type WorkbenchSideTitleDragProps,
-  type WorkbenchSideViewId,
-} from '../workbench-side-view-layout';
+import { WorkbenchSidePanel, type WorkbenchSide, type WorkbenchSideViewId } from '../workbench-side-view-layout';
 import { SidebarDiffColumn } from '../sidebar-diff-column';
+import { useShownSidePanelViews } from '../side-panel-views';
+import { railSideViews, sideViewHost } from '../side-view-groups';
+import { SideViewScope } from '../side-view-title';
 import type { StarterGuide as StarterGuideComponent } from '../StarterGuide';
 import { starterGuideModule } from '../first-screen-deferred';
 import { starterGuideRetiredLocally } from '../starter-guide-gate';
@@ -24,7 +22,6 @@ import { desktopFeatureEnabled } from '../desktop-feature-config';
 import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
-import type { useSideViewReordering } from '../app-shell-side-views';
 import type { useAppSettingsRouter } from './use-app-settings-router';
 import { useSettingsOpenRequest } from './use-settings-open-request';
 
@@ -46,17 +43,12 @@ interface AppSidebarDrawerProps {
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
 
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
+  /** Usage attached in the side panel, shown there; false where its panel has no place for it. */
+  showInSidePanel?: ReturnType<typeof useAppSideDocks>['sideViewPlaces']['showInSidePanel'];
   sideViewDescriptors: ReturnType<typeof createAppSideViewDescriptors>;
   activeSideViews: ReturnType<typeof useAppSideDocks>['activeSideViews'];
   selectWorkbenchSideView: (viewId: WorkbenchSideViewId) => void;
-  moveWorkbenchSideGroup: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideGroup'];
-  moveWorkbenchSideView: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideView'];
-  renderWorkbenchSideView: (
-    side: WorkbenchSide,
-    id: WorkbenchSideViewId,
-    active: boolean,
-    titleDragProps: WorkbenchSideTitleDragProps
-  ) => React.ReactNode;
+  renderWorkbenchSideView: (side: WorkbenchSide, id: WorkbenchSideViewId, active: boolean) => React.ReactNode;
 
   sidebarDiff: ReturnType<typeof useAppSideDocks>['sidebarDiff'];
   closeSidebarDiff: () => void;
@@ -108,11 +100,10 @@ export function AppSidebarDrawer({
   openDesktopUpdate,
   setCommandSurface,
   workbenchSideLayout,
+  showInSidePanel,
   sideViewDescriptors,
   activeSideViews,
   selectWorkbenchSideView,
-  moveWorkbenchSideGroup,
-  moveWorkbenchSideView,
   renderWorkbenchSideView,
   sidebarDiff,
   closeSidebarDiff,
@@ -123,11 +114,16 @@ export function AppSidebarDrawer({
   const phone = useMobileRemoteSurface();
   const starterGuideShown = useStarterGuideShown();
   const shownViewInputs = inputsKey(useDeferredValue(leftViewInputs));
+  const sideLayout = workbenchSideLayout.layout;
   const shownView = activeSideViews.left;
+  const shownGroup = useMemo(
+    () => sideLayout.left.find((group) => shownView !== null && group.includes(shownView)) ?? [],
+    [sideLayout, shownView]
+  );
   const panelsKey = useCallback(
     (id: WorkbenchSideViewId) =>
-      `${mountedSidebarPanels.has(id) ? 'mounted' : ''}${id === shownView ? `:${shownViewInputs}` : ''}`,
-    [mountedSidebarPanels, shownView, shownViewInputs]
+      `${mountedSidebarPanels.has(id) ? 'mounted' : ''}${shownGroup.includes(id) ? `:${shownViewInputs}` : ''}`,
+    [mountedSidebarPanels, shownGroup, shownViewInputs]
   );
   useEdgeSwipeDrawers({ sidebarOpen, openSidebar, applySidebarOpen });
   const { request: requestSettingsOpen, cancel: cancelSettingsOpen } = useSettingsOpenRequest({
@@ -166,15 +162,24 @@ export function AppSidebarDrawer({
     window.addEventListener(OPEN_AGENTS_VIEW_EVENT, onAgentsView);
     return () => window.removeEventListener(OPEN_AGENTS_VIEW_EVENT, onAgentsView);
   }, [selectSideView, applySidebarOpen]);
-  const leftLayout = workbenchSideLayout.layout.left;
   const navigationItems = useMemo(
     () =>
-      leftLayout.flat().flatMap((id) => {
+      railSideViews(sideLayout).flatMap((id) => {
         const descriptor = sideViewDescriptors.get(id);
         return descriptor ? [descriptor] : [];
       }),
-    [leftLayout, sideViewDescriptors]
+    [sideLayout, sideViewDescriptors]
   );
+  const shownInPanel = useShownSidePanelViews();
+  const activeNavigationIds = useMemo(
+    () => (sidebarOpen ? [...shownGroup, ...shownInPanel] : shownInPanel),
+    [sidebarOpen, shownGroup, shownInPanel]
+  );
+  const usageHost = sideViewHost(sideLayout, 'usage');
+  const showAttachedUsage = useStableEvent((): boolean => {
+    if (usageHost === 'left') selectSideView('usage');
+    return usageHost === 'left' || (usageHost === 'panel' && showInSidePanel?.('usage') === true);
+  });
   return (
     <div
       className="sidebar-drawer-frame"
@@ -195,8 +200,9 @@ export function AppSidebarDrawer({
         onOpenProviders={openRailProviders}
         onOpenUsageStats={openUsageStats}
         navigationItems={navigationItems}
-        activeNavigationId={sidebarOpen ? activeSideViews.left : null}
+        activeNavigationIds={activeNavigationIds}
         onSelectNavigation={selectSideView}
+        onShowAttachedUsage={showAttachedUsage}
       />
       <WorkbenchSidePanel
         side="left"
@@ -205,9 +211,11 @@ export function AppSidebarDrawer({
         activeRoot={activeSideViews.left}
         descriptors={sideViewDescriptors}
         onSelect={selectSideView}
-        onMoveGroup={moveWorkbenchSideGroup}
-        onMoveView={moveWorkbenchSideView}
-        renderView={(id, active, titleDragProps) => renderWorkbenchSideView('left', id, active, titleDragProps)}
+        renderView={(id, active) => (
+          <SideViewScope id={id} active={active}>
+            {renderWorkbenchSideView('left', id, active)}
+          </SideViewScope>
+        )}
         hiddenKey={panelsKey}
         footer={
           starterGuideShown ? (
@@ -223,12 +231,7 @@ export function AppSidebarDrawer({
       />
       <SidebarDiffColumn
         diff={sidebarDiff?.diff ?? null}
-        showing={
-          Boolean(sidebarDiff) &&
-          sidebarOpen &&
-          workbenchSideLayout.layout.left.length > 0 &&
-          activeSideViews.left === sidebarDiff?.view
-        }
+        showing={Boolean(sidebarDiff) && sidebarOpen && shownGroup.some((id) => id === sidebarDiff?.view)}
         onClose={closeSidebarDiff}
         openFileTab={openFileTab}
       />

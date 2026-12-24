@@ -51,8 +51,6 @@ const ENTRY = `
       onSelect: noop,
       onClose: noop,
       onCloseDiff: noop,
-      onMoveGroup: noop,
-      onMoveView: noop,
       onFocusPane: noop,
       openFileTab: noop,
       renderView: () => h('div', { id: 'dock-body', style: { height: '100%' } }, h('span', { className: 'spin', id: 'dock-spin' })),

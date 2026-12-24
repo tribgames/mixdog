@@ -89,8 +89,6 @@ function workbenchViewOptions(paneWorkspace, overrides) {
     sessionPaneSurfaces: { sessionPanelViews: new Map(), agentSessionPanels: new Map() },
     workbenchSideLayout: { layout: { left: [], right: [] } },
     closePaneRightRegion() {},
-    moveWorkbenchSideGroup() {},
-    moveWorkbenchSideView() {},
     openFileTab() {},
     desktopBootReady: false,
     bottomPanel: { open: false },
@@ -147,7 +145,7 @@ test('a bot clicked in the Sessions sidebar opens as a tab of the shared strip; 
     return React.createElement(
       'div',
       null,
-      views.renderWorkbenchSideView('left', 'sessions', true, {}),
+      views.renderWorkbenchSideView('left', 'sessions', true),
       ...workspace.leaves.map((leaf) =>
         React.createElement('div', { key: leaf.id, className: 'test-strip' }, chrome.paneStripFor(leaf))
       )

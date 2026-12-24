@@ -180,7 +180,7 @@ async function railCard(t, props) {
 test('the panel has no head row: its resize edge, then the body its sections fill from the top; the panel keeps its name', async (t) => {
   const view = await railCard(t, {});
   const panel = view.document.querySelector('.session-rail');
-  assert.equal(panel.getAttribute('aria-label'), 'Session');
+  assert.equal(panel.getAttribute('aria-label'), 'Side panel');
   assert.equal(view.document.querySelector('.session-rail-head'), null, 'no head');
   assert.deepEqual(
     [...panel.children].map((child) => child.className),

@@ -288,12 +288,13 @@ fn path_starts_at(rest: &str) -> bool {
         || rest.starts_with("file://")
 }
 
-/// Whether a paste chunk is the path of a file the prompt here cannot carry and the desktop app's can: audio, video, PDF
-/// or an Office document.
+/// Whether a paste chunk is the path of a file the prompt here cannot carry and the desktop app's can: audio, video, PDF,
+/// or an Office or Hangul document.
 fn is_desktop_file_path(value: &str, platform: Platform) -> bool {
     let cleaned = clean_path_text(value, platform);
     let lower = cleaned.to_ascii_lowercase();
-    let document = [".pdf", ".docx", ".doc", ".xlsx", ".xlsm", ".xls", ".pptx", ".ppt"].iter().any(|suffix| lower.ends_with(suffix));
+    let document = [".pdf", ".docx", ".doc", ".xlsx", ".xlsm", ".xls", ".pptx", ".ppt"].iter().any(|suffix| lower.ends_with(suffix))
+        || mixdog_protocol::hangul::HangulFormat::of_name(&cleaned).is_some();
     path_starts_at(&cleaned) && (document || mixdog_protocol::media::media_format_of_name(&cleaned).is_some())
 }
 
@@ -543,10 +544,10 @@ mod tests {
 
     #[test]
     fn a_pasted_path_to_a_file_only_the_desktop_app_attaches_is_told_from_prose() {
-        let paste = "/a/memo.mp3 ~/r.pdf ./s.xlsx\n'/a/my clip.MOV'\nread spec.pdf\n/a/notes.txt\n/a/one.png";
+        let paste = "/a/memo.mp3 ~/r.pdf ./s.xlsx ~/f.hwp /a/g.HWPX\n'/a/my clip.MOV'\nread spec.pdf\n/a/notes.txt\n/a/one.png";
         let files: Vec<String> =
             split_pasted_image_path_candidates(paste, Platform::Linux).into_iter().filter(|part| part.desktop_file).map(|part| part.text).collect();
-        assert_eq!(files, ["/a/memo.mp3", "~/r.pdf", "./s.xlsx", "'/a/my clip.MOV'"]);
+        assert_eq!(files, ["/a/memo.mp3", "~/r.pdf", "./s.xlsx", "~/f.hwp", "/a/g.HWPX", "'/a/my clip.MOV'"]);
     }
 
     #[test]

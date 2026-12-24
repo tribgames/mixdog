@@ -103,8 +103,6 @@ test('the dock Files view reveals the folder under the single DockHeaderRow', as
           onSelect() {},
           onClose() {},
           onCloseDiff() {},
-          onMoveGroup() {},
-          onMoveView() {},
           onFocusPane() {},
           openFileTab() {},
           renderView: () => null,

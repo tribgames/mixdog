@@ -12,6 +12,7 @@ import { openSessionSearch } from './session-search';
 import { groupForkRows, type ForkRowRole } from './session-fork-groups';
 import { isOpen } from './sidebar-open-state';
 import { listOrderId, type SessionOrderPrefs } from './session-order';
+import { SideViewHeader, SideViewTitle } from './side-view-title';
 import { SessionSidebarRow, type SessionRowReorder } from './session-sidebar-rows';
 import { RECENT_SESSION_INITIAL_ROWS } from './session-sidebar-scroll';
 import type { AgentContact } from './agent-contacts-model';
@@ -286,14 +287,12 @@ function renderSessionItems(
 export function sessionPanelHeader({
   panelActive,
   panelTitle,
-  panelTitleDragProps,
   setPanelActionSlot,
   orderMenuItems,
   onNewTask,
 }: {
   panelActive: boolean;
   panelTitle: string;
-  panelTitleDragProps?: React.HTMLAttributes<HTMLSpanElement>;
   setPanelActionSlot(slot: HTMLDivElement | null): void;
   orderMenuItems: React.ComponentProps<typeof RowOverflowMenu>['items'];
   onNewTask(): void;
@@ -301,10 +300,8 @@ export function sessionPanelHeader({
   // The panel titles itself; every primary navigation control lives on the
   // Activity Rail to the left.
   return (
-    <header className="session-panel-header">
-      <span {...panelTitleDragProps} className="session-panel-title">
-        {panelActive ? t(panelTitle) : t('Sessions')}
-      </span>
+    <SideViewHeader className="session-panel-header">
+      <SideViewTitle className="session-panel-title">{panelActive ? t(panelTitle) : t('Sessions')}</SideViewTitle>
       {!panelActive && <MigrationProgress />}
       {!panelActive && <CatalogIndexProgress />}
       {/* Creation belongs to Sessions rather than the Activity Rail: this
@@ -337,7 +334,7 @@ export function sessionPanelHeader({
           </>
         )}
       </div>
-    </header>
+    </SideViewHeader>
   );
 }
 

@@ -1968,7 +1968,7 @@ const MIME_EXTENSIONS = new Map<string, string>([
 const OPENABLE_ATTACHMENT_EXTENSIONS = new Set([
   // Every image the table knows but markup (SVG), which an OS handler could run.
   ...IMAGE_TYPES.filter((type) => !type.markup).map((type) => type.extension),
-  ...['pdf', 'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf'],
+  ...['pdf', 'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'hwp', 'hwpx'],
   ...['txt', 'md', 'csv', 'tsv', 'json', 'log', 'yaml', 'yml', 'toml', 'ini'],
   ...MEDIA_FORMATS.flatMap((format) => format.extensions),
 ]);

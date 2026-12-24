@@ -1,8 +1,8 @@
 import { MoreHorizontal } from 'lucide-react';
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { liftNativeDrag } from './drag-lift';
 import { ScmContextMenu } from './ScmContextMenu';
 import { t } from './i18n';
+import { holdSideView } from './side-view-drag';
 import { useActivityRailPins } from './use-activity-rail-pins';
 import {
   pinnedRailViews,
@@ -76,10 +76,8 @@ function usePinReorder(pins: readonly string[], savePins: (pins: string[]) => vo
     'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
     onDragStart(event: DragEvent<HTMLButtonElement>) {
       draggingPin.current = id;
-      event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(PIN_DRAG_MIME, id);
-      event.dataTransfer.setData('text/plain', id);
-      liftNativeDrag(event.nativeEvent, event.currentTarget);
+      holdSideView(event.nativeEvent, { id, by: 'icon', picture: event.currentTarget });
       setSource(id);
     },
     onDragEnd() {
@@ -107,11 +105,12 @@ function usePinReorder(pins: readonly string[], savePins: (pins: string[]) => vo
 /** Destinations open independently of their pins; new pins append above More. */
 export function ActivityRailNavigation({
   entries,
-  activeId,
+  activeIds,
   onSelect,
 }: {
   entries: readonly WorkbenchSideViewDescriptor[];
-  activeId: WorkbenchSideViewId | null;
+  /** The views on screen: a group's stand together. */
+  activeIds: readonly WorkbenchSideViewId[];
   onSelect(id: WorkbenchSideViewId): void;
 }) {
   const { pins, savePins } = useActivityRailPins();
@@ -123,7 +122,7 @@ export function ActivityRailNavigation({
     savePins(pins.includes(id) ? pins.filter((pin) => pin !== id) : [...pins, id]);
   };
   const descriptors = new Map(entries.map((entry) => [entry.id, entry]));
-  const activeInMenu = activeId !== null && !pins.includes(activeId);
+  const activeInMenu = activeIds.some((id) => descriptors.has(id) && !pins.includes(id));
   const shown = pinnedRailViews(
     pins,
     entries.map((entry) => entry.id)
@@ -134,7 +133,7 @@ export function ActivityRailNavigation({
         const descriptor = descriptors.get(id);
         if (!descriptor) return null;
         const Icon = descriptor.icon;
-        const active = activeId === descriptor.id;
+        const active = activeIds.includes(descriptor.id);
         return (
           <button
             key={id}
@@ -187,7 +186,7 @@ export function ActivityRailNavigation({
                 id: entry.id,
                 label: entry.tooltip || entry.label,
                 icon: <Icon size={16} aria-hidden="true" />,
-                active: entry.id === activeId,
+                active: activeIds.includes(entry.id),
                 pinned: pins.includes(entry.id),
                 onSelect: () => onSelect(entry.id),
                 onPrefetch: entry.onPrefetch,

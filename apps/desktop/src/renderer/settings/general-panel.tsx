@@ -270,7 +270,7 @@ function SidePanelChoices({ pending }: Pick<PanelContext, 'pending'>) {
         onChange={(next) => setSidePanelMode(next as SidePanelMode)}
       />
       <SelectRow
-        title={t('Side panel position')}
+        title={t('Utility panel position')}
         value={position}
         disabled={Boolean(pending)}
         options={[

@@ -69,9 +69,8 @@ test('useAppSidebarHub wires sidebar surface, side views descriptors, and reorde
       workbenchSideLayout: {
         layout: { left: [], right: [] },
         sideOf: () => 'left',
-        moveGroup: () => {},
-        moveView: () => {},
       },
+      sideViewPlaces: { showInSidePanel: () => false, showSideView: () => {} },
       activeSideViews: { left: null, right: null },
       setActiveSideViews: () => {},
       browserSurfaces: new Map(),
@@ -89,7 +88,6 @@ test('useAppSidebarHub wires sidebar surface, side views descriptors, and reorde
 
   assert.notEqual(hookResult, null);
   assert.equal(typeof hookResult.selectWorkbenchSideView, 'function');
-  assert.equal(typeof hookResult.moveWorkbenchSideGroup, 'function');
   assert.equal(typeof hookResult.sidebarNewTask, 'function');
 
   await act(async () => {

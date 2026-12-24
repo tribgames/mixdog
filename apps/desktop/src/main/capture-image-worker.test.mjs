@@ -608,6 +608,26 @@ test('capture image worker terminates after idle timeout and transparently respa
   assert.notEqual(stateAfterRespawn.threadId, stateAfterFirst.threadId);
 });
 
+test('left idle, the worker is kept on Windows, where unloading libvips leaks, and ends elsewhere (#699)', async (t) => {
+  await shutdownCaptureImageWorker();
+  const timers = createControlledTimers();
+  const restore = configureCaptureImageWorkerForTesting({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  t.after(async () => {
+    restore();
+    await shutdownCaptureImageWorker();
+  });
+
+  const bitmap = Buffer.alloc(4 * 4 * 4, 0xff);
+  assert.ok(await encodeBitmapOffThread({ bitmap, width: 4, height: 4, format: 'png' }));
+  const { threadId } = getCaptureImageWorkerStateForTesting();
+  timers.fireAll();
+  assert.ok(await encodeBitmapOffThread({ bitmap, width: 4, height: 4, format: 'png' }));
+  assert.equal(getCaptureImageWorkerStateForTesting().threadId === threadId, process.platform === 'win32');
+});
+
 test('aborting the last job does not retire the worker while its native operation is still in flight', async (t) => {
   await shutdownCaptureImageWorker();
   const timers = createControlledTimers();

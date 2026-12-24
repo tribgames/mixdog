@@ -44,7 +44,7 @@ async function launchRail(t, { pinned }) {
     onOpenSettings() {},
     usageApi: { readCapabilities: answer },
     navigationItems: [],
-    activeNavigationId: null,
+    activeNavigationIds: [],
     onSelectNavigation() {},
   };
   await act(async () => root.render(React.createElement(ActivityRail, props)));

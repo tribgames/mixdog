@@ -44,9 +44,11 @@ export function useSessionRailSectionItems(): Omit<ScmContextMenuItem, 'children
 
 /** What the window's own right-click menu serves: a link, an image, a field (main/context-menu.ts). */
 const WINDOW_MENU_TARGETS = 'a[href], img, input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+/** A view attached under the sections has its own menu (side-view-title.tsx). */
+const ATTACHED_VIEW = '.side-panel-part';
 
-function windowMenuTarget(target: EventTarget | null): boolean {
-  return Boolean((target as Element | null)?.closest?.(WINDOW_MENU_TARGETS));
+function otherMenuTarget(target: EventTarget | null): boolean {
+  return Boolean((target as Element | null)?.closest?.(`${WINDOW_MENU_TARGETS}, ${ATTACHED_VIEW}`));
 }
 
 /** The pointer is on selected text, whose right-click offers Copy. */
@@ -69,12 +71,12 @@ export function useSessionRailSectionMenu(panel: RefObject<HTMLElement | null>):
     const element = panel.current;
     if (!element) return undefined;
     const onContextMenu = (event: MouseEvent) => {
-      if (event.defaultPrevented || windowMenuTarget(event.target) || onSelectedText(event)) return;
+      if (event.defaultPrevented || otherMenuTarget(event.target) || onSelectedText(event)) return;
       event.preventDefault();
       setPoint(pointerMenuPoint(event));
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !isContextMenuKey(event) || windowMenuTarget(event.target)) return;
+      if (event.defaultPrevented || !isContextMenuKey(event) || otherMenuTarget(event.target)) return;
       event.preventDefault();
       setPoint(elementMenuPoint(event.target as Element));
     };
@@ -85,5 +87,5 @@ export function useSessionRailSectionMenu(panel: RefObject<HTMLElement | null>):
       element.removeEventListener('keydown', onKeyDown);
     };
   }, [panel]);
-  return <ScmContextMenu onClose={close} state={point && { ...point, label: t('Session panel'), items }} />;
+  return <ScmContextMenu onClose={close} state={point && { ...point, label: t('Side panel'), items }} />;
 }

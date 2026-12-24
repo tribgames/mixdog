@@ -210,7 +210,7 @@ export function extractFileMarkers(text: string): { text: string; chips: FileMar
   return { text: cleaned, chips };
 }
 
-const OFFICE_EXTENSION = /\.(docx?|xlsx?|xlsm|pptx?)$/i;
+const OFFICE_EXTENSION = /\.(docx?|xlsx?|xlsm|pptx?|hwpx?)$/i;
 
 type FileChipKind = 'text-file' | 'pdf' | 'office' | 'media';
 

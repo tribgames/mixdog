@@ -18,6 +18,9 @@ import { isMobileRemoteSurface, useMobileRemoteSurface } from './mobile-surface'
 import { useSessionPanelShown, useSidePanelPlacement } from './pane-side-dock-hooks';
 import { useSessionRailSlot } from './session-rail-layout';
 import { useSessionRailSectionItems } from './session-rail-section-menu';
+import { holdSideView } from './side-view-drag';
+import { attachableTo } from './side-view-groups';
+import { useSideViewArrangement } from './side-view-title';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -38,6 +41,8 @@ export const SESSION_BOUND_VIEWS: readonly WorkbenchSideViewId[] = [
 ];
 
 type ToggleTarget = WorkbenchSideViewId | 'files';
+
+const NO_VIEWS: readonly WorkbenchSideViewId[] = [];
 
 /** Phone tap feedback: the pressed state is the strip's own, set on the tap,
  *  while the dock opens in a transition behind it, so the heavy pane render
@@ -70,6 +75,7 @@ export function PaneDockToggles({
   files,
   sessionPanel = false,
   dockOpen = false,
+  panelViews = NO_VIEWS,
   sessionId = '',
   leafId = '',
   onSelect,
@@ -90,6 +96,8 @@ export function PaneDockToggles({
   sessionPanel?: boolean;
   /** The pane's dock is open; at the pane's side it covers the session panel. */
   dockOpen?: boolean;
+  /** What is attached in the side panel: its toggle leads there and reads lit while it shows. */
+  panelViews?: readonly WorkbenchSideViewId[];
   onSelect(id: WorkbenchSideViewId): void;
   onClose(): void;
 }) {
@@ -110,7 +118,7 @@ export function PaneDockToggles({
       ...toggles.map(({ root, descriptor }) => ({ id: root, label: descriptor.tooltip || descriptor.label })),
     ],
     'Utility panel',
-    panelToggle ? { id: 'session-panel', label: t('Session panel'), children: sections } : undefined
+    panelToggle ? { id: 'session-panel', label: t('Side panel'), children: sections } : undefined
   );
   // A dock at the pane's side covers the panel and a pane too narrow for it
   // hides it (paneDockRailLayout), so the toggle reads what is on screen; with
@@ -120,10 +128,12 @@ export function PaneDockToggles({
   const dockCovers = dockOpen && placement !== 'bottom';
   const railCovered = useSessionRailSlot(leafId).covered === true;
   const noRoom = panelShown && !dockCovers && railCovered;
+  const panelOnScreen = panelShown && !dockCovers && !noRoom;
   // A touch-first device (a phone, a tablet in either layout) has no Ctrl+F: the strip opens the find bar of the
   // conversation the pane shows.
   const touch = useTouchPrimaryPointer();
   const find = usePaneConversationFind(phone || touch ? leafId : '');
+  const arrangement = useSideViewArrangement();
   if (toggles.length === 0 && !files && !panelToggle && !find.available) return null;
   const shown = toggles
     .filter(({ root }) => isVisible(root))
@@ -135,7 +145,8 @@ export function PaneDockToggles({
         if (active) press(root, false, onClose);
         else press(root, true, () => onSelect(root));
       };
-      return { root, descriptor, active, unavailable, label: descriptor.tooltip || descriptor.label, toggle };
+      const inPanel = sessionBound && panelOnScreen && !active && panelViews.includes(root);
+      return { root, descriptor, active, inPanel, unavailable, label: descriptor.tooltip || descriptor.label, toggle };
     });
   // The phone header keeps Visualize beside the find opener; every other toggle it would show goes under ⋯.
   const inStrip = phone ? shown.filter(({ root }) => root === 'visualize') : shown;
@@ -212,27 +223,34 @@ export function PaneDockToggles({
           <FolderTree size={16} aria-hidden="true" />
         </button>
       )}
-      {inStrip.map(({ root, descriptor, active, unavailable, label, toggle }) => {
+      {inStrip.map(({ root, descriptor, active, inPanel, unavailable, label, toggle }) => {
         const Icon = descriptor.icon;
+        const openLabel = inPanel ? label : t('Open {{label}}', { label });
+        const movable = arrangement !== null && !unavailable && attachableTo(root, 'panel');
         return (
           <button
             key={root}
             type="button"
             className="pane-dock-toggle"
             data-view={root}
-            aria-pressed={pressedOf(root, active)}
+            aria-pressed={pressedOf(root, active || inPanel)}
             aria-disabled={unavailable || undefined}
             aria-label={label}
-            data-tooltip={active ? t('Close {{label}}', { label }) : t('Open {{label}}', { label })}
+            data-tooltip={active ? t('Close {{label}}', { label }) : openLabel}
             onPointerEnter={descriptor.onPrefetch}
             onFocus={descriptor.onPrefetch}
             onPointerDown={(event) => {
               if (event.button === 0) descriptor.onPrefetch?.();
             }}
+            draggable={movable}
+            data-drag-handle={movable ? '' : undefined}
+            onDragStart={(event) =>
+              holdSideView(event.nativeEvent, { id: root, by: 'icon', picture: event.currentTarget })
+            }
             onClick={toggle}
           >
             <Icon size={16} aria-hidden="true" />
-            {root === 'terminal' && terminalDot(active)}
+            {root === 'terminal' && terminalDot(active || inPanel)}
           </button>
         );
       })}
@@ -245,7 +263,7 @@ export function PaneDockToggles({
       )}
       {panelToggle && (
         <SessionPanelToggle
-          shown={panelShown && !dockCovers && !noRoom}
+          shown={panelOnScreen}
           unavailable={noRoom}
           onShow={() => {
             // The dock covering the panel folds, as its own strip button would.
@@ -314,12 +332,12 @@ function PanelOverflowMenu({ items, pressed, dot }: { items: ScmContextMenuItem[
   );
 }
 
-/** The session panel's toggle, its one switch: it shows the panel or hides it
+/** The side panel's toggle, its one switch: it shows the panel or hides it
  *  (the composer island takes its controls back), in every pane.
  *  `shown`: the panel is on screen; `unavailable`: the pane has no room for
  *  it beside the conversation. */
 function SessionPanelToggle({ shown, unavailable, onShow }: { shown: boolean; unavailable: boolean; onShow(): void }) {
-  const label = shown ? t('Hide session panel') : t('Show session panel');
+  const label = shown ? t('Close side panel') : t('Open side panel');
   const Icon = shown ? PanelRightClose : PanelRightOpen;
   return (
     <button

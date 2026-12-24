@@ -122,8 +122,6 @@ async function launchPhone(hostPins, { hostAnswer = Promise.resolve() } = {}) {
       sideViewDescriptors: hub.sideViewDescriptors,
       activeSideViews: sideDocks.activeSideViews,
       selectWorkbenchSideView: hub.selectWorkbenchSideView,
-      moveWorkbenchSideGroup: hub.moveWorkbenchSideGroup,
-      moveWorkbenchSideView: hub.moveWorkbenchSideView,
       renderWorkbenchSideView: (_side, id) => React.createElement('div', { 'data-view': id }),
       sidebarDiff: null,
       closeSidebarDiff() {},
@@ -138,7 +136,7 @@ async function launchPhone(hostPins, { hostAnswer = Promise.resolve() } = {}) {
     active: () => live.sideDocks.activeSideViews.left,
     railTop: () => document.querySelector('.activity-rail-navigation > [data-side-view]')?.dataset.sideView,
     railCurrent: () => document.querySelector('.activity-rail-navigation [aria-current="page"]')?.dataset.sideView,
-    shownView: () => document.querySelector('.workbench-side-panel-body:not([hidden]) [data-view]')?.dataset.view,
+    shownView: () => document.querySelector('.workbench-side-section:not([hidden]) [data-view]')?.dataset.view,
     /** The boot idle lane's hidden mount of the Bots page (use-app-boot mountBotsPage). */
     mountBotsPage: () => act(async () => live.shellPanels.mountSidebarPanel('agents')),
     /** The phone's home button (mixdog:mobile-home). */

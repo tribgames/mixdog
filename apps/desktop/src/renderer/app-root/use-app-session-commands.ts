@@ -140,7 +140,6 @@ export function useAppSessionCommands(
     ...shellPanels,
     ...sideDocks,
     setExtensionsSection,
-    focusedLeafIdRef,
     uiOpenRequest: snapshot.uiOpenRequest,
     sessionId: snapshot.sessionId,
     setupUiRequest: snapshot.setupUiRequest,

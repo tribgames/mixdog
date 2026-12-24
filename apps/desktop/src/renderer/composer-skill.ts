@@ -14,6 +14,7 @@ const TITLES: Record<string, () => string> = {
   pptx: () => t('PPT'),
   docx: () => t('Word'),
   xlsx: () => t('Excel'),
+  hwp: () => t('Hangul'),
   image: () => t('Image'),
   video: () => t('Video'),
   'browser-use': () => t('Browser Use'),

@@ -1,6 +1,6 @@
 import { memo, startTransition, useCallback, useState } from 'react';
 import { FilePlus, Folder, FolderPlus, ListCollapse, RefreshCw } from 'lucide-react';
-import { DockHeaderRow, type DockAction } from './pane-dock-chrome';
+import { DockHeaderRow, DockOverflowMenu, type DockAction } from './pane-dock-chrome';
 import { FilesRootPane, type ExplorerControls } from './ExplorerTree';
 import type { PaneSideDockFolder } from './pane-side-dock';
 import { t } from './i18n';
@@ -9,6 +9,7 @@ import { displayProjectFolder } from './project-folder-label';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { revealFileFromWindow } from './server-transfers';
 import { isSshConnectionWindow } from './desktop-connection';
+import { SideViewHeader, SideViewTitle, useSideViewArrangement } from './side-view-title';
 
 const NO_CHANGED_FILES = new Set<string>();
 const ignoreReadyChange = () => {};
@@ -31,8 +32,10 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
   onOpenFile(project: string, rel: string, mode?: 'preview' | 'pinned'): void;
   onRenameEntry?(projectPath: string, relPath: string, newName: string): Promise<void>;
   onMoveEntry?(projectPath: string, relPath: string, targetDirRel: string): Promise<void>;
-  onClose(): void;
+  /** Absent, the tree stands in the side panel, with that place's title row. */
+  onClose?(): void;
 }) {
+  const arrangement = useSideViewArrangement();
   const [controls, setControls] = useState<ExplorerControls | null>(null);
   // Only the phone honours the tree's pinned opens (a touch tap pins); the PC
   // dock keeps opening every tree file under the Link preview rule.
@@ -86,24 +89,44 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
               ? revealFileFromWindow(folder.project, folder.rel)
               : window.mixdogDesktop?.openProjectInExplorer(folder.project)),
         };
+  if (!onClose && external) {
+    actions.push({ id: 'reveal', label: external.label, separatorBefore: true, onSelect: external.onOpen });
+  }
+  if (onClose && arrangement?.canMoveTo('files', 'panel')) {
+    actions.push({
+      id: 'move-panel',
+      label: t('Move to the side panel'),
+      separatorBefore: true,
+      onSelect: () => arrangement.moveTo('files', 'panel'),
+    });
+  }
+  const path = folder.rel ? `${folder.project}/${folder.rel}` : folder.project;
   return (
     <div className="pane-dock-files">
-      <DockHeaderRow
-        left={
-          <div className="browser-tab is-active dock-header-chip">
-            <span
-              className="browser-tab-select"
-              title={folder.rel ? `${folder.project}/${folder.rel}` : folder.project}
-            >
-              <Folder size={14} aria-hidden="true" />
-              <span>{label}</span>
-            </span>
+      {onClose ? (
+        <DockHeaderRow
+          left={
+            <div className="browser-tab is-active dock-header-chip">
+              <span className="browser-tab-select" title={path}>
+                <Folder size={14} aria-hidden="true" />
+                <span>{label}</span>
+              </span>
+            </div>
+          }
+          actions={actions}
+          external={external}
+          onClose={onClose}
+        />
+      ) : (
+        <SideViewHeader className="session-panel-header">
+          <SideViewTitle className="session-panel-title" title={path}>
+            {t('Files')}
+          </SideViewTitle>
+          <div className="session-panel-header-actions">
+            <DockOverflowMenu items={actions} />
           </div>
-        }
-        actions={actions}
-        external={external}
-        onClose={onClose}
-      />
+        </SideViewHeader>
+      )}
       <div className="workbench-explorer pane-dock-files-body">
         <FilesRootPane
           projectPath={folder.project}

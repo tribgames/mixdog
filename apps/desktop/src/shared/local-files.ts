@@ -94,6 +94,8 @@ const OS_DOCUMENT_EXTENSIONS = new Set([
   'odt',
   'ods',
   'odp',
+  'hwp',
+  'hwpx',
   'png',
   'jpg',
   'jpeg',

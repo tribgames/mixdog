@@ -79,7 +79,7 @@ export function useAppWorkbenchViewWiring(
     shell;
   const { dirtyFileKeys, handleFileDirty, registerEditorSaveHandle } = editorState;
   const { projects, registeredProjectPath } = projectCatalog;
-  const { paneSideDocks, setSidebarDiff, workbenchSideLayout, closePaneRightRegion } = sideDocks;
+  const { paneSideDocks, setSidebarDiff, workbenchSideLayout, sideViewPlaces, closePaneRightRegion } = sideDocks;
   const { bottomPanel, problemsFilter, setProblemsFilter, problemsCollapseNonce, setProblemsCollapseNonce } =
     shellPanels;
   const {
@@ -117,8 +117,6 @@ export function useAppWorkbenchViewWiring(
     renderSidebarPanel,
     quickAccessProjectPath,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   } = hubs;
 
   const entryTabSync = {
@@ -190,10 +188,9 @@ export function useAppWorkbenchViewWiring(
     paneWorkspace,
     sessionPaneSurfaces,
     workbenchSideLayout,
+    sideViewPlaces,
     closePaneRightRegion,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
     openFileTab,
     sideFileGuard,
     handleFileDirty,

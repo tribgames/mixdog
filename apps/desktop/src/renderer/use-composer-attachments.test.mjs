@@ -346,6 +346,27 @@ test('legacy Office files attach as Office attachments with their legacy MIME ty
   assert.equal(harness.current.attachmentError, '');
 });
 
+test('Hangul documents attach as Office attachments, dropped or pasted, by their own first bytes', async (t) => {
+  const harness = await mountComposer(t);
+  const OLE = Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
+  await harness.attach([
+    new File([OLE], '보고서.hwp', { type: '' }),
+    new File(['PK'], 'form.HWPX', { type: 'application/haansofthwpx' }),
+    new File(['HWP Document File V3.00'], 'old.hwp', { type: 'application/octet-stream' }),
+  ]);
+  assert.deepEqual(
+    harness.current.attachments.map(({ name, kind, mimeType, token }) => ({ name, kind, mimeType, token })),
+    [
+      { name: '보고서.hwp', kind: 'office', mimeType: 'application/x-hwp', token: '[File #1: 보고서.hwp]' },
+      { name: 'form.HWPX', kind: 'office', mimeType: 'application/hwp+zip', token: '[File #2: form.HWPX]' },
+      { name: 'old.hwp', kind: 'office', mimeType: 'application/x-hwp', token: '[File #3: old.hwp]' },
+    ]
+  );
+  assert.equal(harness.current.attachmentError, '');
+  await harness.attach([new File(['<html>'], 'page.hwp')]);
+  assert.match(harness.current.attachmentError, /page\.hwp: this file is not a valid Office file\./);
+});
+
 test('an empty or octet-stream File.type is inferred from the extension and the filename is kept', async (t) => {
   const harness = await mountComposer(t);
   await harness.attach([

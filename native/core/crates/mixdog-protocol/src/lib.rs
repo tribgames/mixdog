@@ -6,6 +6,7 @@
 pub mod approval;
 pub mod blob;
 pub mod config;
+pub mod hangul;
 pub mod ids;
 pub mod item;
 pub mod json;

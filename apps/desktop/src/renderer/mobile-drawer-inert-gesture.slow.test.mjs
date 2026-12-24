@@ -74,8 +74,6 @@ const ENTRY = `
           activeRoot: 'sessions',
           descriptors,
           onSelect() {},
-          onMoveGroup() {},
-          onMoveView() {},
           hiddenKey: loading ? 'loading' : '',
           renderView: (id, active) =>
             React.createElement(

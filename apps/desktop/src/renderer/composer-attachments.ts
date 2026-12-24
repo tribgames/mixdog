@@ -47,6 +47,7 @@ export const IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   webp: 'image/webp',
 };
 const LEGACY_OFFICE_MIME_TYPES = ['doc', 'xls', 'ppt'].map((extension) => OFFICE_MIME_BY_EXTENSION[extension]);
+const HWP3_SIGNATURE = new TextEncoder().encode('HWP Document File');
 const SUPPORTED_IMAGE_PATH = /\.(?:png|jpe?g|gif|webp)$/i;
 const TEXT_LIKE_MIME = /^application\/(?:json|ld\+json|toml|x-toml|yaml|x-yaml|xml)$/;
 const TEXT_LIKE_EXTENSION =
@@ -61,7 +62,7 @@ export function fileExtension(name: string): string {
   return match ? match[1].toLowerCase() : '';
 }
 
-/** Office MIME type for a .docx/.pptx/.xlsx/.xlsm/.doc/.ppt/.xls name, else ''. */
+/** Office MIME type for a name with an Office or Hangul extension, else ''. */
 export function officeMimeForName(name: string): string {
   return OFFICE_MIME_BY_EXTENSION[fileExtension(name)] || '';
 }
@@ -85,10 +86,11 @@ export async function hasPdfHeader(file: Blob): Promise<boolean> {
 
 /** Office files are ZIP packages, or OLE containers (the legacy formats, and a password-protected file of any). A
  *  `.doc`, `.xls` or `.ppt` may also be the RTF, HTML or text other programs export under that name, which the runtime
- *  converts like the real one. */
+ *  converts like the real one. A `.hwp` of Hangul 3.x has no container and starts with its own signature. */
 function bytesAreOffice(bytes: Uint8Array, mimeType: string): boolean {
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) return true;
   if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) return true;
+  if (mimeType === OFFICE_MIME_BY_EXTENSION.hwp) return HWP3_SIGNATURE.every((byte, index) => bytes[index] === byte);
   return LEGACY_OFFICE_MIME_TYPES.includes(mimeType) && textEncodingOf(bytes.subarray(0, TEXT_HEAD_BYTES)) !== '';
 }
 

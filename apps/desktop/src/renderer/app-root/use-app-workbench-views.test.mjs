@@ -86,13 +86,9 @@ async function mountViews(overrides = {}, userAgent) {
       workbenchSideLayout: {
         layout: { left: [], right: [] },
         sideOf: () => 'left',
-        moveGroup: () => {},
-        moveView: () => {},
       },
       closePaneRightRegion: () => {},
       selectWorkbenchSideView: () => {},
-      moveWorkbenchSideGroup: () => {},
-      moveWorkbenchSideView: () => {},
       openFileTab: () => {},
       desktopBootReady: true,
       bottomPanel: {
@@ -140,7 +136,7 @@ test('opening a bot from the Sessions drawer on the phone keeps Sessions, closes
   const { isMobileRemoteSurface } = await import('../mobile-surface.ts');
   assert.equal(isMobileRemoteSurface(), true);
 
-  const sidebar = mounted.views.renderWorkbenchSideView('left', 'sessions', true, {});
+  const sidebar = mounted.views.renderWorkbenchSideView('left', 'sessions', true);
   sidebar.props.onOpenAgent('bot-home-1', 'Mixy');
 
   assert.deepEqual(calls, [['closeDrawer'], ['openChat', 'bot-home-1', 'Mixy', 'bot-home-1']]);
@@ -182,14 +178,14 @@ test('useAppWorkbenchViews resolves pane project path and renders workbench side
 
   // Test renderWorkbenchSideView
   // browser and terminal return null
-  assert.equal(hookResult.renderWorkbenchSideView('left', 'browser', true, {}), null);
-  assert.equal(hookResult.renderWorkbenchSideView('left', 'terminal', true, {}), null);
+  assert.equal(hookResult.renderWorkbenchSideView('left', 'browser', true), null);
+  assert.equal(hookResult.renderWorkbenchSideView('left', 'terminal', true), null);
 
   // The visualize panel is one instance per session: switching the pane to
   // another session remounts it, so no pane cell (same tab id, another
   // session) keeps the previous session's content.
   const visualizeOf = (sessionId) =>
-    hookResult.renderWorkbenchSideView('right', 'visualize', true, {}, { sessionId, leafId: 'leaf-1' });
+    hookResult.renderWorkbenchSideView('right', 'visualize', true, { sessionId, leafId: 'leaf-1' });
   assert.equal(visualizeOf('s1').key, 's1');
   assert.notEqual(visualizeOf('s1').key, visualizeOf('s2').key);
 
@@ -220,13 +216,11 @@ test('the Changes view of a session with its own folder renders for that folder,
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
   await publish('C:/work/one', 'Hello');
-  const view = mounted.views.renderWorkbenchSideView(
-    'right',
-    'session-diff',
-    false,
-    {},
-    { sessionId: 'own', leafId: 'leaf-1', projectPath: '' }
-  );
+  const view = mounted.views.renderWorkbenchSideView('right', 'session-diff', false, {
+    sessionId: 'own',
+    leafId: 'leaf-1',
+    projectPath: '',
+  });
   await act(async () => root.render(view));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 40)));
   resetRenderCount();

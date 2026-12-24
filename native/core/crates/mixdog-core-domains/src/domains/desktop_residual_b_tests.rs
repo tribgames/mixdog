@@ -119,8 +119,8 @@ fn the_launch_allowlists_follow_the_shared_tables() {
     for plain in ["a.txt", "a.zip", "a.pdf", "a"] {
         assert!(!requires_file_launch_confirmation(plain), "{plain}");
     }
-    // Native previews and convertible documents stay in the editor; archives, installers and unlisted media go to the OS.
-    for os in ["a.zip", "a.7z", "a.exe", "a.iso", "a.mkv", "a.tif"] {
+    // Native previews and convertible documents stay in the editor; archives, installers, Hangul documents and unlisted media go to the OS.
+    for os in ["a.zip", "a.7z", "a.exe", "a.iso", "a.mkv", "a.tif", "a.hwp", "docs/a.HWPX"] {
         assert!(opens_in_os(os), "{os}");
     }
     for editor in ["a.ts", "a.md", "a.html", "a.pdf", "a.png", "a.docx", "a.pptx", "a.mp4", "a.js", "a.unknown", "a"] {
@@ -171,7 +171,7 @@ fn an_attachment_takes_an_inert_extension_or_is_refused() {
     assert_eq!(required_attachment_file(&url("application/ld+json", hello), &json!("a.bat")).unwrap().2, "txt");
     assert_eq!(required_attachment_file(&url("audio/x-wav", hello), &json!("memo")).unwrap().2, "wav");
     assert_eq!(required_attachment_file(&url("video/quicktime", hello), &json!("clip.exe")).unwrap().2, "mov");
-    for extension in ["aac", "opus", "oga", "aiff", "avi", "mpeg", "3gp", "m4v"] {
+    for extension in ["aac", "opus", "oga", "aiff", "avi", "mpeg", "3gp", "m4v", "hwp", "hwpx"] {
         let name = json!(format!("file.{extension}"));
         assert_eq!(required_attachment_file(&url("application/octet-stream", hello), &name).unwrap().2, extension);
     }

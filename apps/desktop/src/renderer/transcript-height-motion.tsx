@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from 'react';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
-import { ceilRowHeight, laidOutLength, roundToDevicePixel } from './transcript-list-geometry';
+import { ceilRowHeight, footerSlot, laidOutLength, roundToDevicePixel } from './transcript-list-geometry';
 
 /** One box's step in a frame, as the list holding it is told. */
 export interface HeightMotionStep {
@@ -136,6 +136,8 @@ interface Motion {
   to: number | null;
   /** The height last written to the box. */
   shown: number;
+  /** The height of the row's end line, as `from` counts it (`takeEndLine`). */
+  endLine: number;
   start: number;
   host: HeightMotionHost | null;
   /** Keeps the end height on the box: a collapse whose owner then takes the content away. */
@@ -238,6 +240,7 @@ export function easeHeight(
     hold = false,
     host = null,
     instant = false,
+    endLine = motions.get(box)?.endLine ?? footerSlot(box),
     onLand,
   }: {
     from: number;
@@ -245,6 +248,8 @@ export function easeHeight(
     hold?: boolean;
     host?: HeightMotionHost | null;
     instant?: boolean;
+    /** The end line `from` was painted with, where another has come since. */
+    endLine?: number;
     onLand?: () => void;
   }
 ): void {
@@ -267,7 +272,7 @@ export function easeHeight(
     return;
   }
   box.setAttribute(MOTION_MARK, 'true');
-  motions.set(box, { box, content, from, to, shown: from, start: view.performance.now(), host, hold, onLand });
+  motions.set(box, { box, content, from, to, shown: from, endLine, start: view.performance.now(), host, hold, onLand });
   schedule(view);
 }
 /** Drops `box`'s motion (its seat is leaving, or its change is only being measured), leaving no frame queued once
@@ -388,6 +393,21 @@ function takenBy(row: HTMLElement, box: Element, host: HeightMotionHost): { take
   };
 }
 
+/** What the end line that came under `row` while it still eases takes: the box, cut short of it, is that much taller at once,
+ *  and the text under way eases on as it did. */
+function takeEndLine(row: HTMLElement): number {
+  const motion = motions.get(row);
+  if (!motion || motion.to !== null) return 0;
+  const endLine = footerSlot(row);
+  const came = endLine - motion.endLine;
+  if (came < 0.5) return 0;
+  motion.endLine = endLine;
+  motion.from += came;
+  motion.shown += came;
+  row.style.height = `${laidOutLength(motion.shown)}px`;
+  return ceilRowHeight(came - TOLD_FRACTION);
+}
+
 /** What the last reply gives up over `row`, a report or a divider that came after it, as its end line gets shorter (the next
  *  turn begins): every row over it would drop by it. */
 function givenUpOver(row: HTMLElement, host: HeightMotionHost): number {
@@ -407,7 +427,7 @@ function takenAbove(box: HTMLElement, host: HeightMotionHost): number {
   for (let row = rowOver(box); row; row = rowOver(row)) {
     // A streaming floor holds the row's box: what its content gained is read under it.
     const read = takenBy(row, row.style.minHeight ? (row.firstElementChild ?? row) : row, host);
-    taken += read.taken;
+    taken += read.taken + takeEndLine(row);
     if (read.painted) return taken - givenUpOver(row, host);
   }
   return taken;
@@ -473,6 +493,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
   private beforeTrial: number | null = null;
   /** The content's height before a change of `step` while the seat eases. */
   private beforeStep: number | null = null;
+  /** The end line painted before the change being made. */
+  private beforeEndLine: number | undefined;
   /** The window whose reader input this seat keeps watched. */
   private watchedView: Window | null = null;
 
@@ -540,6 +562,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
     // Held before the change reaches the page: no layout in between (a seat inside, the list) sees the row at its new
     // height, which near the end would pull the view's offset in with it.
     box.style.height = `${from}px`;
+    this.beforeEndLine = motions.has(box) ? undefined : footerSlot(box);
     return from;
   }
 
@@ -589,8 +612,10 @@ export class HeightSeat extends Component<HeightSeatProps> {
       hold: collapsed,
       host: this.context,
       instant,
+      endLine: this.beforeEndLine,
       onLand: this.landed,
     });
+    this.beforeEndLine = undefined;
   }
 
   override render(): ReactNode {

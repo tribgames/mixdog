@@ -30,6 +30,8 @@ test('completed media and Office outputs become deduplicated artifacts, includin
       ],
     },
     media({ ok: true, assetId: 'speech-c', output: 'C:/work/speech.mp3' }, { action: 'generate', kind: 'audio' }),
+    office('C:/work/form.hwp'),
+    office('C:/work/form.hwpx'),
   ];
   assert.deepEqual(
     transcriptArtifacts(items).map(({ kind, name }) => ({ kind, name })),
@@ -38,6 +40,8 @@ test('completed media and Office outputs become deduplicated artifacts, includin
       { kind: 'video', name: 'video-b' },
       { kind: 'document', name: 'report.docx' },
       { kind: 'audio', name: 'speech.mp3' },
+      { kind: 'document', name: 'form.hwp' },
+      { kind: 'document', name: 'form.hwpx' },
     ]
   );
   assert.deepEqual(transcriptArtifacts(JSON.parse(JSON.stringify(items))), transcriptArtifacts(items));

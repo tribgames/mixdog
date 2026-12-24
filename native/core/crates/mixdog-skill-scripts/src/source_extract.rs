@@ -1,6 +1,6 @@
 //! `pptx/scripts/source-extract.mjs`: supplied material as quotable blocks with locators, so a deck's facts line can
 //! cite where each figure came from: `[p3]` for a page, `[Sheet1!B4]` for a cell, `[slide 4]` for a slide, `[line 42]`
-//! for text. Office files (pdf, docx, xlsx, pptx) are read through the office engine in a portable session that is
+//! for text. Office files (pdf, docx, xlsx, pptx, hwp, hwpx) are read through the office engine in a portable session that is
 //! closed without saving; anything else is read as UTF-8 text. Output is bounded by `--chars` (default 4000) and every
 //! block is cut at [`BLOCK_CHARS`].
 //!
@@ -34,9 +34,9 @@ use crate::parse_args::parse_args;
 
 pub const DEFAULT_CHARS: &str = "4000";
 pub const BLOCK_CHARS: usize = 600;
-pub const OFFICE_EXTENSIONS: [&str; 4] = [".pdf", ".docx", ".xlsx", ".pptx"];
+pub const OFFICE_EXTENSIONS: [&str; 6] = [".pdf", ".docx", ".xlsx", ".pptx", ".hwp", ".hwpx"];
 
-const USAGE: &str = "Usage: source-extract.mjs <file.pdf|docx|xlsx|pptx|md|txt> [--chars 4000]";
+const USAGE: &str = "Usage: source-extract.mjs <file.pdf|docx|xlsx|pptx|hwp|hwpx|md|txt> [--chars 4000]";
 
 /// What the office scripts ask of the office engine: its tool entry point (the result of `executeOfficeTool`, parsed,
 /// or the text of the error it answered) and the measurement of a saved deck.
@@ -370,6 +370,19 @@ mod tests {
         assert_eq!(calls[2]["save"], false);
     }
     #[test]
+    fn a_hangul_document_is_read_through_the_engine_by_its_line_numbers() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let document = json!({ "format": "hwp", "text": "성명\t홍길동\n서울" });
+        for name in ["form.hwp", "form.HWPX"] {
+            mixdog_testkit::write(dir.path().join(name), "container");
+            let engine = Engine { document: document.clone(), calls: Mutex::new(Vec::new()) };
+            let outcome = run_source_extract(&Unlaned, &[name.into()], &host(Some(&engine), dir.path()));
+            assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+            assert!(outcome.stdout.contains("\n[line 1] 성명 홍길동\n[line 2] 서울\n"), "{}", outcome.stdout);
+            assert_eq!(engine.calls.lock().expect("calls")[1]["limit"], 10_000);
+        }
+    }
+    #[test]
     fn an_office_file_without_an_engine_reports_why_it_is_off() {
         let dir = tempfile::tempdir().expect("temp dir");
         mixdog_testkit::write(dir.path().join("a.pdf"), "pdf");
@@ -388,8 +401,8 @@ pub(crate) fn join(directory: &str, name: &str) -> String {
     let joined = if directory.ends_with(separators()) { format!("{directory}{name}") } else { format!("{directory}{}{name}", separator()) };
     nodepath::normalize_host(&joined)
 }
-/// A snapshot document (pages for a PDF, slides for a PPTX, blocks or paragraphs for a DOCX, sheets for an XLSX) as
-/// blocks prefixed with the locator the facts line quotes.
+/// A snapshot document (pages for a PDF, slides for a PPTX, blocks or paragraphs for a DOCX, sheets for an XLSX, lines
+/// for a Hangul document) as blocks prefixed with the locator the facts line quotes.
 pub fn from_document(document: &Value, limit: f64) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut used = 0.0;
@@ -428,6 +441,11 @@ pub fn from_document(document: &Value, limit: f64) -> Vec<String> {
         for cell in items(get(sheet, "cells")) {
             let locator = format!("{}!{}", template(get(sheet, "name")), template(get(cell, "ref")));
             push(&mut out, locator, first_present(get(cell, "value"), get(cell, "formula")));
+        }
+    }
+    if get(document, "format").and_then(Value::as_str) == Some("hwp") {
+        for (index, line) in string_or_empty(get(document, "text")).split('\n').enumerate() {
+            push(&mut out, format!("line {}", index + 1), Some(&json!(line)));
         }
     }
     out
@@ -472,7 +490,9 @@ pub fn extract_source<P: ReadProof>(proof: &P, target: &str, chars: &str, host: 
         }
         Value::Object(args)
     };
-    let snapshot = engine.call(&with_session("snapshot", json!({ "limit": 200, "maxChars": 100_000 })), host.cwd);
+    // A Hangul snapshot counts its fields and table cells before its text, so a form's cells would use up the lower limit.
+    let limit_entries = if extension.starts_with(".hwp") { 10_000 } else { 200 };
+    let snapshot = engine.call(&with_session("snapshot", json!({ "limit": limit_entries, "maxChars": 100_000 })), host.cwd);
     // The session is closed without saving whether or not the snapshot came.
     let _ = engine.call(&with_session("close", json!({ "save": false })), host.cwd);
     let snapshot = snapshot?;

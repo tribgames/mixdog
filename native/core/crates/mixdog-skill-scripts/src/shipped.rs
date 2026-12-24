@@ -54,7 +54,7 @@ pub const SHIPPED: &[Shipped] = &[
     },
     Shipped {
         path: "pptx/scripts/source-extract.mjs",
-        sha256: "bf5469676e88730562bee6630a1c618bd0aecd5564218faf693318fe8994c24e",
+        sha256: "8ac92eead4d832401211622f200e520e2bed0eeaf135806882430beab778c099",
         native: Some(Native::SourceExtract),
     },
     Shipped { path: "pptx/scripts/qc-pages.mjs", sha256: "6c0277e4505cfffc4139430bd5a369f377fe682949517eb08cacca95403a8007", native: Some(Native::QcPages) },

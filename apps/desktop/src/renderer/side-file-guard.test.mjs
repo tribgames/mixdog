@@ -119,6 +119,12 @@ function harness({ sideFiles = {}, mainTabs = [], dirty = [], linkPreview = true
       else delete state.sideFiles[leafId];
       state.log.push(['dock-close', leafId, ...(closed ? [closed.rel] : [])]);
     },
+    dockActivateFile: (leafId, fileKey) => {
+      const tabs = state.sideFiles[leafId];
+      const target = tabs.find((f) => sideFileKey(f) === fileKey);
+      state.sideFiles[leafId] = [...tabs.filter((f) => f !== target), target];
+      state.log.push(['dock-activate', leafId, target.rel]);
+    },
     openMainTab: (_project, rel, line) => state.log.push(['main-tab', rel, line]),
   });
   return { guard, state };
@@ -175,6 +181,34 @@ test('closing the whole dock confirms every dirty tab in turn', () => {
   assert.deepEqual(state.log.at(-1), ['confirm', dk('L1', 'c.ts'), 'c.ts']);
   state.pending();
   assert.deepEqual(state.log.slice(-2), [['dock-close', 'L1', 'c.ts'], ['then']]);
+});
+
+test('closing several tabs asks about each dirty one in turn; a cancelled question keeps it and the rest', () => {
+  const { guard, state } = harness({
+    sideFiles: { L1: ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((rel) => file(rel)) },
+    dirty: [dk('L1', 'b.ts'), dk('L1', 'c.ts')],
+  });
+  const closing = ['b.ts', 'c.ts', 'd.ts'].map((rel) => sideFileKey(file(rel)));
+  guard.closeSideFileTabs('L1', closing, sideFileKey(file('a.ts')));
+  assert.deepEqual(state.log, [['confirm', dk('L1', 'b.ts'), 'b.ts']]);
+  state.pending();
+  // Cancel never calls proceed: c.ts keeps its edits, d.ts was not asked about and is still the one shown.
+  assert.deepEqual(state.log.slice(1), [
+    ['dock-close', 'L1', 'b.ts'],
+    ['confirm', dk('L1', 'c.ts'), 'c.ts'],
+  ]);
+  assert.deepEqual(
+    state.sideFiles.L1.map((f) => f.rel),
+    ['a.ts', 'c.ts', 'd.ts']
+  );
+  assert.ok(state.dirty.has(dk('L1', 'c.ts')));
+
+  state.pending();
+  assert.deepEqual(state.log.slice(3), [
+    ['dock-close', 'L1', 'c.ts'],
+    ['dock-activate', 'L1', 'a.ts'],
+    ['dock-close', 'L1', 'd.ts'],
+  ]);
 });
 
 test('replacing a dirty preview tab confirms first; a clean one is replaced directly', () => {

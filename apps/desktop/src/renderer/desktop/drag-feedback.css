@@ -25,8 +25,11 @@
                on their rows.
    Zone        .mx-drop-zone on an area that takes the whole drop (files, a
                folder) while the drag is over it: a 1.5px accent outline.
-   Pane        .pane-drop-overlay (pane-layout.css) over the room a split or a
-               docked view would take: that outline and a faint fill.
+   Pane        .pane-drop-overlay (pane-layout.css) over the room a split would
+               take: that outline and a faint fill.
+   Side view   .side-view-drop (side-view-parts.css) over the half of a side
+               panel's part a view would take: a tint, and the line where the
+               part is cut in two.
                The card covers what it is over, so drag-lift.ts draws the line,
                the zone and a folder's frame again on top of it: a new mark
                joins its list there.
@@ -83,6 +86,8 @@
   border: 0 !important;
   border-radius: var(--lift-radius, inherit) !important;
   background: color-mix(in srgb, var(--mx-text) 5%, transparent) !important;
+  /* A drag begins only while the element it started on is under the pointer. */
+  pointer-events: none !important;
 }
 .session-rail-sec[data-lifted] {
   --lift-radius: var(--mx-radius-lg);
@@ -102,6 +107,12 @@
   --lift-inset: 3px;
   --lift-radius: var(--mx-radius-md);
   --gap-inset: 4px;
+}
+/* A pane header's icon is held as a tile as large as the rail's. */
+.pane-dock-toggle[data-lifted] {
+  --lift-inset: -6px;
+  --lift-radius: var(--mx-radius-md);
+  --gap-inset: 0px;
 }
 /* Rows drawn flush with both edges of their list. */
 :is(
@@ -206,6 +217,10 @@
 }
 .drag-lift-item::before {
   content: none !important;
+}
+.drag-lift-item.pane-dock-toggle svg.lucide {
+  width: 20px;
+  height: 20px;
 }
 .drag-lift-item,
 .drag-lift-item *,

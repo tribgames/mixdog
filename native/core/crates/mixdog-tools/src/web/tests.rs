@@ -888,6 +888,21 @@ mod tools {
         assert!(shown.contains("read tool") && shown.contains("office tool"), "{shown}");
     }
 
+    #[tokio::test]
+    async fn a_saved_hangul_response_names_the_tool_that_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockServer::start().await;
+        for (route, mime) in [("/a", "application/x-hwp"), ("/b", "application/vnd.hancom.hwpx")] {
+            let answer = ResponseTemplate::new(200).set_body_raw(b"\xd0\xcf\x11\xe0\0\0".to_vec(), mime);
+            Mock::given(path(route)).respond_with(answer).mount(&server).await;
+        }
+        let web = service(|c| c.data_dir = Some(dir.path().to_path_buf()));
+        for (route, extension) in [("/a", ".hwp\n"), ("/b", ".hwpx\n")] {
+            let shown = text(&call(&web, "web_fetch", json!({"url": format!("{}{route}", server.uri())})).await);
+            assert!(shown.contains(extension) && shown.contains("Use the office tool to inspect this document."), "{shown}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn web_search_schema_and_ignored_context_size_cache_key() {
         let (fake, web) = searcher();

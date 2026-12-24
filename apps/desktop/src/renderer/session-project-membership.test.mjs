@@ -105,6 +105,12 @@ const fire = (window, target, type, init = {}) => {
   target.dispatchEvent(event);
   return event;
 };
+/** A session row's drag begins; the sections and folders take it once its dragstart is over. */
+const startDrag = (window, target) =>
+  act(async () => {
+    fire(window, target, 'dragstart');
+    await new Promise((resolve) => setTimeout(resolve));
+  });
 const group = (document, name) =>
   [...document.querySelectorAll('.project-group')].find((el) => el.textContent.includes(name));
 const recentRow = (document, id) => document.querySelector(`.recent-session-list [data-session-id="${id}"]`);
@@ -117,7 +123,7 @@ test('dragging a session outlines only valid project folders and drops move it',
   assert.equal(group(document, 'Beta'), undefined, 'a project with no session has no folder');
 
   // The drag brings the empty project's folder out as a target.
-  await act(async () => void fire(window, recentRow(document, 'free'), 'dragstart'));
+  await startDrag(window, recentRow(document, 'free'));
   const beta = group(document, 'Beta');
   await act(async () => void fire(window, alpha, 'dragover'));
   assert.equal(alpha.dataset.sessionDrop, 'true');
@@ -133,7 +139,7 @@ test('dragging a session outlines only valid project folders and drops move it',
   await act(async () => void fire(window, recentRow(document, 'free'), 'dragend'));
 
   // A session already inside a folder gets no highlight or drop on that folder.
-  await act(async () => void fire(window, projectRow(document, 'inA'), 'dragstart'));
+  await startDrag(window, projectRow(document, 'inA'));
   await act(async () => void fire(window, alpha, 'dragover'));
   assert.equal(alpha.dataset.sessionDrop, undefined);
   await act(async () => void fire(window, alpha, 'drop'));

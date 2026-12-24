@@ -42,8 +42,6 @@ test('repeated Settings taps wait as one request that navigating elsewhere drops
     sideViewDescriptors: new Map([['sessions', { id: 'sessions', label: 'Sessions', icon: Icon }]]),
     activeSideViews: { left: null, right: null },
     selectWorkbenchSideView: (id) => selected.push(id),
-    moveWorkbenchSideGroup() {},
-    moveWorkbenchSideView() {},
     renderWorkbenchSideView: () => null,
     sidebarDiff: null,
     closeSidebarDiff() {},

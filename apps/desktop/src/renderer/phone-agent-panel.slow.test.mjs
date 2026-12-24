@@ -62,8 +62,6 @@ const ENTRY = `
             onSelect: noop,
             onClose: () => { window.closeCalls += 1; },
             onCloseDiff: noop,
-            onMoveGroup: noop,
-            onMoveView: noop,
             onFocusPane: noop,
             openFileTab: noop,
             renderView: (id, active) =>

@@ -1,11 +1,16 @@
 import { FileDiff, X } from 'lucide-react';
 import { useRef } from 'react';
 import { t } from './i18n';
+import { ScmContextMenu } from './ScmContextMenu';
+import { tabCloseItems, useTabMenu } from './tab-close-menu';
 import { markTabStripFades, scrollTabStripByWheel, useTabStripFades } from './tab-strip-fades';
 import { fileBaseName } from './text-format';
 
 /** A file tab of the strip: the file it names, by an id of its own (a diff row is one). */
 type SessionDiffTab = { id: string; path: string };
+
+/** The Changes tab in the tab menu; no file has an empty path. */
+const CHANGES_TAB = '';
 
 /** The header's tab strip, like the browser's and terminal's. The Changes
  *  panel and the file-diff panel never share it: the list shows its one
@@ -20,7 +25,7 @@ export function SessionDiffTabStrip({
   onShowAllFiles,
   onCloseChanges,
   onOpenDiffTab,
-  onCloseDiffTab,
+  onCloseDiffTabs,
 }: {
   /** The file being read for the request that opened the pane ('' = none). */
   pendingPath: string;
@@ -36,14 +41,18 @@ export function SessionDiffTabStrip({
   onShowAllFiles(): void;
   onCloseChanges(): void;
   onOpenDiffTab(path: string): void;
-  onCloseDiffTab(path: string): void;
+  /** `show` is the tab to select when the selected one is among `paths`. */
+  onCloseDiffTabs(paths: readonly string[], show?: string): void;
 }) {
   const strip = useRef<HTMLDivElement | null>(null);
   useTabStripFades(
     strip,
     [pendingPath, fileMode ? '' : 'changes', focusRow?.id ?? '', ...tabRows.map((row) => row.id)].join('|')
   );
-  return (
+  const changesShown = !fileMode && showChanges;
+  const ids = changesShown ? [CHANGES_TAB] : tabRows.map((row) => row.path);
+  const { menu, closeMenu, tabMenuProps } = useTabMenu(ids);
+  const list = (
     // While a file is read the list is busy: its placeholder cell is not a
     // tab, so assistive technology hears the loading state, not a dead tab.
     <div
@@ -68,8 +77,12 @@ export function SessionDiffTabStrip({
           </span>
         </div>
       )}
-      {!fileMode && showChanges && (
-        <div className="browser-tab is-active" data-session-diff-changes-tab="">
+      {changesShown && (
+        <div
+          className="browser-tab is-active"
+          data-session-diff-changes-tab=""
+          {...tabMenuProps(CHANGES_TAB, t('Changes'))}
+        >
           <button
             type="button"
             role="tab"
@@ -97,6 +110,7 @@ export function SessionDiffTabStrip({
             key={row.id}
             className={`browser-tab${row.id === focusRow?.id ? ' is-active' : ''}`}
             data-session-diff-tab={row.path}
+            {...tabMenuProps(row.path, fileBaseName(row.path))}
           >
             <button
               type="button"
@@ -113,12 +127,23 @@ export function SessionDiffTabStrip({
               type="button"
               className="browser-tab-close"
               aria-label={`${t('Close tab')}: ${fileBaseName(row.path)}`}
-              onClick={() => onCloseDiffTab(row.path)}
+              onClick={() => onCloseDiffTabs([row.path])}
             >
               <X size={14} aria-hidden="true" />
             </button>
           </div>
         ))}
     </div>
+  );
+  const items =
+    menu &&
+    tabCloseItems({ ids, id: menu.id, activeId: focusRow?.path }, (closing, show) =>
+      changesShown ? onCloseChanges() : onCloseDiffTabs(closing, show)
+    );
+  return (
+    <>
+      {list}
+      <ScmContextMenu state={menu && items && { ...menu, items }} onClose={closeMenu} />
+    </>
   );
 }

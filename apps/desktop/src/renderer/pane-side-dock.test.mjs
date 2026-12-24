@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { openTabMenu, pickTabMenu, pressTabMenuKey, tabMenuItems } from './test-support/tab-menu.mjs';
 import { dirtySideFilesClosedWith, paneDockHandoverTarget } from './pane-side-dock-model.ts';
 import {
   PaneSideDock,
@@ -471,8 +472,6 @@ test("a session terminal's X closes the dock of its session even when that pane 
           onSelect() {},
           onClose: () => closes.push('pane-1'),
           onCloseDiff() {},
-          onMoveGroup() {},
-          onMoveView() {},
           onFocusPane() {},
           openFileTab() {},
           renderTerminalSurface: () => null,
@@ -521,8 +520,6 @@ test("the X of a child's terminal shown in its owner's dock closes that dock", a
           onSelect() {},
           onClose: () => closes.push('pane-1'),
           onCloseDiff() {},
-          onMoveGroup() {},
-          onMoveView() {},
           onFocusPane() {},
           openFileTab() {},
           renderTerminalSurface: () => null,
@@ -566,8 +563,6 @@ test('a stored Profile view outside the session groups never titles the Changes 
     onSelect() {},
     onClose() {},
     onCloseDiff() {},
-    onMoveGroup() {},
-    onMoveView() {},
     onFocusPane() {},
     openFileTab() {},
     renderView: (id) => React.createElement('div', { className: `body-${id}` }),
@@ -617,8 +612,6 @@ async function mountSideFileDock(calls) {
           onClose() {},
           onCloseDiff() {},
           onCloseFile: () => calls.push(['close']),
-          onMoveGroup() {},
-          onMoveView() {},
           onFocusPane() {},
           openFileTab: (...args) => calls.push(['open', ...args]),
           renderFileSurface: (file, _active, side) => React.createElement(SideFileStub, { rel: file.rel, side }),
@@ -744,8 +737,6 @@ test('phone sheet: the pane header row is the top row and its ⋯ menu switches 
             onClose: () => calls.push(['fold']),
             onCloseDiff() {},
             onCloseFile: () => calls.push(['close-file']),
-            onMoveGroup() {},
-            onMoveView() {},
             onFocusPane() {},
             openFileTab() {},
             renderFileSurface: (file, _active, side) => React.createElement(SideFileStub, { rel: file.rel, side }),
@@ -810,10 +801,9 @@ test('file tabs: select, double-click keeps a preview, close and the menu act pe
           onClose() {},
           onCloseDiff() {},
           onCloseFileTab: (key) => calls.push(['close-tab', key]),
+          onCloseFileTabs: (keys, show) => calls.push(['close-tabs', keys, show]),
           onActivateFile: (key) => calls.push(['activate', key]),
           onKeepFile: (key) => calls.push(['keep', key]),
-          onMoveGroup() {},
-          onMoveView() {},
           onFocusPane() {},
           openFileTab() {},
           renderFileSurface: (file) => React.createElement('div', { 'data-testid': `file-${file.rel}` }),
@@ -841,23 +831,31 @@ test('file tabs: select, double-click keeps a preview, close and the menu act pe
       tabs[1].closest('.browser-tab').dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
     );
     await act(async () => document.querySelector('.side-file-header .browser-tab-close').click());
-    await act(async () =>
-      tabs[1]
-        .closest('.browser-tab')
-        .dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    );
-    const items = [...document.querySelectorAll('.dock-header-menu [role="menuitem"]')];
+    await openTabMenu(tabs[1].closest('.browser-tab'));
+    assert.deepEqual(tabMenuItems(), [
+      ['Keep Open', true],
+      ['Close tab', true],
+      ['Close Others', true],
+      ['Close to the Right', false],
+    ]);
+    await pickTabMenu('Keep Open');
+    assert.deepEqual(tabMenuItems(), []);
+    await pressTabMenuKey(tabs[0]);
     assert.deepEqual(
-      items.map((item) => item.textContent),
-      ['Keep Open', 'Close tab']
+      tabMenuItems().map(([label]) => label),
+      ['Close tab', 'Close Others', 'Close to the Right'],
+      'only a preview tab can be kept open'
     );
-    await act(async () => items[0].click());
-    assert.equal(document.querySelector('.dock-header-menu'), null);
+    await pickTabMenu('Close to the Right');
+    await openTabMenu(tabs[0].closest('.browser-tab'));
+    await pickTabMenu('Close tab');
     assert.deepEqual(calls, [
       ['activate', aKey],
       ['keep', bKey],
       ['close-tab', aKey],
       ['keep', bKey],
+      ['close-tabs', [bKey], aKey],
+      ['close-tab', aKey],
     ]);
   } finally {
     await act(async () => root.unmount());
@@ -897,8 +895,6 @@ test('a cold pane dock opens with its body in the same commit', async () => {
     onSelect: noop,
     onClose: noop,
     onCloseDiff: noop,
-    onMoveGroup: noop,
-    onMoveView: noop,
     onFocusPane: noop,
     openFileTab: noop,
     renderView: () => React.createElement('div', { 'data-testid': 'heavy-dock-body' }, 'ready'),
@@ -973,8 +969,6 @@ test('a warm pane dock reopens with its width and its active body in the click c
     onSelect: noop,
     onClose: noop,
     onCloseDiff: noop,
-    onMoveGroup: noop,
-    onMoveView: noop,
     onFocusPane: noop,
     openFileTab: noop,
     renderView: (_id, active) => {
@@ -1591,8 +1585,6 @@ function resizableDockProps(entry, groups = [['source-control'], ['browser'], ['
     onSelect() {},
     onClose() {},
     onCloseDiff() {},
-    onMoveGroup() {},
-    onMoveView() {},
     onFocusPane() {},
     openFileTab() {},
     renderBrowserSurface: () => React.createElement('div', { 'data-testid': 'browser' }),
@@ -1736,8 +1728,6 @@ async function mountFileSurface() {
     onSelect() {},
     onClose() {},
     onCloseDiff() {},
-    onMoveGroup() {},
-    onMoveView() {},
     onFocusPane() {},
     openFileTab() {},
     renderFileSurface: (file, active, side) => React.createElement(DirtyFileStub, { rel: file.rel, active, side }),
@@ -1847,8 +1837,6 @@ function phoneDockProps(leafId, extra) {
     onSelect() {},
     onClose() {},
     onCloseDiff() {},
-    onMoveGroup() {},
-    onMoveView() {},
     onFocusPane() {},
     openFileTab() {},
     renderView: () => null,
@@ -2145,7 +2133,15 @@ test("a New Task's pane draws the session panel as a session's does, and its fir
 /** A pane as the app draws it: its tab strip's trailing buttons and its dock with the session panel; with
  *  `composer`, its conversation's composer, whose island goes where the composer dock sends it
  *  (sessionRailPlace: the panel takes it while it draws in this conversation's pane). */
-async function stripAndPanel(selection, { entry = closed(), closePaneRightRegion = () => {}, composer = false } = {}) {
+async function stripAndPanel(
+  selection,
+  {
+    entry = closed(),
+    closePaneRightRegion = () => {},
+    composer = false,
+    layout = { left: [], right: [['source-control']] },
+  } = {}
+) {
   const { renderPaneSideDockView, renderPaneDockStripTrailing } = await import('./app-shell-side-dock.tsx');
   const { ComposerDock } = await import('./ComposerDock.tsx');
   const { sessionRailPlace, useSessionRailSlot } = await import('./session-rail-layout.ts');
@@ -2188,13 +2184,14 @@ async function stripAndPanel(selection, { entry = closed(), closePaneRightRegion
       terminalSurfaces: { prewarm() {}, registerSlot() {}, unregisterSlot() {}, refresh() {} },
       browserSurfaces: { registerSlot() {}, unregisterSlot() {}, refresh() {} },
     },
-    workbenchSideLayout: { layout: { left: [], right: [['source-control']] } },
+    workbenchSideLayout: { layout },
     sideViewDescriptors: new Map([['source-control', { id: 'source-control', label: 'Source Control', icon: Icon }]]),
     paneProjectPathFor: () => '',
     renderRightView: () => null,
     selectWorkbenchSideView() {},
     closePaneRightRegion,
     focusLeaf() {},
+    focusedLeafId: leaf.id,
   };
   return React.createElement(
     React.Fragment,
@@ -2218,8 +2215,8 @@ test('a dock at the side covering the session panel: the toggle reads Show, and 
     panel: panel(),
     island: island(),
   });
-  const SHOWN = { label: 'Hide session panel', pressed: 'true', panel: true, island: false };
-  const COVERED = { label: 'Show session panel', pressed: 'false', panel: false, island: true };
+  const SHOWN = { label: 'Close side panel', pressed: 'true', panel: true, island: false };
+  const COVERED = { label: 'Open side panel', pressed: 'false', panel: false, island: true };
   for (const stored of [true, false]) {
     const dock = mountResizableDock({ cellWidth: 1400 });
     // The composer island's layout reads the window's media queries.
@@ -2263,6 +2260,36 @@ test('a dock at the side covering the session panel: the toggle reads Show, and 
   }
 });
 
+test("on a file tab the toggle answers for the panel shown, whatever the pane's session has open in its dock", async () => {
+  const { setSessionPanelShown, getSessionPanelShown } = await import('./side-panel-preferences.ts');
+  const { resetSessionRailWidth } = await import('./session-rail-layout.ts');
+  const toggle = () => document.querySelector('.workspace-tabs-trailing [data-view="session-panel"]');
+  const layout = { left: [], right: [['session-diff'], ['browser']], panel: ['search'] };
+  for (const open of [{ view: 'session-diff' }, { view: null, surface: 'browser' }]) {
+    const dock = mountResizableDock({ cellWidth: 1400 });
+    resetSessionRailWidth();
+    setSessionPanelShown(true);
+    let folds = 0;
+    const options = { layout, entry: { ...closed(), open: true, ...open }, closePaneRightRegion: () => folds++ };
+    const render = () =>
+      act(async () => dock.root.render(await stripAndPanel({ kind: 'file', project: 'C:/p', rel: 'a.ts' }, options)));
+    try {
+      await render();
+      assert.ok(document.querySelector('.session-rail:not([hidden])'), 'the panel is on screen');
+      assert.equal(toggle().getAttribute('aria-pressed'), 'true');
+      await act(async () => toggle().click());
+      await render();
+      assert.equal(getSessionPanelShown(), false);
+      assert.equal(folds, 0);
+      assert.equal(toggle().getAttribute('aria-pressed'), 'false');
+    } finally {
+      setSessionPanelShown(true);
+      await act(async () => dock.root.unmount());
+      dock.restore();
+    }
+  }
+});
+
 test("the strip's last toggle hides the session panel and shows it again, on a session and a draft", async () => {
   const { restore } = installTestDom(null, {
     html: '<!doctype html><html><body><main id="root"></main></body></html>',
@@ -2292,8 +2319,8 @@ test("the strip's last toggle hides the session panel and shows it again, on a s
       assert.ok(button.classList.contains('pane-dock-toggle'), 'a button of the strip toggles’ own kind');
       assert.equal(button.parentElement.lastElementChild, button, 'at their end');
       assert.deepEqual(state(), {
-        label: 'Hide session panel',
-        tooltip: 'Hide session panel',
+        label: 'Close side panel',
+        tooltip: 'Close side panel',
         pressed: 'true',
         icon: 'lucide-panel-right-close',
       });
@@ -2301,15 +2328,15 @@ test("the strip's last toggle hides the session panel and shows it again, on a s
       assert.equal(getSessionPanelShown(), false);
       assert.equal(document.querySelector('.session-rail'), null, 'the panel leaves');
       assert.deepEqual(state(), {
-        label: 'Show session panel',
-        tooltip: 'Show session panel',
+        label: 'Open side panel',
+        tooltip: 'Open side panel',
         pressed: 'false',
         icon: 'lucide-panel-right-open',
       });
       await act(async () => toggle().click());
       assert.equal(getSessionPanelShown(), true);
       assert.ok(document.querySelector('.session-rail'), 'the panel is back');
-      assert.equal(state().label, 'Hide session panel');
+      assert.equal(state().label, 'Close side panel');
     }
   } finally {
     setSessionPanelShown(true);
@@ -2345,7 +2372,7 @@ test("a pane too narrow for the session panel beside the conversation hides it: 
       assert.equal(island(), true, `${cellWidth}px: the composer keeps its island`);
       assert.equal(toggle().getAttribute('aria-pressed'), 'false');
       assert.equal(toggle().getAttribute('aria-disabled'), 'true', `${cellWidth}px: the toggle cannot show it`);
-      assert.equal(toggle().dataset.tooltip, 'Show session panel');
+      assert.equal(toggle().dataset.tooltip, 'Open side panel');
       await act(async () => toggle().click());
       await render();
       assert.equal(getSessionPanelShown(), true, `${cellWidth}px: the preference stays`);

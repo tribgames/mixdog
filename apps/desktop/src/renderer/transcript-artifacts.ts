@@ -26,7 +26,7 @@ function requestedAspect(value: unknown): number | undefined {
   return Number.isFinite(ratio) && ratio > 0 ? ratio : undefined;
 }
 
-const DOCUMENT = /\.(?:docx|xlsx|pptx|pdf|csv|tsv|rtf|odt|ods|odp)$/i;
+const DOCUMENT = /\.(?:docx|xlsx|pptx|pdf|csv|tsv|rtf|odt|ods|odp|hwpx?)$/i;
 const SVG = /\.svg$/i;
 
 /** Files a successful edit/apply_patch call wrote: its own write targets, not

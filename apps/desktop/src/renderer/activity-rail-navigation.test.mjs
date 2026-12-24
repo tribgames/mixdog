@@ -25,7 +25,7 @@ test('More opens destinations, pins append above it, and unpinning never changes
     const [activeId, setActiveId] = useState('agents');
     return React.createElement(ActivityRailNavigation, {
       entries,
-      activeId,
+      activeIds: [activeId],
       onSelect: (id) => {
         selections.push(id);
         setActiveId(id);
@@ -140,7 +140,7 @@ test('first launch pins the six default destinations without replacing a saved a
     label: id,
     icon: () => React.createElement('span'),
   }));
-  const view = () => React.createElement(ActivityRailNavigation, { entries, activeId: 'sessions', onSelect() {} });
+  const view = () => React.createElement(ActivityRailNavigation, { entries, activeIds: ['sessions'], onSelect() {} });
   const order = () => [...document.querySelectorAll('#root [data-side-view]')].map((button) => button.dataset.sideView);
   try {
     await act(async () => root.render(view()));
@@ -174,7 +174,7 @@ test('pinned icons drag before and after one another, keep More last, and restor
   const view = () =>
     React.createElement(ActivityRailNavigation, {
       entries,
-      activeId: 'agents',
+      activeIds: ['agents'],
       onSelect: (id) => selections.push(id),
     });
   const bar = () => document.querySelector('#root .activity-rail-navigation');
@@ -300,4 +300,23 @@ test('pinned icons drag before and after one another, keep More last, and restor
     await act(async () => root.unmount());
     restore();
   }
+});
+
+test('the icons of the views on screen are lit together, More for one that is not pinned', async (t) => {
+  const { root } = installTestDom(t, { rootId: 'root', expose: ['Element', 'HTMLElement', 'Node'] });
+  window.localStorage.setItem(
+    'mixdog.desktop.activity-rail-pins.v1',
+    JSON.stringify(['sessions', 'agents', 'projects'])
+  );
+  const entries = ['sessions', 'agents', 'projects', 'search'].map((id) => ({ id, label: id, icon: () => null }));
+  const lit = async (activeIds) => {
+    await act(async () =>
+      root.render(React.createElement(ActivityRailNavigation, { entries, activeIds, onSelect() {} }))
+    );
+    return [...document.querySelectorAll('[aria-current="page"]')].map((button) => button.dataset.sideView ?? 'more');
+  };
+  assert.deepEqual(await lit(['sessions', 'projects']), ['sessions', 'projects']);
+  assert.deepEqual(await lit(['sessions', 'search']), ['sessions', 'more']);
+  // Usage has its own button at the rail's foot.
+  assert.deepEqual(await lit(['sessions', 'usage']), ['sessions']);
 });
