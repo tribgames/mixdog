@@ -235,6 +235,22 @@ mod tests {
         assert_eq!(params["input"]["prompt"][0]["text"], "x");
     }
     #[tokio::test]
+    async fn a_schedule_or_webhook_takes_its_attachments_as_references() {
+        let (fixture, digests) = fixture(&[b"ID3 sound", b"%PDF-1.7"]).await;
+        for method in ["channel/saveSchedule", "channel/saveWebhook"] {
+            let mut params = json!({ "entry": { "name": "n", "attachments": [
+                { "kind": "audio", "name": "a.mp3", "mimeType": "audio/mpeg", "data": { "$blobRef": digests[0], "as": "base64" } },
+                { "kind": "text", "name": "b.txt", "mimeType": "text/plain", "data": "as it is" },
+                { "kind": "pdf", "name": "c.pdf", "mimeType": "application/pdf", "data": { "$blobRef": digests[1], "as": "base64" } }
+            ] } });
+            expand(&fixture, method, &mut params).await.unwrap();
+            let data: Vec<_> = params["entry"]["attachments"].as_array().unwrap().iter().map(|file| file["data"].clone()).collect();
+            assert_eq!(data, [json!(STANDARD.encode(b"ID3 sound")), json!("as it is"), json!(STANDARD.encode(b"%PDF-1.7"))]);
+            // The files of one entry: 28,000,000 characters of base64 and 200,000 of text (`normalize_attachments`).
+            assert!(expansion_bound(method) >= 28_200_000);
+        }
+    }
+    #[tokio::test]
     async fn params_without_a_reference_are_left_alone() {
         let (fixture, _) = fixture(&[]).await;
         let mut params = json!({ "input": { "prompt": "hi", "other": {} } });

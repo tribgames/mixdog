@@ -31,6 +31,8 @@ export const BLOB_REF_FIELDS: Readonly<Record<string, readonly string[]>> = {
   'thread/stageAttachmentOriginal': ['/input/data'],
   'thread/resizeImage': ['/input/data'],
   'feedback/upload': ['/input/attachments/*/data'],
+  'channel/saveSchedule': ['/entry/attachments/*/data'],
+  'channel/saveWebhook': ['/entry/attachments/*/data'],
   'media/startMediaJob': ['/input/references/*/base64', '/input/mediaReferences/*/base64', '/input/edit/mask'],
   'media/getMediaPrice': ['/input/references/*/base64', '/input/mediaReferences/*/base64'],
   'media/cacheMediaThumbnail': ['/input/base64'],
@@ -46,3 +48,6 @@ export const BLOB_REF_FIELDS: Readonly<Record<string, readonly string[]>> = {
   'projectFs/localPage/virtual': ['/files/*/dataBase64'],
   'host/state/set': ['/value'],
 };
+
+/** The code of a call refused because an older core takes no reference where this app's table lists one. */
+export const CORE_TAKES_NO_REFERENCE_CODE = 'CORE_TAKES_NO_REFERENCE';

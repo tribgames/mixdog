@@ -263,6 +263,7 @@ export function AutomationAttachmentChips({
           key={attachmentDomKey(attachment)}
           kind={composerCardKind({ kind: composerKind(attachment), source: 'file' })}
           name={attachment.name}
+          mimeType={attachment.mimeType}
           imageUrl={attachment.kind === 'image' ? `data:${attachment.mimeType};base64,${attachment.data}` : undefined}
           content={attachment.kind === 'image' ? undefined : attachment.data}
           meta={composerCardMeta({ kind: composerKind(attachment), data: attachment.data })}

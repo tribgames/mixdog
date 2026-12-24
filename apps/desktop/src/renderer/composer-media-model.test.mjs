@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { installTestDom } from './test-support/test-dom.mjs';
+import { installTestDom, toolModulesSource } from './test-support/test-dom.mjs';
 
 // Audio and video in the composer when the selected model is known not to take them, and when only the core knows.
 const { restore } = installTestDom(null, {
@@ -20,9 +20,17 @@ test.after(() => restore());
 Object.defineProperty(window.navigator, 'userAgent', { value: 'Electron' });
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 window.HTMLElement.prototype.scrollIntoView = () => {};
+const sections = toolModulesSource();
+sections.publishSection('agents', []);
+let mixyModel = '';
 window.mixdogDesktop = {
-  invokeCapability: async (request) =>
-    request.capability === 'getVoiceStatus' ? { value: { installed: false } } : { value: { skills: [] } },
+  sections: sections.sections,
+  invokeCapability: async ({ capability }) => {
+    if (capability === 'getVoiceStatus') return { value: { installed: false } };
+    if (capability === 'getLeadStatus')
+      return { value: { created: true, route: { provider: 'openai', model: mixyModel } } };
+    return { value: { skills: [] } };
+  },
   readCapabilities: async (requests) => requests.map(() => ({ ok: true, value: { skills: [] } })),
   searchProjectFiles: async () => [],
   rendererDiagnostic() {},
@@ -31,9 +39,11 @@ window.mixdogDesktop = {
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { Composer } = await import('./Composer.tsx');
-const { DesktopToastRegion, DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
+const { DesktopToastRegion, DESKTOP_TOAST_DISMISS_EVENT, DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
 const { writeCachedModelCatalog } = await import('./model-catalog-cache.ts');
-const { mediaModelRefusal } = await import('./composer-media-model.ts');
+const { publishAgentRooms } = await import('./agent-room-store.ts');
+const { announceSetupChange } = await import('./setup-change-refresh.ts');
+const { mediaModelRefusal, roomMediaRefusal } = await import('./composer-media-model.ts');
 const { default: i18n } = await import('./i18n.ts');
 
 const row = (model, flags = {}) => ({ provider: 'openai', model, display: model, ...flags });
@@ -68,6 +78,28 @@ test('the refusal names the model and the files it cannot take, only when its li
   assert.equal(
     mediaModelRefusal([memo, clip], 'openai', 'deaf'),
     'deaf는 오디오와 동영상을 지원하지 않습니다. 다른 모델을 선택하거나 memo.mp3, clip.mp4를 제거하세요.'
+  );
+});
+
+test('a room refuses only what no member who gets the message can take', () => {
+  writeCachedModelCatalog([...CATALOG, row('sees', { supportsAudioInput: false, supportsVideoInput: true })]);
+  const routes = (...models) => models.map((model) => ({ provider: 'openai', model }));
+  assert.equal(roomMediaRefusal([memo], routes('deaf', 'hears')), '');
+  assert.equal(roomMediaRefusal([memo], routes('deaf', 'unknown')), '');
+  assert.equal(
+    roomMediaRefusal([memo], [...routes('deaf'), {}]),
+    '',
+    'a member whose model is not known yet may take it'
+  );
+  assert.equal(roomMediaRefusal([memo], []), '');
+  assert.equal(
+    roomMediaRefusal([memo, clip], routes('deaf', 'hears')),
+    'No member who gets this message can take clip.mp4. Remove it, or call another member.'
+  );
+  // Each member is sent every file of the message or none.
+  assert.equal(
+    roomMediaRefusal([memo, clip], routes('hears', 'sees')),
+    'No member who gets this message can take memo.mp3, clip.mp4. Remove it, or call another member.'
   );
 });
 
@@ -197,6 +229,48 @@ test('a model known not to take audio blocks the send at once and keeps the draf
   assert.equal(composer.chips().length, 0);
 });
 
+test('in a room the members who get the message decide, not the model of the pane', async (t) => {
+  const bot = (id, model) => ({ id, label: id, custom: true, kind: 'bot', route: { provider: 'openai', model } });
+  sections.publishSection('agents', [bot('ann', 'deaf'), bot('bob', 'hears')]);
+  const openRoom = (members) =>
+    act(async () =>
+      publishAgentRooms([
+        {
+          id: 'room-log',
+          agentRoom: { id: 'r1', name: 'Room', members, maxRounds: 1, maxMessages: 6, shareTools: false },
+        },
+      ])
+    );
+  t.after(() => act(async () => publishAgentRooms([])));
+  await openRoom(['ann', 'bob']);
+  const sent = [];
+  const composer = await mount(t, 'room-log', async (content) => {
+    sent.push(content);
+    return true;
+  });
+  await composer.render('deaf');
+  await composer.attach(mp3());
+  assert.equal(composer.status(), '', 'bob takes it');
+  await composer.type('/ask ann what is said?');
+  const refused = 'No member who gets this message can take memo.mp3. Remove it, or call another member.';
+  assert.equal(composer.status(), refused);
+  assert.ok((await toastOf(composer.send)).includes(refused));
+  assert.deepEqual(sent, []);
+
+  await composer.type('what is said?');
+  mixyModel = 'deaf';
+  await openRoom(['ann', 'lead']);
+  await composer.settle(() => composer.status() !== '');
+  assert.equal(composer.status(), refused);
+  mixyModel = 'hears';
+  await act(async () => announceSetupChange('settings_changed'));
+  await composer.settle(() => composer.status() === '');
+  assert.equal(composer.status(), '');
+  await composer.send();
+  await composer.settle(() => sent.length > 0);
+  assert.equal(sent.length, 1);
+});
+
 test('removing the file, or a listing that now takes it, lifts the block', async (t) => {
   const composer = await mount(t, 'media-removed', async () => true);
   await composer.render('deaf');
@@ -235,3 +309,49 @@ for (const [code, headline] of [
     assert.equal(composer.chips().length, 1);
   });
 }
+
+test('a refused file is not sent again to the same model; another model or its removal ends the refusal', async (t) => {
+  let sends = 0;
+  let refuses = true;
+  const composer = await mount(t, 'refused-held', async () => {
+    sends += 1;
+    if (refuses) throw Object.assign(new Error('memo.mp3: too long'), { code: 'media-too-long' });
+    return true;
+  });
+  const button = () => composer.host.querySelector('.send-button');
+  const refuse = async () => {
+    await toastOf(composer.send);
+    await composer.settle(() => composer.chips().length > 0);
+  };
+  await composer.render('unknown');
+  await composer.type('listen');
+  await composer.attach(mp3());
+  assert.equal(button().disabled, false);
+  await refuse();
+  const reason = 'An attached audio or video file is too long for this model.';
+  assert.equal(sends, 1);
+  assert.equal(composer.status(), reason);
+  assert.equal(button().disabled, true);
+  await composer.send();
+  assert.equal(sends, 1, 'the same file is not uploaded for the same answer');
+
+  const dismissed = [];
+  const heard = (event) => dismissed.push(event.detail);
+  window.addEventListener(DESKTOP_TOAST_DISMISS_EVENT, heard);
+  t.after(() => window.removeEventListener(DESKTOP_TOAST_DISMISS_EVENT, heard));
+  await composer.render('hears');
+  assert.equal(composer.status(), '');
+  assert.ok(dismissed.length > 0, 'the error is taken back');
+  assert.equal(button().disabled, false);
+
+  await refuse();
+  assert.equal(sends, 2);
+  assert.equal(composer.status(), reason);
+  await act(async () => composer.host.querySelector('.attachment-card-remove').click());
+  assert.equal(composer.status(), '');
+  assert.equal(button().disabled, false);
+  refuses = false;
+  await composer.send();
+  await composer.settle(() => sends === 3);
+  assert.equal(sends, 3);
+});

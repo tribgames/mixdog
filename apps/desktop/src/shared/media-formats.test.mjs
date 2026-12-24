@@ -58,6 +58,23 @@ test('a container sound and video share is told by its tracks, else by what the 
   assert.equal(type('a.mp4', movie('soun')), 'audio/mp4');
   assert.equal(type('a.mov', movie('soun')), 'audio/mp4');
   assert.equal(type('a.3gp', movie('soun')), 'audio/3gpp');
+  // A box whose size takes 64 bits (`size === 1`) starts its contents 16 bytes in.
+  const long = (kind, body) => {
+    const header = new Uint8Array(16);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, 1);
+    header.set(ascii(kind), 4);
+    view.setBigUint64(8, BigInt(16 + body.length));
+    return [...header, ...body];
+  };
+  const longMovie = (...handlers) =>
+    Uint8Array.from([
+      ...box('ftyp', ascii('isom')),
+      ...long('mdat', ascii('hdlrvide')),
+      ...long('moov', handlers.flatMap(track)),
+    ]);
+  assert.equal(type('a.mp4', longMovie('soun')), 'audio/mp4');
+  assert.equal(type('a.mp4', longMovie('soun', 'vide')), 'video/mp4');
   assert.equal(type('a.webm', webm('V_VP9', 'A_OPUS')), 'video/webm');
   assert.equal(type('a.webm', webm('A_OPUS')), 'audio/webm');
   for (const bytes of [new Uint8Array(), new Uint8Array(6), Uint8Array.from([255, 255, 255, 255, 0, 0, 0, 0, 0])]) {

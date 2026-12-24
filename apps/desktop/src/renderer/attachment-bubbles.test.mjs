@@ -16,11 +16,15 @@ const [
   { buildSubmissionContent },
   { desktopPromptDisplayText, pendingPromptImages, pendingPromptTranscriptItems, steerPromptItems },
   { pastedTextFields },
+  { registerSentAttachments, sentAttachmentData },
+  { AttachmentCard },
 ] = await Promise.all([
   import('./transcript-row.tsx'),
   import('./use-composer-submission.ts'),
   import('./conversation-prompt-items.ts'),
   import('./composer-support.tsx'),
+  import('./attachment-menu.ts'),
+  import('./attachment-card.tsx'),
 ]);
 const PNG = Buffer.from('png bytes').toString('base64');
 const PDF = Buffer.from('%PDF-1.4 pdf bytes').toString('base64');
@@ -167,6 +171,47 @@ test('a sound or video chip is the file chip with its own icon', () => {
   const video = card(media(1, 'demo.mkv', 'video/x-matroska'));
   assert.match(video, /attachment-card-shot"><svg[^>]*lucide-video/);
   assert.match(video, /attachment-card-name">demo\.mkv<.*file-type-word file-tone-file">MKV</);
+});
+
+test('a sent file whose name does not say its type is drawn by the type it was stored under', () => {
+  const html = (item) => renderToStaticMarkup(React.createElement(TranscriptRow, { item }));
+  const row = (attachment) => rowsOf({ kind: attachment.name, draft: '', attachments: [attachment] }).settled[0];
+  const music = /class="attachment-card media"[^>]*>.*attachment-card-shot"><svg[^>]*lucide-music/;
+
+  const kept = { ...row(media(1, 'voice note', 'audio/mpeg')), id: 'sent-kept' };
+  registerSentAttachments('sent-kept', sentAttachmentData([media(1, 'voice note', 'audio/mpeg')]));
+  assert.match(html(kept), music);
+  assert.doesNotMatch(html(kept), /attachment-card-frame/, 'its base64 is no text to draw');
+  const document = { ...row(office(1, 'plan')), id: 'sent-office' };
+  registerSentAttachments('sent-office', sentAttachmentData([office(1, 'plan')]));
+  assert.match(html(document), /class="attachment-card office"/);
+  assert.doesNotMatch(html(document), /attachment-card-frame/);
+
+  const record = (mimeType, kind = 'file') => ({ id: 'a1', kind, name: 'voice note', mimeType, size: 9 });
+  const stored = (attachment) => html({ ...row(media(1, 'voice note', 'audio/mpeg')), attachments: [attachment] });
+  assert.match(stored(record('audio/mpeg')), music);
+  assert.match(stored(record('application/pdf')), /class="attachment-card pdf"/);
+  assert.match(stored(record('text/plain', 'text')), /class="attachment-card text"/);
+});
+
+test('a sound-only recording in a container video shares shows the sound icon', () => {
+  const icon = (props) => renderToStaticMarkup(React.createElement(AttachmentCard, { kind: 'media', ...props }));
+  for (const [name, mimeType] of [
+    ['take.mp4', 'audio/mp4'],
+    ['take.mov', 'audio/mp4'],
+    ['take.webm', 'audio/webm'],
+    ['take.3gp', 'audio/3gpp'],
+  ]) {
+    assert.match(icon({ name, mimeType }), /lucide-music/, name);
+  }
+  assert.match(icon({ name: 'take.mp4', mimeType: 'video/mp4' }), /lucide-video/);
+  assert.match(icon({ name: 'take.mp4' }), /lucide-video/);
+  const { settled } = rowsOf({ kind: 'mp4', draft: '', attachments: [media(1, 'take.mp4', 'audio/mp4')] });
+  const sent = {
+    ...settled[0],
+    attachments: [{ id: 'a1', kind: 'file', name: 'take.mp4', mimeType: 'audio/mp4', size: 9 }],
+  };
+  assert.match(renderToStaticMarkup(React.createElement(TranscriptRow, { item: sent })), /lucide-music/);
 });
 
 test('each image part names its pasted entry by id, in the order sent, whatever order the ids are in', async () => {

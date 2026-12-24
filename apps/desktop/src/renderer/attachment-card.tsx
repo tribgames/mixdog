@@ -1,6 +1,6 @@
 import { Music, Video, X } from 'lucide-react';
 import { useEffect, useState, type HTMLAttributes, type ReactNode } from 'react';
-import { mediaFormatOfName } from '../shared/media-formats';
+import { mediaFormat, mediaFormatOfName } from '../shared/media-formats';
 import { textLineCount, type ComposerAttachment } from './composer-support';
 import {
   ContentMinimap,
@@ -115,9 +115,10 @@ function PdfFirstPage({
   return shown ? <PdfPage src={shown} /> : <DocSheet tone={tone} />;
 }
 
-/** A sound or video file's icon in the thumbnail's place; the drawn sheet when its name does not say which it is. */
-function MediaIcon({ name, tone }: { name: string; tone: FileTone }) {
-  const media = mediaFormatOfName(name)?.kind;
+/** A sound or video file's icon in the thumbnail's place, by its type (a sound-only `.mp4` is audio), else by its name;
+ *  the drawn sheet when neither says which it is. */
+function MediaIcon({ name, mimeType, tone }: { name: string; mimeType: string; tone: FileTone }) {
+  const media = (mediaFormat(mimeType) ?? mediaFormatOfName(name))?.kind;
   if (!media) return <DocSheet tone={tone} />;
   const Icon = media === 'audio' ? Music : Video;
   return <Icon size={28} strokeWidth={1.5} color="var(--mx-icon-muted)" aria-hidden="true" />;
@@ -143,6 +144,7 @@ export function composerCardMeta(attachment: { kind: ComposerAttachment['kind'];
 export function AttachmentCard({
   kind,
   name: storedName,
+  mimeType = '',
   tooltip,
   imageUrl: givenImageUrl,
   imageDraggable,
@@ -161,6 +163,8 @@ export function AttachmentCard({
 }: {
   kind: AttachmentCardKind;
   name: string;
+  /** The file's MIME type, where the caller holds it. */
+  mimeType?: string;
   /** Hover text; defaults to the name (and the meta, for a non-image card). */
   tooltip?: string;
   /** Thumbnail source; an image without one, or with one that does not decode, renders as an icon card. */
@@ -242,7 +246,7 @@ export function AttachmentCard({
         />
       );
     else if (kind === 'pdf' && pageUrl) thumbnail = <PdfPage src={pageUrl} />;
-    else if (kind === 'media') thumbnail = <MediaIcon name={name} tone={type.tone} />;
+    else if (kind === 'media') thumbnail = <MediaIcon name={name} mimeType={mimeType} tone={type.tone} />;
     if (!tooltip && meta) hover = pasted ? label : `${name} · ${meta}`;
     const parts = (
       <>

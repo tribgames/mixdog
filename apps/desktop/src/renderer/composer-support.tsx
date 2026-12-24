@@ -110,7 +110,12 @@ export const ATTACHMENT_ACCEPT = [
   'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,.docx,.pptx,.xlsx,.xlsm,.doc,.xls,.ppt',
   ...OFFICE_MIME_TYPES,
   'text/*,.md,.mdx,.txt,.log,.json,.jsonl,.yaml,.yml,.toml,.xml,.csv,.tsv,.js,.jsx,.mjs,.cjs,.ts,.tsx,.mts,.cts,.py,.rb,.rs,.go,.java,.kt,.swift,.cs,.cpp,.cc,.c,.h,.hh,.hpp,.sh,.zsh,.ps1,.bat,.cmd,.sql,.css,.scss,.sass,.html,.htm,.vue,.svelte,.env,.ini,.conf,.cfg,.gql,.graphql',
-  ...MEDIA_FORMATS.flatMap(({ mime, extensions }) => [mime, ...extensions.map((extension) => `.${extension}`)]),
+  // Android's picker matches the type a file is listed under alone, so every name of a format is given.
+  ...MEDIA_FORMATS.flatMap(({ mime, aliases, extensions }) => [
+    mime,
+    ...aliases,
+    ...extensions.map((extension) => `.${extension}`),
+  ]),
 ].join(',');
 export const MAX_SUBMIT_TEXT_LENGTH = 950_000;
 export const MAX_PERSISTED_PROMPT_HISTORY = 100;

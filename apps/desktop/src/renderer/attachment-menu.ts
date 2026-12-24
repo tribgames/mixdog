@@ -2,7 +2,7 @@
 // pending chips. Item selection is pure (`attachmentMenuItems`): an item is
 // present only when the chip's data and the matching action both exist.
 import { editorFileOpener, filePreviewTypeForPath } from '../shared/file-preview';
-import { mediaFormatOfName } from '../shared/media-formats';
+import { mediaFormat, mediaFormatOfName } from '../shared/media-formats';
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import type { ComposerAttachment } from './composer-support';
 import { t } from './i18n';
@@ -208,8 +208,20 @@ export function extractFileMarkers(text: string): { text: string; chips: FileMar
 
 const OFFICE_EXTENSION = /\.(docx?|xlsx?|xlsm|pptx?)$/i;
 
-/** Kind of a file chip when the sent message kept no data for it. */
-export function fileChipKind(chip: FileMarkerChip): 'text-file' | 'pdf' | 'office' | 'media' {
+type FileChipKind = 'text-file' | 'pdf' | 'office' | 'media';
+
+/** What the host stored of a sent file. */
+type StoredFileRecord = { kind: string; mimeType: string };
+
+/** Kind of a file by the type it was stored under. */
+export function storedFileKind({ kind, mimeType }: StoredFileRecord): FileChipKind {
+  if (kind === 'text') return 'text-file';
+  if (mimeType === 'application/pdf') return 'pdf';
+  return mediaFormat(mimeType) ? 'media' : 'office';
+}
+
+/** Kind of a file chip by its name: the sent message kept neither data nor a record for it. */
+export function fileChipKind(chip: FileMarkerChip): FileChipKind {
   if (chip.tokenKind === 'PDF' || /\.pdf$/i.test(chip.name)) return 'pdf';
   if (mediaFormatOfName(chip.name)) return 'media';
   return OFFICE_EXTENSION.test(chip.name) ? 'office' : 'text-file';
@@ -280,12 +292,26 @@ function sentAttachmentFor(submissionId: string | number | undefined, token: str
   return key ? sentAttachments.get(key) : undefined;
 }
 
-/** Menu source of a sent file chip, wired to its message's stored data when present. */
-export function sentFileSource(chip: FileMarkerChip, submissionId: string | number | undefined): AttachmentMenuSource {
+/** The MIME type a sent file chip was attached under, '' when neither its data nor its record is held. */
+export function sentFileMimeType(
+  chip: FileMarkerChip,
+  submissionId: string | number | undefined,
+  record?: StoredFileRecord
+): string {
+  return sentAttachmentFor(submissionId, chip.token)?.mimeType ?? record?.mimeType ?? '';
+}
+
+/** Menu source of a sent file chip, wired to its message's stored data when present, else of the kind its stored
+ *  `record` says. */
+export function sentFileSource(
+  chip: FileMarkerChip,
+  submissionId: string | number | undefined,
+  record?: StoredFileRecord
+): Extract<AttachmentMenuBase, { kind: FileChipKind }> {
   const stored = sentAttachmentFor(submissionId, chip.token);
   if (stored?.kind === 'text') return { kind: 'text-file', name: chip.name, text: stored.data };
   if (stored) return { kind: stored.kind, name: chip.name, dataUrl: `data:${stored.mimeType};base64,${stored.data}` };
-  return { kind: fileChipKind(chip), name: chip.name };
+  return { kind: record ? storedFileKind(record) : fileChipKind(chip), name: chip.name };
 }
 
 /** Menu source of a sent folded-paste chip. */

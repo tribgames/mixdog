@@ -24,7 +24,7 @@ import { hasSendablePromptContent, shouldBlockPromptSubmit } from './renderer-lo
 import { registerSentAttachments, sentAttachmentData } from './attachment-menu';
 import { t } from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
-import { displayErrorMessage } from '../shared/coded-error';
+import type { useComposerMediaRefusal } from './composer-media-model';
 import { mediaErrorCode } from '../shared/media-error-codes';
 import { type SendWay, sendWayOptions, submitsAsSlashCommand } from './composer-send-way';
 import { requestOpenModelPicker } from './model-picker-event';
@@ -290,8 +290,6 @@ interface ComposerSubmissionOptions {
   /** The composer's inline notice (a Stop that stopped nothing says so here). */
   showNotice(message: string, tone?: 'info' | 'error', options?: { headline?: boolean; details?: string }): void;
   setAttachmentError(message: string): void;
-  /** Shows a refusal in its own words, as an attachment error that heads its toast. */
-  refuseAttachment(reason: string): void;
   removeAttachments(ids: Set<number>): void;
   mergeRestoredAttachments(restored: ComposerAttachment[], restoredText: string): string;
   restoredAttachments(
@@ -321,9 +319,8 @@ interface ComposerSubmissionOptions {
   plainText?: boolean;
   /** The composer's route has no model: a message send opens the model picker. */
   modelMissing?: boolean;
-  /** Why the model is known not to take the attached audio or video (`mediaModelRefusal`): a message send says it and
-   *  keeps the draft. */
-  mediaRefusal?: string;
+  /** The attached audio or video held back: a message send says why and keeps the draft. */
+  mediaBlock?: Pick<ReturnType<typeof useComposerMediaRefusal>, 'refusal' | 'tell' | 'refuse'>;
 }
 
 export function useComposerSubmission({
@@ -349,7 +346,6 @@ export function useComposerSubmission({
   clearNotice,
   showNotice,
   setAttachmentError,
-  refuseAttachment,
   removeAttachments,
   mergeRestoredAttachments,
   restoredAttachments,
@@ -365,11 +361,12 @@ export function useComposerSubmission({
   identityScope = '',
   plainText = false,
   modelMissing = false,
-  mediaRefusal = '',
+  mediaBlock,
   chipEdits,
   landedDraft,
   tagged,
 }: ComposerSubmissionOptions) {
+  const { refusal: mediaRefusal, tell: tellMediaRefusal, refuse: refuseMedia } = mediaBlock ?? {};
   // A send is working out its retry key (it awaits chip digests).
   const keyingRef = useRef(false);
   // The conversation this composer sends into now: the one it shows, its
@@ -536,7 +533,7 @@ export function useComposerSubmission({
       // so the runtime's model-required error surfaces.
       if (!slashCommand && modelMissing && requestOpenModelPicker()) return;
       if (!slashCommand && mediaRefusal) {
-        refuseAttachment(mediaRefusal);
+        tellMediaRefusal?.();
         return;
       }
       reportComposerAction({
@@ -730,12 +727,8 @@ export function useComposerSubmission({
       } catch (error) {
         // A send that failed after the composer moved on is not reported here: it waits with the conversation it left.
         if (routeRef.current !== origin) return;
-        const reason = composerSubmitErrorText(error);
-        if (mediaErrorCode(error)) {
-          // The core's own words name the file, the model and its limit.
-          const words = displayErrorMessage(error);
-          showNotice(reason, 'error', { headline: true, ...(words === reason ? {} : { details: words }) });
-        } else setAttachmentError(reason);
+        if (refuseMedia && mediaErrorCode(error)) refuseMedia(error, submittedAttachments);
+        else setAttachmentError(composerSubmitErrorText(error));
       } finally {
         if (showsSubmitProgress) {
           submittingRef.current = false;
@@ -777,7 +770,8 @@ export function useComposerSubmission({
       plainText,
       modelMissing,
       mediaRefusal,
-      refuseAttachment,
+      tellMediaRefusal,
+      refuseMedia,
     ]
   );
 

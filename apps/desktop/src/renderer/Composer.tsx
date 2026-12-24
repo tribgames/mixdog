@@ -26,13 +26,8 @@ import type { CommandSurface as CommandSurfaceName, SettingsSection } from './sl
 import { touchPrimaryPointer } from './surface-input-focus';
 import { useSuggestionSwipe } from './composer-suggestion-swipe';
 
-import {
-  ATTACHMENT_ACCEPT,
-  COMPOSER_PLACEHOLDERS,
-  attachmentUnread,
-  type ComposerAttachment,
-} from './composer-support';
-import { useMediaModelRefusal } from './composer-media-model';
+import { ATTACHMENT_ACCEPT, COMPOSER_PLACEHOLDERS, attachmentUnread } from './composer-support';
+import { useComposerMediaRefusal } from './composer-media-model';
 import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import type { RouteSessionChoice } from './route-editor-panes';
@@ -112,6 +107,7 @@ import {
   draftAskingMore,
   roomAskCandidates,
   roomAskTargets,
+  roomRecipients,
   useComposerRoomMembers,
 } from './composer-room-ask';
 import { useComposerRoomTags } from './use-composer-room-tags';
@@ -126,8 +122,6 @@ import { useLaneLanding } from './use-composer-lane-landing';
 
 // Chips of a conversation not shown keep their payloads in this window's store (memory on the remote surface).
 setParkedPayloadStore(defaultParkedPayloadStore());
-
-const NO_ATTACHMENTS: ComposerAttachment[] = [];
 
 // Perf diagnostics (MIXDOG_DESKTOP_PERF=1): keystroke→paint latency, logged
 // only when a frame is actually slow.
@@ -403,7 +397,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     attachmentError,
     setAttachmentError,
     attachmentErrorClassified,
-    refuseAttachment,
     attachmentInfo,
     setAttachmentInfo,
     draggingFiles,
@@ -549,12 +542,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     submit,
   });
   const taggedRef = tags.taggedRef;
-  // Room members asked or tagged answer on their own models.
-  const mediaRefusal = useMediaModelRefusal(
-    askTargets.length || tags.members.length ? NO_ATTACHMENTS : attachments,
+  const mediaBlock = useComposerMediaRefusal({
+    attachments,
     provider,
-    model
-  );
+    model,
+    recipients: roomRecipients(tags.members, askTargets, roomMembers),
+    showNotice: showComposerNotice,
+    clearNotice,
+  });
+  const mediaRefusal = mediaBlock.refusal;
   // A composer that goes away inside the app run (pane closed or rebuilt)
   // parks its draft as a tab switch does (in a history walk, the draft the walk
   // started from), and a fresh one opens with what its identity parked.
@@ -818,7 +814,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     clearNotice,
     showNotice: showComposerNotice,
     setAttachmentError,
-    refuseAttachment,
     removeAttachments,
     mergeRestoredAttachments,
     restoredAttachments,
@@ -833,7 +828,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     sessionId,
     plainText: agentMode,
     modelMissing: !(provider && model),
-    mediaRefusal,
+    mediaBlock,
   });
   useComposerSteerHandoff({
     held,

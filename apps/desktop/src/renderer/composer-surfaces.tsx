@@ -367,6 +367,7 @@ export function AttachmentChips({
             key={attachment.id}
             kind={composerCardKind(attachment)}
             name={attachment.name}
+            mimeType={attachment.mimeType}
             imageUrl={imageUrl}
             imageDraggable={unread ? false : undefined}
             content={image || unread ? undefined : attachment.data}
