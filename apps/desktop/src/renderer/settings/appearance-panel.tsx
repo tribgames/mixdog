@@ -11,7 +11,7 @@ import {
   sanitizeFontFamily,
   setFontSettings,
   subscribeFontSettings,
-  UI_SCALE_RANGE,
+  UI_SIZE_RANGE,
 } from '../appearance/font-settings';
 import type { ThemeProblem } from '../appearance/theme-file';
 import { BUILTIN_THEME_ID, isPresetThemeId, THEME_PRESETS, type ThemeEntry } from '../appearance/theme-presets';
@@ -298,7 +298,7 @@ export function FontsGroup() {
       live = false;
     };
   }, []);
-  const uiPercent = Math.round(fonts.uiScale * 100);
+  const uiPx = `${fonts.uiSize}px`;
   const codePx = `${fonts.codeSize}px`;
   return (
     <Group title={t('Fonts')} description={t('Choose an installed font; missing characters use built-in.')}>
@@ -317,15 +317,15 @@ export function FontsGroup() {
         <div className="skin-slider">
           <input
             type="range"
-            min={Math.round(UI_SCALE_RANGE.min * 100)}
-            max={Math.round(UI_SCALE_RANGE.max * 100)}
-            step={Math.round(UI_SCALE_RANGE.step * 100)}
-            value={uiPercent}
+            min={UI_SIZE_RANGE.min}
+            max={UI_SIZE_RANGE.max}
+            step={UI_SIZE_RANGE.step}
+            value={fonts.uiSize}
             aria-label={t('UI size')}
-            aria-valuetext={`${uiPercent}%`}
-            onChange={(event) => setFontSettings({ uiScale: Number(event.currentTarget.value) / 100 })}
+            aria-valuetext={uiPx}
+            onChange={(event) => setFontSettings({ uiSize: Number(event.currentTarget.value) })}
           />
-          <output className="skin-slider-value">{uiPercent}%</output>
+          <output className="skin-slider-value">{uiPx}</output>
         </div>
       </SkinRow>
       <SkinRow title={t('Code size')}>

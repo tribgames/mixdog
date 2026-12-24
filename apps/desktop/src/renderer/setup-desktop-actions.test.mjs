@@ -382,13 +382,13 @@ test('appearance timeFormat, sidePanelPosition, font sizes, ligatures and chatTe
   const prefs = await appearancePreferences(t);
   const start = await prefs.read();
   assert.deepEqual(
-    [start.timeFormat, start.sidePanelPosition, start.uiScale, start.codeSize, start.codeLigatures, start.chatTextSize],
-    ['system', 'right', 1, 13, true, 'default']
+    [start.timeFormat, start.sidePanelPosition, start.uiSize, start.codeSize, start.codeLigatures, start.chatTextSize],
+    ['system', 'right', 14, 13, true, 'default']
   );
   const result = await prefs.write({
     timeFormat: '24h',
     sidePanelPosition: 'bottom',
-    uiScale: 1.15,
+    uiSize: 16.5,
     codeSize: 16,
     codeLigatures: false,
     chatTextSize: 'extra-large',
@@ -400,41 +400,41 @@ test('appearance timeFormat, sidePanelPosition, font sizes, ligatures and chatTe
   assert.equal(window.localStorage.getItem('mixdog.desktop.chat-text-size.v1'), 'extra-large');
   assert.deepEqual(
     { ...stored('mixdog.desktop.fonts.v1') },
-    { ui: '', mono: '', uiScale: 1.15, codeSize: 16, ligatures: false }
+    { ui: '', mono: '', uiSize: 16.5, codeSize: 16, ligatures: false }
   );
   const status = await prefs.read();
   assert.deepEqual(
     [
       status.timeFormat,
       status.sidePanelPosition,
-      status.uiScale,
+      status.uiSize,
       status.codeSize,
       status.codeLigatures,
       status.chatTextSize,
     ],
-    ['24h', 'bottom', 1.15, 16, false, 'extra-large']
+    ['24h', 'bottom', 16.5, 16, false, 'extra-large']
   );
-  await prefs.write({ timeFormat: '12h', sidePanelPosition: 'auto', uiScale: 0.85, codeSize: 10, codeLigatures: true });
+  await prefs.write({ timeFormat: '12h', sidePanelPosition: 'auto', uiSize: 12, codeSize: 10, codeLigatures: true });
   const edges = await prefs.read();
   assert.deepEqual(
-    [edges.timeFormat, edges.sidePanelPosition, edges.uiScale, edges.codeSize, edges.codeLigatures],
-    ['12h', 'auto', 0.85, 10, true]
+    [edges.timeFormat, edges.sidePanelPosition, edges.uiSize, edges.codeSize, edges.codeLigatures],
+    ['12h', 'auto', 12, 10, true]
   );
-  await prefs.write({ uiScale: 1.2, codeSize: 20 });
-  assert.equal((await prefs.read()).uiScale, 1.2);
+  await prefs.write({ uiSize: 21, codeSize: 20 });
+  assert.equal((await prefs.read()).uiSize, 21);
 });
 
-test('appearance rejects bad timeFormat, sidePanelPosition, chatTextSize, uiScale, codeSize and ligatures, changing nothing', async (t) => {
+test('appearance rejects bad timeFormat, sidePanelPosition, chatTextSize, uiSize, codeSize and ligatures, changing nothing', async (t) => {
   const prefs = await appearancePreferences(t);
-  await prefs.write({ chatTextSize: 'extra-large', uiScale: 1.2, codeSize: 20 });
+  await prefs.write({ chatTextSize: 'extra-large', uiSize: 17, codeSize: 20 });
   for (const [bad, message] of [
     [{ timeFormat: '36h' }, /system, 12h or 24h/],
     [{ sidePanelPosition: 'left' }, /right, bottom or auto/],
     [{ chatTextSize: 'huge' }, /chatTextSize/],
-    [{ uiScale: 1.55 }, /uiScale/],
-    [{ uiScale: 0.8 }, /uiScale/],
-    [{ uiScale: 1.07 }, /uiScale/],
-    [{ uiScale: '1' }, /uiScale/],
+    [{ uiSize: 21.5 }, /uiSize/],
+    [{ uiSize: 11.5 }, /uiSize/],
+    [{ uiSize: 14.2 }, /uiSize/],
+    [{ uiSize: '14' }, /uiSize/],
     [{ codeSize: 9 }, /codeSize/],
     [{ codeSize: 21 }, /codeSize/],
     [{ codeSize: 12.5 }, /codeSize/],
@@ -444,7 +444,7 @@ test('appearance rejects bad timeFormat, sidePanelPosition, chatTextSize, uiScal
   }
   const after = await prefs.read();
   assert.equal(after.chatTextSize, 'extra-large', 'a rejected request changes nothing');
-  assert.equal(after.uiScale, 1.2);
+  assert.equal(after.uiSize, 17);
   assert.equal(after.codeSize, 20);
 });
 

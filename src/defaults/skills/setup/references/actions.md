@@ -86,7 +86,7 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `run_automation` — Run a schedule once now, or re-run a webhook on its latest received payload; the result posts into the owning agent's thread
 - `set_webhook_config` — Webhook listener enabled state, port, or domain
 - `set_desktop_settings` — Desktop keep-awake, run in background after window close, notification volume (Windows), usage pin, usage rail short + long bars, usage rail percentage (`usageRailPercent`), expanded usage accounts, usage rail slots (three / all), Computer observe-only, Browser auto sign-in, saving logins entered in chat, browser HID device connections, session auto-archive / auto-delete days, status bar Auto cleanup (`autoCleanupFinished`), or the representative bot overlay (`desktop.botOverlay`)
-- `set_appearance` — Desktop theme, imported color theme, UI/code font, UI scale, code size and ligatures, chat text size, skin transparency (outer or main panels), display language, time format, side panels and their position, markdown default view, link previews, tool activity expansion (`toolActivityExpansion`, Settings → Display), next message suggestion, start screen, session tabs, or terminal scrollback
+- `set_appearance` — Desktop theme, imported color theme, UI/code font, UI size, code size and ligatures, chat text size, skin transparency (outer or main panels), display language, time format, side panels and their position, markdown default view, link previews, tool activity expansion (`toolActivityExpansion`, Settings → Display), next message suggestion, start screen, session tabs, or terminal scrollback
 - `set_dictation_vocabulary` — Dictation vocabulary (the whole list)
 - `set_notification_preferences` — A paired device's notification scope, events and quiet hours
 - `add_hook_rule` — Add a before-tool hook rule
@@ -471,7 +471,7 @@ markers are read with `status desktop`.
   `preset:one`, `preset:rose-pine`, `preset:solarized`,
   `preset:tokyo-night`; or an imported theme's id).
   Also `timeFormat` (system|12h|24h), `sidePanelPosition` (right|bottom|auto),
-  `uiScale` (0.85–1.5, step 0.05), `codeSize` (10–20), `codeLigatures`
+  `uiSize` (px, 12–21, step 0.5, default 14), `codeSize` (10–20), `codeLigatures`
   (bool) and `chatTextSize` (small|default|large|extra-large). Also
   `composerStyle` (simple|basic|detail; the UI label "Normal" is `basic`) and
   `questionAnswerConfirm` (bool: a single-choice pick waits for Send/Next).

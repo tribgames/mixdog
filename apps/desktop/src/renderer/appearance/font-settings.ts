@@ -5,20 +5,21 @@ export type FontSettings = {
   ui: string;
   /** Code (mono) family; '' = the built-in stack. */
   mono: string;
-  /** Multiplier of the whole type ramp (--mx-content-scale). */
-  uiScale: number;
+  /** Base UI text size in px (--mx-font-ui); the whole type ramp scales with it. */
+  uiSize: number;
   /** Code text size in px at the default UI size. */
   codeSize: number;
   ligatures: boolean;
 };
 
-export const UI_SCALE_RANGE = { min: 0.85, max: 1.5, step: 0.05 } as const;
+export const UI_SIZE_RANGE = { min: 12, max: 21, step: 0.5 } as const;
 export const CODE_SIZE_RANGE = { min: 10, max: 20 } as const;
+const BASE_UI_SIZE = 14;
 const BASE_CODE_SIZE = 13;
 export const DEFAULT_FONT_SETTINGS: Readonly<FontSettings> = {
   ui: '',
   mono: '',
-  uiScale: 1,
+  uiSize: BASE_UI_SIZE,
   codeSize: BASE_CODE_SIZE,
   ligatures: true,
 };
@@ -71,10 +72,10 @@ export function userFontPrefix(family: string): string {
   return name ? `"${name}",` : '';
 }
 
-function clampScale(value: unknown): number {
-  const number = typeof value === 'number' && Number.isFinite(value) ? value : 1;
-  const stepped = Math.round(number / UI_SCALE_RANGE.step) * UI_SCALE_RANGE.step;
-  return Math.round(Math.min(UI_SCALE_RANGE.max, Math.max(UI_SCALE_RANGE.min, stepped)) * 100) / 100;
+function clampUiSize(value: unknown): number {
+  const number = typeof value === 'number' && Number.isFinite(value) ? value : BASE_UI_SIZE;
+  const stepped = Math.round(number / UI_SIZE_RANGE.step) * UI_SIZE_RANGE.step;
+  return Math.min(UI_SIZE_RANGE.max, Math.max(UI_SIZE_RANGE.min, stepped));
 }
 
 function clampCodeSize(value: unknown): number {
@@ -87,7 +88,7 @@ export function normalizeFontSettings(input: Partial<Record<keyof FontSettings, 
   return {
     ui: sanitizeFontFamily(input?.ui),
     mono: sanitizeFontFamily(input?.mono),
-    uiScale: clampScale(input?.uiScale),
+    uiSize: clampUiSize(input?.uiSize),
     codeSize: clampCodeSize(input?.codeSize),
     ligatures: input?.ligatures !== false,
   };
@@ -95,7 +96,10 @@ export function normalizeFontSettings(input: Partial<Record<keyof FontSettings, 
 
 export function getFontSettings(): FontSettings {
   try {
-    return normalizeFontSettings(JSON.parse(safeLocalStorage()?.getItem(FONTS_KEY) || 'null'));
+    const stored = JSON.parse(safeLocalStorage()?.getItem(FONTS_KEY) || 'null');
+    // Through 1.5.9 the UI size was stored as `uiScale`, a multiple of the base size.
+    const legacy = typeof stored?.uiScale === 'number' ? { uiSize: stored.uiScale * BASE_UI_SIZE } : null;
+    return normalizeFontSettings({ ...legacy, ...stored });
   } catch {
     return { ...DEFAULT_FONT_SETTINGS };
   }
@@ -109,13 +113,11 @@ export function applyFontSettings(settings: FontSettings = getFontSettings()): v
     if (value) root.style.setProperty(name, value);
     else root.style.removeProperty(name);
   };
+  const ratio = (size: number, base: number) => (size === base ? '' : String(Math.round((size / base) * 1e4) / 1e4));
   set('--mx-font-ui-user', userFontPrefix(settings.ui));
   set('--mx-font-mono-user', userFontPrefix(settings.mono));
-  set('--mx-ui-scale', settings.uiScale === 1 ? '' : String(settings.uiScale));
-  set(
-    '--mx-code-scale',
-    settings.codeSize === BASE_CODE_SIZE ? '' : String(Math.round((settings.codeSize / BASE_CODE_SIZE) * 1e4) / 1e4)
-  );
+  set('--mx-ui-scale', ratio(settings.uiSize, BASE_UI_SIZE));
+  set('--mx-code-scale', ratio(settings.codeSize, BASE_CODE_SIZE));
   if (settings.ligatures) delete root.dataset.mixdogMonoLigatures;
   else root.dataset.mixdogMonoLigatures = 'off';
 }
@@ -131,9 +133,9 @@ export function setFontSettings(patch: Partial<FontSettings>): FontSettings {
 /** The Ctrl/⌘ + = / - / 0 shortcuts: one step of the UI size setting (0 = the
  *  default), clamped to its range; the slider reads the same stored value. */
 export function stepUiScale(direction: -1 | 0 | 1): FontSettings {
-  const uiScale =
-    direction === 0 ? DEFAULT_FONT_SETTINGS.uiScale : getFontSettings().uiScale + direction * UI_SCALE_RANGE.step;
-  return setFontSettings({ uiScale });
+  const uiSize =
+    direction === 0 ? DEFAULT_FONT_SETTINGS.uiSize : getFontSettings().uiSize + direction * UI_SIZE_RANGE.step;
+  return setFontSettings({ uiSize });
 }
 
 export function resetFontSettings(): void {

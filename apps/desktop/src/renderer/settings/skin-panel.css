@@ -321,7 +321,7 @@ html[data-mixdog-mobile-tabs] .skin-card {
   cursor: pointer;
 }
 .skin-slider-value {
-  min-width: 4ch;
+  min-width: 6ch;
   color: var(--mx-text-muted);
   font-variant-numeric: tabular-nums;
   text-align: right;
