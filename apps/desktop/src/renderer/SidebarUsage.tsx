@@ -24,14 +24,10 @@ import {
   holdUsageDashboardCadence,
   refreshUsageDashboard,
   subscribeUsageDashboard,
-  usageResetRowAccount,
-  usageResetRowProvider,
-  usageResetWindowKeys,
   type UsageApi,
   type UsageRecord,
 } from './usage-dashboard-store';
-import { displayUsagePercent, usageToneClass } from './usage-percent';
-import { usageResetPresentation } from './usage-reset-time';
+import { usageLimits } from './usage-limits';
 import {
   usageResetSchedule as resetSchedule,
   usageResetText as resetText,
@@ -69,10 +65,6 @@ import { useCodexResetCredit } from './use-codex-reset-credit';
 import { CompactSwitch } from './settings/capability-controls';
 
 export { usagePinEntries, type UsageRailBars, type UsageRailSlots } from './usage-pin-entries';
-
-function quotaWindowKey(window: UsageRecord, index: number): string {
-  return String(window.id || window.window || window.period || window.label || `window:${index}`);
-}
 
 function subscriptionConnected(row: UsageRecord): boolean {
   return row.authenticated === true || quotaWindows(row).length > 0;
@@ -356,9 +348,7 @@ export function SidebarUsage({
     .flatMap((row) => quotaWindows(row))
     .map((window) => timestamp(window.resetAt))
     .filter((value): value is number => value !== null);
-  const { failedWindowKeys, verifyingWindowKeys } = useUsageResetVerification({
-    resetAts,
-  });
+  const verification = useUsageResetVerification({ resetAts });
   const awaitingFirstUsage = !rowsPresent && (snapshot.status === 'idle' || snapshot.status === 'loading');
   const accountPools = useUsageAccountPools(
     api,
@@ -410,47 +400,31 @@ export function SidebarUsage({
   };
 
   const hidden = useMemo(() => new Set(hiddenRows), [hiddenRows]);
-  // The quota windows of one provider row or one of its accounts, less the rows the user hid. The reset keys are taken
-  // over every window, so a hidden row never shifts another's.
-  const renderMeters = (windows: UsageRecord[], subscription: Subscription, account = '', resetRow?: UsageRecord) => {
-    const { provider } = subscription;
-    const windowKeys = usageResetWindowKeys(
-      windows,
-      resetRow ? usageResetRowProvider(resetRow, provider) : provider,
-      resetRow ? usageResetRowAccount(resetRow) : account
-    );
-    return windows.map((window, index) => {
-      if (hidden.has(usageRowKey(subscription.key, window))) return null;
-      const percent = usedPercent(window);
-      const resetAt = timestamp(window.resetAt);
-      const windowKey = windowKeys[index];
-      const resetPresentation = usageResetPresentation({
-        percent,
-        resetAt,
-        refreshedAt: snapshot.refreshedAt,
-        verificationFailed: resetAt !== null && failedWindowKeys.has(windowKey),
-        verifying: resetAt !== null && verifyingWindowKeys.has(windowKey),
-      });
-      const effectivePercent = resetPresentation.percent;
-      const displayedPercent = displayUsagePercent(effectivePercent);
-      const tone = usageToneClass(effectivePercent);
-      const resetSentence = resetPresentation.resetTextOverride === null ? resetText(window.resetAt) : '';
+  // The quota windows of one provider row or one of its accounts.
+  const renderMeters = (windows: UsageRecord[], subscription: Subscription, account = '', resetRow?: UsageRecord) =>
+    usageLimits(windows, subscription, {
+      hidden,
+      refreshedAt: snapshot.refreshedAt,
+      verification,
+      account,
+      resetRow,
+    }).map((limit) => {
+      const resetSentence = limit.resetOverride === null ? resetText(limit.resetAt) : '';
       return (
         <span
-          className={`sidebar-usage-meter${tone}`}
-          key={quotaWindowKey(window, index)}
-          {...quotaTrigger(provider, String(window.label || ''), account)}
+          className={`sidebar-usage-meter${limit.tone}`}
+          key={limit.id}
+          {...quotaTrigger(subscription.provider, String(limit.window.label || ''), account)}
         >
-          <small title={windowLabel(window)}>{windowLabel(window)}</small>
-          <em title={resetSentence || undefined}>{resetPresentation.resetTextOverride ?? resetText(window.resetAt)}</em>
-          <b>{displayedPercent === null ? '—' : `${displayedPercent}%`}</b>
+          <small title={limit.name}>{limit.name}</small>
+          <em title={resetSentence || undefined}>{limit.resetOverride ?? resetSentence}</em>
+          <b>{limit.share}</b>
           <i>
-            <i style={{ width: `${effectivePercent ?? 0}%` }} />
+            <i style={{ width: `${limit.percent ?? 0}%` }} />
           </i>
         </span>
       );
     });
-  };
 
   const reset = useCodexResetCredit(api, dashboard, sidebarOpen);
   const clearReset = reset.clear;

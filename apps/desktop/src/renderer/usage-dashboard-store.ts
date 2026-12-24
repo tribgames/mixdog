@@ -103,6 +103,7 @@ const MAX_ROWS = 24;
 const MAX_ROW_KEYS = 32;
 const MAX_WINDOWS = 12;
 const MAX_WINDOW_KEYS = 16;
+const MAX_WINDOW_MODELS = 64;
 const MAX_RESET_CREDITS = 24;
 const MAX_CREDIT_KEYS = 12;
 const MAX_STRING_LENGTH = 512;
@@ -200,6 +201,28 @@ function scalarRecordList(value: unknown, limit: number, maxKeys: number): Usage
   return out;
 }
 
+/** Quota windows: their scalars, and the models each meters (`models`, `except`). */
+function sanitizeWindows(value: unknown): UsageRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: UsageRecord[] = [];
+  for (const entry of value) {
+    if (out.length >= MAX_WINDOWS) break;
+    const window = scalarRecord(entry, MAX_WINDOW_KEYS);
+    if (!window) continue;
+    for (const key of ['models', 'except']) {
+      const models = (entry as UsageRecord)[key];
+      if (Array.isArray(models)) {
+        window[key] = models
+          .filter((model) => typeof model === 'string')
+          .slice(0, MAX_WINDOW_MODELS)
+          .map(scalarValue);
+      }
+    }
+    out.push(window);
+  }
+  return out;
+}
+
 function sanitizeResetCredits(value: unknown): UsageRecord | null {
   const credits = scalarRecord(value, MAX_ROW_KEYS);
   if (!credits) return null;
@@ -217,7 +240,7 @@ function sanitizeRow(value: unknown): UsageRecord | null {
   // Every field the usage surface reads survives: id/label/group/authenticated
   // stay as scalars, quota windows and reset credits keep their own scalars.
   if (Array.isArray(source.windows)) {
-    row.windows = scalarRecordList(source.windows, MAX_WINDOWS, MAX_WINDOW_KEYS);
+    row.windows = sanitizeWindows(source.windows);
   }
   const resetCredits = sanitizeResetCredits(source.resetCredits);
   if (resetCredits) row.resetCredits = resetCredits;
@@ -666,7 +689,7 @@ export function applyAccountUsageWindows(provider: string, windows: unknown): bo
   const rows = dashboardRows(snapshot.dashboard);
   const index = rows.findIndex((row) => String(row?.id || '') === id);
   if (!id || index < 0) return false;
-  const accountWindows = scalarRecordList(windows, MAX_WINDOWS, MAX_WINDOW_KEYS);
+  const accountWindows = sanitizeWindows(windows);
   const dashboard: UsageRecord = {
     ...snapshot.dashboard,
     rows: rows.map((row, position) =>

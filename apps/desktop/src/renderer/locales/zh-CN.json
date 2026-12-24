@@ -374,6 +374,7 @@
   "{{percent}} an hour": "每小时 {{percent}}",
   "{{percent}}% changed pixels": "{{percent}}% 像素已更改",
   "{{percent}}% context used": "已使用 {{percent}}% 上下文",
+  "{{percent}}% used": "已使用 {{percent}}%",
   "{{points}} pts over pace": "快于均速 {{points}} 点",
   "{{points}} pts under pace": "慢于均速 {{points}} 点",
   "{{project}} {{number}}": "{{project}} {{number}} 个",

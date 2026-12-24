@@ -313,6 +313,12 @@ function pinWindowName(label: string): string {
   return label;
 }
 
+/** A limit's shown name in words: its period's, then the models it meters (`weekly FABLE`). */
+export function usageWindowWords(label: string): string {
+  const [period, ...models] = label.split(' ');
+  return [pinWindowName(period), ...models].join(' ');
+}
+
 function pinWindowUsage(window: UsagePinWindow): string {
   return `${pinWindowName(window.label)} ${displayUsagePercent(window.percent)}%`;
 }

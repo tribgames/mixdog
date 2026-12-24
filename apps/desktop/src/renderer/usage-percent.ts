@@ -18,3 +18,9 @@ export function displayUsagePercent(value: unknown): number | null {
   if (parsed === null) return null;
   return roundUsagePercent(Math.max(0, Math.min(100, parsed)));
 }
+
+/** A share as a meter writes it; '—' while it is not known. */
+export function usageShareText(percent: number | null): string {
+  const shown = displayUsagePercent(percent);
+  return shown === null ? '—' : `${shown}%`;
+}
