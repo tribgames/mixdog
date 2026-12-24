@@ -75,6 +75,12 @@ pub struct Unread {
     pub count: usize,
 }
 
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.kind.describe(self.count))
+    }
+}
+
 /// How much was read. Characters are the visible ones, without blanks and hyphens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -108,7 +114,7 @@ impl Reading {
         if self.unread.is_empty() {
             return text;
         }
-        let kinds: Vec<String> = self.unread.iter().map(|unread| unread.kind.describe(unread.count)).collect();
+        let kinds: Vec<String> = self.unread.iter().map(ToString::to_string).collect();
         format!("{text}\n\n--- not in this text ---\n{}", kinds.join("; "))
     }
 }

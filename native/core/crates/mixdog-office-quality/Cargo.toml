@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 serde_json = { workspace = true }
+mixdog-hwp = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-office-base = { workspace = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }

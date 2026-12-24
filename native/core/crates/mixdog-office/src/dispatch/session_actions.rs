@@ -13,6 +13,7 @@ use crate::actions::{Host, Machine};
 use crate::author::AuthorHost;
 use crate::batch::{BatchHost, apply_batch};
 use crate::describe::{DescribeRequest, describe_office_capabilities};
+use crate::hwp;
 use crate::inspect::{get_office_element, issues, query_office_document, text_arg, validate};
 use crate::render::RenderEngine;
 use crate::session::SessionHandle;
@@ -87,6 +88,9 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
         cwd: &str,
         signal: Option<&CancellationToken>,
     ) -> Result<Value, TransactionError> {
+        if action == "render" && lock(handle).format == "hwp" {
+            return Err(hwp::NO_PAGES.into());
+        }
         // Write receipt: every other verb may write the session's document (an edit, save, rollback, autoFix, or a render that
         // numbers its contents).
         if !READ_ACTIONS.contains(&action) {

@@ -3,5 +3,7 @@
 mod distribution;
 mod edit;
 mod fixture;
+mod names;
+mod order;
 mod read;
 mod refuse;

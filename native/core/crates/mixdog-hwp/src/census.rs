@@ -2,7 +2,6 @@
 //! past the caps, and how much text and how many equations its own records hold. The count is taken from the file, not
 //! from the engine's model, so a section the engine gave up on shows as a shortfall.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::io::Read;
@@ -18,8 +17,10 @@ use mixdog_ooxml_text::hangul::hangul_format;
 use quick_xml::events::Event;
 use rhwp::parser::crypto::CryptoError;
 use rhwp::parser::crypto::decrypt_viewtext_section_limited;
+use rhwp::parser::hwpx::content::parse_content_hpf;
 
 use crate::error::HwpError;
+use crate::flow::Change;
 
 /// Paragraphs, cells, objects and styles together. The engine keeps up to a few kilobytes for each, and one takes as
 /// little as a dozen bytes of a part, so the inflated size alone does not bound its memory.
@@ -43,6 +44,11 @@ pub struct Census {
 impl Census {
     fn new(format: HangulFormat) -> Self {
         Self { format, characters: 0, equations: 0, tracked_changes: false, distribution: false }
+    }
+
+    /// What the file will hold with an edit made.
+    pub fn change(&mut self, change: Change) {
+        self.characters = (self.characters + change.added).saturating_sub(change.removed);
     }
 }
 
@@ -165,53 +171,90 @@ fn hwp_census(bytes: &[u8], budget: &mut Budget) -> Result<Census, HwpError> {
     }
     let compressed = flags & FLAG_COMPRESSED != 0;
     let mut census = Census { distribution: flags & FLAG_DISTRIBUTION != 0, ..Census::new(HangulFormat::Hwp) };
-    let mut sections: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    // Every stream the engine inflates on opening. Embedded files stay compressed until a save asks for them.
-    let streams: Vec<_> =
-        file.walk().filter(|entry| entry.is_stream() && !entry.path().starts_with("/BinData")).map(|entry| entry.path().to_path_buf()).collect();
-    for path in streams {
-        let name = path.to_string_lossy().replace('\\', "/");
-        let mut stream = file.open_stream(&path).map_err(damaged)?;
-        let section = name.strip_prefix("/BodyText/").or_else(|| name.strip_prefix("/ViewText/"));
-        // The other body of a distribution document only tells an older program that it cannot show the text.
-        if census.distribution && name.starts_with("/BodyText/") {
-            continue;
+    // The container finds a stream whatever the case of its name, so everything is asked for by the names the engine asks
+    // for and never found by reading the directory.
+    let mut left = BTreeSet::new();
+    let mut stored_bytes = 0u64;
+    for entry in file.walk().filter(cfb::Entry::is_stream) {
+        stored_bytes = stored_bytes.saturating_add(entry.len());
+        let name = entry.path().to_string_lossy().replace('\\', "/").to_uppercase();
+        if name.starts_with("/BODYTEXT/") || name.starts_with("/VIEWTEXT/") || name.starts_with("/SECTION") {
+            left.insert(name);
         }
-        let stored = if section.is_some() || name == "/DocInfo" || name.starts_with("/Scripts/") {
-            let mut stored = Vec::new();
-            stream.read_to_end(&mut stored).map_err(damaged)?;
-            Some(if census.distribution && section.is_some() { decrypted(&stored)? } else { stored })
-        } else {
-            None
-        };
-        let data = match stored {
-            Some(stored) if compressed => budget.decompress(&stored, &name)?,
-            Some(stored) => budget.inflate(stored.as_slice(), &name)?,
-            None => budget.inflate(stream, &name)?,
-        };
-        if name == "/DocInfo" {
-            for record in Records(&data) {
-                budget.object()?;
-                census.tracked_changes |= matches!(record.tag, TAG_TRACK_CHANGE);
+    }
+    // Every stream has sectors of its own, and the engine keeps a copy of each.
+    if stored_bytes > bytes.len() as u64 {
+        return Err(damaged("its streams overlap"));
+    }
+    for record in Records(&budget.stream(&mut file, "/DocInfo", compressed)?) {
+        budget.object()?;
+        census.tracked_changes |= record.tag == TAG_TRACK_CHANGE;
+    }
+    let mut section = 0;
+    loop {
+        let names = ["/BodyText/Section", "/ViewText/Section", "/Section"].map(|name| format!("{name}{section}"));
+        let mut known = false;
+        // A section written more than one way is one text; the fullest form is what a reader owes.
+        let mut fullest = (0, 0);
+        for name in names {
+            if !file.is_stream(&name) {
+                continue;
             }
-        } else if let Some(section) = section {
-            if name.starts_with("/ViewText/") && Records(&data).next().is_none_or(|first| first.tag != TAG_PARA_HEADER) {
+            known = true;
+            left.remove(&name.to_uppercase());
+            let view = name.starts_with("/ViewText/");
+            // The other body of a distribution document only tells an older program that it cannot show the text.
+            if census.distribution && !view {
+                continue;
+            }
+            let data = if census.distribution {
+                let stored = decrypted(&stored(&mut file, &name)?)?;
+                if compressed { budget.decompress(&stored, &name)? } else { budget.inflate(stored.as_slice(), &name)? }
+            } else {
+                budget.stream(&mut file, &name, compressed)?
+            };
+            if view && Records(&data).next().is_none_or(|first| first.tag != TAG_PARA_HEADER) {
                 if census.distribution {
                     return Err(unreadable("its text does not decrypt to paragraphs"));
                 }
                 continue;
             }
-            // A section written both ways is one text; the fuller form is what a reader owes.
             let (characters, equations) = section_records(&data, budget)?;
-            let known = sections.entry(section.to_owned()).or_default();
-            *known = (known.0.max(characters), known.1.max(equations));
+            fullest = (fullest.0.max(characters), fullest.1.max(equations));
         }
+        if !known {
+            break;
+        }
+        if census.distribution && !file.is_stream(format!("/ViewText/Section{section}")) {
+            return Err(unreadable("it holds no text for distribution"));
+        }
+        census.characters += fullest.0;
+        census.equations += fullest.1;
+        section += 1;
     }
-    if census.distribution && sections.is_empty() {
+    if census.distribution && section == 0 {
         return Err(unreadable("it holds no text for distribution"));
     }
-    (census.characters, census.equations) = sections.values().fold((0, 0), |sum, section| (sum.0 + section.0, sum.1 + section.1));
+    if let Some(name) = left.first() {
+        return Err(damaged(format!("{name} follows no other section")));
+    }
     Ok(census)
+}
+
+type CompoundFile<'a> = cfb::CompoundFile<Cursor<&'a [u8]>>;
+
+/// A stream as the container holds it, which is no more than the file.
+fn stored(file: &mut CompoundFile<'_>, name: &str) -> Result<Vec<u8>, HwpError> {
+    let mut data = Vec::new();
+    file.open_stream(name).and_then(|mut stream| stream.read_to_end(&mut data)).map_err(damaged)?;
+    Ok(data)
+}
+
+impl Budget {
+    fn stream(&mut self, file: &mut CompoundFile<'_>, name: &str, compressed: bool) -> Result<Vec<u8>, HwpError> {
+        let stored = stored(file, name)?;
+        if compressed { self.decompress(&stored, name) } else { self.inflate(stored.as_slice(), name) }
+    }
 }
 
 fn unreadable(detail: impl ToString) -> HwpError {
@@ -313,30 +356,49 @@ fn para_text_characters(data: &[u8]) -> usize {
 fn hwpx_census(bytes: &[u8], budget: &mut Budget) -> Result<Census, HwpError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(damaged)?;
     let mut census = Census::new(HangulFormat::Hwpx);
-    let mut encrypted = false;
-    let mut sections = Vec::new();
+    let part = |zip: &mut Package<'_>, budget: &mut Budget, name: &str| -> Result<Option<Vec<u8>>, HwpError> {
+        let Some(at) = part_index(zip, name) else { return Ok(None) };
+        budget.inflate(zip.by_index(at).map_err(damaged)?, name).map(Some)
+    };
+    let manifest = part(&mut zip, budget, "META-INF/manifest.xml")?.unwrap_or_default();
+    let contents = part(&mut zip, budget, "Contents/content.hpf")?.ok_or_else(|| damaged("it has no list of its parts"))?;
+    let contents = String::from_utf8_lossy(&contents);
+    census.distribution = xml_attribute_is(&contents, "distribution", "1");
+    if contains(&manifest, b"encryption-data") {
+        return Err(if census.distribution { unreadable("the key of an encrypted .hwpx is not published") } else { HwpError::PasswordProtected });
+    }
+    // The engine reads the parts this list names, wherever in the package they are.
+    let listed = parse_content_hpf(&contents).map_err(damaged)?;
+    let mut text_parts = BTreeSet::new();
+    for name in &listed.section_files {
+        text_parts.insert(part_index(&zip, name).ok_or_else(|| damaged(format!("its section {name} is missing")))?);
+    }
+    let pages = listed.master_page_items.iter().map(|item| &item.href).chain(listed.section_master_page_files.iter().flatten());
+    text_parts.extend(pages.filter_map(|name| part_index(&zip, name)));
     for at in 0..zip.len() {
         let file = zip.by_index(at).map_err(damaged)?;
         let name = file.name().map_err(damaged)?.into_owned();
+        if matches!(name.as_str(), "META-INF/manifest.xml" | "Contents/content.hpf") {
+            continue;
+        }
+        let text = text_parts.contains(&at) || (name.starts_with("Contents/") && name.ends_with(".xml"));
         // Embedded files stay compressed until a save asks for them.
-        if name.starts_with("BinData/") || name.contains("/BinData/") {
+        if !text && (name.starts_with("BinData/") || name.contains("/BinData/")) {
             continue;
         }
         let data = budget.inflate(file, &name)?;
-        match name.as_str() {
-            "META-INF/manifest.xml" => encrypted = contains(&data, b"encryption-data"),
-            "Contents/content.hpf" => census.distribution = xml_attribute_is(&data, b"distribution", "1"),
-            _ if name.starts_with("Contents/") && name.ends_with(".xml") => sections.push(data),
-            _ => {}
+        if text {
+            count_xml(&String::from_utf8_lossy(&data), budget, &mut census)?;
         }
     }
-    if encrypted {
-        return Err(if census.distribution { unreadable("the key of an encrypted .hwpx is not published") } else { HwpError::PasswordProtected });
-    }
-    for xml in sections {
-        count_xml(&xml, budget, &mut census)?;
-    }
     Ok(census)
+}
+
+type Package<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+
+/// The part the engine opens under `name`: by the stored name, else by the name as it reads.
+fn part_index(zip: &Package<'_>, name: &str) -> Option<usize> {
+    zip.index_for_name(name).or_else(|| zip.file_names().position(|known| known.is_ok_and(|known| known == name)))
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -344,12 +406,12 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Whether the root element carries `name="value"`.
-fn xml_attribute_is(xml: &[u8], name: &[u8], value: &str) -> bool {
-    let mut reader = quick_xml::Reader::from_reader(xml);
+fn xml_attribute_is(xml: &str, name: &str, value: &str) -> bool {
+    let mut reader = quick_xml::Reader::from_str(xml);
     loop {
         match reader.read_event() {
             Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                return tag.attributes().flatten().any(|a| a.key.local_name().as_ref().as_bytes() == name && *a.value == *value);
+                return tag.attributes().flatten().any(|a| a.key.local_name().as_ref() == name && *a.value == *value);
             }
             Ok(Event::Eof) | Err(_) => return false,
             Ok(_) => {}
@@ -394,8 +456,8 @@ const OBJECT_ELEMENTS: [&str; 32] = [
 ];
 
 /// A section part's text is the character data directly inside its `t` elements.
-fn count_xml(xml: &[u8], budget: &mut Budget, census: &mut Census) -> Result<(), HwpError> {
-    let mut reader = quick_xml::Reader::from_reader(xml);
+fn count_xml(xml: &str, budget: &mut Budget, census: &mut Census) -> Result<(), HwpError> {
+    let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
     let mut inside_text = 0usize;
     loop {
@@ -429,7 +491,7 @@ fn count_xml(xml: &[u8], budget: &mut Budget, census: &mut Census) -> Result<(),
             Ok(Event::Text(text)) if inside_text > 0 => census.characters += counted(&text.xml_content(quick_xml::XmlVersion::Implicit1_0)),
             // An entity stands for one character of text.
             Ok(Event::GeneralRef(_)) if inside_text > 0 => census.characters += 1,
-            Ok(Event::CData(text)) if inside_text > 0 => census.characters += counted(&String::from_utf8_lossy(text.as_ref().as_bytes())),
+            Ok(Event::CData(text)) if inside_text > 0 => census.characters += counted(text.as_ref()),
             Ok(Event::Eof) | Err(_) => return Ok(()),
             Ok(_) => {}
         }
@@ -482,7 +544,7 @@ mod tests {
         let xml =
             r#"<hs:sec><hp:p><hp:run><hp:t>가 나<hp:tab/>&amp;다</hp:t><hp:equation><hp:script>a over b</hp:script></hp:equation></hp:run></hp:p></hs:sec>"#;
         let mut census = Census::new(HangulFormat::Hwpx);
-        count_xml(xml.as_bytes(), &mut Budget::new(&Limits::default()), &mut census).unwrap();
+        count_xml(xml, &mut Budget::new(&Limits::default()), &mut census).unwrap();
         assert_eq!((census.characters, census.equations), (4, 1));
     }
 
@@ -490,7 +552,7 @@ mod tests {
     fn more_objects_than_the_cap_are_refused() {
         let xml = format!("<s>{}</s>", "<p/>".repeat(MAX_OBJECTS + 1));
         let mut census = Census::new(HangulFormat::Hwpx);
-        let refused = count_xml(xml.as_bytes(), &mut Budget::new(&Limits::default()), &mut census);
+        let refused = count_xml(&xml, &mut Budget::new(&Limits::default()), &mut census);
         assert!(matches!(refused, Err(HwpError::TooComplex { .. })));
     }
 }

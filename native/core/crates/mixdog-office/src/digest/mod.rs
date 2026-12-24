@@ -11,13 +11,14 @@
 
 pub mod common;
 pub mod docx;
+pub mod hwp;
 pub mod pdf;
 pub mod pptx;
 pub mod tabular;
 pub mod xlsx;
 
 use mixdog_js::{json_number, json_stringify, math, to_number, to_number_of, value_to_string};
-use mixdog_office_base::formats::is_tabular_format;
+use mixdog_office_base::formats::{is_tabular_format, is_unpaged_format};
 use mixdog_office_base::values::truthy;
 use serde_json::Value;
 
@@ -31,7 +32,7 @@ pub const FACTS_SAMPLE_DISCLOSURE: &str = "The brief declares facts: sample \u{2
 pub struct ResultSession {
     /// The document path (`session.target`); empty when the session has none.
     pub target: String,
-    /// The document format (`docx`, `xlsx`, `pptx`, `pdf`, `csv`, `tsv`); empty when unknown.
+    /// The document format (`docx`, `xlsx`, `pptx`, `pdf`, `csv`, `tsv`, `hwp`); empty when unknown.
     pub format: String,
     /// The file extension the session opened (`docm`, `xltx`...); empty when unknown.
     pub file_kind: String,
@@ -465,6 +466,7 @@ pub fn office_document_digest(document: &Value) -> Value {
             "xlsx" => xlsx::xlsx_document_digest(document),
             "docx" => docx::docx_document_digest(document),
             "pdf" => pdf::pdf_document_digest(document),
+            "hwp" => hwp::hwp_document_digest(document),
             other if is_tabular_format(other) => tabular::tabular_document_digest(document),
             _ => document.clone(),
         },
@@ -585,9 +587,9 @@ pub fn finalize_office_result(value: Value, options: FinalizeOptions<'_>) -> Val
             remove(&mut value, "backgroundIsolation");
         }
     }
-    // A delimited file has no styles, pages or composition: the design a session carries by default describes nothing in it,
-    // and its review is structural: the verdict, what remains, and that the structural read covered it.
-    if session.as_deref().is_some_and(|session| is_tabular_format(&session.format)) {
+    // A delimited file or a Hangul document has no pages or composition here: the design a session carries by default describes
+    // nothing in it, and its review is structural: the verdict, what remains, and that the structural read covered it.
+    if session.as_deref().is_some_and(|session| is_unpaged_format(&session.format)) {
         remove(&mut value, "design");
         // `design: undefined` serialises as absent.
         with_object(&mut value, "batch", |batch| {

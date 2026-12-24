@@ -15,6 +15,7 @@ mod edit;
 mod engine;
 mod equation;
 mod error;
+mod flow;
 mod read;
 
 use mixdog_ooxml_text::ExtractOptions;
@@ -23,6 +24,9 @@ pub use mixdog_ooxml_text::hangul::HangulFormat;
 
 pub use crate::edit::CellInfo;
 pub use crate::edit::FieldInfo;
+pub use crate::edit::FieldKind;
+pub use crate::edit::FormInfo;
+pub use crate::edit::FormKind;
 pub use crate::edit::HwpEditor;
 pub use crate::edit::Replaced;
 pub use crate::edit::Saved;

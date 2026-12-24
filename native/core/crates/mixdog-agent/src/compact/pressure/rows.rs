@@ -250,17 +250,11 @@ enum FileKind {
 fn inline_file_kind(mime_type: &str, data: &str, filename: &str) -> FileKind {
     const TEXTUAL: [&str; 6] =
         ["application/json", "application/xml", "application/yaml", "application/toml", "application/x-ndjson", "application/x-www-form-urlencoded"];
-    const OFFICE: [&str; 10] = [
+    const OFFICE: [&str; 4] = [
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "application/vnd.ms-excel.sheet.macroenabled.12",
-        "application/x-hwp",
-        "application/haansofthwp",
-        "application/vnd.hancom.hwp",
-        "application/hwp+zip",
-        "application/haansofthwpx",
-        "application/vnd.hancom.hwpx",
     ];
     const GENERIC: [&str; 3] = ["application/zip", "application/x-zip-compressed", "application/octet-stream"];
     let mime = mixdog_js::js_trim(mime_type.split(';').next().unwrap_or_default()).to_lowercase();
@@ -270,9 +264,7 @@ fn inline_file_kind(mime_type: &str, data: &str, filename: &str) -> FileKind {
         return FileKind::Pdf;
     }
     let name = mixdog_js::js_trim(filename).to_lowercase();
-    if OFFICE.contains(&mime.as_str())
-        || (GENERIC.contains(&mime.as_str()) && [".docx", ".pptx", ".xlsx", ".xlsm", ".hwp", ".hwpx"].iter().any(|e| name.ends_with(e)))
-    {
+    if OFFICE.contains(&mime.as_str()) || (GENERIC.contains(&mime.as_str()) && [".docx", ".pptx", ".xlsx", ".xlsm"].iter().any(|e| name.ends_with(e))) {
         return FileKind::Office;
     }
     if mime.starts_with("text/")

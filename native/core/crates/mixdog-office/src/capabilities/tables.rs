@@ -17,6 +17,7 @@ const BACKEND_OFFICE: &str = "microsoft-office-com";
 const BACKEND_OOXML: &str = "mixdog-ooxml";
 const BACKEND_TABULAR: &str = "mixdog-tabular";
 const BACKEND_PDF: &str = "mixdog-pdf";
+const BACKEND_HWP: &str = "mixdog-hwp";
 
 /// The operations a format takes, split by who can run them: both backends, Microsoft Office only, the portable OOXML
 /// engine only.
@@ -130,6 +131,9 @@ fn operation_backends(format: &str, catalog: &FormatCatalog, operation: &str) ->
     }
     if format == "csv" || format == "tsv" {
         return vec![BACKEND_TABULAR];
+    }
+    if format == "hwp" {
+        return vec![BACKEND_HWP];
     }
     let has = |names: &[String]| names.iter().any(|name| name == operation);
     let common = has(&catalog.operations.common);
@@ -293,7 +297,8 @@ mod tests {
     #[test]
     fn registry_covers_every_catalogue_operation() {
         let tables = capabilities();
-        assert_eq!(tables.formats().collect::<Vec<_>>(), ["docx", "xlsx", "pptx", "pdf", "csv", "tsv"]);
+        assert_eq!(tables.formats().collect::<Vec<_>>(), ["docx", "xlsx", "pptx", "pdf", "csv", "tsv", "hwp"]);
+        assert_eq!(tables.operations_for_backend("hwp", Some("mixdog-hwp")), ["replace_text", "set_field", "set_table_cell"]);
         assert!(tables.operations("docx").contains(&"append_text"));
         assert_eq!(tables.supported_backends("docx", "append_text").len(), 2);
         assert_eq!(tables.supported_backends("pdf", "add_text"), ["mixdog-pdf"]);

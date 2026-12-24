@@ -111,6 +111,13 @@ pub fn field(id: u32, name: &str, prompt: &str, shown: &str) -> String {
     )
 }
 
+/// A paragraph with a ticked check box and a combo box.
+pub fn controls() -> String {
+    p(&format!(
+        r#"<hp:checkBtn caption="동의함" value="CHECKED" name="동의" enabled="1">{PLACE}</hp:checkBtn><hp:comboBox name="구분" selectedValue="개인" enabled="1">{PLACE}</hp:comboBox>"#
+    ))
+}
+
 /// The parts of a package, to change before it is built.
 pub struct Package {
     pub parts: Vec<(String, Vec<u8>)>,

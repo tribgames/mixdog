@@ -6637,11 +6637,13 @@ dependencies = [
 name = "mixdog-office"
 version = "0.0.0"
 dependencies = [
+ "cfb",
  "indexmap",
  "libc",
  "mixdog-core-api",
  "mixdog-fonts",
  "mixdog-fsio",
+ "mixdog-hwp",
  "mixdog-image-egress",
  "mixdog-imaging",
  "mixdog-js",
@@ -6663,6 +6665,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -6815,6 +6818,7 @@ dependencies = [
  "base64 0.22.1",
  "mixdog-core-api",
  "mixdog-fsio",
+ "mixdog-hwp",
  "mixdog-image-egress",
  "mixdog-imaging",
  "mixdog-js",

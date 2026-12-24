@@ -7,6 +7,7 @@ use std::path::Path;
 
 use mixdog_fsio::WriteProof;
 use mixdog_js::to_number_of;
+use mixdog_office_base::formats::is_unpaged_format;
 use mixdog_office_base::values::truthy;
 use mixdog_office_pdf::adapter::{SnapshotOptions, snapshot_pdf};
 use mixdog_office_quality::forced_breaks::{BreakPreview, BreakSession, forced_break_pages};
@@ -22,9 +23,9 @@ use crate::actions::{Host, Machine};
 use crate::batch::{BatchHost, apply_batch};
 use crate::inspect::issues;
 use crate::render::{RenderEngine, recalculate_for_review};
+use crate::session::SessionHandle;
 use crate::session::open::SessionCloser;
 use crate::session::registry::lock;
-use crate::session::{Backend, SessionHandle};
 use crate::transactions::{TransactionError, persist_office_transaction};
 
 /// The page numbers a review reads as blank (`blank_page` at `/page[n]`).
@@ -218,7 +219,7 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             fixed = Some(apply_batch(self.batch, handle, &json!({ "operations": fixes, "audit": false })).await?);
         }
         let after = if fixes.is_empty() { before.clone() } else { issues(self.inspect(), handle, args).await? };
-        let structural = backend == Backend::MixdogTabular;
+        let structural = is_unpaged_format(&format);
         // The measure pass of the authoring loop: fit, bounds, contrast, and the fact sheet are read from the document, not from
         // pixels, so `render: false` skips the preview and the loop costs a few seconds instead of a render each turn. What only
         // the rendered page can show is left to the pass that follows.

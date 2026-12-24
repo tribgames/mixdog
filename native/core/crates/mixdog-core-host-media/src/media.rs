@@ -106,6 +106,10 @@ pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_b
 
 const OFFICE_CACHE_CAP: usize = 256;
 
+fn intake_bound() -> Scope<'static> {
+    Scope::new().within(Duration::from_millis(PDF_INTAKE_TIMEOUT_MS))
+}
+
 /// Remembers `value` under `key`, forgetting everything first once the memo is over its cap.
 fn capped_insert<V>(map: &mut HashMap<String, V>, key: String, value: V) {
     if map.len() > OFFICE_CACHE_CAP {
@@ -396,13 +400,19 @@ impl MediaLowering {
         Ok(())
     }
 
-    async fn office(&self, file: &FileInfo) -> Result<Option<String>, Box<ProviderError>> {
+    /// `budget` is one bound for the pass's documents, as for its PDFs ([`Self::pdf`]). A document not read by it, or one
+    /// that ends the worker reading it, is remembered as one that cannot be read: the next attempt would meet the same.
+    async fn office(&self, file: &FileInfo, budget: &mut Option<Scope<'static>>) -> Result<Option<String>, Box<ProviderError>> {
         let key = file_key(file);
         if let Some(hit) = self.memo().office.get(&key) {
             return Ok(hit.clone());
         }
-        let text =
-            self.docs.office_text(&self.thread, &file.filename, &file.data).await.map_err(|e| failure(format!("office text extraction failed: {e:?}")))?;
+        let scope = *budget.get_or_insert_with(intake_bound);
+        let text = match scope.run(self.docs.office_text(&self.thread, &file.filename, &file.data)).await {
+            Scoped::Done(Err(ExtError::HostExited { .. } | ExtError::UnknownWorker)) => None,
+            Scoped::Done(extracted) => extracted.map_err(|e| failure(format!("office text extraction failed: {e:?}")))?,
+            _ => None,
+        };
         capped_insert(&mut self.memo().office, key, text.clone());
         Ok(text)
     }
@@ -419,7 +429,7 @@ impl MediaLowering {
         if let Some(hit) = self.memo().pdf.get(&file.key) {
             return Ok(hit.clone());
         }
-        let scope = *budget.get_or_insert_with(|| Scope::new().within(Duration::from_millis(PDF_INTAKE_TIMEOUT_MS)));
+        let scope = *budget.get_or_insert_with(intake_bound);
         let text = match scope.run(self.docs.pdf_text(&self.thread, &file.data)).await {
             Scoped::Done(extracted) => extracted.map_err(|e| failure(format!("pdf text extraction failed: {e:?}")))?,
             _ => PDF_UNREADABLE_TEXT.to_owned(),
@@ -467,6 +477,7 @@ impl MediaLowering {
 
     /// Reads and extracts every file part of `messages` into the memo.
     async fn warm(&self, messages: &[Message]) -> Result<(), Box<ProviderError>> {
+        let mut budget = None;
         for message in messages {
             let Content::Parts(parts) = &message.content else { continue };
             for part in parts {
@@ -482,7 +493,7 @@ impl MediaLowering {
                 if let Lookup::Info(file) = self.lookup(part)
                     && inline_file_kind(&file.mime, &file.data, &file.filename) == FileKind::Office
                 {
-                    self.office(&file).await?;
+                    self.office(&file, &mut budget).await?;
                 }
             }
         }
@@ -1207,6 +1218,51 @@ mod tests {
         let docs = LegacyDocs::answering(Err(ExtError::Failed { code: "failed".into(), message: message.into() }));
         let part = lowered(&legacy_lowering(docs, "t", false), reference("old", "application/msword", Some("old.doc"))).await;
         assert_eq!(part, ContentPart::Text(format!("--- old.doc ---\n{message}"), None));
+    }
+
+    /// A host whose document reader dies or never answers, and how often it was asked.
+    struct LostDocs {
+        dies: bool,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait]
+    impl DocumentText for LostDocs {
+        async fn office_text(&self, _: &ThreadId, _: &str, _: &str) -> Result<Option<String>, ExtError> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.dies {
+                return Err(ExtError::HostExited { exit: mixdog_core_api::domain::ext::ExtExit::Code(1) });
+            }
+            std::future::pending().await
+        }
+        async fn pdf_text(&self, _: &ThreadId, _: &str) -> Result<String, ExtError> {
+            unreachable!("no PDF")
+        }
+        async fn pdf_counts(&self, _: &ThreadId, _: &str) -> Result<PdfIntake, ExtError> {
+            unreachable!("no PDF")
+        }
+    }
+
+    /// The turn goes on with the words an unreadable document gets, and a retry neither waits nor kills a worker again.
+    #[tokio::test(start_paused = true)]
+    async fn a_document_that_hangs_or_kills_its_reader_does_not_end_the_turn() {
+        for dies in [true, false] {
+            let docs = Arc::new(LostDocs { dies, asked: std::sync::atomic::AtomicUsize::new(0) });
+            let l = legacy_lowering(docs.clone(), "t", true);
+            let started = tokio::time::Instant::now();
+            let file = |name| reference("plain", "application/x-hwp", Some(name));
+            let messages = vec![Message::new(Role::User, Content::Parts(vec![file("a.hwp"), file("b.hwp")]))];
+            for _ in 0..2 {
+                let prepared = l.prepare_pdf_text(messages.clone()).await.unwrap();
+                let Content::Parts(parts) = &prepared[0].content else { panic!("parts") };
+                for (part, name) in parts.iter().zip(["a.hwp", "b.hwp"]) {
+                    let ContentPart::Text(text, _) = part else { panic!("text") };
+                    assert!(text.starts_with(&format!("[file not sent inline: {name} (")), "{text}");
+                }
+            }
+            assert_eq!(docs.asked.load(std::sync::atomic::Ordering::SeqCst), if dies { 2 } else { 1 }, "no file twice, and none past the bound");
+            // One bound for both files, not one each.
+            assert_eq!(started.elapsed(), Duration::from_millis(if dies { 0 } else { PDF_INTAKE_TIMEOUT_MS }));
+        }
     }
 
     /// With no engine the model is told what is missing and how to go on.

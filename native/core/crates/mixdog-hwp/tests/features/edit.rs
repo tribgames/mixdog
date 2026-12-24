@@ -1,3 +1,5 @@
+use mixdog_hwp::FieldKind;
+use mixdog_hwp::FormKind;
 use mixdog_hwp::HangulFormat;
 use mixdog_hwp::HwpEditor;
 use mixdog_hwp::HwpError;
@@ -42,6 +44,23 @@ fn fields_and_cells_are_listed_with_addresses_and_values() {
             ]
         );
     }
+}
+
+#[test]
+fn a_field_says_what_it_is_made_of_and_the_form_controls_are_listed() {
+    let editor = HwpEditor::open(&hwpx(&form())).unwrap();
+    let kinds: Vec<_> = editor.fields().unwrap().into_iter().map(|field| field.kind).collect();
+    assert_eq!(kinds, [FieldKind::ClickHere, FieldKind::Cell, FieldKind::ClickHere]);
+    assert_eq!(editor.forms().unwrap(), []);
+    let editor = HwpEditor::open(&hwpx(&controls())).unwrap();
+    let listed: Vec<_> = editor.forms().unwrap().into_iter().map(|form| (form.name, form.kind, form.label, form.checked, form.value)).collect();
+    assert_eq!(
+        listed,
+        [
+            ("동의".to_owned(), FormKind::CheckBox, "동의함".to_owned(), true, String::new()),
+            ("구분".to_owned(), FormKind::ComboBox, String::new(), false, "개인".to_owned()),
+        ]
+    );
 }
 
 #[test]
