@@ -20,6 +20,7 @@ export function PaneDockFileSurface({
   renderFileProblems,
   onActivateFile,
   onCloseFileTab,
+  onCloseFileTabs,
   onKeepFile,
   onCloseFile,
   onClose,
@@ -45,6 +46,7 @@ export function PaneDockFileSurface({
   renderFileProblems?(file: PaneSideDockFile): ReactNode;
   onActivateFile?(fileKey: string): void;
   onCloseFileTab?(fileKey: string): void;
+  onCloseFileTabs?(fileKeys: readonly string[], show?: string): void;
   onKeepFile?(fileKey: string): void;
   onCloseFile?(): void;
   onClose(): void;
@@ -93,6 +95,7 @@ export function PaneDockFileSurface({
         isDirty={(fileKey) => fileChromes[fileKey]?.dirty === true}
         onSelect={(fileKey) => onActivateFile?.(fileKey)}
         onCloseTab={(fileKey) => (onCloseFileTab ? onCloseFileTab(fileKey) : (onCloseFile ?? onClose)())}
+        onCloseTabs={(fileKeys, show) => onCloseFileTabs?.(fileKeys, show)}
         onKeep={(fileKey) => onKeepFile?.(fileKey)}
         onClose={onCloseFile ?? onClose}
         onOpenInMain={

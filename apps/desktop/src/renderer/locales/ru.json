@@ -2957,7 +2957,6 @@
   "file state could not be verified": "не удалось проверить состояние файлов",
   "file state unknown": "состояние файлов неизвестно",
   "File state unknown": "Состояние файлов неизвестно",
-  "File tab": "Вкладка файла",
   "File uploads to {{site}}": "Загрузка файлов на {{site}}",
   "File was deleted or renamed on disk.": "Файл был удалён или переименован на диске.",
   "files": "файлы",

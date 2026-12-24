@@ -44,6 +44,7 @@ export interface SideFileGuardDeps {
   ): void;
   /** Closes one file tab (the active one without a key). */
   dockCloseFile(leafId: string, fileKey?: string): void;
+  dockActivateFile(leafId: string, fileKey: string): void;
   openMainTab: OpenFileTab;
   /** Link preview setting; ON when absent. */
   linkPreview?(): boolean;
@@ -81,24 +82,41 @@ export function createSideFileGuard(deps: SideFileGuardDeps) {
   /** The file tabs of the tab a pane shows (not another tab's). */
   const frontTabs = (leafId: string) => deps.sideFiles().filter((entry) => entry.leafId === leafId && !entry.held);
 
-  /** Closes every tab of the pane's dock, one confirmation per dirty tab. */
-  const closeSideFile = (leafId: string, then?: () => void) => {
-    const held = frontTabs(leafId).map((entry) => entry.file);
+  /** Closes `tabs` in turn, one confirmation per dirty tab; a cancelled one keeps it and those after it. `show` is
+   *  activated as the active tab closes. */
+  const closeInTurn = (
+    leafId: string,
+    tabs: ReturnType<typeof frontTabs>,
+    { show, then }: { show?: string; then?: () => void }
+  ) => {
     const closeFrom = (index: number) => {
-      const file = held[index];
-      if (!file) {
+      const entry = tabs[index];
+      if (!entry) {
         then?.();
         return;
       }
-      whenSideFileSettled(file, () => {
-        deps.dockCloseFile(leafId, sideFileKey(file));
+      whenSideFileSettled(entry.file, () => {
+        if (show && entry.active) deps.dockActivateFile(leafId, show);
+        deps.dockCloseFile(leafId, sideFileKey(entry.file));
         closeFrom(index + 1);
       });
     };
-    if (held.length === 0) {
-      deps.dockCloseFile(leafId);
-      then?.();
-    } else closeFrom(0);
+    closeFrom(0);
+  };
+
+  /** Closes several of the pane's file tabs, not all; `show` takes the active one's place when it is among them. */
+  const closeSideFileTabs = (leafId: string, fileKeys: readonly string[], show?: string) =>
+    closeInTurn(
+      leafId,
+      frontTabs(leafId).filter((entry) => fileKeys.includes(sideFileKey(entry.file))),
+      { show }
+    );
+
+  /** Closes every tab of the pane's dock, one confirmation per dirty tab. */
+  const closeSideFile = (leafId: string, then?: () => void) => {
+    const tabs = frontTabs(leafId);
+    if (tabs.length === 0) deps.dockCloseFile(leafId);
+    closeInTurn(leafId, tabs, { then });
   };
 
   /** A file open from anywhere (explorer, quick open, search, links): with a
@@ -204,5 +222,5 @@ export function createSideFileGuard(deps: SideFileGuardDeps) {
     deps.dockOpenFile(leafId, project, rel, undefined, accessToken, undefined, { preview: false, sidePreview: true });
   };
 
-  return { closeSideFile, closeSideFileTab, openFileTab, openFileInSideDock, openPreviewToSide };
+  return { closeSideFile, closeSideFileTab, closeSideFileTabs, openFileTab, openFileInSideDock, openPreviewToSide };
 }

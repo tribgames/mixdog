@@ -57,6 +57,7 @@ export function bindAppFrameSideFileGuard({
     confirm: confirmSideFileExit,
     dockOpenFile: paneSideDocks.openFile,
     dockCloseFile: paneSideDocks.closeFile,
+    dockActivateFile: paneSideDocks.activateFile,
     openMainTab: openFileTabRaw,
     linkPreview: getLinkPreview,
     singleTabLeaf,

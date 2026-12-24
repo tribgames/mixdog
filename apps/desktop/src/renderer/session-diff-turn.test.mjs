@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { openTabMenu, pickTabMenu } from './test-support/tab-menu.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import {
   pendingSessionDiffFileRequest,
@@ -168,6 +169,29 @@ test('a card file shows that file of the turn, read alone; View changes then sho
   assert.deepEqual(view.paths(), [PLAN, NOTES]);
   assert.equal(view.document.querySelectorAll('.session-diff-section .inline-diff').length, 2);
   assert.deepEqual(view.patchReads().at(-1), { checkpointId: 'cp', patch: true });
+});
+
+test('a turn’s file tab menu closes several tabs at once and shows the right-clicked one', async (t) => {
+  const paths = [PLAN, NOTES, 'src/c.ts', 'src/d.ts'];
+  const view = await mountTurnPane(t, { files: paths.map((path) => turnFile(path)) });
+  for (const path of paths) await view.open(path);
+  const tabs = () =>
+    [...view.document.querySelectorAll('[data-session-diff-tab]')].map((tab) => [
+      tab.dataset.sessionDiffTab,
+      tab.classList.contains('is-active'),
+    ]);
+  await openTabMenu(view.tab(NOTES));
+  await pickTabMenu('Close to the Right');
+  await view.settle();
+  assert.deepEqual(tabs(), [
+    [PLAN, false],
+    [NOTES, true],
+  ]);
+  await openTabMenu(view.tab(PLAN));
+  await pickTabMenu('Close Others');
+  await view.settle();
+  assert.deepEqual(tabs(), [[PLAN, true]]);
+  assert.deepEqual(view.paths(), [PLAN]);
 });
 
 test('Back from a turn file opened in a closed Changes pane lands on the source’s list', async (t) => {

@@ -340,6 +340,8 @@ type PaneSideDockProps = {
   onCloseFile?(): void;
   /** A file tab's own close (confirming that tab's unsaved edits). */
   onCloseFileTab?(fileKey: string): void;
+  /** Closes several file tabs, not all, confirming each one's unsaved edits; `show` takes the active one's place. */
+  onCloseFileTabs?(fileKeys: readonly string[], show?: string): void;
   onActivateFile?(fileKey: string): void;
   /** "Keep open": the preview tab becomes a normal tab. */
   onKeepFile?(fileKey: string): void;
@@ -480,6 +482,7 @@ function renderPaneDockSurfaces(
     | 'onClose'
     | 'onCloseFile'
     | 'onCloseFileTab'
+    | 'onCloseFileTabs'
     | 'onActivateFile'
     | 'onKeepFile'
     | 'onCloseFolder'
@@ -515,6 +518,7 @@ function renderPaneDockSurfaces(
     onClose,
     onCloseFile,
     onCloseFileTab,
+    onCloseFileTabs,
     onActivateFile,
     onKeepFile,
     onCloseFolder,
@@ -557,6 +561,7 @@ function renderPaneDockSurfaces(
         renderFileProblems={renderFileProblems}
         onActivateFile={onActivateFile}
         onCloseFileTab={onCloseFileTab}
+        onCloseFileTabs={onCloseFileTabs}
         onKeepFile={onKeepFile}
         onCloseFile={onCloseFile}
         onClose={onClose}
