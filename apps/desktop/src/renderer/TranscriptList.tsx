@@ -1323,10 +1323,15 @@ export function TranscriptList({
   // Compute initial / updated contiguous mounted window (pure calculation).
   const computeNextWindow = useCallback(
     (anchorIndex = -1, useHysteresis = false, prevWin: FlowWindow | null = windowRef.current): FlowWindow => {
-      // Put away, it keeps the rows of its view, until a change of rows lets them go: a conversation that runs on unseen
-      // draws nothing.
-      if (!shownRef.current && windowRef.current.start >= 0 && prevRowsRef.current === rowsRef.current) {
-        return putAwayFlowWindow(windowRef.current, visibleRangeRef.current, activeIndexesRef.current);
+      // Put away at rest, it keeps the rows of its view until a change of rows lets them go. One with a turn running
+      // keeps its live rows alone: the others change before it is shown again.
+      if (
+        !shownRef.current &&
+        windowRef.current.start >= 0 &&
+        prevRowsRef.current === rowsRef.current &&
+        activeIndexesRef.current.length === 0
+      ) {
+        return putAwayFlowWindow(windowRef.current, visibleRangeRef.current);
       }
       const element = viewport.current;
       const vh = lastHeightRef.current || element?.clientHeight || 0;
