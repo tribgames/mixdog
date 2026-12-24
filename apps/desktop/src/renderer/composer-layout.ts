@@ -1,0 +1,557 @@
+/** What shows around the composer and where: the model the composer and its settings page share. */
+import { getComposerStyle } from './composer-style-preference';
+
+/** The rows of a zone share its room and its order of hiding. */
+export const ZONES = {
+  island: ['island-start', 'island-mid', 'island-end'],
+  composer: ['composer-left', 'composer-right'],
+  below: ['below-left', 'below-right'],
+} as const;
+export type Zone = keyof typeof ZONES;
+export type Place = (typeof ZONES)[Zone][number];
+export const PLACES: readonly Place[] = [...ZONES.island, ...ZONES.composer, ...ZONES.below];
+
+/** Every element but the `usage:<subscription key>` ones, which follow the connected providers. */
+export const ELEMENTS = [
+  'goal',
+  'agents',
+  'shells',
+  'outputs',
+  'time',
+  'others',
+  'project',
+  'route',
+  'model',
+  'branch',
+  'files',
+  'git',
+  'pull',
+  'usage',
+  'context',
+  'tokens',
+  'speed',
+  'cache',
+  'cost',
+  'open:terminal',
+  'open:browser',
+  'open:files',
+  'open:visualize',
+] as const;
+export type ElementId = (typeof ELEMENTS)[number] | `usage:${string}`;
+export type SeparatorKind = 'line' | 'dot';
+/** Numbered, so that each of several is told apart: `line:1`, `dot:2`. */
+export type SeparatorId = `${SeparatorKind}:${number}`;
+/** Ids that stand together, in order. One this version does not know is kept and never drawn. */
+export type Capsule = string[];
+/** Only the island has several capsules in a place; elsewhere there is one at most. */
+export type Places = Record<Place, Capsule[]>;
+
+export type UsageName = 'letters' | 'words';
+export type UsageGraph = 'bar' | 'thick' | 'blocks' | 'dots' | 'steps' | 'column' | 'ring' | 'pie' | 'half';
+export type UsageAmount = 'used' | 'left';
+export type UsageReset = 'words' | 'letters' | 'mark' | 'mark-letters' | 'clock';
+export type ContextTokens = 'used' | 'of';
+export type UsagePart = 'logo' | 'name' | 'graph' | 'amount' | 'reset';
+export type ContextPart = 'graph' | 'amount' | 'tokens';
+
+export interface UsageFace {
+  /** Every limit the Usage page shows, only the one used the most, or the keys of those picked, in the provider's
+   *  order. */
+  limits: 'all' | 'most' | string[];
+  logo: boolean;
+  name: UsageName | null;
+  graph: UsageGraph | null;
+  amount: UsageAmount | null;
+  reset: UsageReset | null;
+  order: UsagePart[];
+}
+
+export interface ContextFace {
+  graph: UsageGraph | null;
+  amount: UsageAmount | null;
+  tokens: ContextTokens | null;
+  order: ContextPart[];
+}
+
+export interface ComposerLayout {
+  places: Places;
+  /** The user's own orders, read through `hidingOrder`; a zone without one follows the default. */
+  hiding: Partial<Record<Zone, string[]>>;
+  /** By subscription key, read through `usageFaceOf`. */
+  usage: Record<string, UsageFace>;
+  context: ContextFace;
+  hideIslandBesidePanel: boolean;
+}
+
+export const USAGE_NAMES: readonly UsageName[] = ['letters', 'words'];
+export const USAGE_GRAPHS: readonly UsageGraph[] = [
+  'bar',
+  'thick',
+  'blocks',
+  'dots',
+  'steps',
+  'column',
+  'ring',
+  'pie',
+  'half',
+];
+export const USAGE_AMOUNTS: readonly UsageAmount[] = ['used', 'left'];
+export const USAGE_RESETS: readonly UsageReset[] = ['words', 'letters', 'mark', 'mark-letters', 'clock'];
+export const CONTEXT_TOKENS: readonly ContextTokens[] = ['used', 'of'];
+
+export const DEFAULT_USAGE_FACE: UsageFace = {
+  limits: 'all',
+  logo: true,
+  name: 'letters',
+  graph: 'bar',
+  amount: 'used',
+  reset: 'words',
+  order: ['logo', 'name', 'graph', 'amount', 'reset'],
+};
+export const DEFAULT_CONTEXT_FACE: ContextFace = {
+  graph: 'ring',
+  amount: null,
+  tokens: null,
+  order: ['graph', 'amount', 'tokens'],
+};
+
+const ISLAND: Capsule = ['goal', 'agents', 'shells', 'line:1', 'branch', 'files', 'git'];
+const READOUT: Capsule = ['tokens', 'dot:1', 'speed', 'dot:2', 'cache'];
+const NOTHING: Places = {
+  'island-start': [],
+  'island-mid': [],
+  'island-end': [],
+  'composer-left': [],
+  'composer-right': [],
+  'below-left': [],
+  'below-right': [],
+};
+
+export const PRESETS = {
+  simple: { ...NOTHING, 'island-mid': [ISLAND], 'below-right': [['model', 'context']] },
+  basic: { ...NOTHING, 'island-mid': [ISLAND], 'below-left': [READOUT], 'below-right': [['model', 'context']] },
+  detail: {
+    ...NOTHING,
+    'island-mid': [ISLAND],
+    'below-left': [READOUT],
+    'below-right': [['route', 'line:2', 'model', 'context']],
+  },
+  two: {
+    ...NOTHING,
+    'island-mid': [ISLAND],
+    'composer-left': [['model', 'context']],
+    'below-left': [READOUT],
+    'below-right': [['route']],
+  },
+} satisfies Record<string, Places>;
+export type PresetId = keyof typeof PRESETS;
+export const PRESET_IDS = Object.keys(PRESETS) as PresetId[];
+
+/** First to go first. Each zone's default order is this one, of the elements it holds. */
+const DEFAULT_HIDING = [
+  'open:files',
+  'open:visualize',
+  'open:browser',
+  'open:terminal',
+  'cost',
+  'tokens',
+  'speed',
+  'cache',
+  'time',
+  'project',
+  'pull',
+  'outputs',
+  'git',
+  'branch',
+  'files',
+  'route',
+  'usage:*',
+  'usage',
+  'shells',
+  'agents',
+  'goal',
+  'others',
+  'context',
+  'model',
+];
+
+export function isElement(id: string): id is ElementId {
+  return id.startsWith('usage:') || (ELEMENTS as readonly string[]).includes(id);
+}
+
+export function separatorKind(id: string): SeparatorKind | null {
+  const kind = /^(line|dot):\d+$/.exec(id)?.[1];
+  return kind ? (kind as SeparatorKind) : null;
+}
+
+const isSeparator = (id: string) => separatorKind(id) !== null;
+const partsNothingAtAll = (capsule: Capsule) => capsule.every(isSeparator);
+
+function mapPlaces(change: (place: Place) => Capsule[]): Places {
+  return Object.fromEntries(PLACES.map((place) => [place, change(place)])) as Places;
+}
+
+export function placeOf(layout: ComposerLayout, id: string): Place | null {
+  return PLACES.find((place) => layout.places[place].some((capsule) => capsule.includes(id))) ?? null;
+}
+
+const zoneOf = (place: Place) => (Object.keys(ZONES) as Zone[]).find((zone) => place.startsWith(zone));
+
+/** The next line or dot to offer: one the layout does not hold. */
+export function spareSeparator(layout: ComposerLayout, kind: SeparatorKind): SeparatorId {
+  let number = 1;
+  while (placeOf(layout, `${kind}:${number}`)) number += 1;
+  return `${kind}:${number}`;
+}
+
+/** The separators of a capsule that part nothing among what shows: at an edge, or right after another one. */
+export function idleSeparators(capsule: Capsule, isShown: (id: string) => boolean = () => true): string[] {
+  const shown = capsule.filter((id) => isSeparator(id) || isShown(id));
+  return shown.filter(
+    (id, at) => isSeparator(id) && (!at || isSeparator(shown[at - 1]) || partsNothingAtAll(shown.slice(at + 1)))
+  );
+}
+
+/** What is drawn of a place: the elements that show, the separators between them, no empty capsule. */
+export function drawnCapsules(capsules: Capsule[], isShown: (id: string) => boolean): Capsule[] {
+  return capsules
+    .map((capsule) => {
+      const idle = idleSeparators(capsule, isShown);
+      return capsule.filter((id) => (isSeparator(id) ? !idle.includes(id) : isShown(id)));
+    })
+    .filter((capsule) => capsule.length > 0);
+}
+
+/** The middle dot that travels with an element: the one ahead of it, else the one behind it. */
+function dotOf(capsule: Capsule, id: string): string | null {
+  if (isSeparator(id)) return null;
+  const at = capsule.indexOf(id);
+  return [capsule[at - 1], capsule[at + 1]].find((other) => other && separatorKind(other) === 'dot') ?? null;
+}
+
+/** A place while `id` is held: without it and its dot. The indices of a `DropTarget` count in this. */
+export function capsulesWithout(layout: ComposerLayout, place: Place, id: string): Capsule[] {
+  return layout.places[place]
+    .map((capsule) => {
+      if (!capsule.includes(id)) return capsule;
+      const dot = dotOf(capsule, id);
+      return capsule.filter((other) => other !== id && other !== dot);
+    })
+    .filter((capsule) => !partsNothingAtAll(capsule));
+}
+
+/** Into a capsule at an index, or as a capsule of its own at `beside` among those of the place (outside the island,
+ *  where a place has one capsule, that is its start or its end). */
+export type DropTarget = { place: Place; capsule: number; index: number } | { place: Place; beside: number };
+
+function insert(capsules: Capsule[], target: DropTarget, id: string, dot: string | null): Capsule[] {
+  let [at, index] = 'capsule' in target ? [target.capsule, target.index] : [target.beside, -1];
+  if (index < 0 && capsules.length && zoneOf(target.place) !== 'island') {
+    index = at > 0 ? capsules[0].length : 0;
+    at = 0;
+  }
+  const capsule = capsules[at];
+  if (index < 0 || !capsule) return capsules.toSpliced(at, 0, [id]);
+  let items = [id];
+  if (dot && index > 0 && !isSeparator(capsule[index - 1])) items = [dot, id];
+  else if (dot && index < capsule.length && !isSeparator(capsule[index])) items = [id, dot];
+  return capsules.with(at, capsule.toSpliced(index, 0, ...items));
+}
+
+/** Puts an element or a separator somewhere, from wherever it was; null takes it out. */
+export function moveItem(layout: ComposerLayout, id: string, target: DropTarget | null): ComposerLayout {
+  const from = placeOf(layout, id);
+  const home = from ? (layout.places[from].find((capsule) => capsule.includes(id)) ?? []) : [];
+  const kin = home.filter((other) => other !== id && !isSeparator(other));
+  const places = mapPlaces((place) => capsulesWithout(layout, place, id));
+  if (target) {
+    const sameZone = from !== null && zoneOf(from) === zoneOf(target.place);
+    places[target.place] = insert(places[target.place], target, id, sameZone ? dotOf(home, id) : null);
+  }
+  // What parted it from those it left goes too.
+  const left = (capsule: Capsule) =>
+    !isSeparator(id) && !capsule.includes(id) && capsule.some((other) => kin.includes(other));
+  return {
+    ...layout,
+    places: mapPlaces((place) =>
+      places[place]
+        .map((capsule) => {
+          if (!left(capsule)) return capsule;
+          const idle = idleSeparators(capsule);
+          return capsule.filter((other) => !idle.includes(other));
+        })
+        .filter((capsule) => !partsNothingAtAll(capsule))
+    ),
+  };
+}
+
+/** Starts over from a preset: its places, the default faces and orders of hiding. */
+export function applyPreset(layout: ComposerLayout, preset: PresetId): ComposerLayout {
+  return { ...layout, places: PRESETS[preset], hiding: {}, usage: {}, context: DEFAULT_CONTEXT_FACE };
+}
+
+/** The preset whose places these are, whichever lines and dots stand in them. */
+export function presetOf(layout: ComposerLayout): PresetId | null {
+  const text = (places: Places) =>
+    JSON.stringify(PLACES.map((place) => places[place].map((capsule) => capsule.map((id) => separatorKind(id) ?? id))));
+  const own = text(layout.places);
+  return PRESET_IDS.find((preset) => text(PRESETS[preset]) === own) ?? null;
+}
+
+export function usageFaceOf(layout: ComposerLayout, subscription: string): UsageFace {
+  return layout.usage[subscription] ?? DEFAULT_USAGE_FACE;
+}
+
+const usageShows = (face: UsageFace) => Boolean(face.name || face.graph || face.amount || face.reset);
+const contextShows = (face: ContextFace) => Boolean(face.graph || face.amount || face.tokens);
+
+/** The layout as it was when the change would leave nothing to show. */
+export function editUsageFace(
+  layout: ComposerLayout,
+  subscription: string,
+  change: Partial<UsageFace>
+): ComposerLayout {
+  const face = { ...usageFaceOf(layout, subscription), ...change };
+  if (!face.limits.length) face.limits = DEFAULT_USAGE_FACE.limits;
+  return usageShows(face) ? { ...layout, usage: { ...layout.usage, [subscription]: face } } : layout;
+}
+
+/** The layout as it was when the change would leave nothing to show. */
+export function editContextFace(layout: ComposerLayout, change: Partial<ContextFace>): ComposerLayout {
+  const context = { ...layout.context, ...change };
+  return contextShows(context) ? { ...layout, context } : layout;
+}
+
+const rankOf = (id: string) => DEFAULT_HIDING.indexOf(id.startsWith('usage:') ? 'usage:*' : id);
+const elementsIn = (layout: ComposerLayout, zone: Zone) =>
+  ZONES[zone].flatMap((place) => layout.places[place].flat()).filter(isElement);
+
+/** The user's order with each element it does not name yet right after the one that goes just before it by default. */
+function wholeOrder(layout: ComposerLayout, zone: Zone): string[] {
+  const order = [...(layout.hiding[zone] ?? [])];
+  for (const id of elementsIn(layout, zone)) {
+    if (order.includes(id)) continue;
+    const before = order.filter((other) => isElement(other) && rankOf(other) <= rankOf(id));
+    const last = Math.max(...before.map(rankOf));
+    order.splice(order.findLastIndex((other) => isElement(other) && rankOf(other) === last) + 1, 0, id);
+  }
+  return order;
+}
+
+/** The elements a zone holds, first to hide first. The composer zone holds one exactly when the field has two rows. */
+export function hidingOrder(layout: ComposerLayout, zone: Zone): string[] {
+  const held: string[] = elementsIn(layout, zone);
+  return wholeOrder(layout, zone).filter((id) => held.includes(id));
+}
+
+/** Gives an element another turn: `index` counts in the zone's order without it. */
+export function moveInHiding(layout: ComposerLayout, zone: Zone, id: string, index: number): ComposerLayout {
+  const held = hidingOrder(layout, zone);
+  if (!held.includes(id)) return layout;
+  const next = held.filter((other) => other !== id).toSpliced(index, 0, id);
+  let at = 0;
+  const order = wholeOrder(layout, zone).map((other) => (held.includes(other) ? next[at++] : other));
+  return { ...layout, hiding: { ...layout.hiding, [zone]: order } };
+}
+
+/**
+ * How far a zone is folded, each step on top of those before it: 1 usage without its reset time; 2 without its name
+ * (with several limits: its graph); 3 words as icons and figures; 4 usage without its graph, and with several limits
+ * only the one used the most; 5 without its name. Hiding comes after the last.
+ */
+export type FoldStep = 0 | 1 | 2 | 3 | 4 | 5;
+const FOLD_STEPS: readonly FoldStep[] = [0, 1, 2, 3, 4, 5];
+
+export interface ZoneMeasure {
+  room: number;
+  /** Each element's width at step 0, 1, …; a shorter list stays at its last. One without widths is not drawn. */
+  widths: ReadonlyMap<string, readonly number[]>;
+  spacing: {
+    line: number;
+    dot: number;
+    /** Between two items of a capsule, separators included. */
+    items: number;
+    /** What a capsule adds around its items. */
+    capsule: number;
+    capsules: number;
+    /** Between the places of the zone. */
+    places: number;
+  };
+  /** Elements that must not hide, such as the pickers of a new task. */
+  keep?: readonly string[];
+}
+
+const inRow = (widths: number[], gap: number) =>
+  widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, widths.length - 1);
+
+/** The first step at which a zone fits its room, and past the last one which elements hide; the last that shows
+ *  stays. */
+export function fitZone(
+  layout: ComposerLayout,
+  zone: Zone,
+  { room, widths, spacing, keep = [] }: ZoneMeasure
+): { step: FoldStep; hidden: string[] } {
+  const order = hidingOrder(layout, zone).filter((id) => widths.get(id)?.length);
+  const hidden: string[] = [];
+  const isShown = (id: string) => order.includes(id) && !hidden.includes(id);
+  const fits = (step: FoldStep) => {
+    const widthOf = (id: string) => {
+      const kind = separatorKind(id);
+      return kind
+        ? spacing[kind]
+        : (widths
+            .get(id)
+            ?.slice(0, step + 1)
+            .at(-1) ?? 0);
+    };
+    const places = ZONES[zone]
+      .map((place) => drawnCapsules(layout.places[place], isShown))
+      .filter((capsules) => capsules.length > 0)
+      .map((capsules) =>
+        inRow(
+          capsules.map((capsule) => spacing.capsule + inRow(capsule.map(widthOf), spacing.items)),
+          spacing.capsules
+        )
+      );
+    return inRow(places, spacing.places) <= room;
+  };
+  const step = FOLD_STEPS.find(fits);
+  if (step !== undefined) return { step, hidden };
+  for (const id of order) {
+    if (fits(5) || hidden.length === order.length - 1) break;
+    if (!keep.includes(id)) hidden.push(id);
+  }
+  return { step: 5, hidden };
+}
+
+const LAYOUT_KEY = 'mixdog.desktop.composer-layout.v1';
+const CHANGE_EVENT = 'mixdog:composer-layout-changed';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const stringsOf = (value: unknown): string[] =>
+  Array.isArray(value) ? [...new Set(value.filter((one) => typeof one === 'string' && one !== ''))] : [];
+
+function readPlaces(stored: Record<string, unknown>): Places {
+  const seen = new Set<string>();
+  return mapPlaces((place) => {
+    const listed = stored[place];
+    const capsules = (Array.isArray(listed) ? listed : []).map((capsule) =>
+      stringsOf(capsule).filter((id) => !seen.has(id) && seen.add(id))
+    );
+    return (zoneOf(place) === 'island' ? capsules : [capsules.flat()]).filter((capsule) => !partsNothingAtAll(capsule));
+  });
+}
+
+function readChoice<T extends string>(stored: unknown, choices: readonly T[], otherwise: T | null): T | null {
+  return stored === null ? null : (choices.find((choice) => choice === stored) ?? otherwise);
+}
+
+function readOrder<T extends string>(stored: unknown, parts: T[]): T[] {
+  const known = stringsOf(stored).filter((part): part is T => (parts as string[]).includes(part));
+  return [...new Set([...known, ...parts])];
+}
+
+function readUsageFace(stored: unknown): UsageFace {
+  const plain = DEFAULT_USAGE_FACE;
+  if (!isRecord(stored)) return plain;
+  const picked = stringsOf(stored.limits);
+  const face: UsageFace = {
+    limits: stored.limits === 'most' ? 'most' : picked.length ? picked : plain.limits,
+    logo: typeof stored.logo === 'boolean' ? stored.logo : plain.logo,
+    name: readChoice(stored.name, USAGE_NAMES, plain.name),
+    graph: readChoice(stored.graph, USAGE_GRAPHS, plain.graph),
+    amount: readChoice(stored.amount, USAGE_AMOUNTS, plain.amount),
+    reset: readChoice(stored.reset, USAGE_RESETS, plain.reset),
+    order: readOrder(stored.order, plain.order),
+  };
+  return usageShows(face) ? face : plain;
+}
+
+function readContextFace(stored: unknown): ContextFace {
+  const plain = DEFAULT_CONTEXT_FACE;
+  if (!isRecord(stored)) return plain;
+  const face: ContextFace = {
+    graph: readChoice(stored.graph, USAGE_GRAPHS, plain.graph),
+    amount: readChoice(stored.amount, USAGE_AMOUNTS, plain.amount),
+    tokens: readChoice(stored.tokens, CONTEXT_TOKENS, plain.tokens),
+    order: readOrder(stored.order, plain.order),
+  };
+  return contextShows(face) ? face : plain;
+}
+
+function parseLayout(raw: string | null): ComposerLayout {
+  let stored: unknown = null;
+  try {
+    stored = JSON.parse(raw ?? 'null');
+  } catch {
+    // An unreadable layout is the one the earlier style names.
+  }
+  const value = isRecord(stored) ? stored : {};
+  const preset = PRESET_IDS.find((id) => id === value.preset) ?? getComposerStyle();
+  const hiding: ComposerLayout['hiding'] = {};
+  for (const zone of Object.keys(ZONES) as Zone[]) {
+    const order = isRecord(value.hiding) ? stringsOf(value.hiding[zone]) : [];
+    if (order.length) hiding[zone] = order;
+  }
+  return {
+    places: isRecord(value.places) ? readPlaces(value.places) : PRESETS[preset],
+    hiding,
+    usage: Object.fromEntries(
+      Object.entries(isRecord(value.usage) ? value.usage : {}).map(([key, face]) => [key, readUsageFace(face)])
+    ),
+    context: readContextFace(value.context),
+    hideIslandBesidePanel: value.hideIslandBesidePanel !== false,
+  };
+}
+
+/** An untouched preset is stored by its name, so a later version of it reaches those who use it. */
+function storedForm({ places, ...rest }: ComposerLayout) {
+  const own = JSON.stringify(mapPlaces((place) => places[place]));
+  const preset = PRESET_IDS.find((id) => JSON.stringify(PRESETS[id]) === own);
+  return preset ? { preset, ...rest } : { places, ...rest };
+}
+
+let held: { source: string; layout: ComposerLayout } | null = null;
+/** A layout that could not be stored holds in memory for this window. */
+let unstored: ComposerLayout | null = null;
+
+/** The same object until the layout changes, as `useSyncExternalStore` needs. */
+export function getComposerLayout(): ComposerLayout {
+  if (unstored) return unstored;
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(LAYOUT_KEY);
+  } catch {
+    // Without storage the layout is the one the earlier style names.
+  }
+  const source = `${getComposerStyle()}:${raw}`;
+  if (held?.source !== source) held = { source, layout: parseLayout(raw) };
+  return held.layout;
+}
+
+/** False when the layout holds for this window only. */
+export function setComposerLayout(layout: ComposerLayout): boolean {
+  try {
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(storedForm(layout)));
+    unstored = null;
+  } catch {
+    unstored = layout;
+  }
+  window.dispatchEvent(new window.Event(CHANGE_EVENT));
+  return unstored === null;
+}
+
+export function subscribeComposerLayout(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== LAYOUT_KEY && event.key !== null) return;
+    unstored = null;
+    listener();
+  };
+  window.addEventListener(CHANGE_EVENT, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
