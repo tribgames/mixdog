@@ -4,6 +4,7 @@ import type {
   DesktopTurnTakeoverReceipt,
   DesktopCapabilityReadRequest,
   DesktopCapabilityReadResult,
+  DesktopInheritResult,
   DesktopModelCatalogOptions,
   DesktopModelOption,
   DesktopModelSelection,
@@ -412,11 +413,12 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     inheritSession: async (
       sourceSessionId: string,
       selection?: DesktopModelSelection | null,
-      inherit?: { compact: boolean } | null
-    ): Promise<{ sessionId: string; snapshot: SessionSnapshot | null }> => {
+      inherit?: { compact?: boolean; beforePosition?: string; throughPosition?: string } | null
+    ): Promise<DesktopInheritResult> => {
       const forked = record(await service('inheritSession', [sourceSessionId, selection ?? null, inherit ?? null]));
       const sessionId = String(record(forked.thread).id);
-      return { sessionId, snapshot: await snapshotOf(sessionId) };
+      const restoredPrompt = forked.restoredPrompt as DesktopInheritResult['restoredPrompt'];
+      return { sessionId, snapshot: await snapshotOf(sessionId), ...(restoredPrompt ? { restoredPrompt } : {}) };
     },
     listProviderModels: async (catalog: DesktopModelCatalogOptions = {}): Promise<DesktopModelOption[]> =>
       shared.normalizedProviderModels(await service('listProviderModels', [catalog])),

@@ -55,4 +55,36 @@ enum MixdogKeychain {
         guard let key = privateKey() else { return "" }
         return NativePushCrypto.base64URLEncode(key.publicKey.x963Representation)
     }
+
+    /// The saved PCs' ids, beside the key: the group is the one storage the app and its extension share.
+    private static func hostIdsQuery() -> [String: Any] {
+        var item = query()
+        item[kSecAttrAccount as String] = "saved-pc-ids-v1"
+        return item
+    }
+
+    /// The old list goes first: if the new one cannot be stored there is none, and every push is shown.
+    static func saveHostIds(_ ids: [String]?) {
+        var item = hostIdsQuery()
+        SecItemDelete(item as CFDictionary)
+        guard let ids, let data = try? JSONEncoder().encode(ids) else { return }
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    /// False only for a PC the stored list does not name; a push that names none (an older PC), or
+    /// with no list to read, is shown.
+    static func showsPush(from hostId: String?) -> Bool {
+        guard let hostId, !hostId.isEmpty else { return true }
+        var request = hostIdsQuery()
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let ids = try? JSONDecoder().decode([String].self, from: data)
+        else { return true }
+        return ids.contains(hostId.lowercased())
+    }
 }

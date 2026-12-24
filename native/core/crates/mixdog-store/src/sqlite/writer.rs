@@ -201,6 +201,11 @@ pub(super) enum Command {
         dirty: DirtyMark,
         ack: Option<Ack>,
     },
+    /// The first row of a fork with its edge ([`SqliteStore::create_fork`]). Refused when its base is gone or free to purge.
+    CreateFork {
+        head: Box<CatalogHead>,
+        ack: Ack,
+    },
     /// Refused when the index holds no row of `session` for the log `log_id`: nothing was marked. The mark names
     /// `activation` ([`mark_key`]).
     MarkDirty {
@@ -692,6 +697,21 @@ pub(super) fn apply_small(
     let SmallEnv { archive, read_seq, watch } = *env;
     let SmallOut { acks, refused, edges } = out;
     match cmd {
+        Command::CreateFork { head, ack } => {
+            // A deleted base is still one while another fork holds it.
+            let held = tx
+                .prepare_cached(
+                    "INSERT INTO fork_edges (base, child) SELECT id, ?2 FROM sessions WHERE id = ?1
+                     AND (deleted = 0 OR EXISTS (SELECT 1 FROM fork_edges e WHERE e.base = ?1))",
+                )?
+                .execute([&head.base_session, &Some(head.session.clone())])?;
+            if held == 0 {
+                refused.push((ack, format!("{}: the session it continues is deleted", head.session)));
+            } else {
+                edges.extend(upsert_edge(tx, &head, DirtyMark::Set, current_labels, watch, archive)?.1);
+                acks.push(ack);
+            }
+        }
         Command::MarkDirty { session, log_id, activation, ack } => {
             let marked = tx.prepare_cached("UPDATE sessions SET dirty = 1 WHERE id = ?1 AND log_id = ?2")?.execute([&session, &log_id])?;
             if marked == 0 {

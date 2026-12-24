@@ -73,6 +73,8 @@ export const ACTION_OVERRIDES = Object.freeze({
       intoThreadId: threadId,
       route: object(options).route,
       compact: object(options).compact,
+      beforePosition: object(options).beforePosition,
+      throughPosition: object(options).throughPosition,
     }),
   }),
   goalControl: ([args], { threadId }) => {

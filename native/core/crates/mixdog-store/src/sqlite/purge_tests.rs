@@ -67,6 +67,51 @@ fn the_purge_before_a_rebuild_keeps_the_forks_edge_to_its_deleted_base() {
     assert_eq!((rows_of(&w.conn, "c"), purgeable(&w).as_deref()), (0, Some("b")));
 }
 
+/// A fork's first row holds its base from its own commit on, before a frame of it is projected: a base deleted right after
+/// stays, and one another fork still holds can be continued. One free to purge, or gone, refuses the fork, which leaves
+/// neither row nor edge.
+#[test]
+fn a_forks_first_row_holds_its_base_or_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open_writer(&dir.path().join("store.sqlite"), Some(&runtime_ddl())).unwrap());
+    let mut w = Writer::start(&dir.path().join("store.sqlite")).unwrap();
+    let head = |id: &str, base: Option<&str>| CatalogHead {
+        session: id.into(),
+        log_id: format!("log-{id}"),
+        base_session: base.map(str::to_owned),
+        header: serde_json::Map::new().into(),
+    };
+    let fork = |w: &mut Writer, id: &str, base: &str| {
+        let (ack, mut answer) = oneshot::channel();
+        w.take(Command::CreateFork { head: Box::new(head(id, Some(base))), ack });
+        w.append_answered();
+        answer.try_recv().unwrap()
+    };
+    let delete = |w: &mut Writer, id: &str| {
+        let (ack, mut answer) = oneshot::channel();
+        w.take(Command::Delete { session: id.into(), ack });
+        w.append_answered();
+        answer.try_recv().unwrap().unwrap();
+    };
+    let purgeable = |w: &Writer| w.conn.query_row(PURGEABLE_SQL, [], |r| r.get::<_, String>(0)).optional().unwrap();
+    w.take(Command::Upsert { head: Arc::new(head("b", None)), dirty: DirtyMark::Set, ack: None });
+    w.append_answered();
+
+    fork(&mut w, "c", "b").unwrap();
+    delete(&mut w, "b");
+    assert_eq!(purgeable(&w), None, "the fork reads its base's log");
+    fork(&mut w, "d", "b").unwrap();
+    for id in ["c", "d"] {
+        delete(&mut w, id);
+        while !w.purge_rows(id, false).unwrap() {}
+    }
+    assert_eq!(purgeable(&w).as_deref(), Some("b"));
+    for base in ["b", "gone"] {
+        assert!(fork(&mut w, "e", base).is_err(), "{base}");
+        assert_eq!(rows_of(&w.conn, "e"), 0, "{base}");
+    }
+}
+
 fn purge_size(chunk: usize) {
     for indexed in SIZES[mixdog_rt::testing::chunk_range(SIZES.len(), chunk, 1)].iter().copied() {
         let dir = tempfile::tempdir().unwrap();

@@ -303,6 +303,16 @@ check(
   swiftBridge.includes('decidePolicyFor') && viewController.includes('MixdogNavigationDelegate'),
   'ios navigation guard'
 );
+const swiftService = read('ios/App/NotificationService/NotificationService.swift');
+const swiftForgotten = sliceSection(swiftService, '!MixdogKeychain.showsPush(from: hostId)', 'content.title = title');
+check(
+  swiftBridge.includes('MixdogKeychain.saveHostIds(args?["hostIds"] as? [String])') &&
+    swiftForgotten.includes('content.sound = nil') &&
+    swiftForgotten.includes('content.userInfo = ["mxHostId": hostId]') &&
+    swiftForgotten.includes('return contentHandler(content)') &&
+    /MixdogKeychain\.showsPush\(from: hostId\) \? \[\.banner, \.list, \.sound\] : \[\]/u.test(swiftBridge),
+  'ios shows no text, sound or action of a push from a PC removed from the phone, and nothing with the app open'
+);
 const policyCases = JSON.parse(read('test-vectors/origin-policy.json'));
 check(policyCases.allowed.length > 0 && policyCases.origin.length > 0, 'origin policy cases');
 

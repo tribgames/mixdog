@@ -1135,8 +1135,7 @@ impl LeadSurfaceHost {
             next.shift_remove(key);
         }
         note_presented(&mut next, &composed.sections);
-        let prefix = |header: &Header| (SystemBlocks::from_header(header).node_messages(), header.get("tools").cloned());
-        let moved = prefix(header) != prefix(&next);
+        let moved = request_prefix(header) != request_prefix(&next);
         if !moved {
             match header.get("updatedAt") {
                 Some(at) => next.insert("updatedAt".into(), at.clone()),
@@ -1686,6 +1685,19 @@ impl EmptyToolSurface for LeadSurfaceHost {
         self.refresh_empty_mcp_surface(thread).await.map_err(described)?;
         Ok(true)
     }
+
+    async fn compose_unstored(&self, thread: &ThreadId, header: Header) -> Result<Header, String> {
+        if !header.get("promptIdentity").is_some_and(Value::is_object) {
+            return Ok(header);
+        }
+        let (change, _) = self.empty_surface_change(thread, &header, None).await?;
+        let mut next = header.clone();
+        apply_change(&mut next, change);
+        if request_prefix(&header) != request_prefix(&next) {
+            next.insert("thinkingRebindPending".into(), Value::Bool(true));
+        }
+        Ok(next)
+    }
 }
 
 #[async_trait]
@@ -1931,6 +1943,11 @@ impl LeadSurfaceHost {
 /// The values `change` expects `header` to still hold for its keys: a conditional patch's `expect`.
 fn expected(header: &Header, change: &HeaderChange) -> Map<String, Value> {
     change.set.keys().chain(change.unset.iter()).map(|key| (key.clone(), header.get(key).cloned().unwrap_or(Value::Null))).collect()
+}
+
+/// The system text and tools a session's requests lead with.
+fn request_prefix(header: &Header) -> (Vec<Value>, Option<Value>) {
+    (SystemBlocks::from_header(header).node_messages(), header.get("tools").cloned())
 }
 
 fn apply_change(header: &mut Header, change: HeaderChange) {

@@ -474,6 +474,16 @@ fn left_queue_refusal() -> CoreError {
     coded("session", TURN_STOPPED, "The queued entry left the queue before the turn started.")
 }
 
+/// The header a fork of a thread starts from. It is a conversation of its own: the external agent's session, any pending undo
+/// and the open turn loop stay the source's.
+pub(super) fn fork_header(source: &Header) -> Header {
+    let mut header = source.clone();
+    for key in [super::turn_ops::AGENT_SESSION, super::undo::PENDING_UNDO_KEY, super::undo::RETAINED_UNDO_KEY, super::turn_loop::HEADER_KEY] {
+        header.shift_remove(key);
+    }
+    header
+}
+
 pub(super) fn history_conflict() -> CoreError {
     CoreError::PreconditionFailed {
         precondition: mixdog_core_api::error::Precondition::Revision {

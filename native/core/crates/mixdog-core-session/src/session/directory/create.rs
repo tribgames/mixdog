@@ -64,6 +64,7 @@ impl DirInner {
             let held = mixdog_store::offload_sources::sources(&header);
             mixdog_store::offload_sources::set_sources(&mut header, held);
         }
+        let based = spec.base.is_some();
         let log_id = uuid::Uuid::new_v4().simple().to_string()[..24].to_owned();
         let op = op_ref(spec.op.as_ref(), &spec.method, &spec.params, spec.op_audience)?;
         // Only a control start holds its id before the create.
@@ -78,6 +79,9 @@ impl DirInner {
             control,
             header: Slot::Inline(header.clone()),
         });
+        if based {
+            return self.create_on_base(&id, session).await;
+        }
         let mut state = SessionState::new(self.deps.limits.view_items);
         state.header = Arc::new(header.clone());
         let lineage = self.lineage_of(&id, &header);
@@ -136,6 +140,28 @@ impl DirInner {
             Some(loaded) if Arc::ptr_eq(&loaded, &handle) => Ok(loaded),
             _ => Err(CoreError::ThreadClosing { thread_id: id }),
         }
+    }
+
+    /// A thread that shows rows its own log does not hold: its first record is written before any runtime of it exists, then it is
+    /// opened from the store as every stored thread is.
+    async fn create_on_base(&self, id: &ThreadId, session: Record) -> Result<Arc<SessionHandle>, CoreError> {
+        use super::super::seams::BarrierError;
+        use mixdog_core_base::support::on_lane_wait;
+        let (token, record) = (CancellationToken::new(), Arc::new(session));
+        let (codec, encoding) = (self.deps.codec.clone(), record.clone());
+        let encoded = on_lane_wait(self.deps.lanes.cpu, &token, move |lane| codec.encode(lane, &encoding)).await??;
+        let (store, thread) = (self.deps.store.clone(), id.clone());
+        let first = super::super::seams::CommitRecord { record, encoded };
+        let written = on_lane_wait(self.deps.lanes.durability, &token, move |lane| store.create_log(lane, &thread, &first).map(|(log, _)| log.retire(lane)));
+        let retired = written.await?.map_err(|error| match error {
+            BarrierError::Failed { io_kind, .. } => CoreError::BarrierFailed { scope: "thread".into(), io_kind },
+            BarrierError::Indeterminate { .. } => CoreError::StorageIndeterminate { scope: "thread".into() },
+        })?;
+        if let Err(error) = retired.await {
+            tracing::warn!("session {}: its first writer did not settle: {error}", id.as_str());
+        }
+        self.deps.store.indexed(id).await?;
+        self.open(id, &CallContext::internal("thread/fork")).await
     }
 }
 

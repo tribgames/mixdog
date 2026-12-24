@@ -161,7 +161,7 @@ impl ManualCompaction for Pruning {
         rows: &[Value],
         budget_tokens: u64,
         summarize: bool,
-        copy_to: Option<&str>,
+        copy_to: Option<(&ThreadId, &str)>,
     ) -> Result<Option<Vec<Value>>, CoreError> {
         self.rig.compact_for_heir(source, rows, budget_tokens, summarize, copy_to).await
     }

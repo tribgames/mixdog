@@ -122,20 +122,30 @@ impl<'a> CopyMark<'a> {
 }
 
 fn carry_mark(before: &Map<String, Value>, source_fields: &Map<String, Value>, source: &ThreadId) -> (Map<String, Value>, Vec<&'static str>) {
-    let mut sources: std::collections::BTreeSet<String> = offload_sources::sources(before).into_iter().collect();
-    sources.extend(offload_sources::sources(source_fields));
-    sources.insert(offload_sources::safe_segment(source.as_str()));
     let mut marking = Map::new();
     marking.insert(offload_sources::INHERITING.into(), json!(source.as_str()));
     marking.insert(offload_sources::INHERITING_BOOT.into(), json!(offload_sources::boot()));
-    let mut unset = Vec::new();
-    if offload_sources::holds_set(source_fields) {
-        offload_sources::set_sources(&mut marking, sources.into_iter().collect());
-    } else {
-        marking.insert(offload_sources::SOURCES.into(), json!(sources));
-        unset.push(offload_sources::SOURCES_RULES);
-    }
+    let unset = carry_sources(&mut marking, before, source_fields, source);
     (marking, unset)
+}
+
+/// Sets in `out` the sessions whose sidecars an heir of `source` may name, beside those it named `before`; the keys to unset with it.
+pub(super) fn carry_sources(
+    out: &mut Map<String, Value>,
+    before: &Map<String, Value>,
+    source_fields: &Map<String, Value>,
+    source: &ThreadId,
+) -> Vec<&'static str> {
+    let mut sources: std::collections::BTreeSet<String> = offload_sources::sources(before).into_iter().collect();
+    sources.extend(offload_sources::sources(source_fields));
+    sources.insert(offload_sources::safe_segment(source.as_str()));
+    if offload_sources::holds_set(source_fields) {
+        offload_sources::set_sources(out, sources.into_iter().collect());
+        Vec::new()
+    } else {
+        out.insert(offload_sources::SOURCES.into(), json!(sources));
+        vec![offload_sources::SOURCES_RULES]
+    }
 }
 
 fn system_rows(rows: &[Value]) -> Vec<Value> {
@@ -359,7 +369,8 @@ impl SessionDirectory {
                     // The compactor summarizes the rows the fit was measured on (`fitConversationForHeir(carrySource, ...)`): the
                     // committed turns as bound to the heir's prefix, behind the system blocks the source's requests lead with.
                     let measured: Vec<Value> = system.iter().cloned().chain(carried.iter().cloned()).collect();
-                    let compacted = self.deps().compaction.compact_for_heir(&source.id, &measured, budget, compact, Some(&target.provider)).await;
+                    let copy_to = target.session.as_ref().map(|heir| (heir, target.provider.as_str()));
+                    let compacted = self.deps().compaction.compact_for_heir(&source.id, &measured, budget, compact, copy_to).await;
                     match compacted.ok().flatten().map(inheritable).filter(|rows| super::route_session::has_user_conversation(rows)) {
                         Some(rows) => Some(bind(rows).await),
                         None => None,

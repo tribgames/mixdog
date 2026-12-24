@@ -222,6 +222,8 @@ fn override_of(action: &str, args: &[Value], ctx: &RouteContext<'_>) -> Option<R
                     ("intoThreadId", thread),
                     ("route", options.get("route").cloned()),
                     ("compact", options.get("compact").cloned()),
+                    ("beforePosition", options.get("beforePosition").cloned()),
+                    ("throughPosition", options.get("throughPosition").cloned()),
                 ]),
             )
         }

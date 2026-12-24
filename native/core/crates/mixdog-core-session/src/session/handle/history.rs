@@ -33,7 +33,7 @@ impl SessionHandle {
         rx.await.map_err(|_| self.closing())?
     }
 
-    pub(super) fn history_context(&self) -> super::super::run::ModelContext {
+    pub(in crate::session) fn history_context(&self) -> super::super::run::ModelContext {
         super::super::run::ModelContext {
             store: self.deps.store.clone(),
             sensitive: self.deps.sensitive.clone(),
@@ -47,6 +47,9 @@ impl SessionHandle {
     pub(super) async fn fork(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         let params: ThreadForkParams =
             serde_json::from_value(req.params.clone()).map_err(|_| CoreError::InvalidParams { path: "params".into(), expected: "ThreadForkParams".into() })?;
+        if params.before_position.is_some() || params.through_position.is_some() {
+            return self.fork_at(params).await;
+        }
         let directory = self.directory.upgrade().ok_or_else(|| self.closing())?;
         let heirs = super::super::SessionDirectory::over(directory.clone());
         // The fork copies durable history: what the session holds unwritten (a turn's rows in flight, or what a failed save
@@ -118,6 +121,185 @@ impl SessionHandle {
             heirs.discard(&created.id).await;
         }
         result
+    }
+
+    /// `thread/fork` at a message: a new thread whose history continues this one's stored history, ahead of the prompt at
+    /// `beforePosition` or through the turn of the reply at `throughPosition`. Its one first record names where it branches off
+    /// and holds its prompt and tools, so what its model is told is stored before anyone can list or open it; nothing of this
+    /// thread is copied or written.
+    async fn fork_at(&self, params: ThreadForkParams) -> Result<Reply, CoreError> {
+        use super::super::owner_opens;
+        use super::super::seams::StoredUndoTarget;
+        let refused = |message: &str| mixdog_core_base::support::failed("inheritance", message);
+        let gone = || refused("inheritFrom: that message is no longer in this conversation, so it cannot be forked from");
+        let (position, through) = match (params.before_position, params.through_position) {
+            (Some(position), None) if params.into_thread_id.is_none() && params.route.is_none() && params.compact != Some(true) => (position, false),
+            (None, Some(position)) if params.into_thread_id.is_none() && params.route.is_none() && params.compact != Some(true) => (position, true),
+            _ => return Err(CoreError::InvalidParams { path: "params".into(), expected: "one position, and nothing of the new session beside it".into() }),
+        };
+        // A bot has one chat, and what is asked of it there is held with it: its log and its members' sessions in a room too.
+        let own = mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some()
+            || mixdog_core_base::rooms::ids::is_room_thread_session_id(self.id.as_str());
+        if own || mixdog_store::agent_mode::session_mode_of(&**self.cell.header.load()) == "agent" {
+            return Err(refused("inheritFrom: a bot has one chat, so it cannot be forked from a message"));
+        }
+        let directory = self.directory.upgrade().ok_or_else(|| self.closing())?;
+        // Asked before the write below lands: a turn that ends meanwhile may have stored its end after it.
+        let running = self.cell.run.load_full().map(|run| run.turn.clone());
+        let (tx, rx) = oneshot::channel();
+        self.send_to_actor(Inbox::WritesLanded { tx }).await?;
+        rx.await.map_err(|_| self.closing())?.map_err(|_| super::super::actor::history_conflict())?;
+
+        let (view, source) = (self.cell.view.load_full(), self.cell.header.load_full());
+        self.deps.store.unheld(&self.id).await;
+        let token = mixdog_rt::CancellationToken::new();
+        let (store, thread) = (self.deps.store.clone(), self.id.clone());
+        let (read, prompt) = on_lane_wait(self.deps.lanes.io, &token, move |lane| {
+            // A prompt the fork stops ahead of is one a rewind can name.
+            let prompt = if through { None } else { store.rewind_target(lane, &thread, &position)? };
+            Ok::<_, CoreError>((store.undo_history(lane, &thread, &position)?, prompt))
+        })
+        .await??;
+        let StoredUndoTarget::Found { row, suffix, has_earlier_turn_message, .. } = read.target else { return Err(gone()) };
+        if !through && (prompt.is_none() || has_earlier_turn_message) {
+            return Err(gone());
+        }
+        if read.history_rev != view.lineage {
+            return Err(super::super::actor::history_conflict());
+        }
+        let turn = row.record.turn.as_ref();
+        if through && turn.is_some_and(|turn| running.is_some_and(|running| running.as_str() == turn.as_str())) {
+            return Err(refused("inheritFrom: that reply's turn is still running, so it cannot be forked from yet"));
+        }
+        let kept = match turn {
+            _ if !through => 0,
+            Some(turn) => suffix.iter().rposition(|at| at.record.turn.as_ref() == Some(turn)).map_or(1, |last| last + 1),
+            // Rows of no turn (a copied conversation's) run up to the next prompt.
+            None => {
+                let next =
+                    |at: &super::super::seams::StoredUndoRow| at.record.turn.is_some() || at.record.role.as_ref().is_some_and(|role| role.as_str() == "user");
+                suffix.iter().skip(1).position(next).map_or(suffix.len(), |next| next + 1)
+            }
+        };
+        let (kept, left) = suffix.split_at(kept);
+        let (level, end) = kept.last().map_or((row.level, row.ordinal), |last| (last.level, last.ordinal + 1));
+        if read.lineage.len() - level >= super::super::store::MAX_LINEAGE {
+            return Err(refused("inheritFrom: this session is a fork of too many forks to be forked from a message"));
+        }
+        let session = read.lineage[level].0.clone();
+        let log_id = if level == 0 {
+            self.log_id.to_string()
+        } else {
+            let (store, session) = (self.deps.store.clone(), session.clone());
+            on_lane_wait(self.deps.lanes.io, &token, move |lane| store.read_log_id(lane, &session)).await??
+        };
+        let inherited = read.lineage.get(level + 1).and_then(|(_, end)| *end);
+        let malformed = |_| CoreError::Internal { incident_id: "fork-base".into() };
+        let base = mixdog_store::schema::record::Base {
+            session: mixdog_store::schema::bounded::Text::try_from(session.as_str()).map_err(malformed)?,
+            log_id: mixdog_store::schema::bounded::Text::try_from(log_id.as_str()).map_err(malformed)?,
+            end_ordinal_exclusive: end,
+            cut: inherited.map(|end| read.base_cut.map_or(end, |cut| cut.min(end))),
+        };
+
+        // Handed back as a rewind hands it back, for the fork's composer.
+        let restored = match &prompt {
+            Some(prompt) => {
+                let revision = HistoryRevision { log_id: self.log_id.to_string(), end, revision: read.history_rev };
+                let preview = RewindPreview { revision, item: prompt.target.iid.clone().into(), text: prompt.target.text.clone() };
+                let mut restored = self.rewind_restore(&preview, true).await?.unwrap_or_else(|| json!({}));
+                restored["text"] = json!(prompt.target.text);
+                Some(restored)
+            }
+            None => None,
+        };
+
+        let mut header = super::super::actor::fork_header(&source);
+        heir_place(&directory.deps, &mut header).await?;
+        root_heir_identity(&mut header);
+        // The sub-agents the source ran, and its own row as a worker, are the source's.
+        for key in [mixdog_store::archived_agent::HEADER_KEY, "worker"] {
+            header.shift_remove(key);
+        }
+        // It is a task of its own, whichever client its source is from.
+        if !header.get("desktopSession").is_some_and(Value::is_object) {
+            header.insert("desktopSession".into(), json!({ "classification": "task", "projectPath": null }));
+        }
+        let mut header = self.fresh_copy_header(header);
+        let before = header.clone();
+        for key in super::super::inheritance::carry_sources(&mut header, &before, &source, &self.id) {
+            header.shift_remove(key);
+        }
+        // Forked ahead of the first prompt it is a new conversation, which that prompt names.
+        if prompt.as_ref().is_none_or(|prompt| prompt.previous.is_some())
+            && let Some(title) = source.get("title")
+        {
+            header.insert("title".into(), title.clone());
+        }
+        // What the turns left out made goes with them, as after a rewind; a card written after them of a launch the fork keeps
+        // is shown again.
+        let cut = |turn: Option<&str>| turn.is_some_and(|turn| left.iter().any(|at| at.record.turn.as_ref().is_some_and(|gone| gone.as_str() == turn)));
+        if let Some(change) = super::super::skill_grants::after_rewind(&header, &cut) {
+            mixdog_store::header_patch::apply(&mut header, &change);
+        }
+        let mut cards = serde_json::Map::new();
+        let mut unshown = Vec::new();
+        for (key, entry) in owner_opens::entries(&source).filter(|(_, entry)| !cut(entry.owner_turn())) {
+            let row = owner_opens::row_id(key, entry.generation);
+            if left.iter().any(|at| at.record.iid.as_str() == row) {
+                unshown.push((key.to_owned(), entry.row.clone()));
+            } else {
+                cards.insert(key.to_owned(), source[owner_opens::VISUAL_OPENS_KEY][key].clone());
+            }
+        }
+        if !cards.is_empty() {
+            header.insert(owner_opens::VISUAL_OPENS_KEY.into(), Value::Object(cards));
+        }
+
+        let heir = directory.mint_session_id();
+        let header =
+            directory.deps.empty_surface.compose_unstored(&heir, header).await.map_err(|message| mixdog_core_base::support::failed("session", message))?;
+        let heirs = super::super::SessionDirectory::over(directory.clone());
+        self.deps.sensitive.carry(&self.id, &heir);
+        let made = directory
+            .create(CreateSpec {
+                id: Some(heir.clone()),
+                header,
+                base: Some(base),
+                op: None,
+                op_audience: None,
+                method: Method("thread/fork/create"),
+                params: Value::Null,
+                seed: None,
+                settings: None,
+                starting: None,
+            })
+            .await;
+        let created = match made {
+            Ok(created) => created,
+            Err(error) => {
+                // Even a failed create can leave files after an uncertain storage result.
+                heirs.discard(&heir).await;
+                return Err(error);
+            }
+        };
+        for (key, row) in unshown {
+            if let Err(error) = heirs.record_owner_open(&heir, key, row).await {
+                tracing::warn!("fork {}: a card of its source is not shown: {error}", heir.as_str());
+            }
+        }
+        let held = created.cell.header.load();
+        let mut reply = json!({
+            "thread": *created.cell.view.load_full().summary,
+            "messages": created.history_context().len().await?,
+            "compacted": false,
+            "provider": held.get("provider").cloned().unwrap_or(Value::Null),
+            "model": held.get("model").cloned().unwrap_or(Value::Null),
+        });
+        if let Some(restored) = restored {
+            reply["restoredPrompt"] = restored;
+        }
+        Ok(Reply::Value(reply))
     }
 
     pub(super) fn fresh_copy_header(&self, mut header: mixdog_store::schema::record::Header) -> mixdog_store::schema::record::Header {

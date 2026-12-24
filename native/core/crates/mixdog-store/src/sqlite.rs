@@ -644,6 +644,14 @@ impl SqliteStore {
         self.ask_of(&session, |ack| Command::Upsert { head: Arc::new(head), dirty, ack: Some(ack) }).await
     }
 
+    /// The first row of a fork, dirty, with its edge to its base in the same transaction: from its commit on the base's files
+    /// stay while the fork does. An error, and nothing written, when the base is gone or free to purge
+    /// ([`purge_deleted`](Self::purge_deleted)).
+    pub async fn create_fork(&self, head: CatalogHead) -> Result<(), DbError> {
+        let session = head.session.clone();
+        self.ask_of(&session, |ack| Command::CreateFork { head: Box::new(head), ack }).await
+    }
+
     /// RL §9.2 rule 1: committed before the activation's first append. An error when the index holds no row of `session`
     /// for the log `log_id`: nothing is marked, and nothing may be appended.
     /// The mark names `activation` ([`new_activation`]), in the same transaction: only the retirement of that activation

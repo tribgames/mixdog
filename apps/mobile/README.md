@@ -51,6 +51,9 @@ in the WebView; every other link opens in the system browser (no wildcard
 - The pairing screen reports the saved origins (`setAllowedOrigins`, accepted
   from the bundled screen only); each platform persists them. The saved PCs' ids
   go along (`hostIds`): Android shows no push from a PC that is not among them.
+  iOS shows none with the app open; otherwise a silent "Mixdog" / 🔔 in the
+  notification list, without the text or the actions, because dropping an alert
+  there takes an entitlement Apple grants. The PC itself is not told and keeps sending.
 - Android: `MixdogNativeHost` is an AndroidX `WebMessageListener` registered with
   those origins as rules and re-checks main frame + origin on every message;
   `MixdogWebViewClient` guards top-level navigation.

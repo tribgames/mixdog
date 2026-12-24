@@ -2,7 +2,7 @@ import UserNotifications
 
 /// Rewrites the generic fallback alert APNs delivers (`mutable-content: 1`)
 /// with the decrypted title/body from the `mx` payload. Failure leaves the
-/// generic alert untouched.
+/// generic alert untouched; so does a PC removed from this phone, silenced.
 final class NotificationService: UNNotificationServiceExtension {
     private var handler: ((UNNotificationContent) -> Void)?
     private var best: UNMutableNotificationContent?
@@ -22,6 +22,14 @@ final class NotificationService: UNNotificationServiceExtension {
            let body = message["body"] as? String,
            let sessionId = message["sessionId"] as? String
         {
+            if let hostId = message["hostId"] as? String, !MixdogKeychain.showsPush(from: hostId) {
+                // iOS lets no extension drop an alert without an entitlement Apple grants: the
+                // relay's generic one stays, silent and in the notification list alone.
+                content.sound = nil
+                content.interruptionLevel = .passive
+                content.userInfo = ["mxHostId": hostId]
+                return contentHandler(content)
+            }
             content.title = title
             content.body = body
             content.threadIdentifier = sessionId

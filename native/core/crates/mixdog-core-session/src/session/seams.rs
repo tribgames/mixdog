@@ -611,7 +611,7 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// unknown or deleted one.
     fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;
 
-    /// The `log_id` of a session `read_header` found.
+    /// The `log_id` of a session `read_header` found, or of a base, deleted or not.
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError>;
 
     /// J2.
@@ -1190,6 +1190,12 @@ pub trait NewThreadPlace: Send + Sync + 'static {
 #[async_trait::async_trait]
 pub trait EmptyToolSurface: Send + Sync + 'static {
     async fn refresh_empty(&self, thread: &ThreadId) -> Result<bool, String>;
+
+    /// The same for a thread not stored yet, whose first record keeps the answer: `header` with its prompt and tools composed. It
+    /// starts with a conversation, whose thinking is owed a rebind when they are not what `header` came with.
+    async fn compose_unstored(&self, _thread: &ThreadId, header: mixdog_store::schema::record::Header) -> Result<mixdog_store::schema::record::Header, String> {
+        Ok(header)
+    }
 }
 
 /// What a room member's thread tells the room it sits in. Each call carries the room id and comes
