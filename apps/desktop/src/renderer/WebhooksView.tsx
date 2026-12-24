@@ -39,7 +39,7 @@ import { SidebarPanelAction } from './session-sidebar-sections';
 import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
 import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
-import { useSidebarReferences } from './sidebar-reference-cache';
+import { AUTOMATION_FILES_BY_REFERENCE, useSidebarReferences } from './sidebar-reference-cache';
 import { copyTextToClipboard } from './text-format';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { CompactSwitch } from './settings/capability-controls';
@@ -643,7 +643,7 @@ export function WebhooksPane({
   });
   const saveWebhook = async (entry: RecordValue) => {
     const submitted = editor;
-    const result = await run('saveWebhook', [entry], {
+    const result = await run('saveWebhook', [entry, AUTOMATION_FILES_BY_REFERENCE], {
       showErrorInline: () => submitted !== null && shownEditor.current === submitted,
     });
     if (result === undefined) return;

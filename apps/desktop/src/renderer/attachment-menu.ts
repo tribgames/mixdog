@@ -40,6 +40,8 @@ export interface AttachmentMenuActions {
   openLightbox?(dataUrl: string, name: string): Promise<void>;
   /** The OS app: only for a type the app cannot preview (desktop only). */
   openFile?(dataUrl: string, name: string): Promise<void>;
+  /** The chip is in a dialog, which covers the editor panes: `openFile` takes the types the app previews too. */
+  opensOutside?: boolean;
   /** Save puts the bytes on this device (native save / share sheet) and is
    *  labelled Download / Share. */
   deviceSave?: boolean;
@@ -49,8 +51,10 @@ export interface AttachmentMenuActions {
   reportError?(error: unknown): void;
 }
 
-/** Menu source of a pending composer attachment. */
-export function composerAttachmentSource(attachment: ComposerAttachment): AttachmentMenuSource {
+/** Menu source of a pending composer or automation attachment. */
+export function composerAttachmentSource(
+  attachment: Pick<ComposerAttachment, 'kind' | 'name' | 'data' | 'mimeType' | 'source'>
+): AttachmentMenuSource {
   const { kind, name, data, mimeType } = attachment;
   if (kind === 'image') return { kind, name, dataUrl: `data:${mimeType};base64,${data}` };
   if (kind === 'text') {
@@ -98,7 +102,7 @@ export function attachmentMenuItems(
   // goes to the OS (desktop) or is downloaded (paired device, whose save item
   // is the Download / Share one).
   const openIn = (url: string, previewable: boolean, fileName = name) => {
-    if (previewable) {
+    if (previewable && !actions.opensOutside) {
       add('open', t('Open'), actions.openInApp && (() => actions.openInApp!(url, fileName)), fail);
     } else {
       add(

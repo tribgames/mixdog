@@ -734,7 +734,7 @@ export type ChannelGetChannelSettingsParams = { threadId?: ThreadId, options?: J
 /**
  * Params of `channel/getChannelSetup`.
  */
-export type ChannelGetChannelSetupParams = { threadId?: ThreadId, };
+export type ChannelGetChannelSetupParams = { threadId?: ThreadId, options?: JsonValue, };
 
 /**
  * Params of `channel/getChannelWorkerStatus`.
@@ -759,12 +759,12 @@ export type ChannelRunWebhookNowParams = { opId: OpId, threadId?: ThreadId, name
 /**
  * Params of `channel/saveSchedule`.
  */
-export type ChannelSaveScheduleParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, };
+export type ChannelSaveScheduleParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, options?: JsonValue, };
 
 /**
  * Params of `channel/saveWebhook`.
  */
-export type ChannelSaveWebhookParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, };
+export type ChannelSaveWebhookParams = { opId: OpId, threadId?: ThreadId, entry: JsonValue, options?: JsonValue, };
 
 /**
  * Params of `channel/setScheduleEnabled`.

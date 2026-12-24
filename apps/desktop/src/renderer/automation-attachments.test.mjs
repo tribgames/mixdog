@@ -104,3 +104,19 @@ test('automation intake rejects empty and fake PDF files and keeps old pdf-kind 
     { kind: 'office', name: 'n.xlsx', mimeType: 'x', data: 'UEs=' },
   ]);
 });
+
+test('files held by reference keep it and their size, and count toward the limits', async () => {
+  const reference = (as) => ({ $blobRef: `sha256:${'ab'.repeat(32)}`, as });
+  const clip = { kind: 'video', name: 'a.mp4', mimeType: 'video/mp4', size: 21_000_000, data: reference('base64') };
+  const note = { kind: 'text', name: 'b.txt', mimeType: 'text/plain', size: 600_000, data: reference('text') };
+  assert.deepEqual(attachmentsFromRecords([clip, note]), [clip, note]);
+  assert.deepEqual(attachmentsFromRecords([{ ...clip, data: { $blobRef: 'x' } }]), []);
+  assert.deepEqual(await readAutomationFiles([new File(['ID3'], 'memo.mp3')], [clip]), {
+    attachments: [clip],
+    error: 'Attached images, PDFs, Office files, audio and video are too large together. Keep the total under 20 MB.',
+  });
+  assert.deepEqual(await readAutomationFiles([new File(['more'], 'c.txt')], [note]), {
+    attachments: [note],
+    error: 'Text attachments are too large together (200 KB max).',
+  });
+});

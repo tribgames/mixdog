@@ -12,6 +12,7 @@ use mixdog_core_api::ids::{Method, OpId};
 use mixdog_core_api::{CoreError, CoreRequest, DomainService, Reply};
 use mixdog_protocol::{DomainErrorDetail, ScheduleCronInvalidReason};
 use mixdog_rt::testing::tokens;
+use mixdog_store::blobs::BlobStore;
 use mixdog_store::state::CoreState;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -26,6 +27,7 @@ use super::ports::{
 use super::running::RunningWork;
 use super::runtime::ChannelRuntime;
 use super::service::ChannelService;
+use super::stored_files::StoredFiles;
 use super::tools::{ACTIVATE_TOOL, ChannelLifecycle, ToolDispatch};
 use crate::bots::tests::{FakeHost, sched};
 use crate::bots::{HomeScheduleRunner, HomeWebhookDispatch, OwnerProblem, RoutineKind, RoutineRuntime, StoreRoutineRecords, TurnSettle};
@@ -668,7 +670,8 @@ pub(super) fn service(e: &Env) -> ChannelService {
     let tools = ToolDispatch::new(e.runtime.clone(), e.work.clone(), Box::new(|| false));
     let calls = CallDispatch::new(Arc::new(BridgeCalls::new(tools)), e.work.clone());
     calls.hear_bridge(&e.runtime);
-    ChannelService::new(e.admin.clone(), calls)
+    let files = StoredFiles::new(BlobStore::new(e._dir.path()), &tokens());
+    ChannelService::new(e.admin.clone(), calls, files)
 }
 
 pub(super) async fn ask(service: &ChannelService, method: &'static str, params: Value) -> Result<Value, CoreError> {

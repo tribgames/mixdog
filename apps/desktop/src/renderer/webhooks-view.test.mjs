@@ -171,6 +171,20 @@ test("a model-only webhook from before opens as Mixy's and saves with no model",
   assert.deepEqual([moved.owner, Object.hasOwn(moved, 'model')], ['github-watcher', false]);
 });
 
+test('a file the PC keeps goes back in a webhook save by its reference', async (t) => {
+  const data = { $blobRef: `sha256:${'ab'.repeat(32)}`, as: 'base64' };
+  const file = { kind: 'pdf', name: 'spec.pdf', mimeType: 'application/pdf', size: 19 * 1024 * 1024, data };
+  const { host, calls } = await mountWithAgents(t, [
+    { name: 'issues', instructions: 'Triage', enabled: true, secretSet: true, attachments: [file] },
+  ]);
+  await act(async () => host.querySelector('.routines-open').click());
+  assert.match(document.querySelector('.webhooks-editor-dialog .attachment-card').textContent, /spec\.pdf/);
+  await act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  const [entry, options] = calls.findLast((call) => call.capability === 'saveWebhook').args;
+  assert.deepEqual(entry.attachments, [file]);
+  assert.deepEqual(options, { attachments: 'reference' });
+});
+
 const HOOKS = [
   { name: 'sentry', owner: 'github-watcher', enabled: true, secretSet: true, parser: 'sentry' },
   {

@@ -217,12 +217,25 @@ export function AttachmentCard({
       image
     );
   } else if (imageFallback) {
-    body = (
-      <span className="attachment-card-body">
+    const parts = (
+      <>
         <MxIcon name="photo" size={16} />
         <span className="attachment-card-name">{name}</span>
         {meta ? <span className="attachment-card-meta">{meta}</span> : null}
-      </span>
+      </>
+    );
+    body = onOpen ? (
+      <button
+        type="button"
+        className="attachment-card-body"
+        aria-label={t('Open image')}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={onOpen}
+      >
+        {parts}
+      </button>
+    ) : (
+      <span className="attachment-card-body">{parts}</span>
     );
   } else {
     const text = kind === 'text' || kind === 'pasted' ? content || '' : '';
