@@ -1,23 +1,12 @@
-// The New Task context bar's chip order: project → workflow (the pack and
+// The chip order of a phone's new task: project → route (the workflow and
 // delegation pills) → branch. The branch chip is always the last chip.
-import type { ReactNode } from 'react';
+import type { ComposerPickers } from './ComposerZone';
 
-export function ComposerContextChips({
-  project,
-  workflow,
-  delegation,
-  branch,
-}: {
-  project: ReactNode;
-  workflow: ReactNode;
-  delegation: ReactNode;
-  branch: ReactNode;
-}) {
+export function ComposerContextChips({ project, route, branch }: ComposerPickers) {
   return (
     <>
       {project}
-      {workflow}
-      {delegation}
+      {route}
       {branch}
     </>
   );

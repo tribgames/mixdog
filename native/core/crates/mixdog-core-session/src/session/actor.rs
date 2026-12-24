@@ -2077,6 +2077,9 @@ pub(crate) struct SessionActor {
     idle_prep_timer: Option<IdlePrepTask>,
     /// An idle summary was armed since the last turn start, rewind or compaction: its timer, or the summary it started.
     idle_prep_armed: bool,
+    /// A person wrote here since the host last took up an idle summary: a bot's chat is armed for one only then. Cleared by
+    /// the host's task as its fork starts, so one a turn put off stays owed.
+    rest_owed: Arc<std::sync::atomic::AtomicBool>,
     /// The idle clock of a primary thread (armed at [`IDLE_EVICT`]) may still take the rest of [`IDLE_PREP_RETAIN`] once,
     /// while an idle summary is armed, before it unloads.
     idle_evict_extend: bool,
@@ -2606,6 +2609,7 @@ impl SessionActor {
             idle_prep: Arc::default(),
             idle_prep_timer: None,
             idle_prep_armed: false,
+            rest_owed: Arc::default(),
             idle_evict_extend: false,
             pre_switch_compacted: None,
             admitted_pick: None,

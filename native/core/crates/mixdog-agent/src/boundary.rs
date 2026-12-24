@@ -923,10 +923,13 @@ impl Run {
     }
 
     /// Whether summaries ahead are on (`compaction.precompute`). Switched off since one started, the summary written or
-    /// held is let go, and what it spent is billed (now, or as a stopped one ends); either way what waits is billed.
+    /// held is let go (one written for the session's rest only with that switch off too), and what it spent is billed (now, or
+    /// as a stopped one ends); either way what waits is billed.
     fn precompute_on(&mut self, prep: &crate::compact::prep::SummaryPrep) -> bool {
-        let on = self.config.compact.as_ref().is_some_and(|settings| settings.precompute);
-        if !on {
+        let (on, resting) = self.config.compact.as_ref().map_or((false, false), |settings| (settings.precompute, settings.idle_precompute));
+        if !on && resting {
+            prep.cancel_for_trigger(self.config.thread_id.as_str(), "precompute_off");
+        } else if !on {
             prep.cancel(self.config.thread_id.as_str(), "precompute_off");
         }
         self.bill_prepared(prep);

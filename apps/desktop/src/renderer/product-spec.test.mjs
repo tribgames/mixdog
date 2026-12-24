@@ -67,6 +67,7 @@ test('the rail runs in Basics, AI behavior, Integrations, Support and Harness co
       'notifications',
       'skin',
       'display',
+      'composer',
       'context',
       'work',
       'worktrees',

@@ -16,7 +16,16 @@ import {
   type SidePanelPosition,
 } from './side-panel-preferences';
 import { getLinkPreview, setLinkPreview } from './link-preview-preference';
+import {
+  applyPreset,
+  getComposerLayout,
+  PRESET_IDS,
+  type PresetId,
+  presetOf,
+  setComposerLayout,
+} from './composer-layout';
 import { COMPOSER_STYLES, getComposerStyle, setComposerStyle, type ComposerStyle } from './composer-style-preference';
+import { isMobileRemoteSurface } from './mobile-surface';
 import { getQuestionConfirm, setQuestionConfirm } from './question-confirm-preference';
 import { getTimeFormat, setTimeFormat, type TimeFormat } from './time-format-preference';
 import { CHAT_TEXT_SCALES, getChatTextSize, setChatTextSize, type ChatTextSize } from './chat-text-size-preference';
@@ -69,12 +78,21 @@ const APPLIES_TO: Readonly<Record<string, string>> = {
   terminalScrollback: 'terminal scrollback: open terminals in every window at once, and new ones',
 };
 
+/** The phone's composer has styles; the PC's has a layout, named by the preset it is. */
+const composerStyles = (): readonly string[] => (isMobileRemoteSurface() ? COMPOSER_STYLES : PRESET_IDS);
+const readComposerStyle = () =>
+  isMobileRemoteSurface() ? getComposerStyle() : (presetOf(getComposerLayout()) ?? 'custom');
+const writeComposerStyle = (style: string): boolean =>
+  isMobileRemoteSurface()
+    ? setComposerStyle(style as ComposerStyle)
+    : setComposerLayout(applyPreset(getComposerLayout(), style as PresetId));
+
 async function readDesktopAppearance(api: DesktopApi) {
   return {
     markdownDefaultView: (await api.readMarkdownDefaultView?.()) ?? null,
     linkPreview: getLinkPreview(),
     toolActivityExpansion: storedToolActivityExpansion(),
-    composerStyle: getComposerStyle(),
+    composerStyle: readComposerStyle(),
     questionAnswerConfirm: getQuestionConfirm(),
     theme: getDesktopThemePreference(),
     themes: desktopThemeOptions(),
@@ -123,8 +141,8 @@ function assertAppearanceInput(
     !TOOL_ACTIVITY_EXPANSIONS.includes(String(input.toolActivityExpansion))
   )
     throw new Error('toolActivityExpansion must be collapsed, commands or all');
-  if (input.composerStyle !== undefined && !COMPOSER_STYLES.includes(input.composerStyle as ComposerStyle))
-    throw new Error(`composerStyle must be ${COMPOSER_STYLES.join(', ')}`);
+  if (input.composerStyle !== undefined && !composerStyles().includes(String(input.composerStyle)))
+    throw new Error(`composerStyle must be ${composerStyles().join(', ')}`);
   if (input.questionAnswerConfirm !== undefined && typeof input.questionAnswerConfirm !== 'boolean')
     throw new Error('questionAnswerConfirm must be true or false');
   if (input.theme !== undefined && !before.themes.some((entry) => entry.value === input.theme))
@@ -205,7 +223,7 @@ export function desktopSetupPreferences(
           throw new Error('Tool activity expansion was not persisted');
       }
       if (input.composerStyle !== undefined) {
-        if (!setComposerStyle(input.composerStyle as ComposerStyle) || getComposerStyle() !== input.composerStyle)
+        if (!writeComposerStyle(String(input.composerStyle)) || readComposerStyle() !== input.composerStyle)
           throw new Error('Composer style was not persisted');
       }
       if (input.questionAnswerConfirm !== undefined) {

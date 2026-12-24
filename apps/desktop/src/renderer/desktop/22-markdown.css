@@ -1631,12 +1631,18 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   display: none;
 }
 /* The island's goal-time step (useIslandFit): the figures stay, closer. */
-.composer-island:is([data-fit~="goal-time"]:where(:not([data-measuring])), [data-measuring~="goal-time"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="goal-time"]:where(:not([data-measuring])),
+    [data-measuring~="goal-time"]
+  )
   .session-goal-trigger {
   gap: 5px;
   padding-inline: 8px;
 }
-.composer-island:is([data-fit~="goal-time"]:where(:not([data-measuring])), [data-measuring~="goal-time"])
+:is(.composer-island, .composer-zone):is(
+    [data-fit~="goal-time"]:where(:not([data-measuring])),
+    [data-measuring~="goal-time"]
+  )
   .session-goal-trigger-time {
   display: none;
 }

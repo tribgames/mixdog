@@ -13,6 +13,7 @@ import {
 } from '../shared/session-catalog';
 import { publishAgentRooms, seedAgentRooms } from './agent-room-store';
 import { publishAgentModeSessions, seedAgentModeSessions } from './agent-chat-mode';
+import { publishConversationRuns } from './conversation-run-store';
 import { publishCatalogApprovalSessions } from './session-catalog-approvals';
 import { publishSessionGlances, seedSessionGlances } from './session-glance-store';
 import { readCachedSessionCatalog, scheduleCachedSessionCatalogWrite } from './session-catalog-cache';
@@ -51,6 +52,7 @@ function publishSessionStores(rows: readonly DesktopSessionSummary[]): void {
   publishAgentRooms(kept);
   publishAgentModeSessions(kept);
   publishSessionGlances(kept);
+  publishConversationRuns(rows);
   pruneHostListedSessions(listed);
 }
 

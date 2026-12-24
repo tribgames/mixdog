@@ -68,7 +68,7 @@ const { SteerContext } = await import('./steer-actions.ts');
 const { setVisualizeChoice } = await import('./visualize-feedback-store.ts');
 const { _setDictationClockForTest } = await import('./use-composer-dictation.ts');
 
-const CONTROLS = ['ComposerAddMenu', 'ComposerModelControls', 'ComposerModelLine'];
+const CONTROLS = ['ComposerAddMenu', 'ComposerZone', 'ComposerIslandItems'];
 const count = (name) => renders.get(name) || 0;
 
 const composerProps = (id, overrides = {}) => ({
@@ -166,7 +166,7 @@ async function mountDraftComposer(id) {
   };
 }
 
-test('typing leaves the + menu, model controls and model line alone; the send disc follows sendability only', async () => {
+test('typing leaves the + menu and the elements around the field alone; the send disc follows sendability only', async () => {
   const view = await mountDraftComposer('render-count-typing');
   const { input, send, snapshot, type } = view;
   try {
@@ -267,13 +267,12 @@ test('submitting shows the pending state on the send disc, clears the draft, and
   }
 });
 
-test('a model change still reaches the model controls and the model line', async () => {
+test('a model change still reaches the line under the composer', async () => {
   const view = await mountDraftComposer('render-count-model');
   try {
     const before = view.snapshot();
     await act(async () => view.root.render(React.createElement(Composer, { ...view.baseProps, model: 'other-model' })));
-    assert.ok(count('ComposerModelControls') > before.controls[1], 'model controls render for a model change');
-    assert.ok(count('ComposerModelLine') > before.controls[2], 'model line renders for a model change');
+    assert.ok(count('ComposerZone') > before.controls[1]);
   } finally {
     await view.unmount();
   }

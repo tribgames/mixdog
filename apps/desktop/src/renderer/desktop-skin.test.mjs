@@ -26,7 +26,7 @@ test('Skin is the category right after Notifications, a device page on a remote 
   assert.ok(!settingsCategoriesForSurface(true, true).some((category) => category.value === 'skin'));
   assert.deepEqual(
     DEVICE_SETTINGS_CATEGORIES.map((category) => category.value),
-    ['skin', 'display']
+    ['skin', 'display', 'composer']
   );
 });
 

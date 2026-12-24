@@ -13,7 +13,7 @@ import {
   WorktreeCarryDialog,
 } from './branch-menu';
 import { type ComposerIslandFlash, splitCountPhrase } from './ComposerIsland';
-import { IslandSegmentPending, useComposerIslandTab } from './composer-island-state';
+import { IslandSegmentPending, IslandTab, useComposerIslandTab } from './composer-island-state';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
 import { useIslandGitStatus } from './IslandGitSegment';
@@ -608,7 +608,7 @@ export function BranchIslandSegment({
           {tab}
         </BranchTabHost>
       ) : (
-        tab
+        tab && <IslandTab>{tab}</IslandTab>
       )}
       {naming && (
         <BranchNameDialog

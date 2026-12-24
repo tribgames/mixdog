@@ -359,16 +359,33 @@ test('appearance composerStyle and questionAnswerConfirm write, read back and re
   assert.deepEqual([start.composerStyle, start.questionAnswerConfirm], ['detail', false]);
   const result = await prefs.write({ composerStyle: 'simple', questionAnswerConfirm: true });
   assert.equal(result.saved, true);
-  assert.equal(window.localStorage.getItem('mixdog.desktop.composer-style.v1'), 'simple');
+  assert.equal(JSON.parse(window.localStorage.getItem('mixdog.desktop.composer-layout.v1')).preset, 'simple');
   assert.equal(window.localStorage.getItem('mixdog.desktop.question-confirm.v1'), 'on');
   const status = await prefs.read();
   assert.deepEqual([status.composerStyle, status.questionAnswerConfirm], ['simple', true]);
-  await assert.rejects(prefs.write({ composerStyle: 'normal' }), /simple, basic, detail/);
+  await assert.rejects(prefs.write({ composerStyle: 'normal' }), /simple, basic, detail, two/);
   await assert.rejects(prefs.write({ questionAnswerConfirm: 'on' }), /true or false/);
   const after = await prefs.read();
   assert.deepEqual([after.composerStyle, after.questionAnswerConfirm], ['simple', true]);
-  await prefs.write({ composerStyle: 'detail', questionAnswerConfirm: false });
+  await prefs.write({ composerStyle: 'two', questionAnswerConfirm: false });
   assert.equal(window.localStorage.getItem('mixdog.desktop.question-confirm.v1'), 'off');
+  assert.equal((await prefs.read()).composerStyle, 'two');
+  const { getComposerLayout, moveItem, setComposerLayout } = await import('./composer-layout.ts');
+  setComposerLayout(moveItem(getComposerLayout(), 'model', null));
+  assert.equal((await prefs.read()).composerStyle, 'custom', 'arranged by hand');
+});
+
+test('on a phone composerStyle stays the style of its composer, without the look only a PC has', async (t) => {
+  const { installTestDom } = await import('./test-support/test-dom.mjs');
+  const navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 16) Mobile', platform: 'Linux', maxTouchPoints: 5 };
+  installTestDom(t, { actEnvironment: false, expose: ['MutationObserver'], globals: { navigator } });
+  const { desktopSetupPreferences } = await import('./use-setup-desktop-request.ts');
+  const prefs = desktopSetupPreferences({});
+  await prefs.write({ composerStyle: 'simple' });
+  assert.equal(window.localStorage.getItem('mixdog.desktop.composer-style.v1'), 'simple');
+  assert.equal(window.localStorage.getItem('mixdog.desktop.composer-layout.v1'), null);
+  assert.equal((await prefs.read()).composerStyle, 'simple');
+  await assert.rejects(prefs.write({ composerStyle: 'two' }), /composerStyle must be simple, basic, detail$/);
 });
 
 async function appearancePreferences(t) {

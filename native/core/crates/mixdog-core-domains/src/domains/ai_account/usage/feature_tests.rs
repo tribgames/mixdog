@@ -71,6 +71,29 @@ fn quota_windows_are_labelled_by_their_key_or_position_and_carry_the_figures_the
 }
 
 #[test]
+fn a_quota_window_names_the_models_it_meters_unless_it_meters_them_all() {
+    use super::dashboard::normalise_windows;
+    let windows = json!([
+        { "label": "7D", "usedPct": 40 },
+        { "label": "7D Fable", "usedPct": 0 },
+        { "label": "5H", "usedPct": 6, "models": ["gemini"], "except": ["argon"] },
+        { "label": "API", "usedPct": 99, "except": ["auto"] },
+        { "label": "EXTRA", "usedPct": 1, "models": [] },
+    ]);
+    let scopes = |windows: &[Value]| windows.iter().map(|w| (w["models"].clone(), w["except"].clone())).collect::<Vec<_>>();
+    let read = normalise_windows(Some(&windows), "src");
+    let expected = [
+        (Value::Null, Value::Null),
+        (json!(["fable"]), Value::Null),
+        (json!(["gemini"]), json!(["argon"])),
+        (Value::Null, json!(["auto"])),
+        (json!([]), Value::Null),
+    ];
+    assert_eq!(scopes(&read), expected);
+    assert_eq!(scopes(&normalise_windows(Some(&Value::Array(read)), "src")), expected, "read again, it stays the same");
+}
+
+#[test]
 fn only_a_subscription_account_that_has_the_feature_shows_credits() {
     use super::dashboard::credits_from_snapshot;
     let openai = credits_from_snapshot("openai-oauth", Some(&json!({ "balance": { "unit": "credits", "remainingCredits": 5 } }))).unwrap();

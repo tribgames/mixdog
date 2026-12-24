@@ -1,6 +1,7 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect } from 'react';
 import { MIXY_AGENT_ID } from '../shared/agent-contacts';
 import { REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
+import { useStoreWhile } from './use-store-while';
 
 /** The one bot order, stored on the HOST (getBotOrder / setBotOrder) so the
  *  Bots page, the Sessions bot section and every paired phone show the same
@@ -354,15 +355,15 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** The shared bot order, live: re-read when the host announces a settings
- *  change and when a remote link comes back. */
-export function useBotOrder(): readonly string[] {
-  const order = useSyncExternalStore(subscribe, botOrder, botOrder);
+/** The shared bot order, live while `active`: re-read when the host announces a
+ *  settings change and when a remote link comes back. */
+export function useBotOrder(active = true): readonly string[] {
+  const order = useStoreWhile(active, subscribe, botOrder);
   useEffect(() => {
-    const api = hostApi();
+    const api = active ? hostApi() : undefined;
     if (!api) return undefined;
     return watchBotOrder(api);
-  }, []);
+  }, [active]);
   return order;
 }
 

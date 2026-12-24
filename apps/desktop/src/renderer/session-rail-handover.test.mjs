@@ -186,10 +186,10 @@ const panelProject = (body) =>
   body.querySelector(
     '[data-category="info"] :is(.session-rail-select .mx-select-value, .session-rail-row[title="Project"] .session-rail-cut)'
   )?.textContent ?? '';
-/** A composer's own controls: the New Task context bar and the model controls (the pill once the models are listed). */
+/** A composer's own controls: a new task's project picker and the model's place (its pill once the models are listed). */
 const controls = (composer) => ({
   contextBar: Boolean(composer.querySelector('.composer-project-context')),
-  modelControls: Boolean(composer.querySelector('.composer-model-line-controls, .model-trigger')),
+  modelControls: Boolean(composer.querySelector('[data-item="model"]')),
 });
 
 test('the first panel: the composer keeps its controls until the panel draws its rows, and never paints without either', async (t) => {

@@ -341,6 +341,7 @@ function ConversationGroup({ pending }: Pick<PanelContext, 'pending'>) {
 
 export function DisplayPanel({ pending }: PanelContext) {
   const remoteSurface = isRemoteHostRenderer();
+  const phone = useMobileRemoteSurface();
   const hostApi = desktopBridge<Partial<DesktopApi>>();
   const followable = isRemoteBrowserRenderer() && Boolean(hostApi?.readHostDisplayPreferences);
   return (
@@ -368,7 +369,7 @@ export function DisplayPanel({ pending }: PanelContext) {
         <LinkPreviewToggle pending={pending} />
         {!remoteSurface && <MarkdownDefaultViewChoice pending={pending} />}
       </Group>
-      <ComposerStyleGroup pending={pending} />
+      {phone && <ComposerStyleGroup pending={pending} />}
       {/* Over remote access General is the PC's page; these stay with this device's settings. */}
       {remoteSurface && <ConversationGroup pending={pending} />}
       <ToolActivityExpansionGroup pending={pending} />

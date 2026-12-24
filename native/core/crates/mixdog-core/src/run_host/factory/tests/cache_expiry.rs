@@ -83,6 +83,11 @@ impl NearTrigger {
 
     /// [`Self::after_a_turn`] of the thread `id`, a new task's when none is given.
     async fn after_a_turn_of(id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
+        Self::after_a_read_of(1, id, owner, compaction).await
+    }
+
+    /// [`Self::after_a_turn_of`] a log of `payload_repeats` times [`OLD_PAYLOAD`], which a compaction has something to take out of.
+    async fn after_a_read_of(payload_repeats: usize, id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
         let endpoint = Arc::new(CacheEndpoint::with_input_tokens(95_000));
         let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
         // A target whose verbatim allowance takes the session's growth: below it no summary starts ahead.
@@ -93,7 +98,7 @@ impl NearTrigger {
             Vec::new(),
             false,
             None,
-            Some(answering_pool(1)),
+            Some(answering_pool(payload_repeats)),
             Arc::new(MockFileService::default()),
             true,
             clock,
@@ -213,6 +218,30 @@ async fn a_bots_resting_chat_writes_its_summary_ahead_by_default_and_an_ordinary
             assert_eq!(chat.sent(), sent, "nothing sent");
         }
     }
+}
+
+/// The summary of a bot's resting chat stays held through the automatic turns that follow, which send their own requests only,
+/// and the auto-clear swaps it in with those turns behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_resting_summary_is_swapped_in_after_automatic_turns() {
+    let chat = NearTrigger::after_a_read_of(1_000, Some("sess_home_helper"), None, json!({ "precompute": false })).await;
+    let manual = chat.world.manual.as_ref().expect("the host's manual compaction");
+    let prep = chat.world.store.summary_prep(&chat.id);
+    manual.prepare_idle(&chat.id, &|| true).await;
+    chat.until("the summary was written", || prep.unbilled()).await;
+    let sent = chat.sent();
+
+    for n in 1..=3 {
+        let turn = chat.world.directory.submit_chained_turn(&chat.id, &json!("and now?"), &format!("auto-{n}"), 0, &[], &serde_json::Map::new(), "").await;
+        assert_eq!(turn.expect("accepted").await.expect("settled").status, "completed");
+        assert!(prep.holds(), "automatic turn {n}");
+    }
+    assert_eq!(chat.sent(), sent + 3, "the automatic turns' answers only");
+
+    let cleared = manual.compact(&chat.id, "auto_clear", true, false, &mixdog_agent::cancel::Cancel::new()).await.expect("compacted");
+    let cleared = cleared.expect("a result");
+    assert_eq!(cleared["preparedSummary"], json!(true), "{cleared}");
+    assert_eq!(chat.sent(), sent + 3, "no summary is paid for again");
 }
 
 /// A cold side question on an idle Lead session answers on the session's transcript without compacting it.

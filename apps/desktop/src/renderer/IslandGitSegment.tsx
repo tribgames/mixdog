@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 
 import type { DesktopGitStatus } from '../shared/contract';
 import { splitCountPhrase } from './ComposerIsland';
-import { IslandSegmentPending, useComposerIslandTab } from './composer-island-state';
+import { IslandSegmentPending, IslandTab, useComposerIslandTab } from './composer-island-state';
 import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refresh-scheduler';
 import { t } from './i18n';
 import { type IslandGitAction, useIslandGitRequest } from './island-git-request';
@@ -191,70 +191,72 @@ export function IslandGitSegment({
         </button>
       </span>
       {open && (
-        <section
-          ref={panel}
-          id={panelId}
-          className="composer-island-panel composer-island-git-panel"
-          aria-label={t('Git')}
-          onKeyDown={onKeyDown}
-        >
-          <IslandPanelHead
-            chip={
-              <>
-                <GitPullRequest size={14} className="composer-island-seg-icon" aria-hidden="true" />
-                {t('Git')}
-              </>
-            }
-            meta={meta}
-            onClose={close}
-          />
-          <div className="composer-island-pbody">
-            <div className="composer-island-git-rows">
-              {GIT_ROWS.map(({ action: rowAction, label, icon: Icon }) => (
-                <div key={rowAction} className="composer-island-git-row" data-action={rowAction}>
-                  <span className="composer-island-git-label">
-                    <Icon size={16} aria-hidden="true" />
-                    <span>{label()}</span>
-                  </span>
+        <IslandTab>
+          <section
+            ref={panel}
+            id={panelId}
+            className="composer-island-panel composer-island-git-panel"
+            aria-label={t('Git')}
+            onKeyDown={onKeyDown}
+          >
+            <IslandPanelHead
+              chip={
+                <>
+                  <GitPullRequest size={14} className="composer-island-seg-icon" aria-hidden="true" />
+                  {t('Git')}
+                </>
+              }
+              meta={meta}
+              onClose={close}
+            />
+            <div className="composer-island-pbody">
+              <div className="composer-island-git-rows">
+                {GIT_ROWS.map(({ action: rowAction, label, icon: Icon }) => (
+                  <div key={rowAction} className="composer-island-git-row" data-action={rowAction}>
+                    <span className="composer-island-git-label">
+                      <Icon size={16} aria-hidden="true" />
+                      <span>{label()}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="composer-island-button composer-island-git-run"
+                      aria-label={`${t('Run')}: ${label()}`}
+                      onClick={() => runNow(rowAction)}
+                    >
+                      <Play size={12} aria-hidden="true" />
+                      <span>{t('Run')}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <IslandPanelFoot
+              end={
+                onViewChanges ? (
                   <button
                     type="button"
-                    className="composer-island-button composer-island-git-run"
-                    aria-label={`${t('Run')}: ${label()}`}
-                    onClick={() => runNow(rowAction)}
+                    className="composer-island-button"
+                    onClick={() => {
+                      close();
+                      onViewChanges();
+                    }}
                   >
-                    <Play size={12} aria-hidden="true" />
-                    <span>{t('Run')}</span>
+                    {t('Island: View changes')}
                   </button>
-                </div>
-              ))}
-            </div>
-          </div>
-          <IslandPanelFoot
-            end={
-              onViewChanges ? (
-                <button
-                  type="button"
-                  className="composer-island-button"
-                  onClick={() => {
-                    close();
-                    onViewChanges();
-                  }}
-                >
-                  {t('Island: View changes')}
-                </button>
-              ) : undefined
-            }
-          >
-            {(footBranch || footCounts) && (
-              <span className="composer-island-foot-meta">
-                {footBranch && (
-                  <span className="composer-island-foot-branch">{footCounts ? `${footBranch} · ` : footBranch}</span>
-                )}
-                {footCounts}
-              </span>
-            )}
-          </IslandPanelFoot>
-        </section>
+                ) : undefined
+              }
+            >
+              {(footBranch || footCounts) && (
+                <span className="composer-island-foot-meta">
+                  {footBranch && (
+                    <span className="composer-island-foot-branch">{footCounts ? `${footBranch} · ` : footBranch}</span>
+                  )}
+                  {footCounts}
+                </span>
+              )}
+            </IslandPanelFoot>
+          </section>
+        </IslandTab>
       )}
     </>
   );

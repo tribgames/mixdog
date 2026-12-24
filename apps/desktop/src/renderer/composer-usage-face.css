@@ -1,0 +1,198 @@
+/* Usage and context as one element of the composer's surroundings. Ink, size and line come from the capsule it stands
+   in; the inks and meters are the Usage page's own. */
+.usage-face,
+.usage-face-limit,
+.usage-face-parts {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.usage-face-divider {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--mx-border-strong);
+}
+.usage-part {
+  --usage-graph-fill: var(--mx-meter-fill);
+  --usage-graph-track: var(--mx-meter-track);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  white-space: pre;
+}
+.usage-part.tone-warning {
+  --usage-graph-fill: var(--mx-meter-warning);
+}
+.usage-part.tone-danger {
+  --usage-graph-fill: var(--mx-meter-danger);
+}
+.usage-part b {
+  color: var(--mx-text);
+  font-weight: var(--mx-weight-medium);
+}
+.usage-part.tone-warning b {
+  color: var(--mx-warning);
+}
+.usage-part.tone-danger b {
+  color: var(--mx-danger);
+}
+.usage-part[data-part="logo"] {
+  color: var(--mx-text);
+}
+.usage-part[data-part="logo"] > svg {
+  width: 14px;
+  height: 14px;
+}
+/* A block of its own: only that takes ::first-letter. The words are written small, as inside a sentence. */
+.usage-part[data-part="name"] {
+  display: inline-block;
+}
+.usage-part[data-part="name"]::first-letter {
+  text-transform: uppercase;
+}
+.usage-part[data-part="reset"] {
+  gap: 4px;
+}
+
+/* The nine graphs. */
+.usage-part:is([data-graph="bar"], [data-graph="thick"]) {
+  width: 28px;
+  height: 4px;
+  border-radius: var(--mx-radius-pill);
+  background: linear-gradient(to right, var(--usage-graph-fill) var(--usage-graph-share), var(--usage-graph-track) 0);
+}
+.usage-part[data-graph="thick"] {
+  height: 9px;
+  border-radius: 3px;
+}
+.usage-part[data-graph="column"] {
+  width: 6px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(to top, var(--usage-graph-fill) var(--usage-graph-share), var(--usage-graph-track) 0);
+}
+.usage-part[data-graph="blocks"] {
+  gap: 1.5px;
+}
+.usage-part[data-graph="dots"] {
+  gap: 3px;
+}
+.usage-part[data-graph="steps"] {
+  align-items: flex-end;
+  gap: 2px;
+}
+.usage-part[data-part="graph"] > i {
+  flex: none;
+  width: 4px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--usage-graph-track);
+}
+.usage-part[data-graph="dots"] > i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.usage-part[data-graph="steps"] > i {
+  width: 3px;
+  height: calc(2px + 2px * var(--usage-graph-step));
+}
+.usage-part[data-graph="steps"] > i:nth-child(1) {
+  --usage-graph-step: 1;
+}
+.usage-part[data-graph="steps"] > i:nth-child(2) {
+  --usage-graph-step: 2;
+}
+.usage-part[data-graph="steps"] > i:nth-child(3) {
+  --usage-graph-step: 3;
+}
+.usage-part[data-graph="steps"] > i:nth-child(4) {
+  --usage-graph-step: 4;
+}
+.usage-part[data-graph="steps"] > i:nth-child(5) {
+  --usage-graph-step: 5;
+}
+.usage-part[data-part="graph"] > i[data-lit] {
+  background: var(--usage-graph-fill);
+}
+.usage-graph-track,
+.usage-graph-fill {
+  fill: none;
+  stroke: var(--usage-graph-fill);
+}
+.usage-graph-track {
+  stroke: var(--usage-graph-track);
+}
+.usage-part[data-graph="ring"] :is(.usage-graph-track, .usage-graph-fill) {
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.usage-part[data-graph="half"] :is(.usage-graph-track, .usage-graph-fill) {
+  stroke-width: 2.6;
+}
+.usage-graph-plate {
+  fill: var(--usage-graph-track);
+}
+.usage-part[data-graph="pie"] .usage-graph-fill {
+  stroke-width: 9;
+}
+
+/* The context gauge's own inks: the accent until its tone turns, the ring's track in the faint text ink. */
+.usage-part[data-of="context"] {
+  --usage-graph-fill: var(--mx-accent);
+}
+.usage-part[data-of="context"].tone-warning {
+  --usage-graph-fill: var(--mx-warning);
+}
+.usage-part[data-of="context"].tone-danger {
+  --usage-graph-fill: var(--mx-danger);
+}
+.usage-part[data-of="context"][data-graph="ring"] {
+  --usage-graph-track: var(--mx-text-faint);
+}
+
+/* Too narrow: the zone writes the step it is at on `data-composer-fold`, and each step keeps what the ones before it
+   took. What goes leaves the logo company: the share, or what stands for it. */
+/* 1: the reset time, the tokens. */
+[data-composer-fold]
+  .usage-face-parts:has(> :is([data-part="name"], [data-part="graph"], [data-part="amount"]))
+  > :is([data-part="reset"], [data-part="tokens"]),
+/* 2: the name the logo speaks for; of several limits, the graphs. */
+  :is([data-composer-fold="2"], [data-composer-fold="3"], [data-composer-fold="4"], [data-composer-fold="5"])
+  .usage-face:not([data-several])
+  .usage-face-parts:has(> [data-part="logo"]):has(> :is([data-part="graph"], [data-part="amount"]))
+  > [data-part="name"],
+:is([data-composer-fold="2"], [data-composer-fold="3"], [data-composer-fold="4"], [data-composer-fold="5"])
+  .usage-face[data-several]
+  .usage-face-parts:has(> [data-part="amount"])
+  > [data-part="graph"],
+/* 4: the graph (of the context, the figure); of several limits, all but the most used one. Its logo stays. */
+  :is([data-composer-fold="4"], [data-composer-fold="5"])
+  .usage-face[data-of="usage"]
+  .usage-face-parts:has(> [data-part="amount"])
+  > [data-part="graph"],
+:is([data-composer-fold="4"], [data-composer-fold="5"])
+  .usage-face[data-of="context"]
+  .usage-face-parts:has(> [data-part="graph"])
+  > [data-part="amount"],
+:is([data-composer-fold="4"], [data-composer-fold="5"])
+  .usage-face-limit:not([data-most])
+  > .usage-face-parts
+  > :not([data-part="logo"]),
+:is([data-composer-fold="4"], [data-composer-fold="5"])
+  .usage-face-limit:not([data-most]):not(:has([data-part="logo"])),
+:is([data-composer-fold="4"], [data-composer-fold="5"]) .usage-face-limit:not([data-most]) > .sr-only,
+:is([data-composer-fold="4"], [data-composer-fold="5"]) .usage-face-divider,
+/* 5: the name of the one left. */
+  [data-composer-fold="5"]
+  .usage-face:has([data-part="logo"])
+  .usage-face-parts:has(> :is([data-part="graph"], [data-part="amount"]))
+  > [data-part="name"] {
+  display: none;
+}

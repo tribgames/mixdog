@@ -278,7 +278,7 @@ const HARNESS = `
     return {
       shown: !readout.hidden,
       room,
-      fullWidth: Number(readout.dataset.fullWidth),
+      width: items.length ? items.at(-1).getBoundingClientRect().right - readout.getBoundingClientRect().left : 0,
       fontSize: getComputedStyle(readout).fontSize,
       gap: readout.style.getPropertyValue('--readout-gap'),
       sepMargins: [...readout.querySelectorAll('.composer-readout-sep')].map((sep) => getComputedStyle(sep).marginLeft),
@@ -1298,17 +1298,6 @@ test("Info's usage line stands worded on one line at the panel's default (least)
     assert.equal(form.fontSize, form.supporting, `${at}: the line at the supporting size`);
   };
 
-  // The rule: worded exactly when the worded form (data-full-width) fits the row's room, icons otherwise.
-  const byRule = (at, form) => {
-    whole(at, form);
-    if (Math.abs(form.fullWidth - form.room) < 1) return;
-    const fits = form.fullWidth <= form.room;
-    assert.ok(
-      fits ? form.worded : form.icons,
-      `${at}: ${fits ? 'worded' : 'icons'} (asks ${form.fullWidth} of ${form.room}): ${JSON.stringify(form)}`
-    );
-  };
-
   // A short line, "900 토큰 · 83 tok/s · 캐시 히트 66.7%": in words at the least width.
   await page.evaluate(() => window.setLanguage('ko'));
   const korean = await formAt(SESSION_RAIL_DEFAULT_WIDTH, {
@@ -1320,7 +1309,7 @@ test("Info's usage line stands worded on one line at the panel's default (least)
     speedMs: 1_000_000,
   });
   await page.evaluate(() => window.setLanguage('en'));
-  byRule('ko at the default width', korean);
+  whole('ko at the default width', korean);
   assert.ok(korean.worded, `worded at the default width: ${JSON.stringify(korean)}`);
   assert.match(korean.text, /900 토큰.*tok\/s.*캐시 히트 66\.7%/);
   // The panel's readout is spaced by a 4px gap: each `·` stands gap − 3px after its item.
@@ -1328,18 +1317,17 @@ test("Info's usage line stands worded on one line at the panel's default (least)
   assert.ok(korean.sepMargins.length > 0);
   for (const margin of korean.sepMargins) assert.equal(margin, '1px');
 
-  // A longer line ("123.4M tokens · 83 tok/s · Cache hit 100.0%") at the least width and the widest.
-  const forms = [];
-  for (const width of [SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_MAX_WIDTH]) {
-    const form = await formAt(width);
-    byRule(`${width}px`, form);
-    forms.push(form);
-  }
-  assert.ok(
-    forms.some((form) => form.worded),
-    'the longer line is worded where it fits'
-  );
-  assert.match(forms.find((form) => form.worded).text, /123\.4M.*tok\/s.*100\.0%/);
+  // A longer line ("123.4M tokens · 83 tok/s · Cache hit 100.0%"): worded at the widest, and at the least width only
+  // where that form fits the row's room, its own padding included.
+  const wide = await formAt(SESSION_RAIL_MAX_WIDTH);
+  whole('the widest', wide);
+  assert.ok(wide.worded, `the longer line is worded where it fits: ${JSON.stringify(wide)}`);
+  assert.match(wide.text, /123\.4M.*tok\/s.*100\.0%/);
+  const least = await formAt(SESSION_RAIL_MIN_WIDTH);
+  whole('the least width', least);
+  const spare = least.room - wide.width;
+  if (Math.abs(spare) > 12)
+    assert.ok(spare > 0 ? least.worded : least.icons, `${wide.width} of ${least.room}: ${JSON.stringify(least)}`);
 
   // Context: the head's percent in the text ink while the gauge has no tone; zero-token kinds and Free space are
   // excluded from the list, and every remaining figure stands in the text ink.

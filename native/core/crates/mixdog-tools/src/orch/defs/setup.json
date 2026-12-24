@@ -1290,7 +1290,8 @@
             "enum": [
               "simple",
               "basic",
-              "detail"
+              "detail",
+              "two"
             ]
           },
           "questionAnswerConfirm": {

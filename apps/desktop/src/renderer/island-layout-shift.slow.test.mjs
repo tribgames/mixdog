@@ -77,7 +77,7 @@ const PAGE = `
     const box = island.getBoundingClientRect();
     const layer = island.hasAttribute('data-glide') ? getComputedStyle(island, '::before') : null;
     out.frame = [box.left + (layer ? parseFloat(layer.left) : 0), box.right - (layer ? parseFloat(layer.right) : 0)];
-    for (const node of island.querySelectorAll('.composer-island-pill > [data-probe]')) out['seg:' + node.dataset.probe] = rect(node);
+    for (const node of island.querySelectorAll('.composer-island-pill [data-probe]')) out['seg:' + node.dataset.probe] = rect(node);
     const head = island.querySelector('.composer-island-phead');
     if (head) out.head = rect(head);
     for (const row of island.querySelectorAll('.agent-pool-row')) {
@@ -243,18 +243,18 @@ const PANELS_PAGE = `
     flushSync(() => root.render(null));
     reviewItems = [{ kind: 'user', id: 'u-next', text: 'next' }, { kind: 'turndone', id: 'done-next' }];
     window.__checkout(cwd);
-    const reserves = () => [...document.querySelectorAll('.composer-island-pill > .composer-island-reserve')];
+    const reserves = () => [...document.querySelectorAll('.composer-island-pill .composer-island-reserve')];
     const start = performance.now();
     while (reserves().length && performance.now() - start < 2000) await frame();
     for (let i = 0; i < 10; i += 1) await frame();
     const pill = document.querySelector('.composer-island-pill');
-    const content = [...pill.children].filter((node) => !node.matches('.composer-island-reserve') && node.getClientRects().length);
+    const content = [...pill.querySelectorAll('.composer-island-seg')].filter((node) => node.getClientRects().length);
     const end = Math.max(...content.map((node) => node.getBoundingClientRect().right));
     return {
       heldReviews,
       reserves: reserves().map((node) => node.dataset.islandPending + ' ' + node.getBoundingClientRect().width),
-      files: Boolean(document.querySelector('.composer-island-pill > .turn-review-segment')),
-      git: Boolean(document.querySelector('.composer-island-pill > .composer-island-git')),
+      files: Boolean(document.querySelector('.composer-island-pill .turn-review-segment')),
+      git: Boolean(document.querySelector('.composer-island-pill .composer-island-git')),
       trailing: pill.getBoundingClientRect().right - parseFloat(getComputedStyle(pill).paddingRight) - end,
     };
   };
@@ -266,11 +266,11 @@ const PANELS_PAGE = `
     for (let i = 0; i < 10; i += 1) await frame();
     const read = () => ({
       island: box(document.querySelector('.composer-island')),
-      git: Boolean(document.querySelector('.composer-island-pill > .composer-island-git')),
-      files: Boolean(document.querySelector('.composer-island-pill > .turn-review-segment')),
+      git: Boolean(document.querySelector('.composer-island-pill .composer-island-git')),
+      files: Boolean(document.querySelector('.composer-island-pill .turn-review-segment')),
       panel: Boolean(shown('.composer-island-git-panel')),
       // The segment, or the room it keeps while it is undecided.
-      gitRoom: Boolean(document.querySelector('.composer-island-pill > :is(.composer-island-git, [data-island-pending="git"])')),
+      gitRoom: Boolean(document.querySelector('.composer-island-pill :is(.composer-island-git, [data-island-pending="git"])')),
     });
     const frames = [read()];
     let rest = 0;
@@ -410,8 +410,8 @@ for (const surface of SURFACES) {
 
   test(`bar (${surface.name}): a commit that leaves a commit to push keeps the Git segment in every frame and moves the pill once; the push takes it away once`, async (t) => {
     const page = await islandPage(t, surface, 'panelsJs');
-    await page.waitForSelector('.composer-island-pill > .composer-island-git');
-    await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+    await page.waitForSelector('.composer-island-pill .composer-island-git');
+    await page.waitForSelector('.composer-island-pill .turn-review-segment');
     const frames = await page.evaluate(() =>
       window.__watch(
         () => window.__gitChange({ files: [], ahead: 1 }),
@@ -632,7 +632,7 @@ for (const surface of SURFACES) {
 
 test('Git segment: a switch to a clean folder never shows the Git segment of the folder left', async (t) => {
   const page = await islandPage(t, SURFACES[0], 'panelsJs');
-  await page.waitForSelector('.composer-island-pill > .composer-island-git');
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
   const clean = '/repo/wt-clean';
   // There and back once, so the clean folder's changes (none) are known when the switch is made again.
   await page.evaluate(
@@ -669,7 +669,7 @@ test('Git segment: a switch to a clean folder never shows the Git segment of the
 
 test('Git segment: a switch to a folder with only commits to push keeps its room until its Git segment shows', async (t) => {
   const page = await islandPage(t, SURFACES[0], 'panelsJs');
-  await page.waitForSelector('.composer-island-pill > .composer-island-git');
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
   const ahead = '/repo/wt-ahead';
   await page.evaluate((folder) => window.__folderStatus(folder, { ahead: 1 }), ahead);
   // There and back once, so the folder's changes (none) and its status are known when the switch is made again. The
@@ -708,8 +708,8 @@ test('Git segment: a switch to a folder with only commits to push keeps its room
 
 test('Git segment: a commit while the Git tab is open keeps the segment and its tab in every frame', async (t) => {
   const page = await islandPage(t, SURFACES[0], 'panelsJs');
-  await page.waitForSelector('.composer-island-pill > .composer-island-git');
-  await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
+  await page.waitForSelector('.composer-island-pill .turn-review-segment');
   await page.click('.composer-island-git-main');
   await page.waitForSelector('.composer-island-git-panel');
   // The changes answer at once; the status read that says a commit waits takes a real read's time.
@@ -727,8 +727,8 @@ test('Git segment: a commit while the Git tab is open keeps the segment and its 
 
 test('Git segment: a status read already under way when the commit lands does not decide it', async (t) => {
   const page = await islandPage(t, SURFACES[0], 'panelsJs');
-  await page.waitForSelector('.composer-island-pill > .composer-island-git');
-  await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
+  await page.waitForSelector('.composer-island-pill .turn-review-segment');
   const frames = await page.evaluate(() =>
     window.__watch(
       () => {
@@ -754,8 +754,8 @@ for (const [label, fails] of [
       { name: 'phone 412', viewport: { width: 412, height: 915, isMobile: true, hasTouch: true }, phone: true },
       'panelsJs'
     );
-    await page.waitForSelector('.composer-island-pill > .composer-island-git');
-    await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+    await page.waitForSelector('.composer-island-pill .composer-island-git');
+    await page.waitForSelector('.composer-island-pill .turn-review-segment');
     const read = await page.evaluate((statusFails) => window.__remountClean(statusFails), fails);
     assert.ok(read.heldReviews > 0, 'the entry review is still out');
     assert.ok(!read.files && !read.git, 'the changes and Git segments are absent');

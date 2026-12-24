@@ -483,7 +483,7 @@ test('the delegation stop lights where a session tab shows and sets its mode', a
   // An existing session tab: no New Task select, the route label and the
   // model menu (whose rows set the mode) instead.
   const line = document.createElement('span');
-  line.className = 'composer-model-line-controls';
+  line.className = 'composer-item';
   const label = document.createElement('button');
   label.className = 'composer-route-label';
   label.getBoundingClientRect = () => ({ top: 600, left: 400, width: 140, height: 24, right: 540, bottom: 624 });

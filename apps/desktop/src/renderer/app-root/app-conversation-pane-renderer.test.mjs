@@ -365,7 +365,10 @@ test("a draft pane draws nothing into its pane's session panel and keeps its pic
   try {
     await act(async () => root.render(renderer({ kind: 'new' }, true, () => {}, 'leaf-1')));
     assert.equal(slot.childElementCount, 0, 'no card of the draft in the panel');
-    assert.ok(dom.window.document.querySelector('.composer-model-line-context'), 'the pickers line under the composer');
+    assert.ok(
+      dom.window.document.querySelector('.composer-model-line [data-item="project"] .composer-project-context'),
+      'the pickers under the composer'
+    );
   } finally {
     await act(async () => root.unmount());
     publishSessionRailSlot('leaf-1', null);

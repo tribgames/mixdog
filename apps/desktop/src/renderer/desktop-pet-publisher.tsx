@@ -399,11 +399,19 @@ function islandPill(card: Element): Pick<Required<DesktopPetComposer>, 'island' 
   const mode = island?.dataset.mode;
   if (!island || (mode !== 'pill' && mode !== 'flash')) return null;
   if (window.getComputedStyle(island).visibility === 'hidden') return null;
-  const box = island.getBoundingClientRect();
-  if (box.width <= 0 || box.height <= 0) return null;
+  // Several capsules (a PC's own layout) stand across the composer's width, the frame around them not drawn.
+  const capsules = island.querySelectorAll('.composer-island-capsule:not([data-empty])');
+  const spread = mode === 'pill' && island.hasAttribute('data-spread') && capsules.length > 0;
+  const boxes = (spread ? [...capsules] : [island]).map((element) => element.getBoundingClientRect());
+  const [first] = boxes;
+  if (first.width <= 0 || first.height <= 0) return null;
   return {
-    island: Math.round(box.top + box.height),
-    islandSpan: { left: Math.round(box.left), right: Math.round(box.left + box.width), top: Math.round(box.top) },
+    island: Math.round(first.top + first.height),
+    islandSpan: {
+      left: Math.round(Math.min(...boxes.map((box) => box.left))),
+      right: Math.round(Math.max(...boxes.map((box) => box.left + box.width))),
+      top: Math.round(first.top),
+    },
   };
 }
 

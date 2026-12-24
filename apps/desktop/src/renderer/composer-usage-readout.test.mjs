@@ -629,13 +629,12 @@ test('a fitted readout re-evaluates synchronously on card placement and surface 
     );
   }
   const readout = () => line.querySelector('.composer-usage-readout');
-  // Hidden panel (0px): readout hides while recording data-full-width.
+  // Hidden panel (0px): readout hides.
   lineWidth = 0;
   await act(async () =>
     root.render(React.createElement(View, { surfaceActive: false, placement: 'line:0:0', siblingWidth: 200 }))
   );
   assert.equal(readout().hidden, true);
-  assert.ok(Number(readout().dataset.fullWidth) > 0);
   // Revealed at 320px with 200px model controls beside it: fits only the compact variant.
   lineWidth = 320;
   await act(async () =>
