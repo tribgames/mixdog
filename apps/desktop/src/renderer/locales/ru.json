@@ -524,6 +524,7 @@
   "{{percent}} an hour": "{{percent}} в час",
   "{{percent}}% changed pixels": "{{percent}}% изменённых пикселей",
   "{{percent}}% context used": "Использовано {{percent}}% контекста",
+  "{{percent}}% used": "Использовано {{percent}}%",
   "{{points}} pts over pace": "На {{points}} п. п. быстрее",
   "{{points}} pts under pace": "На {{points}} п. п. медленнее",
   "{{project}} {{number}}": "{{project}} {{number}}",

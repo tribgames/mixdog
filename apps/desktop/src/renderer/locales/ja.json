@@ -374,6 +374,7 @@
   "{{percent}} an hour": "1時間あたり{{percent}}",
   "{{percent}}% changed pixels": "変更されたピクセル: {{percent}}%",
   "{{percent}}% context used": "コンテキストの {{percent}}% を使用中",
+  "{{percent}}% used": "{{percent}}% 使用",
   "{{points}} pts over pace": "適正より{{points}}pt速い",
   "{{points}} pts under pace": "適正より{{points}}pt遅い",
   "{{project}} {{number}}": "{{project}} {{number}}件",
