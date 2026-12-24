@@ -860,13 +860,13 @@ const core = {
       ['thread/runtime/updated', { value: t.runtime }]
     );
   },
-  /** `count` background shell jobs run in the session: the island's Shell segment. */
-  shells(id, count) {
+  /** `count` background shell jobs run in the session: the island's Shell segment, once they have run for five seconds. */
+  shells(id, count, { startedAt = Date.now() } = {}) {
     const jobs = Array.from({ length: count }, (_, at) => ({
       taskId: `${id}-shell${at}`,
       command: 'npm run dev',
       cwd: 'C:/repo',
-      startedAt: Date.now(),
+      startedAt,
     }));
     tell(thread(id), ['thread/shellJobs/updated', { value: { count, elapsedLabel: '', jobs, finished: [] } }]);
   },
