@@ -13,7 +13,7 @@ import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-sche
 import { useResizeGesture } from './resize-gesture';
 import { useDockIconVisibility } from './dock-icon-visibility';
 import { useSideViewColumn } from './side-view-drag';
-import { SideViewSash, useSideViewSplit } from './side-view-split';
+import { KeptScroll, SideViewSash, useSideViewSplit } from './side-view-split';
 import type { WorkbenchSide, WorkbenchSideViewGroup, WorkbenchSideViewId } from './workbench-side-view-model';
 export {
   discardLayoutForPaneBoundRight,
@@ -36,6 +36,8 @@ export interface WorkbenchSideViewDescriptor {
    *  brings its tab forward in the centre). `folding`: the click folds the drawer on this view, already shown. */
   onActivate?(folding: boolean): void;
 }
+
+const NO_VIEWS: WorkbenchSideViewGroup = [];
 
 type BarDrop = { root: WorkbenchSideViewId; placement: 'before' | 'after' };
 
@@ -140,6 +142,8 @@ export function WorkbenchSideIconBar({
 
 interface WorkbenchSideSectionProps {
   id: WorkbenchSideViewId;
+  /** It is of the destination shown. */
+  shown: boolean;
   active: boolean;
   sectioned: boolean;
   /** Its share of the column, in percent. */
@@ -154,6 +158,7 @@ function sameHiddenSection(previous: WorkbenchSideSectionProps, next: WorkbenchS
     !previous.active &&
     !next.active &&
     previous.id === next.id &&
+    previous.shown === next.shown &&
     previous.sectioned === next.sectioned &&
     previous.size === next.size &&
     previous.hiddenKey === next.hiddenKey
@@ -162,6 +167,7 @@ function sameHiddenSection(previous: WorkbenchSideSectionProps, next: WorkbenchS
 
 const WorkbenchSideSection = memo(function WorkbenchSideSection({
   id,
+  shown,
   active,
   sectioned,
   size,
@@ -170,6 +176,9 @@ const WorkbenchSideSection = memo(function WorkbenchSideSection({
   return (
     <section
       className="workbench-side-section"
+      hidden={!shown}
+      inert={shown ? undefined : true}
+      aria-hidden={shown ? undefined : true}
       style={{ flexBasis: `${size}%` }}
       data-side-part={id}
       data-sectioned={sectioned ? 'true' : 'false'}
@@ -196,25 +205,26 @@ const SIDE_PANEL_MAX_WIDTH: Record<WorkbenchSide, number> = {
   right: 560,
 };
 
-/** The current roots when `next` names the same roots in the same order. */
-function keepSameRoots(
+/** `current` when `next` names the same views in the same order. */
+function keepSameViews(
   current: readonly WorkbenchSideViewId[],
   next: WorkbenchSideViewId[]
 ): readonly WorkbenchSideViewId[] {
   return next.length === current.length && next.every((id, index) => id === current[index]) ? current : next;
 }
 
-export function nextRetainedWorkbenchSideRoots(
+/** The views kept mounted, those of `shown` and the ones before (`current`), in the order they stand in the page. A move
+ *  there starts a view's scroll over, and a hidden one's cannot be read to put it back: only the shown ones move, to the
+ *  end, and only when they are not in their order. */
+export function retainedSideViews(
   groups: readonly WorkbenchSideViewGroup[],
   current: readonly WorkbenchSideViewId[],
-  activeRoot: WorkbenchSideViewId | null
+  shown: WorkbenchSideViewGroup
 ): WorkbenchSideViewId[] {
-  const retained = new Set(current);
-  const selectedRoot = groups.find((group) => activeRoot !== null && group.includes(activeRoot))?.[0] ?? groups[0]?.[0];
-  if (selectedRoot) retained.add(selectedRoot);
-  return groups
-    .map((group) => group[0])
-    .filter((root): root is WorkbenchSideViewId => Boolean(root) && retained.has(root));
+  const present = new Set(groups.flat());
+  const views = [...current.filter((id) => present.has(id)), ...shown.filter((id) => !current.includes(id))];
+  const inOrder = views.filter((id) => shown.includes(id)).every((id, index) => id === shown[index]);
+  return inOrder ? views : [...views.filter((id) => !shown.includes(id)), ...shown];
 }
 
 interface WorkbenchSidePanelProps {
@@ -296,28 +306,25 @@ function useDrawerClosingMark(panelRef: RefObject<HTMLElement | null>, open: boo
   }, [panelRef, open]);
 }
 
-function useRetainedRoots(
+function useRetainedViews(
   groups: readonly WorkbenchSideViewGroup[],
-  activeRoot: WorkbenchSideViewId | null,
+  shown: WorkbenchSideViewGroup,
   embedded: boolean
 ): readonly WorkbenchSideViewId[] {
-  const [retainedRoots, setRetainedRoots] = useState<readonly WorkbenchSideViewId[]>([]);
+  const [retained, setRetained] = useState<readonly WorkbenchSideViewId[]>([]);
   useEffect(() => {
-    setRetainedRoots((current) => keepSameRoots(current, nextRetainedWorkbenchSideRoots(groups, current, activeRoot)));
-  }, [activeRoot, groups]);
+    setRetained((current) => keepSameViews(current, retainedSideViews(groups, current, shown)));
+  }, [groups, shown]);
   useEffect(() => {
     if (embedded) return undefined;
     const timer = window.setTimeout(() => {
-      setRetainedRoots((current) =>
-        keepSameRoots(
-          current,
-          groups.map((group) => group[0]).filter((rootId): rootId is WorkbenchSideViewId => Boolean(rootId))
-        )
+      setRetained((current) =>
+        keepSameViews(current, [...current, ...groups.flat().filter((id) => !current.includes(id))])
       );
     }, 400);
     return () => window.clearTimeout(timer);
   }, [embedded, groups]);
-  return retainedRoots;
+  return retainedSideViews(groups, retained, shown);
 }
 
 /** One arrow press on a resize edge, as the session sidebar's and the session panel's edges move. */
@@ -446,11 +453,12 @@ export function useSidePanelWidth({
   return { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth };
 }
 
-/** One destination: its views under one another, and the sashes that change their heights. */
-function WorkbenchSideGroup({
+/** The destination shown: its views under one another, and the sashes that change their heights. The other views mounted
+ *  stand hidden in the same list, so that one keeps what it holds whichever views join, leave or pass it. */
+function WorkbenchSideViews({
   side,
   group,
-  selected,
+  mounted,
   open,
   exiting,
   covered,
@@ -459,7 +467,8 @@ function WorkbenchSideGroup({
   hiddenKey,
 }: Pick<WorkbenchSidePanelProps, 'side' | 'open' | 'descriptors' | 'renderView'> & {
   group: WorkbenchSideViewGroup;
-  selected: boolean;
+  /** Every view mounted, in the order they stand in the page. */
+  mounted: readonly WorkbenchSideViewId[];
   exiting: boolean;
   /** A surface shows over the panel's body. */
   covered: boolean;
@@ -467,34 +476,41 @@ function WorkbenchSideGroup({
 }) {
   const body = useRef<HTMLDivElement | null>(null);
   const views = group.filter((id) => descriptors.has(id));
-  const { sizes, sashProps } = useSideViewSplit(body, side, views, selected && open);
-  useSideViewColumn(body, { host: 'left', open: side === 'left' && selected && open });
+  const { sizes, sashProps } = useSideViewSplit(body, side, views, open);
+  useSideViewColumn(body, { host: 'left', open: side === 'left' && open });
   return (
     <div
       ref={body}
       className="workbench-side-panel-body"
-      hidden={!selected}
       // Under a showing surface (terminal, browser) the view stays
       // mounted but skips layout and paint: a large diff laid out
       // behind the terminal cost ~160ms on every terminal open.
-      style={selected && covered ? { visibility: 'hidden', contentVisibility: 'hidden' } : undefined}
-      inert={!selected || covered ? true : undefined}
-      aria-hidden={!selected || covered ? true : undefined}
+      style={covered ? { visibility: 'hidden', contentVisibility: 'hidden' } : undefined}
+      inert={covered ? true : undefined}
+      aria-hidden={covered ? true : undefined}
     >
-      {views.map((id, index) => (
-        <Fragment key={id}>
-          {index > 0 && <SideViewSash {...sashProps(index - 1)} />}
-          <WorkbenchSideSection
-            id={id}
-            active={selected && (open || exiting)}
-            sectioned={views.length > 1}
-            size={sizes[index]}
-            hiddenKey={typeof hiddenKey === 'function' ? hiddenKey(id) : hiddenKey}
-          >
-            {(active) => renderView(id, active)}
-          </WorkbenchSideSection>
-        </Fragment>
-      ))}
+      <KeptScroll column={body} order={mounted}>
+        {mounted.map((id) => {
+          if (!descriptors.has(id)) return null;
+          const index = views.indexOf(id);
+          const shown = index >= 0;
+          return (
+            <Fragment key={id}>
+              {index > 0 && <SideViewSash {...sashProps(index - 1)} />}
+              <WorkbenchSideSection
+                id={id}
+                shown={shown}
+                active={shown && (open || exiting)}
+                sectioned={shown && views.length > 1}
+                size={shown ? sizes[index] : 100}
+                hiddenKey={typeof hiddenKey === 'function' ? hiddenKey(id) : hiddenKey}
+              >
+                {(active) => renderView(id, active)}
+              </WorkbenchSideSection>
+            </Fragment>
+          );
+        })}
+      </KeptScroll>
     </div>
   );
 }
@@ -521,10 +537,10 @@ export function WorkbenchSidePanel({
   hiddenKey = '',
   footer,
 }: WorkbenchSidePanelProps) {
-  const selectedGroup = groups.find((group) => activeRoot !== null && group.includes(activeRoot)) ?? groups[0] ?? [];
+  const selectedGroup =
+    groups.find((group) => activeRoot !== null && group.includes(activeRoot)) ?? groups[0] ?? NO_VIEWS;
   const root = selectedGroup[0] ?? null;
-  const retainedRoots = useRetainedRoots(groups, activeRoot, embedded);
-  const retainedGroups = groups.filter((group) => group[0] !== root && retainedRoots.includes(group[0]));
+  const mounted = useRetainedViews(groups, selectedGroup, embedded);
   const panelRef = useRef<HTMLElement | null>(null);
   const { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth } = useSidePanelWidth({
     side,
@@ -591,23 +607,17 @@ export function WorkbenchSidePanel({
             />
           </header>
         )}
-        {/* Selected and retained groups share one keyed tree. Separate JSX
-            branches remounted every destination on selection, discarding its
-            warmed controls, local state and scroll position. */}
-        {[selectedGroup, ...retainedGroups].map((group) => (
-          <WorkbenchSideGroup
-            key={group[0]}
-            side={side}
-            group={group}
-            selected={group[0] === root}
-            open={open}
-            exiting={exiting}
-            covered={surfacesActive}
-            descriptors={descriptors}
-            renderView={renderView}
-            hiddenKey={hiddenKey}
-          />
-        ))}
+        <WorkbenchSideViews
+          side={side}
+          group={selectedGroup}
+          mounted={mounted}
+          open={open}
+          exiting={exiting}
+          covered={surfacesActive}
+          descriptors={descriptors}
+          renderView={renderView}
+          hiddenKey={hiddenKey}
+        />
         {footer}
         {surfaces && (
           <div className="workbench-side-panel-surfaces" data-active={surfacesActive ? 'true' : 'false'}>

@@ -19,10 +19,12 @@ const noLazyChunks = {
 const HARNESS = `
   import "./process-shim";
   import "./ui/tokens.css";
+  import { useState } from "react";
   import { createRoot } from "react-dom/client";
   import { AgentActivityTree } from "./agent-activity-groups";
   import { liftItem } from "./drag-lift";
   import { AgentGroupList } from "./island-agent-list";
+  import { SessionRailCard } from "./SessionRailCard";
   import { SessionSidebar } from "./session-sidebar";
   import { SidebarUsage } from "./SidebarUsage";
   import { useSideViewDrags } from "./side-view-drag";
@@ -87,7 +89,19 @@ const HARNESS = `
       descriptors={descriptors}
       renderView={(id, active) => <SideViewScope id={id} active={active}><SideViewHeader><SideViewTitle>{id}</SideViewTitle></SideViewHeader></SideViewScope>} /></div></SideViewArrangementProvider>;
   };
-  const Page = { sidebar: Sidebar, filed: () => <Sidebar rows={filed} />, rows: Rows, panel: Panel }[location.hash.slice(1)];
+  // Two sides whose views stand in the order window.arrange gives.
+  const Long = ({ id }) => <div id={id} style={{ height: 400, overflow: "auto" }}><div style={{ height: 3000 }}>{id}</div></div>;
+  const Sides = () => {
+    const [{ shown, groups }, arrange] = useState({ shown: "projects", groups: [["projects", "agents"], ["sessions"]] });
+    window.arrange = arrange;
+    return <div style={{ display: "flex", height: 600 }}>
+      <WorkbenchSidePanel side="left" open embedded groups={groups} activeRoot={shown} onSelect={noop} descriptors={descriptors}
+        renderView={(id) => <Long id={"left-" + id} />} />
+      <SessionRailCard leafId="L" sessionId="" width={300} reserve={308}
+        parts={groups[0].map((id) => ({ id, render: () => <Long id={"right-" + id} /> }))} />
+    </div>;
+  };
+  const Page = { sides: Sides, sidebar: Sidebar, filed: () => <Sidebar rows={filed} />, rows: Rows, panel: Panel }[location.hash.slice(1)];
   createRoot(document.getElementById("root")).render(<Page />);
 `;
 
@@ -351,4 +365,39 @@ test('the line over the card rests where a side view cuts the part it goes to in
     }, part);
     assert.deepEqual(line.map(Math.round), expected.map(Math.round), `${part} ${edge}`);
   }
+});
+
+test('views keep what they are scrolled to while another is put above them, on both sides', async (t) => {
+  const page = await open(t, 'sides', '#right-agents');
+  const scrolls = () =>
+    page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll('[id^="left-"], [id^="right-"]')]
+          .filter((view) => view.checkVisibility())
+          .map((view) => [view.id, view.scrollTop])
+          .sort()
+      )
+    );
+  const arrange = async (shown, groups) => {
+    await page.evaluate((next) => window.arrange(next), { shown, groups });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
+  await arrange('sessions', [['projects', 'agents'], ['sessions']]);
+  await page.evaluate(() => document.querySelector('#left-sessions').scrollTo(0, 300));
+  await arrange('projects', [['projects', 'agents'], ['sessions']]);
+  await page.evaluate(() => {
+    for (const side of ['left', 'right']) {
+      document.querySelector(`#${side}-projects`).scrollTo(0, 100);
+      document.querySelector(`#${side}-agents`).scrollTo(0, 200);
+    }
+  });
+  await arrange('agents', [['agents', 'projects'], ['sessions']]);
+  assert.deepEqual(await scrolls(), {
+    'left-agents': 200,
+    'left-projects': 100,
+    'right-agents': 200,
+    'right-projects': 100,
+  });
+  await arrange('sessions', [['agents', 'projects'], ['sessions']]);
+  assert.equal((await scrolls())['left-sessions'], 300, 'a hidden view was not moved');
 });

@@ -319,11 +319,9 @@ async function combinedViews(t) {
     page,
     show,
     isActiveResize,
-    sash: page.query('.workbench-side-panel-body:not([hidden]) .side-view-sash'),
+    sash: page.query('.workbench-side-panel-body .side-view-sash'),
     shares: () =>
-      [...document.querySelectorAll('.workbench-side-panel-body:not([hidden]) .workbench-side-section')].map(
-        (section) => section.style.flexBasis
-      ),
+      [...document.querySelectorAll('.workbench-side-section:not([hidden])')].map((section) => section.style.flexBasis),
     stored: () => Object.keys(window.localStorage).filter((key) => key.includes('side-view-split')),
   };
 }
@@ -382,7 +380,7 @@ test('combined views closed or changed while their edge is dragged end the drag'
     [{ groups: [['projects', 'search', 'extensions']] }, Array(3).fill(`${100 / 3}%`)],
   ]) {
     await show();
-    const sash = page.query('.workbench-side-panel-body:not([hidden]) .side-view-sash');
+    const sash = page.query('.workbench-side-panel-body .side-view-sash');
     await page.press(sash, { y: 200 });
     await page.move(sash, { y: 250 });
     await page.frame();

@@ -6,9 +6,9 @@ import {
   WorkbenchSidePanel,
   discardLayoutForPaneBoundRight,
   initialActiveWorkbenchSideViews,
-  nextRetainedWorkbenchSideRoots,
   normalizeWorkbenchSideViewLayout,
   pinnedRailViews,
+  retainedSideViews,
   workbenchSideBarDropPlacement,
 } from './workbench-side-view-layout.tsx';
 import { normalizeSideSplitSizes, resizeSideSplitSizes } from './side-view-split.tsx';
@@ -63,8 +63,8 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
   assert.equal(document.querySelector('[data-view="projects"]'), project);
   assert.equal(activity.get('sessions'), false);
   assert.equal(activity.get('agents'), true);
-  assert.equal(session.closest('.workbench-side-panel-body').hidden, true);
-  assert.equal(session.closest('.workbench-side-panel-body').getAttribute('aria-hidden'), 'true');
+  assert.equal(session.closest('.workbench-side-section').hidden, true);
+  assert.equal(session.closest('.workbench-side-section').getAttribute('aria-hidden'), 'true');
 
   await act(async () => render('sessions'));
   assert.equal(document.querySelector('[data-view="sessions"]'), session);
@@ -73,7 +73,7 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
   assert.equal(input.value, 'unfinished draft');
   assert.equal(session.scrollTop, 47);
   assert.equal(session.querySelector('button').textContent, '1');
-  assert.equal(session.closest('.workbench-side-panel-body').hidden, false);
+  assert.equal(session.closest('.workbench-side-section').hidden, false);
   assert.equal(activity.get('sessions'), true);
   assert.equal(activity.get('agents'), false);
   assert.deepEqual(Object.fromEntries(mounts), { sessions: 1, projects: 1, agents: 1 });
@@ -86,6 +86,62 @@ test('switching side groups preserves mounted controls, drafts and scroll positi
   await act(async () => render('sessions', true, [['sessions', 'projects']]));
   assert.equal(document.querySelector('[data-view="agents"]'), null);
   assert.equal(document.querySelector('[data-view="sessions"]'), session);
+});
+
+test('a view keeps what it holds while others are attached, taken out and reordered around it', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const mounts = [];
+  function View({ id }) {
+    // biome-ignore lint/correctness/useExhaustiveDependencies: counts mounts only, so it must run once
+    React.useEffect(() => {
+      mounts.push(id);
+    }, []);
+    return React.createElement('input', { 'data-view': id, defaultValue: '' });
+  }
+  const descriptors = new Map(
+    ['sessions', 'agents', 'search', 'usage'].map((id) => [id, { id, label: id, icon: () => null }])
+  );
+  const show = (activeRoot, groups) =>
+    act(async () =>
+      root.render(
+        React.createElement(WorkbenchSidePanel, {
+          side: 'left',
+          open: true,
+          embedded: true,
+          groups,
+          activeRoot,
+          descriptors,
+          onSelect() {},
+          renderView: (id) => React.createElement(View, { id }),
+        })
+      )
+    );
+  const parts = () =>
+    [...document.querySelectorAll('.workbench-side-section:not([hidden]), .side-view-sash')].map(
+      (part) => part.dataset.sidePart ?? '|'
+    );
+  const apart = [['sessions'], ['agents'], ['search']];
+  for (const id of ['sessions', 'search', 'agents', 'sessions']) await show(id, apart);
+  for (const field of document.querySelectorAll('[data-view]')) field.value = `${field.dataset.view} draft`;
+
+  await show('search', [['search', 'sessions'], ['agents']]);
+  assert.deepEqual(parts(), ['search', '|', 'sessions']);
+  await show('usage', [['usage', 'search', 'sessions'], ['agents']]);
+  assert.deepEqual(parts(), ['usage', '|', 'search', '|', 'sessions']);
+  await show('usage', [['sessions', 'usage', 'search'], ['agents']]);
+  assert.deepEqual(parts(), ['sessions', '|', 'usage', '|', 'search']);
+  await show('sessions', apart);
+  assert.deepEqual(parts(), ['sessions']);
+  // The first view of a hidden group leaves it for the side panel.
+  await show('sessions', [['sessions'], ['agents', 'search']]);
+  await show('sessions', [['sessions'], ['search']]);
+  await show('search', [['sessions'], ['search']]);
+
+  assert.deepEqual(mounts, ['sessions', 'search', 'agents', 'usage']);
+  assert.deepEqual([...document.querySelectorAll('[data-view]')].map((field) => field.value).sort(), [
+    'search draft',
+    'sessions draft',
+  ]);
 });
 
 test('a per-view hidden key renders only the hidden view it changed for', async (t) => {
@@ -429,12 +485,19 @@ test('a sash resizes only its adjacent panes and preserves the total', () => {
   assert.deepEqual(resizeSideSplitSizes([50, 50], 0, 500, 400), [76, 24]);
 });
 
-test('visited side groups stay retained while removed groups are pruned', () => {
+test('visited views stay retained where they stand in the page, removed ones are pruned', () => {
   const groups = [['agents'], ['search'], ['source-control']];
-  assert.deepEqual(nextRetainedWorkbenchSideRoots(groups, ['agents'], 'source-control'), ['agents', 'source-control']);
-  assert.deepEqual(nextRetainedWorkbenchSideRoots(groups.slice(1), ['agents', 'source-control'], 'search'), [
-    'search',
+  assert.deepEqual(retainedSideViews(groups, ['agents'], ['source-control']), ['agents', 'source-control']);
+  assert.deepEqual(retainedSideViews(groups, ['source-control', 'agents'], ['agents']), ['source-control', 'agents']);
+  assert.deepEqual(retainedSideViews(groups.slice(1), ['agents', 'source-control'], ['search']), [
     'source-control',
+    'search',
+  ]);
+  const joined = [['search', 'agents'], ['source-control']];
+  assert.deepEqual(retainedSideViews(joined, ['agents', 'source-control', 'search'], joined[0]), [
+    'source-control',
+    'search',
+    'agents',
   ]);
 });
 

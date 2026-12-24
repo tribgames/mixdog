@@ -19,7 +19,7 @@ import { SESSION_RAIL_WIDTH_KEY } from './pane-side-dock-model';
 import { usePanelWidthDrag } from './pane-side-dock-hooks';
 import { useSideViewColumn } from './side-view-drag';
 import { SESSION_PART } from './side-view-groups';
-import { SideViewSash, useSideViewSplit } from './side-view-split';
+import { KeptScroll, SideViewSash, useSideViewSplit } from './side-view-split';
 import { useStableEvent } from './use-stable-event';
 import { useSidePanelWidth, type WorkbenchSideViewId } from './workbench-side-view-layout';
 import './session-rail.css';
@@ -230,22 +230,24 @@ export function SessionRailCard({
         data-side-part={sections ? SESSION_PART : undefined}
         style={split && sections ? { flexBasis: `${sizes[0]}%` } : undefined}
       />
-      {parts.map((part, index) => {
-        const place = sections ? index + 1 : index;
-        return (
-          <Fragment key={part.id}>
-            {place > 0 && <SideViewSash {...sashProps(place - 1)} />}
-            <div
-              className="workbench-side-section side-panel-part"
-              data-side-part={part.id}
-              data-sectioned="true"
-              style={{ flexBasis: `${sizes[place]}%` }}
-            >
-              {shown.current && part.render(!hidden)}
-            </div>
-          </Fragment>
-        );
-      })}
+      <KeptScroll column={root} order={partIds}>
+        {parts.map((part, index) => {
+          const place = sections ? index + 1 : index;
+          return (
+            <Fragment key={part.id}>
+              {place > 0 && <SideViewSash {...sashProps(place - 1)} />}
+              <div
+                className="workbench-side-section side-panel-part"
+                data-side-part={part.id}
+                data-sectioned="true"
+                style={{ flexBasis: `${sizes[place]}%` }}
+              >
+                {shown.current && part.render(!hidden)}
+              </div>
+            </Fragment>
+          );
+        })}
+      </KeptScroll>
       {sectionMenu}
     </aside>
   );

@@ -1,5 +1,14 @@
 // The heights of a column of parts that stand under one another, and the sashes between them that change those.
-import { type KeyboardEvent, type PointerEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Component,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { t } from './i18n';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { useResizeGesture } from './resize-gesture';
@@ -46,9 +55,38 @@ function readSizes(key: string, count: number): number[] {
   }
 }
 
-/** The parts of `column`, its direct children marked `data-side-part`, in order. */
+/** The parts of `column`, its direct children marked `data-side-part` that show, in order. */
 export function partsOf(column: HTMLElement | null): HTMLElement[] {
-  return column ? [...column.querySelectorAll<HTMLElement>(':scope > [data-side-part]')] : [];
+  return column ? [...column.querySelectorAll<HTMLElement>(':scope > [data-side-part]:not([hidden])')] : [];
+}
+
+interface KeptScrollProps {
+  column: RefObject<HTMLElement | null>;
+  /** The parts, in the order they stand in the page. */
+  order: readonly string[];
+  children: ReactNode;
+}
+type Scrolled = { element: Element; top: number; left: number };
+
+/** Holds what is scrolled in the parts when they change places: React takes a part out of the page and back to move it,
+ *  which starts its scroll over. */
+export class KeptScroll extends Component<KeptScrollProps> {
+  override getSnapshotBeforeUpdate({ order }: KeptScrollProps): Scrolled[] | null {
+    const next = this.props.order;
+    const stayed = order.filter((id) => next.includes(id));
+    if (stayed.join() === next.filter((id) => order.includes(id)).join()) return null;
+    return [...(this.props.column.current?.querySelectorAll('[data-side-part] *') ?? [])]
+      .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
+      .map((element) => ({ element, top: element.scrollTop, left: element.scrollLeft }));
+  }
+
+  override componentDidUpdate(_previous: KeptScrollProps, _state: unknown, scrolled: Scrolled[] | null) {
+    for (const { element, top, left } of scrolled ?? []) element.scrollTo({ top, left, behavior: 'instant' });
+  }
+
+  override render() {
+    return this.props.children;
+  }
 }
 
 const heightOf = (parts: readonly HTMLElement[]) => parts.reduce((sum, part) => sum + part.offsetHeight, 0);
