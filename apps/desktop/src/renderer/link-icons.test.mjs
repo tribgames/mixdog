@@ -27,6 +27,8 @@ const CASES = [
   ['pptx', '[deck](docs/a.pptx)', { kind: 'presentation' }],
   ['ppt', '[deck](docs/a.ppt)', { kind: 'presentation' }],
   ['odp', '[deck](docs/a.odp)', { kind: 'presentation' }],
+  ['hwp', '[form](docs/a.hwp)', { kind: 'hangul' }],
+  ['hwpx', '[form](docs/a.HWPX)', { kind: 'hangul' }],
   ['zip', '[out](out/a.zip)', { kind: 'archive' }],
   ['7z', '[out](out/a.7z)', { kind: 'archive' }],
   ['tar.gz', '[out](out/a.tar.gz)', { kind: 'archive' }],

@@ -13,6 +13,8 @@ test('only files that open in the Monaco source view get a text cover', () => {
   assert.equal(editorTextPlaceholderEligible('data.csv'), false);
   assert.equal(editorTextPlaceholderEligible('photo.png'), false);
   assert.equal(editorTextPlaceholderEligible('report.docx'), false);
+  assert.equal(editorTextPlaceholderEligible('form.hwp'), false);
+  assert.equal(editorTextPlaceholderEligible('form.hwpx'), false);
 });
 
 test('cover lines are bounded but the line count covers the whole file', () => {

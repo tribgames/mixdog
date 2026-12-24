@@ -13,6 +13,7 @@ const names = [
   'pdf',
   'xlsx',
   'pptx',
+  'hwp',
   'image',
   'video',
   'history-recall',
@@ -86,6 +87,7 @@ test('composer skill titles follow the active catalog; product names and custom 
     assert.equal(skillTitle('memory-management'), '메모리');
     assert.equal(skillTitle('code-tidy'), '코드 정리');
     assert.equal(skillTitle('pdf'), 'PDF');
+    assert.equal(skillTitle('hwp'), '한글');
     assert.equal(skillTitle('team-review'), 'team-review');
   } finally {
     await i18next.changeLanguage('en');

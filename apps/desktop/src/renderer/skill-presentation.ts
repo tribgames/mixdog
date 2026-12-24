@@ -9,6 +9,7 @@ const DESCRIPTIONS: Record<string, () => string> = {
   pdf: () => t('Read, create, and edit PDF documents.'),
   xlsx: () => t('Create and analyze spreadsheets and CSV data.'),
   pptx: () => t('Create, edit, and review slide presentations.'),
+  hwp: () => t('Read, fill, and edit Hangul documents (HWP, HWPX).'),
   image: () => t('Generate and edit still images.'),
   video: () => t('Generate, extend, and animate videos.'),
   'history-recall': () => t('Find information from previous conversations.'),

@@ -6,7 +6,7 @@ export type FileTone = 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'code' | 'txt' | 'file
 
 const TONE_EXTENSIONS: [FileTone, RegExp][] = [
   ['pdf', /^pdf$/],
-  ['docx', /^(?:docx?|docm|dotx|odt|rtf)$/],
+  ['docx', /^(?:docx?|docm|dotx|odt|rtf|hwpx?)$/],
   ['xlsx', /^(?:xlsx?|xlsm|ods|csv|tsv)$/],
   ['pptx', /^(?:pptx?|pptm|odp)$/],
   ['txt', /^(?:md|markdown|mdx|txt|text|rst|log|adoc)$/],

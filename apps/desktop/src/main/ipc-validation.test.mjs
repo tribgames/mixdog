@@ -610,6 +610,8 @@ test('save-as sources accept only http(s) and data URLs', async () => {
     'docx'
   );
   for (const [mime, file, extension] of [
+    ['application/x-hwp', 'form.hwp', 'hwp'],
+    ['application/hwp+zip', 'form.HWPX', 'hwpx'],
     ['audio/aac', 'memo.aac', 'aac'],
     ['video/x-msvideo', 'clip.avi', 'avi'],
     ['video/3gpp', 'clip.3gp', '3gp'],

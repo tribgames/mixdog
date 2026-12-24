@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use mixdog_js::{JsRegex, js_trim, value_to_string};
+use mixdog_protocol::hangul::HangulFormat;
 use mixdog_protocol::media::{identify_media, media_format, media_format_of_name};
 use mixdog_rt::InLane;
 use mixdog_statefile::{IoLane, WriteLane, metadata, read_range, symlink_metadata};
@@ -129,7 +130,7 @@ fn classify(name: &str, head: &[u8]) -> Option<Typ> {
         return Some(Typ { kind: "image", mime });
     }
     let pdf = head.starts_with(b"%PDF-");
-    if let Some(mime) = find(&DOCUMENT_TYPES) {
+    if let Some(mime) = find(&DOCUMENT_TYPES).or_else(|| HangulFormat::of_name(name).map(HangulFormat::mime)) {
         return Some(Typ { kind: "file", mime: if pdf { "application/pdf" } else { mime } });
     }
     if pdf {
@@ -956,6 +957,14 @@ mod tests {
         let parts = handed(files, Value::Null, json!(["a.wav", "b.mp3", "c.mp4", "d.mp3"])).unwrap();
         let shown: Vec<(&str, &str)> = parts.iter().map(|part| (part["type"].as_str().unwrap(), part["mimeType"].as_str().unwrap())).collect();
         assert_eq!(shown, [("file", "audio/wav"), ("file", "audio/mpeg"), ("file", "video/mp4"), ("file", "audio/wav")]);
+    }
+
+    #[test]
+    fn a_hangul_document_is_handed_over_as_a_file_part_of_its_type() {
+        let files = vec![("form.hwp", b"\xd0\xcf\x11\xe0".to_vec()), ("form.HWPX", b"PK\x03\x04".to_vec())];
+        let parts = handed(files, Value::Null, json!(["form.hwp", "form.HWPX"])).unwrap();
+        let shown: Vec<(&str, &str)> = parts.iter().map(|part| (part["type"].as_str().unwrap(), part["mimeType"].as_str().unwrap())).collect();
+        assert_eq!(shown, [("file", "application/x-hwp"), ("file", "application/hwp+zip")]);
     }
 
     #[test]

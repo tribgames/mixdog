@@ -9,7 +9,8 @@ test('Office documents and SVG preview in-app; formats with no in-app viewer sta
     assert.equal(editorFileOpener(`output/report.${extension}`), 'editor', extension);
     assert.equal(editorFileOpener(`C:\\Project\\Report.${extension.toUpperCase()}`), 'editor', extension);
   }
-  for (const extension of ['tif', 'tiff', 'mkv']) {
+  for (const extension of ['tif', 'tiff', 'mkv', 'hwp', 'hwpx']) {
+    assert.equal(documentPreviewFormatForPath(`output/report.${extension}`), '', extension);
     assert.equal(editorFileOpener(`output/report.${extension}`), 'os', extension);
     assert.equal(editorFileOpener(`C:\\Project\\Report.${extension.toUpperCase()}`), 'os', extension);
   }

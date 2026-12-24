@@ -481,6 +481,8 @@ const BARE_FILE_EXTENSIONS = new Set([
   'odt',
   'ods',
   'odp',
+  'hwp',
+  'hwpx',
   'bmp',
   'ico',
   'avif',

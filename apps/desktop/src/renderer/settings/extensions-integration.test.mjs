@@ -185,6 +185,11 @@ test('About offers GitHub, GitHub Sponsors, and issue links', async (t) => {
   );
   assert.deepEqual(rowButtons(rows[0]), ['Star on GitHub ↗', 'Open ↗']);
   assert.deepEqual(rowButtons(rows[1]), ['Sponsor ↗']);
+  // The exact sentence Hancom's published format asks for.
+  assert.equal(
+    panel.host.querySelector('p[lang="ko"]').textContent,
+    '본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.'
+  );
   const buttons = [...panel.host.querySelectorAll('button')];
   assert.deepEqual(
     buttons.map((button) => button.textContent.trim()),
@@ -296,7 +301,7 @@ test('built-in details show their engines and supplied model metadata instead of
   };
   const expected = {
     git: ['git 2.50.1'],
-    office: ['25.2.1', 'Word', 'PDF'],
+    office: ['25.2.1', 'Word', 'Hangul', 'PDF'],
     voice: ['whisper.cpp · 1.9.2', 'ggml-large-v3-turbo-q8_0.bin', '0.9 GB', 'vulkan', '6.1.1'],
     memory: ['custom/embedding', 'q4', '1024', 'cuda', 'ONNX Runtime'],
     localProvider: ['llama.cpp', 'b-test', 'CUDA 12.4', 'Custom Q4_K_M', '8192'],

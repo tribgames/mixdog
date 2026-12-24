@@ -148,6 +148,45 @@ test('a document card whose preview fails keeps the drawn sheet; a CSV draws a t
   }
 });
 
+test('a Hangul document card shows the drawn sheet without asking for a page, and opens in the default program', async () => {
+  const previews = [];
+  const launched = [];
+  const { dom, root, restore } = mount({
+    statProjectFile: async () => ({ mtimeMs: 1, size: 2048 }),
+    previewDocumentPages: async (...args) => {
+      previews.push(args);
+      throw new Error('unsupported');
+    },
+    openLocalFileLink: async (...args) => {
+      launched.push(args);
+      return 'file';
+    },
+  });
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(
+          MarkdownProjectContext.Provider,
+          { value: 'C:/work' },
+          React.createElement(TranscriptArtifacts, { items: [office('C:/work/form.hwpx')] })
+        )
+      )
+    );
+    await settle();
+    const card = dom.window.document.querySelector('a.transcript-artifact-file');
+    assert.ok(card.querySelector('.transcript-artifact-thumb svg.file-sheet.file-tone-docx'));
+    assert.equal(card.querySelector('.file-type-word').textContent, 'HWPX');
+    assert.equal(card.querySelector('small > span:last-child').textContent, '2 KB');
+    assert.deepEqual(previews, []);
+    await act(async () => card.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })));
+    await settle();
+    assert.deepEqual(launched, [['C:/work', 'form.hwpx']]);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
 test('code minimap merges punctuation and same-kind runs and keeps indentation', () => {
   assert.deepEqual(codeStrokes('  const total = sum(a, 10);'), [
     { kind: 'space', width: 2 },

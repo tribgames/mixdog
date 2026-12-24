@@ -7,7 +7,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { assertKept, heldLiveDocument, shownOf, viewOf } from './test-support/live-markdown-reveal.mjs';
 import { applyStreamFade, StreamFadeTimeline } from './markdown-stream-fade';
 import { loadMarkdownMathSupport, parseMarkdownToHast } from './markdown-ast';
-import { linkedLocalPaths } from './markdown-plugins';
+import { linkedLocalPaths, localPathMentionHref } from './markdown-plugins';
 import { maskWindowsPaths, windowsPathEnd } from './markdown-windows-path';
 import { preloadSyncMarkdownParser, SYNC_MARKDOWN_PARSE_BUDGET_MS } from './markdown-worker-client';
 import MarkdownBody from './MarkdownBody';
@@ -411,6 +411,12 @@ test('a link or image to a path keeps the text after it at every step of its str
       before = after;
     }
   }
+});
+
+test('a Hangul document is named as a file alone, and in a folder with spaces in its name', () => {
+  assert.equal(localPathMentionHref('보고서.hwp'), './보고서.hwp');
+  assert.equal(localPathMentionHref('form.hwpx'), './form.hwpx');
+  assert.equal(localPathMentionHref('docs/신청서 최종.hwpx'), 'docs/신청서 최종.hwpx');
 });
 
 test('a share path links the span it links in backticks, or none of it', () => {

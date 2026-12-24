@@ -24,6 +24,7 @@ test('all built-in capabilities and shipped skills render self-contained scalabl
     'pptx',
     'docx',
     'xlsx',
+    'hwp',
     'image',
     'video',
     'code-tidy',
@@ -55,9 +56,10 @@ test('feature and bundled skill share artwork while document types remain visual
   ]) {
     assert.equal(icon(feature, 'builtin').outerHTML, icon(skill).outerHTML);
   }
-  const docs = ['pdf', 'pptx', 'docx', 'xlsx'].map((name) => icon(name));
-  assert.equal(new Set(docs.map((node) => node.innerHTML)).size, 4);
-  assert.equal(new Set(docs.map((node) => node.style.color)).size, 4);
+  const docs = ['pdf', 'pptx', 'docx', 'xlsx', 'hwp'].map((name) => icon(name));
+  for (const node of docs) assert.notEqual(node.outerHTML, icon('custom-workflow').outerHTML);
+  assert.equal(new Set(docs.map((node) => node.innerHTML)).size, 5);
+  assert.equal(new Set(docs.map((node) => node.style.color)).size, 5);
 });
 
 test('unknown and object-property skill names safely render the generic artwork', () => {

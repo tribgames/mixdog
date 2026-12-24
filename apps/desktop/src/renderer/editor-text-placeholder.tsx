@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import type { DesktopEditorSettings } from '../shared/contract';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../shared/editor-settings';
-import { documentPreviewFormatForPath, filePreviewTypeForPath } from '../shared/file-preview';
+import { documentPreviewFormatForPath, editorFileOpener, filePreviewTypeForPath } from '../shared/file-preview';
 import { editorViewKindForPath } from './editor-delimited';
 import { normalizeEditorModelText, peekEditorFileLoad, resolveEditorBackup } from './editor-file-loader';
 import { t } from './i18n';
@@ -19,11 +19,13 @@ export interface EditorTextPlaceholderContent {
 
 /** Only a file that opens straight into the Monaco source view gets a text
  *  cover; previews, documents and rendered kinds (Markdown, SVG, tables) open
- *  in a different view, so a text cover would be replaced by a re-layout. */
+ *  in a different view, so a text cover would be replaced by a re-layout, and a
+ *  file only the OS opens (Hangul, archives) shows the binary notice. */
 export function editorTextPlaceholderEligible(relPath: string): boolean {
   return (
     !filePreviewTypeForPath(relPath) &&
     !documentPreviewFormatForPath(relPath) &&
+    editorFileOpener(relPath) === 'editor' &&
     editorViewKindForPath(relPath) === null
   );
 }
