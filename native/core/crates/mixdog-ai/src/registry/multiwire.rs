@@ -154,6 +154,12 @@ impl ProviderAdapter for MultiWireAdapter {
         }
     }
 
+    async fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        match self.route(request.model.as_str()) {
+            Some(wire) => self.engine(wire).media_wire(request).await,
+            None => mixdog_core_api::domain::media_input::MediaWire::None,
+        }
+    }
     /// The convention of a custom provider is its default wire's engine's (its protocol's class, `custom-provider.mjs`).
     fn input_excludes_cache(&self) -> Option<bool> {
         self.default_engine().input_excludes_cache()

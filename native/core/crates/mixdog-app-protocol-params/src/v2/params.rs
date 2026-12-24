@@ -2435,6 +2435,8 @@ pub struct ChannelGetChannelSettingsParams {
 pub struct ChannelGetChannelSetupParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<JsonValue>,
 }
 
 /// Params of `channel/getChannelWorkerStatus`.
@@ -2471,6 +2473,8 @@ pub struct ChannelSaveScheduleParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     pub entry: JsonValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<JsonValue>,
 }
 
 has_op_id!(ChannelSaveScheduleParams);
@@ -2571,6 +2575,8 @@ pub struct ChannelSaveWebhookParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     pub entry: JsonValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<JsonValue>,
 }
 
 has_op_id!(ChannelSaveWebhookParams);

@@ -122,7 +122,8 @@ impl SendTicket for Sent {
         // What a summary fork weighs against the window: the saved messages, the reply and the prompt.
         let owner = ProviderId::from(self.provider_name.as_str());
         let media =
-            MediaLowering::new(self.run_thread.clone(), self.side.docs.clone(), self.side.reader.clone(), self.side.facts.clone(), false, owner.clone());
+            MediaLowering::new(self.run_thread.clone(), self.side.docs.clone(), self.side.reader.clone(), self.side.facts.clone(), false, owner.clone())
+                .with_model(&self.fork.request.model);
         let meter = MessageMeter { media: &media, replay_owner: &owner };
         let tokens = forked_prompt_tokens(&self.fork.request, Some(response), &forked_compaction_prompt(), &meter);
         self.side.store.settle_measured(&self.capture, Some(response.clone()), tokens);

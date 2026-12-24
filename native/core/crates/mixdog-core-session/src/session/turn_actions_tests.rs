@@ -246,6 +246,34 @@ fn options_rig() -> (super::testing::Rig, std::sync::Arc<Mutex<Vec<Value>>>) {
     (rig, seen)
 }
 
+/// A file the model does not take is refused on its inline bytes, before they are stored: nothing would remove them.
+#[tokio::test(start_paused = true)]
+async fn a_refused_files_bytes_are_not_stored() {
+    use mixdog_core_api::ThreadHandle as _;
+    let (rig, _) = options_rig();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.prompt_intake = std::sync::Arc::new(super::testing::TakesFilesOn("hears"));
+    let deps = std::sync::Arc::new(deps);
+    let directory = super::SessionDirectory::new(deps.clone());
+    let handle = super::tests::start_thread(&directory).await;
+    let clip = sha(b"RIFF");
+    let is_stored = || {
+        let (originals, clip) = (deps.staged_originals.clone(), clip.clone());
+        io(move |lane| originals.stored(lane, &clip))
+    };
+    let send = |op: &'static str, id: u64| {
+        let prompt = json!([{ "type": "file", "data": "UklGRg==", "mimeType": "audio/wav", "filename": "a.wav" }]);
+        handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt } }), Some(id)))
+    };
+    let Err(refused) = send("op-deaf", 1).await else { panic!("refused") };
+    assert!(matches!(&refused, CoreError::DomainError { code: Some(code), .. } if code.as_ref() == "media-model"), "{refused:?}");
+    assert!(!is_stored().await);
+    let patch = json!({ "threadId": handle.id, "set": { "model": "hears" }, "unset": [] });
+    handle.request(request("thread/header/patch", patch, None)).await.expect("the model");
+    send("op-hears", 2).await.expect("taken");
+    assert!(is_stored().await);
+}
+
 /// A turn keeps each original whose bytes are stored, however often the same chip is sent (a retry, another window), and
 /// loses only one that was never stored.
 #[tokio::test(start_paused = true)]
@@ -589,9 +617,12 @@ async fn a_message_the_intake_refuses_answers_its_text() {
     struct Refuse;
     #[async_trait::async_trait]
     impl super::PromptIntake for Refuse {
-        async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, params: &Value) -> Result<(), String> {
+        async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, model: &str, params: &Value) -> Result<(), super::IntakeRefusal> {
+            if params["input"]["prompt"] == "listen" {
+                return Err(super::IntakeRefusal { code: Some("media-model"), message: format!("a.wav was not sent to {model}: {model} takes no audio.") });
+            }
             assert_eq!(params["opId"], "op-refused");
-            Err("PDF exceeds the 20 MiB input limit".into())
+            Err("PDF exceeds the 20 MiB input limit".to_owned().into())
         }
     }
     let rig = Rig::new();
@@ -616,6 +647,14 @@ async fn a_message_the_intake_refuses_answers_its_text() {
     let refused = handle.request(request("turn/start", params, Some(1))).await.expect_err("refused");
     let CoreError::DomainError { message, code, .. } = refused else { panic!("a domain error: {refused:?}") };
     assert_eq!((message.as_deref(), code), (Some("PDF exceeds the 20 MiB input limit"), None));
+    let params = json!({ "threadId": handle.id, "opId": "op-refused", "input": { "prompt": "listen" } });
+    let refused = handle.request(request("turn/start", params, Some(2))).await.expect_err("refused");
+    let CoreError::DomainError { message, code, .. } = refused else { panic!("a domain error: {refused:?}") };
+    assert_eq!(code.as_deref(), Some("media-model"), "the client shows a coded refusal by its own text");
+    assert!(message.as_deref().is_some_and(|text| text.starts_with("a.wav was not sent to ")), "{message:?}");
+    // The same refusal reaches a room, which submits for its member.
+    let refused = directory.accept_chained_turn(&handle.id, &json!("listen"), "sub-1", 0, &[], &serde_json::Map::new(), "").await.err();
+    assert!(matches!(refused, Some(CoreError::DomainError { code: Some(code), .. }) if &*code == "media-model"));
     assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "no turn ran");
     super::tests::caught_up(&handle).await;
     assert!(missing_marks(&handle).is_empty(), "a refused send did not go, so it records nothing of its image going smaller");

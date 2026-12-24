@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::SeqCst;
 
+use mixdog_core::run_host::recipient_media::ModelRoute;
+use mixdog_core::run_host::recipient_media::RecipientCheck;
 use mixdog_core::run_host::tool_pool::session_bots::LateBotSources;
 use mixdog_core::run_host::tool_pool::session_control::SessionListing;
 use mixdog_core::run_host::tool_pool::session_create::CreateFailure;
@@ -286,8 +288,23 @@ impl CreateHost for Host {
     }
 }
 
+/// gpt-5 takes no audio; every bot is configured on it, but for `eared`.
+struct Deaf;
+
+#[async_trait]
+impl RecipientCheck for Deaf {
+    async fn admit(&self, route: Option<&ModelRoute>, parts: &[Value]) -> Result<Vec<Value>, String> {
+        let deaf = route.is_some_and(|route| route.model == "gpt-5") && parts.iter().any(|part| part["mimeType"] == "audio/wav");
+        if deaf { Err("memo.wav was not sent to gpt-5: gpt-5 takes no audio.".to_owned()) } else { Ok(parts.to_vec()) }
+    }
+    async fn agent_route(&self, agent: &str) -> Option<ModelRoute> {
+        Some(ModelRoute { provider: "openai".into(), model: if agent == "eared" { "gpt-audio" } else { "gpt-5" }.into() })
+    }
+}
+
 struct Sending {
     tool: SessionTool,
+    send: Arc<SessionSend>,
     turns: Arc<Turns>,
     homes: Arc<Homes>,
     efforts: Arc<Efforts>,
@@ -354,7 +371,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
     let late = Arc::new(LateSend::default());
     let chains = Arc::new(Chains::default());
     let (limit, turn) = (chains.clone(), chains.clone());
-    late.bind(Arc::new(SessionSend {
+    let send = Arc::new(SessionSend {
         hop_limit: Arc::new(move || limit.limit.load(SeqCst)),
         rooms: Arc::default(),
         directory: directory.clone(),
@@ -367,8 +384,9 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         effort: efforts.clone(),
         rebind: Arc::new(NoRebind),
         create: create.clone(),
-    }))
-    .expect("bind");
+        media: Arc::new(Deaf),
+    });
+    late.bind(send.clone()).expect("bind");
     let threads: Arc<dyn ThreadState> = Arc::new(SessionThreads::new(directory.clone()));
     let runs = UnattendedRunRegistry::new(Arc::new(NoStamps));
     let callers = || Arc::new(ThreadCallers::new(threads.clone(), HeartbeatSessions::new(), runs.clone()));
@@ -390,7 +408,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         bot_sources: Arc::new(LateBotSources::default()),
         io: mixdog_rt::testing::tokens().interactive_io,
     });
-    Sending { tool: SessionTool::new(Arc::new(port), callers()), turns, homes, efforts, host: create, chains, runs, shells, reports, _data: data }
+    Sending { tool: SessionTool::new(Arc::new(port), callers()), send, turns, homes, efforts, host: create, chains, runs, shells, reports, _data: data }
 }
 
 /// A folder the host sends sessions to, spelled as an absolute path of the system the test runs on.
@@ -569,6 +587,58 @@ fn hand_back_refusal(target: &str, path: &str) -> (bool, String) {
 }
 
 // --- send -------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audio_the_recipients_model_cannot_take_fails_the_call_and_nothing_is_sent_or_created() {
+    let world = sending(|_| {}).await;
+    let on = |model: &str| json!({ "provider": "openai", "model": model });
+    let switched = |from: &str, to: &str| json!({ "cwd": "/ws", "provider": "openai", "model": from, "pendingRoute": on(to), "title": "Switched" });
+    world.session("sess_to_deaf", switched("gpt-audio", "gpt-5")).await;
+    world.session("sess_to_ears", switched("gpt-5", "gpt-audio")).await;
+    // Its bot is configured on a model that takes audio, its chat is on one that does not.
+    world.session("sess_home_eared", json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5", "title": "Eared" })).await;
+    let call = |action: &str, args: Value| mixdog_tools::orch::session::ControlCall {
+        action: action.to_owned(),
+        args,
+        caller_thread: ThreadId::from("sess_lead1"),
+        caller: Default::default(),
+        cwd: scratch(),
+        attachment_parts: vec![json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "audio/wav", "filename": "memo.wav" })],
+    };
+    let refusal = "session: memo.wav was not sent to gpt-5: gpt-5 takes no audio.";
+    for deaf in [TARGET, "sess_to_deaf", "sess_home_eared"] {
+        let sent = world.send.send(&call("send", json!({ "prompt": "Listen.", "effort": "high" })), deaf).await;
+        assert_eq!(sent, Err(mixdog_core::run_host::tool_pool::session_send::SendError::Failed(refusal.into())), "{deaf}");
+    }
+    assert!(world.efforts.0.lock().expect("efforts").is_empty(), "a refused send changes nothing");
+    let created = world.send.create(&call("create", json!({ "brief": "Listen." })), true).await;
+    assert_eq!(created, Err(refusal.to_owned()));
+    assert!(world.turns.0.lock().expect("turns").is_empty());
+    assert!(world.host.created.lock().expect("created").is_empty());
+    world.send.send(&call("send", json!({ "prompt": "Listen." })), "sess_to_ears").await.expect("sent");
+}
+
+/// Where only the turn's own intake finds that the model does not take a file, the sender still hears the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_the_turn_itself_refuses_answers_the_send_with_its_reason() {
+    use mixdog_core_session::session::IntakeRefusal;
+    struct Deafened;
+    #[async_trait]
+    impl mixdog_core_session::session::PromptIntake for Deafened {
+        async fn admit(&self, _: &ThreadId, _: &str, model: &str, _: &Value) -> Result<(), IntakeRefusal> {
+            Err(IntakeRefusal { code: Some("media-model"), message: format!("memo.wav was not sent to {model}: {model} takes no audio.") })
+        }
+    }
+    let rig = Rig::new();
+    let mut parts = rig.deps_parts(rig.store.clone());
+    parts.prompt_intake = Arc::new(Deafened);
+    let directory = Arc::new(SessionDirectory::new(Arc::new(parts)));
+    let header = json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5" });
+    directory.create_with_id(ThreadId::from(TARGET), header.as_object().cloned().expect("header"), json!({})).await.expect("create");
+    let submission = Submission { hop: 0, bot_chain: Vec::new(), meta: Map::new(), settled: false, follow: None };
+    let sent = mixdog_core::run_host::tool_pool::session_send::DirectorySubmit(directory).submit(TARGET, json!("Listen."), "send_1", submission).await;
+    assert_eq!(sent.err().as_deref(), Some("session: memo.wav was not sent to gpt-5: gpt-5 takes no audio."));
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_session_hands_work_to_another_session_and_gets_no_report_back() {

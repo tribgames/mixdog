@@ -19,9 +19,10 @@ use mixdog_rt::CancellationToken;
 use serde_json::{Map, Value, json};
 
 use crate::actions::{Host, Machine};
-use crate::author::{AuthorCall, AuthorError, author};
+use crate::author::{AuthorCall, AuthorError, author, requested_path};
 use crate::batch::BatchHost;
 use crate::describe::{DescribeRequest, describe_office_capabilities};
+use crate::hwp;
 use crate::inspect::text_arg;
 use crate::render::RenderEngine;
 use crate::session::mode::select_mode;
@@ -122,6 +123,9 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
 
     /// `authorAction(args, cwd, dataDir, signal, startedAt)`.
     async fn author_action(&self, args: &Value, signal: Option<&CancellationToken>, started: Instant) -> Result<Value, TransactionError> {
+        if document_format(&requested_path(args)) == Ok("hwp") {
+            return Err(hwp::NO_AUTHOR.into());
+        }
         let call = AuthorCall { cwd: self.author.env.cwd, signal };
         let mut authored = author(self.author, args, &call).await.map_err(|error: AuthorError| TransactionError::Failed(error.message().to_owned()))?;
         let images = super::take_images(&mut authored);

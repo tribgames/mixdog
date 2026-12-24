@@ -19,7 +19,7 @@ pub use mixdog_office_base::labels::preset_labels;
 const PPTX_BACKGROUND_MODES: [&str; 4] = ["sandwich", "light", "dark", "custom"];
 const PPTX_TEMPLATE_MODES: [&str; 3] = ["prefer", "strict", "scratch"];
 const PPTX_COMPOSITION_MODES: [&str; 2] = ["model", "legacy"];
-const FORMATS: [&str; 6] = ["docx", "xlsx", "pptx", "pdf", "csv", "tsv"];
+const FORMATS: [&str; 7] = ["docx", "xlsx", "pptx", "pdf", "csv", "tsv", "hwp"];
 
 /// What `resolveOfficeCompositionContext` (the composition system) answers for a request: the purpose and expression
 /// mode the art direction is chosen for, and the recent compositions of the library, normalised.
@@ -204,7 +204,7 @@ static DESIGN_PACKS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
 
 fn default_profile(format: &str) -> Option<&'static str> {
     match format {
-        "docx" | "xlsx" | "pptx" | "pdf" => Some("executive"),
+        "docx" | "xlsx" | "pptx" | "pdf" | "hwp" => Some("executive"),
         "csv" | "tsv" => Some("data"),
         _ => None,
     }
@@ -496,7 +496,7 @@ fn resolve_design_tokens(input: &Value, pack: &Value, art_direction: &Value) -> 
 
 fn review_switches(input: &Value, format: &str) -> Value {
     let flag = |key: &str| Value::Bool(prop(input, key) == Some(&Value::Bool(true)));
-    let required = format == "pptx" || (is_not_false(prop(input, "review")) && format != "csv" && format != "tsv");
+    let required = format == "pptx" || (is_not_false(prop(input, "review")) && !["csv", "tsv", "hwp"].contains(&format));
     json!({
         "required": required,
         "allowTextOnly": flag("allowTextOnly"),

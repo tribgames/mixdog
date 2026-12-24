@@ -253,6 +253,7 @@ impl ResponsesProfile {
                 tool_search_replay: super::input::ToolSearchReplay::Verbatim,
                 phase: false,
                 system_in_input: true,
+                media: crate::providers::media_part::MediaRoute::default(),
             },
             tools: ToolLowering::Function,
             tool_choice: ToolChoicePolicy::NoneOnly,

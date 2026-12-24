@@ -27,6 +27,7 @@ export const SESSION_NOTICE_CODES = [
   'provider-model-substituted',
   'provider-model-redirected',
   'provider-images-not-sent',
+  'attachment-not-read',
   'route-switched',
   'route-recovered',
   'mcp-sign-in-started',

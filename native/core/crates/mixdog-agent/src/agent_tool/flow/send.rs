@@ -357,6 +357,101 @@ async fn admit_queued_send(
     Ok((queued_task_id, lease))
 }
 
+/// What [`agent_route_to_follow`] decided.
+#[derive(Default)]
+struct FollowedRoute {
+    /// The agent's configured route, where the worker is to move to it.
+    route: Option<Value>,
+    /// The route held for the worker's next turn is obsolete.
+    drops_hold: bool,
+}
+
+/// `agentRouteToFollow`: a worker that runs on its agent's configured route follows that
+/// route, as a bot's home chat does: a model picked for the agent since the spawn applies
+/// from this send. A worker started on an explicit model or preset keeps it. Decides only: nothing is changed.
+async fn agent_route_to_follow(world: &dyn SendWorld, session: &mut Value) -> Result<FollowedRoute, String> {
+    let agent = normalize_agent_name(&clean(session.get("agent")));
+    if agent.is_empty() {
+        return Ok(FollowedRoute::default());
+    }
+    let Some(config) = world.load_config().await? else { return Ok(FollowedRoute::default()) };
+    let candidates = world.route_candidates(&config, &agent).await?;
+    let Ok(current) = resolve_agent_spawn_preset(&config, &serde_json::json!({ "agent": agent }), &candidates) else {
+        return Ok(FollowedRoute::default());
+    };
+    if !world.hydrate_route_session(session).await {
+        return Ok(FollowedRoute::default());
+    }
+    let session = &*session;
+    let spawned_on = either(session, "presetName", "preset");
+    let preset = &current.preset;
+    let own = [format!("agent-{agent}"), agent_preset_name(&agent), preset_key(Some(preset))];
+    let named = current.preset_name.as_str().is_some_and(|n| n == spawned_on);
+    if spawned_on.is_empty() || !(own.contains(&spawned_on) || named) {
+        return Ok(FollowedRoute::default());
+    }
+    if !truthy(preset.get("provider")) || !truthy(preset.get("model")) {
+        return Ok(FollowedRoute::default());
+    }
+    let set: Vec<&str> = AGENT_ROUTE_KEYS
+        .into_iter()
+        .filter(|key| matches!(*key, "fast" | "effortAuto" | "account") || !matches!(preset.get(*key), None | Some(Value::Null)))
+        .collect();
+    let mut compare_keys = set.clone();
+    if !compare_keys.contains(&"contextTokens") {
+        compare_keys.push("contextTokens");
+    }
+    let obsolete_hold = FollowedRoute { route: None, drops_hold: truthy(session.get("heldRoute")) };
+    let source_changed = fallback_source_changed(session, preset);
+    if route_matches(&compare_keys, preset, session, &config) && !source_changed && !fallbacks_changed(session, preset, &config) {
+        // Saved back to the running route: an earlier hold is obsolete.
+        return Ok(obsolete_hold);
+    }
+    // Keep an active fallback route only when the agent's configured assignment has not changed
+    // and the active fallback is still permitted by the current fallback chain.
+    let chain_compatible =
+        active_fallback_permitted(session, preset, &config) && (truthy(session.get("routeFallbackSource")) || !fallbacks_changed(session, preset, &config));
+    let active_primary = active_fallback_primary(session);
+    if !source_changed
+        && chain_compatible
+        && let Some((primary, full_fields)) = active_primary
+    {
+        let same_assignment = if full_fields {
+            route_matches(&compare_keys, preset, primary, &config)
+        } else {
+            route_field_matches("provider", preset, primary, &config) && route_field_matches("model", preset, primary, &config)
+        };
+        if same_assignment {
+            return Ok(obsolete_hold);
+        }
+    }
+    if let Some(held) = session.get("heldRoute").filter(|h| truthy(Some(h))) {
+        let mut merged = session.as_object().cloned().unwrap_or_default();
+        merged.extend(held.as_object().cloned().unwrap_or_default());
+        let merged = Value::Object(merged);
+        if route_matches(&compare_keys, preset, &merged, &config) && !fallback_source_changed(&merged, preset) && !fallbacks_changed(&merged, preset, &config) {
+            return Ok(FollowedRoute::default());
+        }
+    }
+    let clear_context_tokens = mixdog_ai::service::admin_route::normalize_context_tokens(preset.get("contextTokens")).is_none()
+        && (mixdog_ai::service::admin_route::normalize_context_tokens(session.get("contextTokens")).is_some()
+            || active_primary.is_some_and(|(primary, _)| mixdog_ai::service::admin_route::normalize_context_tokens(primary.get("contextTokens")).is_some()));
+    Ok(FollowedRoute { route: Some(route_to_set(&set, preset, clear_context_tokens)), drops_hold: false })
+}
+
+/// The route the turn of a send with `args`, which name no model, runs on (`provider`, `model`): what
+/// [`SendFlowImpl::dispatch_to_existing_session`] moves the worker to, else the worker's own. Changes nothing.
+pub async fn next_send_route(world: &dyn SendWorld, mut session: Value, args: &Value) -> Result<Value, String> {
+    if requested_route(args).is_none()
+        && let Some(route) = agent_route_to_follow(world, &mut session).await?.route
+    {
+        return Ok(route);
+    }
+    // The row of a listing can lack the held `pendingRoute`.
+    world.hydrate_route_session(&mut session).await;
+    Ok(next_turn_route(&session))
+}
+
 pub struct SendFlowDeps {
     pub world: Arc<dyn SendWorld>,
     pub registry: Arc<dyn Registry>,
@@ -464,92 +559,13 @@ impl SendFlowImpl {
         Ok(self.world.session(&id).await.unwrap_or(session))
     }
 
-    /// `agentRouteToFollow`: a worker that runs on its agent's configured route follows that
-    /// route, as a bot's home chat does: a model picked for the agent since the spawn applies
-    /// from this send. A worker started on an explicit model or preset keeps it.
-    async fn agent_route_to_follow(&self, session: &mut Value) -> Result<Option<Value>, String> {
-        let agent = normalize_agent_name(&clean(session.get("agent")));
-        if agent.is_empty() {
-            return Ok(None);
-        }
-        let Some(config) = self.world.load_config().await? else { return Ok(None) };
-        let candidates = self.world.route_candidates(&config, &agent).await?;
-        let Ok(current) = resolve_agent_spawn_preset(&config, &serde_json::json!({ "agent": agent }), &candidates) else {
-            return Ok(None);
-        };
-        if !self.world.hydrate_route_session(session).await {
-            return Ok(None);
-        }
-        let session = &*session;
-        let spawned_on = either(session, "presetName", "preset");
-        let preset = &current.preset;
-        let own = [format!("agent-{agent}"), agent_preset_name(&agent), preset_key(Some(preset))];
-        let named = current.preset_name.as_str().is_some_and(|n| n == spawned_on);
-        if spawned_on.is_empty() || !(own.contains(&spawned_on) || named) {
-            return Ok(None);
-        }
-        if !truthy(preset.get("provider")) || !truthy(preset.get("model")) {
-            return Ok(None);
-        }
-        let set: Vec<&str> = AGENT_ROUTE_KEYS
-            .into_iter()
-            .filter(|key| matches!(*key, "fast" | "effortAuto" | "account") || !matches!(preset.get(*key), None | Some(Value::Null)))
-            .collect();
-        let mut compare_keys = set.clone();
-        if !compare_keys.contains(&"contextTokens") {
-            compare_keys.push("contextTokens");
-        }
-        let id = id_of(session);
-        let source_changed = fallback_source_changed(session, preset);
-        if route_matches(&compare_keys, preset, session, &config) && !source_changed && !fallbacks_changed(session, preset, &config) {
-            // Saved back to the running route: an earlier hold is obsolete.
-            if truthy(session.get("heldRoute")) {
-                self.world.hold_session_route(&id, None);
-            }
-            return Ok(None);
-        }
-        // Keep an active fallback route only when the agent's configured assignment has not changed
-        // and the active fallback is still permitted by the current fallback chain.
-        let chain_compatible =
-            active_fallback_permitted(session, preset, &config) && (truthy(session.get("routeFallbackSource")) || !fallbacks_changed(session, preset, &config));
-        let active_primary = active_fallback_primary(session);
-        if !source_changed
-            && chain_compatible
-            && let Some((primary, full_fields)) = active_primary
-        {
-            let same_assignment = if full_fields {
-                route_matches(&compare_keys, preset, primary, &config)
-            } else {
-                route_field_matches("provider", preset, primary, &config) && route_field_matches("model", preset, primary, &config)
-            };
-            if same_assignment {
-                if truthy(session.get("heldRoute")) {
-                    self.world.hold_session_route(&id, None);
-                }
-                return Ok(None);
-            }
-        }
-        if let Some(held) = session.get("heldRoute").filter(|h| truthy(Some(h))) {
-            let mut merged = session.as_object().cloned().unwrap_or_default();
-            merged.extend(held.as_object().cloned().unwrap_or_default());
-            let merged = Value::Object(merged);
-            if route_matches(&compare_keys, preset, &merged, &config)
-                && !fallback_source_changed(&merged, preset)
-                && !fallbacks_changed(&merged, preset, &config)
-            {
-                return Ok(None);
-            }
-        }
-        let clear_context_tokens = mixdog_ai::service::admin_route::normalize_context_tokens(preset.get("contextTokens")).is_none()
-            && (mixdog_ai::service::admin_route::normalize_context_tokens(session.get("contextTokens")).is_some()
-                || active_primary
-                    .is_some_and(|(primary, _)| mixdog_ai::service::admin_route::normalize_context_tokens(primary.get("contextTokens")).is_some()));
-        Ok(Some(route_to_set(&set, preset, clear_context_tokens)))
-    }
-
     async fn settle_route(&self, prepared: &Prepared, mut session: Value) -> Result<Value, String> {
         let id = &prepared.session_id;
-        let mut followed = if prepared.route.is_some() { None } else { self.agent_route_to_follow(&mut session).await? };
+        let follow = if prepared.route.is_some() { FollowedRoute::default() } else { agent_route_to_follow(&*self.world, &mut session).await? };
+        if follow.drops_hold {
+            self.world.hold_session_route(id, None);
+        }
+        let mut followed = follow.route;
         if let Some(route) = followed.as_ref()
             && !self.world.surface_runs(&session).await
         {

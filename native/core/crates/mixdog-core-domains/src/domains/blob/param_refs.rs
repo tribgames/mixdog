@@ -235,6 +235,57 @@ mod tests {
         assert_eq!(params["input"]["prompt"][0]["text"], "x");
     }
     #[tokio::test]
+    async fn a_schedule_or_webhook_takes_its_attachments_as_references() {
+        let (fixture, digests) = fixture(&[b"ID3 sound", b"%PDF-1.7"]).await;
+        for method in ["channel/saveSchedule", "channel/saveWebhook"] {
+            let mut params = json!({ "entry": { "name": "n", "attachments": [
+                { "kind": "audio", "name": "a.mp3", "mimeType": "audio/mpeg", "data": { "$blobRef": digests[0], "as": "base64" } },
+                { "kind": "text", "name": "b.txt", "mimeType": "text/plain", "data": "as it is" },
+                { "kind": "pdf", "name": "c.pdf", "mimeType": "application/pdf", "data": { "$blobRef": digests[1], "as": "base64" } }
+            ] } });
+            expand(&fixture, method, &mut params).await.unwrap();
+            let data: Vec<_> = params["entry"]["attachments"].as_array().unwrap().iter().map(|file| file["data"].clone()).collect();
+            assert_eq!(data, [json!(STANDARD.encode(b"ID3 sound")), json!("as it is"), json!(STANDARD.encode(b"%PDF-1.7"))]);
+            // The files of one entry: 28,000,000 characters of base64 and 200,000 of text (`normalize_attachments`).
+            assert!(expansion_bound(method) >= 28_200_000);
+        }
+    }
+    /// What the setup lists by reference (`StoredFiles`) goes back in a save as the stored file, beside a file sent new.
+    #[tokio::test]
+    async fn a_listed_file_saved_by_its_reference_is_the_stored_file() {
+        let (fixture, _) = fixture(&[]).await;
+        let files = json!([
+            { "kind": "audio", "name": "a.mp3", "mimeType": "audio/mpeg", "data": STANDARD.encode(vec![255u8; 100_000]) },
+            { "kind": "text", "name": "b.txt", "mimeType": "text/plain", "data": "메모\n" },
+            { "kind": "image", "name": "c.png", "mimeType": "image/png", "data": "not base64" }
+        ]);
+        let stored = mixdog_services::channels::StoredFiles::new(fixture.refs.store.clone(), &mixdog_rt::testing::tokens());
+        let setup = stored.by_reference(json!({ "webhook": {}, "schedules": [{ "name": "n", "attachments": files }], "webhooks": [] })).await;
+        let mut attachments = setup["schedules"][0]["attachments"].clone();
+        assert!(attachments.as_array().unwrap().iter().all(|file| file["data"].is_object()));
+        let added = json!({ "kind": "text", "name": "d.txt", "mimeType": "text/plain", "data": "new" });
+        attachments.as_array_mut().unwrap().push(added.clone());
+        for method in ["channel/saveSchedule", "channel/saveWebhook"] {
+            let mut params = json!({ "entry": { "name": "n", "attachments": attachments } });
+            expand(&fixture, method, &mut params).await.unwrap();
+            let saved = params["entry"]["attachments"].as_array().unwrap();
+            let data: Vec<_> = saved.iter().map(|file| &file["data"]).collect();
+            assert_eq!(data, [&files[0]["data"], &files[1]["data"], &files[2]["data"], &added["data"]]);
+        }
+    }
+    #[tokio::test]
+    async fn an_automation_naming_an_unknown_file_is_refused() {
+        let (fixture, _) = fixture(&[]).await;
+        let absent = digest_of(b"never stored");
+        for method in ["channel/saveSchedule", "channel/saveWebhook"] {
+            let mut params = json!({ "entry": { "name": "n", "attachments": [
+                { "kind": "pdf", "name": "a.pdf", "mimeType": "application/pdf", "size": 12, "data": { "$blobRef": absent.as_str(), "as": "base64" } }
+            ] } });
+            let error = expand(&fixture, method, &mut params).await.unwrap_err();
+            assert_eq!(error, CoreError::BlobNotFound { digest: absent.clone() });
+        }
+    }
+    #[tokio::test]
     async fn params_without_a_reference_are_left_alone() {
         let (fixture, _) = fixture(&[]).await;
         let mut params = json!({ "input": { "prompt": "hi", "other": {} } });

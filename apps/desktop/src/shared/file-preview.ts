@@ -1,6 +1,7 @@
 import { localFileOpener } from './local-files';
 import { fileExtension } from './file-extension';
 import { IMAGE_TYPES } from './image-types.generated';
+import { MEDIA_FORMATS } from './media-formats';
 
 export type DesktopFilePreviewKind = 'image' | 'pdf' | 'audio' | 'video';
 
@@ -9,27 +10,36 @@ interface DesktopFilePreviewType {
   mime: string;
 }
 
-// Which image extensions a browser previews is the generated table's `browserDraws`; the media types are its own.
+// Which image extensions a browser previews is the generated table's `browserDraws`.
 const IMAGE_PREVIEW_TYPES: Readonly<Record<string, DesktopFilePreviewType>> = Object.fromEntries(
   IMAGE_TYPES.filter((type) => type.browserDraws).map((type) => [type.extension, { kind: 'image', mime: type.mime }])
 ) as Record<string, DesktopFilePreviewType>;
 
+// What the page's player takes of the shared table.
+const PLAYED_TYPES: ReadonlySet<string> = new Set([
+  'audio/wav',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/ogg',
+  'audio/flac',
+  'audio/webm',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/ogg',
+]);
+const MEDIA_PREVIEW_TYPES: Readonly<Record<string, DesktopFilePreviewType>> = Object.fromEntries(
+  MEDIA_FORMATS.filter(({ mime }) => PLAYED_TYPES.has(mime)).flatMap(({ mime, kind, extensions }) =>
+    // Speex is Ogg the player has no codec for.
+    extensions.filter((extension) => extension !== 'spx').map((extension) => [extension, { kind, mime }])
+  )
+);
+
 const FILE_PREVIEW_TYPES: Readonly<Record<string, DesktopFilePreviewType>> = Object.freeze({
   ...IMAGE_PREVIEW_TYPES,
+  ...MEDIA_PREVIEW_TYPES,
   pdf: { kind: 'pdf', mime: 'application/pdf' },
-  mp3: { kind: 'audio', mime: 'audio/mpeg' },
-  wav: { kind: 'audio', mime: 'audio/wav' },
-  ogg: { kind: 'audio', mime: 'audio/ogg' },
-  oga: { kind: 'audio', mime: 'audio/ogg' },
-  opus: { kind: 'audio', mime: 'audio/ogg' },
-  m4a: { kind: 'audio', mime: 'audio/mp4' },
-  aac: { kind: 'audio', mime: 'audio/aac' },
-  flac: { kind: 'audio', mime: 'audio/flac' },
-  mp4: { kind: 'video', mime: 'video/mp4' },
-  m4v: { kind: 'video', mime: 'video/x-m4v' },
-  webm: { kind: 'video', mime: 'video/webm' },
-  ogv: { kind: 'video', mime: 'video/ogg' },
-  mov: { kind: 'video', mime: 'video/quicktime' },
 });
 
 // Documents with no browser-native viewer at all. They reach a preview through

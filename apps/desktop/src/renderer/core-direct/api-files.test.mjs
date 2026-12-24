@@ -334,6 +334,20 @@ test('lsp, local file, star, office and feedback', async () => {
   ]);
 });
 
+test('a stored file is read from the blob store; null when the PC no longer has it', async () => {
+  const ref = 'ab'.repeat(32);
+  const { api, sent } = await world((_method, { digest }) => {
+    if (digest === `sha256:${ref}`) return { bytesB64: 'QUJD' };
+    throw Object.assign(new Error('blobNotFound'), { detail: { kind: 'rpc', data: { reason: 'blobNotFound' } } });
+  });
+  assert.equal(await api.readStoredFile(ref, 3), 'QUJD');
+  assert.deepEqual(
+    sent().map(([method, { digest, offset }]) => [method, digest, offset]),
+    [['blob/read', `sha256:${ref}`, 0]]
+  );
+  assert.equal(await api.readStoredFile('cd'.repeat(32), 3), null);
+});
+
 test('folder watch events and lsp feed events reach their listeners', async () => {
   const { api, client } = await world();
   const dirs = [];

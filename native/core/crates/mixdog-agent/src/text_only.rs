@@ -22,6 +22,29 @@ use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::Role;
 
+/// An attached document whose content the model does not get, because it could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UnreadFile {
+    pub name: String,
+    /// One of the reasons below, as a client reads it.
+    pub reason: &'static str,
+    /// The converter's own words, or empty.
+    pub detail: String,
+}
+
+impl UnreadFile {
+    pub const MISSING: &'static str = "missing";
+    pub const UNREADABLE: &'static str = "unreadable";
+    pub const TIMEOUT: &'static str = "timeout";
+    pub const CONVERSION: &'static str = "conversion";
+
+    pub fn new(name: Option<&str>, mime: &str, reason: &'static str, detail: &str) -> Self {
+        let name = name.and_then(|name| name.rsplit(['/', '\\']).next()).unwrap_or("");
+        let name = [name, mime, "a file"].into_iter().find(|name| !name.is_empty()).unwrap_or_default();
+        Self { name: name.to_owned(), reason, detail: detail.to_owned() }
+    }
+}
+
 /// The media layer behind the text-only check.
 #[async_trait]
 pub trait MediaText: Send + Sync {
@@ -44,6 +67,11 @@ pub trait MediaText: Send + Sync {
     /// part has no readable bytes (a document with a text or content source).
     /// A PDF reaching this unprepared, or a transient read error, is an error.
     fn text_form(&self, part: &ContentPart) -> Result<Option<String>, Box<ProviderError>>;
+
+    /// The documents the last preparation could not read, handed over once.
+    fn take_unread(&self) -> Vec<UnreadFile> {
+        Vec::new()
+    }
 }
 
 /// The model facts the check reads.
@@ -92,8 +120,7 @@ pub fn is_unsent_media_text(text: &str) -> bool {
 }
 
 /// `degradeMediaParts`: the parts with every media part replaced by its text,
-/// `None` when nothing changed. (The Rust content model has no nested content
-/// and no audio or video parts.)
+/// `None` when nothing changed. (The Rust content model has no nested content.)
 pub fn degrade_media_parts(parts: &[ContentPart], media: &dyn MediaText) -> Result<Option<Vec<ContentPart>>, Box<ProviderError>> {
     let mut changed = false;
     let mut next = Vec::with_capacity(parts.len());
@@ -107,6 +134,11 @@ pub fn degrade_media_parts(parts: &[ContentPart], media: &dyn MediaText) -> Resu
                 if js_trim(mime_type).to_lowercase().starts_with("image/") =>
             {
                 None
+            }
+            // Nor is an audio or video file (its text form only says it was not sent): the provider boundary refuses one of the new
+            // message and leaves out an earlier one. A file whose blob is gone still reads as unavailable.
+            ContentPart::File { .. } if mixdog_ai::media_facts::MediaPart::of(part).is_some() => {
+                media.text_form(part)?.filter(|text| !is_unsent_media_text(text))
             }
             ContentPart::File { .. } => Some(media.text_form(part)?.unwrap_or_else(|| omitted_media_text("file"))),
             ContentPart::Document { .. } => Some(media.text_form(part)?.unwrap_or_else(|| omitted_media_text("document"))),

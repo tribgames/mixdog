@@ -248,6 +248,7 @@ const LICENCE_IDS = new Set([
   'BSL-1.0',
   'CC0-1.0',
   'CDLA-Permissive-2.0',
+  'IJG',
   'ISC',
   'MIT',
   'MIT-0',
@@ -255,6 +256,7 @@ const LICENCE_IDS = new Set([
   'Unicode-3.0',
   'Unicode-DFS-2016',
   'Unlicense',
+  'WTFPL',
   'Zlib',
 ]);
 const EXCEPTIONS = new Set(['LLVM-exception']);
@@ -344,6 +346,7 @@ const FAMILIES = [
   ['CC0-1.0', /Creative Commons Legal Code|CC0 1\.0 Universal/i],
   ['Unlicense', /This is free and unencumbered software released into the public domain/i],
   ['BSL-1.0', /Boost Software License/i],
+  ['IJG', /based in part on the work of the Independent JPEG Group/i],
   ['MIT-0', /MIT No Attribution/i],
   // Sun's fdlibm notice, which libm-derived code carries in its comments.
   [

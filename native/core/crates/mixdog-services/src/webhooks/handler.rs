@@ -505,15 +505,20 @@ impl WebhookService {
             return Ok(HttpReply { status: 202, body: json!({"status":"self-comment-skip","id":id}) });
         }
         self.store.update_delivery_status(name, &id, "pending", None).await.map_err(Failure::Internal)?;
+        let notice = if parser.as_deref() == Some("telegram") { super::telegram::file_notice(&parsed) } else { None };
         let route = self.dispatch.route(name, parsed, headers, &id, in_table).await.map_err(Failure::Internal)?;
         let ticket = claimed.take().unwrap();
-        match route {
+        let mut reply = match route {
             WebhookRoute::Reply(reply) => {
                 ticket.settled();
-                Ok(reply)
+                reply
             }
-            WebhookRoute::Rule(handoff) => run_handoff(ticket, handoff).await,
+            WebhookRoute::Rule(handoff) => run_handoff(ticket, handoff).await?,
+        };
+        if let (Some(notice), 200..300, Some(body)) = (notice, reply.status, reply.body.as_object_mut()) {
+            body.extend(notice);
         }
+        Ok(reply)
     }
 
     async fn claim_delivery(

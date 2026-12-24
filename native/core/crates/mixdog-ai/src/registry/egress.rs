@@ -1,4 +1,5 @@
-//! Every image a provider is given is one its destination accepts, decided once for the request that is actually sent.
+//! Every image, audio and video file a provider is given is one its destination accepts, decided once for the request that is
+//! actually sent.
 //!
 //! A registered provider is handed out wrapped by [`EgressGuard`] (`ProviderRegistry::accounted`, the one place a built adapter
 //! becomes a registered one), so every caller that reaches an adapter through the registry (an agent turn's `attempt`, a side
@@ -11,13 +12,20 @@
 //! 2. resolves the route the request actually takes ([`ProviderAdapter::image_route`]) to one pinned plan;
 //! 3. reads the recorded verdict and the stored bytes of each image from the attachment store ([`ImageSupply`]; a send decodes
 //!    nothing of its own) and lets the destination matrix choose the original, a stored rendition, or a refusal;
-//! 4. sends a route that reads no image the omission text in each image's place, telling the person once per send how many
-//!    images of their new message were not sent;
+//! 4. sends a route that reads no image the omission text in each image's place;
 //! 5. seals the request against that plan: either every other occurrence is accounted for, or the whole request is [`NotSent`]
-//!    with every blocker named, and the adapter is never called.
+//!    with every blocker named, and the adapter is never called;
+//! 6. settles the audio and video of the request ([`media`]): the new message's go or end the send, an earlier message's may be
+//!    left out, and the stored bytes of those that go are read;
+//! 7. raises a notice of what was left out (`provider-images-not-sent`), which the run shows once for a model.
+//!
+//! What comes back is told without the bytes of any file the provider's answer repeats: every error a route ends in passes here,
+//! before it is shown, stored or logged.
 //!
 //! The adapter then encodes a request whose images are exactly the sealed ones. A refused request is no send the ledger writes a
 //! row for: the guard is outside the accounting wrapper.
+
+pub mod media;
 
 use std::sync::Arc;
 
@@ -32,6 +40,8 @@ use mixdog_core_api::domain::image_supply::NoSupply;
 use mixdog_core_api::domain::image_supply::PrepareFailure;
 use mixdog_core_api::domain::image_supply::prepare_intent;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
+use mixdog_core_api::domain::media_input::MediaInputs;
+use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::prepared_request::DraftRequest;
 use mixdog_core_api::domain::prepared_request::PreparedRequest;
 use mixdog_core_api::domain::provider::DeliveryState;
@@ -54,6 +64,7 @@ use mixdog_image_egress::Reason;
 use mixdog_image_egress::route::RouteFacts;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProviderId;
+use mixdog_protocol::media::MediaKind;
 use tokio_util::sync::CancellationToken;
 
 /// Max concurrent image-intent preparations per request while preserving deterministic input order.
@@ -73,6 +84,10 @@ async fn prepare_with_inline_gate(
     prepare_intent(plan, intent, supply).await
 }
 
+fn supply() -> Arc<dyn ImageSupply> {
+    mixdog_core_api::domain::image_supply::installed().unwrap_or_else(|| Arc::new(NoSupply))
+}
+
 /// The supply could not answer: nothing is claimed about any image and nothing is sent.
 fn unavailable(why: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
@@ -80,23 +95,123 @@ fn unavailable(why: &str) -> ProviderError {
     error
 }
 
+/// `error` without the bytes of a file of the request that the provider's answer repeats.
+fn without_file_bytes(mut error: ProviderError) -> ProviderError {
+    error.message = crate::service::error_text::without_inline_data(&error.message);
+    error
+}
+
+/// What a request left out for its route, counted by kind (images, audio, video).
+#[derive(Default)]
+struct LeftOut {
+    /// Images of the message this request sends for the first time.
+    message_images: usize,
+    /// Files of earlier messages the route takes nothing of.
+    unsupported: [usize; 3],
+    /// Audio and video of earlier messages the request had no room for.
+    limit: [usize; 3],
+}
+
+const KINDS: [&str; 3] = ["image", "audio", "video"];
+
+impl LeftOut {
+    fn raise(&self, request: &ModelRequest) {
+        let model = &request.model;
+        if self.message_images > 0 {
+            let count = self.message_images;
+            let text = format!("{count} image(s) of this message were not sent to {model}: {model} takes no images.");
+            raise(request, text, [count, 0, 0], "message", "unsupported");
+        }
+        for (counts, reason, why) in [
+            (self.unsupported, "unsupported", format!("{model} does not take them here")),
+            (self.limit, "limit", format!("the request would pass the size limit of {model}")),
+        ] {
+            if counts == [0; 3] {
+                continue;
+            }
+            let names = ["image(s)", "audio file(s)", "video(s)"];
+            let listed: Vec<String> = counts.iter().zip(names).filter(|(count, _)| **count > 0).map(|(count, name)| format!("{count} {name}")).collect();
+            let text = format!("{} from earlier in this conversation are not sent to {model}: {why}. The conversation keeps them.", listed.join(", "));
+            raise(request, text, counts, "history", reason);
+        }
+    }
+}
+
+/// The one event for whatever a request left out. `count` and `model` are what a client that knows only images reads; `kinds`
+/// lists what the count is made of.
+fn raise(request: &ModelRequest, text: String, counts: [usize; 3], scope: &str, reason: &str) {
+    let kinds: Vec<&str> = KINDS.into_iter().zip(counts).filter(|(_, count)| *count > 0).map(|(kind, _)| kind).collect();
+    let mut payload = mixdog_core_api::domain::provider::NoticePayload::new(IMAGES_NOT_SENT)
+        .param("count", counts.iter().sum::<usize>().to_string())
+        .param("model", &request.model)
+        .param("scope", scope)
+        .param("kinds", kinds.join(","))
+        .param("reason", reason);
+    for (kind, count) in KINDS.into_iter().zip(counts).filter(|(_, count)| *count > 0) {
+        payload = payload.param(kind, count.to_string());
+    }
+    request.options.send_identity.raise_coded_notice_once(text, true, payload);
+}
+
+/// The code of the notice of what a request left out.
+pub const IMAGES_NOT_SENT: &str = "provider-images-not-sent";
+
+/// A request as its adapter is given it, with the audio and video it carries.
+pub(crate) struct Prepared {
+    pub request: Arc<ModelRequest>,
+    carried: media::Carried,
+}
+
+/// `request` with every image, audio and video file settled for the route `adapter` sends it on, for a model of `inputs`, and the
+/// notice of what was left out raised on the send.
+pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelRequest>, inputs: MediaInputs) -> Result<Prepared, ProviderError> {
+    prepare_with(adapter, request, inputs, &media::Refused::default()).await
+}
+
+async fn prepare_with(
+    adapter: &dyn ProviderAdapter,
+    request: Arc<ModelRequest>,
+    inputs: MediaInputs,
+    refused: &media::Refused,
+) -> Result<Prepared, ProviderError> {
+    let mut left_out = LeftOut::default();
+    let request = prepare_images(adapter, request, &mut left_out).await?;
+    if !media::holds_media(&request.messages) {
+        left_out.raise(&request);
+        return Ok(Prepared { request, carried: Vec::new() });
+    }
+    let wire = adapter.media_wire(&request).await;
+    let support = adapter.media_support(&request).await.with_media(inputs, wire);
+    let supply = supply();
+    let request = media::learn(request, &support, supply.as_ref()).await?;
+    let (session, model) = (request.options.session_id.clone().unwrap_or_default(), request.model.clone());
+    let settled = media::settle(request, support, wire, |kind| refused.has(&session, &model, kind))?;
+    for (kind, why) in settled.left_out {
+        let counts = if why == media::Why::Limit { &mut left_out.limit } else { &mut left_out.unsupported };
+        counts[if kind == MediaKind::Audio { 1 } else { 2 }] += 1;
+    }
+    left_out.raise(&settled.request);
+    Ok(Prepared { request: media::with_bytes(settled.request, supply.as_ref()).await?, carried: settled.carried })
+}
+
 /// `request` with every image occurrence prepared for the route it takes: the same request where it holds none, else the sealed
 /// request with the prepared images in their places (content and recorded form alike). An image the route cannot take only
 /// because it reads no image goes as the omission text; any other ends the call with every such blocker named, and nothing is
 /// sent.
-pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelRequest>) -> Result<Arc<ModelRequest>, ProviderError> {
+async fn prepare_images(adapter: &dyn ProviderAdapter, request: Arc<ModelRequest>, left_out: &mut LeftOut) -> Result<Arc<ModelRequest>, ProviderError> {
     let session = request.options.session_id.clone().unwrap_or_default();
     let draft = DraftRequest::new(request, &session, "");
     if draft.intents().is_empty() {
         return Ok(draft.into_request());
     }
     let plan = mixdog_image_egress::route::resolve(&adapter.image_route(draft.request()).await);
-    let (draft, outcomes, new_prompt_images) = if !plan.policy().vision {
+    let (draft, outcomes) = if !plan.policy().vision {
         let omitted: Vec<_> = draft.intents().iter().map(|intent| intent.origin.clone()).collect();
-        let new_prompt_images = draft.new_prompt_images(&omitted);
-        (draft.omitting(&omitted), Vec::new(), new_prompt_images)
+        left_out.message_images = draft.new_prompt_images(&omitted);
+        left_out.unsupported[0] = omitted.len() - left_out.message_images;
+        (draft.omitting(&omitted), Vec::new())
     } else {
-        let supply: Arc<dyn ImageSupply> = mixdog_core_api::domain::image_supply::installed().unwrap_or_else(|| Arc::new(NoSupply));
+        let supply = supply();
         let intents = draft.intents();
         let mut outcomes = Vec::with_capacity(intents.len());
         let mut omitted = Vec::new();
@@ -127,8 +242,9 @@ pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelReq
             }
         }
         drop(prepared);
-        let new_prompt_images = draft.new_prompt_images(&omitted);
-        (draft.omitting(&omitted), outcomes, new_prompt_images)
+        left_out.message_images = draft.new_prompt_images(&omitted);
+        left_out.unsupported[0] = omitted.len() - left_out.message_images;
+        (draft.omitting(&omitted), outcomes)
     };
     let mut batch = plan.batch(draft.intents().iter().map(|intent| intent.origin.clone()).collect());
     for outcome in outcomes {
@@ -143,21 +259,36 @@ pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelReq
     };
     let sealed = batch.seal().map_err(|not_sent| refused(not_sent, &draft))?;
     let prepared = PreparedRequest::seal(draft.clone(), plan, sealed).map_err(|not_sent| refused(not_sent, &draft))?;
-    if new_prompt_images > 0 {
-        let request = draft.request();
-        let model = &request.model;
-        let notice = format!("{new_prompt_images} image(s) of this message were not sent to {model}: {model} takes no images.");
-        let payload = mixdog_core_api::domain::provider::NoticePayload::new("provider-images-not-sent")
-            .param("count", new_prompt_images.to_string())
-            .param("model", model);
-        request.options.send_identity.raise_coded_notice_once(notice, true, payload);
-    }
     Ok(Arc::new(prepared.wire_request()))
 }
 
+/// The wrapped provider with what decides the audio and video of its requests.
+struct Route {
+    inner: Arc<dyn ProviderAdapter>,
+    inputs: InputsOf,
+    refused: Arc<media::Refused>,
+}
+
+impl Route {
+    async fn prepare(&self, request: Arc<ModelRequest>) -> Result<Prepared, ProviderError> {
+        let inputs = (self.inputs)(&request.model);
+        prepare_with(self.inner.as_ref(), request, inputs, &self.refused).await
+    }
+
+    /// What tells the provider's refusal of the audio and video of an attempt; nothing for one that carries none.
+    fn watch(&self, prepared: &Prepared) -> Option<media::Attempt> {
+        let Prepared { request, carried } = prepared;
+        (!carried.is_empty()).then(|| media::Attempt {
+            refused: Arc::clone(&self.refused),
+            session: request.options.session_id.clone(),
+            model: request.model.clone(),
+            carried: carried.clone(),
+        })
+    }
+}
 /// The cache warm of the wrapped provider, sent the prepared request: a warm refused for an image cancels that warm only.
 struct GuardedWarm {
-    inner: Arc<dyn ProviderAdapter>,
+    route: Arc<Route>,
 }
 
 #[async_trait]
@@ -169,21 +300,35 @@ impl CacheWarmSend for GuardedWarm {
         cancel: &CancellationToken,
         on_usage: &mut (dyn for<'u> FnMut(&'u WarmUsage) + Send),
     ) -> Result<WarmUsage, WarmFailure> {
-        let Some(warm) = self.inner.cache_warm() else { return Err(WarmFailure::new("provider has no cache-warm mode")) };
-        let request = prepare(self.inner.as_ref(), Arc::new(request.clone())).await.map_err(|error| WarmFailure::new(error.into_message()))?;
-        warm.send_cache_warm(&request, ctx, cancel, on_usage).await
+        let Some(warm) = self.route.inner.cache_warm() else { return Err(WarmFailure::new("provider has no cache-warm mode")) };
+        let prepared = self.route.prepare(Arc::new(request.clone())).await.map_err(|error| WarmFailure::new(error.into_message()))?;
+        warm.send_cache_warm(&prepared.request, ctx, cancel, on_usage).await.map_err(|failure| WarmFailure {
+            message: crate::service::error_text::without_inline_data(&failure.message),
+            error: failure.error.map(without_file_bytes),
+            ..failure
+        })
     }
 }
+
+/// What a model reads beside text and images, by its id.
+pub type InputsOf = Arc<dyn Fn(&str) -> MediaInputs + Send + Sync>;
 
 pub struct EgressGuard {
     inner: Arc<dyn ProviderAdapter>,
     warm: Option<GuardedWarm>,
+    route: Arc<Route>,
 }
 
 impl EgressGuard {
+    /// A guard that knows no model's inputs: its routes take no audio and no video.
     pub fn wrap(inner: Arc<dyn ProviderAdapter>) -> Arc<dyn ProviderAdapter> {
-        let warm = inner.cache_warm().map(|_| GuardedWarm { inner: Arc::clone(&inner) });
-        Arc::new(Self { inner, warm })
+        Self::with_inputs(inner, Arc::new(|_| MediaInputs::default()))
+    }
+
+    pub fn with_inputs(inner: Arc<dyn ProviderAdapter>, inputs: InputsOf) -> Arc<dyn ProviderAdapter> {
+        let route = Arc::new(Route { inner: Arc::clone(&inner), inputs, refused: Arc::default() });
+        let warm = inner.cache_warm().map(|_| GuardedWarm { route: Arc::clone(&route) });
+        Arc::new(Self { inner, warm, route })
     }
 }
 
@@ -223,8 +368,9 @@ impl ProviderAdapter for EgressGuard {
         self.inner.keepalive()
     }
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
-        let request = prepare(self.inner.as_ref(), request).await?;
-        self.inner.attempt(request).await
+        let prepared = self.route.prepare(request).await?;
+        let watch = self.route.watch(&prepared);
+        media::watched(watch, self.inner.attempt(prepared.request).await)
     }
     fn models(&self) -> Option<&dyn ModelListing> {
         self.inner.models()
@@ -239,9 +385,11 @@ impl ProviderAdapter for EgressGuard {
         self.inner.release_send(group);
     }
     fn release_session(&self, session_id: &str) {
+        self.route.refused.forget(session_id);
         self.inner.release_session(session_id);
     }
     fn release_unloaded_session(&self, session_id: &str) {
+        self.route.refused.forget(session_id);
         self.inner.release_unloaded_session(session_id);
     }
     fn begin_loop(&self) {
@@ -265,8 +413,12 @@ impl ProviderAdapter for EgressGuard {
     fn input_excludes_cache(&self) -> Option<bool> {
         self.inner.input_excludes_cache()
     }
+    /// The one place the route's own documents, its wire's audio and video, and the model's inputs meet.
     async fn media_support(&self, request: &ModelRequest) -> MediaSupport {
-        self.inner.media_support(request).await
+        self.inner.media_support(request).await.with_media((self.route.inputs)(&request.model), self.inner.media_wire(request).await)
+    }
+    async fn media_wire(&self, request: &ModelRequest) -> MediaWire {
+        self.inner.media_wire(request).await
     }
     async fn takes_vision(&self, request: &ModelRequest) -> bool {
         self.inner.takes_vision(request).await
@@ -287,17 +439,18 @@ impl ProviderAdapter for EgressGuard {
         self.inner.retry_line(model)
     }
     fn recovers_spent(&self, request: &ModelRequest, failure: &ProviderError) -> bool {
-        self.inner.recovers_spent(request, failure)
+        !media::is_media_refusal(failure) && self.inner.recovers_spent(request, failure)
     }
     fn recovers_cut(&self, request: &ModelRequest, failure: &ProviderError) -> bool {
-        self.inner.recovers_cut(request, failure)
+        !media::is_media_refusal(failure) && self.inner.recovers_cut(request, failure)
     }
     fn recovery_line(&self, model: &str, failure: &ProviderError) -> Option<String> {
         self.inner.recovery_line(model, failure)
     }
     async fn recover_spent(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
-        let request = prepare(self.inner.as_ref(), request).await?;
-        self.inner.recover_spent(request).await
+        let prepared = self.route.prepare(request).await?;
+        let watch = self.route.watch(&prepared);
+        media::watched(watch, self.inner.recover_spent(prepared.request).await)
     }
 }
 

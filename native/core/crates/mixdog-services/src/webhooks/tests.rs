@@ -142,6 +142,27 @@ async fn a_telegram_update_is_admitted_by_its_secret_token_and_runs_once() {
     assert_eq!(f.dispatched.0.lock().unwrap().len(), 2);
 }
 
+/// An update names a file by its id alone, and the file is not fetched: the sender is told so in the reply to the update,
+/// and the message still runs. A replay of the update is not answered again.
+#[tokio::test]
+async fn a_telegram_message_with_a_file_runs_and_tells_the_sender_the_file_was_not_received() {
+    let f = fx(WebhookConfig::default());
+    f.store.endpoints.lock().unwrap().insert("hook".into(), Endpoint { parser: Some("telegram".into()), ..Default::default() });
+    let token = headers(&[JSON_CT, ("x-telegram-bot-api-secret-token", "s3")]);
+    let post = async |update: Value| f.svc.handle_post("/webhook/hook", &token, update.to_string().as_bytes()).await.body;
+    for (id, kind) in ["voice", "audio", "video", "video_note", "document", "photo"].into_iter().enumerate() {
+        let update = json!({ "update_id": id, "message": { "message_id": 5, "chat": { "id": -42 }, "caption": "hi", kind: { "file_id": "f" } } });
+        let body = post(update.clone()).await;
+        assert_eq!((&body["status"], &body["method"], &body["chat_id"]), (&json!("accepted"), &json!("sendMessage"), &json!(-42)), "{kind}");
+        assert!(body["text"].as_str().unwrap().contains("was not received"), "{body}");
+        assert_eq!(body["reply_parameters"]["message_id"], 5);
+        assert_eq!(post(update).await.get("method"), None, "a replay");
+    }
+    assert_eq!(f.dispatched.0.lock().unwrap().len(), 6);
+    let text = post(json!({ "update_id": 90, "message": { "message_id": 6, "chat": { "id": 1 }, "text": "hi" } })).await;
+    assert_eq!(text.get("method"), None);
+}
+
 /// The shared secret signs the HMAC endpoints; a Telegram endpoint without a secret of its own is refused
 /// instead of admitting that shared value as its token.
 #[tokio::test]

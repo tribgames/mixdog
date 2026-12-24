@@ -100,6 +100,7 @@ export const DIRECT_KEYS = {
     'readProjectFile',
     'writeProjectFile',
     'readLocalFile',
+    'readStoredFile',
     'folderWatch',
     'folderUnwatch',
     'subscribeFolderChanges',

@@ -1,5 +1,5 @@
 import type { RecordValue } from './desktop-types';
-import { fileLooksLikeText } from './file-content';
+import { TEXT_HEAD_BYTES, textEncodingOf } from './file-content';
 import { asRecord } from './text-format';
 import {
   MAX_COMPOSER_ATTACHMENTS,
@@ -8,10 +8,12 @@ import {
   MAX_INLINE_FILE_BYTES,
   MAX_INLINE_IMAGE_BASE64_TOTAL,
   MAX_INLINE_TEXT_TOTAL,
+  MAX_MEDIA_FILE_BYTES,
   MAX_OFFICE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
   attachmentDataLength,
   attachmentUnread,
+  isFileKind,
   type ComposerAttachment,
 } from './composer-support';
 import { t } from './i18n';
@@ -19,10 +21,11 @@ import { uiNumber } from './ui-format';
 import { createRemoteByteBudget } from './remote-file-range';
 import { isRemoteBrowserRenderer, isRemoteHostRenderer } from './remote-ui-projection';
 import { learnedRelayUplinkBinaryBytes } from './remote-shim-payload-limit';
+import { claimedMediaFormat, mediaMimeType, type MediaFormat } from '../shared/media-formats';
 import {
   MAX_PROMPT_IMAGE_BASE64_LENGTH,
   OFFICE_MIME_BY_EXTENSION,
-  canonicalPromptFileMimeType,
+  canonicalDocumentMimeType,
   PDF_MIME_TYPE,
   PROMPT_IMAGE_MIME_PATTERN,
 } from '../shared/prompt-limits';
@@ -43,6 +46,7 @@ export const IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   gif: 'image/gif',
   webp: 'image/webp',
 };
+const LEGACY_OFFICE_MIME_TYPES = ['doc', 'xls', 'ppt'].map((extension) => OFFICE_MIME_BY_EXTENSION[extension]);
 const SUPPORTED_IMAGE_PATH = /\.(?:png|jpe?g|gif|webp)$/i;
 const TEXT_LIKE_MIME = /^application\/(?:json|ld\+json|toml|x-toml|yaml|x-yaml|xml)$/;
 const TEXT_LIKE_EXTENSION =
@@ -79,6 +83,23 @@ export async function hasPdfHeader(file: Blob): Promise<boolean> {
   return bytesHavePdfHeader(new Uint8Array(await file.slice(0, 5).arrayBuffer()));
 }
 
+/** Office files are ZIP packages, or OLE containers (the legacy formats, and a password-protected file of any). A
+ *  `.doc`, `.xls` or `.ppt` may also be the RTF, HTML or text other programs export under that name, which the runtime
+ *  converts like the real one. */
+function bytesAreOffice(bytes: Uint8Array, mimeType: string): boolean {
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) return true;
+  if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) return true;
+  return LEGACY_OFFICE_MIME_TYPES.includes(mimeType) && textEncodingOf(bytes.subarray(0, TEXT_HEAD_BYTES)) !== '';
+}
+
+async function readBytes(file: Blob, displayName: string): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch {
+    throw new UnreadableComposerFileError(t('{{name}}: could not read file.', { name: displayName }));
+  }
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
   if (typeof native === 'function') return native.call(bytes);
@@ -94,6 +115,14 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /** Rejection that must not fall back to inserting the file's path. */
 export class RejectedComposerFileError extends Error {}
+
+export class UnsupportedComposerFileError extends Error {}
+
+/** A file of a type the composer attaches, over that type's size limit: it can still go by its path. */
+export class OversizedComposerFileError extends Error {}
+
+/** A file whose bytes this device could not read. */
+export class UnreadableComposerFileError extends Error {}
 
 // Prompt JSON, the encrypted envelope and the rest of the turn share the frame.
 const REMOTE_FRAME_RESERVE_BYTES = 8 * 1024;
@@ -156,8 +185,11 @@ export function attachmentPolicy(
   if (dataTotal((item) => item.kind === 'image') > MAX_INLINE_IMAGE_BASE64_TOTAL) {
     return refused(t('Attached images are too large together. Remove one or use smaller files.'), true);
   }
-  if (dataTotal((item) => item.kind === 'pdf' || item.kind === 'office') > MAX_INLINE_FILE_BASE64_TOTAL) {
-    return refused(t('Attached PDFs and Office files are too large together. Remove one or use smaller files.'), true);
+  if (dataTotal((item) => isFileKind(item.kind)) > MAX_INLINE_FILE_BASE64_TOTAL) {
+    return refused(
+      t('Attached PDFs, Office files, audio and video are too large together. Keep the total under 20 MB.'),
+      true
+    );
   }
   return refused('', false);
 }
@@ -173,7 +205,7 @@ export function attachmentPolicyError(
 async function base64Payload(file: Blob, failure: string): Promise<string> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error(failure));
+    reader.onerror = () => reject(new UnreadableComposerFileError(failure));
     reader.onload = () => resolve(String(reader.result || ''));
     reader.readAsDataURL(file);
   });
@@ -409,10 +441,11 @@ async function resizedImage(
 
 type AttachmentInput = { file: File; id: number; displayName: string; cancelled: () => boolean };
 
-export class UnsupportedComposerFileError extends Error {}
-
-/** A file of a type the composer attaches, over that type's size limit: it can still go by its path. */
-export class OversizedComposerFileError extends Error {}
+function assertImage(mimeType: string, size: number, displayName: string): void {
+  const unsupported = t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: displayName });
+  if (!SUPPORTED_IMAGE_TYPES.test(mimeType)) throw new UnsupportedComposerFileError(unsupported);
+  if (size > MAX_IMAGE_FILE_BYTES) throw new OversizedComposerFileError(unsupported);
+}
 
 async function imageAttachment({
   file,
@@ -420,9 +453,7 @@ async function imageAttachment({
   displayName,
   cancelled,
 }: AttachmentInput): Promise<ComposerAttachment | null> {
-  const unsupported = t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: displayName });
-  if (!SUPPORTED_IMAGE_TYPES.test(file.type)) throw new UnsupportedComposerFileError(unsupported);
-  if (file.size > MAX_IMAGE_FILE_BYTES) throw new OversizedComposerFileError(unsupported);
+  assertImage(file.type, file.size, displayName);
   let settledStaging: PendingOriginalResult | undefined;
   let staging: Promise<PendingOriginalResult> | undefined;
   let image: Awaited<ReturnType<typeof resizedImage>>;
@@ -480,29 +511,53 @@ async function imageAttachment({
   };
 }
 
-async function pdfAttachment({
-  file,
-  id,
-  displayName,
-  cancelled,
-}: AttachmentInput): Promise<ComposerAttachment | null> {
-  if (file.size > MAX_PDF_FILE_BYTES) {
-    throw new OversizedComposerFileError(t('{{name}}: PDFs must be under 20 MB.', { name: displayName }));
+type FilePartType = Extract<ClassifiedComposerFile, { kind: 'pdf' | 'office' | 'media' }>;
+
+function assertFilePartSize({ kind }: FilePartType, size: number, name: string): void {
+  if (kind === 'pdf' && size > MAX_PDF_FILE_BYTES) {
+    throw new OversizedComposerFileError(t('{{name}}: PDFs must be under 20 MB.', { name }));
   }
+  if (kind === 'office' && size > MAX_OFFICE_FILE_BYTES) {
+    throw new OversizedComposerFileError(t('{{name}}: Office files must be under 20 MB.', { name }));
+  }
+  if (kind === 'media' && size > MAX_MEDIA_FILE_BYTES) {
+    throw new OversizedComposerFileError(t('{{name}}: audio and video files must be under 20 MB.', { name }));
+  }
+}
+
+/** Refuses a PDF or Office file whose first bytes are something else. */
+function assertFilePartContent(type: FilePartType, bytes: Uint8Array, name: string): void {
+  if (type.kind === 'pdf' && !bytesHavePdfHeader(bytes)) {
+    throw new RejectedComposerFileError(t('{{name}}: this file is not a valid PDF.', { name }));
+  }
+  if (type.kind === 'office' && !bytesAreOffice(bytes, type.mimeType)) {
+    throw new RejectedComposerFileError(t('{{name}}: this file is not a valid Office file.', { name }));
+  }
+}
+
+/** PDF, Office, audio and video files travel whole, as a `file` part. */
+async function filePartAttachment(
+  { file, id, displayName, cancelled }: AttachmentInput,
+  type: FilePartType
+): Promise<ComposerAttachment | null> {
+  assertFilePartSize(type, file.size, displayName);
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
-  let buffer: ArrayBuffer;
-  try {
-    buffer = await file.arrayBuffer();
-  } catch {
-    throw new Error(t('{{name}}: could not read PDF.', { name: displayName }));
-  }
+  const bytes = await readBytes(file, displayName);
   if (cancelled()) return null;
-  const bytes = new Uint8Array(buffer);
-  if (!bytesHavePdfHeader(bytes)) {
-    throw new Error(t('{{name}}: this file is not a valid PDF.', { name: displayName }));
-  }
+  assertFilePartContent(type, bytes, displayName);
   const data = bytesToBase64(bytes);
+  if (type.kind !== 'pdf') {
+    return {
+      id,
+      name: displayName,
+      kind: type.kind,
+      mimeType: type.kind === 'media' ? mediaMimeType(type.format, bytes) : type.mimeType,
+      data,
+      token: `[File #${id}: ${displayName}]`,
+      chipOnly: true,
+    };
+  }
   // Owned by the chip rather than the ingestion batch: parking the chip on a
   // tab or session switch lets the count finish so the notice still appears.
   let chipCancelled = false;
@@ -514,7 +569,7 @@ async function pdfAttachment({
     id,
     name: displayName,
     kind: 'pdf',
-    mimeType: 'application/pdf',
+    mimeType: PDF_MIME_TYPE,
     data,
     token: `[PDF #${id}: ${displayName}]`,
     chipOnly: true,
@@ -665,48 +720,39 @@ export function attachmentContextNotice(attachments: ComposerAttachment[]): stri
   );
 }
 
-async function officeAttachment(
-  { file, id, displayName, cancelled }: AttachmentInput,
-  mimeType: string
-): Promise<ComposerAttachment | null> {
-  if (file.size > MAX_OFFICE_FILE_BYTES) {
-    throw new OversizedComposerFileError(t('{{name}}: Office files must be under 20 MB.', { name: displayName }));
+/** How `file` decodes as text; throws when its first bytes are not text. */
+async function assertText(file: File, displayName: string, mimeKind: string) {
+  const encoding = textEncodingOf(await readBytes(file.slice(0, TEXT_HEAD_BYTES), displayName));
+  if (encoding) return encoding;
+  const namedText =
+    mimeKind.startsWith('text/') ||
+    TEXT_LIKE_MIME.test(mimeKind) ||
+    mimeKind.endsWith('+json') ||
+    mimeKind.endsWith('+xml') ||
+    TEXT_LIKE_EXTENSION.test(displayName);
+  if (namedText) {
+    throw new RejectedComposerFileError(
+      t("{{name}}: this file's contents are not text, so it can't be attached.", { name: displayName })
+    );
   }
-  const remoteSize = remoteAttachmentSizeError(displayName, file.size);
-  if (remoteSize) throw new RejectedComposerFileError(remoteSize);
-  const data = await base64Payload(file, t('{{name}}: could not read file.', { name: displayName }));
-  if (cancelled()) return null;
-  return {
-    id,
-    name: displayName,
-    kind: 'office',
-    mimeType,
-    data,
-    token: `[File #${id}: ${displayName}]`,
-    chipOnly: true,
-  };
+  throw new UnsupportedComposerFileError(t("{{name}}: this file type can't be attached.", { name: displayName }));
+}
+
+function assertTextSize(size: number, displayName: string): void {
+  if (size > MAX_INLINE_FILE_BYTES) {
+    throw new OversizedComposerFileError(t('{{name}}: text files must be under 750 KB.', { name: displayName }));
+  }
 }
 
 async function textAttachment(
   { file, id, displayName, cancelled }: AttachmentInput,
   mimeKind: string
 ): Promise<ComposerAttachment | null> {
-  const textLike =
-    mimeKind.startsWith('text/') ||
-    TEXT_LIKE_MIME.test(mimeKind) ||
-    mimeKind.endsWith('+json') ||
-    mimeKind.endsWith('+xml') ||
-    TEXT_LIKE_EXTENSION.test(displayName) ||
-    (await fileLooksLikeText(file));
-  if (!textLike) {
-    throw new UnsupportedComposerFileError(t("{{name}}: this file type can't be attached.", { name: displayName }));
-  }
-  if (file.size > MAX_INLINE_FILE_BYTES) {
-    throw new OversizedComposerFileError(t('{{name}}: text files must be under 750 KB.', { name: displayName }));
-  }
+  const encoding = await assertText(file, displayName, mimeKind);
+  assertTextSize(file.size, displayName);
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
-  const text = await file.text();
+  const text = new TextDecoder(encoding).decode(await readBytes(file, displayName));
   if (cancelled()) return null;
   if (text.length > MAX_INLINE_FILE_BYTES) {
     throw new OversizedComposerFileError(
@@ -729,6 +775,7 @@ type ClassifiedComposerFile =
   | { kind: 'image'; mimeType: string; inferredType: boolean }
   | { kind: 'pdf' }
   | { kind: 'office'; mimeType: string }
+  | { kind: 'media'; format: MediaFormat }
   | { kind: 'text'; mimeKind: string };
 
 function classifyComposerFile(file: File, displayName: string): ClassifiedComposerFile {
@@ -741,13 +788,21 @@ function classifyComposerFile(file: File, displayName: string): ClassifiedCompos
     return { kind: 'image', mimeType: file.type, inferredType: false };
   }
   if (reportedType === PDF_MIME_TYPE || /\.pdf$/i.test(displayName)) return { kind: 'pdf' };
-  const officeMime = officeMimeForName(displayName) || canonicalPromptFileMimeType(reportedType);
+  const officeMime = officeMimeForName(displayName) || canonicalDocumentMimeType(reportedType);
   if (officeMime) return { kind: 'office', mimeType: officeMime };
+  const format = claimedMediaFormat(displayName, reportedType);
+  if (format) return { kind: 'media', format };
   return { kind: 'text', mimeKind: reportedType };
 }
 
 const composerFileDisplayName = (file: File): string =>
   file.name || (file.type.startsWith('image/') ? 'Pasted image' : 'Pasted file');
+
+function assertNotEmpty(file: File, displayName: string): void {
+  if (file.size === 0) {
+    throw new RejectedComposerFileError(t('{{name}}: the file is empty.', { name: displayName }));
+  }
+}
 
 /** Upper bound on how much of a combined per-turn budget `file` can consume
  *  once read, or null when it is certain to be rejected on its own. Used so
@@ -761,15 +816,15 @@ export function maxAttachmentReservation(
     if (!SUPPORTED_IMAGE_TYPES.test(classified.mimeType) || file.size > MAX_IMAGE_FILE_BYTES) return null;
     return { kind: 'image', maxDataLength: MAX_PROMPT_IMAGE_BASE64_LENGTH };
   }
-  if (classified.kind === 'pdf' || classified.kind === 'office') {
-    if (file.size > (classified.kind === 'pdf' ? MAX_PDF_FILE_BYTES : MAX_OFFICE_FILE_BYTES)) return null;
-    return {
-      kind: classified.kind,
-      maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL),
-    };
+  if (classified.kind === 'text') {
+    return file.size > MAX_INLINE_FILE_BYTES ? null : { kind: 'text', maxDataLength: file.size };
   }
-  if (file.size > MAX_INLINE_FILE_BYTES) return null;
-  return { kind: 'text', maxDataLength: file.size };
+  const limits = { pdf: MAX_PDF_FILE_BYTES, office: MAX_OFFICE_FILE_BYTES, media: MAX_MEDIA_FILE_BYTES };
+  if (file.size > limits[classified.kind]) return null;
+  return {
+    kind: classified.kind,
+    maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL),
+  };
 }
 
 /** Convert one dropped/pasted file into an attachment, rejecting anything the
@@ -785,9 +840,7 @@ export async function attachmentFromFile(
   const { id, cancelled = () => false } = options;
   const displayName = composerFileDisplayName(file);
   const input: AttachmentInput = { file, id, displayName, cancelled };
-  if (file.size === 0) {
-    throw new RejectedComposerFileError(t('{{name}}: the file is empty.', { name: displayName }));
-  }
+  assertNotEmpty(file, displayName);
   // Windows often reports an empty or octet-stream type; the extension then
   // decides the image type (PDF and Office are already decided by name).
   const classified = classifyComposerFile(file, displayName);
@@ -796,7 +849,22 @@ export async function attachmentFromFile(
       classified.inferredType ? { ...input, file: new File([file], displayName, { type: classified.mimeType }) } : input
     );
   }
-  if (classified.kind === 'pdf') return pdfAttachment(input);
-  if (classified.kind === 'office') return officeAttachment(input, classified.mimeType);
-  return textAttachment(input, classified.mimeKind);
+  if (classified.kind === 'text') return textAttachment(input, classified.mimeKind);
+  return filePartAttachment(input, classified);
+}
+
+/** Refuses, by its type, size and first bytes, a file `attachmentFromFile` would refuse: a server window asks before it
+ *  uploads the file. */
+export async function assertAttachable(file: File): Promise<void> {
+  const displayName = composerFileDisplayName(file);
+  assertNotEmpty(file, displayName);
+  const classified = classifyComposerFile(file, displayName);
+  if (classified.kind === 'image') assertImage(classified.mimeType, file.size, displayName);
+  else if (classified.kind === 'text') {
+    await assertText(file, displayName, classified.mimeKind);
+    assertTextSize(file.size, displayName);
+  } else {
+    assertFilePartSize(classified, file.size, displayName);
+    assertFilePartContent(classified, await readBytes(file.slice(0, TEXT_HEAD_BYTES), displayName), displayName);
+  }
 }

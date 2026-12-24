@@ -26,6 +26,7 @@ use mixdog_ooxml::xlsx_formula_audit::merge_xlsx_formula_audit;
 use serde_json::{Map, Value, json};
 
 use super::{Facts, InspectContext, both, failure_text, finding_key, known_findings, list_of, review_snapshot, spread, text_arg, with_fields};
+use crate::hwp;
 use crate::session::SessionHandle;
 use crate::snapshot::{ComHost, read_com_saved_copy, snapshot};
 use crate::tabular::{self, Format};
@@ -84,6 +85,7 @@ fn portable_issues<P: WriteProof, H>(cx: &InspectContext<'_, P, H>, facts: &Fact
             let format = Format::from_name(&facts.format).ok_or_else(|| format!("Unsupported delimited format: {}", facts.format))?;
             tabular::issues(cx.lane(), path, format, args)
         }
+        "hwp" => hwp::issues(cx.lane(), path),
         format => {
             let options = if facts.print_sheet { with_fields(args, vec![("printSheet", Value::Bool(true))]) } else { args.clone() };
             portable_ooxml(cx, path, format, &options)

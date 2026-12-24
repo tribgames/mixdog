@@ -1,5 +1,6 @@
 import { fileExtension } from './file-extension';
 import { IMAGE_TYPES } from './image-types.generated';
+import { MEDIA_MIME_BY_EXTENSION } from './media-formats';
 
 // The image media types are the generated table's (a browser-drawn type is served by its extension).
 const IMAGE_MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
@@ -8,6 +9,7 @@ const IMAGE_MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
 
 const MIME_TYPES: Readonly<Record<string, string>> = Object.freeze({
   ...IMAGE_MIME_TYPES,
+  ...MEDIA_MIME_BY_EXTENSION,
   pdf: 'application/pdf',
   json: 'application/json',
   jsonl: 'application/json',
@@ -30,16 +32,6 @@ const MIME_TYPES: Readonly<Record<string, string>> = Object.freeze({
   css: 'text/css',
   html: 'text/html',
   htm: 'text/html',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  ogg: 'audio/ogg',
-  m4a: 'audio/mp4',
-  aac: 'audio/aac',
-  flac: 'audio/flac',
-  mp4: 'video/mp4',
-  m4v: 'video/x-m4v',
-  webm: 'video/webm',
-  mov: 'video/quicktime',
 });
 
 /** The media type of the path's extension; `application/octet-stream` when unknown. */
@@ -114,16 +106,7 @@ const OS_DOCUMENT_EXTENSIONS = new Set([
   'tif',
   'tiff',
   'ico',
-  'mp3',
-  'wav',
-  'ogg',
-  'flac',
-  'm4a',
-  'mp4',
-  'm4v',
-  'mov',
-  'webm',
-  'mkv',
+  ...Object.keys(MEDIA_MIME_BY_EXTENSION),
 ]);
 
 type LocalFileOpener = 'editor' | 'os';

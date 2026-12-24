@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::admin::{AdminError, ChannelAdmin};
 use super::call::{CallDispatch, CallError, CallRequest, ChannelClient};
+use super::stored_files::{self, StoredFiles};
 
 const DOMAIN: &str = "channel";
 /// Any failure a person is shown verbatim.
@@ -68,11 +69,17 @@ fn object<'a>(params: &'a Value, key: &str) -> Result<&'a Value, CoreError> {
 pub struct ChannelService {
     admin: Arc<ChannelAdmin>,
     calls: Arc<CallDispatch>,
+    files: StoredFiles,
 }
 
 impl ChannelService {
-    pub fn new(admin: Arc<ChannelAdmin>, calls: Arc<CallDispatch>) -> Self {
-        Self { admin, calls }
+    pub fn new(admin: Arc<ChannelAdmin>, calls: Arc<CallDispatch>, files: StoredFiles) -> Self {
+        Self { admin, calls, files }
+    }
+
+    /// `view` with its files as the call asks for them: their bytes, or a reference to each.
+    async fn shown(&self, params: &Value, view: Value) -> Value {
+        if stored_files::asked(params) { self.files.by_reference(view).await } else { view }
     }
 
     async fn call_tool(&self, req: &CoreRequest) -> Result<Value, CoreError> {
@@ -99,15 +106,15 @@ impl ChannelService {
         match req.method.as_str() {
             "channel/call" => self.call_tool(req).await,
             "channel/getChannelSettings" => Ok(admin.get_channel_settings(p.get("options").unwrap_or(&Value::Null))),
-            "channel/getChannelSetup" => done(admin.get_channel_setup().await),
+            "channel/getChannelSetup" => Ok(self.shown(p, done(admin.get_channel_setup().await)?).await),
             "channel/getChannelWorkerStatus" => Ok(admin.get_channel_worker_status()),
             "channel/setWebhookConfig" => done(admin.set_webhook_config(object(p, "patch")?).await),
-            "channel/saveSchedule" => done(admin.save_schedule(object(p, "entry")?).await),
+            "channel/saveSchedule" => Ok(self.shown(p, done(admin.save_schedule(object(p, "entry")?).await)?).await),
             "channel/deleteSchedule" => done(admin.delete_schedule(text(p, "name")?).await),
             "channel/setScheduleEnabled" => done(admin.set_schedule_enabled(text(p, "name")?, flag(p, "enabled")?).await),
             "channel/runScheduleNow" => done(admin.run_schedule_now(text(p, "name")?).await),
             "channel/runWebhookNow" => done(admin.run_webhook_now(text(p, "name")?).await),
-            "channel/saveWebhook" => done(admin.save_webhook(object(p, "entry")?).await),
+            "channel/saveWebhook" => Ok(self.shown(p, done(admin.save_webhook(object(p, "entry")?).await)?).await),
             "channel/deleteWebhook" => done(admin.delete_webhook(text(p, "name")?).await),
             "channel/setWebhookEnabled" => done(admin.set_webhook_enabled(text(p, "name")?, flag(p, "enabled")?).await),
             "channel/testWebhook" => done(admin.test_webhook(text(p, "name")?).await),

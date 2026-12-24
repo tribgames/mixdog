@@ -129,6 +129,21 @@ test('coded transcript notice renders in Korean with Show details for raw error,
     await act(async () => root.render(React.createElement(TranscriptRow, { item: unknownCode, sessionId: 'sess-1' })));
     assert.equal(document.querySelector('.notice').textContent, 'Fallback plain notice text');
 
+    // A notice of the omitted-images family that says more than this version knows keeps its own text.
+    const olderMedia = {
+      kind: 'notice',
+      id: 'n-4',
+      tone: 'warn',
+      code: 'provider-images-not-sent',
+      params: { count: '2', model: 'gpt-5', kind: 'audio', scope: 'history' },
+      text: '2 audio files of earlier messages were left out for gpt-5.',
+    };
+    await act(async () => root.render(React.createElement(TranscriptRow, { item: olderMedia, sessionId: 'sess-1' })));
+    assert.equal(document.querySelector('.notice').textContent, olderMedia.text);
+    const images = { ...olderMedia, params: { count: '2', model: 'gpt-5' } };
+    await act(async () => root.render(React.createElement(TranscriptRow, { item: images, sessionId: 'sess-1' })));
+    assert.match(document.querySelector('.notice').textContent, /이미지 2장을 보내지 못했습니다/);
+
     // Wire StatusRow item (as restored from Rust core) projects code, params, and detail through protocol-client.
     const { itemRows } = await import('../../../../packages/protocol-client/src/rows.ts');
     const [projected] = itemRows({
@@ -424,6 +439,7 @@ test('every shared session notice code renders localized Korean copy with no uni
     'provider-model-substituted': { from: 'claude-a', to: 'claude-b' },
     'provider-model-redirected': { from: 'gemini-2', to: 'gemini-3', date: '2026-12-01' },
     'provider-images-not-sent': { count: '2', model: 'gpt-5' },
+    'attachment-not-read': { file: 'plan.docx', reason: 'timeout' },
     'route-switched': { from: 'Claude 5', to: 'GPT-6', reason: 'auth_required' },
     'route-recovered': { from: 'GPT-6', to: 'Claude 5' },
     'mcp-sign-in-started': { name: 'linear' },

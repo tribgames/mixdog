@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::prepare::{Prepared, prepare_batch_operations, with_shared_chart_defaults};
 use super::{BatchContext, BatchHost};
+use crate::hwp;
 use crate::inline_audit::inline_office_audit;
 use crate::session::registry::lock;
 use crate::session::working_copy::materialize_working_copy;
@@ -773,6 +774,7 @@ fn batch_safety_plan(facts: &Facts, target: &str, operations: &[Value]) -> Safet
 /// undo units.
 async fn run_batch_backend<P: WriteProof, H: ComHost, B: BatchHost>(
     cx: &BatchContext<'_, P, H, B>,
+    handle: &SessionHandle,
     facts: &Facts,
     args: &Value,
     target: &str,
@@ -790,6 +792,11 @@ async fn run_batch_backend<P: WriteProof, H: ComHost, B: BatchHost>(
         apply_pdf_batch(lane, cx.note, path, operations, &content).map_err(|error| error.to_string())?
     } else if let Some(delimited) = Format::from_name(&facts.format) {
         tabular::apply_batch(lane, cx.note, path, delimited, operations)?
+    } else if facts.format == "hwp" {
+        let mut known = lock(handle).known_files.clone();
+        let results = hwp::apply_batch(lane, cx.note, &mut known, path, operations)?;
+        lock(handle).known_files = known;
+        results
     } else {
         if !plan.portable_template_seed.is_empty() {
             mixdog_fsio::copy(lane, &plan.portable_template_seed, target).map_err(|error| error.to_string())?;
@@ -805,6 +812,11 @@ pub async fn apply_batch<P: WriteProof, H: ComHost, B: BatchHost>(
     handle: &SessionHandle,
     args: &Value,
 ) -> Result<Value, TransactionError> {
+    let opened = Facts::of(handle);
+    if opened.format == "hwp" {
+        let known = lock(handle).known_files.clone();
+        hwp::assert_editable(cx.lane(), &known, Path::new(&opened.target))?;
+    }
     let trust = trust_for_mutation(&cx.inspect.snapshot, handle).await?;
     assert_office_mutation_allowed(Some(&trust), args.get("acknowledgeUntrustedContent") == Some(&Value::Bool(true)))?;
     let prepared = prepare_batch_operations(cx, handle, args).await?;
@@ -819,8 +831,9 @@ pub async fn apply_batch<P: WriteProof, H: ComHost, B: BatchHost>(
     if let Err(error) = staged {
         return Err(TransactionError::Failed(error));
     }
+    let known_before = lock(handle).known_files.clone();
     let attempt = async {
-        let outcome = run_batch_backend(cx, &facts, args, &target, &operations, &plan).await?;
+        let outcome = run_batch_backend(cx, handle, &facts, args, &target, &operations, &plan).await?;
         commit_batch(
             cx,
             handle,
@@ -832,7 +845,12 @@ pub async fn apply_batch<P: WriteProof, H: ComHost, B: BatchHost>(
     }
     .await;
     if attempt.is_err() {
-        restore_batch_target(cx, &facts, &target, &plan).await;
+        // A Hangul file the user saved over while the batch ran is theirs, not the batch's to put back.
+        let ours = lock(handle).known_files.clone().assert_unchanged(cx.lane(), Path::new(&target)).is_ok();
+        if ours {
+            restore_batch_target(cx, &facts, &target, &plan).await;
+            lock(handle).known_files = known_before;
+        }
         if has_transaction {
             update_transaction(handle, |transaction| transaction.phase = crate::session::TransactionPhase::Active);
             let _ = persist_office_transaction(&cx.transactions(), handle, None);

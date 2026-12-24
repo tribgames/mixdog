@@ -328,6 +328,11 @@ pub fn provider_model_cache_row(name: &str, m: &Value, web_search_capable: bool)
     put("latest", flag(m, "latest"));
     put("description", if truthy(m.get("description")) { m["description"].clone() } else { Value::from("") });
     put("supportsVision", flag(m, "supportsVision"));
+    for key in ["supportsAudioInput", "supportsVideoInput"] {
+        if let Some(stated @ Value::Bool(_)) = m.get(key) {
+            put(key, stated.clone());
+        }
+    }
     put("supportsFunctionCalling", flag(m, "supportsFunctionCalling"));
     put("supportsWebSearch", Value::Bool(web_search_capable));
     put("supportsPromptCaching", flag(m, "supportsPromptCaching"));

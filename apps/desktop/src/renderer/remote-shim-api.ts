@@ -267,6 +267,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // lane is disabled): blob: URLs for media, a srcdoc document for pages.
     resolveLocalPaths: (paths, sessionId) => call('resolveLocalPaths', sessionId ? [paths, sessionId] : [paths]),
     readLocalFile: (path) => call('readLocalFile', [path]),
+    readStoredFile: (ref, size) => call<string | null>('readStoredFile', [ref, size]),
     fileDownloads,
     openSessionAttachment: (sessionId, attachmentId) => call('attachmentOpen', [sessionId, attachmentId]),
     readAttachmentThumbnail: (attachmentRef) => call<string | null>('readAttachmentThumbnail', [attachmentRef]),
