@@ -11,7 +11,7 @@ export function isLocalMarkdownLink(value: string): boolean {
   return !/^[a-z][a-z\d+.-]*:/i.test(target);
 }
 
-function decodePath(value: string): string {
+export function decodePath(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {

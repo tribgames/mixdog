@@ -123,8 +123,14 @@ test('a bot’s chat, which is its only one, offers no fork', async (t) => {
   ];
   const menus = (element) => element.querySelectorAll('button[aria-label="More actions"]').length;
   assert.equal(menus(await mounted(t, 'sess_task', ...rows())), 2);
-  for (const chat of ['sess_home_lead', 'sess_room_room01', 'sess_run'])
-    assert.equal(menus(await mounted(t, chat, ...rows())), 0, chat);
+  for (const chat of ['sess_home_lead', 'sess_room_room01', 'sess_run']) {
+    const element = await mounted(t, chat, ...rows());
+    assert.equal(menus(element), 1, `${chat}: the reply’s alone`);
+    await openMenu(element);
+    assert.ok(document.querySelector('[data-action-id="quote"]'), chat);
+    assert.equal(entry(), null, chat);
+    await openMenu(element);
+  }
 });
 
 test('a failed fork’s error goes when the next fork is asked for', async (t) => {

@@ -171,6 +171,8 @@ i18next.addResourceBundle('en', 'translation', {
   'Turn changes: {{count}} files changed_other': '{{count}} files changed',
   // The undo of a message row and of a turn's changes card: one verb, apart from the editor's generic Undo.
   'Action: Undo': 'Undo',
+  // A message's menu quotes the whole of it: a verb, apart from the noun "Quote" (a passage, an editor's block).
+  'Action: Quote': 'Quote',
   'Model rule: Lead': 'Lead',
   'Model rule: Fallback': 'Fallback',
   'Model rule: Language unknown': 'Language unknown',

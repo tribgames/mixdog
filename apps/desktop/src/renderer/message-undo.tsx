@@ -45,6 +45,8 @@ import { SteerContext, type SteerContextValue } from './steer-actions';
 import { isOutcomeUnknown } from '../shared/outcome-unknown';
 import { announceStatus } from './status-announcer';
 import { foldAttachmentTokens, restoreAttachmentsFromRecord } from './composer-attachment-restore';
+import { markdownPlainText } from './markdown-plain-text';
+import { addReplyQuote, focusQuotedComposer } from './reply-quotes';
 import { stashComposerAttachments, stashComposerDraft } from './composer-draft';
 import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from './import-conversation-events';
 
@@ -800,6 +802,8 @@ type MessageUndo = {
   /** Fork a new session: before a prompt (`restore`: it goes to the new session's composer), or through a reply. Absent
    *  where the host cannot. */
   fork?(at: { beforePosition: string } | { throughPosition: string }, restore?: boolean): void;
+  /** Quote a reply into this pane's composer, as its selection menu quotes a passage. Absent where the pane has none. */
+  quote?(text: string): void;
   retry(): void;
   /** Give up the pending undo before the conversation is cut (`thread/undo/abandon`). */
   abandon(): void;
@@ -895,6 +899,15 @@ export function MessageUndoProvider({
         .finally(() => {
           forking.current = false;
         });
+    },
+    [sessionId]
+  );
+  const quotable = enabled && Boolean(sessionId);
+  const quote = useCallback(
+    (text: string) => {
+      void markdownPlainText(text).then((words) => {
+        if (addReplyQuote(sessionId, text, words)) focusQuotedComposer(sessionId);
+      });
     },
     [sessionId]
   );
@@ -1049,10 +1062,11 @@ export function MessageUndoProvider({
       pending,
       open: (target, anchor) => open(target, { anchor, pane: anchor?.closest<HTMLElement>('.pane-cell') ?? null }),
       fork: forkable ? fork : undefined,
+      quote: quotable ? quote : undefined,
       retry,
       abandon,
     }),
-    [sessionId, available, locked, pending, open, forkable, fork, retry, abandon]
+    [sessionId, available, locked, pending, open, forkable, fork, quotable, quote, retry, abandon]
   );
   return (
     <SteerContext.Provider value={steer}>

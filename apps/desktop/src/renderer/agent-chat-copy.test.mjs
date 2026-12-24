@@ -1,5 +1,6 @@
 // A bot chat's bubbles offer the coding transcript's own copy: a reply that ends its turn copies the turn's replies
-// as their markdown source (the response footer's Copy response), a sent message its text (Copy message).
+// as their markdown source (the response footer's Copy response), a sent message its text (Copy message). The reply's ⋯
+// quotes that same text, or copies it plain.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { preloadSyncMarkdownParser } from './markdown-worker-client.ts';
@@ -19,6 +20,7 @@ const { restore } = installTestDom(null, {
 });
 test.after(() => restore());
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.CSS ??= { escape: (value) => value };
 const copied = [];
 Object.defineProperty(window.navigator, 'clipboard', {
   configurable: true,
@@ -30,6 +32,8 @@ const { createRoot } = await import('react-dom/client');
 const { roomSessionId } = await import('../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs');
 const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
 const { useTranscriptRows } = await import('./use-conversation-rows.ts');
+const { MessageUndoProvider } = await import('./message-undo.tsx');
+const { quotedPassage, replyQuotesFor, resetReplyQuotes } = await import('./reply-quotes.ts');
 
 const HOME = 'sess_home_copy-bot';
 const AT = new Date(2026, 9, 19, 13, 36).getTime();
@@ -91,7 +95,11 @@ async function mounted(t, sessionId, items, agentMode, room = false) {
       )
     );
   }
-  await act(async () => root.render(React.createElement(Rows)));
+  await act(async () =>
+    root.render(
+      React.createElement(MessageUndoProvider, { enabled: true, steer: null, sessionId }, React.createElement(Rows))
+    )
+  );
   return host;
 }
 
@@ -102,6 +110,18 @@ async function copyOf(button) {
   return copied[0];
 }
 
+/** Quotes a bubble's text from its ⋯, whose items it also checks. */
+async function quoteOf(sessionId, bubble) {
+  resetReplyQuotes();
+  await act(async () => bubble.querySelector('.mx-chat-actions button[aria-label="More actions"]').click());
+  assert.deepEqual(
+    [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+    ['Quote', 'Copy without formatting']
+  );
+  await act(async () => document.querySelector('[data-action-id="quote"]').click());
+  return replyQuotesFor(sessionId);
+}
+
 const row = (host, id) => host.querySelector(`[data-row="${id}"]`);
 
 /** The closing reply's copy in the coding transcript and in a bot chat of the same items: what each writes. */
@@ -109,7 +129,7 @@ async function replyCopies(t, items) {
   const session = await mounted(t, 'sess_coding_copy', items, false);
   const chat = await mounted(t, HOME, items, true);
   const sessionReply = row(session, 'a2').querySelector('.response-copy');
-  const chatReply = row(chat, 'a2').querySelector('.mx-chat-copy');
+  const chatReply = row(chat, 'a2').querySelector('.mx-chat-actions > .response-copy');
   assert.ok(sessionReply, 'the coding transcript’s Copy response');
   assert.ok(chatReply, 'the bot chat’s Copy response');
   return {
@@ -126,23 +146,24 @@ test('a bot chat copies a whole reply and a sent message as the coding transcrip
   await preloadSyncMarkdownParser();
   const { session, chat, sessionReply, chatReply, sessionText, chatText } = await replyCopies(t, turn(LAST));
   assert.equal(chatReply.getAttribute('aria-label'), sessionReply.getAttribute('aria-label'));
-  assert.equal(chatReply.className, `${sessionReply.className} mx-chat-copy`, 'the same control, chat-placed');
+  assert.equal(chatReply.className, sessionReply.className, 'the same control');
   assert.equal(chatText, sessionText, 'what the coding transcript copies');
   assert.equal(chatText, `${FIRST}\n\n${LAST}`, 'the turn’s replies, markdown source');
   assert.notEqual(chatText, row(chat, 'a2').querySelector('.message-body').textContent, 'not the rendered text');
 
   // A part the turn goes on after carries no copy of its own, as in the coding transcript.
-  assert.equal(row(chat, 'a1').querySelector('.mx-chat-copy'), null);
+  assert.equal(row(chat, 'a1').querySelector('.mx-chat-actions'), null);
   assert.equal(row(session, 'a1').querySelector('.response-copy'), null);
 
-  // The copy ends the time's line under the bubble.
+  // The actions end the time's line under the bubble.
   const foot = row(chat, 'a2').querySelector('.mx-chat-column > .mx-chat-foot');
   assert.ok(foot, 'one foot line under the bubble');
   assert.deepEqual(
     [...foot.children].map((node) => node.className),
-    ['mx-chat-time', chatReply.className],
-    'the time, then the copy'
+    ['mx-chat-time', 'mx-chat-actions'],
+    'the time, then the copy and its ⋯'
   );
+  assert.deepEqual(await quoteOf(HOME, row(chat, 'a2')), [quotedPassage(chatText)]);
 
   const chatSent = row(chat, 'u1').querySelector('.message-user-actions .message-actions');
   const sessionSent = row(session, 'u1').querySelector('.message-user-actions .message-actions');
@@ -173,7 +194,7 @@ test('a greeting copies what its bubbles show: the turn’s replies without the 
     end,
   ];
   const later = await mounted(t, HOME, opened, true);
-  assert.equal(await copyOf(row(later, 'a2').querySelector('.mx-chat-copy')), `${said}\n\n${LAST}`);
+  assert.equal(await copyOf(row(later, 'a2').querySelector('.response-copy')), `${said}\n\n${LAST}`);
 });
 
 test('a room member’s words copy whole; a run’s earlier bubble keeps its copy beside the bubble', async (t) => {
@@ -185,11 +206,13 @@ test('a room member’s words copy whole; a run’s earlier bubble keeps its cop
     at: AT,
     room: { kind: 'speech', speaker: 'rel', name: 'Release' },
   });
-  const chat = await mounted(t, roomSessionId('copy01'), [speech('s1', FIRST), speech('s2', LAST)], true, true);
-  const earlier = row(chat, 's1').querySelector('.mx-chat-line > .mx-chat-copy');
+  const room = roomSessionId('copy01');
+  const chat = await mounted(t, room, [speech('s1', FIRST), speech('s2', LAST)], true, true);
+  const earlier = row(chat, 's1').querySelector('.mx-chat-line > .mx-chat-actions > .response-copy');
   assert.ok(earlier, 'no time under it: the copy sits beside the bubble');
   assert.equal(await copyOf(earlier), FIRST);
-  const last = row(chat, 's2').querySelector('.mx-chat-foot > .mx-chat-copy');
+  const last = row(chat, 's2').querySelector('.mx-chat-foot > .mx-chat-actions > .response-copy');
   assert.ok(last, 'the run’s last bubble: beside its time');
   assert.equal(await copyOf(last), LAST);
+  assert.deepEqual(await quoteOf(room, row(chat, 's1')), [FIRST]);
 });

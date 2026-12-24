@@ -1,7 +1,7 @@
 // The composer's blocks for the passages its next message quotes.
 import { X } from 'lucide-react';
 import { t } from './i18n';
-import { removeReplyQuote, useReplyQuotes } from './reply-quotes';
+import { quoteCardText, removeReplyQuote, useReplyQuotes } from './reply-quotes';
 
 export function ReplyQuoteBlocks({ sessionId }: { sessionId?: string }) {
   const quotes = useReplyQuotes(sessionId);
@@ -10,7 +10,7 @@ export function ReplyQuoteBlocks({ sessionId }: { sessionId?: string }) {
     <ul className="composer-quotes" aria-label={t('Quoted text')}>
       {quotes.map((quote, index) => (
         <li key={quote} className="composer-quote">
-          <blockquote title={quote}>{quote}</blockquote>
+          <blockquote title={quoteCardText(quotes, quote)}>{quoteCardText(quotes, quote)}</blockquote>
           <button
             type="button"
             className="composer-quote-remove"

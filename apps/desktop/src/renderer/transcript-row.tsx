@@ -65,7 +65,7 @@ import { asRecord } from './text-format';
 import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
 import { isForkTarget, isUndoTarget, useMessageUndo } from './message-undo';
 import { FoldedFindHint } from './conversation-find-hint';
-import { RowOverflowMenu } from './RowOverflowMenu';
+import { PromptMoreMenu, ReplyMoreMenu } from './message-more-menu';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -318,26 +318,6 @@ export function showsResponseFooter(item: TranscriptItem, completion?: Transcrip
   return item.kind === 'assistant' && !item.streaming && Boolean(completion) && isVisibleTranscriptItem(item);
 }
 
-/** The message's "More actions" menu; forking lives there instead of as a button of its own. */
-function ForkControl({ onFork }: { onFork(): void }) {
-  return (
-    <RowOverflowMenu
-      label={t('More actions')}
-      tooltip={t('More actions')}
-      className="message-actions"
-      items={[{ id: 'fork', label: t('Fork from here'), onSelect: onFork }]}
-    />
-  );
-}
-
-/** Forks a new session holding the conversation through this reply's turn. */
-function ReplyForkControl({ item, completion }: { item: TranscriptItem; completion?: TranscriptItem }) {
-  const fork = useMessageUndo()?.fork;
-  const position = historyPositionOf(item) ?? historyPositionOf(completion);
-  if (!fork || !position) return null;
-  return <ForkControl onFork={() => fork({ throughPosition: position })} />;
-}
-
 /** The response footer: the turn's status line and copy control. One
  *  element for waiting and complete alike, so the swap never remounts it. */
 export function TranscriptResponseFooter({
@@ -409,7 +389,7 @@ export function TranscriptResponseFooter({
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
-      <ReplyForkControl item={item} completion={completion} />
+      <ReplyMoreMenu text={text} forkPosition={historyPositionOf(item) ?? historyPositionOf(completion)} />
     </footer>
   );
 }
@@ -605,7 +585,6 @@ function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyTex
   return (
     <div className="message-user-actions">
       {copyText && <CopyControl value={copyText} label="Copy message" className="message-actions" />}
-      {fork && forkFrom && <ForkControl onFork={() => fork({ beforePosition: forkFrom }, restore)} />}
       {position && (
         <button
           type="button"
@@ -619,6 +598,7 @@ function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyTex
           <Undo2 size={14} aria-hidden="true" />
         </button>
       )}
+      {fork && forkFrom && <PromptMoreMenu onFork={() => fork({ beforePosition: forkFrom }, restore)} />}
     </div>
   );
 }

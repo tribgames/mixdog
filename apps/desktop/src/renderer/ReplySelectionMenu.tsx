@@ -8,11 +8,11 @@ import { useMobileBack } from './mobile-back';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import {
   addReplyQuote,
-  MAX_REPLY_QUOTES,
+  focusQuotedComposer,
   quotedPassage,
   requestSideChat,
   selectionMenuPosition,
-  useReplyQuotes,
+  useReplyQuotesFull,
 } from './reply-quotes';
 
 const REPLY_BODY = '.message.assistant .message-body';
@@ -30,12 +30,6 @@ function pickedPassage(viewport: HTMLElement): Picked | null {
   if (!reply || reply !== replyOf(range.endContainer) || !viewport.contains(reply)) return null;
   const text = quotedPassage(selection.toString());
   return text ? { text, range: range.cloneRange() } : null;
-}
-
-function focusComposer(sessionId: string): void {
-  document
-    .querySelector<HTMLTextAreaElement>(`form.composer[data-composer-session-id="${CSS.escape(sessionId)}"] textarea`)
-    ?.focus();
 }
 
 export function ReplySelectionMenu({
@@ -56,7 +50,7 @@ export function ReplySelectionMenu({
   const menu = useRef<HTMLDivElement>(null);
   const askingRef = useRef(asking);
   askingRef.current = asking;
-  const quotesFull = useReplyQuotes(sessionId).length >= MAX_REPLY_QUOTES;
+  const quotesFull = useReplyQuotesFull(sessionId);
 
   const close = useCallback(() => {
     setPicked(null);
@@ -166,8 +160,7 @@ export function ReplySelectionMenu({
     if (!addReplyQuote(sessionId, picked.text)) return;
     window.getSelection()?.removeAllRanges();
     close();
-    // The phone's keyboard stays down: more passages may follow before the reply is typed.
-    if (!phone) focusComposer(sessionId);
+    focusQuotedComposer(sessionId);
   };
   const ask = () => {
     const text = question.trim();

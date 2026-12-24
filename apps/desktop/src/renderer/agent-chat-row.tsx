@@ -24,6 +24,7 @@ import { t } from './i18n';
 import { FootHandover } from './transcript-height-motion';
 import { ChatSentAtContext, messageClockText, messageDayText, useClockStyle } from './transcript-message-time';
 import MarkdownBody from './MarkdownBody';
+import { ReplyMoreMenu } from './message-more-menu';
 import { CopyControl } from './transcript-primitives';
 import { oneLine } from './text-format';
 import { ChromeReimportButton, routineLoginRequiredSite, signInAgainOn } from './browser-login-recovery';
@@ -477,7 +478,7 @@ export function AgentChatRow({
   card?: boolean;
   /** The face's motion (the typing bubble's head-bob). */
   faceState?: AvatarMotionState;
-  /** What the reply's Copy response writes (the coding transcript's response footer copy). */
+  /** What the reply's Copy response writes (the coding transcript's response footer copy), and its ⋯ quotes or copies. */
   copyText?: string;
   children?: ReactNode;
 }) {
@@ -490,11 +491,14 @@ export function AgentChatRow({
   // The hand-off block takes the time onto its first line.
   const sharesTime = Boolean(time) && isValidElement(after) && after.type === AgentHandoffBlock;
   const timedAfter = sharesTime ? cloneElement(after as ReactElement<{ time?: string }>, { time }) : null;
-  const copy = copyText ? (
-    <CopyControl value={copyText} label="Copy response" className="message-actions response-copy mx-chat-copy" />
+  const actions = copyText ? (
+    <div className="mx-chat-actions">
+      <CopyControl value={copyText} label="Copy response" className="message-actions response-copy" />
+      <ReplyMoreMenu text={copyText} />
+    </div>
   ) : null;
-  // Copy ends the time's line under the bubble; with no time line of its own it sits beside the bubble's foot.
-  const footed = Boolean(copy && time && !sharesTime);
+  // The actions end the time's line under the bubble; with no time line of its own they sit beside the bubble's foot.
+  const footed = Boolean(actions && time && !sharesTime);
   return (
     <>
       {place?.newDay && (
@@ -528,12 +532,12 @@ export function AgentChatRow({
             ) : (
               children
             )}
-            {footed ? null : copy}
+            {footed ? null : actions}
           </div>
           {footed ? (
             <div className="mx-chat-foot">
               <time className="mx-chat-time">{time}</time>
-              {copy}
+              {actions}
             </div>
           ) : (
             (timedAfter ?? (time && <time className="mx-chat-time">{time}</time>))

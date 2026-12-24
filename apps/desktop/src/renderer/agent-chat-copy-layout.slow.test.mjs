@@ -1,5 +1,6 @@
-// A bot chat's Copy response in real Chrome: the desktop's 24px icon revealed on hover, a phone's 28px compact-tier box
-// resting shown, and on the narrowest screens at large text it overlaps neither its bubble, the time, nor a neighbour.
+// A bot chat's reply actions (Copy response, ⋯) in real Chrome: the desktop's 24px icons revealed on hover, a phone's 28px
+// compact-tier boxes resting shown, and on the narrowest screens at large text they overlap neither their bubble, the
+// time, nor a neighbour, and take no width from the bubble's words.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import puppeteer from 'puppeteer-core';
@@ -51,12 +52,20 @@ const rows = [
     item: { kind: 'assistant', id: 'a2', text: 'Done.', at: AT },
     completion: { ...done, id: 'd2' },
   },
+  // A reply as wide as a bubble gets, in the same place.
   {
     _tag: 'AssistantPart',
-    key: 'next',
+    key: 'wide',
     turnKey: 't3',
     item: { kind: 'assistant', id: 'a3', text: LONG, at: AT },
     completion: { ...done, id: 'd3' },
+  },
+  {
+    _tag: 'AssistantPart',
+    key: 'next',
+    turnKey: 't4',
+    item: { kind: 'assistant', id: 'a4', text: LONG, at: AT },
+    completion: { ...done, id: 'd4' },
   },
 ];
 
@@ -114,34 +123,37 @@ const measure = (page) =>
       ...document.querySelectorAll('.message-body, .mx-chat-time, .message-time, .message-actions, .mx-chat-name'),
     ];
     const out = {};
-    for (const id of ['footed', 'beside']) {
+    for (const id of ['footed', 'beside', 'wide']) {
       const content = document.getElementById(id);
-      const copy = content.querySelector('.mx-chat-copy');
-      const box = rect(copy);
+      const actions = [...content.querySelectorAll('.mx-chat-actions .message-actions')];
+      const boxes = actions.map(rect);
       const time = content.querySelector('.mx-chat-foot > .mx-chat-time');
       const row = rect(content);
+      const bubble = rect(content.querySelector('.message-body'));
       out[id] = {
-        size: `${box.width}x${box.height}`,
-        shown: getComputedStyle(copy).opacity === '1' && getComputedStyle(copy).pointerEvents === 'auto',
-        // The copy's box meets no bubble, time, other action or name.
-        clear: others.every((node) => node === copy || !meets(box, rect(node))),
+        sizes: boxes.map((box) => `${box.width}x${box.height}`),
+        shown: actions.every(
+          (action) => getComputedStyle(action).opacity === '1' && getComputedStyle(action).pointerEvents === 'auto'
+        ),
+        // No action's box meets a bubble, a time, another action or a name.
+        clear: actions.every((action, at) => others.every((node) => node === action || !meets(boxes[at], rect(node)))),
         // In flow: inside its own row and on the screen.
-        inRow: box.top >= row.top - 0.5 && box.bottom <= row.bottom + 0.5,
-        onScreen: box.left >= 0 && box.right <= innerWidth + 0.5,
-        place: time
-          ? Math.abs(rect(time).top + rect(time).height / 2 - (box.top + box.height / 2)) < 1 &&
-            box.left >= rect(time).right
-            ? 'after the time'
-            : 'off the time line'
-          : box.left >= rect(content.querySelector('.message-body')).right
-            ? 'beside the bubble'
-            : 'over the bubble',
+        inRow: boxes.every((box) => box.top >= row.top - 0.5 && box.bottom <= row.bottom + 0.5),
+        onScreen: boxes.every((box) => box.left >= 0 && box.right <= innerWidth + 0.5),
+        place: boxes.every((box) =>
+          time
+            ? Math.abs(rect(time).top + rect(time).height / 2 - (box.top + box.height / 2)) < 1 &&
+              box.left >= rect(time).right
+            : box.left >= bubble.right
+        ),
+        wordsKeepWidth:
+          id !== 'wide' || Math.abs(bubble.width - rect(document.querySelector('#next .message-body')).width) < 0.01,
       };
     }
     return out;
   });
 
-test('a bot chat’s Copy response: 28px resting shown on a phone, 24px on hover on the desktop, clear of everything', async (t) => {
+test('a bot chat’s reply actions: 28px resting shown on a phone, 24px on hover on the desktop, clear of everything', async (t) => {
   await preloadSyncMarkdownParser();
   const css = await appStyles();
   const browser = await launchPuppeteerBrowser(puppeteer, {
@@ -151,10 +163,18 @@ test('a bot chat’s Copy response: 28px resting shown on a phone, 24px on hover
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-  const expected = (size, shown) => ({
-    footed: { size: `${size}x${size}`, shown, clear: true, inRow: true, onScreen: true, place: 'after the time' },
-    beside: { size: `${size}x${size}`, shown, clear: true, inRow: true, onScreen: true, place: 'beside the bubble' },
-  });
+  const expected = (size, shown) => {
+    const each = {
+      sizes: [`${size}x${size}`, `${size}x${size}`],
+      shown,
+      clear: true,
+      inRow: true,
+      onScreen: true,
+      place: true,
+      wordsKeepWidth: true,
+    };
+    return { footed: each, beside: each, wide: each };
+  };
 
   const phone = await chatMarkup(true);
   // The app's narrowest page is 320px (styles.css body); a fold's cover screen can be narrower.
@@ -169,7 +189,7 @@ test('a bot chat’s Copy response: 28px resting shown on a phone, 24px on hover
       await page.addStyleTag({ content: css });
       const where = `${screen}px ${scale ? 'large' : 'default'} text`;
       assert.deepEqual(await measure(page), expected(28, true), `${where}: at rest`);
-      await page.focus('#footed .mx-chat-copy');
+      await page.focus('#footed .response-copy');
       assert.deepEqual(await measure(page), expected(28, true), `${where}: tapped`);
     }
   }
@@ -188,7 +208,7 @@ test('a bot chat’s Copy response: 28px resting shown on a phone, 24px on hover
   await page.mouse.move(0, 890);
   const idle = await measure(page);
   assert.deepEqual(idle, expected(24, false), 'desktop: hidden at rest, its room kept');
-  for (const id of ['footed', 'beside']) {
+  for (const id of ['footed', 'beside', 'wide']) {
     await page.hover(`#${id} .message-body`);
     assert.equal((await measure(page))[id].shown, true, `desktop ${id}: hovering the bubble shows it`);
   }
