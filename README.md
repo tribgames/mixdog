@@ -47,7 +47,7 @@ https://github.com/user-attachments/assets/af515dc9-b0fb-4b6a-aaa1-1d82db792ed0
 
 Give one prompt. A strong lead plans while faster workers search, edit, and verify in parallel — alongside a built-in editor, terminals, Git, browser, and desktop control in one window.
 
-[63% fewer tokens →](#benchmarks)
+[Orchestration docs →](docs/orchestration.md) · [Overview](https://mixdog.ai/multi-agent-orchestrator/)
 
 </td>
 <td width="55%">
@@ -61,7 +61,7 @@ Give one prompt. A strong lead plans while faster workers search, edit, and veri
 
 No external CLIs or config files. Sign in with Claude, ChatGPT, Grok, or Muse Code (or connect Gemini, API keys, or a local GPU), set models and fallbacks per role, and edit prompts, rules, and tools in-app.
 
-[Auto reasoning effort →](docs/auto-reasoning-effort.md)
+[Harness docs →](docs/harness.md) · [Auto reasoning effort](docs/auto-reasoning-effort.md)
 
 </td>
 <td width="55%">
@@ -75,7 +75,7 @@ No external CLIs or config files. Sign in with Claude, ChatGPT, Grok, or Muse Co
 
 Create role-based bots with their own models and permissions, group rooms where they collaborate, plus Goals, cron schedules, and webhooks that keep work moving even with the window closed.
 
-[Docs →](#documentation)
+[Bots &amp; routines docs →](docs/bots.md) · [Overview](https://mixdog.ai/automation-bots/)
 
 </td>
 <td width="55%">
@@ -89,7 +89,7 @@ Create role-based bots with their own models and permissions, group rooms where 
 
 Connect directly to SSH servers from the desktop app, or scan a QR code to pick up any session from your phone, end-to-end encrypted.
 
-[SSH servers →](docs/ssh-remote.md)
+[SSH servers →](docs/ssh-remote.md) · [Remote &amp; mobile](https://mixdog.ai/remote-workspace/)
 
 </td>
 <td width="55%">
@@ -205,12 +205,15 @@ shell networking — headless exec is not an offline sandbox. Run
 
 ## Documentation
 
+- [Multi-model orchestration](docs/orchestration.md)
+- [Built-in Rust harness](docs/harness.md)
+- [Always-on bots & routines](docs/bots.md)
+- [SSH servers](docs/ssh-remote.md) (Korean, with an English summary)
 - [Context efficiency](docs/context-efficiency.md)
 - [Auto reasoning effort](docs/auto-reasoning-effort.md)
 - [Benchmarks](benchmarks/terminal-bench-2.1/)
 - [Code Tidy](docs/code-tidy.md)
 - [Git & GitHub](docs/git-github-integration.md)
-- [SSH servers](docs/ssh-remote.md) (Korean, with an English summary)
 - [Language servers](docs/language-servers.md)
 - [Development, configuration, and testing](docs/development.md)
 
