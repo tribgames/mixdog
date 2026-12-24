@@ -40,6 +40,9 @@ use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StreamEvent;
 use mixdog_protocol::media::MediaKind;
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
 
 use crate::media_facts::MediaBytes;
 use crate::media_facts::MediaPart;
@@ -57,6 +60,9 @@ pub const REFUSED: &str = "media-model";
 pub const REFUSED_TOO_LARGE: &str = "media-request-too-large";
 /// The provider could not read the file it was given.
 pub const REFUSED_FILE: &str = "media-format";
+
+/// What stands between the files a provider refused and the model in the text that tells it.
+const WAS_REFUSED_BY: &str = " was refused by ";
 
 /// Whether `error` is about the request's audio or video: decided here or by the provider, and the same on every try.
 pub fn is_media_refusal(error: &ProviderError) -> bool {
@@ -94,8 +100,25 @@ pub(super) struct File {
     bytes: u64,
 }
 
-/// The files a request carries.
-pub(super) type Carried = Vec<File>;
+impl File {
+    /// As the row of an answer records it.
+    fn record(&self) -> Value {
+        json!([self.kind.name(), self.name, self.bytes])
+    }
+}
+
+/// The files a request carries, each with whether the route has answered a request that carried it.
+pub(super) type Carried = Vec<(File, bool)>;
+
+/// Whether the route `route` took `file` of the message at `at`: a later answer of it says so. An answer without a record (one
+/// that was cut, or one this side did not record) counts as one that took it.
+fn taken(messages: &[Message], at: usize, route: &str, file: &File) -> bool {
+    let file = file.record();
+    messages[at + 1..].iter().filter(|message| message.role == Role::Assistant).any(|answer| match &answer.media_taken {
+        None => true,
+        Some(record) => record["route"] == route && record["files"].as_array().is_some_and(|files| files.contains(&file)),
+    })
+}
 
 pub(super) struct Settled {
     pub request: Arc<ModelRequest>,
@@ -251,12 +274,13 @@ fn cannot_go(clip: &Clip, support: &MediaSupport, model: &str) -> Option<(&'stat
     }
 }
 
-/// `request` with its audio and video settled for a route that takes `support` on `wire`. `refused` tells why the provider has
+/// `request` with its audio and video settled for `route`, which takes `support` on `wire`. `refused` tells why the provider has
 /// refused this model a file already: one of an earlier message is left out, a new one is tried.
 pub(super) fn settle(
     request: Arc<ModelRequest>,
     support: MediaSupport,
     wire: MediaWire,
+    route: &str,
     refused: impl Fn(&File) -> Option<Why>,
 ) -> Result<Settled, ProviderError> {
     let messages = &request.messages;
@@ -293,7 +317,7 @@ pub(super) fn settle(
         return Err(refusal(code, blocked.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(" ")));
     }
     let left_out: Vec<(MediaKind, Why)> = clips.iter().filter_map(|clip| Some((clip.kind, clip.left_out?))).collect();
-    let carried = clips.iter().filter(|clip| clip.left_out.is_none()).map(Clip::file).collect();
+    let carried = clips.iter().filter(|clip| clip.left_out.is_none()).map(|clip| (clip.file(), taken(messages, clip.message, route, &clip.file()))).collect();
     if left_out.is_empty() {
         return Ok(Settled { request, left_out, carried });
     }
@@ -373,7 +397,6 @@ struct Answered {
     kinds: HashSet<MediaKind>,
     /// The files it did not take, though it takes their kind.
     files: HashMap<File, Why>,
-    taken: HashSet<File>,
 }
 
 /// The audio and video a provider refused at run time, by session and model. The next request leaves those files out as history,
@@ -430,9 +453,10 @@ pub(crate) fn says_unsupported(said: &str, kind: MediaKind, final_answer: bool) 
     })
 }
 
-/// One attempt that carries audio or video, whose failure may be the provider refusing it.
+/// One attempt of a request that holds audio or video, whose failure may be the provider refusing it.
 pub(super) struct Attempt {
     pub refused: Arc<Refused>,
+    pub route: String,
     pub session: Option<String>,
     pub model: String,
     pub carried: Carried,
@@ -446,7 +470,7 @@ enum Refuses {
     Size,
     /// A file it cannot read.
     File,
-    /// The request, without a word about the file.
+    /// The request, without a reason.
     Unsaid,
 }
 
@@ -454,15 +478,27 @@ impl Attempt {
     /// `error`, or what it is when it refuses this request's audio or video: the end of the send, in plain words and with the
     /// provider's own. Another try of the same request, or of one without the file, is not made.
     pub(super) fn told(&self, error: ProviderError) -> ProviderError {
+        if is_media_refusal(&error) {
+            self.keep_told(&error);
+            return error;
+        }
         let Some((what, kinds)) = self.refuses(&error) else { return error };
-        let refused = self.leave_out(what, &kinds);
+        // No provider names the file: one it cannot read is one it has not taken before, if there is any.
+        let of_kind = || self.carried.iter().filter(|(file, _)| kinds.contains(&file.kind));
+        let new: Vec<File> = of_kind().filter(|(_, taken)| !taken).map(|(file, _)| file.clone()).collect();
+        let files = match what {
+            Refuses::Unsaid => new,
+            Refuses::File if !new.is_empty() => new,
+            _ => of_kind().map(|(file, _)| file.clone()).collect(),
+        };
+        self.leave_out(what, &files);
         let (code, why) = match what {
             Refuses::Kind => (REFUSED, "the provider does not take it for this model"),
             Refuses::Size => (REFUSED_TOO_LARGE, "the provider finds it too large or too long"),
             Refuses::File => (REFUSED_FILE, "the provider cannot read it"),
             Refuses::Unsaid => return error,
         };
-        let files: Vec<String> = refused.iter().map(|file| file_name(&file.name, file.kind)).collect();
+        let names: Vec<String> = files.iter().map(|file| file_name(&file.name, file.kind)).collect();
         let words = error.message.trim();
         let mut told = error.clone();
         told.kind = ErrorKind::InvalidRequest;
@@ -470,35 +506,38 @@ impl Attempt {
         told.should_retry = Some(false);
         told.retry_after = None;
         told.recovery_terminal = true;
-        told.message = format!("{} was refused by {}: {why}.", files.join(", "), self.model);
+        told.message = format!("{}{WAS_REFUSED_BY}{}: {why}.", names.join(", "), self.model);
         if !words.is_empty() {
             told.message.push_str(&format!(" It answered: {words}"));
         }
         told
     }
 
-    /// The files `what` is about, which the next requests of the session leave out as history. No provider names the file: one it
-    /// cannot read is one it has not taken before, if there is any.
-    fn leave_out(&self, what: Refuses, kinds: &[MediaKind]) -> Vec<File> {
-        let mut files: Vec<File> = self.carried.iter().filter(|file| kinds.contains(&file.kind)).cloned().collect();
-        let Some(session) = &self.session else { return files };
+    /// Remembers a provider's refusal that another core told already (the connected PC that sent the request), by the files it names.
+    fn keep_told(&self, error: &ProviderError) {
+        let what = match error.code.as_deref() {
+            Some(REFUSED) => Refuses::Kind,
+            Some(REFUSED_TOO_LARGE) => Refuses::Size,
+            Some(REFUSED_FILE) => Refuses::File,
+            _ => return,
+        };
+        let Some((names, _)) = error.message.split_once(WAS_REFUSED_BY) else { return };
+        let files: Vec<File> =
+            self.carried.iter().filter(|(file, _)| names.contains(&file_name(&file.name, file.kind))).map(|(file, _)| file.clone()).collect();
+        self.leave_out(what, &files);
+    }
+
+    /// The next requests of the session leave `files` out as history.
+    fn leave_out(&self, what: Refuses, files: &[File]) {
+        let Some(session) = self.session.as_ref().filter(|_| !files.is_empty()) else { return };
         let mut refused = self.refused.lock();
         let answered = refused.entry((session.clone(), self.model.clone())).or_default();
         let why = match what {
-            Refuses::Kind => {
-                answered.kinds.extend(kinds);
-                return files;
-            }
+            Refuses::Kind => return answered.kinds.extend(files.iter().map(|file| file.kind)),
             Refuses::Size => Why::Limit,
-            Refuses::File | Refuses::Unsaid => {
-                if what == Refuses::Unsaid || files.iter().any(|file| !answered.taken.contains(file)) {
-                    files.retain(|file| !answered.taken.contains(file));
-                }
-                Why::Unsupported
-            }
+            Refuses::File | Refuses::Unsaid => Why::Unsupported,
         };
         answered.files.extend(files.iter().map(|file| (file.clone(), why)));
-        files
     }
 
     fn refuses(&self, error: &ProviderError) -> Option<(Refuses, Vec<MediaKind>)> {
@@ -506,12 +545,12 @@ impl Attempt {
         const UNREADABLE: [&str; 3] = ["invalid_audio", "audio_too_short", "missing_audio_sample_rate"];
         let request_refusal = matches!(error.kind, ErrorKind::InvalidRequest | ErrorKind::Unknown | ErrorKind::RequestTooLarge | ErrorKind::Transient)
             && error.transport.is_none();
-        if !request_refusal || is_media_refusal(error) || error.image_refusal.is_some() || error.tail_refusal.is_some() {
+        if !request_refusal || error.image_refusal.is_some() || error.tail_refusal.is_some() {
             return None;
         }
         let said = format!("{} {}", error.code.as_deref().unwrap_or(""), error.message).to_ascii_lowercase();
         let carried: Vec<MediaKind> =
-            [MediaKind::Audio, MediaKind::Video].into_iter().filter(|kind| self.carried.iter().any(|file| file.kind == *kind)).collect();
+            [MediaKind::Audio, MediaKind::Video].into_iter().filter(|kind| self.carried.iter().any(|(file, _)| file.kind == *kind)).collect();
         let of = |what: Refuses, about: &dyn Fn(MediaKind) -> bool| {
             let kinds: Vec<MediaKind> = carried.iter().copied().filter(|kind| about(*kind)).collect();
             (!kinds.is_empty()).then_some((what, kinds))
@@ -523,24 +562,46 @@ impl Attempt {
             return of(Refuses::File, &|kind| kind == MediaKind::Audio);
         }
         let final_answer = matches!(error.status, Some(400 | 404 | 405 | 415 | 422 | 501));
-        of(Refuses::Kind, &|kind| says_unsupported(&said, kind, final_answer)).or_else(|| match error.kind {
-            ErrorKind::RequestTooLarge => of(Refuses::Size, &|_| true),
-            ErrorKind::InvalidRequest if matches!(error.status, Some(400 | 415 | 422)) => of(Refuses::Unsaid, &|_| true),
-            _ => None,
-        })
+        if let Some(unsupported) = of(Refuses::Kind, &|kind| says_unsupported(&said, kind, final_answer)) {
+            return Some(unsupported);
+        }
+        let too_large = error.kind == ErrorKind::RequestTooLarge;
+        if !too_large && !(error.kind == ErrorKind::InvalidRequest && matches!(error.status, Some(400 | 415 | 422))) || is_of_the_request(error, &said) {
+            return None;
+        }
+        let named = |kind: MediaKind| said.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word.trim_end_matches('s') == kind.name());
+        of(if too_large { Refuses::Size } else { Refuses::File }, &named)
+            .or_else(|| of(Refuses::Unsaid, &|_| !["image", "text", "string"].iter().any(|other| said.contains(other))))
     }
 
+    /// The provider answered, so it takes what the request carried.
     fn taken(&self) {
         if let Some(session) = &self.session {
             let mut refused = self.refused.lock();
             let answered = refused.entry((session.clone(), self.model.clone())).or_default();
-            for file in &self.carried {
+            for (file, _) in &self.carried {
                 answered.kinds.remove(&file.kind);
                 answered.files.remove(file);
-                answered.taken.insert(file.clone());
             }
         }
     }
+
+    /// What the answer's row keeps of the audio and video this request was the first to bring the route.
+    fn record(&self) -> Value {
+        let files: Vec<Value> = self.carried.iter().filter(|(_, taken)| !taken).map(|(file, _)| file.record()).collect();
+        json!({ "route": self.route, "files": files })
+    }
+}
+
+/// Whether a refusal of the request says that it is about its length, its tools, its replayed reasoning, its model or its account.
+fn is_of_the_request(error: &ProviderError, said: &str) -> bool {
+    use crate::providers::rejections;
+    use crate::retry::classify::wording_kind;
+    const ABOUT: [&str; 9] = ["tool", "function", "schema", "quota", "billing", "credit", "api key", "overloaded", "capacity"];
+    wording_kind(ErrorKind::InvalidRequest, &error.message) == ErrorKind::ContextOverflow
+        || rejections::is_thinking_replay_rejection(error.status, &error.message)
+        || rejections::names_unknown_model(error.status, said)
+        || ABOUT.iter().any(|about| said.contains(about))
 }
 
 /// The outcome of an attempt, now or later in the stream: an error without the bytes of the request's files, and a refusal of its audio
@@ -548,7 +609,7 @@ impl Attempt {
 #[allow(clippy::result_large_err, reason = "the adapter's own result, handed on")]
 pub(super) fn watched(attempt: Option<Attempt>, sent: Result<Box<dyn ModelStream>, ProviderError>) -> Result<Box<dyn ModelStream>, ProviderError> {
     match sent {
-        Ok(inner) => Ok(Box::new(ToldStream { inner, attempt })),
+        Ok(inner) => Ok(Box::new(ToldStream { inner, attempt, metadata: Map::new(), completed: None })),
         Err(error) => Err(told(attempt.as_ref(), error)),
     }
 }
@@ -564,19 +625,32 @@ fn told(attempt: Option<&Attempt>, error: ProviderError) -> ProviderError {
 struct ToldStream {
     inner: Box<dyn ModelStream>,
     attempt: Option<Attempt>,
+    /// The metadata the provider gave the answer: a later event of it takes the place of an earlier one.
+    metadata: Map<String, Value>,
+    /// The end of the answer, held back for its record.
+    completed: Option<StreamEvent>,
 }
 
 #[async_trait]
 impl ModelStream for ToldStream {
     async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
-        let event = self.inner.next().await;
-        match event {
-            Some(Err(error)) => Some(Err(told(self.attempt.as_ref(), error))),
-            Some(Ok(StreamEvent::Completed { .. })) => {
-                self.attempt.iter().for_each(Attempt::taken);
-                event
+        if let Some(completed) = self.completed.take() {
+            return Some(Ok(completed));
+        }
+        match (self.inner.next().await, &self.attempt) {
+            (Some(Err(error)), attempt) => Some(Err(told(attempt.as_ref(), error))),
+            (Some(Ok(StreamEvent::ProviderMetadata(Value::Object(metadata)))), Some(_)) => {
+                self.metadata.clone_from(&metadata);
+                Some(Ok(StreamEvent::ProviderMetadata(Value::Object(metadata))))
             }
-            event => event,
+            (Some(Ok(completed @ StreamEvent::Completed { .. })), Some(attempt)) => {
+                attempt.taken();
+                self.completed = Some(completed);
+                let mut metadata = std::mem::take(&mut self.metadata);
+                metadata.insert("media".to_owned(), attempt.record());
+                Some(Ok(StreamEvent::ProviderMetadata(Value::Object(metadata))))
+            }
+            (event, _) => event,
         }
     }
     fn delivery(&self) -> DeliveryState {

@@ -338,6 +338,17 @@ mod tests {
         assert_eq!(message.message.content, Content::Text("Hello".to_owned().into()));
     }
 
+    /// What the route had taken of the audio and video stays on the answer's row, for the send after a restart.
+    #[test]
+    fn the_media_a_route_took_is_stored_on_the_answer_and_read_back_from_its_row() {
+        let taken = serde_json::json!({ "route": "openai/m1", "files": [["audio", "a.wav", 52]] });
+        let mut builder = ResponseBuilder::new("m1", ToolCallIds::new(&[]));
+        builder.push(StreamEvent::TextDelta("hi".into()));
+        builder.push(StreamEvent::ProviderMetadata(serde_json::json!({ "media": taken })));
+        let row = crate::message_row::row_of(&intermediate_message(&builder.finish()).unwrap());
+        assert_eq!(crate::message_row::message_of(&row).unwrap().wire().media_taken, Some(taken));
+    }
+
     /// The account that served an answer is stored on the message and read back for the next send.
     #[test]
     fn the_serving_key_is_stored_on_the_message_and_read_back_for_the_next_send() {

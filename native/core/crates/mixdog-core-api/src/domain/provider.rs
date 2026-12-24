@@ -760,6 +760,9 @@ pub struct Message {
     /// Assistant only: the stored `providerMetadata.gemini` (`{thoughtParts, textParts}`), which a Gemini-wire request
     /// replays for a turn that has no replay envelope of its own (`geminiThoughtPartsFromMetadata`).
     pub gemini_metadata: Option<JsonValue>,
+    /// Assistant only: the stored `providerMetadata.media`, the audio and video the route that answered had taken by then
+    /// (`{route, files}`). Never part of any wire body.
+    pub media_taken: Option<JsonValue>,
     /// User and tool only (Node `meta.sentRequestTail`): the message a provider request ended with when a restart
     /// or cancel cut it. An Anthropic wire keeps later user text beside it as sibling blocks instead of folding it
     /// in, so the cached prefix that request wrote is sent unchanged.
@@ -870,6 +873,7 @@ impl Message {
             account_routing: None,
             replay_account: None,
             gemini_metadata: None,
+            media_taken: None,
             sent_request_tail: false,
             typed: false,
             message_id: None,

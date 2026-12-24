@@ -94,8 +94,8 @@ impl std::fmt::Write for DualSha256Writer<'_> {
     }
 }
 
-/// Zero-clone `Debug` view of a [`Message`] matching its derived `Debug` format with `message_id: None` and
-/// `stored_parts: []` so multi-MB payloads are hashed directly without cloning.
+/// Zero-clone `Debug` view of a [`Message`] matching its derived `Debug` format with `message_id: None`,
+/// `media_taken: None` and `stored_parts: []` so multi-MB payloads are hashed directly without cloning.
 struct MessageDigestView<'a>(&'a Message);
 
 impl std::fmt::Debug for MessageDigestView<'_> {
@@ -120,6 +120,7 @@ impl std::fmt::Debug for MessageDigestView<'_> {
             .field("account_routing", &m.account_routing)
             .field("replay_account", &m.replay_account)
             .field("gemini_metadata", &m.gemini_metadata)
+            .field("media_taken", &none_id)
             .field("sent_request_tail", &m.sent_request_tail)
             .field("typed", &m.typed)
             .field("message_id", &none_id)
@@ -152,7 +153,7 @@ fn message_digest(m: &Message) -> String {
     #[cfg(test)]
     TEST_DIGEST_CALLS.with(|c| c.set(c.get() + 1));
     let mut writer = Sha256Writer(Sha256::new());
-    if m.message_id.is_none() && m.stored_parts.is_empty() {
+    if m.message_id.is_none() && m.media_taken.is_none() && m.stored_parts.is_empty() {
         let _ = write!(&mut writer, "{m:?}");
     } else {
         let _ = write!(&mut writer, "{:?}", MessageDigestView(m));
@@ -623,8 +624,10 @@ mod tests {
         message.gemini_metadata = Some(json!({"textParts": ["z"]}));
         message.message_id = Some("msg_99".into());
         message.stored_parts = vec![0, 2];
+        message.media_taken = Some(json!({"route": "openai/m", "files": []}));
 
         let mut stripped = message.clone();
+        stripped.media_taken = None;
         stripped.message_id = None;
         stripped.stored_parts = Vec::new();
         let expected_debug = format!("{stripped:?}");

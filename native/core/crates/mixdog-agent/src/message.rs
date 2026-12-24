@@ -310,6 +310,7 @@ impl AgentMessage {
         message.account_routing = self.account_routing();
         message.message_id = self.message_id.clone();
         message.gemini_metadata = self.provider_metadata.as_ref().and_then(|m| m.get("gemini")).cloned();
+        message.media_taken = self.provider_metadata.as_ref().and_then(|m| m.get("media")).cloned();
         message.sent_request_tail =
             self.stored.as_ref().and_then(|row| row.get("meta")).and_then(|meta| meta.get("sentRequestTail")) == Some(&mixdog_protocol::JsonValue::Bool(true));
         message.typed = self.typed && self.message.role == Role::User;

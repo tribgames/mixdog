@@ -1095,6 +1095,7 @@ fn a_notice_the_adapter_raised_as_a_stage_crosses_with_its_code() {
 struct Hearing {
     inner: Arc<MockProvider>,
     given: Mutex<Vec<Arc<p::ModelRequest>>>,
+    refuses: Option<p::ProviderError>,
 }
 
 #[async_trait]
@@ -1117,6 +1118,9 @@ impl p::ProviderAdapter for Hearing {
     }
     async fn attempt(&self, request: Arc<p::ModelRequest>) -> Result<Box<dyn p::ModelStream>, p::ProviderError> {
         self.given.lock().unwrap().push(request);
+        if let Some(refusal) = &self.refuses {
+            return Err(refusal.clone());
+        }
         self.inner.attempt(Arc::new(hi())).await
     }
 }
@@ -1158,7 +1162,13 @@ impl ModelProxyTransport for Older {
 
 /// A PC that lists `listed` as a model that hears, and whose own registry says `inputs` of it.
 async fn hearing_pc(inputs: MediaInputs) -> (Loopback, Arc<Hearing>) {
-    let hearing = Arc::new(Hearing { inner: Arc::new(MockProvider::new([MockAttempt::Body(b"t:heard\ndone\n".to_vec())])), given: Mutex::default() });
+    pc_that(inputs, None).await
+}
+
+/// [`hearing_pc`] whose provider answers each request with `refuses`, when there is one.
+async fn pc_that(inputs: MediaInputs, refuses: Option<p::ProviderError>) -> (Loopback, Arc<Hearing>) {
+    let inner = Arc::new(MockProvider::new([MockAttempt::Body(b"t:heard\ndone\n".to_vec())]));
+    let hearing = Arc::new(Hearing { inner, given: Mutex::default(), refuses });
     let mut pc = loopback([]).await;
     pc.0.providers = Arc::new(Named(mixdog_ai::registry::egress::EgressGuard::with_inputs(hearing.clone(), Arc::new(move |_| inputs))));
     // The server's listing has the PC ask its own providers first, so the model comes from one that is registered there.
@@ -1225,6 +1235,91 @@ async fn what_a_pc_takes_is_asked_of_the_pc_connected_now() {
     assert_eq!(hearing.given.lock().unwrap().len(), 1);
 }
 
+/// A PC that sends and cannot list its models.
+struct Unlisted(Loopback);
+
+#[async_trait]
+impl ModelProxyTransport for Unlisted {
+    async fn execute(&self, call: Value, events: &mut (dyn FnMut(Value) + Send), cancel: &CancellationToken) -> Result<Value, ProxyError> {
+        if call["method"] == "listModels" {
+            return Err(ProxyError::Unavailable("model proxy unavailable: the listing failed".into()));
+        }
+        self.0.execute(call, events, cancel).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_an_earlier_pc_took_says_nothing_of_the_one_connected_now() {
+    let (pc, epoch) = (Connected::default(), Arc::new(Epoch(tokio::sync::watch::channel(1).0)));
+    let server = on_the_server_with(pc.clone(), epoch.clone()).await;
+    *pc.0.lock().unwrap() = Some(Arc::new(hearing_pc(HEARS).await.0));
+    server.learn_media(&a_voice_note()).await.unwrap();
+    assert_eq!(server.media_wire(&a_voice_note()).await, MediaWire::OpenAiResponses);
+
+    let (next, hearing) = hearing_pc(HEARS).await;
+    *pc.0.lock().unwrap() = Some(Arc::new(Unlisted(next)));
+    epoch.0.send_modify(|generation| *generation += 1);
+    let Err(unlearned) = server.attempt(a_voice_note()).await else { panic!("nobody told what this PC takes") };
+    assert!(unlearned.code.is_none() && unlearned.message.contains("the listing failed"), "{unlearned:?}");
+    assert!(hearing.given.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_listing_asked_for_earlier_does_not_replace_a_later_one() {
+    let epoch = Arc::new(Epoch(tokio::sync::watch::channel(1).0));
+    let listed = ListedMedia::new(epoch.clone());
+    let row = |wire: &str| {
+        let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
+        (row.supports_audio_input, row.media_wire) = (Some(true), Some(wire.into()));
+        [row]
+    };
+    let (cached, refreshed) = (listed.ask(), listed.ask());
+    listed.hear("mock", &row("openAiResponses"), true, refreshed);
+    listed.hear("mock", &row("gemini"), true, cached);
+    assert_eq!(listed.of("mock", "m").1, MediaWire::OpenAiResponses);
+    let earlier_pc = listed.ask();
+    epoch.0.send_modify(|generation| *generation += 1);
+    listed.hear("mock", &row("gemini"), true, listed.ask());
+    listed.hear("mock", &row("openAiResponses"), true, earlier_pc);
+    assert_eq!(listed.of("mock", "m").1, MediaWire::Gemini);
+}
+
+/// The PC told the refusal; the one that takes its place has no memory of it, and the server leaves the file out for it.
+#[tokio::test(start_paused = true)]
+async fn the_server_remembers_a_refusal_the_pc_told() {
+    let mut unreadable = p::ProviderError::new(p::ErrorKind::InvalidRequest, p::DeliveryState::Accepted);
+    (unreadable.status, unreadable.code) = (Some(400), Some("invalid_audio_data".into()));
+    unreadable.message = "Invalid audio data.".into();
+    let (pc, epoch) = (Connected::default(), Arc::new(Epoch(tokio::sync::watch::channel(1).0)));
+    let server = on_the_server_with(pc.clone(), epoch.clone()).await;
+    let mut request = Arc::unwrap_or_clone(a_voice_note());
+    request.options.session_id = Some("s".into());
+    *pc.0.lock().unwrap() = Some(Arc::new(pc_that(HEARS, Some(unreadable)).await.0));
+    let mut refused = None;
+    match server.attempt(Arc::new(request.clone())).await {
+        Err(error) => refused = Some(error),
+        Ok(mut stream) => {
+            while let Some(event) = stream.next().await {
+                refused = event.err().or(refused);
+            }
+        }
+    }
+    let refused = refused.expect("the PC tells the refusal");
+    assert_eq!(refused.code.as_deref(), Some("media-format"));
+    assert!(refused.message.starts_with("note.wav was refused by listed: the provider cannot read it."), "{}", refused.message);
+
+    let (restarted, hearing) = hearing_pc(HEARS).await;
+    *pc.0.lock().unwrap() = Some(Arc::new(restarted));
+    epoch.0.send_modify(|generation| *generation += 1);
+    request.messages.push(p::Message::new(p::Role::User, p::Content::Text("go on".into())));
+    let mut stream = server.attempt(Arc::new(request)).await.unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let given = hearing.given.lock().unwrap()[0].clone();
+    assert!(!format!("{:?}", given.messages).contains("File"), "{:?}", given.messages);
+}
+
 fn a_voice_note() -> Arc<p::ModelRequest> {
     use base64::Engine as _;
     let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x08\0\0\0\x08\0\0\0\x01\0\x08\0data\x08\0\0\0".to_vec();
@@ -1276,9 +1371,9 @@ fn an_unknown_media_form_of_a_newer_pc_is_none() {
     let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
     (row.supports_audio_input, row.media_wire) = (Some(true), Some("somethingLater".into()));
     let listed = ListedMedia::default();
-    listed.hear("mock", &[row.clone()], true, 0);
+    listed.hear("mock", &[row.clone()], true, listed.ask());
     assert_eq!(listed.of("mock", "m"), (MediaInputs { audio: Some(true), video: None }, MediaWire::None));
     row.media_wire = Some("openAiResponses".into());
-    listed.hear("mock", &[row], true, 0);
+    listed.hear("mock", &[row], true, listed.ask());
     assert_eq!(listed.of("mock", "m").1, MediaWire::OpenAiResponses);
 }

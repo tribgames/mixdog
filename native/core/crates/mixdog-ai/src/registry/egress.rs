@@ -156,16 +156,21 @@ fn raise(request: &ModelRequest, text: String, counts: [usize; 3], scope: &str, 
 /// The code of the notice of what a request left out.
 pub const IMAGES_NOT_SENT: &str = "provider-images-not-sent";
 
-/// A request as its adapter is given it, with the audio and video it carries.
+/// A request as its adapter is given it, with the audio and video it carries; `None` for a request that held none.
 pub(crate) struct Prepared {
     pub request: Arc<ModelRequest>,
-    carried: media::Carried,
+    carried: Option<media::Carried>,
 }
 
 /// `request` with every image, audio and video file settled for the route `adapter` sends it on, for a model of `inputs`, and the
 /// notice of what was left out raised on the send.
 pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelRequest>, inputs: MediaInputs) -> Result<Prepared, ProviderError> {
     prepare_with(adapter, request, &|_: &str| inputs, &media::Refused::default()).await
+}
+
+/// The provider and model a file was sent to, as an answer's row names them.
+fn route_of(adapter: &dyn ProviderAdapter, model: &str) -> String {
+    format!("{}/{model}", adapter.id().as_str())
 }
 
 async fn prepare_with(
@@ -178,7 +183,7 @@ async fn prepare_with(
     let request = prepare_images(adapter, request, &mut left_out).await?;
     if !media::holds_media(&request.messages) {
         left_out.raise(&request);
-        return Ok(Prepared { request, carried: Vec::new() });
+        return Ok(Prepared { request, carried: None });
     }
     let learned = adapter.learn_media(&request).await;
     let wire = adapter.media_wire(&request).await;
@@ -187,13 +192,14 @@ async fn prepare_with(
     let request = media::learn(request, &support, supply.as_ref()).await?;
     let (session, model) = (request.options.session_id.clone().unwrap_or_default(), request.model.clone());
     // A refusal on what could not be learned is the failure to learn it.
-    let settled = media::settle(request, support, wire, |file| refused.why(&session, &model, file)).map_err(|refusal| learned.err().unwrap_or(refusal))?;
+    let settled = media::settle(request, support, wire, &route_of(adapter, &model), |file| refused.why(&session, &model, file))
+        .map_err(|refusal| learned.err().unwrap_or(refusal))?;
     for (kind, why) in settled.left_out {
         let counts = if why == media::Why::Limit { &mut left_out.limit } else { &mut left_out.unsupported };
         counts[if kind == MediaKind::Audio { 1 } else { 2 }] += 1;
     }
     left_out.raise(&settled.request);
-    Ok(Prepared { request: media::with_bytes(settled.request, supply.as_ref()).await?, carried: settled.carried })
+    Ok(Prepared { request: media::with_bytes(settled.request, supply.as_ref()).await?, carried: Some(settled.carried) })
 }
 
 /// `request` with every image occurrence prepared for the route it takes: the same request where it holds none, else the sealed
@@ -276,11 +282,12 @@ impl Route {
         prepare_with(self.inner.as_ref(), request, self.inputs.as_ref(), &self.refused).await
     }
 
-    /// What tells the provider's refusal of the audio and video of an attempt; nothing for one that carries none.
+    /// What tells the provider's refusal of the audio and video of an attempt; nothing for a request that held none.
     fn watch(&self, prepared: &Prepared) -> Option<media::Attempt> {
         let Prepared { request, carried } = prepared;
-        (!carried.is_empty()).then(|| media::Attempt {
+        carried.as_ref().map(|carried| media::Attempt {
             refused: Arc::clone(&self.refused),
+            route: route_of(self.inner.as_ref(), &request.model),
             session: request.options.session_id.clone(),
             model: request.model.clone(),
             carried: carried.clone(),
