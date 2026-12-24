@@ -2908,7 +2908,6 @@
   "file state could not be verified": "l’état des fichiers n’a pas pu être vérifié",
   "file state unknown": "état des fichiers inconnu",
   "File state unknown": "État des fichiers inconnu",
-  "File tab": "Onglet de fichier",
   "File uploads to {{site}}": "Envois de fichiers vers {{site}}",
   "File was deleted or renamed on disk.": "Le fichier a été supprimé ou renommé sur le disque.",
   "files": "fichiers",

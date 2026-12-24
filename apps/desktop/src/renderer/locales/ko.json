@@ -2788,7 +2788,6 @@
   "file state could not be verified": "파일 상태를 확인할 수 없습니다",
   "file state unknown": "파일 상태 알 수 없음",
   "File state unknown": "파일 상태 확인 불가",
-  "File tab": "파일 탭",
   "File uploads to {{site}}": "{{site}}에 파일 업로드",
   "File was deleted or renamed on disk.": "디스크에서 파일이 삭제되었거나 이름이 바뀌었습니다.",
   "files": "파일",

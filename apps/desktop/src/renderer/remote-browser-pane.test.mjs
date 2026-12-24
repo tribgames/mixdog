@@ -5,6 +5,7 @@ import test, { afterEach, beforeEach } from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { openTabMenu, pickTabMenu } from './test-support/tab-menu.mjs';
 
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -2217,6 +2218,31 @@ test('closing the streamed tab leaves it for a neighbour and is not restarted af
     await act(async () => state.listener(streamFrame({ sessionId: 'main-browser-a', seq: 7 })));
     await flush();
     assert.ok(!state.acks.some(([id]) => id === 'main-browser-a'));
+  } finally {
+    await pane.unmount();
+  }
+});
+
+test('Close Others from a tab not streamed moves the stream to it, never over a tab being closed', async () => {
+  const state = fakeApi();
+  const seen = tabHost(
+    ['a', 'b', 'c'].map((id) => ({
+      id: `main-browser-${id}`,
+      title: id,
+      url: `https://${id}.test/`,
+      loading: false,
+    }))
+  );
+  const pane = await mount({ sessionId: 'main-browser-a', active: true });
+  try {
+    await flush();
+    await openTabMenu(document.querySelector('[data-page-id="main-browser-c"]'));
+    await pickTabMenu('Close Others');
+    await flush();
+    assert.deepEqual(seen.closed, ['main-browser-a', 'main-browser-b']);
+    assert.equal(state.streams.at(-1)[0], 'main-browser-c');
+    assert.ok(!seen.log.includes('stream:main-browser-b:on'));
+    assert.deepEqual(tabIds(), ['main-browser-c']);
   } finally {
     await pane.unmount();
   }

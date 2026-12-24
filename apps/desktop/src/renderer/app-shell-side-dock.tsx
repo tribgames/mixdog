@@ -220,6 +220,7 @@ export function renderPaneSideDockView(
                 : undefined
             )
           }
+          onCloseFileTabs={(fileKeys, show) => context.sideFileGuard.closeSideFileTabs(leaf.id, fileKeys, show)}
           onActivateFile={(fileKey) => context.paneSideDocks.activateFile(leaf.id, fileKey)}
           onKeepFile={(fileKey) => context.paneSideDocks.keepFile(leaf.id, fileKey)}
           onCloseFolder={() => {

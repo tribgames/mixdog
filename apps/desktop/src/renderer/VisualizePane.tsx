@@ -38,6 +38,8 @@ import {
 import { keepVisualizePagePicture } from './visualize-page-picture';
 import { releaseVisualizeProposals } from './visualize-feedback-gate';
 import { markTabStripFades, scrollTabStripByWheel } from './tab-strip-fades';
+import { ScmContextMenu } from './ScmContextMenu';
+import { tabCloseItems, useTabMenu } from './tab-close-menu';
 import { InlinePaneContent } from './VisualizeInline';
 import { useVisualizePanelExtras } from './VisualizePanelExtras';
 import { VisualizeSource } from './VisualizeSource';
@@ -473,6 +475,7 @@ function VisualizeTabStrip({
   sessionId,
   tabs,
   activeId,
+  wantedId,
   strip,
   updated,
   problemsOpen,
@@ -481,13 +484,17 @@ function VisualizeTabStrip({
   sessionId: string;
   tabs: VisualizeTab[];
   activeId: string | undefined;
+  /** The session's own selected tab, also while the panel still shows another or names a gone file. */
+  wantedId: string | undefined;
   strip: RefObject<HTMLDivElement | null>;
   updated: ReadonlySet<string>;
   problemsOpen: string;
   onToggleProblems(id: string, selected: boolean): void;
 }) {
+  const ids = tabs.map((tab) => tab.id);
+  const { menu, closeMenu, tabMenuProps } = useTabMenu(ids);
   if (!tabs.length) return <span className="dock-header-title">{t('Visualize')}</span>;
-  return (
+  const list = (
     <div
       ref={strip}
       className="visualize-tabs"
@@ -503,6 +510,7 @@ function VisualizeTabStrip({
             key={candidate.id}
             className={`browser-tab dock-header-chip${selected ? ' is-active' : ''}`}
             data-visualize-tab-id={candidate.id}
+            {...tabMenuProps(candidate.id, candidate.label)}
           >
             <button
               type="button"
@@ -542,6 +550,19 @@ function VisualizeTabStrip({
         );
       })}
     </div>
+  );
+  const closeTabs = (closing: readonly string[], show?: string) => {
+    if (show) activateVisualizeTab(sessionId, show);
+    for (const id of closing) closeVisualizeTab(sessionId, id);
+  };
+  return (
+    <>
+      {list}
+      <ScmContextMenu
+        state={menu && { ...menu, items: tabCloseItems({ ids, id: menu.id, activeId: wantedId }, closeTabs) }}
+        onClose={closeMenu}
+      />
+    </>
   );
 }
 
@@ -1367,6 +1388,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
       sessionId={sessionId}
       tabs={state.tabs}
       activeId={missing ? undefined : tab?.id}
+      wantedId={wanted?.id}
       strip={strip}
       updated={updated}
       problemsOpen={problemsOpen}

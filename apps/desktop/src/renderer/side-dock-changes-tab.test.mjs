@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { openTabMenu, pickTabMenu } from './test-support/tab-menu.mjs';
 
 // The pane as the app wires it: the real side docks and per-session surfaces,
 // the header selection, the side-file guard's open/close, and each pane drawn
@@ -188,6 +189,32 @@ test("another tab's Changes never joins this tab's file strip, a session's or a 
     assert.deepEqual(app.strip('L1'), ['b.png']);
     await app.show([paneOf('L1', tabs, 'session:s1')], 'L1');
     assert.deepEqual(app.strip('L1'), ['a.png']);
+  } finally {
+    await app.unmount();
+  }
+});
+
+test('the file tab menu closes the others and shows the right-clicked file', async () => {
+  const app = await mountApp([paneOf('L1', [session('s1')], 'session:s1')], 'L1');
+  const shown = () =>
+    document.querySelector('[data-pane-id="L1"] .side-file-header [aria-selected="true"]').textContent.trim();
+  const tab = (rel) =>
+    [...document.querySelectorAll('[data-pane-id="L1"] .side-file-header [role="tab"]')].find(
+      (candidate) => candidate.textContent.trim() === rel
+    );
+  try {
+    for (const rel of ['a.ts', 'b.ts', 'c.ts', 'd.ts']) await app.open('L1', rel);
+    await app.markDirty('c.ts');
+    await openTabMenu(tab('b.ts'));
+    assert.equal(shown(), 'd.ts');
+    await pickTabMenu('Close to the Right');
+    assert.deepEqual(app.strip('L1'), ['a.ts', 'b.ts']);
+    assert.equal(shown(), 'b.ts');
+    await openTabMenu(tab('a.ts'));
+    await pickTabMenu('Close Others');
+    assert.deepEqual(app.strip('L1'), ['a.ts']);
+    assert.equal(shown(), 'a.ts');
+    assert.equal(app.api.sideDocks.focusedPaneDockOpen, true);
   } finally {
     await app.unmount();
   }

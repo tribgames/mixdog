@@ -29,7 +29,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import type { LiveShellOutput } from './desktop-snapshot-store';
+import { callShellOutputs, type LiveShellOutput } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
@@ -690,17 +690,16 @@ function ToolActivityDetails({
   liveOutput?: LiveShellOutput;
 }) {
   const contentId = useId();
-  // Match the group's live shell tail to the latest running shell call when the item carries no per-call tail of its own.
-  let liveShellIndex = -1;
-  if (liveOutput) {
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      const candidate = items[i];
-      if (!toolItemDone(candidate) && desktopToolActivityCategory(candidate.name, candidate.args) === 'Shell') {
-        liveShellIndex = i;
-        break;
-      }
-    }
-  }
+  const outputs = useMemo(() => liveOutput && callShellOutputs(liveOutput), [liveOutput]);
+  useEffect(() => outputs?.follow(), [outputs]);
+  const running = (outputs ? items : []).flatMap((item, index) =>
+    !toolItemDone(item) && desktopToolActivityCategory(item.name, item.args) === 'Shell'
+      ? [activityItemKey(item, index)]
+      : []
+  );
+  const runningKey = running.join('\0');
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `runningKey` says which calls run
+  const outputOf = useMemo(() => outputs?.run(running), [outputs, runningKey]);
   return (
     <div className="tool-activity-details">
       {items.map((item, index) => {
@@ -713,7 +712,7 @@ function ToolActivityDetails({
             defaultOpen={toolActivityCallExpands(item, mode)}
             contentId={`${contentId}-item-${index}`}
             scope={scope}
-            liveOutput={index === liveShellIndex ? liveOutput : undefined}
+            liveOutput={outputOf?.get(key)}
           />
         );
       })}

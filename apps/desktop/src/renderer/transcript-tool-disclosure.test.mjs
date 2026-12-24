@@ -185,6 +185,91 @@ test('a running command’s one line growing until it wraps eases the call’s b
   assert.equal(body(), oneLine + LINE);
 });
 
+/** The one output of a session, which names no call. It is told with every state the calls are drawn from. */
+function runningOutput(round) {
+  let text = '';
+  const listeners = new Set();
+  const print = (next, meanwhile) =>
+    act(async () => {
+      text = next;
+      for (const listener of [...listeners]) listener();
+      await meanwhile?.();
+    });
+  const liveOutput = {
+    get: () => text,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const show = (...calls) => round.show(calls, { liveOutput });
+  return {
+    print,
+    show: (...calls) => print(text, () => show(...calls)),
+    printAs: (next, ...calls) => print(next, () => show(...calls)),
+  };
+}
+
+const runs = (id) => ({ id, kind: 'tool', name: 'shell', args: { command: `run ${id}` } });
+
+test('a command’s last output stays under it once the core lets it go, until its result, and is never another’s', async (t) => {
+  const round = await mountRound(t, { expansion: 'commands' });
+  const { print, show, printAs } = runningOutput(round);
+  /** What stands under each call as live output. */
+  const tails = () =>
+    [...round.document.querySelectorAll('.tool-activity-item')].map(
+      (call) => call.querySelector('[data-live-tail="true"]')?.textContent ?? ''
+    );
+  await show(runs('a'));
+  await print('of a\n');
+  await print('');
+  assert.deepEqual(tails(), ['of a'], 'kept');
+  await show(runs('a'), runs('b'));
+  assert.deepEqual(tails(), ['of a', ''], 'and not the next call’s');
+  await print('of b\n');
+  assert.deepEqual(tails(), ['of a', 'of b'], 'what is printed anew is');
+  await show(shellCall('a'), runs('b'));
+  assert.deepEqual(tails(), ['', 'of b'], 'the result takes its place');
+
+  await show(shellCall('a'), runs('b'), runs('c'));
+  await show(shellCall('a'), shellCall('b'), runs('c'));
+  assert.deepEqual(tails(), ['', '', ''], 'an output still told as its call ends does not pass on');
+  await print('');
+  await show(shellCall('a'), shellCall('b'), runs('c'), runs('d'));
+  await print('of c or d\n');
+  await print('');
+  assert.deepEqual(tails(), ['', '', '', 'of c or d']);
+  await show(shellCall('a'), shellCall('b'), shellCall('c'), runs('d'));
+  assert.deepEqual(tails(), ['', '', '', ''], 'the call that ended with it had printed it');
+  const done = ['a', 'b', 'c', 'd'].map((id) => shellCall(id));
+  await printAs('of e\n', ...done, runs('e'));
+  assert.equal(tails().at(-1), 'of e', 'a call that starts with its first output shows it');
+  await show(...done, runs('e'), runs('f'));
+  await printAs('last of f\n', ...done, runs('e'), shellCall('f'));
+  assert.deepEqual(tails().slice(-2), ['of e', ''], 'nor does the last output of a call that ends with it pass on');
+});
+
+test('a closed command’s output is not shown under the next one, and a command that ends with no result keeps none', async (t) => {
+  const round = await mountRound(t, { expansion: 'commands' });
+  const { print, show } = runningOutput(round);
+  const tail = () => round.document.querySelector('[data-live-tail="true"]')?.textContent;
+  await show(runs('a'));
+  await round.click('.tool-activity-item-toggle');
+  await round.run(MOTION_MS);
+  await print('of a\n');
+  await show(runs('a'), runs('b'));
+  await show(shellCall('a'), runs('b'));
+  assert.equal(tail(), undefined);
+  await print('of b\n');
+  await print('');
+  assert.equal(tail(), 'of b');
+  // The turn that ran it is over: its round hears no output.
+  await round.show([shellCall('a'), runs('b')]);
+  assert.equal(tail(), undefined);
+  await show(shellCall('a'), runs('b'));
+  assert.equal(tail(), undefined, 'nor does it come back');
+});
+
 test('the round’s call list eases open, and eases on as the round gains a call', async (t) => {
   const round = await mountRound(t);
   await round.show([shellCall('c-list-1')]);

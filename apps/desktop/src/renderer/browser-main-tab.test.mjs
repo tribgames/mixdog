@@ -4,6 +4,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { openTabMenu, pickTabMenu, pressTabMenuKey, tabMenuItems } from './test-support/tab-menu.mjs';
 import { waitFor } from './test-support/wait-for.mjs';
 
 installTestDom(null, {
@@ -67,6 +68,69 @@ test('popup tabs are selectable and closable from the strip without a new-tab bu
   assert.deepEqual(closed, ['pop']);
   await act(async () => root.unmount());
   host.remove();
+});
+
+test('the tab menu closes the others or those to the right, on the right-clicked tab once the selected one goes', async () => {
+  const { BrowserTabStrip } = await import('./BrowserTabStrip.tsx');
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const calls = [];
+  let tabs = ['p1', 'p2', 'p3', 'p4'].map((id) => ({
+    id,
+    url: `https://${id}.test/`,
+    title: id,
+    active: id === 'p4',
+    loading: false,
+    kind: 'page',
+  }));
+  const render = () =>
+    root.render(
+      React.createElement(BrowserTabStrip, {
+        tabs,
+        onSelect: async (id) => {
+          calls.push(['select', id]);
+          tabs = tabs.map((tab) => ({ ...tab, active: tab.id === id }));
+          render();
+        },
+        onClose: async (id) => {
+          calls.push(['close', id]);
+          tabs = tabs.filter((tab) => tab.id !== id);
+          render();
+        },
+      })
+    );
+  const tab = (id) => host.querySelector(`[data-page-id="${id}"]`);
+  try {
+    await act(async () => render());
+    await openTabMenu(tab('p2'));
+    assert.deepEqual(tabMenuItems(), [
+      ['Close tab', true],
+      ['Close Others', true],
+      ['Close to the Right', true],
+    ]);
+    assert.deepEqual(calls, [], 'opening the menu selects nothing');
+    await pickTabMenu('Close to the Right');
+    assert.deepEqual(calls.splice(0), [
+      ['select', 'p2'],
+      ['close', 'p3'],
+      ['close', 'p4'],
+    ]);
+
+    await pressTabMenuKey(tab('p2'));
+    assert.deepEqual(tabMenuItems().at(-1), ['Close to the Right', false], 'the last tab has none to its right');
+    await pickTabMenu('Close Others');
+    assert.deepEqual(calls, [['close', 'p1']], 'the selected tab stays selected');
+    await pressTabMenuKey(tab('p2'), { key: 'ContextMenu' });
+    assert.deepEqual(tabMenuItems(), [
+      ['Close tab', true],
+      ['Close Others', false],
+      ['Close to the Right', false],
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });
 
 test('browser selection has a stable key, persists and restores with the layout', () => {
