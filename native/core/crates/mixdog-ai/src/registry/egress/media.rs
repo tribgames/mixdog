@@ -483,13 +483,14 @@ impl Attempt {
             return error;
         }
         let Some((what, kinds)) = self.refuses(&error) else { return error };
-        // No provider names the file: one it cannot read is one it has not taken before, if there is any.
+        // No provider names the file: one it cannot read is one it has not taken before, if there is any, else the newest.
         let of_kind = || self.carried.iter().filter(|(file, _)| kinds.contains(&file.kind));
         let new: Vec<File> = of_kind().filter(|(_, taken)| !taken).map(|(file, _)| file.clone()).collect();
         let files = match what {
             Refuses::Unsaid => new,
             Refuses::File if !new.is_empty() => new,
-            _ => of_kind().map(|(file, _)| file.clone()).collect(),
+            Refuses::File => of_kind().next_back().map(|(file, _)| file.clone()).into_iter().collect(),
+            Refuses::Kind | Refuses::Size => of_kind().map(|(file, _)| file.clone()).collect(),
         };
         self.leave_out(what, &files);
         let (code, why) = match what {
@@ -522,8 +523,9 @@ impl Attempt {
             _ => return,
         };
         let Some((names, _)) = error.message.split_once(WAS_REFUSED_BY) else { return };
-        let files: Vec<File> =
-            self.carried.iter().filter(|(file, _)| names.contains(&file_name(&file.name, file.kind))).map(|(file, _)| file.clone()).collect();
+        let names = format!(", {names}, ");
+        let named = |file: &File| names.contains(&format!(", {}, ", file_name(&file.name, file.kind)));
+        let files: Vec<File> = self.carried.iter().filter(|(file, _)| named(file)).map(|(file, _)| file.clone()).collect();
         self.leave_out(what, &files);
     }
 

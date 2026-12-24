@@ -496,6 +496,33 @@ async fn a_file_the_provider_does_not_read_is_left_out_alone_whatever_it_says_of
     }
 }
 
+/// The refusal a connected PC told already names its files: one whose name holds the name of another is not that other.
+#[tokio::test]
+async fn a_refusal_told_by_another_core_leaves_out_only_the_files_it_names() {
+    let (inner, guarded) = provider(completes());
+    let mut history = vec![user(vec![clip("1.wav", 1)])];
+    history.push(sent(&inner, &guarded, history.clone(), completes()).await.unwrap());
+    history.push(user(vec![clip("11.wav", 1), clip("2.wav", 1), clip("3.wav", 1)]));
+    let told = bad_request(Some(REFUSED_FILE), "11.wav, 3.wav was refused by m: the provider cannot read it.");
+    assert_eq!(sent(&inner, &guarded, history.clone(), Answer::Refuses(told.clone())).await, Err(told));
+    history.push(user(vec![text("go on")]));
+    sent(&inner, &guarded, history, completes()).await.unwrap();
+    assert_eq!(given(&inner), ["1.wav", "2.wav"]);
+}
+
+/// Every file of the request counts as taken (the PC that sends for a server is not told which were): the newest is the one blamed.
+#[tokio::test]
+async fn an_unreadable_file_among_files_that_all_count_as_taken_is_the_newest() {
+    let (inner, guarded) = provider(completes());
+    let mut history = vec![user(vec![clip("good.wav", 1)]), reply(), user(vec![clip("other.wav", 1)]), reply(), user(vec![text("back to you")])];
+    let unreadable = Answer::Refuses(bad_request(Some("invalid_audio_data"), "Invalid audio data."));
+    let refused = sent(&inner, &guarded, history.clone(), unreadable).await.err().expect("refused");
+    assert!(refused.message.starts_with("other.wav was refused by m:"), "{}", refused.message);
+    history.push(user(vec![text("go on")]));
+    sent(&inner, &guarded, history, completes()).await.unwrap();
+    assert_eq!(given(&inner), ["good.wav"]);
+}
+
 /// A refusal that says it is about something else is shown as it is, and the file, though new, goes with the next message.
 #[tokio::test]
 async fn a_failure_with_another_reason_leaves_out_no_file() {
