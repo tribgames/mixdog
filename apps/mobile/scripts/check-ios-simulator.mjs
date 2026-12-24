@@ -31,13 +31,14 @@ const STAYS_MS = 15_000;
 // A page load on a hosted Mac's first boot of a simulator takes tens of seconds.
 const ARRIVES_MS = 120_000;
 const LATE_MS = 180_000;
-// Only bounds a simulator that never gets ready.
+// Only bounds a simulator that never gets ready, or a command to it that never returns.
 const READY_MS = 600_000;
 class NotReady extends Error {}
 const APP_AND_WEB = 'process == "App" OR process BEGINSWITH "com.apple.WebKit"';
 if (values.evidence) mkdirSync(values.evidence, { recursive: true });
 
-const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8' }).trim();
+const simctl = (...args) =>
+  execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', timeout: READY_MS, killSignal: 'SIGKILL' }).trim();
 const say = (text) => console.log(`${new Date().toISOString().slice(11, 23)} [ios-simulator] ${text}`);
 
 const PAGE = `<!doctype html><meta name="viewport" content="width=device-width"><title>relay</title><h1>relay page</h1><script>
@@ -172,8 +173,10 @@ async function check(runtime, type, label) {
         .join(', ') || 'none logged';
     try {
       const page = await arrives(device, 'loaded');
-      if (page.launchUrl !== pairingLink(device))
-        throw new Error(`getLaunchUrl gave ${page.launchUrl} on a cold start`);
+      if (page.launchUrl !== pairingLink(device)) {
+        failures.push(`${name}: getLaunchUrl gave ${page.launchUrl} on a cold start`);
+        return;
+      }
       say(`${name}: reached the page after ${seconds()} s (web process launches: ${launches()})`);
       shot(name.replaceAll(' ', '-'));
     } catch (error) {
@@ -193,7 +196,11 @@ async function check(runtime, type, label) {
   }
   try {
     say(`${runtime.name}: ${type.name}`);
-    timed('boot', () => simctl('bootstatus', udid, '-b'));
+    try {
+      timed('boot', () => simctl('bootstatus', udid, '-b'));
+    } catch (error) {
+      throw new NotReady(`the simulator did not boot, the app was not judged: ${error.message}`, { cause: error });
+    }
     if (values.evidence) {
       const file = openSync(evidence('app.log'), 'w');
       log = spawn(
@@ -204,6 +211,7 @@ async function check(runtime, type, label) {
         }
       );
       closeSync(file);
+      log.unref();
     }
     processes('booted');
     try {
