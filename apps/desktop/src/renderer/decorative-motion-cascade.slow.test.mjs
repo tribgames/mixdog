@@ -215,10 +215,15 @@ test('running loops take no main-thread frame, though a React root listens for e
   await cdp.send('Performance.enable');
   const recalcs = async () =>
     (await cdp.send('Performance.getMetrics')).metrics.find(({ name }) => name === 'RecalcStyleCount').value;
-  const before = await recalcs();
   // Every loop passes the end of an iteration meanwhile.
-  await sleep(Math.max(...loops) + 200);
-  assert.equal((await recalcs()) - before, 0, 'style recalculations while only loops ran');
+  const whileLooping = async () => {
+    const before = await recalcs();
+    await sleep(Math.max(...loops) + 200);
+    return (await recalcs()) - before;
+  };
+  // A loop's own frame comes back with every iteration; one the page still owed at the start of the count comes once.
+  const taken = (await whileLooping()) && (await whileLooping());
+  assert.equal(taken, 0, 'style recalculations while only loops ran');
 });
 
 test('the typing dots animate normally and run no animation under reduced motion', async (t) => {
