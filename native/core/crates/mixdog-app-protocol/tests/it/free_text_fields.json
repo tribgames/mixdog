@@ -2962,6 +2962,7 @@
     "answer model/proxy/execute /result/failure/quotaScope",
     "answer model/proxy/execute /result/failure/transport/fault",
     "answer model/proxy/execute /result/models/*/defaultReasoningLevel",
+    "answer model/proxy/execute /result/models/*/mediaWire",
     "answer model/proxy/execute /result/models/*/mode",
     "answer model/proxy/execute /result/models/*/picker/defaultModelParameters/*",
     "answer model/proxy/execute /result/models/*/picker/modelParameterOptions/*/kind",
