@@ -36,6 +36,8 @@ interface Measure {
   forms: number;
 }
 type ZoneFit = { step: FoldStep; hidden: readonly string[] };
+/** Told what a zone hides, whenever it is fitted. */
+export type ZoneHidden = (zone: Zone, hidden: readonly string[]) => void;
 
 /** Each content's widths by what decides them (contentKey): a zone drawn again with the same content reads nothing. */
 const measures = new Map<string, Measure>();
@@ -49,8 +51,9 @@ export function syncZoneFits(): void {
 const itemId = (item: Element) => item.getAttribute('data-item') ?? '';
 const itemsIn = (zone: Element) => [...zone.querySelectorAll<HTMLElement>(ITEM)];
 
-/** What an item draws, from its first box to its last; 0 for one with nothing to tell. */
-function drawnWidth(item: Element): number {
+/** What an item draws, from its first box to its last, in boxes `scale` as large as the layout has them; 0 for one with
+ *  nothing to tell. */
+function drawnWidth(item: Element, scale: number): number {
   let start = Number.POSITIVE_INFINITY;
   let end = Number.NEGATIVE_INFINITY;
   for (const child of item.children) {
@@ -59,7 +62,7 @@ function drawnWidth(item: Element): number {
     start = Math.min(start, box.left);
     end = Math.max(end, box.right);
   }
-  return Math.max(0, end - start) || 0;
+  return Math.max(0, end - start) / scale || 0;
 }
 
 /** A changing value in the room of a wider one (ReadoutItem.room): it moves nothing, so it asks for no fit. */
@@ -67,12 +70,12 @@ const steadyValue = (node: Node) =>
   Boolean((node instanceof Element ? node : node.parentElement)?.closest('.composer-readout-steady'));
 
 /** The markup less what lays out to the same width whatever it says, plus the root's attributes. */
-function contentKey(content: Element, zone: Zone): string {
+function contentKey(content: Element, zone: Zone, scale: number): string {
   const markup = content.innerHTML
     .replace(/ (?:data-(?:folded|idle|empty)|title|aria-[a-z]+|stroke-dasharray)="[^"]*"/g, '')
     .replace(/(class="composer-island-reserve"[^>]*?) style="[^"]*"/g, '$1')
     .replace(/(class="composer-readout-steady"[^>]*>)[^<]*/g, '$1');
-  return `${rootFitKey()}|${zone}|${markup}`;
+  return `${rootFitKey()}|${zone}|${scale}|${markup}`;
 }
 
 function rememberedMeasure(key: string): Measure {
@@ -97,13 +100,17 @@ class ZoneFitter {
   private readonly frame: HTMLElement;
   private readonly stage: HTMLElement | null;
   private readonly padding: number;
+  private readonly onHidden: ZoneHidden | undefined;
   private room = 0;
+  /** Of the settings page's preview, drawn under a CSS `zoom`: boxes are read in it, the room is not. */
+  private scale = 1;
   private shown: ZoneFit | null = null;
 
-  constructor(content: HTMLElement, zone: Zone, view: ComposerView) {
+  constructor(content: HTMLElement, zone: Zone, view: ComposerView, onHidden?: ZoneHidden) {
     this.content = content;
     this.zone = zone;
     this.view = view;
+    this.onHidden = onHidden;
     const island = zone === 'island' ? content.parentElement : null;
     this.frame = island ?? content;
     this.stage = island?.parentElement ?? null;
@@ -182,7 +189,8 @@ class ZoneFitter {
   }
 
   private fitContent(): void {
-    const measure = rememberedMeasure(contentKey(this.content, this.zone));
+    this.scale = this.content.currentCSSZoom ?? 1;
+    const measure = rememberedMeasure(contentKey(this.content, this.zone, this.scale));
     let next = this.solve(measure, this.room);
     const rank = (fit: ZoneFit) => fit.step + fit.hidden.length;
     if (this.shown && rank(next) < rank(this.shown)) {
@@ -227,7 +235,7 @@ class ZoneFitter {
     let fixed = 0;
     for (const item of items) {
       const id = itemId(item);
-      const width = drawnWidth(item);
+      const width = drawnWidth(item, this.scale);
       if (isPinned(id)) {
         if (width === 0) continue;
         measure.pinned.add(id);
@@ -247,7 +255,7 @@ class ZoneFitter {
       if (!separator) continue;
       const style = window.getComputedStyle(separator);
       measure.spacing[kind] =
-        separator.getBoundingClientRect().width +
+        separator.getBoundingClientRect().width / this.scale +
         (Number.parseFloat(style.marginLeft) || 0) +
         (Number.parseFloat(style.marginRight) || 0);
     }
@@ -260,7 +268,7 @@ class ZoneFitter {
     const isShown = (id: string) => measure.pinned.has(id) || (measure.widths.has(id) && !hidden.includes(id));
     let any = false;
     for (const holder of this.content.querySelectorAll(HOLDER)) {
-      const members = [...holder.children];
+      const members = [...holder.querySelectorAll(`${ITEM}, .composer-separator`)];
       const ids = members.map(itemId);
       const idle = idleSeparators(ids, isShown);
       const empty = !ids.some((id) => !separatorKind(id) && isShown(id));
@@ -270,6 +278,7 @@ class ZoneFitter {
       holder.toggleAttribute('data-empty', empty);
       any ||= !empty;
     }
+    this.onHidden?.(this.zone, hidden);
     if (!this.stage) return;
     this.frame.toggleAttribute('data-bare', !any);
     this.stage.toggleAttribute('data-bare', !any);
@@ -301,10 +310,11 @@ export function useZoneFit(
   content: RefObject<HTMLElement | null>,
   zone: Zone,
   view: ComposerView,
-  enabled = true
+  enabled = true,
+  onHidden?: ZoneHidden
 ): void {
   useLayoutEffect(() => {
     if (!enabled || !content.current) return undefined;
-    return new ZoneFitter(content.current, zone, view).watch();
-  }, [content, zone, view, enabled]);
+    return new ZoneFitter(content.current, zone, view, onHidden).watch();
+  }, [content, zone, view, enabled, onHidden]);
 }

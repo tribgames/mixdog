@@ -5,36 +5,19 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type RefObject,
-  useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
-import {
-  type Capsule,
-  type ComposerLayout,
-  fitZone,
-  type FoldStep,
-  idleSeparators,
-  isElement,
-  type Place,
-  placeOf,
-  separatorKind,
-  type Zone,
-  type ZoneMeasure,
-  ZONES,
-} from '../composer-layout';
+import { type ComposerLayout, idleSeparators, placeOf, separatorKind, type Zone } from '../composer-layout';
+import { composerView, zoneDraws, zoneHolds } from '../composer-surface-layout';
+import { useZoneFit, type ZoneHidden } from '../composer-zone-fit';
+import { ZonePlaces } from '../composer-zones';
 import { t } from '../i18n';
-import { MxIcon } from '../MxIcon';
-import {
-  ElementFace,
-  elementName,
-  isDrawn,
-  PICKERS,
-  type StudioData,
-  type StudioScene,
-} from './composer-studio-elements';
+import { elementControl, elementName, isDrawn, type StudioData, type StudioScene } from './composer-studio-elements';
 import { Segmented } from './skin-panel';
 
 /** The composer's width in a wide pane. */
@@ -60,85 +43,6 @@ export function useStageSize(stage: RefObject<HTMLElement | null>): { zoom: numb
   return { zoom, full: room ? Math.min(WIDEST, Math.floor(room / zoom)) : WIDEST };
 }
 
-const ZONE_IDS = Object.keys(ZONES) as Zone[];
-const STEPS: readonly FoldStep[] = [0, 1, 2, 3, 4, 5];
-/** As composer-studio.css sets them. */
-const SPACING: Record<Zone, ZoneMeasure['spacing']> = {
-  island: { line: 5, dot: 5, items: 2, capsule: 10, capsules: 7, places: 8 },
-  composer: { line: 5, dot: 5, items: 0, capsule: 0, capsules: 0, places: 8 },
-  below: { line: 5, dot: 5, items: 0, capsule: 0, capsules: 0, places: 8 },
-};
-
-export type ZoneFits = Record<Zone, { step: FoldStep; hidden: string[] }>;
-const WHOLE: ZoneFits = {
-  island: { step: 0, hidden: [] },
-  composer: { step: 0, hidden: [] },
-  below: { step: 0, hidden: [] },
-};
-
-function roomOf(row: HTMLElement): number {
-  const { paddingLeft, paddingRight } = window.getComputedStyle(row);
-  const width = (node: Element) => node.getBoundingClientRect().width;
-  const fixed = [...row.children].filter((child) => child.matches('[data-studio-fixed]'));
-  const padding = (Number.parseFloat(paddingLeft) || 0) + (Number.parseFloat(paddingRight) || 0);
-  const zoom = row.offsetWidth ? width(row) / row.offsetWidth : 1;
-  return width(row) - (padding + 8 * fixed.length) * zoom - fixed.reduce((sum, child) => sum + width(child), 0);
-}
-
-/** Any mark folds, so what is whole wears none. */
-function foldTo(node: HTMLElement, step: string | undefined): void {
-  if (step && step !== '0') node.dataset.composerFold = step;
-  else delete node.dataset.composerFold;
-}
-
-/** What each zone gives up to fit, read from the elements as they are drawn at every step. */
-export function useZoneFits(
-  dock: RefObject<HTMLElement | null>,
-  layout: ComposerLayout,
-  zoom: number,
-  /** What may not hide. */
-  keep: readonly string[],
-  /** Shown whole whatever the room: its settings are open. */
-  whole: string | null
-): ZoneFits {
-  const [fits, setFits] = useState(WHOLE);
-  const [, fontsLanded] = useState(0);
-  useEffect(() => {
-    const fonts = document.fonts;
-    const again = () => fontsLanded((times) => times + 1);
-    fonts?.addEventListener?.('loadingdone', again);
-    return () => fonts?.removeEventListener?.('loadingdone', again);
-  }, []);
-  useLayoutEffect(() => {
-    if (!dock.current) return;
-    const next = { ...WHOLE };
-    for (const zone of ZONE_IDS) {
-      const row = dock.current.querySelector<HTMLElement>(`[data-studio-zone="${zone}"]`);
-      const items = [...(row?.querySelectorAll<HTMLElement>('[data-studio-id]') ?? [])].filter((node) =>
-        isElement(node.dataset.studioId ?? '')
-      );
-      const room = row && items.length ? roomOf(row) / zoom : 0;
-      // No box: the page is hidden.
-      if (!row || room <= 0) continue;
-      const shown = items.map((node) => node.dataset.composerFold);
-      const widths = new Map<string, number[]>(items.map((node) => [node.dataset.studioId ?? '', []]));
-      row.dataset.measuring = '';
-      for (const step of STEPS) {
-        for (const node of items) foldTo(node, node.dataset.studioId === whole ? undefined : String(step));
-        for (const node of items)
-          widths.get(node.dataset.studioId ?? '')?.push(node.getBoundingClientRect().width / zoom);
-      }
-      delete row.dataset.measuring;
-      items.forEach((node, at) => {
-        foldTo(node, shown[at]);
-      });
-      next[zone] = fitZone(layout, zone, { room, widths, spacing: SPACING[zone], keep });
-    }
-    if (JSON.stringify(next) !== JSON.stringify(fits)) setFits(next);
-  });
-  return fits;
-}
-
 export interface StudioItemHandlers {
   begin(event: ReactPointerEvent<HTMLElement>, id: string): void;
   clickCapture(event: ReactMouseEvent<HTMLElement>): void;
@@ -149,9 +53,9 @@ export interface StudioItemHandlers {
 
 interface PreviewProps extends StudioItemHandlers {
   stage: RefObject<HTMLDivElement | null>;
-  dock: RefObject<HTMLDivElement | null>;
   layout: ComposerLayout;
-  fits: ZoneFits;
+  /** Told what each zone hides for want of room. */
+  onHidden: ZoneHidden;
   data: StudioData;
   scene: StudioScene;
   onScene(scene: StudioScene): void;
@@ -169,67 +73,54 @@ interface PreviewProps extends StudioItemHandlers {
 const isDressed = (id: string) => id === 'context' || id === 'usage' || id.startsWith('usage:');
 
 export function StudioPreview(props: PreviewProps) {
-  const { stage, dock, layout, fits, data, scene, onScene, held, picked, zoom, full, width, onWidth } = props;
+  const { stage, layout, onHidden, data, scene, onScene, held, picked, zoom, full, width, onWidth } = props;
   const fresh = scene === 'new-task';
   const narrow = width !== null;
-  const loose = fresh ? PICKERS.filter((id) => !placeOf(layout, id) && isDrawn(id, scene, data)) : [];
-  const twoRows = [...ZONES.composer].some((place) => layout.places[place].length > 0);
-  const lineEmpty =
-    !loose.length &&
-    [...ZONES.below].every((place) => !layout.places[place].flat().some((id) => isDrawn(id, scene, data)));
+  const view = useMemo(() => {
+    const { keep, ...drawn } = composerView(layout, { draft: fresh });
+    return { ...drawn, keep: [...keep, held, picked].filter((id) => id !== null) };
+  }, [layout, fresh, held, picked]);
+  const island = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLDivElement>(null);
+  useZoneFit(island, 'island', view, true, onHidden);
+  useZoneFit(field, 'composer', view, true, onHidden);
+  useZoneFit(line, 'below', view, true, onHidden);
+  const twoRows = zoneHolds(view, 'composer');
+  const faint = narrow
+    ? []
+    : Object.values(layout.places).flatMap((capsules) => capsules.flatMap((c) => idleSeparators(c)));
 
-  const items = (capsule: Capsule, zone: Zone) => {
-    const { step, hidden } = fits[zone];
-    const still = idleSeparators(capsule);
-    const now = idleSeparators(capsule, (id) => isDrawn(id, scene, data) && !hidden.includes(id));
-    return capsule.map((id) => {
-      const separator = separatorKind(id);
-      const faint = still.includes(id);
-      if (separator ? id !== held && now.includes(id) && (narrow || !faint) : !isDrawn(id, scene, data)) return null;
-      return (
-        <StudioItem
-          key={id}
-          id={id}
-          name={elementName(id, data)}
-          island={zone === 'island'}
-          held={id === held}
-          picked={id === picked}
-          faint={faint}
-          fold={separator || id === picked ? 0 : step}
-          out={hidden.includes(id)}
-          still={narrow}
-          handlers={props}
-        >
-          {separator ? (
-            <span className="composer-studio-separator" data-kind={separator} />
-          ) : (
-            <>
-              <ElementFace id={id} layout={layout} data={data} />
-              {fresh && PICKERS.includes(id) && <MxIcon name="chevron-down" size={12} aria-hidden="true" />}
-            </>
-          )}
-        </StudioItem>
-      );
-    });
-  };
-  const place = (at: Place, zone: Zone) => {
-    const capsules = layout.places[at].map((capsule) => items(capsule, zone));
-    return (
-      <div key={at} className="composer-studio-place" data-studio-place={at}>
-        {zone === 'island'
-          ? capsules.map(
-              (capsule, index) =>
-                capsule.some(Boolean) && (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a capsule is known by its turn in the place, so it grows in place
-                  <div key={index} className="composer-island" data-mode="pill">
-                    <div className="composer-island-pill">{capsule}</div>
-                  </div>
-                )
-            )
-          : capsules.flat()}
-      </div>
-    );
-  };
+  const zone = (id: Zone) => (
+    <ZonePlaces
+      zone={id}
+      layout={view.layout}
+      nodeOf={(element) => elementControl(element, layout, data, fresh)}
+      around={(element, item) => {
+        if (!separatorKind(element) && !isDrawn(element, scene, data)) return null;
+        const drawn = (
+          <span className="composer-studio-drawn" aria-hidden="true" inert>
+            {item}
+          </span>
+        );
+        // One a new task shows though the layout has it nowhere is not to be moved.
+        if (!placeOf(layout, element)) return drawn;
+        return (
+          <StudioItem
+            id={element}
+            name={elementName(element, data)}
+            held={element === held}
+            picked={element === picked}
+            faint={faint.includes(element)}
+            still={narrow}
+            handlers={props}
+          >
+            {drawn}
+          </StudioItem>
+        );
+      }}
+    />
+  );
 
   return (
     <div ref={stage} className="composer-studio-stage" data-scene={scene}>
@@ -247,9 +138,13 @@ export function StudioPreview(props: PreviewProps) {
         <i />
         {!twoRows && <i />}
       </div>
-      <div ref={dock} className="composer-studio-dock composer-region" data-studio-dock="">
-        <div className="composer-studio-island" data-studio-zone="island">
-          {ZONES.island.map((at) => place(at, 'island'))}
+      <div className="composer-studio-dock composer-region" data-studio-dock="">
+        <div className="composer-studio-island">
+          <div className="composer-island" data-mode="pill" data-zone="island" data-spread="">
+            <div ref={island} className="composer-island-pill">
+              {zone('island')}
+            </div>
+          </div>
         </div>
         <form
           className="composer"
@@ -260,12 +155,14 @@ export function StudioPreview(props: PreviewProps) {
           <div className="composer-input-row">
             <div className="composer-text-field" />
           </div>
-          <div className="composer-footer" data-studio-zone="composer">
-            <span className="composer-tool" data-studio-fixed="" aria-hidden="true">
+          <div className="composer-footer">
+            <span className="composer-tool" aria-hidden="true">
               <Plus size={16} />
             </span>
-            {ZONES.composer.map((at) => place(at, 'composer'))}
-            <span className="composer-primary-actions" data-studio-fixed="" aria-hidden="true">
+            <div ref={field} className="composer-zone" data-zone="composer">
+              {zone('composer')}
+            </div>
+            <span className="composer-primary-actions" aria-hidden="true">
               <span className="composer-tool composer-mic">
                 <Mic size={16} />
               </span>
@@ -275,18 +172,13 @@ export function StudioPreview(props: PreviewProps) {
             </span>
           </div>
         </form>
-        <div className="composer-model-line" data-studio-zone="below" data-empty={lineEmpty || undefined}>
-          {loose.length > 0 && (
-            <span className="composer-studio-pickers" data-studio-fixed="">
-              {loose.map((id) => (
-                <span key={id} className="composer-studio-face">
-                  <ElementFace id={id} layout={layout} data={data} />
-                  <MxIcon name="chevron-down" size={12} aria-hidden="true" />
-                </span>
-              ))}
-            </span>
-          )}
-          {ZONES.below.map((at) => place(at, 'below'))}
+        <div
+          ref={line}
+          className="composer-zone composer-model-line"
+          data-zone="below"
+          data-gone={zoneDraws(view, 'below') ? undefined : ''}
+        >
+          {zone('below')}
         </div>
         <Handle stage={stage} zoom={zoom} full={full} width={width} onWidth={onWidth} />
       </div>
@@ -294,60 +186,50 @@ export function StudioPreview(props: PreviewProps) {
   );
 }
 
+/** An element as the composer draws it, under a button of its own. */
 function StudioItem({
   id,
   name,
-  island,
   held,
   picked,
   faint,
-  fold,
-  out,
   still,
   handlers,
   children,
 }: {
   id: string;
   name: string;
-  island: boolean;
   held: boolean;
   picked: boolean;
   /** A separator that parts nothing where it stands. */
   faint: boolean;
-  fold: FoldStep;
-  /** Hidden for want of room. */
-  out: boolean;
   /** Stays where it is: the preview is narrowed. */
   still: boolean;
   handlers: StudioItemHandlers;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
-  const separator = separatorKind(id) !== null;
   return (
     <span
       className="composer-studio-item"
       data-studio-id={id}
-      data-separator={separator || undefined}
+      data-separator={separatorKind(id) !== null || undefined}
       data-held={held || undefined}
       data-picked={picked || undefined}
       data-faint={faint || undefined}
-      data-composer-fold={fold || undefined}
-      data-out={out || undefined}
       onPointerDown={still ? undefined : (event) => handlers.begin(event, id)}
       onClickCapture={handlers.clickCapture}
     >
+      {children}
       <button
         type="button"
-        className={island && !separator ? 'composer-studio-face composer-island-seg' : 'composer-studio-face'}
+        className="composer-studio-face"
         aria-label={name}
         aria-expanded={isDressed(id) ? picked : undefined}
         aria-keyshortcuts={still ? undefined : 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown Delete'}
         data-drag-handle={still ? undefined : 'grip touch'}
         onClick={() => handlers.press(id)}
         onKeyDown={still ? undefined : (event) => handlers.keyDown(event, id)}
-      >
-        {children}
-      </button>
+      />
       {!still && (
         <button
           type="button"

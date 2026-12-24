@@ -1,9 +1,9 @@
 /* The elements around a PC's composer in the user's order (composer-layout.ts): the island above it, a row inside the
-   field, the line below. ComposerIsland and ComposerZone draw the places, capsules and items; composer-zone-fit.ts folds
-   each zone into its room. It writes the step on data-composer-fold, and from the third on, where words are icons and
-   figures, the island's own steps on data-fit; what hides gets data-folded, a separator that parts nothing data-idle,
-   and a capsule or place with nothing to show data-empty. While it reads widths, data-measuring lays the zone out at its
-   natural width. */
+   field, the line below. ComposerIsland, ComposerZone and the settings page's preview draw the places, capsules and
+   items; composer-zone-fit.ts folds each zone into its room. It writes the step on data-composer-fold, and from the
+   third on, where words are icons and figures, the island's own steps on data-fit; what hides gets data-folded, a
+   separator that parts nothing data-idle, and a capsule or place with nothing to show data-empty. While it reads
+   widths, data-measuring lays the zone out at its natural width. */
 .composer-item,
 .composer-island-capsule,
 .composer-island .composer-place {

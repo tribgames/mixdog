@@ -25,8 +25,12 @@ const at = (place) => stored().places[place].map((capsule) => capsule.join(' '))
 const find = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const button = (name, within = '') => find(`${within} button[aria-label="${name}"]`);
-const inPreview = (id) => find(`[data-studio-zone] [data-studio-id="${id}"] > .composer-studio-face`);
+const inPreview = (id) => find(`[data-zone] [data-studio-id="${id}"] > .composer-studio-face`);
+/** What the preview shows an element say. */
+const said = (id) => find(`[data-zone] [data-item="${id}"]`).textContent;
 const inTray = (id) => find(`button[data-studio-id="${id}"]`);
+/** What a zone hides for want of room. */
+const outOf = (zone) => all(`[data-zone="${zone}"] .composer-item[data-folded]`).map((item) => item.dataset.item);
 const ranks = (zone) => all(`[data-studio-ranks="${zone}"] [data-studio-rank]`).map((chip) => chip.dataset.studioRank);
 
 const DAY = 86_400_000;
@@ -56,13 +60,17 @@ const ROWS = { island: [100, 34], composer: [140, 40], below: [184, 28] };
 const RANKS_TOP = 300;
 const RANK_LINES = ['island', 'composer', 'below'];
 let rowWidth = 600;
+/** What a zone's room is read from (composer-zone-fit.ts). */
+const ROOMS = '.composer-studio-island, .composer-zone';
 function widthOf(item) {
   if (item.hasAttribute('data-separator')) return 5;
-  return item.dataset.studioId.startsWith('usage') && !item.hasAttribute('data-composer-fold') ? 100 : 40;
+  // The one being set is whole at every step (composer-studio.css).
+  const whole = item.hasAttribute('data-picked') || !item.closest('[data-composer-fold]');
+  return item.dataset.studioId.startsWith('usage') && whole ? 100 : 40;
 }
 
 function placeSpots(place) {
-  const [zone, side] = place.dataset.studioPlace.split('-');
+  const [zone, side] = place.dataset.place.split('-');
   const capsules = (zone === 'island' ? [...place.children] : [place]).map((node) => {
     const items = [...node.querySelectorAll('[data-studio-id]')].map((item) => [item, widthOf(item)]);
     return { node, items, width: items.reduce((sum, [, width]) => sum + width, 0) };
@@ -102,11 +110,11 @@ function boxOf(node) {
     return box(50 * turn, top, 40, 28);
   }
   if (node.matches('[data-studio-field]')) return box(0, ROWS.composer[0], rowWidth, ROWS.composer[1]);
-  const zone = node.closest('[data-studio-zone]');
+  const zone = node.closest('[data-zone]');
   if (!zone) return node.closest('.composer-studio-tray') ? box(0, 400, 40, 28) : box(0, 0, 0, 0);
-  const [top, height] = ROWS[zone.dataset.studioZone];
+  const [top, height] = ROWS[zone.dataset.zone];
   if (node === zone) return box(0, top, rowWidth, height);
-  const place = node.closest('[data-studio-place]');
+  const place = node.closest('[data-place]');
   const spot = place && placeSpots(place).get(node.closest('[data-studio-id]') ?? node);
   return spot ? box(spot[0], top, spot[1], height) : box(0, 0, 0, 0);
 }
@@ -120,6 +128,16 @@ async function renderStudio(t, { snapshot = null, workflows = ONE, usage = [], l
   window.Element.prototype.getBoundingClientRect = function rect() {
     return boxOf(this);
   };
+  window.Element.prototype.getClientRects = function rects() {
+    const box = boxOf(this);
+    return box.width ? [box] : this.matches(ROOMS) ? [boxOf(find('[data-studio-field]'))] : [];
+  };
+  Object.defineProperty(window.Element.prototype, 'clientWidth', {
+    configurable: true,
+    get() {
+      return this.matches(ROOMS) ? rowWidth : 0;
+    },
+  });
   window.HTMLElement.prototype.setPointerCapture = () => undefined;
   window.HTMLElement.prototype.releasePointerCapture = () => undefined;
   window.mixdogDesktop = {
@@ -190,10 +208,7 @@ test('a piece dragged from the tray goes into a capsule where it is let go, or b
   // goal | agents | git stand at 240 to 360.
   await lift(inTray('outputs'), 290, ISLAND_Y);
   assert.deepEqual(at('island-mid'), ['goal agents git'], 'nothing is stored while it is held');
-  assert.equal(
-    find('[data-studio-id="outputs"][data-held]').closest('[data-studio-place]')?.dataset.studioPlace,
-    'island-mid'
-  );
+  assert.equal(find('[data-studio-id="outputs"][data-held]').closest('[data-place]')?.dataset.place, 'island-mid');
   await pointer('pointerup', document.body, 290, ISLAND_Y);
   assert.deepEqual(at('island-mid'), ['goal outputs agents git']);
   assert.equal(inTray('outputs'), null, 'what is placed leaves the tray');
@@ -360,19 +375,14 @@ test('a provider that is not connected takes no turn: the order of hiding counts
 test('a row folds as soon as its pieces are wider than it; the one being set stays whole', async (t) => {
   await renderStudio(t, {
     usage: HOST_ROWS,
-    // Room for 243 at the preview's scale: whole, the four pieces and the gap take 276, folded 203.
+    // Whole, the four pieces and their gaps take 232, folded 172.
     width: 200,
     layout: (start) => moveItem(three(start), 'usage:claude', { place: 'below-right', capsule: 0, index: 1 }),
   });
-  const below = () =>
-    all('[data-studio-zone="below"] [data-studio-id]').map((item) =>
-      [item.dataset.studioId, item.dataset.composerFold ?? 'whole', item.hasAttribute('data-out') ? 'out' : ''].join(
-        ' '
-      )
-    );
-  assert.deepEqual(below(), ['tokens 1 ', 'speed 1 ', 'model 1 ', 'usage:claude 1 ']);
+  const below = () => [find('[data-zone="below"]').dataset.composerFold, outOf('below')];
+  assert.deepEqual(below(), ['1', []]);
   await press(inPreview('usage:claude'));
-  assert.deepEqual(below(), ['tokens 5 out', 'speed 5 ', 'model 5 ', 'usage:claude whole ']);
+  assert.deepEqual(below(), ['5', ['tokens']]);
 });
 
 test('closed with Settings, the page follows nothing; open again it shows what holds then', async (t) => {
@@ -397,7 +407,7 @@ test('closed with Settings, the page follows nothing; open again it shows what h
       const observe = globalThis.ResizeObserver;
       globalThis.ResizeObserver = class {
         observe() {
-          count('ResizeObserver', 1);
+          if (!this.on) count('ResizeObserver', 1);
           this.on = true;
         }
         disconnect() {
@@ -451,7 +461,6 @@ test('each zone has an order of hiding of its own, changed by the keys and by a 
   rowWidth = 50;
   await alt(find('[data-studio-rank="goal"]'), 'ArrowLeft');
   assert.deepEqual(ranks('island'), ['agents', 'goal', 'git']);
-  const outOf = (zone) => all(`[data-studio-zone="${zone}"] [data-out]`).map((item) => item.dataset.studioId);
   assert.deepEqual(
     [outOf('island'), outOf('below')],
     [
@@ -494,7 +503,7 @@ test('a press on usage opens its settings in place of the tray: what is picked i
   const face = () => stored().usage.claude;
   assert.deepEqual([face().graph, face().amount, face().limits], ['pie', null, ['claude:5H']]);
   assert.deepEqual(Object.keys(stored().usage), ['claude']);
-  assert.ok(find('[data-studio-zone="below"] [data-graph="pie"]'), 'the preview shows it at once');
+  assert.ok(find('[data-zone="below"] [data-graph="pie"]'), 'the preview shows it at once');
 
   const order = usageFaceOf(getComposerLayout(), 'claude').order;
   await key(find('[data-studio-part="logo"] > [data-drag-handle]'), 'ArrowDown', { altKey: true });
@@ -547,7 +556,7 @@ test('the workflow piece tells what the composer would: the mode alone while the
     snapshot: { workflow: { id: 'default', name: 'Default' }, orchestrationMode: 'none' },
     layout: routeIn({ place: 'below-right', capsule: 0, index: 0 }),
   });
-  assert.equal(words(inPreview('route')), 'Solo');
+  assert.equal(said('route'), 'Solo');
   await narrow();
   assert.equal(words(find('[data-studio-rank="route"]')), 'Solo');
 });
@@ -561,16 +570,17 @@ test('with several workflows it is "workflow · mode" in the preview, the tray, 
   assert.equal(words(inTray('route')), 'WorkflowReview · Solo');
   await lift(inTray('route'), 395, ISLAND_Y);
   assert.equal(words(find('.composer-studio-stand')), 'WorkflowReview · Solo');
-  assert.equal(words(inPreview('route')), 'Review · Solo');
+  assert.equal(said('route'), 'Review · Solo');
   await pointer('pointerup', document.body, 395, ISLAND_Y);
-  assert.equal(words(inPreview('route')), 'Review · Solo');
+  assert.equal(said('route'), 'Review · Solo');
 
   // A new task starts with the workflow and the mode set for new ones, whatever this conversation has.
   const scene = (name) => all('.composer-studio-stage .skin-seg button').find((one) => one.textContent === name);
   await press(scene('New task'));
-  assert.equal(words(inPreview('route')), 'Default · Swarm');
+  assert.equal(said('route'), 'Default · Swarm');
   await key(inPreview('route'), 'Delete');
-  assert.match(words(find('.composer-studio-pickers')), /Default · Swarm/, 'a picker shows though it has no place');
+  assert.equal(said('route'), 'Default · Swarm', 'a picker shows though it has no place');
+  assert.equal(inPreview('route'), null, 'and is not to be moved');
   await press(scene('In a conversation'));
   assert.equal(words(inTray('route')), 'WorkflowReview · Solo');
 });

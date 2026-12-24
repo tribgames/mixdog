@@ -101,6 +101,28 @@ export function turnReviewHead({
   );
 }
 
+/** What the files segment tells: how many changed, and by how many lines. */
+export function FilesFigures({
+  count,
+  stats: { hasLineStats, additions, deletions },
+}: {
+  count: number;
+  stats: HeadlineStats;
+}) {
+  return (
+    <>
+      <IslandSegLabel text={t('Island: {{count}} files', { count })} count={count} icon="file-diff" />
+      {hasLineStats && (
+        <span className="diff-stats">
+          {additions > 0 && <i>+{additions}</i>}
+          {additions > 0 && deletions > 0 && ' '}
+          {deletions > 0 && <em>−{deletions}</em>}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** The island's collapsed "Files N +a −b" segment: a menu of View changes
  *  (the side dock's session diff, or the island tab's file list) and Delete
  *  history. */
@@ -153,14 +175,7 @@ export function turnReviewSegment({
       onViewChanges={onOpenChanges ?? (() => setExpanded(true))}
       onOpenFile={onOpenChangeFile ?? (() => setExpanded(true))}
     >
-      <IslandSegLabel text={t('Island: {{count}} files', { count: fileCount })} count={fileCount} icon="file-diff" />
-      {headlineStats.hasLineStats && (
-        <span className="diff-stats">
-          {headlineStats.additions > 0 && <i>+{headlineStats.additions}</i>}
-          {headlineStats.additions > 0 && headlineStats.deletions > 0 && ' '}
-          {headlineStats.deletions > 0 && <em>−{headlineStats.deletions}</em>}
-        </span>
-      )}
+      <FilesFigures count={fileCount} stats={headlineStats} />
     </TurnReviewFilesMenu>
   );
 }

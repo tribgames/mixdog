@@ -7,7 +7,7 @@ import { ComposerRouteLabel, routeLabelParts } from './composer-route-label';
 import { type ComposerView, isPinned, QUOTA_RESUME, SERVER_ACCOUNT } from './composer-surface-layout';
 import { ReadoutPartContext } from './composer-usage-readout';
 import { UsageFaceView } from './composer-usage-face';
-import { CapsuleItems, ItemElsewhere, type ItemNodes } from './composer-zones';
+import { ItemElsewhere, type ItemNodes, ZoneForms, ZonePlaces } from './composer-zones';
 import { useZoneFit } from './composer-zone-fit';
 import { t } from './i18n';
 import { ContextFaceContext } from './transcript-status';
@@ -44,7 +44,6 @@ function UsageElement({ id, view, inUse }: { id: string; view: ComposerView; inU
   );
 }
 
-/** Both forms stand in the zone, so its fit reads either: the words, and the icon with its figure. */
 function ExtraElement({
   id,
   ...props
@@ -56,16 +55,7 @@ function ExtraElement({
 }) {
   // Read here, not at module load: the record's modules import the island's.
   const Element = COMPOSER_EXTRA_ELEMENTS[id];
-  return (
-    <>
-      <span className="composer-words">
-        <Element compact={false} {...props} />
-      </span>
-      <span className="composer-figures">
-        <Element compact {...props} />
-      </span>
-    </>
-  );
+  return <ZoneForms form={(compact) => <Element compact={compact} {...props} />} />;
 }
 
 function itemNodes({ view, ...source }: ComposerZoneSource & { view: ComposerView }): ItemNodes {
@@ -144,11 +134,7 @@ export const ComposerZone = memo(function ComposerZone({
   const nodeOf = itemNodes({ view, ...source });
   return (
     <div ref={ref} className={`composer-zone${zone === 'below' ? ' composer-model-line' : ''}`} data-zone={zone}>
-      {ZONES[zone].map((place) => (
-        <div key={place} className="composer-place" data-place={place} data-capsule="">
-          <CapsuleItems capsule={view.layout.places[place].flat()} place={place} nodeOf={nodeOf} />
-        </div>
-      ))}
+      <ZonePlaces zone={zone} layout={view.layout} nodeOf={nodeOf} />
     </div>
   );
 });

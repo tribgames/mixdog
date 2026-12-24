@@ -1,0 +1,244 @@
+/** The whole dock of a PC conversation in Chrome, in the user's layout, and beside it the settings page that shows the same
+ *  one: `dockPage` opens the page, `show` draws a scene. The dock's figures are the page's samples. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { appStyles } from './app-styles.mjs';
+import { build } from './cached-build.mjs';
+import { pageAssets } from './page-assets.mjs';
+import { freshPage } from './shared-chrome.mjs';
+
+const PAGE = `
+import React from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { preloadSessionGoalIsland, PaneContextIndicator, PaneGoalIsland } from './app-snapshot-views.tsx';
+import { preloadTurnReview } from './ComposerDock.tsx';
+import { applyPreset, getComposerLayout, hidingOrder, setComposerLayout } from './composer-layout.ts';
+import { ComposerUsageReadout } from './composer-usage-readout.tsx';
+import { ConversationComposerDock } from './conversation-pane-composer-dock.tsx';
+import { requestOpenModelPicker } from './model-picker-event.ts';
+import { publishInheritedOrchestrationMode } from './orchestration-mode-store.ts';
+import { defaultSessionLaneStore } from './session-lane-store.ts';
+import { ComposerStudioPanel } from './settings/composer-studio.tsx';
+import { publishUsageDashboard } from './usage-dashboard-store.ts';
+import { storeWorkflowOptions } from './workflow-options-cache.ts';
+
+const CWD = 'C:/work/app';
+const MODEL = {
+  provider: 'anthropic-oauth', model: 'claude-opus-5-6', display: 'Claude Opus 5.6',
+  effortOptions: [{ value: 'xhigh', label: 'XHigh' }], fastCapable: false, fastEfforts: [], fastPreferred: false,
+  modelParameterOptions: [], parameterVariants: [], defaultModelParameters: {}, savedModelParameters: {}, contextWindow: 200000,
+};
+const now = Date.now();
+const agents = ['a', 'b', 'c', 'd'].map((tag) => ({ tag, agent: 'worker', ownerSessionId: 's1', stage: 'running', status: 'running', startedAt: now }));
+const files = Array.from({ length: 22 }, (_, index) => ({
+  path: 'src/' + index + '.ts', status: 'M', index: ' ', worktree: 'M', untracked: false, conflicted: false, revision: '1:1',
+  stagedAdditions: 0, stagedDeletions: 0, unstagedAdditions: index ? 411 : 417, unstagedDeletions: index ? 8 : 7,
+  additions: index ? 411 : 417, deletions: index ? 8 : 7,
+}));
+const branches = {
+  workspace: { projectPath: CWD, repoCommonDir: CWD + '/.git', cwd: CWD, worktreeId: null, branch: 'main', baseCommit: 'abc',
+    mergeTarget: null, revision: 1, transition: { state: 'idle', txId: null } },
+  branches: [{ name: 'main', current: true }], occupancy: [{ branch: 'main', kind: 'current' }], retainedWorktree: null,
+};
+const answers = {
+  getProviderSetup: { oauth: [{ id: MODEL.provider, authenticated: true }] },
+  getSessionReviewDiff: { supported: true, authoritative: true, complete: true, patch: '', files },
+  getTurnReviewDiff: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 },
+  getProjectBranchMenu: branches,
+  getVoiceStatus: { installed: true, enabled: true },
+  getBranchMenu: branches,
+};
+const api = {
+  sections: {
+    core: async () => false,
+    snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: agents }] }),
+    subscribe: () => () => {},
+  },
+  listProviderModels: async () => [MODEL],
+  gitStatus: async () => ({
+    repository: true, root: CWD, branch: 'main', detached: false, unborn: false, upstream: true, upstreamName: 'origin/main',
+    remote: true, ahead: 1, behind: 0, operation: '', files, untrackedOmitted: 0,
+  }),
+  gitReview: async () => ({ repository: true, root: CWD, branch: 'main', base: 'main', files, untrackedOmitted: 0 }),
+  invokeCapability: async ({ capability }) => ({ value: answers[capability] ?? null }),
+};
+window.mixdogDesktop = new Proxy(api, {
+  get: (target, name) =>
+    name in target ? target[name] : /^(subscribe|on)/.test(String(name)) ? () => () => {} : async () => null,
+});
+
+const noop = () => {};
+const actions = new Proxy({ composerInvokeResult: (action) => action() }, { get: (own, name) => own[name] ?? noop });
+const WORKFLOWS = ['Default', 'Review', 'Design'];
+let scene = {};
+const lane = (outputTokens) => ({
+  sessionId: 's1', provider: MODEL.provider, model: MODEL.model, effort: 'xhigh', busy: true, cwd: CWD,
+  workflow: { id: 'Default', name: 'Default' }, orchestrationMode: 'swarm', workspace: branches.workspace,
+  ...(scene.todo
+    ? { goal: null, todo: { completed: 1, total: 10, phases: [{ name: 'Work', tasks: Array.from({ length: 10 }, (_, index) => ({ content: 'Task ' + index, status: index ? 'pending' : 'completed' })) }] } }
+    : { goal: { id: 'g1', objective: 'Ship it', title: 'Ship it', status: 'active', elapsedMs: 60000, timeUsedMs: 60000, updatedAt: now } }),
+  shellJobs: { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now }] },
+  stats: {
+    usageReadout: { input: 89900000, cacheRead: 4405000000, cacheWrite: 0, output: 5100000, requestMs: 1000000, requestOutputTokens: outputTokens },
+    currentContextTokens: 84000, currentContextSource: 'last_api_request', currentContextUpdatedAt: now,
+  },
+  contextWindow: 200000, displayContextWindow: 200000,
+});
+publishUsageDashboard({
+  rows: [{ id: MODEL.provider, group: 'oauth', authenticated: true, windows: [
+    { label: '5H', usedPct: 12, resetAt: now + 4 * 3600000 }, { label: '7D', usedPct: 72, resetAt: now + 60 * 3600000 },
+  ] }],
+});
+
+const root = createRoot(document.getElementById('root'));
+const studio = createRoot(document.getElementById('studio'));
+let outputTokens = 84000;
+let shows = 0;
+const draw = () => {
+  const draft = Boolean(scene.draft);
+  const sessionId = draft ? '' : 's1';
+  const snapshot = draft
+    ? { ...lane(0), sessionId: '', busy: false, workspace: null, stats: null, shellJobs: null, goal: null }
+    : lane(outputTokens);
+  if (!draft) defaultSessionLaneStore.apply({ sessionId, snapshot });
+  root.render(
+    <main key={shows} className="conversation" style={{ height: '100%', justifyContent: 'flex-end' }}>
+      <ConversationComposerDock
+        snapshot={snapshot} routeSnapshot={snapshot} sessionAddress={sessionId} selectedSessionId={sessionId}
+        transitioning={false} composerFocusRequest={0} projects={[{ path: CWD, name: 'mixdog', alias: '' }]}
+        showProjectSelector={draft} activeProjectPath={CWD} activeProjectLabel="mixdog" onClearProject={noop} onSelectProject={noop}
+        draftWorkflow={null} draftOrchestrationMode={draft ? 'swarm' : null} draftModelSelection={null}
+        onDraftModelSelection={draft ? noop : undefined} onDraftWorkflow={noop} onDraftOrchestrationMode={noop}
+        contextIndicator={<PaneContextIndicator sessionId={sessionId} hidden={false} onViewDetails={noop} />}
+        usageReadout={<ComposerUsageReadout snapshot={snapshot} onOpenUsage={noop} />}
+        goalIsland={<PaneGoalIsland sessionId={sessionId} hidden={false} />}
+        paneLeafId="" draftMode={draft} draftId={draft ? 'd1' : ''} reviewActive dropTargetRef={{ current: null }}
+        routeProject={CWD} onOpenSessionDiff={noop} settledItems={[]} openFile={noop} recoveryScope="s1" heldItems={[]}
+        hasConversation={!draft}
+        island={{ wrapSubmit: (submit) => submit, approval: null, islandFlash: null, quotaCard: null,
+          quotaResume: scene.resume ? { model: 'GPT', resetAt: now + 17640000, onCancel: noop } : null }}
+        submission={{ goalSubmissionId: '', reviewItems: [{ kind: 'turndone', id: 'done' }], steerItems: [], pendingPromptIds: [],
+          holdSlashCommand: noop, actions }}
+      />
+    </main>
+  );
+  if (scene.studio) studio.render(<ComposerStudioPanel key={shows} snapshot={snapshot} active />);
+};
+const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+/** Until the dock's markup stands still: its reads have landed and its zones are fitted. */
+const settled = async () => {
+  for (let still = 0, before = ''; still < 6; ) {
+    await frame();
+    const markup = document.querySelector('.composer-region').innerHTML;
+    still = markup === before && !document.querySelector('[data-entry-pending]') ? still + 1 : 0;
+    before = markup;
+  }
+};
+
+window.show = async (next) => {
+  scene = next;
+  shows += 1;
+  const { preset = 'detail', places, hiding } = next;
+  const layout = applyPreset(getComposerLayout(), preset);
+  setComposerLayout(places ? { ...layout, places: { ...applyPreset(layout, 'simple').places, 'island-mid': [], 'below-right': [], ...places }, hiding: hiding ?? {} } : layout);
+  storeWorkflowOptions(WORKFLOWS.slice(0, next.workflows ?? 1).map((name, index) => ({ value: name, label: name, active: index === 0 })));
+  document.getElementById('root').style.width = (next.width ?? 768) + 'px';
+  flushSync(draw);
+  await settled();
+};
+window.resize = async (width) => {
+  document.getElementById('root').style.width = width + 'px';
+  await frame();
+  await frame();
+};
+window.stream = async (tokens) => {
+  outputTokens = tokens;
+  flushSync(draw);
+  await frame();
+};
+window.settled = settled;
+window.hidingOrder = (zone) => hidingOrder(getComposerLayout(), zone);
+window.requestModel = requestOpenModelPicker;
+/** What each place shows, in order: an element by its id, a line as |, a dot as ·, a capsule of the island in brackets. */
+window.read = (root = document.getElementById('root')) => {
+  const zones = {};
+  const shown = (node) => [node, ...node.querySelectorAll('*')].some((each) => each.checkVisibility({ visibilityProperty: true }));
+  for (const zone of root.querySelectorAll('[data-zone]')) {
+    const places = {};
+    const itemsOf = (holder) =>
+      [...holder.querySelectorAll('.composer-item, .composer-separator')].filter(shown)
+        .map((item) => ({ line: '|', dot: '·' })[item.dataset.kind] ?? item.dataset.item);
+    for (const place of zone.querySelectorAll('[data-place]')) {
+      const capsules = zone.dataset.zone === 'island' ? [...place.children] : [place];
+      const drawn = capsules.map(itemsOf).filter((items) => items.length > 0).map((items) => items.join(' '));
+      if (drawn.length) places[place.dataset.place] = zone.dataset.zone === 'island' ? drawn.map((text) => '[' + text + ']').join(' ') : drawn[0];
+    }
+    zones[zone.dataset.zone] = places;
+  }
+  return zones;
+};
+window.stepOf = (zone, root = document) => Number(root.querySelector('[data-zone="' + zone + '"]').dataset.composerFold ?? 0);
+publishInheritedOrchestrationMode('swarm');
+window.ready = Promise.all([preloadSessionGoalIsland(), preloadTurnReview()]);
+`;
+
+let assets;
+export async function dockPage(t) {
+  assets ??= build({
+    stdin: { contents: PAGE, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'tsx' },
+    plugins: [
+      {
+        name: 'worker-stub',
+        setup(builder) {
+          builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
+          builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
+            contents: 'export default class {};',
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+    outfile: 'composer-zones-page.js',
+    bundle: true,
+    write: false,
+    format: 'iife',
+    jsx: 'automatic',
+    banner: { js: 'globalThis.process = { env: {}, platform: "win32", versions: {} };' },
+    define: { 'process.env.NODE_ENV': '"development"' },
+    loader: {
+      '.woff': 'dataurl',
+      '.woff2': 'dataurl',
+      '.ttf': 'dataurl',
+      '.svg': 'dataurl',
+      '.png': 'dataurl',
+      '.jpg': 'empty',
+      '.webm': 'empty',
+    },
+  }).then(async ({ outputFiles }) => {
+    const text = (kind) => outputFiles.find((file) => file.path.endsWith(kind))?.text ?? '';
+    return pageAssets(
+      text('.js'),
+      `${readFileSync(new URL('../ui/tokens.css', import.meta.url), 'utf8')}\n${await appStyles()}\n${text('.css')}`
+    );
+  });
+  const load = await assets;
+  const page = await freshPage(t);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.setViewport({ width: 1200, height: 700 });
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.setContent(
+    '<!doctype html><html data-mixdog-theme="dark"><head></head><body style="margin:0"><div id="root" style="height:600px"></div><div id="studio" style="width:900px"></div></body></html>'
+  );
+  await load(page);
+  await page.evaluate(() => window.ready);
+  return page;
+}
+export const show = (page, scene) =>
+  page.evaluate(async (next) => {
+    await window.show(next);
+    return window.read();
+  }, scene);

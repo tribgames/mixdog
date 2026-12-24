@@ -487,8 +487,36 @@ export function useContextUsage(snapshot: Snapshot) {
 
 /** How the PC composer's context gauge looks; null for the ring every other surface has. */
 export const ContextFaceContext = createContext<ContextFace | null>(null);
-const isRing = (face: ContextFace | null) =>
+export const isContextRing = (face: ContextFace | null) =>
   !face || (face.graph === DEFAULT_CONTEXT_FACE.graph && !face.amount && !face.tokens);
+
+/** What the gauge draws: the ring, or the face the user gave it in the PC's composer. */
+export function ContextGauge({
+  face,
+  percent,
+  used,
+  limit,
+}: {
+  face: ContextFace | null;
+  percent: number | null;
+  used: number | null;
+  limit: number;
+}) {
+  if (face && !isContextRing(face)) return <ContextFaceView percent={percent} used={used} limit={limit} face={face} />;
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <circle className="context-usage-track" cx="10" cy="10" r="8" />
+      <circle
+        className="context-usage-value"
+        cx="10"
+        cy="10"
+        r="8"
+        pathLength="100"
+        strokeDasharray={`${percent ?? 0} 100`}
+      />
+    </svg>
+  );
+}
 
 export function ContextUsageIndicator({
   snapshot,
@@ -535,7 +563,7 @@ export function ContextUsageIndicator({
   return (
     <div
       className="session-context-indicator"
-      data-face={isRing(face) ? undefined : ''}
+      data-face={isContextRing(face) ? undefined : ''}
       {...popover.hostProps}
       data-active={context ? 'true' : 'false'}
       {...(tone ? { 'data-tone': tone } : {})}
@@ -549,26 +577,12 @@ export function ContextUsageIndicator({
         aria-describedby={context ? descriptionId : undefined}
         disabled={!context}
       >
-        {face && !isRing(face) ? (
-          <ContextFaceView
-            percent={context?.percent ?? null}
-            used={context?.used ?? null}
-            limit={context?.limit ?? 0}
-            face={face}
-          />
-        ) : (
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <circle className="context-usage-track" cx="10" cy="10" r="8" />
-            <circle
-              className="context-usage-value"
-              cx="10"
-              cy="10"
-              r="8"
-              pathLength="100"
-              strokeDasharray={`${context?.percent ?? 0} 100`}
-            />
-          </svg>
-        )}
+        <ContextGauge
+          face={face}
+          percent={context?.percent ?? null}
+          used={context?.used ?? null}
+          limit={context?.limit ?? 0}
+        />
       </button>
       {context && (
         <ContextUsagePopover

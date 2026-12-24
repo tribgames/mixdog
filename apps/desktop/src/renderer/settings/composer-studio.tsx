@@ -22,6 +22,7 @@ import {
   setComposerLayout,
   spareSeparator,
   subscribeComposerLayout,
+  type Zone,
 } from '../composer-layout';
 import { routeLabelParts } from '../composer-route-label';
 import { resolveContextDisplayUsage } from '../context-usage';
@@ -38,7 +39,6 @@ import {
   elementNote,
   isDrawn,
   isUsage,
-  PICKERS,
   PIECE,
   Piece,
   type StudioData,
@@ -48,7 +48,7 @@ import {
 import { StudioFaces } from './composer-studio-faces';
 import { StudioHiding } from './composer-studio-hiding';
 import { firstEnd, stepAcross, stepWithin } from './composer-studio-moves';
-import { StudioPreview, useStageSize, useZoneFits } from './composer-studio-preview';
+import { StudioPreview, useStageSize } from './composer-studio-preview';
 import { portaledMenuOpen } from './dialog-modality';
 import './composer-studio.css';
 
@@ -110,7 +110,10 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const board = useRef<HTMLDivElement>(null);
   const stand = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const dock = useRef<HTMLDivElement>(null);
+  const [hidden, setHidden] = useState<Partial<Record<Zone, readonly string[]>>>({});
+  const onHidden = useStableCallback((zone: Zone, ids: readonly string[]) =>
+    setHidden((now) => (now[zone]?.join() === ids.join() ? now : { ...now, [zone]: ids }))
+  );
   const { zoom, full } = useStageSize(stage);
   const mark = useGlide(board, zoom);
 
@@ -161,10 +164,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const shown = elements.held?.layout ?? ranks.held?.layout ?? layout;
   const held = elements.held?.id ?? null;
   const open = picked !== null && held === null && placeOf(layout, picked) !== null ? picked : null;
-  const keep = [held, open, ...(scene === 'new-task' ? PICKERS : [])].filter((id) => id !== null);
-  const fits = useZoneFits(dock, shown, zoom, keep, open);
-  const isShown = (id: string) =>
-    isDrawn(id, scene, data) && !Object.values(fits).some(({ hidden }) => hidden.includes(id));
+  const isShown = (id: string) => isDrawn(id, scene, data) && !Object.values(hidden).some((ids) => ids.includes(id));
   const close = () => {
     pick(null);
     if (open) setFocus({ on: focusOf(open) });
@@ -288,9 +288,8 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
         >
           <StudioPreview
             stage={stage}
-            dock={dock}
             layout={shown}
-            fits={fits}
+            onHidden={onHidden}
             data={data}
             scene={scene}
             onScene={(next) => {

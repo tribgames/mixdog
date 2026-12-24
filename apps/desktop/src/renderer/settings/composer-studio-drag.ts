@@ -42,14 +42,16 @@ interface Hold {
 
 /** What the hand carries: the chip itself, or what is lifted off the preview as the chip it would be. */
 function pieceOf(source: HTMLElement): HTMLElement {
-  const face = source.querySelector('.composer-studio-face');
-  if (!face) return source.cloneNode(true) as HTMLElement;
+  const drawn = source.querySelector('.composer-studio-drawn');
+  if (!drawn) return source.cloneNode(true) as HTMLElement;
   const [piece, pill, segment] = ['span', 'span', 'span'].map((tag) => document.createElement(tag));
   piece.className = PIECE.className;
   piece.dataset.mode = PIECE['data-mode'];
   pill.className = 'composer-island-pill';
-  segment.className = 'composer-island-seg';
-  segment.append(...(face.cloneNode(true) as HTMLElement).childNodes);
+  // An element brings its own control's box along; a separator has none.
+  if (source.dataset.separator) segment.className = 'composer-island-seg';
+  else segment.className = 'composer-studio-drawn';
+  segment.append(...(drawn.cloneNode(true) as HTMLElement).childNodes);
   pill.append(segment);
   piece.append(pill);
   return piece;
@@ -172,7 +174,7 @@ type Boxes = (id: string, around?: string) => DOMRect | null;
 /** The box of what is drawn in the preview, or of the closest `around` it; null for what is not drawn. */
 function drawnIn(root: HTMLElement): Boxes {
   const nodes = new Map<string, HTMLElement>();
-  for (const node of root.querySelectorAll<HTMLElement>('[data-studio-zone] [data-studio-id]'))
+  for (const node of root.querySelectorAll<HTMLElement>('[data-zone] [data-studio-id]'))
     nodes.set(node.dataset.studioId ?? '', node);
   return (id, around = '*') => {
     const node = nodes.get(id);
@@ -200,11 +202,11 @@ const OUT: Aim = { over: null, target: null };
 function aimAtIsland(root: HTMLElement, start: ComposerLayout, id: string, x: number, row: DOMRect): Aim {
   const boxOf = drawnIn(root);
   const placeBox = (place: Place) =>
-    root.querySelector(`[data-studio-place="${place}"]`)?.getBoundingClientRect() ?? new DOMRect();
+    root.querySelector(`[data-place="${place}"]`)?.getBoundingClientRect() ?? new DOMRect();
   const capsulesOf = (place: Place) => {
     const capsules = capsulesWithout(start, place, id);
     const boxes = capsules.map(
-      (capsule) => capsule.map((one) => boxOf(one, '.composer-island')).find((box) => box !== null) ?? null
+      (capsule) => capsule.map((one) => boxOf(one, '.composer-island-capsule')).find((box) => box !== null) ?? null
     );
     return { capsules, boxes };
   };
@@ -233,14 +235,16 @@ function aim(root: HTMLElement, start: ComposerLayout, id: string, x: number, y:
   const boxOf = (selector: string) => root.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
   const within = (box: DOMRect, above: number, below: number) =>
     x >= box.left && x <= box.right && y >= box.top - above && y <= box.bottom + below;
-  const island = boxOf('[data-studio-zone="island"]');
+  const island = boxOf('[data-zone="island"]');
   if (within(island, REACH.aboveIsland, REACH.edge)) return aimAtIsland(root, start, id, x, island);
   let zone: 'composer' | 'below' | null = null;
   if (within(boxOf('[data-studio-field]'), 0, 0)) zone = 'composer';
-  else if (within(boxOf('[data-studio-zone="below"]'), REACH.edge, REACH.underLine)) zone = 'below';
+  else if (within(boxOf('[data-zone="below"]'), REACH.edge, REACH.underLine)) zone = 'below';
   if (!zone) return OUT;
-  // The side of a row: the middle of what is free between its two places.
-  const free = boxOf(`[data-studio-place="${zone}-left"]`).right + boxOf(`[data-studio-place="${zone}-right"]`).left;
+  // The side of a row: the middle of what is free between its two places. One that shows nothing may have no box.
+  const row = boxOf(`[data-zone="${zone}"]`);
+  const [left, right] = ['left', 'right'].map((side) => boxOf(`[data-place="${zone}-${side}"]`));
+  const free = (left.width ? left.right : row.left) + (right.width ? right.left : row.right);
   const place: Place = `${zone}-${x < free / 2 ? 'left' : 'right'}`;
   const [capsule] = capsulesWithout(start, place, id);
   if (capsule) return { over: place, target: { place, capsule: 0, index: indexAt(capsule, x, drawnIn(root)) } };
@@ -383,7 +387,7 @@ export function useRankDrag({
 }
 
 type Shape = { items: Map<string, DOMRect>; capsules: Map<string, number>; field: number };
-const CAPSULES = '[data-studio-place] > .composer-island';
+const CAPSULES = '[data-place] > .composer-island-capsule';
 
 function shapeOf(root: HTMLElement): Shape {
   const items = new Map<string, DOMRect>();
@@ -400,7 +404,7 @@ function shapeOf(root: HTMLElement): Shape {
 /** A capsule is the same one while its place holds as many. */
 function capsuleName(node: HTMLElement): string {
   const all = [...(node.parentElement?.children ?? [])];
-  return `${node.parentElement?.dataset.studioPlace} ${all.indexOf(node)} of ${all.length}`;
+  return `${node.parentElement?.dataset.place} ${all.indexOf(node)} of ${all.length}`;
 }
 
 function play(root: HTMLElement, before: Shape, zoom: number) {

@@ -25,7 +25,7 @@ import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from '
 import { ZONES } from './composer-layout';
 import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
 import { useZoneFit } from './composer-zone-fit';
-import { CapsuleItems, ItemElsewhere, useComposerView } from './composer-zones';
+import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
@@ -202,16 +202,7 @@ const islandIds = ({ layout }: ComposerView) => ZONES.island.flatMap((place) => 
 /** The island at rest on a PC: the capsules of the user's layout. A single one in the middle is the island itself;
  *  otherwise each has a frame of its own, across the composer's width. */
 function IslandCapsules({ view: { layout }, nodes }: { view: ComposerView; nodes: OwnNodes }) {
-  return ZONES.island.map((place) => (
-    <div key={place} className="composer-place" data-place={place}>
-      {layout.places[place].map((capsule, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a capsule is told by its turn alone, and one that gains or loses an element keeps the others mounted
-        <div key={index} className="composer-island-capsule" data-capsule="">
-          <CapsuleItems capsule={capsule} place={place} nodeOf={(id) => nodes[id as OwnElement]} />
-        </div>
-      ))}
-    </div>
-  ));
+  return <ZonePlaces zone="island" layout={layout} nodeOf={(id) => nodes[id as OwnElement]} />;
 }
 
 /** The island's elements that the layout puts in another zone. */
