@@ -366,6 +366,87 @@ test('a reopened schedule shows its audio and video as chips and saves them agai
   assert.deepEqual(saves[0].attachments, [MEMO, CLIP]);
 });
 
+const HASH = 'ab'.repeat(32);
+const stored = (file, size, as = 'base64') => ({ ...file, size, data: { $blobRef: `sha256:${HASH}`, as } });
+const STORED_FILES = [
+  stored(CLIP, 19 * 1024 * 1024),
+  stored({ kind: 'image', name: 'chart.png', mimeType: 'image/png' }, 3),
+  stored({ kind: 'text', name: 'notes.txt', mimeType: 'text/plain' }, 7, 'text'),
+];
+
+/** The editor of a schedule whose files the PC answered by reference; `reads` are the files read from it. */
+async function mountStoredFiles(t, save = () => null) {
+  const calls = [];
+  const view = await mountSchedules(t, ({ capability, args }) => {
+    calls.push([capability, args]);
+    if (capability === 'getChannelSetup') {
+      return { value: { schedules: [mediaSchedule({ attachments: STORED_FILES })] } };
+    }
+    return { value: capability === 'saveSchedule' ? save(args[0]) : null };
+  });
+  const reads = [];
+  view.window.mixdogDesktop = {
+    readStoredFile: async (...args) => {
+      reads.push(args);
+      return args[1] === 7 ? Buffer.from('메모\n').toString('base64') : 'AAAA';
+    },
+  };
+  await act(async () => document.querySelector('.routines-open').click());
+  const cards = () => [...document.querySelectorAll('.schedules-editor-dialog .attachment-card')];
+  const argsOf = (name) => calls.filter(([capability]) => capability === name).map(([, args]) => args);
+  return { ...view, reads, cards, argsOf };
+}
+
+test('files the PC keeps are listed by reference and saved as they are, their bytes never read', async (t) => {
+  const { submit, reads, cards, argsOf } = await mountStoredFiles(t, (entry) => entry);
+  assert.deepEqual(argsOf('getChannelSetup')[0], [{ attachments: 'reference' }]);
+  assert.match(cards()[0].dataset.tooltip, /^clip\.mp4 · 19(\.0)? MB$/);
+  assert.match(cards()[1].textContent, /chart\.png/);
+  await act(async () => cards()[2].querySelector('.attachment-card-remove').click());
+  await act(async () => submit());
+  const [[entry, options]] = argsOf('saveSchedule');
+  assert.deepEqual(entry.attachments, STORED_FILES.slice(0, 2));
+  assert.deepEqual(options, { attachments: 'reference' });
+  assert.deepEqual(reads, []);
+});
+
+test('a file the PC keeps is read when it is opened, and only that one', async (t) => {
+  const { window, reads, cards } = await mountStoredFiles(t);
+  const { setImageLightboxOpener } = await import('./image-lightbox-host.ts');
+  const shown = [];
+  setImageLightboxOpener(async (item) => void shown.push(item));
+  await act(async () => cards()[1].querySelector('button[aria-label="Open image"]').click());
+  assert.deepEqual(reads, [[HASH, 3]]);
+  assert.deepEqual(shown, [{ src: 'data:image/png;base64,AAAA', name: 'chart.png' }]);
+
+  const opened = [];
+  window.mixdogDesktop.openAttachmentFile = async (...args) => void opened.push(args);
+  await act(async () => cards()[2].dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true })));
+  const open = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+    item.textContent.includes('Open with default app')
+  );
+  assert.equal(reads.length, 1, 'the menu alone reads nothing');
+  await act(async () => open.click());
+  assert.deepEqual(reads[1], [HASH, 7]);
+  const [[url, name]] = opened;
+  assert.equal(name, 'notes.txt');
+  assert.equal(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64').toString(), '메모\n');
+});
+
+test('a save naming a file the PC no longer has says which one to take out', async (t) => {
+  const { submit } = await mountStoredFiles(t, () => {
+    const data = { reason: 'blobNotFound', digest: `sha256:${HASH}` };
+    throw Object.assign(new Error('blobNotFound'), { detail: { kind: 'rpc', reason: data.reason, data } });
+  });
+  await act(async () => submit());
+  const notice = document.querySelector('.schedules-editor-dialog footer .error-notice');
+  assert.match(notice.textContent, /Couldn't save the schedule\./);
+  assert.equal(
+    notice.querySelector('.error-notice-recovery')?.textContent,
+    'clip.mp4 could not be read back. Remove it and attach it again.'
+  );
+});
+
 test("the editor says when the model a schedule's files go to takes none of them", async (t) => {
   const row = (model, takes) => ({
     provider: 'openai',

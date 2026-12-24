@@ -13,6 +13,7 @@ pub mod runtime;
 pub mod service;
 pub mod setup;
 pub mod status_snapshot;
+pub mod stored_files;
 pub mod tools;
 
 #[cfg(test)]
@@ -30,4 +31,5 @@ pub use ports::{
 pub use running::{RunningWork, WorkGuard};
 pub use runtime::ChannelRuntime;
 pub use service::ChannelService;
+pub use stored_files::StoredFiles;
 pub use tools::{ChannelLifecycle, ToolDispatch};

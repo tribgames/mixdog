@@ -6177,7 +6177,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         let directory = restore_directory.clone();
         Box::pin(async move { directory.stored_presence(&mixdog_core_api::ids::ThreadId::from(id.as_str())).await })
     }));
-    builder.register(Arc::new(mixdog_services::channels::ChannelService::new(channel_admin.clone(), channel_calls.clone())))?;
+    builder.register(Arc::new(mixdog_services::channels::ChannelService::new(
+        channel_admin.clone(),
+        channel_calls.clone(),
+        mixdog_services::channels::StoredFiles::new(blobs.clone(), &b.tokens),
+    )))?;
     // agent/*, lead, home: definitions with the connector and permission stores the tool gate holds, the Lead's appearance, and the bots' homes.
     // The home threads, one value for the home methods, the lifecycle of the definition calls and Mixy's status: the stored
     // sessions the retire pass reads, and the room ports a deleted agent leaves (`home_rooms`, above).

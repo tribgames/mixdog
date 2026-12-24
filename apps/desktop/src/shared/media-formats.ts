@@ -53,6 +53,11 @@ export function mediaFormat(mimeType: string): MediaFormat | undefined {
   return MEDIA_FORMATS.find((entry) => entry.mime === base || entry.aliases.includes(base));
 }
 
+/** The MIME type of every extension of the table. */
+export const MEDIA_MIME_BY_EXTENSION: Readonly<Record<string, string>> = Object.fromEntries(
+  MEDIA_FORMATS.flatMap(({ mime, extensions }) => extensions.map((extension) => [extension, mime]))
+);
+
 /** The format a file name's extension names. */
 export function mediaFormatOfName(name: string): MediaFormat | undefined {
   const extension = /\.([^./\\]+)$/.exec(String(name || '').trim())?.[1].toLowerCase();
@@ -80,10 +85,14 @@ function isoBoxes(bytes: Uint8Array, [at, end]: Span, type: string): Span[] {
   let start = at;
   while (start + 8 <= end) {
     let size = view.getUint32(start);
+    let header = 8;
     if (size === 0) size = end - start;
-    else if (size === 1 && start + 16 <= end) size = Number(view.getBigUint64(start + 8));
-    if (size < 8) break;
-    if (ascii(bytes, start + 4, 4) === type) found.push([start + 8, Math.min(end, start + size)]);
+    else if (size === 1 && start + 16 <= end) {
+      size = Number(view.getBigUint64(start + 8));
+      header = 16;
+    }
+    if (size < header) break;
+    if (ascii(bytes, start + 4, 4) === type) found.push([start + header, Math.min(end, start + size)]);
     start += size;
   }
   return found;

@@ -106,6 +106,40 @@ test('an attachment opened from a local path is read several ranges at a time an
   assert.ok(mostBytes <= REMOTE_RANGES_IN_FLIGHT_BYTES, `in flight ${mostBytes} B`);
 });
 
+test('a stored file is read several pages at a time and joined in order; one the PC lost is null', async () => {
+  const bytes = Buffer.from(Array.from({ length: 4 * 1024 * 1024 + 5 }, (_, index) => (index * 13) & 0xff));
+  let inFlight = 0;
+  let most = 0;
+  const pagesOf =
+    (raw) =>
+    async (method, { digest, offset, length }) => {
+      assert.deepEqual([method, digest], ['blob/read', `sha256:${REF}`]);
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, offset ? 1 : 20));
+      inFlight -= 1;
+      const page = bytes.subarray(offset, offset + length);
+      return { bytesB64: raw ? new Uint8Array(page) : page.toString('base64') };
+    };
+  for (const raw of [false, true]) {
+    const { host } = hostOf(pagesOf(raw));
+    let progress = 0;
+    host.transferProgress = () => {
+      progress += 1;
+    };
+    assert.equal(await adapter.calls.readStoredFile([REF, bytes.length], host), bytes.toString('base64'));
+    assert.ok(progress > 1, 'each page keeps the call alive');
+  }
+  assert.ok(most > 1, `pages overlap (${most} at most)`);
+
+  const answering = (error) => hostOf(() => Promise.reject(error)).host;
+  const gone = { detail: { kind: 'rpc', data: { reason: 'blobNotFound' } } };
+  assert.equal(await adapter.calls.readStoredFile([REF, 9], answering(gone)), null);
+  assert.equal(await adapter.calls.readStoredFile(['../x', 9], answering(gone)), null);
+  const lost = answering(new Error('connectionLost'));
+  await assert.rejects(adapter.calls.readStoredFile([REF, 9], lost), /connectionLost/);
+});
+
 test('raw pages from a binary-record session make the same thumbnail and the same local file', async () => {
   const stored = Buffer.concat([PNG, Buffer.alloc(300 * 1024, 2)]);
   const { host } = hostOf((method, params) =>

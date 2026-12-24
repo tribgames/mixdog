@@ -35,8 +35,8 @@ test('the IPC validator accepts every OOXML MIME type the composer produces', ()
 });
 
 test('every audio and video format is offered, attaches as its canonical type and passes the IPC validator', async () => {
-  for (const { mime, extensions } of MEDIA_FORMATS) {
-    assert.ok(ATTACHMENT_ACCEPT.split(',').includes(mime), mime);
+  for (const { mime, aliases, extensions } of MEDIA_FORMATS) {
+    for (const type of [mime, ...aliases]) assert.ok(ATTACHMENT_ACCEPT.split(',').includes(type), type);
     for (const extension of extensions) {
       assert.ok(ATTACHMENT_ACCEPT.split(',').includes(`.${extension}`), extension);
       const name = `clip.${extension.toUpperCase()}`;

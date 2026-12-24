@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { documentPreviewFormatForPath, editorFileOpener, filePreviewTypeForPath } from './file-preview.ts';
 import { localFileMimeTypeForPath, localFileOpener, localLinkKind } from './local-files.ts';
+import { MEDIA_FORMATS } from './media-formats.ts';
 
 test('Office documents and SVG preview in-app; formats with no in-app viewer stay external', () => {
   for (const extension of ['pptx', 'ppt', 'docx', 'doc', 'dotx', 'xlsx', 'xls', 'rtf', 'odt', 'ods', 'odp', 'svg']) {
@@ -46,6 +47,22 @@ test('native previews and editable files stay inside Mixdog', () => {
     'csv',
   ]) {
     assert.equal(editorFileOpener(`file.${extension}`), 'editor', extension);
+  }
+});
+
+test('sound and video follow the shared table: what the page plays in Mixdog, the rest in the OS app', () => {
+  const plays = ['wave', 'm4b', 'adts', 'weba'];
+  const external = ['mkv', 'avi', 'wmv', 'flv', 'mpeg', 'mpg', '3gp', 'aiff', 'spx'];
+  for (const { mime, kind, extensions } of MEDIA_FORMATS) {
+    for (const extension of extensions) {
+      const path = `clip.${extension}`;
+      assert.equal(localFileMimeTypeForPath(path), mime, path);
+      assert.equal(localFileOpener(path), 'os', path);
+      const preview = filePreviewTypeForPath(path);
+      if (preview) assert.deepEqual(preview, { kind, mime }, path);
+      if (plays.includes(extension)) assert.ok(preview, path);
+      if (external.includes(extension)) assert.equal(editorFileOpener(path), 'os', path);
+    }
   }
 });
 

@@ -51,6 +51,7 @@ import {
   MEMORY_RUNTIME_UNSUPPORTED_PATH,
 } from '../shared/memory-error-codes';
 import { REMOTE_DESKTOP_ONLY } from '../shared/remote-error-codes';
+import { CORE_TAKES_NO_REFERENCE_CODE } from '../shared/core-lanes/blob-ref-fields';
 import { RELAY_PAYLOAD_TOO_LARGE_CODE } from '../shared/remote-payload-limit';
 import { ROOM_MEMBER_SWITCHED_OFF } from '../shared/room-error-codes';
 import {
@@ -212,6 +213,11 @@ export function mediaRefusalText(code: unknown, words: string): string {
 export function localizeCodedError(error: unknown): string {
   if (error && typeof error === 'object' && (error as { code?: unknown }).code === RELAY_PAYLOAD_TOO_LARGE_CODE) {
     return t('This message or file is too large to send over the relay.');
+  }
+  if ((error as { code?: unknown } | null | undefined)?.code === CORE_TAKES_NO_REFERENCE_CODE) {
+    return t(
+      "The connected Mixdog is an older version that can't take a file this large. Update it, or use a smaller file."
+    );
   }
   const media = localizeMediaCatalogCode(error);
   if (media) return media;

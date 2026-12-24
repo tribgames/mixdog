@@ -66,7 +66,11 @@ function menuItemsOf(source: AttachmentMenuSource, actions: AttachmentMenuAction
 /** The editor-pane opener chat file links use (`MarkdownOpenFileContext`). */
 export type AttachmentOpenFile = (project: string, rel: string, line?: number, accessToken?: string) => void;
 
-export function desktopAttachmentActions(onOpenFile?: AttachmentOpenFile | null): AttachmentMenuActions {
+/** What opens a chip's file: an editor pane, or the OS app for a chip in a dialog, which covers the panes. */
+type AttachmentOpener = AttachmentOpenFile | 'os' | null;
+
+export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentMenuActions {
+  const onOpenFile = opener === 'os' ? null : opener;
   const api = window.mixdogDesktop;
   const remote = isRemoteHostRenderer();
   const openRow = (row: DesktopLocalPathEntry | undefined) => {
@@ -114,6 +118,7 @@ export function desktopAttachmentActions(onOpenFile?: AttachmentOpenFile | null)
     openLightbox: (url, name) => openImageLightbox({ src: url, name }),
     // The OS app is the host's: a paired device downloads instead.
     openFile: !remote && api?.openAttachmentFile ? (url, name) => api.openAttachmentFile!(url, name) : undefined,
+    opensOutside: opener === 'os',
     deviceSave: remote,
     saveAs:
       api?.saveFileAs &&
@@ -129,7 +134,7 @@ export function desktopAttachmentActions(onOpenFile?: AttachmentOpenFile | null)
 /** Clicking a chip: its preview opens inside the app (side panel, else the
  *  image lightbox); a type the app cannot show goes to the OS app on the
  *  desktop and to Download / Share on a paired device. */
-export function openAttachmentSource(source: AttachmentMenuSource, onOpenFile?: AttachmentOpenFile | null): void {
+export function openAttachmentSource(source: AttachmentMenuSource, onOpenFile?: AttachmentOpener): void {
   const items = attachmentMenuItems(source, desktopAttachmentActions(onOpenFile));
   const item =
     items.find((entry) => entry.id === 'open') ??
@@ -142,7 +147,7 @@ export function openAttachmentSource(source: AttachmentMenuSource, onOpenFile?: 
  *  chip and render `menuElement` once. The source is resolved again when the
  *  menu opens (stored data may be registered after the chip first paints); a
  *  chip with no available item at that moment leaves the event alone. */
-export function useAttachmentContextMenu(onOpenFile?: AttachmentOpenFile | null) {
+export function useAttachmentContextMenu(onOpenFile?: AttachmentOpener) {
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const close = useCallback(() => setMenu(null), []);
   /** `load`: the source holds stand-in bytes, and the bytes are read when an item is picked (the item then acts on what

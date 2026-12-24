@@ -134,6 +134,17 @@ export function roomTagTargets(tagged: readonly RoomMemberLabel[], members: read
   return [...new Set(tagged.flatMap((member) => (member.id === ROOM_EVERYONE ? active : [member.id])))];
 }
 
+/** The member ids a message goes to: the tagged, else those its `/ask` names, else the whole room; null outside a room. */
+export function roomRecipients(
+  tagged: readonly RoomMemberLabel[],
+  asked: readonly RoomMemberLabel[],
+  members: readonly RoomMemberLabel[] | null
+): string[] | null {
+  if (!members) return null;
+  if (tagged.length) return roomTagTargets(tagged, members);
+  return (asked.length ? asked : members).map((member) => member.id);
+}
+
 /** A message tagged for members goes out on the room's `/ask` path, in tag order. */
 export function contentAsking(content: DesktopPromptContent, agentIds: readonly string[]): DesktopPromptContent {
   if (typeof content === 'string') return draftAsking(content, agentIds);

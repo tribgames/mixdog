@@ -55,6 +55,7 @@ import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
 import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import {
+  AUTOMATION_FILES_BY_REFERENCE,
   captureSidebarReferencePublication,
   readSidebarReference,
   updateSidebarReference,
@@ -659,7 +660,7 @@ export function SchedulesPane({
     const catalogUnchanged = captureSidebarReferencePublication('channelSetup');
     const sameEditor = () => mounted.current?.api === api && currentEditorId.current === editor.id;
     setSubmittedEditorId(editor.id);
-    const result = await run('saveSchedule', [entry], {
+    const result = await run('saveSchedule', [entry, AUTOMATION_FILES_BY_REFERENCE], {
       showErrorInline: () => sameEditor() && mounted.current?.editorVisible === true,
       onSaved(value) {
         // An intervening publication may have observed a create and a delete

@@ -44,6 +44,15 @@ test('fileChipKind falls back to the extension', () => {
   assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'memo.M4A' }), 'media');
 });
 
+test('a sent file is what its stored record says before what its name does', () => {
+  const chip = { token: '[File #1: voice note]', tokenKind: 'File', name: 'voice note' };
+  const record = (kind, mimeType) => ({ kind, mimeType });
+  assert.equal(sentFileSource(chip, 'none', record('file', 'audio/mpeg')).kind, 'media');
+  assert.equal(sentFileSource(chip, 'none', record('file', 'application/pdf')).kind, 'pdf');
+  assert.equal(sentFileSource(chip, 'none', record('text', 'text/plain')).kind, 'text-file');
+  assert.equal(sentFileSource(chip, 'none').kind, 'text-file');
+});
+
 test('menu items per attachment kind', () => {
   const png = { kind: 'image', name: 'a.png', dataUrl: 'data:image/png;base64,AA' };
   // Previewable types open inside the app; none of them offers the OS app.
