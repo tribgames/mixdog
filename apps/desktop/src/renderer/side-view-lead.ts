@@ -1,5 +1,6 @@
-// A click on a view's icon leads to that view where it stands: its title takes the focus and shows a short wash.
+// An icon pressed leads to its view where it stands: the title shows a short wash and, for the keyboard, takes the focus.
 import { type RefObject, useEffect, useRef } from 'react';
+import { focusModality } from './focus-modality';
 import type { WorkbenchSideViewId } from './workbench-side-view-model';
 
 /** `leafId`: the pane, for a view each pane has its own of (Terminal, Files). */
@@ -8,7 +9,7 @@ type Lead = { id: WorkbenchSideViewId; leafId: string };
 let wanted: Lead | null = null;
 const listeners = new Set<() => void>();
 
-/** Asks `id`'s title to take the focus: now, or once the view it opens is drawn. The latest request wins. */
+/** Leads to `id`: now, or once the view it opens is drawn. The latest request wins. */
 export function leadToSideView(id: WorkbenchSideViewId, leafId = ''): void {
   wanted = { id, leafId };
   for (const listener of [...listeners]) listener();
@@ -27,7 +28,7 @@ export function useSideViewLead(
     if (!active || !element || wanted?.id !== id || wanted?.leafId !== leafId) return;
     wanted = null;
     // A view that took the focus itself (Search's field) keeps it.
-    if (!element.closest('.workbench-side-section')?.contains(document.activeElement))
+    if (focusModality() === 'keyboard' && !element.closest('.workbench-side-section')?.contains(document.activeElement))
       element.focus({ preventScroll: true });
     const row = element.closest<HTMLElement>('[data-side-view-title]');
     row?.animate?.([{ backgroundColor: 'var(--mx-hover)' }, { backgroundColor: 'transparent' }], {

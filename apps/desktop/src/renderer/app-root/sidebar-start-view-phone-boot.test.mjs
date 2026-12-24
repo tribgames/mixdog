@@ -122,8 +122,6 @@ async function launchPhone(hostPins, { hostAnswer = Promise.resolve() } = {}) {
       sideViewDescriptors: hub.sideViewDescriptors,
       activeSideViews: sideDocks.activeSideViews,
       selectWorkbenchSideView: hub.selectWorkbenchSideView,
-      moveWorkbenchSideGroup: hub.moveWorkbenchSideGroup,
-      moveWorkbenchSideView: hub.moveWorkbenchSideView,
       renderWorkbenchSideView: (_side, id) => React.createElement('div', { 'data-view': id }),
       sidebarDiff: null,
       closeSidebarDiff() {},

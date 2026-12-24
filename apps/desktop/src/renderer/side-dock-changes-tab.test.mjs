@@ -91,8 +91,6 @@ async function mountApp(initialLeaves, initialFocus) {
       dockBodyWarm: false,
       closePaneRightRegion: sideDocks.closePaneRightRegion,
       selectWorkbenchSideView: selectView,
-      moveWorkbenchSideGroup: () => {},
-      moveWorkbenchSideView: () => {},
       openFileTab: () => {},
       sideFileGuard: guard,
       renderFileProblems: () => null,

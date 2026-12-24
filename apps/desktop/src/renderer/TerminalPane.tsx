@@ -16,6 +16,7 @@ import { TerminalImeGuard } from './terminal-ime-guard';
 import { attachTerminalClipboardKeys } from './terminal-clipboard-keys';
 import { blinkTerminalCursor } from './terminal-cursor-blink';
 import { copyTextToClipboard } from './text-format';
+import { redrawCanvasForLift } from './drag-lift';
 import { TerminalWritePump } from './terminal-write-pump';
 import { trackReplay, viewPaintsAtOnce } from './terminal-replay-state';
 import { createTerminalConnectGate, type TerminalConnectMode } from './terminal-connect-gate';
@@ -365,8 +366,16 @@ function tryEnableWebglRenderer(view: TerminalView): void {
     });
     view.term.loadAddon(addon);
     view.webgl = addon;
-    view.webglContext =
-      view.term.element.querySelector<HTMLCanvasElement>('canvas:not(.xterm-link-layer)')?.getContext('webgl2') ?? null;
+    const canvas = view.term.element.querySelector<HTMLCanvasElement>('canvas:not(.xterm-link-layer)');
+    view.webglContext = canvas?.getContext('webgl2') ?? null;
+    if (canvas)
+      redrawCanvasForLift(canvas, (drawn) => {
+        const rendered = view.term.onRender(() => {
+          rendered.dispose();
+          drawn();
+        });
+        view.term.refresh(0, view.term.rows - 1);
+      });
     view.webglContextLoss = contextLossDisposable;
   } catch {
     contextLossDisposable?.dispose();

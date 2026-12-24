@@ -12,9 +12,9 @@ import { SessionTerminalParkingHost } from '../session-terminal-surfaces';
 import { SideFileEditorPortals } from '../side-file-editor-portals';
 import { SidePanelViews } from '../side-panel-views';
 import { isConversationView } from '../side-view-groups';
+import { useSideViewDrags } from '../side-view-drag';
 import { SideViewArrangementProvider } from '../side-view-title';
 import { useMobileRemoteSurface } from '../mobile-surface';
-import type { WorkbenchSideTitleDragProps } from '../workbench-side-view-layout';
 import { PanelBackdrop, SidebarBackdrop } from './app-backdrops';
 import { AppShellOverlays } from './AppShellOverlays';
 import { AppWorkspaceMain } from './AppWorkspaceMain';
@@ -41,9 +41,6 @@ export type AppShellLayoutProps = {
   views: ReturnType<typeof useAppWorkbenchViews>;
 };
 
-/** A view in the side panel is moved by its menu. */
-const INERT_TITLE_DRAG: WorkbenchSideTitleDragProps = { draggable: false, onDragStart() {}, onDragEnd() {} };
-
 /** What the views' titles and icons know and do about where they stand; null on the phone, which combines nothing. */
 function useArrangement(
   sideDocks: AppWorkspaceShell['sideDocks'],
@@ -51,11 +48,13 @@ function useArrangement(
 ) {
   const phone = useMobileRemoteSurface();
   const { layout } = sideDocks.workbenchSideLayout;
-  const { canMoveTo, moveTo, takeOut, resetPlaces } = sideDocks.sideViewPlaces;
-  return useMemo(
-    () => (phone ? null : { layout, descriptors, canMoveTo, moveTo, takeOut, reset: resetPlaces }),
-    [phone, layout, descriptors, canMoveTo, moveTo, takeOut, resetPlaces]
+  const { canMoveTo, moveTo, canPlace, place, takeOut, resetPlaces } = sideDocks.sideViewPlaces;
+  const arrangement = useMemo(
+    () => (phone ? null : { layout, descriptors, canMoveTo, moveTo, canPlace, place, takeOut, reset: resetPlaces }),
+    [phone, layout, descriptors, canMoveTo, moveTo, canPlace, place, takeOut, resetPlaces]
   );
+  useSideViewDrags(arrangement);
+  return arrangement;
 }
 
 /** The desktop shell markup: titlebar, sidebar drawer, main workspace, parking hosts and overlays. */
@@ -114,8 +113,6 @@ export function AppShellLayout({
   const {
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
     paneStripFor,
     activatePaneSurface,
     projectEditorHost,
@@ -154,8 +151,6 @@ export function AppShellLayout({
                 sideViewDescriptors={sideViewDescriptors}
                 activeSideViews={activeSideViews}
                 selectWorkbenchSideView={selectWorkbenchSideView}
-                moveWorkbenchSideGroup={moveWorkbenchSideGroup}
-                moveWorkbenchSideView={moveWorkbenchSideView}
                 renderWorkbenchSideView={renderWorkbenchSideView}
                 leftViewInputs={leftViewInputs}
                 sidebarDiff={sidebarDiff}
@@ -207,7 +202,7 @@ export function AppShellLayout({
             <SideFileEditorPortals kept={views.sideFileEditorKept} />
             <SidePanelViews
               ids={windowPanelViews}
-              render={(id, active) => renderWorkbenchSideView('panel', id, active, INERT_TITLE_DRAG)}
+              render={(id, active) => renderWorkbenchSideView('panel', id, active)}
             />
             {renderAppShellOverlays({ shell, nav, lifecycle, commands, tabWorkflow, hubs })}
             {projectEditorHost}

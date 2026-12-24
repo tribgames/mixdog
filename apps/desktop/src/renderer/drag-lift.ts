@@ -18,7 +18,7 @@ const MARKS: readonly (readonly [worn: string, box: '' | '::before' | '::after',
   ['.workbench-side-icon-bar > button[data-drop-position]', '', [...LINE, ...FRAME]],
   ['[data-session-drop="true"]:not([data-drop-position])', '::after', FRAME],
   ['.mx-drop-zone', '', FRAME],
-  ['.pane-drop-overlay[data-drop-slot]', '', FRAME],
+  ['.side-view-drop', '::before', LINE],
 ];
 const ANY_MARK = MARKS.map(([worn]) => worn).join(', ');
 
@@ -36,6 +36,14 @@ let current: DragLift | null = null;
 const LIVE = 'video, canvas, iframe, webview, object, embed, audio, img';
 const MOVING_IMAGE = /^data:image\/(gif|webp|apng)|\.(gif|webp|apng)([?#]|$)/i;
 
+/** Has a canvas drawn again and calls back at once after, while its pixels can be read. */
+type CanvasRedraw = (drawn: () => void) => void;
+const redraws = new WeakMap<HTMLCanvasElement, CanvasRedraw>();
+/** For a canvas that keeps no picture between its frames (WebGL): a card of it is filled by its next one. */
+export function redrawCanvasForLift(canvas: HTMLCanvasElement, redraw: CanvasRedraw): void {
+  redraws.set(canvas, redraw);
+}
+
 /** What `source` shows now, on a canvas in its place; a frame of another page stays blank. */
 function stillOf(source: Element, copy: Element): HTMLCanvasElement {
   const still = document.createElement('canvas');
@@ -47,7 +55,10 @@ function stillOf(source: Element, copy: Element): HTMLCanvasElement {
   else if (source instanceof window.HTMLCanvasElement) size = [source.width, source.height];
   if (size?.[0] && size[1]) {
     [still.width, still.height] = size;
-    still.getContext('2d')?.drawImage(source as CanvasImageSource, 0, 0);
+    const draw = () => still.getContext('2d')?.drawImage(source as CanvasImageSource, 0, 0);
+    const redraw = redraws.get(source as HTMLCanvasElement);
+    if (redraw) redraw(draw);
+    else draw();
   }
   return still;
 }
@@ -275,7 +286,7 @@ export function liftItem(
     );
     marked = new Set(worn.map(({ node }) => node));
     marks.replaceChildren(...worn.map(({ drawn }) => drawn));
-    // The pane mark glides to its next place: the copy goes along until both rest.
+    // The mark of a side view glides to its next place: the copy goes along until both rest.
     if (worn.some(({ node }) => node.getAnimations().length > 0)) onMarks();
   };
   const paint = () => {

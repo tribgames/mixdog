@@ -5,7 +5,7 @@ import { paneFilesShowing, type PaneSideDockFolder } from './pane-side-dock-mode
 import type { usePaneSideDocks } from './pane-side-dock-state';
 import { sessionRailRoom } from './session-rail-layout';
 import { setSessionPanelShown } from './side-panel-preferences';
-import { isConversationView, leadingSideView, type SideViewHost } from './side-view-groups';
+import { isConversationView, leadingSideView, type SideViewHost, type SideViewSpot } from './side-view-groups';
 import { leadToSideView } from './side-view-lead';
 import { requestTerminalFocus } from './terminal-command-request';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
@@ -131,12 +131,15 @@ export function useSideViewPlaces({
   );
 
   const shownGroup = () => layout.left.find((group) => activeLeft !== null && group.includes(activeLeft));
-  const leftEnd = () => shownGroup()?.at(-1) ?? null;
-  const canMoveTo = useStableEvent((id: WorkbenchSideViewId, host: SideViewHost): boolean =>
+  /** The end of the group the left shows, or of the side panel in front. */
+  const endOf = (host: SideViewHost): SideViewSpot =>
     host === 'left'
-      ? canAttach(id, 'left', leftEnd(), 'after')
-      : sessionRailRoom(focusedLeafId) !== 'none' && canAttach(id, 'panel', null, 'after')
-  );
+      ? { host, leafId: '', target: shownGroup()?.at(-1) ?? null, placement: 'after' }
+      : { host, leafId: focusedLeafId, target: null, placement: 'after' };
+  const fits = (id: WorkbenchSideViewId, { host, leafId, target, placement }: SideViewSpot) =>
+    (host === 'left' || sessionRailRoom(leafId) !== 'none') && canAttach(id, host, target, placement);
+  const canPlace = useStableEvent(fits);
+  const canMoveTo = useStableEvent((id: WorkbenchSideViewId, host: SideViewHost): boolean => fits(id, endOf(host)));
   /** The left keeps showing the group `id` leaves, or its first view when nothing is left of it. */
   const leaveLeft = (id: WorkbenchSideViewId) => {
     const rest = groupFor(id).filter((member) => member !== id);
@@ -154,22 +157,23 @@ export function useSideViewPlaces({
       if (showing) closePaneRightRegion(leafId);
     }
   };
-  const moveTo = useStableEvent((id: WorkbenchSideViewId, host: SideViewHost) => {
+  const put = (id: WorkbenchSideViewId, { host, leafId, target, placement }: SideViewSpot) => {
+    if (!attach(id, host, target, placement)) return;
     if (host === 'left') {
-      if (!attach(id, 'left', leftEnd(), 'after')) return;
       setActiveSideViews((current) => ({ ...current, left: id }));
       applySidebarOpen(true);
       leadToSideView(id);
       return;
     }
-    if (!attach(id, 'panel', null, 'after')) return;
     leaveLeft(id);
     if (isConversationView(id)) leaveDocks(id);
-    else if (sessionRailRoom(focusedLeafId) === 'covered') closePaneRightRegion(focusedLeafId);
+    else if (sessionRailRoom(leafId) === 'covered') closePaneRightRegion(leafId);
     setSessionPanelShown(true);
-    if (id === 'terminal') requestTerminalFocus(sessionOfLeaf(focusedLeafId));
-    else leadToSideView(id, isConversationView(id) ? focusedLeafId : '');
-  });
+    if (id === 'terminal') requestTerminalFocus(sessionOfLeaf(leafId));
+    else leadToSideView(id, isConversationView(id) ? leafId : '');
+  };
+  const place = useStableEvent(put);
+  const moveTo = useStableEvent((id: WorkbenchSideViewId, host: SideViewHost) => put(id, endOf(host)));
   const takeOut = useStableEvent((id: WorkbenchSideViewId) => {
     if (detach(id)) leaveLeft(id);
   });
@@ -183,6 +187,8 @@ export function useSideViewPlaces({
     revealedFolder,
     canMoveTo,
     moveTo,
+    canPlace,
+    place,
     takeOut,
     resetPlaces,
   };

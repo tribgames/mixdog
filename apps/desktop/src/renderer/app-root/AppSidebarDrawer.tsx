@@ -8,14 +8,10 @@ import { OPEN_AGENTS_VIEW_EVENT } from '../mixy-identity';
 import { useEdgeSwipeDrawers } from '../use-edge-swipe-drawers';
 import { isMobileDeviceSurface, useMobileRemoteSurface } from '../mobile-surface';
 import { RemotePcCard, remotePcSurface } from '../RemotePcSwitcher';
-import {
-  WorkbenchSidePanel,
-  type WorkbenchSide,
-  type WorkbenchSideTitleDragProps,
-  type WorkbenchSideViewId,
-} from '../workbench-side-view-layout';
+import { WorkbenchSidePanel, type WorkbenchSide, type WorkbenchSideViewId } from '../workbench-side-view-layout';
 import { SidebarDiffColumn } from '../sidebar-diff-column';
-import { leadingSideView, railSideViews, sideViewHost } from '../side-view-groups';
+import { useShownSidePanelViews } from '../side-panel-views';
+import { railSideViews, sideViewHost } from '../side-view-groups';
 import { SideViewScope } from '../side-view-title';
 import type { StarterGuide as StarterGuideComponent } from '../StarterGuide';
 import { starterGuideModule } from '../first-screen-deferred';
@@ -26,7 +22,6 @@ import { desktopFeatureEnabled } from '../desktop-feature-config';
 import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
-import type { useSideViewReordering } from '../app-shell-side-views';
 import type { useAppSettingsRouter } from './use-app-settings-router';
 import { useSettingsOpenRequest } from './use-settings-open-request';
 
@@ -53,14 +48,7 @@ interface AppSidebarDrawerProps {
   sideViewDescriptors: ReturnType<typeof createAppSideViewDescriptors>;
   activeSideViews: ReturnType<typeof useAppSideDocks>['activeSideViews'];
   selectWorkbenchSideView: (viewId: WorkbenchSideViewId) => void;
-  moveWorkbenchSideGroup: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideGroup'];
-  moveWorkbenchSideView: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideView'];
-  renderWorkbenchSideView: (
-    side: WorkbenchSide,
-    id: WorkbenchSideViewId,
-    active: boolean,
-    titleDragProps: WorkbenchSideTitleDragProps
-  ) => React.ReactNode;
+  renderWorkbenchSideView: (side: WorkbenchSide, id: WorkbenchSideViewId, active: boolean) => React.ReactNode;
 
   sidebarDiff: ReturnType<typeof useAppSideDocks>['sidebarDiff'];
   closeSidebarDiff: () => void;
@@ -116,8 +104,6 @@ export function AppSidebarDrawer({
   sideViewDescriptors,
   activeSideViews,
   selectWorkbenchSideView,
-  moveWorkbenchSideGroup,
-  moveWorkbenchSideView,
   renderWorkbenchSideView,
   sidebarDiff,
   closeSidebarDiff,
@@ -184,6 +170,11 @@ export function AppSidebarDrawer({
       }),
     [sideLayout, sideViewDescriptors]
   );
+  const shownInPanel = useShownSidePanelViews();
+  const activeNavigationIds = useMemo(
+    () => (sidebarOpen ? [...shownGroup, ...shownInPanel] : shownInPanel),
+    [sidebarOpen, shownGroup, shownInPanel]
+  );
   const usageHost = sideViewHost(sideLayout, 'usage');
   const showAttachedUsage = useStableEvent((): boolean => {
     if (usageHost === 'left') selectSideView('usage');
@@ -209,7 +200,7 @@ export function AppSidebarDrawer({
         onOpenProviders={openRailProviders}
         onOpenUsageStats={openUsageStats}
         navigationItems={navigationItems}
-        activeNavigationId={(sidebarOpen && (shownView === 'usage' ? leadingSideView(shownGroup) : shownView)) || null}
+        activeNavigationIds={activeNavigationIds}
         onSelectNavigation={selectSideView}
         onShowAttachedUsage={showAttachedUsage}
       />
@@ -220,11 +211,9 @@ export function AppSidebarDrawer({
         activeRoot={activeSideViews.left}
         descriptors={sideViewDescriptors}
         onSelect={selectSideView}
-        onMoveGroup={moveWorkbenchSideGroup}
-        onMoveView={moveWorkbenchSideView}
-        renderView={(id, active, titleDragProps) => (
+        renderView={(id, active) => (
           <SideViewScope id={id} active={active}>
-            {renderWorkbenchSideView('left', id, active, titleDragProps)}
+            {renderWorkbenchSideView('left', id, active)}
           </SideViewScope>
         )}
         hiddenKey={panelsKey}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { useSideViewSelection, useSideViewReordering } from './app-shell-side-views.ts';
+import { useSideViewSelection } from './app-shell-side-views.ts';
 
 test('useSideViewSelection routes right-side views to paneSideDocks.select and left-side views to sidebarOpen', async () => {
   const { dom, restore } = installTestDom(null, {
@@ -560,65 +560,5 @@ test('another view or a drawer dismissal drops a pending Search open', async () 
     } finally {
       await dropped.unmount();
     }
-  }
-});
-
-test('useSideViewReordering enforces right-side immovable invariant', async () => {
-  const { dom, restore } = installTestDom(null, {
-    html: '<!doctype html><div id="root"></div>',
-    jsdom: { url: 'about:blank' },
-  });
-
-  let moveGroupCalled = false;
-  let moveViewCalled = false;
-  const sideOf = (id) => (id === 'browser' ? 'right' : 'left');
-  const moveGroup = () => {
-    moveGroupCalled = true;
-  };
-  const moveView = () => {
-    moveViewCalled = true;
-  };
-  const setActiveSideViews = () => {};
-  const applySidebarOpen = () => {};
-
-  let reordering;
-  function TestHarness() {
-    reordering = useSideViewReordering(sideOf, moveGroup, moveView, setActiveSideViews, applySidebarOpen);
-    return null;
-  }
-
-  const root = createRoot(dom.window.document.getElementById('root'));
-  try {
-    await act(async () => {
-      root.render(React.createElement(TestHarness));
-    });
-
-    // 1. Moving a right-side group/view is prohibited and must NOT call moveGroup/moveView
-    await act(async () => {
-      reordering.moveWorkbenchSideGroup('browser', 'left', 'sessions', 'after');
-    });
-    assert.equal(moveGroupCalled, false, 'Moving right-side group must be blocked');
-
-    await act(async () => {
-      reordering.moveWorkbenchSideView('browser', 'left', 'sessions', 'after');
-    });
-    assert.equal(moveViewCalled, false, 'Moving right-side view must be blocked');
-
-    // 2. Moving to right side is also blocked
-    await act(async () => {
-      reordering.moveWorkbenchSideGroup('sessions', 'right', 'browser', 'after');
-    });
-    assert.equal(moveGroupCalled, false, 'Moving group to right side must be blocked');
-
-    // 3. Moving left-to-left is allowed
-    await act(async () => {
-      reordering.moveWorkbenchSideGroup('sessions', 'left', 'agents', 'after');
-    });
-    assert.equal(moveGroupCalled, true, 'Moving left group to left must be permitted');
-  } finally {
-    await act(async () => {
-      root.unmount();
-    });
-    restore();
   }
 });

@@ -40,8 +40,6 @@ test('dock check menus hide and restore icons, share panes, and survive remounts
         activeRoot: 'projects',
         orientation: 'vertical',
         onSelect: (id) => actions.push(id),
-        onMoveGroup() {},
-        onMoveView() {},
       }),
       menu
     );

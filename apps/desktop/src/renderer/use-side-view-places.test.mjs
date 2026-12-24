@@ -158,3 +158,21 @@ test('a folder link reveals in the attached Files tree, in the dock where the pa
   assert.equal(app.docks.paneSideDocks.entryFor('L1').surface, 'files');
   await end();
 });
+
+test('a view let go in a pane stands beside the one it was let go on, and nowhere in a panel with no room', async (t) => {
+  const { app, run, layout, left, end } = await launch(t);
+  const spot = (host, target, placement) => ({ host, leafId: host === 'panel' ? 'L1' : '', target, placement });
+  const { canPlace } = app.docks.sideViewPlaces;
+  await run(({ place }) => place('search', spot('panel', null, 'after')));
+  await run(({ place }) => place('terminal', spot('panel', 'search', 'before')));
+  assert.deepEqual(layout().panel, ['terminal', 'search']);
+  assert.equal(canPlace('agents', spot('panel', 'search', 'after')), false, 'two views stand there already');
+  assert.equal(canPlace('terminal', spot('panel', 'search', 'before')), false, 'it stands there');
+  assert.equal(canPlace('terminal', spot('panel', 'search', 'after')), true);
+  app.room = 'none';
+  assert.equal(canPlace('terminal', spot('panel', 'search', 'after')), false);
+  await run(({ place }) => place('search', spot('left', 'sessions', 'before')));
+  assert.deepEqual(layout().left[0], ['search', 'sessions']);
+  assert.equal(left(), 'search');
+  await end();
+});

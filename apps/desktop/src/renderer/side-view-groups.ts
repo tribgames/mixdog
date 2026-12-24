@@ -4,8 +4,18 @@ import type { WorkbenchSideViewGroup, WorkbenchSideViewId, WorkbenchSideViewLayo
 /** Where views stand under one another: the left sidebar, or the side panel at the right of a conversation. */
 export type SideViewHost = 'left' | 'panel';
 
+/** Beside which view a moved one stands (null: the side panel's end), and in which pane's side panel ('' on the left). */
+export interface SideViewSpot {
+  host: SideViewHost;
+  leafId: string;
+  target: WorkbenchSideViewId | null;
+  placement: 'before' | 'after';
+}
+
 /** The most parts one side shows. The side panel's session sections count as one. */
 export const SIDE_VIEW_PARTS = 3;
+/** The session sections among the side panel's parts. */
+export const SESSION_PART = 'session';
 const PANEL_VIEWS = SIDE_VIEW_PARTS - 1;
 
 /** The left rail carries Project-wide destinations, including Source Control.

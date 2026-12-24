@@ -1,13 +1,42 @@
-// The heights of a column of parts that stand under one another, and the gaps between them that change those.
+// The heights of a column of parts that stand under one another, and the sashes between them that change those.
 import { type KeyboardEvent, type PointerEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import { t } from './i18n';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { useResizeGesture } from './resize-gesture';
-import { normalizeSideSplitSizes, resizeSideSplitSizes } from './workbench-side-view-layout';
 import './side-view-parts.css';
 
-/** One arrow press on a gap, as on the panels' width edges. */
+/** One arrow press on a sash, as on the panels' width edges. */
 const HEIGHT_STEP = 16;
+
+export function normalizeSideSplitSizes(value: unknown, count: number): number[] {
+  if (count <= 0) return [];
+  const equal = Array.from({ length: count }, () => 100 / count);
+  if (!Array.isArray(value) || value.length !== count) return equal;
+  const sizes = value.map(Number);
+  if (sizes.some((size) => !Number.isFinite(size) || size <= 0)) return equal;
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  if (total <= 0) return equal;
+  return sizes.map((size) => (size / total) * 100);
+}
+
+export function resizeSideSplitSizes(
+  sizes: readonly number[],
+  index: number,
+  deltaPx: number,
+  totalPx: number,
+  minPx = 96
+): number[] {
+  if (index < 0 || index >= sizes.length - 1 || totalPx <= 0) return [...sizes];
+  const next = normalizeSideSplitSizes(sizes, sizes.length);
+  const firstPx = (next[index] / 100) * totalPx;
+  const secondPx = (next[index + 1] / 100) * totalPx;
+  const pairPx = firstPx + secondPx;
+  const appliedMin = Math.min(minPx, pairPx / 2);
+  const resizedFirst = Math.max(appliedMin, Math.min(pairPx - appliedMin, firstPx + deltaPx));
+  next[index] = (resizedFirst / totalPx) * 100;
+  next[index + 1] = ((pairPx - resizedFirst) / totalPx) * 100;
+  return next;
+}
 
 function readSizes(key: string, count: number): number[] {
   try {
@@ -18,17 +47,24 @@ function readSizes(key: string, count: number): number[] {
 }
 
 /** The parts of `column`, its direct children marked `data-side-part`, in order. */
-function partsOf(column: HTMLElement | null): HTMLElement[] {
+export function partsOf(column: HTMLElement | null): HTMLElement[] {
   return column ? [...column.querySelectorAll<HTMLElement>(':scope > [data-side-part]')] : [];
 }
 
 const heightOf = (parts: readonly HTMLElement[]) => parts.reduce((sum, part) => sum + part.offsetHeight, 0);
 
-/** The share of the column each part of `group` has, remembered per group, and what its gaps do. */
-export function useSideViewSplit(column: RefObject<HTMLElement | null>, side: string, group: readonly string[]) {
+/** The share of the column each part of `group` has, remembered per group, and what its sashes do. */
+export function useSideViewSplit(
+  column: RefObject<HTMLElement | null>,
+  side: string,
+  group: readonly string[],
+  shown: boolean
+) {
   const key = `mixdog.desktop.side-view-split.${side}.${group.join('+')}.v1`;
   const [sizesByKey, setSizesByKey] = useState<Record<string, number[]>>({});
   const sizes = sizesByKey[key] ?? readSizes(key, group.length);
+  const rendered = useRef(sizes);
+  rendered.current = sizes;
   const drag = useRef<{ index: number; y: number; total: number; from: number[]; sizes: number[] } | null>(null);
   const frame = useRef({});
   const show = (next: readonly number[]) =>
@@ -48,13 +84,13 @@ export function useSideViewSplit(column: RefObject<HTMLElement | null>, side: st
     const current = drag.current;
     drag.current = null;
     if (!current || current.sizes === current.from) return;
-    show(keep ? current.sizes : current.from);
+    show(keep ? current.sizes : rendered.current);
     if (keep) commit(current.sizes);
   });
   const { cancel } = gesture;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the parts a drag was sizing are no longer the ones shown
-  useLayoutEffect(cancel, [cancel, key]);
-  const gapProps = (index: number) => ({
+  useLayoutEffect(cancel, [cancel, key, shown]);
+  const sashProps = (index: number) => ({
     'aria-valuenow': Math.round((sizes[index] / (sizes[index] + sizes[index + 1])) * 100),
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       const total = heightOf(partsOf(column.current));
@@ -84,17 +120,17 @@ export function useSideViewSplit(column: RefObject<HTMLElement | null>, side: st
     },
     ...gesture.handlers,
   });
-  return { sizes, gapProps };
+  return { sizes, sashProps };
 }
 
-export type SideViewGapProps = ReturnType<ReturnType<typeof useSideViewSplit>['gapProps']>;
+export type SideViewSashProps = ReturnType<ReturnType<typeof useSideViewSplit>['sashProps']>;
 
-/** The gap between two parts: dragged, or moved by the arrow keys, it gives one's height to the other. */
-export function SideViewGap({ 'aria-valuenow': share, ...props }: SideViewGapProps) {
+/** The line between two parts: dragged, or moved by the arrow keys, it gives one's height to the other. */
+export function SideViewSash({ 'aria-valuenow': share, ...props }: SideViewSashProps) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a focusable, draggable resize handle, not a thematic break; <hr> brings its own border and margins.
     <div
-      className="side-view-gap"
+      className="side-view-sash"
       role="separator"
       tabIndex={0}
       aria-orientation="horizontal"

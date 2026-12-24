@@ -7,7 +7,7 @@ import { loadSidebarPanelModule, type SidebarPanelKey } from '../app-shell-compo
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from '../sidebar-view-layout';
 import { useSessionPanelShown } from '../pane-side-dock-hooks';
 import { isConversationTabSelection, useAppMobileBack, useAppMobileInitialClose } from '../app-shell-mobile-back';
-import { useSideViewPrefetch, useSideViewSelection, useSideViewReordering } from '../app-shell-side-views';
+import { useSideViewPrefetch, useSideViewSelection } from '../app-shell-side-views';
 import { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import { navigationKey } from '../text-format';
 import { useStableEvent } from '../use-stable-event';
@@ -359,14 +359,6 @@ export function useAppSidebarHub({
     return () => window.removeEventListener(SHOW_IMPORTED_CHATS_EVENT, show);
   }, [activeSideViews.left, selectWorkbenchSideView, setSettingsOpen, sidebarOpen, workbenchSideLayout.sideOf]);
 
-  const { moveWorkbenchSideGroup, moveWorkbenchSideView } = useSideViewReordering(
-    workbenchSideLayout.sideOf,
-    workbenchSideLayout.moveGroup,
-    workbenchSideLayout.moveView,
-    setActiveSideViews,
-    applySidebarOpen
-  );
-
   useLayoutEffect(() => {
     if (workbenchSideLayout.layout.left.length === 0 && sidebarOpen) {
       applySidebarOpen(false);
@@ -409,7 +401,5 @@ export function useAppSidebarHub({
     revealedProject,
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   };
 }

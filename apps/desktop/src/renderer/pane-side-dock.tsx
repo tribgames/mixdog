@@ -69,11 +69,9 @@ import { EntryOnScreenContext } from './use-session-entry-trace';
 import { useMobileRemoteSurface } from './mobile-surface';
 import {
   WorkbenchSidePanel,
-  type WorkbenchSideTitleDragProps,
   type WorkbenchSideViewDescriptor,
   type WorkbenchSideViewGroup,
   type WorkbenchSideViewId,
-  type WorkbenchSideViewPlacement,
 } from './workbench-side-view-layout';
 import { t } from './i18n';
 import { syncComposerCardLayouts } from './composer-card-layout';
@@ -347,18 +345,6 @@ type PaneSideDockProps = {
   /** The project Files tree a transcript folder link revealed; draws its own
    *  DockHeaderRow in its slot. */
   renderFilesSurface?(folder: PaneSideDockFolder, active: boolean, side: { onClose: () => void }): ReactNode;
-  onMoveGroup(
-    sourceRoot: WorkbenchSideViewId,
-    targetSide: 'left' | 'right',
-    targetRoot: WorkbenchSideViewId | null,
-    placement: WorkbenchSideViewPlacement
-  ): void;
-  onMoveView(
-    sourceId: WorkbenchSideViewId,
-    targetSide: 'left' | 'right',
-    targetRoot: WorkbenchSideViewId | null,
-    placement: WorkbenchSideViewPlacement
-  ): void;
   onFocusPane(): void;
   /** A side file tab holds unsaved edits (`fileKey`: sideFileKey). */
   isFileDirty?(fileKey: string): boolean;
@@ -378,7 +364,7 @@ type PaneSideDockProps = {
   /** The Problems body scoped to the side file; shown in a split under the
    *  editor, never in the main pane's bottom panel. */
   renderFileProblems?(file: PaneSideDockFile): ReactNode;
-  renderView(id: WorkbenchSideViewId, active: boolean, titleDragProps: WorkbenchSideTitleDragProps): ReactNode;
+  renderView(id: WorkbenchSideViewId, active: boolean): ReactNode;
 };
 
 /** Which child of an open unit is showing; every flag is false while folded. */
@@ -596,10 +582,7 @@ function CoverableView({ covered, children }: { covered: boolean; children: Reac
 /** The [diff | panel] row under the header: the paired diff column and the
  *  embedded right-side panel that hosts the views and the stacked surfaces. */
 function renderPaneDockMain(
-  props: Pick<
-    PaneSideDockProps,
-    'entry' | 'groups' | 'descriptors' | 'onSelect' | 'onMoveGroup' | 'onMoveView' | 'renderView'
-  >,
+  props: Pick<PaneSideDockProps, 'entry' | 'groups' | 'descriptors' | 'onSelect' | 'renderView'>,
   {
     openNow,
     closing,
@@ -624,7 +607,7 @@ function renderPaneDockMain(
     widthResizable: boolean;
   }
 ) {
-  const { entry, groups, descriptors, onSelect, onMoveGroup, onMoveView, renderView } = props;
+  const { entry, groups, descriptors, onSelect, renderView } = props;
   return (
     <div className="pane-side-dock-main">
       {diffColumn}
@@ -640,8 +623,6 @@ function renderPaneDockMain(
         surfacesActive={surfacesActive}
         descriptors={descriptors}
         onSelect={onSelect}
-        onMoveGroup={onMoveGroup}
-        onMoveView={onMoveView}
         widthOverride={asideWidth}
         onWidthDrag={panelWidthDrag}
         widthRange={widthRange}
@@ -649,9 +630,9 @@ function renderPaneDockMain(
         // A sub-agent's conversation under a surface is not shown, so it runs nothing until uncovered; Visualize stays
         // open under it, and its pages count as unseen; the other views keep what they show (a Changes list's turn
         // behind its stacked diff).
-        renderView={(id, active, titleDragProps) => {
+        renderView={(id, active) => {
           if (!dockBodyMounted) return null;
-          const view = renderView(id, id === 'agent-session' ? active && !surfacesActive : active, titleDragProps);
+          const view = renderView(id, id === 'agent-session' ? active && !surfacesActive : active);
           return id === 'visualize' ? <CoverableView covered={surfacesActive}>{view}</CoverableView> : view;
         }}
         hiddenKey={dockBodyMounted ? 'body' : ''}

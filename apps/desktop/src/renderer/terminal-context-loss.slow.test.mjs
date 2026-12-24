@@ -15,6 +15,8 @@ async function openPane(t) {
     stdin: {
       contents: `
         import { createRoot } from 'react-dom/client';
+        import { liftItem } from './drag-lift.ts';
+        window.liftItem = liftItem;
         const listeners = new Set();
         window.mixdogDesktop = {
           termEnsure: async (id) => ({ id, replay: '' }),
@@ -103,4 +105,29 @@ test('closing many terminals leaves an open one its WebGL context', async (t) =>
     return open.isContextLost();
   });
   assert.equal(lost, false);
+});
+
+// A WebGL canvas keeps no picture between its frames: the card of a terminal was an empty box.
+test('the card of a held terminal shows what its screen shows', async (t) => {
+  const { page } = await openPane(t);
+  await page.evaluate(() => window.emit('printed line\r\n'));
+  await page.waitForFunction(() => document.querySelector('.xterm-screen canvas'));
+  const inked = await page.evaluate(async () => {
+    const frames = async (count) => {
+      for (let index = 0; index < count; index += 1) await new Promise(requestAnimationFrame);
+    };
+    await frames(10);
+    const held = window.liftItem(document.querySelector('#root > *'), { clientX: 5, clientY: 5 });
+    await frames(1);
+    const columns = [...document.querySelectorAll('.drag-lift-card canvas:not(.xterm-link-layer)')].map((canvas) => {
+      const { data, width } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      const bright = new Set();
+      for (let at = 0; at < data.length; at += 4) if (data[at] > 120) bright.add((at / 4) % width);
+      return bright.size;
+    });
+    held.end();
+    return columns;
+  });
+  assert.equal(inked.length, 1);
+  assert.ok(inked[0] > 30, `${inked[0]} columns of the canvas have ink`);
 });

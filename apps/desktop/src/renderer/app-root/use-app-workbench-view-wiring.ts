@@ -117,8 +117,6 @@ export function useAppWorkbenchViewWiring(
     renderSidebarPanel,
     quickAccessProjectPath,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   } = hubs;
 
   const entryTabSync = {
@@ -193,8 +191,6 @@ export function useAppWorkbenchViewWiring(
     sideViewPlaces,
     closePaneRightRegion,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
     openFileTab,
     sideFileGuard,
     handleFileDirty,

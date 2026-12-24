@@ -177,8 +177,6 @@ test('the desktop idle mount reaches a rail page already retained hidden', async
     ]),
     activeSideViews: { left: 'sessions', right: null },
     selectWorkbenchSideView() {},
-    moveWorkbenchSideGroup() {},
-    moveWorkbenchSideView() {},
     renderWorkbenchSideView: (_side, id, active) => {
       if (id === 'schedules' && !active) hiddenRenders.push(mounted.has('schedules'));
       return React.createElement('div', { className: `side-view-${id}` });

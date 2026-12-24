@@ -133,8 +133,6 @@ export function useAppWorkbenchHubs(
     revealedProject,
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   } = useSidebarHubWiring(shell, nav, lifecycle, commands, context, tabWorkflow, quickAccessProjectPath);
 
   return {
@@ -158,8 +156,6 @@ export function useAppWorkbenchHubs(
     revealedProject,
     sideViewDescriptors,
     selectWorkbenchSideView,
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
   };
 }
 

@@ -115,7 +115,7 @@ async function openRail(t, rows) {
         createRoot(document.getElementById("root")).render(
           <div style={{ display: "flex", height: "2000px" }}>
             <ActivityRail settingsOpen={false} onOpenSettings={() => {}} usageApi={api}
-              navigationItems={[]} activeNavigationId={null} onSelectNavigation={() => {}} />
+              navigationItems={[]} activeNavigationIds={[]} onSelectNavigation={() => {}} />
           </div>
         );
       `,

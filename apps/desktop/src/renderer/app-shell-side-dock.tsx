@@ -49,11 +49,7 @@ import { sessionDiffStripHasTabs } from './use-session-diff-tabs';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 import type { useAppSideDocks } from './use-app-side-docks';
 import type { usePaneWorkspace } from './pane-workspace-state';
-import type {
-  WorkbenchSideTitleDragProps,
-  WorkbenchSideViewDescriptor,
-  WorkbenchSideViewId,
-} from './workbench-side-view-layout';
+import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 
 /** An absolute `path:line:column` Ctrl+clicked in a session terminal: the file
  *  opens in this pane's side editor at that spot. */
@@ -88,8 +84,6 @@ interface PaneDockContext {
   dockBodyWarm: boolean;
   closePaneRightRegion: (leafId: string) => void;
   selectWorkbenchSideView: (id: WorkbenchSideViewId, paneLeafId?: string) => void;
-  moveWorkbenchSideGroup: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['moveGroup'];
-  moveWorkbenchSideView: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['moveView'];
   openFileTab: (project: string, rel: string, line?: number, accessToken?: string) => void;
   sideFileGuard: ReturnType<typeof createSideFileGuard>;
   renameProjectEntry?: (projectPath: string, relPath: string, newName: string) => Promise<void>;
@@ -103,7 +97,6 @@ interface PaneDockContext {
   renderRightView: (
     id: WorkbenchSideViewId,
     active: boolean,
-    titleDragProps: WorkbenchSideTitleDragProps,
     pane: { leafId: string; projectPath: string; sessionId: string; prewarm: boolean }
   ) => React.ReactNode;
 }
@@ -317,20 +310,13 @@ export function renderPaneSideDockView(
             );
           }}
           renderTerminalSurface={terminalInPanel ? undefined : renderTerminal}
-          onMoveGroup={context.moveWorkbenchSideGroup}
-          onMoveView={context.moveWorkbenchSideView}
-          renderView={(id, viewActive, titleDragProps) =>
-            context.renderRightView(
-              id,
-              isSessionSidePanelView(id) ? viewActive && entry.surface === '' : viewActive,
-              titleDragProps,
-              {
-                leafId: leaf.id,
-                projectPath,
-                sessionId,
-                prewarm,
-              }
-            )
+          renderView={(id, viewActive) =>
+            context.renderRightView(id, isSessionSidePanelView(id) ? viewActive && entry.surface === '' : viewActive, {
+              leafId: leaf.id,
+              projectPath,
+              sessionId,
+              prewarm,
+            })
           }
         />
       )}

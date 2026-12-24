@@ -21,7 +21,14 @@ import {
   ScmContextMenu,
   type ScmContextMenuItem,
 } from './ScmContextMenu';
-import { isConversationView, isSideViewAttached, type SideViewHost, sideViewHost } from './side-view-groups';
+import { holdSideView } from './side-view-drag';
+import {
+  isConversationView,
+  isSideViewAttached,
+  type SideViewHost,
+  type SideViewSpot,
+  sideViewHost,
+} from './side-view-groups';
 import { useSideViewLead } from './side-view-lead';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 import type { WorkbenchSideViewLayout } from './workbench-side-view-model';
@@ -34,6 +41,8 @@ export interface SideViewArrangement {
   canMoveTo(id: WorkbenchSideViewId, host: SideViewHost): boolean;
   /** To the end of that side: the side panel, or the group the left shows. */
   moveTo(id: WorkbenchSideViewId, host: SideViewHost): void;
+  canPlace(id: WorkbenchSideViewId, spot: SideViewSpot): boolean;
+  place(id: WorkbenchSideViewId, spot: SideViewSpot): void;
   takeOut(id: WorkbenchSideViewId): void;
   reset(): void;
 }
@@ -77,6 +86,10 @@ export function useSideViewMenu(id: WorkbenchSideViewId | null) {
   const label = arrangement.descriptors.get(id)?.label ?? '';
   return {
     menuProps: {
+      // Closed, the menu hands the focus back: to what held it before the press (macOS: with Ctrl), not to the title or icon.
+      onMouseDown: (event: MouseEvent<HTMLElement>) => {
+        if (event.button === 2 || event.ctrlKey) event.preventDefault();
+      },
       onContextMenu: (event: MouseEvent<HTMLElement>) => {
         if (event.defaultPrevented) return;
         event.preventDefault();
@@ -150,7 +163,20 @@ export function SideViewHeader({ children, ...header }: ComponentPropsWithoutRef
   };
   return (
     <>
-      <header {...header} {...menuProps} data-side-view-title={id} data-menu-open={open || undefined}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the name in it is the button; the row around it is what the pointer picks the view up by. */}
+      <header
+        {...header}
+        {...menuProps}
+        data-side-view-title={id}
+        data-menu-open={open || undefined}
+        data-drag-handle=""
+        draggable
+        onDragStart={(event) => {
+          // The terminal draws beside its part, not in it.
+          const view = event.currentTarget.closest<HTMLElement>('[data-side-part], .session-terminal-tabs');
+          holdSideView(event.nativeEvent, { id, by: 'title', picture: view ?? event.currentTarget });
+        }}
+      >
         <TitleContext.Provider value={parts}>{children}</TitleContext.Provider>
         {isSideViewAttached(layout, id) && (
           <button
@@ -170,12 +196,25 @@ export function SideViewHeader({ children, ...header }: ComponentPropsWithoutRef
 }
 
 /** The view's name in its SideViewHeader. */
-export function SideViewTitle({ as: Tag = 'span', ...props }: HTMLAttributes<HTMLElement> & { as?: 'span' | 'b' }) {
+export function SideViewTitle({
+  as: Tag = 'span',
+  className = '',
+  children,
+  ...props
+}: HTMLAttributes<HTMLElement> & { as?: 'span' | 'b' }) {
   const { icon, label } = useContext(TitleContext);
+  if (!label)
+    return (
+      <Tag {...props} className={className || undefined}>
+        {children}
+      </Tag>
+    );
   return (
     <>
       {icon}
-      <Tag {...props} {...label} />
+      <Tag {...props} className={`${className} side-view-name`}>
+        <span {...label}>{children}</span>
+      </Tag>
     </>
   );
 }

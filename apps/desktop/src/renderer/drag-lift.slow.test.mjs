@@ -25,6 +25,8 @@ const HARNESS = `
   import { AgentGroupList } from "./island-agent-list";
   import { SessionSidebar } from "./session-sidebar";
   import { SidebarUsage } from "./SidebarUsage";
+  import { useSideViewDrags } from "./side-view-drag";
+  import { SideViewArrangementProvider, SideViewHeader, SideViewScope, SideViewTitle } from "./side-view-title";
   import { publishUsageDashboard } from "./usage-dashboard-store";
   import { WorkbenchSidePanel } from "./workbench-side-view-layout";
 
@@ -73,10 +75,16 @@ const HARNESS = `
   };
 
   const views = ["projects", "agents", "sessions"];
-  const Panel = () => <div style={{ display: "flex", height: 600 }}>
-    <WorkbenchSidePanel side="left" open embedded groups={[views]} activeRoot="projects" onSelect={noop} onMoveGroup={noop} onMoveView={noop}
-      descriptors={new Map(views.map((id) => [id, { id, label: id, icon: () => null }]))}
-      renderView={(id, _active, titleDragProps) => <header {...titleDragProps} data-title={id}>{id}</header>} /></div>;
+  const descriptors = new Map(views.map((id) => [id, { id, label: id, icon: () => null }]));
+  const layout = { left: [views], right: [] };
+  const arrangement = { layout, descriptors, canPlace: (id, { target }) => id !== target, place: noop };
+  const Panel = () => {
+    useSideViewDrags(arrangement);
+    return <SideViewArrangementProvider value={arrangement}><div style={{ display: "flex", height: 600 }}>
+    <WorkbenchSidePanel side="left" open embedded groups={[views]} activeRoot="projects" onSelect={noop}
+      descriptors={descriptors}
+      renderView={(id, active) => <SideViewScope id={id} active={active}><SideViewHeader><SideViewTitle>{id}</SideViewTitle></SideViewHeader></SideViewScope>} /></div></SideViewArrangementProvider>;
+  };
   const Page = { sidebar: Sidebar, rows: Rows, panel: Panel }[location.hash.slice(1)];
   createRoot(document.getElementById("root")).render(<Page />);
 `;
@@ -267,26 +275,45 @@ test('a row that shares its columns with its list looks on the card as it did th
   ]);
 });
 
-// The copy was drawn as the overlay set off for its next place, and stayed behind there.
-test('the mark over the card rests where the pane overlay rests', async (t) => {
-  const page = await open(t, 'panel', '[data-title="sessions"]');
-  await page.evaluate(() => window.fire('dragstart', document.querySelector('[data-title="sessions"]'), 60, 420));
+test('a press on the name of a view takes no focus; the Tab key reaches it', async (t) => {
+  const page = await open(t, 'panel', '[data-side-view-title="sessions"]');
+  const name = '[data-side-view-title="projects"] [role="button"]';
+  const [x, y] = await page.$eval(name, (node) => {
+    const [left, top, width, height] = window.rect(node);
+    return [left + width / 2, top + height / 2];
+  });
+  await page.mouse.click(x, y);
+  const focused = () =>
+    page.evaluate(() => document.activeElement.closest('[data-side-view-title]')?.dataset.sideViewTitle);
+  assert.equal(await focused(), undefined);
+  await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'projects');
+});
+
+// The copy was drawn as the mark set off for its next place, and stayed behind there.
+test('the line over the card rests where a side view cuts the part it goes to in two', async (t) => {
+  const page = await open(t, 'panel', '[data-side-view-title="sessions"]');
+  await page.evaluate(() =>
+    window.fire('dragstart', document.querySelector('[data-side-view-title="sessions"]'), 60, 420)
+  );
   await page.waitForSelector('.workbench-side-section[data-reordering]');
-  for (const [slot, y] of [
-    ['0', 30],
-    ['1', 260],
-    ['0', 20],
+  for (const [part, edge, y] of [
+    ['projects', 'bottom', 30],
+    ['agents', 'bottom', 230],
+    ['agents', 'top', 340],
+    ['projects', 'bottom', 20],
   ]) {
     await page.evaluate((at) => {
       window.fire('dragover', document.querySelector('.workbench-side-panel-body'), 100, at);
     }, y);
-    await page.waitForSelector(`.pane-drop-overlay[data-drop-slot="${slot}"]`);
-    const [mark, overlay] = await page.evaluate(async () => {
-      const pane = document.querySelector('.pane-drop-overlay');
-      await Promise.allSettled(pane.getAnimations().map(({ finished }) => finished));
+    await page.waitForSelector(`.side-view-drop[data-drop-slot="left--${part}-${edge}"]`);
+    const [line, expected] = await page.evaluate(async (id) => {
+      const mark = document.querySelector('.side-view-drop');
+      await Promise.allSettled(mark.getAnimations().map(({ finished }) => finished));
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      return ['.drag-lift-mark', '.pane-drop-overlay'].map((node) => window.rect(document.querySelector(node)));
-    });
-    assert.deepEqual(mark, overlay, `slot ${slot}`);
+      const [left, top, width, height] = window.rect(document.querySelector(`[data-side-part="${id}"]`));
+      return [window.rect(document.querySelector('.drag-lift-mark')), [left, top + height / 2 - 1, width, 2]];
+    }, part);
+    assert.deepEqual(line.map(Math.round), expected.map(Math.round), `${part} ${edge}`);
   }
 });

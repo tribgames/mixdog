@@ -906,7 +906,6 @@ interface SessionSidebarProps {
    *  the list stays mounted behind a hidden flag. */
   panelActive?: boolean;
   panelTitle?: string;
-  panelTitleDragProps?: React.HTMLAttributes<HTMLSpanElement>;
   children?: React.ReactNode;
   sessions: DesktopSessionSummary[];
   sessionsReady: boolean;
@@ -951,7 +950,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   open,
   panelActive = false,
   panelTitle = '',
-  panelTitleDragProps,
   children,
   sessions: liveSessions,
   sessionsReady,
@@ -1308,7 +1306,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       {sessionPanelHeader({
         panelActive,
         panelTitle,
-        panelTitleDragProps,
         setPanelActionSlot,
         orderMenuItems: sessionOrderMenuItems(
           orderPrefs,

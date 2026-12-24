@@ -54,7 +54,7 @@ async function mountRail(t, { shortLong = false, usage = dashboard, roster } = {
       },
     },
     navigationItems: [],
-    activeNavigationId: null,
+    activeNavigationIds: [],
     onSelectNavigation() {},
   };
   await act(async () => root.render(React.createElement(ActivityRail, props)));

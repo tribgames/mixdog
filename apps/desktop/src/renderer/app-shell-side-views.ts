@@ -21,7 +21,7 @@ import { isMobileRemoteSurface } from './mobile-surface';
 import { type OpenRequestModule, useModuleOpenRequest } from './use-module-open-request';
 import type { useAppSideDocks } from './use-app-side-docks';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
-import type { WorkbenchSideViewId, WorkbenchSide, WorkbenchSideViewPlacement } from './workbench-side-view-layout';
+import type { WorkbenchSideViewId } from './workbench-side-view-layout';
 
 interface SideViewRoutingActions {
   sideOf: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['sideOf'];
@@ -359,45 +359,4 @@ export function useSideViewSelection({
 /** What a navigation changes: the focused pane and what each pane shows. */
 function paneNavigationKey(leaves: readonly PaneLeaf[], focusedLeafId: string): string {
   return JSON.stringify([focusedLeafId, leaves.map((leaf) => [leaf.id, leaf.activeKey])]);
-}
-
-type SideLayout = ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
-
-/** A drag move on the left rail; the view it lands on shows, drawer open. */
-function useLeftRailMove(
-  sideOf: SideLayout['sideOf'],
-  move: SideLayout['moveGroup'] | SideLayout['moveView'],
-  setActiveSideViews: ReturnType<typeof useAppSideDocks>['setActiveSideViews'],
-  applySidebarOpen: (open: boolean) => void
-) {
-  return useCallback(
-    (
-      sourceId: WorkbenchSideViewId,
-      targetSide: WorkbenchSide,
-      targetRoot: WorkbenchSideViewId | null,
-      placement: WorkbenchSideViewPlacement
-    ) => {
-      // The pane-scoped right side is a fixed set (the pure move helpers refuse
-      // every cross-right move), so only the left rail actually reorders.
-      if (sideOf(sourceId) !== 'left' || targetSide === 'right') return;
-      move(sourceId, targetSide, targetRoot, placement);
-      const landed = placement.startsWith('inside') && targetRoot ? targetRoot : sourceId;
-      setActiveSideViews((current) => (current.left === landed ? current : { ...current, left: landed }));
-      applySidebarOpen(true);
-    },
-    [applySidebarOpen, move, setActiveSideViews, sideOf]
-  );
-}
-
-export function useSideViewReordering(
-  sideOf: SideLayout['sideOf'],
-  moveGroup: SideLayout['moveGroup'],
-  moveView: SideLayout['moveView'],
-  setActiveSideViews: ReturnType<typeof useAppSideDocks>['setActiveSideViews'],
-  applySidebarOpen: (open: boolean) => void
-) {
-  return {
-    moveWorkbenchSideGroup: useLeftRailMove(sideOf, moveGroup, setActiveSideViews, applySidebarOpen),
-    moveWorkbenchSideView: useLeftRailMove(sideOf, moveView, setActiveSideViews, applySidebarOpen),
-  };
 }

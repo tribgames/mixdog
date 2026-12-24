@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, PieChart } from 'lucide-react';
 import type React from 'react';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -29,7 +29,8 @@ import {
 import { displayUsagePercent, usageToneClass } from './usage-percent';
 import { ActivityRailNavigation } from './activity-rail-navigation';
 import { useSideUsageSlot } from './side-usage-slot';
-import { SideViewScope, useSideViewMenu } from './side-view-title';
+import { holdSideView } from './side-view-drag';
+import { SideViewScope, useSideViewArrangement, useSideViewMenu } from './side-view-title';
 import { RemotePcSwitcher } from './RemotePcSwitcher';
 import { usePlainBrowserChrome } from './titlebar';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
@@ -294,7 +295,7 @@ export const ActivityRail = memo(function ActivityRail({
   onOpenUsageStats,
   usageApi,
   navigationItems,
-  activeNavigationId,
+  activeNavigationIds,
   onSelectNavigation,
   onShowAttachedUsage,
 }: {
@@ -311,7 +312,8 @@ export const ActivityRail = memo(function ActivityRail({
   /** Overridable only for tests; the rail warms usage through the host API. */
   usageApi?: UsageApi;
   navigationItems: readonly WorkbenchSideViewDescriptor[];
-  activeNavigationId: WorkbenchSideViewId | null;
+  /** The views on screen. */
+  activeNavigationIds: readonly WorkbenchSideViewId[];
   onSelectNavigation(id: WorkbenchSideViewId): void;
   /** Leads to the usage list where it is attached. False: it is not, or shows nowhere now, and the popup opens. */
   onShowAttachedUsage?(): boolean;
@@ -321,6 +323,8 @@ export const ActivityRail = memo(function ActivityRail({
   const { usageOpen, setUsageOpen, usageAnchorBottom, rememberUsageAnchor, toggleUsage, SidebarUsage } =
     useUsageFlyout(attachedShown);
   const usageMenu = useSideViewMenu('usage');
+  const usageMovable = useSideViewArrangement() !== null;
+  const usageIcon = useRef<HTMLSpanElement | null>(null);
   const plainBrowserChrome = usePlainBrowserChrome();
   const usageEnabled = desktopFeatureEnabled('usage');
   // The cached rows only: the rail asks for live usage itself, when its meter is pinned or open (below).
@@ -370,6 +374,15 @@ export const ActivityRail = memo(function ActivityRail({
       release?.();
     };
   }, [usageApi, usageLive]);
+  /** The held icon under the pointer: the pinned stack stays on the rail. */
+  const holdUsage = (event: React.DragEvent<HTMLButtonElement>) => {
+    const icon = usageIcon.current;
+    if (!icon) return;
+    setUsageOpen(false);
+    icon.style.left = `${event.clientX}px`;
+    icon.style.top = `${event.clientY}px`;
+    holdSideView(event.nativeEvent, { id: 'usage', by: 'icon', picture: icon, source: event.currentTarget });
+  };
   const warmUsage = (event: React.SyntheticEvent<HTMLButtonElement>) => {
     prefetchSidebarUsage();
     rememberUsageAnchor(event.currentTarget);
@@ -412,7 +425,11 @@ export const ActivityRail = memo(function ActivityRail({
       {/* A plain browser tab has no title band: the PC switcher heads the rail. */}
       {plainBrowserChrome && <RemotePcSwitcher placement="rail" />}
       <nav className="sidebar-primary-nav" aria-label={t('Sidebar')} ref={navRef}>
-        <ActivityRailNavigation entries={navigationItems} activeId={activeNavigationId} onSelect={onSelectNavigation} />
+        <ActivityRailNavigation
+          entries={navigationItems}
+          activeIds={activeNavigationIds}
+          onSelect={onSelectNavigation}
+        />
       </nav>
       <div className="activity-rail-spacer" />
       {usageEnabled && usagePinScroll.hasPrev && (
@@ -441,6 +458,9 @@ export const ActivityRail = memo(function ActivityRail({
           onPointerEnter={warmUsage}
           onFocus={warmUsage}
           {...usageMenu.menuProps}
+          draggable={usageMovable}
+          data-drag-handle={usageMovable ? '' : undefined}
+          onDragStart={holdUsage}
           onClick={(event) => {
             if (usageOpen || !onShowAttachedUsage?.()) toggleUsage(event.currentTarget);
           }}
@@ -500,6 +520,11 @@ export const ActivityRail = memo(function ActivityRail({
         </div>
       )}
       {usageMenu.menu}
+      {usageMovable && (
+        <span ref={usageIcon} className="rail-usage-held" aria-hidden="true">
+          <PieChart size={24} />
+        </span>
+      )}
       {/* Drawn only while its side is on screen, as the popup is: a hidden list reads nothing. */}
       {usageEnabled &&
         attachedShown &&

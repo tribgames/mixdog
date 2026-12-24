@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { DesktopModelSelection, DesktopSessionSummary, DesktopWorkspaceFolder } from '../shared/contract';
 import { AgentActivityPane } from './AgentActivityPane';
 import { DesktopLoadingSurface } from './RendererRecovery';
@@ -93,7 +93,6 @@ export const UtilityDock = memo(function UtilityDock({
   prewarm = false,
   showTitle = true,
   title,
-  titleDragProps,
   metricSurface = 'dock',
 }: {
   /** The hosting side section is expanded. Closed docks keep their layers
@@ -146,7 +145,6 @@ export const UtilityDock = memo(function UtilityDock({
    *  shared unit header. */
   showTitle?: boolean;
   title?: string;
-  titleDragProps?: React.HTMLAttributes<HTMLElement>;
   metricSurface?: 'sidebar' | 'dock';
 }) {
   const { dockProjectPath, dockProjectOptions, projectSelectControl } = useUtilityDockProject({
@@ -219,12 +217,12 @@ export const UtilityDock = memo(function UtilityDock({
         (tab === 'agents' ? (
           // The Sessions panel's header: title, then plain icon actions the
           // pane portals in (search, +, ⋯).
-          <SideViewHeader {...titleDragProps} className="utility-dock-header session-panel-header" data-tab={tab}>
+          <SideViewHeader className="utility-dock-header session-panel-header" data-tab={tab}>
             <SideViewTitle className="session-panel-title">{dockTitle}</SideViewTitle>
             <div className="session-panel-header-actions" ref={setHeaderActionSlot} />
           </SideViewHeader>
         ) : (
-          <SideViewHeader {...titleDragProps} className="utility-dock-header" data-tab={tab}>
+          <SideViewHeader className="utility-dock-header" data-tab={tab}>
             <SideViewTitle as="b">{dockTitle}</SideViewTitle>
             {/* The showing pane's own title-row actions (Search's file tree). */}
             <div className="utility-dock-header-actions workbench-explorer-actions" ref={setHeaderActionSlot} />

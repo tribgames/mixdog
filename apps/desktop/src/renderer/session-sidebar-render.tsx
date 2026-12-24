@@ -287,14 +287,12 @@ function renderSessionItems(
 export function sessionPanelHeader({
   panelActive,
   panelTitle,
-  panelTitleDragProps,
   setPanelActionSlot,
   orderMenuItems,
   onNewTask,
 }: {
   panelActive: boolean;
   panelTitle: string;
-  panelTitleDragProps?: React.HTMLAttributes<HTMLSpanElement>;
   setPanelActionSlot(slot: HTMLDivElement | null): void;
   orderMenuItems: React.ComponentProps<typeof RowOverflowMenu>['items'];
   onNewTask(): void;
@@ -303,9 +301,7 @@ export function sessionPanelHeader({
   // Activity Rail to the left.
   return (
     <SideViewHeader className="session-panel-header">
-      <SideViewTitle {...panelTitleDragProps} className="session-panel-title">
-        {panelActive ? t(panelTitle) : t('Sessions')}
-      </SideViewTitle>
+      <SideViewTitle className="session-panel-title">{panelActive ? t(panelTitle) : t('Sessions')}</SideViewTitle>
       {!panelActive && <MigrationProgress />}
       {!panelActive && <CatalogIndexProgress />}
       {/* Creation belongs to Sessions rather than the Activity Rail: this

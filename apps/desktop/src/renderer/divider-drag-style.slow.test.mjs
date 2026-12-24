@@ -7,7 +7,7 @@ import { freshPage } from './test-support/shared-chrome.mjs';
 
 const PANE = '<div class="pane-split-cell" style="flex:0.5 1 0%"><div class="pane-leaf"></div></div>';
 const section = (view) =>
-  `<section class="workbench-side-section" data-sectioned="true" style="--workbench-side-section-basis:50%">
+  `<section class="workbench-side-section" data-sectioned="true" style="flex-basis:50%">
      <div class="workbench-side-section-body">${view}</div></section>`;
 
 /** The app's sheets over a sidebar of two combined views beside a split. */

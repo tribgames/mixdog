@@ -12,8 +12,11 @@ const places = new Map<WorkbenchSideViewId, Place>();
 const views = new Map<WorkbenchSideViewId, HTMLElement>();
 const listeners = new Set<() => void>();
 let parking: HTMLElement | null = null;
+let shownViews: readonly WorkbenchSideViewId[] = [];
 
 function announce(): void {
+  const shown = [...places].filter(([, place]) => place.active).map(([id]) => id);
+  if (shown.join() !== shownViews.join()) shownViews = shown;
   for (const listener of [...listeners]) listener();
 }
 
@@ -61,6 +64,11 @@ export function SidePanelViewPlace({ id, active }: { id: WorkbenchSideViewId; ac
     announce();
   }, [id, active]);
   return <div ref={ref} className="side-panel-view-place" />;
+}
+
+/** The window-wide views the side panel shows now. */
+export function useShownSidePanelViews(): readonly WorkbenchSideViewId[] {
+  return useSyncExternalStore(subscribe, () => shownViews);
 }
 
 type RenderView = (id: WorkbenchSideViewId, active: boolean) => ReactNode;

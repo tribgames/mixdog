@@ -17,7 +17,10 @@ import {
 import { useSessionRailSectionMenu } from './session-rail-section-menu';
 import { SESSION_RAIL_WIDTH_KEY } from './pane-side-dock-model';
 import { usePanelWidthDrag } from './pane-side-dock-hooks';
-import { SideViewGap, useSideViewSplit } from './side-view-split';
+import { useSideViewColumn } from './side-view-drag';
+import { SESSION_PART } from './side-view-groups';
+import { SideViewSash, useSideViewSplit } from './side-view-split';
+import { useStableEvent } from './use-stable-event';
 import { useSidePanelWidth, type WorkbenchSideViewId } from './workbench-side-view-layout';
 import './session-rail.css';
 import './side-view-parts.css';
@@ -176,8 +179,15 @@ export function SessionRailCard({
   const sectionMenu = useSessionRailSectionMenu(root);
   const sections = Boolean(sessionId || draftId);
   const partIds = parts.map((part) => part.id);
-  const { sizes, gapProps } = useSideViewSplit(root, 'panel', sections ? ['session', ...partIds] : partIds);
+  const { sizes, sashProps } = useSideViewSplit(
+    root,
+    'panel',
+    sections ? [SESSION_PART, ...partIds] : partIds,
+    !hidden
+  );
   const split = parts.length > 0;
+  const focus = useStableEvent(() => onFocusPane?.());
+  useSideViewColumn(root, { host: 'panel', leafId, open: !hidden, focus });
   // Nothing attached is mounted before the panel first shows.
   const shown = useRef(false);
   if (!hidden) shown.current = true;
@@ -217,14 +227,14 @@ export function SessionRailCard({
         ref={setBody}
         className="session-rail-body"
         hidden={!sections || undefined}
-        data-side-part={split && sections ? 'session' : undefined}
+        data-side-part={sections ? SESSION_PART : undefined}
         style={split && sections ? { flexBasis: `${sizes[0]}%` } : undefined}
       />
       {parts.map((part, index) => {
         const place = sections ? index + 1 : index;
         return (
           <Fragment key={part.id}>
-            {place > 0 && <SideViewGap {...gapProps(place - 1)} />}
+            {place > 0 && <SideViewSash {...sashProps(place - 1)} />}
             <div
               className="workbench-side-section side-panel-part"
               data-side-part={part.id}

@@ -18,6 +18,9 @@ import { isMobileRemoteSurface, useMobileRemoteSurface } from './mobile-surface'
 import { useSessionPanelShown, useSidePanelPlacement } from './pane-side-dock-hooks';
 import { useSessionRailSlot } from './session-rail-layout';
 import { useSessionRailSectionItems } from './session-rail-section-menu';
+import { holdSideView } from './side-view-drag';
+import { attachableTo } from './side-view-groups';
+import { useSideViewArrangement } from './side-view-title';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -130,6 +133,7 @@ export function PaneDockToggles({
   // conversation the pane shows.
   const touch = useTouchPrimaryPointer();
   const find = usePaneConversationFind(phone || touch ? leafId : '');
+  const arrangement = useSideViewArrangement();
   if (toggles.length === 0 && !files && !panelToggle && !find.available) return null;
   const shown = toggles
     .filter(({ root }) => isVisible(root))
@@ -222,6 +226,7 @@ export function PaneDockToggles({
       {inStrip.map(({ root, descriptor, active, inPanel, unavailable, label, toggle }) => {
         const Icon = descriptor.icon;
         const openLabel = inPanel ? label : t('Open {{label}}', { label });
+        const movable = arrangement !== null && !unavailable && attachableTo(root, 'panel');
         return (
           <button
             key={root}
@@ -237,6 +242,11 @@ export function PaneDockToggles({
             onPointerDown={(event) => {
               if (event.button === 0) descriptor.onPrefetch?.();
             }}
+            draggable={movable}
+            data-drag-handle={movable ? '' : undefined}
+            onDragStart={(event) =>
+              holdSideView(event.nativeEvent, { id: root, by: 'icon', picture: event.currentTarget })
+            }
             onClick={toggle}
           >
             <Icon size={16} aria-hidden="true" />

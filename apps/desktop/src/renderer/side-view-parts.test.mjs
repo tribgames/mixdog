@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { installFocusModality } from './focus-modality.ts';
 import { SessionRailCard } from './SessionRailCard.tsx';
-import { SidePanelViewPlace, SidePanelViews } from './side-panel-views.tsx';
+import { SidePanelViewPlace, SidePanelViews, useShownSidePanelViews } from './side-panel-views.tsx';
 import { DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT } from './side-view-groups.ts';
 import { leadToSideView } from './side-view-lead.ts';
 import { SideViewArrangementProvider, SideViewHeader, SideViewScope, SideViewTitle } from './side-view-title.tsx';
@@ -64,6 +65,19 @@ test('an attached view has its icon, a take-out button and a menu that the keybo
   assert.deepEqual(calls.at(-1), ['moveTo', 'usage', 'left']);
 });
 
+test('a menu opened by the pointer takes no focus to the title, so that none is handed back to it', async (t) => {
+  const { document, render } = mount(t);
+  await render(titled(arrangement({ panel: ['usage'] })));
+  const title = document.querySelector('[data-side-view-title] [role="button"]');
+  const press = (init) => {
+    const event = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, ...init });
+    title.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.deepEqual([press({ button: 2 }), press({ button: 0, ctrlKey: true })], [true, true]);
+  assert.equal(press({ button: 0 }), false, 'a press can still become a drag');
+});
+
 test('a view alone in its place has neither icon nor take-out button, and is offered the other side only where it fits', async (t) => {
   const { document, render } = mount(t);
   const openMenu = () =>
@@ -89,12 +103,19 @@ test('without an arrangement (the phone, the usage popup) a title is a plain one
   assert.equal(document.querySelector('header [role="button"]'), null);
 });
 
-test('a lead asked for before its view is drawn takes the focus to the title once it is', async (t) => {
+test('a lead asked for before its view is drawn takes the focus to the title once it is, for the keyboard alone', async (t) => {
   const { document, render } = mount(t);
-  await render(null);
-  leadToSideView('usage');
-  await render(titled(arrangement({ panel: ['usage'] })));
-  assert.equal(document.activeElement, document.querySelector('[data-side-view-title] [role="button"]'));
+  const uninstall = installFocusModality();
+  const led = async (press) => {
+    await render(null);
+    document.dispatchEvent(press);
+    leadToSideView('usage');
+    await render(titled(arrangement({ panel: ['usage'] })));
+    return document.activeElement === document.querySelector('[data-side-view-title] [role="button"]');
+  };
+  assert.equal(await led(new window.Event('pointerdown')), false);
+  assert.equal(await led(new window.KeyboardEvent('keydown', { key: 'Enter' })), true);
+  uninstall();
 });
 
 const card = (props) =>
@@ -107,11 +128,11 @@ const part = (id, renders = []) => ({
   },
 });
 const columnOf = (document) =>
-  [...document.querySelectorAll('.session-rail > [data-side-part], .session-rail > .side-view-gap')].map(
+  [...document.querySelectorAll('.session-rail > [data-side-part], .session-rail > .side-view-sash')].map(
     (element) => element.dataset.sidePart ?? '|'
   );
 
-test('attached views stand under the session sections, a gap between each two, and stay where there are none', async (t) => {
+test('attached views stand under the session sections, a line between each two, and stay where there are none', async (t) => {
   const { document, render } = mount(t);
   const parts = [part('usage'), part('terminal')];
   await render(card({ parts }));
@@ -125,23 +146,23 @@ test('attached views stand under the session sections, a gap between each two, a
 test('with nothing attached the panel is its sections alone', async (t) => {
   const { document, render } = mount(t);
   await render(card({}));
-  assert.deepEqual(columnOf(document), []);
+  assert.deepEqual(columnOf(document), ['session']);
   assert.equal(document.querySelector('.session-rail-body').style.flexBasis, '');
 });
 
-test('a gap moves by the arrow keys, and the heights are kept for that group', async (t) => {
+test('the line between two parts moves by the arrow keys, and the heights are kept for that group', async (t) => {
   const { document, render } = mount(t);
   await render(card({ parts: [part('usage')] }));
-  const gap = document.querySelector('.side-view-gap');
-  assert.equal(gap.getAttribute('aria-valuenow'), '50');
+  const sash = document.querySelector('.side-view-sash');
+  assert.equal(sash.getAttribute('aria-valuenow'), '50');
   await act(async () =>
-    gap.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    sash.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
   );
   const stored = JSON.parse(window.localStorage.getItem('mixdog.desktop.side-view-split.panel.session+usage.v1'));
   assert.ok(stored[0] < 50 && stored[1] > 50, JSON.stringify(stored));
   assert.equal(document.querySelector('[data-side-part="usage"]').style.flexBasis, `${stored[1]}%`);
   await render(card({ parts: [part('terminal')] }));
-  assert.equal(document.querySelector('.side-view-gap').getAttribute('aria-valuenow'), '50');
+  assert.equal(document.querySelector('.side-view-sash').getAttribute('aria-valuenow'), '50');
 });
 
 test('a view attached in a panel that is not on screen is not mounted', async (t) => {
@@ -165,18 +186,22 @@ test('a window-wide view is one: it goes with the pane in front, keeps its state
     }, []);
     return h('input', { defaultValue: '', 'data-active': active });
   }
+  const Shown = () => h('output', {}, useShownSidePanelViews().join());
+  const shown = () => document.querySelector('output').textContent;
   const app = (leafId, active) =>
     h(
       React.Fragment,
       {},
+      h(Shown),
       h(SidePanelViews, { ids: ['search'], render: (_id, shown) => h(View, { active: shown }) }),
       ['a', 'b'].map((id) =>
         h('div', { key: id, id }, leafId === id && h(SidePanelViewPlace, { id: 'search', active }))
       )
     );
   await render(app('a', false));
-  assert.deepEqual(mounts, []);
+  assert.deepEqual([mounts, shown()], [[], '']);
   await render(app('a', true));
+  assert.equal(shown(), 'search');
   const input = document.querySelector('#a input');
   input.value = 'kept';
   await render(app('b', true));
@@ -185,5 +210,6 @@ test('a window-wide view is one: it goes with the pane in front, keeps its state
   await render(app('', true));
   assert.equal(document.querySelector('.side-panel-view-parking input'), input);
   assert.equal(input.dataset.active, 'false', 'put away it is told it no longer shows');
+  assert.equal(shown(), '');
   assert.deepEqual(mounts, ['mount']);
 });

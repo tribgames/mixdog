@@ -46,8 +46,6 @@ function dock(leafId, open) {
     onSelect: noop,
     onClose: noop,
     onCloseDiff: noop,
-    onMoveGroup: noop,
-    onMoveView: noop,
     onFocusPane: noop,
     openFileTab: noop,
     renderView: () => React.createElement('div', null, 'panel'),
@@ -208,8 +206,6 @@ for (const position of ['right', 'bottom']) {
             onSelect: noop,
             onClose: noop,
             onCloseDiff: noop,
-            onMoveGroup: noop,
-            onMoveView: noop,
             onFocusPane: noop,
             openFileTab: noop,
             // A child of the dock: its layout effect runs before the dock's too.

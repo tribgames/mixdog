@@ -28,8 +28,6 @@ const ENTRY = `
             activeRoot: 'sessions',
             descriptors,
             onSelect() {},
-            onMoveGroup() {},
-            onMoveView() {},
             renderView: () => React.createElement('button', { id: 'inside', type: 'button' }, 'Session'),
           })
         )
