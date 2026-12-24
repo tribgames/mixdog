@@ -483,14 +483,20 @@ html[data-mixdog-mobile-tabs] .browser-tab:not(.is-active) .browser-tab-close {
 }
 /* Tab strips (browser, terminal) sit in the left slot: the row owns the height
    and the rule, and the tab plates shrink to chip height. */
-.dock-header-row .browser-tab-toolbar {
+.dock-header-row .browser-tab-toolbar,
+[data-side-view-title] > .browser-tab-toolbar {
   flex: 0 1 auto;
   height: 100%;
   padding: 0;
   border-bottom: 0;
 }
+/* The attached terminal's tabs have the room its name leaves. */
+[data-side-view-title] > .browser-tab-toolbar {
+  flex: 1 1 0%;
+}
 /* Same 30px plate as .pane-cell .workspace-tab::before, centred in the row. */
-.dock-header-row .browser-tab::before {
+.dock-header-row .browser-tab::before,
+[data-side-view-title] .browser-tab::before {
   inset: 7px 3px;
 }
 .dock-header-menu-host {
