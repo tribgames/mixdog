@@ -127,7 +127,7 @@ test('a message sent while a turn runs: the strip its last background job leaves
     rig.core.prompt('A');
     rig.core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'responding' } });
     rig.core.stream('A', 'I start with the files. '.repeat(12));
-    rig.core.shells('A', 1);
+    rig.core.shells('A', 1, { startedAt: Date.now() - 10_000 });
   };
   const { p, rest } = await ready(t, running, (rig, sent) => rig.core.queue('A', [sent]), ['a short message']);
   // The job's row outlives it by two seconds, the empty strip by half of one.
@@ -174,7 +174,8 @@ test('an agent reports while a reply streams, then its calls run and join one li
       core.commit('A', ['c1', 'c2'], (id) => (id === 'c1' ? { command: 'npm test' } : { path: 'src/app.ts' })),
     96: ({ core }) => {
       core.answered('A', 'c1', { output: 'background task' });
-      core.shells('A', 1);
+      // It went to the background after more than the five seconds from which a job is listed.
+      core.shells('A', 1, { startedAt: Date.now() - 10_000 });
     },
     102: ({ core }) => core.answered('A', 'c2'),
     120: ({ core }) => core.started('A', 'c3', { name: 'read', input: { path: 'src/next.ts' } }),
