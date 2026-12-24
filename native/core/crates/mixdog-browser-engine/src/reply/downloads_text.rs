@@ -10,6 +10,7 @@ use bytes::Bytes;
 use mixdog_app_protocol_host::v2::browser_engine::DownloadItem;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
+use mixdog_protocol::hangul::HangulFormat;
 
 use super::reply::ReplyFile;
 use crate::limits::DOWNLOAD_ATTACH_MAX_BYTES;
@@ -118,7 +119,7 @@ pub fn download_mime_type(path: &str, fallback: &str) -> String {
         "tsv" => "text/tab-separated-values",
         "js" | "mjs" => "text/javascript",
         "css" => "text/css",
-        _ => "",
+        other => HangulFormat::of_extension(other).map_or("", HangulFormat::mime),
     };
     if !known.is_empty() {
         known.to_owned()
@@ -328,6 +329,8 @@ mod tests {
             ("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             ("a.XLSX", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             ("a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            ("a.HWP", "application/x-hwp"),
+            ("a.hwpx", "application/hwp+zip"),
             ("a.yml", "application/yaml"),
             ("a.toml", "application/toml"),
             ("a.ndjson", "application/x-ndjson"),

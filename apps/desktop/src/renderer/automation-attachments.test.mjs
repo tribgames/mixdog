@@ -80,6 +80,8 @@ test('legacy Office files are stored as kind office with their legacy MIME types
     new File(['x'], 'a.doc', { type: '' }),
     new File(['x'], 'b.xls', { type: 'application/vnd.ms-excel' }),
     new File(['x'], 'c.ppt', { type: 'application/octet-stream' }),
+    new File(['x'], 'd.hwp', { type: '' }),
+    new File(['x'], 'e', { type: 'application/vnd.hancom.hwpx' }),
   ];
   const { attachments, error } = await readAutomationFiles(files, []);
   assert.equal(error, '');
@@ -88,6 +90,8 @@ test('legacy Office files are stored as kind office with their legacy MIME types
     { kind: 'office', name: 'a.doc', mimeType: 'application/msword', data },
     { kind: 'office', name: 'b.xls', mimeType: 'application/vnd.ms-excel', data },
     { kind: 'office', name: 'c.ppt', mimeType: 'application/vnd.ms-powerpoint', data },
+    { kind: 'office', name: 'd.hwp', mimeType: 'application/x-hwp', data },
+    { kind: 'office', name: 'e', mimeType: 'application/hwp+zip', data },
   ]);
 });
 

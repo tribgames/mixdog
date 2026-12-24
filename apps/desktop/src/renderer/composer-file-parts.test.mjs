@@ -56,6 +56,24 @@ test('every audio and video format is offered, attaches as its canonical type an
   }
 });
 
+test('a Hangul document is picked and sent under every name its type goes by', () => {
+  const { hwp, hwpx } = OFFICE_MIME_BY_EXTENSION;
+  assert.deepEqual([hwp, hwpx], ['application/x-hwp', 'application/hwp+zip']);
+  const accepted = ATTACHMENT_ACCEPT.split(',');
+  for (const [mimeType, canonical] of [
+    [hwp, hwp],
+    ['application/haansofthwp', hwp],
+    ['application/vnd.hancom.hwp', hwp],
+    [hwpx, hwpx],
+    ['application/haansofthwpx', hwpx],
+    ['application/vnd.hancom.hwpx', hwpx],
+  ]) {
+    assert.ok(accepted.includes(mimeType), mimeType);
+    assert.equal(requiredPromptContent([filePart(mimeType)])[0].mimeType, canonical, mimeType);
+  }
+  assert.ok(accepted.includes('.hwp') && accepted.includes('.hwpx'));
+});
+
 test('composer file limits never exceed what the IPC validator accepts', () => {
   assert.ok(MAX_COMPOSER_ATTACHMENTS <= MAX_PROMPT_FILES);
   assert.ok(base64Length(MAX_OFFICE_FILE_BYTES) <= MAX_PROMPT_FILE_BASE64_LENGTH);

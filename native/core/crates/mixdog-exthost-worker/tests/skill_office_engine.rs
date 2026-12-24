@@ -16,6 +16,8 @@ use mixdog_skill_scripts::source_extract::run_source_extract;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::hwp_fixture;
+
 struct NoExec;
 
 impl ExecRunner for NoExec {
@@ -86,6 +88,21 @@ fn source_extract_quotes_a_real_workbook_by_cell_and_a_real_document_by_block() 
     let out = run_extract(&engine, dir.path(), &[&doc]);
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
     assert!(out.stdout.contains("Body paragraph about margin."), "{}", out.stdout);
+}
+
+#[test]
+fn source_extract_quotes_a_real_hangul_document_by_line() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let engine = engine();
+    let body = ["한국 보고서", "매출은 12% 늘었다"].map(|text| hwp_fixture::p(&hwp_fixture::t(text))).concat();
+    let cells: Vec<_> = (0..300).map(|at| hwp_fixture::cell(at / 10, at % 10, "x")).collect();
+    let body = body + &hwp_fixture::p(&hwp_fixture::table(30, 10, &cells));
+    for (name, bytes) in [("report.hwp", hwp_fixture::hwp(&body)), ("report.hwpx", hwp_fixture::hwpx(&body))] {
+        mixdog_testkit::write(dir.path().join(name), bytes);
+        let out = run_extract(&engine, dir.path(), &[name]);
+        assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+        assert!(out.stdout.contains("[line 1] 한국 보고서\n[line 2] 매출은 12% 늘었다\n"), "{}", out.stdout);
+    }
 }
 
 #[test]

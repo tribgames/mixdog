@@ -9,7 +9,7 @@ import {
   MAX_PROMPT_FILE_BASE64_TOTAL,
   MAX_PROMPT_FILE_BYTES,
   MAX_PROMPT_IMAGE_BASE64_TOTAL,
-  OFFICE_MIME_TYPES,
+  OFFICE_ACCEPT,
 } from '../shared/prompt-limits';
 import { MIXDOG_PROJECT_PATHS_MIME } from './file-drag';
 import { t } from './i18n';
@@ -107,8 +107,8 @@ export const MAX_MEDIA_FILE_BYTES = MAX_PROMPT_FILE_BYTES;
 export const MAX_INLINE_FILE_BASE64_TOTAL = MAX_PROMPT_FILE_BASE64_TOTAL;
 export const MAX_IMAGE_FILE_BYTES = 12_000_000;
 export const ATTACHMENT_ACCEPT = [
-  'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,.docx,.pptx,.xlsx,.xlsm,.doc,.xls,.ppt',
-  ...OFFICE_MIME_TYPES,
+  'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf',
+  ...OFFICE_ACCEPT,
   'text/*,.md,.mdx,.txt,.log,.json,.jsonl,.yaml,.yml,.toml,.xml,.csv,.tsv,.js,.jsx,.mjs,.cjs,.ts,.tsx,.mts,.cts,.py,.rb,.rs,.go,.java,.kt,.swift,.cs,.cpp,.cc,.c,.h,.hh,.hpp,.sh,.zsh,.ps1,.bat,.cmd,.sql,.css,.scss,.sass,.html,.htm,.vue,.svelte,.env,.ini,.conf,.cfg,.gql,.graphql',
   // Android's picker matches the type a file is listed under alone, so every name of a format is given.
   ...MEDIA_FORMATS.flatMap(({ mime, aliases, extensions }) => [

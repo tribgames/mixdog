@@ -13,6 +13,7 @@ use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::DocumentSource;
 use mixdog_core_api::domain::provider::Message;
+use mixdog_protocol::hangul::HangulFormat;
 use mixdog_protocol::media::MediaKind;
 use mixdog_protocol::media::media_format;
 use mixdog_protocol::media::media_format_of_name;
@@ -35,17 +36,11 @@ pub enum FileKind {
 
 const TEXTUAL_MIME_TYPES: [&str; 6] =
     ["application/json", "application/xml", "application/yaml", "application/toml", "application/x-ndjson", "application/x-www-form-urlencoded"];
-const OFFICE_MIME_TYPES: [&str; 10] = [
+const OFFICE_MIME_TYPES: [&str; 4] = [
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel.sheet.macroenabled.12",
-    "application/x-hwp",
-    "application/haansofthwp",
-    "application/vnd.hancom.hwp",
-    "application/hwp+zip",
-    "application/haansofthwpx",
-    "application/vnd.hancom.hwpx",
 ];
 const GENERIC_CONTAINER_MIME_TYPES: [&str; 3] = ["application/zip", "application/x-zip-compressed", "application/octet-stream"];
 
@@ -68,7 +63,7 @@ fn has_pdf_magic(base64_data: &str) -> bool {
 
 fn office_extension(filename: &str) -> bool {
     let name = mixdog_js::js_trim(filename).to_lowercase();
-    [".docx", ".pptx", ".xlsx", ".xlsm", ".hwp", ".hwpx"].iter().any(|e| name.ends_with(e))
+    [".docx", ".pptx", ".xlsx", ".xlsm"].iter().any(|e| name.ends_with(e)) || HangulFormat::of_name(&name).is_some()
 }
 
 /// `inlineFileKind(mimeType, base64Data, filename)`.
@@ -77,7 +72,7 @@ pub fn inline_file_kind(mime_type: &str, base64_data: &str, filename: &str) -> F
     if mime == "application/pdf" || has_pdf_magic(base64_data) {
         return FileKind::Pdf;
     }
-    if OFFICE_MIME_TYPES.contains(&mime.as_str()) {
+    if OFFICE_MIME_TYPES.contains(&mime.as_str()) || HangulFormat::of_mime(&mime).is_some() {
         return FileKind::Office;
     }
     let generic = GENERIC_CONTAINER_MIME_TYPES.contains(&mime.as_str());

@@ -1,6 +1,8 @@
 //! Telling a Hangul document (`.hwp`, `.hwpx`) from the Office files it shares its containers with: a `.hwp` is an OLE
 //! compound file as a `.doc` is, a `.hwpx` a ZIP package as a `.docx` is, and sites serve each under the other's name.
 
+pub use mixdog_protocol::hangul::HangulFormat;
+
 use crate::Limits;
 use crate::legacy::is_legacy_office_buffer;
 use crate::zip::Zip;
@@ -13,49 +15,6 @@ const LEGACY_OFFICE_STREAMS: [&str; 4] = ["WordDocument", "Workbook", "Book", "P
 
 /// The length of the directory entry's name field, and what every sector and mini-sector offset is a multiple of.
 const OLE_UNIT: usize = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HangulFormat {
-    Hwp,
-    Hwpx,
-}
-
-impl HangulFormat {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Hwp => "hwp",
-            Self::Hwpx => "hwpx",
-        }
-    }
-
-    pub fn mime(self) -> &'static str {
-        match self {
-            Self::Hwp => "application/x-hwp",
-            Self::Hwpx => "application/hwp+zip",
-        }
-    }
-
-    /// The format a media type names; browsers and mail programs know it under several.
-    pub fn of_mime(mime: &str) -> Option<Self> {
-        match mime {
-            "application/x-hwp" | "application/haansofthwp" | "application/vnd.hancom.hwp" => Some(Self::Hwp),
-            "application/hwp+zip" | "application/haansofthwpx" | "application/vnd.hancom.hwpx" => Some(Self::Hwpx),
-            _ => None,
-        }
-    }
-
-    /// The format a file name's extension names.
-    pub fn of_name(filename: &str) -> Option<Self> {
-        let lower = filename.to_ascii_lowercase();
-        if lower.ends_with(".hwp") {
-            Some(Self::Hwp)
-        } else if lower.ends_with(".hwpx") {
-            Some(Self::Hwpx)
-        } else {
-            None
-        }
-    }
-}
 
 struct OleSigns {
     hangul: bool,

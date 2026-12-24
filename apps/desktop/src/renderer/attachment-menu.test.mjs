@@ -40,6 +40,8 @@ test('extractFileMarkers turns [File #n: name] and [PDF #n: name] tokens into ch
 test('fileChipKind falls back to the extension', () => {
   assert.equal(fileChipKind({ token: '', tokenKind: 'PDF', name: 'x' }), 'pdf');
   assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'r.DOCX' }), 'office');
+  assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'r.hwp' }), 'office');
+  assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'r.HWPX' }), 'office');
   assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'a.ts' }), 'text-file');
   assert.equal(fileChipKind({ token: '', tokenKind: 'File', name: 'memo.M4A' }), 'media');
 });
@@ -70,6 +72,9 @@ test('menu items per attachment kind', () => {
 
 test('only a type the app cannot preview keeps "open with default app"', () => {
   assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }), ['open-default', 'save']);
+  for (const name of ['a.hwp', 'a.hwpx']) {
+    assert.deepEqual(ids({ kind: 'office', name, dataUrl: 'data:x;base64,AA' }), ['open-default', 'save'], name);
+  }
   // Sound and video the app plays open in it; the rest go to the OS app, never to the text editor.
   const stored = { sessionId: 's1', id: 'b'.repeat(64) };
   const run = async () => {};

@@ -65,6 +65,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+cfb = "0.17"
 mixdog-exthost = { workspace = true, features = ["test-support"] }
 mixdog-protocol = { workspace = true }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
