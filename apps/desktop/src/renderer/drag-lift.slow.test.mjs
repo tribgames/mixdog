@@ -187,6 +187,8 @@ test('a dragged folder is held with its rows, as it looks in the list; its place
       markHeight: [rect(mark)[3], Number.parseFloat(line.height)],
       focused: document.activeElement === button,
       hit: !!document.elementFromPoint(to[0] + 60, to[1] + 12).closest('.drag-lift'),
+      // Chromium ends a drag at once whose element is not under the pointer it began at.
+      grabbed: !!document.elementFromPoint(from[0] + 60, from[1] + 12).closest('.project-folder'),
     };
   });
   assert.deepEqual(held.rows, ['b1', 'b2']);
@@ -200,7 +202,7 @@ test('a dragged folder is held with its rows, as it looks in the list; its place
   assert.equal(held.gap, true);
   assert.equal(held.markOverCard, true);
   assert.equal(held.markHeight[0], held.markHeight[1]);
-  assert.deepEqual([held.focused, held.hit], [false, false]);
+  assert.deepEqual([held.focused, held.hit, held.grabbed], [false, false, true]);
   assert.deepEqual(await page.evaluate(() => window.boxes()), before, 'the list stands still');
   await page.evaluate(() => window.fire('dragend', document.querySelectorAll('#root .project-folder')[1]));
   assert.equal(await page.$('.drag-lift, [data-lifted]'), null);

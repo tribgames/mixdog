@@ -83,6 +83,8 @@
   border: 0 !important;
   border-radius: var(--lift-radius, inherit) !important;
   background: color-mix(in srgb, var(--mx-text) 5%, transparent) !important;
+  /* A drag begins only while the element it started on is under the pointer. */
+  pointer-events: none !important;
 }
 .session-rail-sec[data-lifted] {
   --lift-radius: var(--mx-radius-lg);
