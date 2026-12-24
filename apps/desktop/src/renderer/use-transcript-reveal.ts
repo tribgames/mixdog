@@ -92,7 +92,6 @@ export function useTranscriptReveal({
   reentry = null,
   growing = false,
   asking = notAsking,
-  onReveal,
 }: {
   identity: string;
   /** Counts the times the pane put the timeline up to be presented: each is shown once it rests. */
@@ -117,8 +116,6 @@ export function useTranscriptReveal({
    *  read's answer, whatever it is, looks again; one that never comes fails at its bound (protocol-client
    *  `TRANSCRIPT_WINDOW_TIMEOUT_MS`), and the rows in hand are shown. */
   asking?: () => boolean;
-  /** Called in the update that shows the timeline: what it sets is part of that one commit. */
-  onReveal?: () => void;
   enabled: boolean;
   draft: boolean;
   viewport: RefObject<HTMLDivElement | null>;
@@ -148,8 +145,6 @@ export function useTranscriptReveal({
   growingRef.current = growing;
   const askingRef = useRef(asking);
   askingRef.current = asking;
-  const onRevealRef = useRef(onReveal);
-  onRevealRef.current = onReveal;
   useLayoutEffect(() => {
     if (revealedTimeline === visitKey) return undefined;
     if (waits) waits.current = null;
@@ -202,10 +197,7 @@ export function useTranscriptReveal({
       // The edge fades show the position the visit is put up at, not the one before the commit placed it.
       if (viewport.current) syncScrollProgress(viewport.current);
       // Committed before this frame paints: a scheduled update landed after it, a blank (hidden) frame.
-      flushSync(() => {
-        setRevealedTimeline(visitKey);
-        onRevealRef.current?.();
-      });
+      flushSync(() => setRevealedTimeline(visitKey));
     };
     const look = () => {
       if (cancelled) return;

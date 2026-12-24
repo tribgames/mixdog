@@ -42,9 +42,7 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
   let visit = 0;
   let placed = true;
   let provisional = false;
-  const commits = [];
   function Harness() {
-    const [told, setTold] = React.useState(0);
     revealed = useTranscriptReveal({
       identity,
       visit,
@@ -57,10 +55,6 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
       content,
       hasScrollGesture,
       waits,
-      onReveal: () => setTold((times) => times + 1),
-    });
-    React.useLayoutEffect(() => {
-      commits.push({ revealed, told });
     });
     return null;
   }
@@ -80,7 +74,6 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
     document,
     tick,
     waits,
-    commits,
     revealed: () => revealed,
     /** The commit's microtasks run: where the commit's own position is read. */
     settleCommit: () => act(async () => {}),
@@ -120,22 +113,6 @@ test('a visit whose reader is placed is revealed in its commit, before any frame
   await entry.settleCommit();
   assert.equal(entry.revealed(), true);
   assert.equal(entry.framesAsked(), 0);
-});
-
-test('what the reveal sets off lands in its one commit, once for each visit', async (t) => {
-  const entry = mount(t);
-  await entry.settleCommit();
-  assert.deepEqual(entry.commits, [
-    { revealed: false, told: 0 },
-    { revealed: true, told: 1 },
-  ]);
-  entry.commits.length = 0;
-  entry.again();
-  await entry.settleCommit();
-  assert.deepEqual(
-    entry.commits.filter((commit) => commit.revealed),
-    [{ revealed: true, told: 2 }]
-  );
 });
 
 /** The row of `entry` (its only one) is `box` high from the top of a view 100 px high, still to parse its body. */
