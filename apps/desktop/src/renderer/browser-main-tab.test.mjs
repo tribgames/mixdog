@@ -33,6 +33,8 @@ const { default: BrowserPane } = await import('./BrowserPane.lazy.tsx');
 const { WorkspaceTabStrip } = await import('./WorkspaceTabStrip.tsx');
 const { useAppTabActions } = await import('./app-root/use-app-tab-actions.ts');
 const { requestBrowserInMain } = await import('./browser-main-request.ts');
+const { setSessionTabMode } = await import('./session-tab-mode.ts');
+setSessionTabMode('multiple');
 
 /** The host has handed the pane a page frame. Not the cover giving way: its 1 s fallback (useGuestPainted) would hide
  *  a frame that never painted. */

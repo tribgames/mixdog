@@ -18,6 +18,7 @@ window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventL
 window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {} };
 
 const { CategoryPanel } = await import('./capability-panels.tsx');
+const { setSessionTabMode } = await import('../session-tab-mode.ts');
 
 async function render(category, extra = {}, data = {}) {
   const host = document.createElement('main');
@@ -49,7 +50,9 @@ async function render(category, extra = {}, data = {}) {
 
 const groupTitles = () => [...document.querySelectorAll('.settings-group > header h3')].map((n) => n.textContent);
 
-test('shortcuts: grouped in order, every key its own kbd joined by "or"', async () => {
+test('shortcuts with multiple tabs: grouped in order, every key its own kbd joined by "or"; a single tab leaves out closing and moving one', async (t) => {
+  setSessionTabMode('multiple');
+  t.after(() => window.localStorage.clear());
   const cleanup = await render('shortcuts');
   try {
     assert.deepEqual(groupTitles(), [
@@ -146,6 +149,14 @@ test('shortcuts: grouped in order, every key its own kbd joined by "or"', async 
     for (const [, rows] of rendered) {
       for (const [, keys, ors] of rows) assert.equal(ors, keys.length - 1);
     }
+    const actions = () =>
+      [...document.querySelectorAll('.settings-shortcut-row > span:first-child')].map((n) => n.textContent);
+    const all = actions();
+    await act(async () => setSessionTabMode('single'));
+    assert.deepEqual(
+      actions(),
+      all.filter((action) => action !== 'Close tab' && action !== 'Move tab')
+    );
   } finally {
     await cleanup();
   }

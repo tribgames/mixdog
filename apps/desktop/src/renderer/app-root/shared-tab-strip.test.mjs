@@ -37,6 +37,8 @@ const { usePaneWorkspace } = await import('../pane-workspace-state.ts');
 const { useAppPaneChrome } = await import('../use-app-pane-chrome.tsx');
 const { useAppWorkbenchViews } = await import('./use-app-workbench-views.tsx');
 const { navigationKey } = await import('../text-format.ts');
+const { setSessionTabMode } = await import('../session-tab-mode.ts');
+setSessionTabMode('multiple');
 
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
 

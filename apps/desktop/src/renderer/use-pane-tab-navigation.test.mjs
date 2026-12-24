@@ -23,6 +23,8 @@ const { createRoot } = await import('react-dom/client');
 const { useAppPaneChrome } = await import('./use-app-pane-chrome.tsx');
 const { usePaneTabNavigation } = await import('./use-pane-tab-navigation.ts');
 const { navigationKey } = await import('./text-format.ts');
+const { setSessionTabMode } = await import('./session-tab-mode.ts');
+setSessionTabMode('multiple');
 
 const pullRequest = (number) => ({
   kind: 'pull-request',

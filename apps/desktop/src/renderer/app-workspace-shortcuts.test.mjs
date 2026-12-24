@@ -730,6 +730,7 @@ test('Ctrl+Tab and Ctrl+Shift+Tab inside the code editor drive the tab switcher 
 });
 
 test('Settings shortcut list matches the live keymap and omits no bound key', async (t) => {
+  setSessionTabMode('multiple');
   const renderedKeys = SHORTCUT_GROUPS.flatMap(([, rows]) => rows.flatMap(([keys]) => [...keys]));
   const renderedSet = new Set(renderedKeys);
 

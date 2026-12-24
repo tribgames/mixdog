@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { useAppTaskLifecycle } from './use-app-task-lifecycle.ts';
 import { createNavigationHistory } from '../navigation-history.ts';
+import { setSessionTabMode } from '../session-tab-mode.ts';
 
 async function mountLaunchLifecycle(tabs, prefs = new Map(), sessions = []) {
   const { dom } = installTestDom(null, {
@@ -20,6 +21,7 @@ async function mountLaunchLifecycle(tabs, prefs = new Map(), sessions = []) {
       'localStorage',
     ],
   });
+  setSessionTabMode('multiple');
   const state = { hook: null, selectionRef: null, resets: [], opened: [] };
   const leaf = { id: 'leaf-1', tabs, activeKey: 'new:default' };
   const paneWorkspace = {
@@ -176,6 +178,7 @@ async function mountLifecycle() {
     },
     expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],
   });
+  setSessionTabMode('multiple');
 
   let hookResult = null;
   const navigationEpoch = { current: 0 };

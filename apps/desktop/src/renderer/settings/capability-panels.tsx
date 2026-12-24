@@ -135,15 +135,15 @@ export const SHORTCUT_GROUPS: ReadonlyArray<
 ];
 
 function ShortcutsPanel() {
-  // The keymap closes no tab in single-tab mode.
-  const unbound = useSessionTabMode() === 'single' ? 'Close tab' : '';
+  // Single-tab mode closes no tab by key and draws no strip to move one in.
+  const unbound = useSessionTabMode() === 'single' ? ['Close tab', 'Move tab'] : [];
   return (
     <>
       {SHORTCUT_GROUPS.map(([title, shortcuts]) => (
         <Group key={title} title={t(title)}>
           <div className="settings-shortcut-list">
             {shortcuts
-              .filter(([, action]) => action !== unbound)
+              .filter(([, action]) => !unbound.includes(action))
               .map(([keys, action]) => (
                 <div className="settings-shortcut-row" key={action}>
                   <span>{t(action)}</span>

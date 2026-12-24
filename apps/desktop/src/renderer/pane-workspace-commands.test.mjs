@@ -13,6 +13,8 @@ installTestDom(null, {
 
 const { usePaneWorkspace } = await import('./pane-workspace-state.ts');
 const { navigationKey } = await import('./text-format.ts');
+const { setSessionTabMode } = await import('./session-tab-mode.ts');
+setSessionTabMode('multiple');
 
 async function mountWorkspace(t) {
   let current;

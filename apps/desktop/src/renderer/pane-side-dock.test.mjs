@@ -24,6 +24,7 @@ import {
 import { DockHeaderRow } from './pane-dock-chrome.tsx';
 import { usePublishDockPanelActions } from './dock-panel-actions.ts';
 import { sessionSideDockEntryForSession } from './session-side-surface-policy.ts';
+import { setSessionTabMode } from './session-tab-mode.ts';
 import { sideFileKey } from './side-file-tabs.ts';
 import { navigationKey } from './text-format.ts';
 import { SideFileEditorPortals } from './side-file-editor-portals.tsx';
@@ -691,6 +692,7 @@ test('the side file status-bar Problems button opens a split under the editor, c
 test('the side file header offers Open in main tab and closes the file through the host', async () => {
   const calls = [];
   const view = await mountSideFileDock(calls);
+  await act(async () => setSessionTabMode('multiple'));
   try {
     await act(async () => document.querySelector('.side-file-header .dock-header-more').click());
     const button = [...document.querySelectorAll('.dock-header-menu [role="menuitem"]')].find((item) =>

@@ -751,7 +751,7 @@ test('appearance next message suggestion, start screen, session tabs and termina
   const start = await prefs.read();
   assert.deepEqual(
     [start.nextMessageSuggestion, start.startScreen, start.sessionTabs, start.terminalScrollback],
-    [false, 'new-projectless', 'multiple', 10_000]
+    [false, 'new-projectless', 'single', 10_000]
   );
   const { subscribeTerminalScrollback } = await import('./terminal-scrollback-preference.ts');
   const { subscribeStartupView } = await import('./startup-view-preference.ts');
@@ -767,19 +767,19 @@ test('appearance next message suggestion, start screen, session tabs and termina
   const result = await prefs.write({
     nextMessageSuggestion: true,
     startScreen: 'last',
-    sessionTabs: 'single',
+    sessionTabs: 'multiple',
     terminalScrollback: 50_000,
   });
   assert.equal(result.saved, true);
   assert.deepEqual(result.previous, {
     nextMessageSuggestion: false,
     startScreen: 'new-projectless',
-    sessionTabs: 'multiple',
+    sessionTabs: 'single',
     terminalScrollback: 10_000,
   });
   assert.deepEqual(
     [result.nextMessageSuggestion, result.startScreen, result.sessionTabs, result.terminalScrollback],
-    [true, 'last', 'single', 50_000]
+    [true, 'last', 'multiple', 50_000]
   );
   assert.match(result.appliesTo, /start screen: the next app launch/);
   assert.match(result.appliesTo, /terminal scrollback: open terminals in every window at once/);
@@ -799,7 +799,7 @@ test('appearance next message suggestion, start screen, session tabs and termina
       status.terminalScrollback,
       status.chatTextSize,
     ],
-    [true, 'last', 'single', 50_000, unrelated]
+    [true, 'last', 'multiple', 50_000, unrelated]
   );
   for (const [bad, message] of [
     [{ nextMessageSuggestion: 'on' }, /nextMessageSuggestion must be true or false/],
@@ -808,12 +808,12 @@ test('appearance next message suggestion, start screen, session tabs and termina
     [{ terminalScrollback: 2000 }, /terminalScrollback must be one of 1000, 5000, 10000, 50000, 100000 lines/],
     [{ terminalScrollback: '5000' }, /terminalScrollback must be one of/],
   ]) {
-    await assert.rejects(prefs.write({ sessionTabs: 'multiple', ...bad }), message);
+    await assert.rejects(prefs.write({ sessionTabs: 'single', ...bad }), message);
   }
   const after = await prefs.read();
   assert.deepEqual(
     [after.sessionTabs, after.terminalScrollback],
-    ['single', 50_000],
+    ['multiple', 50_000],
     'a refused request changes nothing'
   );
 });

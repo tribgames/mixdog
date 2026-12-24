@@ -35,8 +35,9 @@ const billing = { kind: 'session', id: 'billing', title: 'Billing error' };
 const changelog = { kind: 'file', project: 'p', rel: 'CHANGELOG.md' };
 
 async function mount(t) {
-  // Each test starts from a fresh workspace, not the one the last test saved.
+  // Each test starts from a fresh workspace, not the one the last test saved, with multiple tabs.
   window.localStorage.clear();
+  setSessionTabMode('multiple');
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -84,6 +85,13 @@ async function mount(t) {
 }
 
 const tabKeys = (leaf) => leaf.tabs.map(navigationKey);
+
+test('nobody’s choice is a single tab; a stored multiple stays', () => {
+  window.localStorage.clear();
+  assert.equal(getSessionTabMode(), 'single');
+  setSessionTabMode('multiple');
+  assert.equal(getSessionTabMode(), 'multiple');
+});
 
 test('switching to single tab and back keeps every open tab; the header shows only the current session', async (t) => {
   const { host, view, strips } = await mount(t);
@@ -219,6 +227,7 @@ test('on the phone a stored single-tab choice is ignored: the header keeps its +
 /** useEditorNavigation with the app's single-tab side-dock route. */
 async function mountEditorNavigation(t) {
   window.localStorage.clear();
+  setSessionTabMode('multiple');
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -278,6 +287,7 @@ test('single tab: editor Back/Forward opens the earlier file in the side dock', 
 
 test('the side file ⋯ offers Open in main tab with multiple tabs only', async (t) => {
   window.localStorage.clear();
+  setSessionTabMode('multiple');
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
