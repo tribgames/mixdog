@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { openConnectorsTab, openDreaminaSettings } from './connector-connect';
 import { openProviderSettings } from './open-provider-settings-event';
+import { emptyStateHost } from './empty-state-host';
 import { ErrorNotice } from './ErrorNotice';
 import { studioNoProviderText } from './studio-composer-notice';
 import {
@@ -900,12 +901,12 @@ export function StudioGallery({
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: label names the results region without adding a role, which would change screen-reader semantics */}
       <div className="studio-results" aria-label={t('Generated media')} ref={resultsRef} onScroll={onResultsScroll}>
         {visibleAssets.length === 0 && pendingJobs.length === 0 && loading && (
-          <div className="studio-blank" role="status" aria-label={t('Loading…')}>
+          <div className="studio-blank mx-empty-state" ref={emptyStateHost} role="status" aria-label={t('Loading…')}>
             <ProgressSpinner size={20} className="studio-spinner" aria-hidden="true" />
           </div>
         )}
         {visibleAssets.length === 0 && pendingJobs.length === 0 && !loading && openBoard && (
-          <div className="studio-blank studio-blank--board">
+          <div className="studio-blank studio-blank--board mx-empty-state" ref={emptyStateHost}>
             {/* A board holding other kinds only lacks this one; the provider gap still shows under it. */}
             <strong>
               {openBoard.count > 0
@@ -919,7 +920,7 @@ export function StudioGallery({
           </div>
         )}
         {visibleAssets.length === 0 && pendingJobs.length === 0 && !loading && !openBoard && (
-          <div className="studio-blank">
+          <div className="studio-blank mx-empty-state" ref={emptyStateHost}>
             {/* Quiet brand watermark: empty secondary surfaces carry only the
             centered letterpress. The provider gap stays visible because it is
             a blocker, not canvas guidance. */}

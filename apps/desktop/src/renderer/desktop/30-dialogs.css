@@ -217,11 +217,7 @@
 }
 .sidebar-dialog-loading {
   min-height: 72px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 4px var(--mx-dialog-inset) var(--mx-dialog-inset);
+  flex-direction: row;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
 }

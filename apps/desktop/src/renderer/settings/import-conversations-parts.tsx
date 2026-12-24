@@ -215,7 +215,11 @@ function ImportListView({ listing, busy }: { listing: ImportListing; busy: boole
         )}
         {listing.loadingMore && !firstLoad && <p className="settings-import-note">{t('Loading…')}</p>}
         {listing.listError && (
-          <p className="settings-import-note" role="alert">
+          <p
+            className={`settings-import-note${rows.length ? '' : ' mx-empty-state'}`}
+            ref={rows.length ? undefined : emptyStateHost}
+            role="alert"
+          >
             {t('Conversations could not be listed.')}
           </p>
         )}

@@ -1072,10 +1072,6 @@
 .doctor-surface-counts > [data-level="notApplicable"] {
   color: var(--mx-text-muted);
 }
-.doctor-surface-note:not(.mx-empty-state) {
-  margin: 0;
-  padding: 18px 20px;
-}
 .doctor-surface-note {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);

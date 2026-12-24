@@ -13,6 +13,11 @@ import { freshPage } from './test-support/shared-chrome.mjs';
 const noLazyChunks = {
   name: 'no-lazy-chunks',
   setup(builder) {
+    builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
+    builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
+      contents: 'export default class {};',
+      loader: 'js',
+    }));
     builder.onResolve({ filter: /.*/ }, (args) =>
       args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
     );
@@ -21,8 +26,9 @@ const noLazyChunks = {
 
 let stylesBuild;
 /** A page with the renderer's stylesheets, `body` as markup and `harness`
- *  (TSX, resolved from this folder) run on it. */
-async function openPage(t, harness, body) {
+ *  (TSX, resolved from this folder) run on it; `phone` marks and sizes it as
+ *  the paired phone's. */
+async function openPage(t, harness, body, { phone = false } = {}) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
   const assets = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' };
   stylesBuild ??= build({
@@ -47,18 +53,24 @@ async function openPage(t, harness, body) {
       format: 'iife',
       jsx: 'automatic',
       outdir: 'empty-state-centred',
-      define: { 'process.env.NODE_ENV': '"production"' },
-      loader: assets,
+      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://mixdog.test/assets/index.js"' },
+      loader: { ...assets, '.jpg': 'dataurl', '.md': 'text', '.webm': 'file' },
       plugins: [noLazyChunks],
     }),
     stylesBuild,
   ]);
   const css = [styles, bundle].flatMap((result) => result.outputFiles.filter((file) => file.path.endsWith('.css')));
   const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
-  await page.setViewport({ width: 1200, height: 900 });
-  await page.setContent(
-    `<!doctype html><html><head><style>${css.map((file) => file.text).join('\n')}</style></head><body>${body}</body></html>`
+  await page.setViewport(
+    phone ? { width: 412, height: 900, isMobile: true, hasTouch: true } : { width: 1200, height: 900 }
   );
+  // Served from an origin, not set on about:blank: the panes keep their choices in localStorage.
+  const html = `<!doctype html><html${phone ? ' data-mixdog-mobile-tabs' : ''}><head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>${css.map((file) => file.text).join('\n')}</style></head><body>${body}</body></html>`;
+  await page.setRequestInterception(true);
+  page.on('request', (request) => request.respond({ contentType: 'text/html', body: html }));
+  await page.goto('http://empty-state-centred.test/');
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
   return page;
 }
@@ -224,6 +236,326 @@ test('a rail page with nothing in it centres its empty state in the page', async
     }
   }
 });
+
+// The usage panel kept "No usage limits to show" and its button right under the
+// title, and other panes' lone notices sat at the top or a few pixels off:
+// every surface below, in its real shell, with nothing or a failure to show.
+const GALLERY = `
+  import './process-shim';
+  import { createRoot } from 'react-dom/client';
+  import { setAgentPanelTab } from './agent-panel-tab';
+  import { BrowserPageOverlays } from './browser-page-overlays';
+  import { CommandSurface } from './CommandSurface';
+  import { GitDiffPane } from './GitDiffPane';
+  import { GithubPanel } from './github/GithubPanel';
+  import { MessageUndoDialog } from './MessageUndoDialog';
+  import { PaneSurfaceGate } from './PaneSurfaceGate';
+  import { ProgressSpinner } from './ProgressSpinner';
+  import { ProjectsPane } from './ProjectsView';
+  import { PullRequestEditor } from './PullRequestEditor';
+  import { PullRequestsPane } from './PullRequestsPane';
+  import { RemoteBrowserContent } from './RemoteBrowserChrome';
+  import { ScreenHeaderRow, ScreenStateCard } from './RemoteScreenChrome';
+  import { ReviewPane } from './ReviewPane';
+  import { AgentPanel } from './RoutinesPane';
+  import { SchedulesPane } from './SchedulesView';
+  import { SessionDiffPane } from './SessionDiffPane';
+  import { SessionSidebar } from './session-sidebar';
+  import { SessionUnavailableCover } from './session-unavailable-cover';
+  import { SettingsPanelPlaceholder } from './settings/capability-controls';
+  import { DeveloperPanel } from './settings/developer-panel';
+  import { HarnessPageShell } from './settings/harness-shared';
+  import { HarnessSystemPreview } from './settings/harness-system-preview';
+  import { NotificationsPanel } from './settings/notification-panel';
+  import { SidebarLoadingDialog } from './sidebar-dialog';
+  import { SidebarPanelBoundary } from './sidebar-panel-surface';
+  import { SidebarUsage } from './SidebarUsage';
+  import { SkillsPane } from './SkillsView';
+  import { StudioGallery } from './studio-gallery';
+  import { publishUsageDashboard } from './usage-dashboard-store';
+  import { UtilityDock } from './UtilityDock';
+  import { WorkbenchSidePanel } from './workbench-side-view-layout';
+  import './desktop/32-browser-pane.css';
+
+  const noop = () => {};
+  // Held until the next surface is shown: the reads of some panes are shared, and one never answered would hold the next.
+  const held = [];
+  const never = () => new Promise((resolve) => held.push(resolve));
+  const fails = async () => { throw new Error('read failed'); };
+  // The desktop bridge: \`api\` is the shown surface's own answers; any other call answers with nothing.
+  let api = {};
+  const bridge = {
+    projectRecovery: async () => ({ records: [] }),
+    ghPrDefaultBranch: async () => 'main',
+    sections: {
+      core: async () => false,
+      snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }),
+      subscribe: () => noop,
+    },
+    invokeCapability: async ({ capability }) => ({
+      value: api.capability ? await api.capability() : capability === 'getLeadStatus' ? { created: false, name: '' } : {},
+    }),
+    readCapabilities: async (requests) =>
+      Promise.all(requests.map(async (request) => ({ ok: true, ...(await bridge.invokeCapability(request)) }))),
+  };
+  const host = new Proxy({}, {
+    get: (_, name) =>
+      api[name] ?? bridge[name] ?? (String(name).startsWith('subscribe') ? () => noop : async () => []),
+  });
+  window.mixdogDesktop = host;
+
+  const side = (edge, id, body) => (
+    <WorkbenchSidePanel side={edge} open embedded hideTabs groups={[[id]]} activeRoot={id}
+      onSelect={noop} onMoveGroup={noop} onMoveView={noop}
+      descriptors={new Map([[id, { id, label: id, icon: () => null }]])} renderView={() => body} />
+  );
+  const sidebar = (body) => side('left', 'page',
+    <SessionSidebar open sessions={[]} sessionsReady projects={[]} selection={{ kind: 'new' }}
+      onNewTask={noop} onNewStudio={noop} onResumeSession={noop} panelActive={Boolean(body)} panelTitle="Page">
+      {body}
+    </SessionSidebar>);
+  const dock = (tab, projectPath) => side('left', tab,
+    <UtilityDock open tab={tab} snapshot={{}} title={tab} projectPath={projectPath} onSelectProject={noop} />);
+  // The side panel that holds the usage panel gives it its own whole height.
+  const usage = (rows) => {
+    if (rows) publishUsageDashboard({ rows });
+    return side('left', 'usage', <div className="side-usage-slot"><SidebarUsage api={host} onAddProviders={noop} /></div>);
+  };
+  const settings = (body) => (
+    <section className="mixdog-settings mixdog-settings-v2" style={{ width: '100%', height: '100%' }}>
+      <div className="mixdog-settings__panel">
+        <header className="mixdog-settings__header"><h1>Settings</h1></header>
+        <div className="mixdog-settings__body"><div className="mixdog-settings__category-stage">
+          <PaneSurfaceGate ready label=""><div className="capability-settings-content">{body}</div></PaneSurfaceGate>
+        </div></div>
+      </div>
+    </section>
+  );
+  const preview = (fetchPreview) => settings(
+    <HarnessPageShell category="system" preview={<HarnessSystemPreview fetchPreview={fetchPreview} onBack={noop} />}>
+      {null}
+    </HarnessPageShell>);
+  const studio = (props) => (
+    <div className="studio-root"><div className="studio-pane"><div className="studio-shell"><div className="studio-stage-host">
+      <StudioGallery boards={[]} openBoard={null} checkedIds={new Set()} durations={{}} failedThumbs={{}} thumbs={{}}
+        gridRef={{ current: null }} resultsRef={{ current: null }} gridWidth={400} hasAvailableLane hoverId="" kind="image"
+        kindCounts={{}} kindsOffered={['image']} layoutSections={[]} loading={false} localTransport pendingJobs={[]}
+        tileSizes={[]} visibleAssets={[]} {...props} />
+    </div></div></div></div>
+  );
+  const remoteBrowser = (failure) => (
+    <div className="browser-remote-stage">
+      <RemoteBrowserContent contentRef={{ current: null }} imageRef={{ current: null }} videoRef={{ current: null }}
+        input={{}} touch={{}} imageUrl="" title="" pictureStyle={null} zoom={{ level: 1, set: noop }} failure={failure}
+        actionFailure="" setActionFailure={noop} touchDot={null} zoomPill={false} showsVideo={false} covered
+        finishComposition={noop} />
+    </div>
+  );
+  const botPanel = (tab, id) => {
+    setAgentPanelTab(tab);
+    return side('right', 'bot', <AgentPanel sessionId={'sess_home_' + id} active api={host} />);
+  };
+  const Broken = () => { throw new Error('chunk'); };
+  const git = { repository: true, branch: 'main', files: [], ahead: 0, behind: 0, upstream: 'origin/main', remoteUrl: '' };
+  const change = { kind: 'diff', project: 'C:/p', rel: 'a.ts', source: 'unstaged' };
+  const noPrompt = async () => ({
+    text: '', totalChars: 0, sections: [], tailReminders: [], blocks: {}, tools: { immediate: [], deferred: [] },
+  });
+
+  // name: [the notice's text, the surface, the bridge's own answers]
+  const SURFACES = {
+    'Usage that failed to load': ["Couldn't load usage.", () => usage(null), { capability: async () => ({ rows: [] }) }],
+    'Usage with nothing connected': ['No usage limits to show', () =>
+      usage([{ id: 'openai-oauth', group: 'oauth', authenticated: false, windows: [] }])],
+    Sessions: ['No sessions.', () => sidebar(null)],
+    Schedules: ['Create the representative bot first.', () => sidebar(<SchedulesPane active />)],
+    Projects: ['No projects.', () =>
+      sidebar(<ProjectsPane active projects={[]} projectsReady onAddProject={noop} onMemoryControl={never} />)],
+    'Skills being read': ['Loading skills…', () => sidebar(<SkillsPane active />), { capability: never }],
+    Skills: ['No skills.', () => sidebar(<SkillsPane active />)],
+    'a rail page that failed to load': ['Page could not be loaded.', () =>
+      sidebar(<SidebarPanelBoundary label="Page" active><Broken /></SidebarPanelBoundary>)],
+    Bots: ['No bots.', () => dock('agents')],
+    Search: ['Open a project to browse its files.', () => dock('search')],
+    'Source control': ['No changes in this project.', () => dock('source-control', 'C:/p'), { gitStatus: async () => git }],
+    History: ['No commits found.', () => {
+      const open = () => {
+        const history = document.querySelectorAll('.dock-scm-tab-bar button')[1];
+        if (history) history.click();
+        else requestAnimationFrame(open);
+      };
+      open();
+      return dock('source-control', 'C:/p');
+    }, { gitStatus: async () => git }],
+    'Pull requests': ['No open pull requests', () => side('left', 'pull-requests',
+      <aside className="utility-dock"><div className="utility-dock-body"><div className="utility-dock-pane" data-tab="source-control">
+        <div className="dock-source-control"><div className="dock-scm-view-stage">
+          <PullRequestsPane projectPath="C:/p" prUrl="" repositoryUrl="" currentBranch="main" createHint="" />
+        </div></div></div></div></aside>)],
+    Routines: ['No routines.', () => botPanel('routines', 'a1')],
+    'a bot profile that failed to load': ["Couldn't load this profile.", () => botPanel('profile', 'b2'), { capability: fails }],
+    'Changes that failed to load': ["Couldn't read this session's changes.", () =>
+      side('right', 'changes', <SessionDiffPane sessionId="s1" active onClose={noop} />), { capability: fails }],
+    Changes: ['No changes from this session.', () =>
+      side('right', 'changes', <SessionDiffPane sessionId="s2" active onClose={noop} />)],
+    GitHub: ['No items on this page.', () => <GithubPanel projectPath="C:/p" section="issues" />],
+    'GitHub that failed to load': ['Something went wrong.', () => <GithubPanel projectPath="C:/p" section="issues" />,
+      { githubRequest: fails }],
+    'a pull request that failed to load': ['Something went wrong.', () =>
+      <PullRequestEditor projectPath="C:/p" number={1} mode="details" active />, { ghPrView: fails, ghPrDetail: fails }],
+    'a diff being read': ['Loading diff…', () => <GitDiffPane selection={change} active />, { gitDiff: never }],
+    'a diff that failed to load': ['Something went wrong.', () => <GitDiffPane selection={change} active />, { gitDiff: fails }],
+    Review: ['Working tree clean.', () => <ReviewPane cwd="C:/p" />,
+      { gitStatus: async () => git, gitReview: async () => ({ base: 'HEAD', files: [] }) }],
+    'Studio being read': ['', () => studio({ loading: true })],
+    'Studio without a provider': ['No image provider connected.', () => studio({ hasAvailableLane: false })],
+    'an empty Studio board': ['“Trips” is empty', () => studio({ openBoard: { id: 'b', name: 'Trips', count: 0 } })],
+    'a browser page that failed': ['Page not found', () => <BrowserPageOverlays painted currentUrl="http://x" onRetry={noop}
+      pageFailure={{ title: 'Page not found', detail: 'Check the address.' }} />],
+    'the PC browser being connected': ['Connecting to desktop Browser Use…', () => remoteBrowser('')],
+    'the PC browser that failed': ['Could not connect to browser screen', () => remoteBrowser('No answer.')],
+    'the PC screen being connected': ['Connecting to PC screen…', () =>
+      <div className="remote-screen-pane">
+        <ScreenHeaderRow title="Screen" onClose={noop} />
+        <div className="remote-screen-stage">
+          <ScreenStateCard><ProgressSpinner size={24} /><span>Connecting to PC screen…</span></ScreenStateCard>
+        </div>
+      </div>],
+    'a session that cannot be read': ['Session unavailable', () => <SessionUnavailableCover onRetry={noop} />],
+    'a settings page being read': ['Loading providers…', () =>
+      settings(<SettingsPanelPlaceholder label="Loading providers…" />)],
+    'Developer settings': ['No developer options available.', () =>
+      settings(<DeveloperPanel api={host} data={{ developer: { sections: [] } }} />)],
+    'Notification settings that failed to load': ["Couldn't load notification settings.", () =>
+      settings(<NotificationsPanel api={host} />), { capability: fails, getNotificationPreferences: fails }],
+    'a prompt preview that failed': ["Couldn't load preview.", () => preview(fails)],
+    'an empty prompt preview': ['The assembled prompt is empty.', () => preview(noPrompt)],
+    'the usage dialog that failed to load': ["Couldn't load usage.", () =>
+      <CommandSurface surface="stats" open onClose={noop} api={host} />, { capability: fails }],
+    'a dialog being read': ['Loading…', () => <SidebarLoadingDialog title="Schedule" onClose={noop} />],
+    'an undo being read': ['Loading…', () =>
+      <MessageUndoDialog anchor={null} changed={false} onCancel={noop} onConfirm={noop} />],
+  };
+  window.surfaces = Object.keys(SURFACES);
+  let root = null;
+  let shown = '';
+  window.show = (name) => {
+    root?.unmount();
+    for (const resolve of held.splice(0)) resolve({});
+    const [text, render, answers = {}] = SURFACES[name];
+    shown = text;
+    api = answers;
+    root = createRoot(document.getElementById('frame'));
+    root.render(<div className="gallery-pane">{render()}</div>);
+  };
+
+  const box = (node) => node.getBoundingClientRect();
+  const painted = (node) => {
+    const { width, height } = box(node);
+    return width > 0 && height > 0 && getComputedStyle(node).visibility === 'visible';
+  };
+  const inked = (node) => painted(node) && !node.matches('.sr-only') && (node.innerText.trim() !== '' ||
+    [node, ...node.querySelectorAll('*')].some((mark) => mark.matches('svg, img, input, button') && painted(mark)));
+  // Its notice, by the shared class or by what a surface had instead of it.
+  let state = null;
+  window.ready = () => {
+    state = [...document.querySelectorAll('.mx-empty-state, .error-notice, .studio-blank, .harness-preview-empty')]
+      .find((node) => painted(node) && node.innerText.replace(/\\s+/g, ' ').includes(shown));
+    return Boolean(state);
+  };
+  /** The notice's group (everything it draws, as one box) against the area its pane leaves between what stands above it
+   *  and below it. */
+  window.measure = () => {
+    const pane = state.closest(
+      '.workbench-side-section-body, .mixdog-settings__panel, [role="dialog"], [role="alertdialog"], #frame');
+    const parts = [...state.childNodes].flatMap((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return node.nodeType === 3 ? [...range.getClientRects()] : painted(node) ? [box(node)] : [];
+    }).filter((part) => part.width > 0);
+    const group = {
+      left: Math.min(...parts.map((part) => part.left)), right: Math.max(...parts.map((part) => part.right)),
+      top: Math.min(...parts.map((part) => part.top)), bottom: Math.max(...parts.map((part) => part.bottom)),
+    };
+    const { left, right, top, bottom } = box(pane);
+    const area = { left, right, top, bottom };
+    for (let node = state; node !== pane; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || getComputedStyle(sibling).position === 'absolute' || !inked(sibling)) continue;
+        if (sibling.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)
+          area.top = Math.max(area.top, box(sibling).bottom);
+        else area.bottom = Math.min(area.bottom, box(sibling).top);
+      }
+    }
+    return {
+      dx: (group.left + group.right - area.left - area.right) / 2,
+      dy: (group.top + group.bottom - area.top - area.bottom) / 2,
+      above: area.top - group.top, below: group.bottom - area.bottom,
+      areaHeight: area.bottom - area.top, groupHeight: group.bottom - group.top,
+      // A line beside its spinner wraps only in a narrow pane.
+      row: getComputedStyle(state).flexDirection === 'row',
+    };
+  };
+  window.scrollToEnd = () => {
+    for (let node = state; node; node = node.parentElement) node.scrollTop = node.scrollHeight;
+  };
+`;
+
+for (const phone of [false, true]) {
+  const surface = phone ? 'phone' : 'desktop';
+  test(`every lone notice stands in the middle of its pane, tall and short, on the ${surface}`, async (t) => {
+    const page = await openPage(
+      t,
+      GALLERY,
+      `<style>
+        #frame { position: relative; overflow: hidden; }
+        .gallery-pane { position: relative; display: flex; flex-direction: column; height: 100%; }
+        .gallery-pane:has(> .workbench-side-panel) { flex-direction: row; }
+        .gallery-pane > .workbench-side-panel { flex: 1; width: 100% !important; max-width: none !important; }
+        .side-usage-slot, .side-usage-slot > .sidebar-usage { height: 100%; display: flex; flex-direction: column; }
+        .side-usage-slot > .sidebar-usage > .pane-surface-gate {
+          flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
+        }
+        .mx-empty-state * { animation: none !important; }
+      </style><div id="frame"></div>`,
+      { phone }
+    );
+    const paneWidth = phone ? 412 : 300;
+    const at = async (height, width = paneWidth) => {
+      await page.setViewport({ width: phone ? 412 : 1200, height, isMobile: phone, hasTouch: phone });
+      await resize(page, width, height);
+      return page.evaluate(() => window.measure());
+    };
+    const off = [];
+    for (const name of await page.evaluate(() => window.surfaces)) {
+      await page.setViewport({ width: phone ? 412 : 1200, height: 800, isMobile: phone, hasTouch: phone });
+      await resize(page, phone ? 412 : 300, 800);
+      await page.evaluate((shown) => window.show(shown), name);
+      const ready = await page.waitForFunction(() => window.ready(), { timeout: 5000 }).catch(() => null);
+      if (!ready) {
+        off.push(`${name}: its notice never showed`);
+        continue;
+      }
+      const tall = await at(800);
+      // The panel of the report, 379px tall; a pane whose own bars need more keeps 40px clear around its notice.
+      const low = await at(Math.max(379, Math.ceil(800 - tall.areaHeight + tall.groupHeight + 40)));
+      for (const [height, { dx, dy }] of [
+        ['tall', tall],
+        ['low', low],
+      ])
+        if (!(Math.abs(dx) <= 1 && Math.abs(dy) <= 1)) off.push(`${name}, ${height}: off by ${dx}, ${dy}`);
+      // Shorter than the notice: it starts at the top and scrolls to its end.
+      const width = tall.row ? 96 : paneWidth;
+      const full = await at(800, width);
+      const short = await at(Math.round(800 - full.areaHeight + full.groupHeight * 0.6), width);
+      if (!(short.above <= 1)) off.push(`${name}, short: cut off by ${short.above} at the top`);
+      await page.evaluate(() => window.scrollToEnd());
+      const end = await page.evaluate(() => window.measure());
+      if (!(end.below <= 1)) off.push(`${name}, short: ${end.below} out of reach at the bottom`);
+    }
+    assert.deepEqual(off, []);
+  });
+}
 
 // Each streamed chunk of a reply restyled every block of it: the empty state's
 // sibling rule made every element a :has() anchor over its children.

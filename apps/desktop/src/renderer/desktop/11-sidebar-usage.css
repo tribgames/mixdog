@@ -121,12 +121,24 @@
   background: transparent;
 }
 .sidebar-usage > .pane-surface-gate > .pane-surface-gate-content {
-  display: block;
+  flex-direction: column;
 }
 .sidebar-usage-content {
   min-width: 0;
   display: grid;
   gap: 0;
+}
+/* Nothing to list: the notice (or the first load's spinner) takes the whole
+   panel under the title, the scrollbar's track included (`!important`: the
+   side that holds the panel reserves that track for the roster). */
+.sidebar-usage-content[data-empty-state-host] {
+  flex: 1 0 auto;
+}
+.sidebar-usage > .pane-surface-gate:is([data-ready="false"], :has(> * > [data-empty-state-host])) {
+  scrollbar-gutter: auto !important;
+}
+.sidebar-usage-list:empty {
+  display: none;
 }
 /* One calm provider section: identity on top, then its quota windows. The
    header → windows distance is the meters' own 8px margin, so no row gap. */

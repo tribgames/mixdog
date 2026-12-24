@@ -747,7 +747,12 @@ export function SchedulesPane({
           rows stay visible while their background refresh runs. */}
         {loading && <InitialSurface />}
         {!loading && refreshError && (
-          <ErrorNotice summary={t('Could not refresh the schedule list.')} error={refreshError} role="status" />
+          <ErrorNotice
+            summary={t('Could not refresh the schedule list.')}
+            error={refreshError}
+            role="status"
+            alone={!noBot && visible.length === 0}
+          />
         )}
         {!loading && !noBot && schedules.length > 0 && (
           <RoutineSortChips value={sort} options={scheduleSortOptions()} onChange={setSort} />

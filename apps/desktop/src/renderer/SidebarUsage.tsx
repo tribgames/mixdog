@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
 import { showErrorToast } from './desktop-toasts';
+import { emptyStateHost } from './empty-state-host';
 
 import { PaneSurfaceGate } from './PaneSurfaceGate';
 import { t } from './i18n';
@@ -654,7 +655,7 @@ export function SidebarUsage({
           </div>
           {/* Every provider comes back as a row, connected or not: no row at all is a read that failed. */}
           {rowsPresent && !anyConnected && (
-            <div className="utility-dock-empty mx-empty-state">
+            <div className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
               <span>{t('No usage limits to show')}</span>
               {onAddProviders && (
                 <button type="button" className="mx-button is-md" onClick={onAddProviders}>
@@ -664,7 +665,7 @@ export function SidebarUsage({
             </div>
           )}
           {!rowsPresent && snapshot.status === 'unavailable' && (
-            <div className="utility-dock-empty mx-empty-state">
+            <div className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
               <span>{t("Couldn't load usage.")}</span>
             </div>
           )}

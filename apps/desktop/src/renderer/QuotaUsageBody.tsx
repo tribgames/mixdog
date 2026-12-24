@@ -855,8 +855,10 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     </div>
   );
 
+  const failedWhole = Boolean(error) && !subscriptions.length;
   const notice = (
     <ErrorNotice
+      alone={failedWhole}
       error={error || historyError}
       failed={t("Couldn't load usage.")}
       className="stats-error"
@@ -868,7 +870,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
       retryDisabled={busy}
     />
   );
-  if (error && !subscriptions.length) return <div className="stats-surface quota-surface">{notice}</div>;
+  if (failedWhole) return <div className="stats-surface quota-surface">{notice}</div>;
   return (
     <div
       className="stats-surface quota-surface"

@@ -257,7 +257,9 @@ export function SessionDiffTurnView({
   else if (focus && !focusRow) {
     body = turn.fresh ? note(t('No diff was recorded for this file.')) : <InitialSurface />;
   } else if (turn.patchError)
-    body = <ErrorNotice failed={t("Couldn't read this file's diff.")} error={turn.patchError} onRetry={turn.refresh} />;
+    body = (
+      <ErrorNotice failed={t("Couldn't read this file's diff.")} error={turn.patchError} onRetry={turn.refresh} alone />
+    );
   else if (visibleRows.length === 0) body = note(t('No changes'));
   else {
     body = (

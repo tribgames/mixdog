@@ -458,7 +458,12 @@ export function NotificationsPanel({
   const notices = (
     <>
       {readError != null && (
-        <ErrorNotice failed={t("Couldn't load notification settings.")} error={readError} onRetry={retry} />
+        <ErrorNotice
+          failed={t("Couldn't load notification settings.")}
+          error={readError}
+          onRetry={retry}
+          alone={!state}
+        />
       )}
       {writeError != null && <ErrorNotice failed={t("Couldn't save notification settings.")} error={writeError} />}
     </>

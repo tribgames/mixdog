@@ -30,7 +30,7 @@ export function BrowserPageOverlays({
         </div>
       )}
       {pageFailure && (
-        <div className="browser-pane-failure">
+        <div className="browser-pane-failure mx-empty-state mx-empty-state-cover" ref={emptyStateHost}>
           <ErrorNotice
             summary={pageFailure.title}
             recovery={typeof pageFailure.detail === 'string' ? pageFailure.detail : ''}

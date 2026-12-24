@@ -12,6 +12,7 @@ import {
   sshServerLoginSaveKey,
   sshServerLogins,
 } from '../connections-core-api';
+import { emptyStateHost } from '../empty-state-host';
 import { t } from '../i18n';
 import { ConfirmDialog, ConnDialog } from './connection-dialogs';
 import { followSettingsReadConnection, startSettingsReadRecovery } from './read-recovery';
@@ -281,10 +282,12 @@ export function SshServerLoginsDialog({ host, onClose }: { host: DesktopSshHost;
       .catch(report)
       .finally(() => setBusy(false));
   };
-  let body = <p className="conn-note">{t('Loading…')}</p>;
-  if (logins && !logins.providers) {
-    body = <p className="conn-note">{t('Connect to {{name}} to manage its logins.', { name: host.name })}</p>;
-  } else if (logins?.providers) {
+  let body = (
+    <p className="conn-note mx-empty-state" ref={emptyStateHost}>
+      {logins ? t('Connect to {{name}} to manage its logins.', { name: host.name }) : t('Loading…')}
+    </p>
+  );
+  if (logins?.providers) {
     body = (
       <div className="ssh-login-list">
         {logins.providers.map((provider) => (

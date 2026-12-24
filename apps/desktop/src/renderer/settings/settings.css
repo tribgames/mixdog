@@ -1917,11 +1917,7 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
   overflow-wrap: anywhere;
   user-select: text;
 }
-/* Cold-open placeholders: they occupy the space the loaded page will (its last
-   drawn height, CapabilitySettings.tsx), so the data landing never pushes
-   anything that is already on screen. */
 .settings-panel-placeholder {
-  min-height: var(--settings-panel-reserved-height, 320px);
   color: var(--mx-text-faint, var(--mx-text-muted));
   font-size: var(--mx-font-supporting, 12px);
 }

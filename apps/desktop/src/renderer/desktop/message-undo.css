@@ -7,10 +7,12 @@
   margin: 0;
 }
 .message-undo-dialog .mx-dialog-body {
+  color: var(--mx-text-soft);
+}
+.message-undo-dialog .mx-dialog-body:not([data-empty-state-host]) {
   display: grid;
   gap: 8px;
   align-content: start;
-  color: var(--mx-text-soft);
 }
 .message-undo-dialog p {
   margin: 0;

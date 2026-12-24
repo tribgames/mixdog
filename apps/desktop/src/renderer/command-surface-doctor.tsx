@@ -223,7 +223,7 @@ export function DoctorBody({
         </p>
       )}
       {report?.busy && (
-        <p className="doctor-surface-note" role="status">
+        <p className="doctor-surface-note mx-empty-state" ref={emptyStateHost} role="status">
           {t('Another command is running. Try again when it finishes.')}
         </p>
       )}

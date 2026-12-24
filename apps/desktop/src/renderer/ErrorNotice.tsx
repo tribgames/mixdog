@@ -3,6 +3,7 @@ import { type ReactNode, useRef } from 'react';
 // @ts-expect-error Shared runtime module is plain ESM.
 import { describeError, safeErrorDetails } from '../../../../packages/protocol-client/src/rows/error-presentation.mjs';
 import { displayErrorMessage, withoutErrorTrailer } from '../shared/coded-error';
+import { emptyStateHost } from './empty-state-host';
 import { t } from './i18n';
 import {
   localizeDreaminaCreditLimitError,
@@ -123,6 +124,7 @@ export function ErrorNotice({
   onDismiss,
   action,
   role = 'alert',
+  alone = false,
 }: {
   error?: unknown;
   errors?: readonly unknown[];
@@ -152,6 +154,8 @@ export function ErrorNotice({
   action?: ReactNode;
   /** `none` where the caller announces the notice through a live region of its own. */
   role?: 'alert' | 'status' | 'none';
+  /** The notice is all its pane shows: it stands in the middle, on the shared empty state. */
+  alone?: boolean;
 }) {
   const reasons = noticeReasons(error, errors);
   const sectionRef = useRef<HTMLElement>(null);
@@ -170,7 +174,7 @@ export function ErrorNotice({
   const hidden = collapsed ? [...lines, recovery].filter(Boolean) : [];
   const hasDetails = hidden.length > 0 || details.length > 0;
   const verificationUrl = verificationUrlOf(reasons.at(-1));
-  return (
+  const notice = (
     <section
       ref={sectionRef}
       className={`error-notice ${className}`}
@@ -245,6 +249,12 @@ export function ErrorNotice({
       )}
       {open && hasDetails && <NoticeDetails lines={hidden} details={details} total={total} />}
     </section>
+  );
+  if (!alone) return notice;
+  return (
+    <div className="mx-empty-state error-notice-alone" ref={emptyStateHost}>
+      {notice}
+    </div>
   );
 }
 

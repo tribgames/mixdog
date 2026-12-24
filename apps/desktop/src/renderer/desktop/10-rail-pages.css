@@ -51,7 +51,7 @@
   padding: 0 0 16px;
   gap: 6px;
 }
-.session-sidebar-panels .schedules-page > :first-child {
+.session-sidebar-panels .schedules-page > :first-child:where(:not(.mx-empty-state)) {
   margin-top: 0;
   padding-top: 0;
 }
