@@ -2967,6 +2967,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             acp_agents.clone(),
         ),
         local: crate::compose_domains::LocalSeams {
+            secrets: mixdog_core_config::config::secret_changes::AnnouncingStore::new(keychain_store.clone(), secret_changes.clone()),
             media_generator,
             media_ledger,
             dreamina: Some(dreamina.clone()),
@@ -4341,6 +4342,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         clock: clock_agent.clone(),
         paths: mixdog_store::paths::Paths { plugin_root: b.package_root.join("src"), data_dir: b.data_dir.clone() },
         effort_judge: b.models.effort_judge.clone(),
+        external_judges: mixdog_core::run_host::turn_judge::ExternalJudges {
+            models: summaries.judge_completion(),
+            post: json_post.clone(),
+            vault: process.vault.clone(),
+        },
         side: side_wiring.requests(),
         next: side_wiring.next(),
         files: b.files.clone(),

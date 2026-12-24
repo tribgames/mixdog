@@ -23,7 +23,7 @@ const MAX_PARAM_LENGTH: usize = 200;
 
 /// The methods whose arguments carry secrets: the wire methods of Node's `SECRET_CAPABILITY_NAMES` (API keys, session keys, auth
 /// codes, pasted redirect URLs, a connector account's key or app password, an MCP config's header credentials).
-const SECRET_METHODS: [&str; 23] = [
+const SECRET_METHODS: [&str; 24] = [
     "account/saveProviderApiKey",
     "account/saveOpenAIUsageSessionKey",
     "account/saveCustomProvider",
@@ -37,6 +37,7 @@ const SECRET_METHODS: [&str; 23] = [
     "mcp/addMcpServer",
     "connector/addConnectorAccount",
     "mcp/saveMcpServer",
+    "config/setAutoEffortJudge",
     "config/setDeveloperOption",
     "account/forgetProviderAuth",
     "account/beginOAuthProviderLogin",

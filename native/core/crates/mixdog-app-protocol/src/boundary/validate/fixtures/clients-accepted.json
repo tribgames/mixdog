@@ -9435,6 +9435,20 @@
   },
   {
     "client": "protocol-client",
+    "method": "config/setAutoEffortJudge",
+    "params": {
+      "threadId": "thread-1",
+      "judge": {
+        "kind": "external"
+      },
+      "secret": "secret-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000095"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAutoEffortJudge",
+    "case": "session action setAutoEffortJudge"
+  },
+  {
+    "client": "protocol-client",
     "method": "config/setMemoryToolsEnabled",
     "params": {
       "threadId": "thread-1",

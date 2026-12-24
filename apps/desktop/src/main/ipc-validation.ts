@@ -481,6 +481,7 @@ export const CAPABILITY_ARITY = {
   setWebSearchEnabled: [1, 1],
   setInstructionFiles: [1, 1],
   setAutoEffortBase: [1, 1],
+  setAutoEffortJudge: [1, 2],
   setMemoryToolsEnabled: [1, 1],
   getDeveloperSettings: [0, 0],
   getNetworkProxy: [0, 1],
@@ -1551,6 +1552,12 @@ function validateSettingCapabilityArgs(capability: DesktopCapability, args: read
   }
   if (capability === 'setAutoEffortBase' && !['low', 'medium', 'high'].includes(args[0] as string)) {
     throw new TypeError('setAutoEffortBase requires low, medium, or high.');
+  }
+  if (capability === 'setAutoEffortJudge') {
+    const judge = optionalPlainRecord(args[0]);
+    if (!judge) throw new TypeError('judge settings must be an object.');
+    requireAllowedKeys(judge, new Set(['kind', 'source', 'route', 'address', 'model']), 'judge settings');
+    if (args[1] !== undefined) validateSecret(args[1], 'judge API key');
   }
   if (BOOLEAN_SECOND_CAPABILITIES.has(capability) && typeof args[1] !== 'boolean') {
     throw new TypeError(`${capability} requires a boolean value.`);

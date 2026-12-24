@@ -161,7 +161,8 @@ fn optional_boolean(value: Option<&Value>, label: &str) -> Checked<Option<bool>>
     }
 }
 
-fn assert_safe_base_url(raw: &str) -> Checked<()> {
+/// HTTPS, or plain HTTP to this computer only.
+pub fn assert_safe_base_url(raw: &str) -> Checked<()> {
     let Ok(parsed) = url::Url::parse(raw) else { return Err("[provider:custom] invalid baseURL".into()) };
     let scheme = parsed.scheme();
     if scheme != "https" && scheme != "http" {

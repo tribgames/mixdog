@@ -5848,6 +5848,14 @@
     },
     {
       "list": "actions",
+      "name": "setAutoEffortJudge",
+      "target": {
+        "kind": "method",
+        "target": "config/setAutoEffortJudge"
+      }
+    },
+    {
+      "list": "actions",
       "name": "setWebhookConfig",
       "target": {
         "kind": "method",

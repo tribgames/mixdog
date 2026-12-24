@@ -2450,6 +2450,33 @@
       ],
       "type": "object"
     },
+    "ConfigSetAutoEffortJudgeParams": {
+      "additionalProperties": false,
+      "description": "Params of `config/setAutoEffortJudge`: the changed fields of the judge choice, and an API key to store.",
+      "properties": {
+        "judge": true,
+        "opId": {
+          "type": "string"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "judge",
+        "opId"
+      ],
+      "type": "object"
+    },
     "ConfigSetAutoUpdateParams": {
       "additionalProperties": false,
       "description": "Params of `config/setAutoUpdate`.",
@@ -20687,6 +20714,29 @@
         },
         "params": {
           "$ref": "#/definitions/ConfigSetAutoEffortBaseParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session configure action `setAutoEffortJudge`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "config/setAutoEffortJudge"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ConfigSetAutoEffortJudgeParams"
         }
       },
       "required": [

@@ -141,6 +141,11 @@ impl SummaryServices {
         crate::run_host::title_completion::TitleCompletion::new(self.deps.clone())
     }
 
+    /// The connected model that judges a message's difficulty, over the same providers.
+    pub fn judge_completion(&self) -> crate::run_host::turn_judge::JudgeCompletion {
+        crate::run_host::turn_judge::JudgeCompletion::new(self.deps.clone())
+    }
+
     /// The host of one session. `header` names its own route (`provider`, `model`,
     /// `contextWindow`); a Maintainer-only user passes an empty header.
     pub fn host(&self, thread: &ThreadId, header: &Header) -> Arc<dyn SummaryHost> {

@@ -1634,6 +1634,8 @@ pub struct RequestOptions {
     /// [`ProviderAdapter::media_support`] answers from, so the codec writes the audio and video that answer takes and no
     /// other. Unset, a codec writes none.
     pub media_inputs: super::media_input::MediaInputs,
+    /// The request is submitted at most once: an adapter does not submit it again after a failure.
+    pub single_attempt: bool,
 }
 /// The session's saved provider-native state (Node `session.providerState`).
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]

@@ -43,27 +43,26 @@ pub(super) fn configured_routes(config: &Map<String, Value>, include_default: bo
         });
         let Some(route) = route else { continue };
         let fallbacks = execution_fallbacks(&route).unwrap_or_default();
-        let routes = std::iter::once(route)
-            .chain(fallbacks)
-            .filter_map(|entry| {
-                let provider = trimmed(entry.get("provider"));
-                let model = trimmed(entry.get("model"));
-                if provider.is_empty() || model.is_empty() || provider_switched_off(config, &provider) {
-                    return None;
-                }
-                Some(MaintainerRoute {
-                    provider,
-                    model,
-                    effort: maintainer_effort(entry.get("effort")),
-                    fast: entry.get("fast") == Some(&Value::Bool(true)),
-                    account: route_account(&entry),
-                    model_parameters: entry.get("modelParameters").cloned(),
-                })
-            })
-            .collect();
-        return Ok(routes);
+        return Ok(std::iter::once(route).chain(fallbacks).filter_map(|entry| usable_route(config, &entry)).collect());
     }
     Ok(Vec::new())
+}
+
+/// The route of one stored entry; `None` when it names no provider and model, or its provider is switched off.
+pub(super) fn usable_route(config: &Map<String, Value>, entry: &Value) -> Option<MaintainerRoute> {
+    let provider = trimmed(entry.get("provider"));
+    let model = trimmed(entry.get("model"));
+    if provider.is_empty() || model.is_empty() || provider_switched_off(config, &provider) {
+        return None;
+    }
+    Some(MaintainerRoute {
+        provider,
+        model,
+        effort: maintainer_effort(entry.get("effort")),
+        fast: entry.get("fast") == Some(&Value::Bool(true)),
+        account: route_account(entry),
+        model_parameters: entry.get("modelParameters").cloned(),
+    })
 }
 
 pub(super) fn agent_can_fallback(error: &AgentAskError) -> bool {
@@ -76,8 +75,14 @@ pub(super) fn agent_can_fallback(error: &AgentAskError) -> bool {
 }
 
 pub(super) enum MaintenanceCall<'a> {
-    Title { session_id: &'a str },
+    Title {
+        session_id: &'a str,
+    },
     Heartbeat,
+    /// The difficulty of one message of `session_id`.
+    Judge {
+        session_id: &'a str,
+    },
 }
 
 /// Why a maintenance call made nothing; `unusable` when every route answered, each with an unusable title (asking again
@@ -106,6 +111,7 @@ impl MaintenanceCall<'_> {
         let (thread, turn, label, source_type) = match self {
             Self::Title { session_id } => (*session_id, "title", "Session title", "session-title"),
             Self::Heartbeat => ("heartbeat", "heartbeat", "Heartbeat", ""),
+            Self::Judge { session_id } => (*session_id, "judge", "Judge model", "effort-judge"),
         };
         let mut last_error = String::new();
         let (mut unusable, mut other) = (false, false);
@@ -136,7 +142,7 @@ impl MaintenanceCall<'_> {
                         AcpUsageScope {
                             provider: &route.provider,
                             model: &route.model,
-                            session_id: matches!(self, Self::Title { .. }).then_some(thread),
+                            session_id: matches!(self, Self::Title { .. } | Self::Judge { .. }).then_some(thread),
                             owner_session_id: None,
                             source_type,
                             started_at,
@@ -168,6 +174,14 @@ impl MaintenanceCall<'_> {
                     (title_options(&route.provider, &route.model, wire.as_deref(), session_id), PromptCache::Route)
                 }
                 Self::Heartbeat => (RequestOptions::default(), PromptCache::Off),
+                Self::Judge { session_id } => (
+                    RequestOptions {
+                        usage_session_id: Some((*session_id).to_owned()).filter(|id| !id.is_empty()),
+                        source_type: Some(source_type.to_owned()),
+                        ..RequestOptions::default()
+                    },
+                    PromptCache::Off,
+                ),
             };
             options.account_pin.clone_from(&route.account);
             if let Some(Value::Object(mut parameters)) = route.model_parameters.clone() {
@@ -182,7 +196,13 @@ impl MaintenanceCall<'_> {
                 max_output_tokens: Some(max_output_tokens),
                 max_output_tokens_at_most: None,
                 fast: route.fast,
-                shape: CallShape { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache },
+                shape: CallShape {
+                    request_kind: None,
+                    effort: effort.to_owned(),
+                    retry_529: false,
+                    prompt_cache,
+                    single_attempt: matches!(self, Self::Judge { .. }),
+                },
             };
             match one_shot.call_prompt(&call, system, user).await {
                 Ok(out) => match self.unusable(&out.text, out.cut, out.stop.as_ref(), label) {

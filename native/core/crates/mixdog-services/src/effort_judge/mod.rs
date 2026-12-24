@@ -4,6 +4,7 @@
 
 mod claim;
 pub mod error;
+pub mod external;
 pub mod host;
 pub mod input;
 pub mod install;

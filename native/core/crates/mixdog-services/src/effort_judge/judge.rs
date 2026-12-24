@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::effort_judge::claim::{Files, Unowned};
 use crate::effort_judge::error::JudgeError;
+use crate::effort_judge::external::ExternalOutcome;
 use crate::effort_judge::host::{HostClient, HostLaunch};
 use crate::effort_judge::input::{TurnInput, clip_turn};
 use crate::effort_judge::install::{self, Manifest};
@@ -287,10 +288,14 @@ pub struct EffortJudgeModel {
     tick: StateTick,
     refresh_checked: AtomicBool,
     repair_started: AtomicBool,
+    /// How the last judgment by a judge other than this model went.
+    external: ExternalOutcome,
     /// `calibration.json`'s `steps`, read on first ask.
     steps: std::sync::OnceLock<bool>,
-    /// Ends installs this instance started in the background.
+    /// Ends the model's loads and waits.
     cancel: CancellationToken,
+    /// Ends the installs, refreshes and repairs running now; [`Self::stop_installs`] puts a new one in its place.
+    installs: std::sync::Mutex<CancellationToken>,
     idle: Idle,
     /// [`JudgeOptions::keep_warm`].
     keep_warm: Duration,
@@ -441,11 +446,13 @@ impl EffortJudgeModel {
             files: Files::new(options.tick.clone()),
             last_error: std::sync::Mutex::new(String::new()),
             failed_at: std::sync::Mutex::new(None),
+            external: ExternalOutcome::new(options.tick.clone()),
             tick: options.tick,
             refresh_checked: AtomicBool::new(false),
             repair_started: AtomicBool::new(false),
             steps: std::sync::OnceLock::new(),
             cancel: CancellationToken::new(),
+            installs: std::sync::Mutex::default(),
             idle: Idle::default(),
             keep_warm: options.keep_warm,
             #[cfg(test)]
@@ -459,6 +466,10 @@ impl EffortJudgeModel {
 
     pub fn config(&self) -> &ModelConfig {
         &self.config
+    }
+
+    pub fn external(&self) -> &ExternalOutcome {
+        &self.external
     }
 
     /// `effortJudgeInstalling()`.
@@ -871,6 +882,7 @@ impl EffortJudgeModel {
             return;
         }
         let this = self.clone();
+        let stop = locked(&self.installs).clone();
         mixdog_rt::spawn("services.effort-judge.refresh", TaskClass::Work, async move {
             // Read on the lane, off the step's path.
             let current = async {
@@ -890,11 +902,7 @@ impl EffortJudgeModel {
             #[cfg(test)]
             let held = this.held(HoldAt::Refresh).await;
             let installed = this
-                .replacing_files(
-                    Some(decided),
-                    &this.cancel,
-                    install::ensure_installed(&this.config, &this.manifest, this.lanes.bulk, this.progress.as_ref(), &this.cancel),
-                )
+                .replacing_files(Some(decided), &stop, install::ensure_installed(&this.config, &this.manifest, this.lanes.bulk, this.progress.as_ref(), &stop))
                 .await;
             if let Err(error) = &installed {
                 tracing::warn!(%error, "effort judge: model update failed");
@@ -915,10 +923,11 @@ impl EffortJudgeModel {
             return;
         }
         let this = self.clone();
+        let stop = locked(&self.installs).clone();
         mixdog_rt::spawn("services.effort-judge.repair", TaskClass::Work, async move {
             #[cfg(test)]
             let held = this.held(HoldAt::Repair).await;
-            let repaired = this.repair_damaged(Some(decided), &this.manifest, this.progress.as_ref(), &this.cancel).await;
+            let repaired = this.repair_damaged(Some(decided), &this.manifest, this.progress.as_ref(), &stop).await;
             match &repaired {
                 Ok(bad) if !bad.is_empty() => {
                     tracing::warn!(files = ?bad, "effort judge: reinstalled damaged model files");
@@ -942,6 +951,14 @@ impl EffortJudgeModel {
         // worker's does; judgments queued behind it find no target and answer the same.
         self.let_go();
         self.tick.bump();
+    }
+
+    /// Another judge was chosen: the model's download, refresh or repair ends as a cancelled install does, and the first
+    /// judgment after switching back looks at the files again.
+    pub fn stop_installs(&self) {
+        std::mem::take(&mut *locked(&self.installs)).cancel();
+        self.refresh_checked.store(false, Ordering::Release);
+        self.repair_started.store(false, Ordering::Release);
     }
 
     /// Runs `work` with no model loaded and judgments answering `Installing`,
@@ -974,7 +991,15 @@ impl EffortJudgeModel {
 
     /// Installs or updates the model unless it is already the current release.
     pub async fn install(&self, manifest: &Manifest, progress: Option<&ProgressSink>, cancel: &CancellationToken) -> Result<(), InstallError> {
-        self.replacing_files(None, cancel, install::ensure_installed(&self.config, manifest, self.lanes.bulk, progress, cancel)).await
+        let (stop, stopped) = (cancel.child_token(), locked(&self.installs).clone());
+        let work = self.replacing_files(None, &stop, install::ensure_installed(&self.config, manifest, self.lanes.bulk, progress, &stop));
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            outcome = &mut work => return outcome,
+            () = stopped.cancelled() => stop.cancel(),
+        }
+        work.await
     }
 
     /// Re-verifies the files against the manifest and fetches only the damaged

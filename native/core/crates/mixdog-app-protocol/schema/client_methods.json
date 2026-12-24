@@ -1294,6 +1294,77 @@
       ],
       "type": "string"
     },
+    "AutoEffortJudge": {
+      "description": "Who judges a message's difficulty. The API key is never here, only whether one is stored.",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "failed": {
+          "description": "The last external judgment failed and its message ran at the base effort.",
+          "type": "boolean"
+        },
+        "keySaved": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/AutoEffortJudgeKind"
+        },
+        "model": {
+          "type": "string"
+        },
+        "route": {
+          "description": "The connected model's route; `null` until one is chosen."
+        },
+        "source": {
+          "$ref": "#/definitions/AutoEffortJudgeSource"
+        }
+      },
+      "required": [
+        "address",
+        "failed",
+        "keySaved",
+        "kind",
+        "model",
+        "source"
+      ],
+      "type": "object"
+    },
+    "AutoEffortJudgeKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "external"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The built-in model.",
+          "enum": [
+            "local"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "AutoEffortJudgeSource": {
+      "oneOf": [
+        {
+          "description": "A connected model.",
+          "enum": [
+            "model"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A System One API.",
+          "enum": [
+            "api"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "AutoEffortModule": {
       "properties": {
         "enabled": {
@@ -2933,6 +3004,33 @@
       },
       "required": [
         "level",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "ConfigSetAutoEffortJudgeParams": {
+      "additionalProperties": false,
+      "description": "Params of `config/setAutoEffortJudge`: the changed fields of the judge choice, and an API key to store.",
+      "properties": {
+        "judge": true,
+        "opId": {
+          "type": "string"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "judge",
         "opId"
       ],
       "type": "object"
@@ -23391,6 +23489,16 @@
         "autoEffortBase": {
           "$ref": "#/definitions/AutoEffortBase"
         },
+        "autoEffortJudge": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AutoEffortJudge"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "git": {
           "$ref": "#/definitions/GitModule"
         },
@@ -27418,6 +27526,12 @@
     "config/setAutoEffortBase": {
       "params": {
         "$ref": "#/definitions/ConfigSetAutoEffortBaseParams"
+      },
+      "result": true
+    },
+    "config/setAutoEffortJudge": {
+      "params": {
+        "$ref": "#/definitions/ConfigSetAutoEffortJudgeParams"
       },
       "result": true
     },

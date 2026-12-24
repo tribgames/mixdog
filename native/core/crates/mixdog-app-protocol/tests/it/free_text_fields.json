@@ -690,6 +690,21 @@
      ]
     }
    },
+   "config/setAutoEffortJudge": {
+    "/judge": {
+     "source": "native/core/crates/mixdog-core-config/src/tool_modules/value.rs patched_effort_judge",
+     "fields": [
+      "/kind",
+      "/source",
+      "/address",
+      "/model",
+      "/route/provider",
+      "/route/model",
+      "/route/effort",
+      "/route/account"
+     ]
+    }
+   },
    "config/installBuiltinFeature": {
     "/options": {
      "source": "native/core/crates/mixdog-core-config/src/config/service.rs installBuiltinFeature",
@@ -2803,6 +2818,7 @@
     "request channel/call /args/webhook/port",
     "request channel/setWebhookConfig /patch/domain",
     "request channel/setWebhookConfig /patch/port",
+    "request config/setAutoEffortJudge /judge/address",
     "request config/setNetworkProxy /patch/url",
     "request connections/ssh/cleanup /target",
     "request connections/ssh/inspect /target",
@@ -3078,6 +3094,8 @@
     "request config/read /keys/*",
     "request config/saveStarterGuideState /state/visited/*",
     "request config/setBotOrder /order/*",
+    "request config/setAutoEffortJudge /judge/kind",
+    "request config/setAutoEffortJudge /judge/source",
     "request config/setCompactionSettings /input/summaryMode",
     "request config/setExtensionScope /kind",
     "request config/setNetworkProxy /patch/exceptions",
@@ -3425,6 +3443,11 @@
     "request config/installBuiltinFeature /options/engines/*",
     "request config/setAutoClear /input/provider",
     "request config/setAutoEffortBase /level",
+    "request config/setAutoEffortJudge /judge/model",
+    "request config/setAutoEffortJudge /judge/route/account",
+    "request config/setAutoEffortJudge /judge/route/effort",
+    "request config/setAutoEffortJudge /judge/route/model",
+    "request config/setAutoEffortJudge /judge/route/provider",
     "request config/setModelPreferences /changes/*/model",
     "request config/setWebSearchRoute /next/effort",
     "request config/setWebSearchRoute /next/fallbacks/*/effort",
@@ -3878,6 +3901,7 @@
     "request account/testCustomProvider /input/apiKey",
     "request account/testCustomProvider /input/apiKeyEnv",
     "request account/testCustomProvider /input/extraApiKeys/*/apiKey",
+    "request config/setAutoEffortJudge /secret",
     "request channel/call /args/entry/secret",
     "request channel/saveWebhook /entry/secret",
     "request connections/ssh/serverLoginSaveKey /key",
@@ -4322,6 +4346,8 @@
     "request config/setAutoClear /threadId",
     "request config/setAutoEffortBase /opId",
     "request config/setAutoEffortBase /threadId",
+    "request config/setAutoEffortJudge /opId",
+    "request config/setAutoEffortJudge /threadId",
     "request config/setAutoUpdate /opId",
     "request config/setAutoUpdate /threadId",
     "request config/setBotOrder /opId",

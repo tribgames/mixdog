@@ -572,6 +572,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                     settings_effects: quiet.clone(),
                     feature_effects: quiet.clone(),
                     local: LocalSeams {
+                        secrets: Arc::new(mixdog_secrets::MemoryStore::default()),
                         media_generator: quiet.clone(),
                         media_ledger: quiet.clone(),
                         dreamina: None,

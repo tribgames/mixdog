@@ -515,8 +515,10 @@ impl OpenAiAdapter {
     fn starts_on_http(&self, request: &ModelRequest) -> bool {
         self.codec.transport() != TransportKind::WebSocket
             || (self.mode.http_fallback() && self.codec.route() == Route::Codex && self.context.flag("MIXDOG_OPENAI_OAUTH_FORCE_HTTP_FALLBACK"))
+            // Plain HTTP has no reconnect ladder of its own.
             || (self.http_fallback_enabled()
-                && self.pool.http_active(&request_scope(request).into_iter().chain(request.options.session_id.as_deref()).collect::<Vec<_>>()))
+                && (request.options.single_attempt
+                    || self.pool.http_active(&request_scope(request).into_iter().chain(request.options.session_id.as_deref()).collect::<Vec<_>>())))
     }
 
     fn encode(&self, wire: Wire, request: &ModelRequest) -> Result<EncodedWire, ProviderError> {
@@ -1337,6 +1339,9 @@ impl ResponsesSend {
     async fn reconnect_after(&mut self, mut error: ProviderError, bare_compact_upgrade: bool) -> Result<bool, ProviderError> {
         use mixdog_core_api::domain::retry::{RetryDecider, Verdict};
 
+        if self.request.options.single_attempt {
+            return Err(error);
+        }
         let handshake = error.ws_phase == Some(WsPhase::Handshake);
         // The upgrade precedes response.create. Only a still-unsent summary can spend the WS ladder on a bare refusal.
         let retry_upgrade = bare_compact_upgrade && !self.may_have_submitted;

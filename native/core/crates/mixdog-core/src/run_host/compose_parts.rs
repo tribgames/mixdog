@@ -816,6 +816,8 @@ pub struct Owed {
     pub clock: Arc<dyn Clock>,
     pub paths: Paths,
     pub effort_judge: Arc<EffortJudgeModel>,
+    /// The judges a user can choose instead of `effort_judge`.
+    pub external_judges: super::turn_judge::ExternalJudges,
     pub side: SideRequests,
     pub next: Arc<NextRequestSource>,
     pub files: Arc<dyn FileService>,
@@ -855,9 +857,14 @@ pub fn turn_path_parts(process: &ProcessServices, facts: Arc<dyn RouteFacts>, ea
     let hops = hops(process, &ready.hop, ready.bots.clone(), owed.hop_sessions);
     let env = ready.auto_effort_env;
     let clock = owed.clock.clone();
+    let judge = super::turn_judge::ChosenTurnJudge::new(
+        ready.auto_effort.config().clone(),
+        super::turn_judge::ModelTurnJudge::new(owed.effort_judge.clone(), &env),
+        owed.external_judges,
+    );
     ready.settings.first_auto_effort = Some(Arc::new(super::auto_effort::TurnAutoEffort::new(
         ready.auto_effort,
-        Arc::new(super::turn_judge::ModelTurnJudge::new(owed.effort_judge.clone(), &env)),
+        Arc::new(judge),
         ready.ladder.clone(),
         Arc::new(super::auto_effort::RouteConfiguration::new(
             facts.clone(),

@@ -109,6 +109,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("config/setAiSessionTitles", "setAiSessionTitles", &["enabled"]),
     ("config/setAutoClear", "setAutoClear", &[]),
     ("config/setAutoEffortBase", "setAutoEffortBase", &["level"]),
+    ("config/setAutoEffortJudge", "setAutoEffortJudge", &["judge"]),
     ("config/setAutoUpdate", "setAutoUpdate", &["enabled"]),
     ("config/setBuiltinToolEnabled", "setBuiltinToolEnabled", &["name", "enabled"]),
     ("config/setCacheWarmingEnabled", "setCacheWarmingEnabled", &["enabled"]),
