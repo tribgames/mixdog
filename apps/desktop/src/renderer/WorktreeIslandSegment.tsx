@@ -15,7 +15,6 @@ import {
 import { type ComposerIslandFlash, splitCountPhrase } from './ComposerIsland';
 import { IslandSegmentPending, IslandTab, useComposerIslandTab } from './composer-island-state';
 import { t } from './i18n';
-import { registerIdleReclaim } from './idle-reclaim';
 import { useIslandGitStatus } from './IslandGitSegment';
 import { useMobileBack } from './mobile-back';
 import { ProgressSpinner } from './ProgressSpinner';
@@ -72,7 +71,8 @@ export type BranchTriggerProps = {
   onClick(): void;
 };
 
-/** Bridge a recent session's remount without holding its workspace DTO. */
+/** The last known branch of recent sessions, without their workspace DTO. It outlasts a phone's stay in the background,
+ *  after which the segment mounts before the session's lane is read again: no idle reclaim drops it. */
 const lastShownBranches = new RendererLruCache<string, BranchPresentation>({
   name: 'branch-presentation',
   maxEntries: 64,
@@ -80,7 +80,6 @@ const lastShownBranches = new RendererLruCache<string, BranchPresentation>({
   measure: (view, id) =>
     id.length + view.branch.length + view.cwd.length + view.baseCommit.length + view.mergeTarget.length + 32,
 });
-registerIdleReclaim(() => lastShownBranches.clear());
 
 /** For tests: forgets the branch presentation and menu caches. */
 export function clearBranchSegmentCache(): void {
@@ -118,19 +117,18 @@ function segmentIcon(recovery: boolean, worktree: boolean) {
 
 /** The short commit of a detached HEAD: the workspace's own, else git status'. */
 function useDetachedCommit(workspace: BranchPresentation | null, detached: boolean): string {
-  const [commit, setCommit] = useState('');
+  const [read, setRead] = useState({ cwd: '', commit: '' });
   const cwd = workspace?.cwd ?? '';
   const revision = workspace?.revision ?? 0;
   const own = workspace?.baseCommit ?? '';
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision is the re-read trigger
   useEffect(() => {
-    setCommit('');
     if (!detached || own || !cwd) return undefined;
     let active = true;
     void Promise.resolve(window.mixdogDesktop?.gitStatus?.(cwd, { skipLineStats: true }))
       .then((status) => {
         const match = String(status?.branch ?? '').match(/\(([0-9a-f]{4,})\)/i);
-        if (active && match) setCommit(match[1] ?? '');
+        if (active && match) setRead({ cwd, commit: match[1] ?? '' });
       })
       .catch(() => {
         // The label falls back to HEAD.
@@ -139,7 +137,7 @@ function useDetachedCommit(workspace: BranchPresentation | null, detached: boole
       active = false;
     };
   }, [cwd, detached, own, revision]);
-  return (own || commit).slice(0, 7);
+  return (own || (read.cwd === cwd ? read.commit : '')).slice(0, 7);
 }
 
 /** The session's own worktree: merge it into its target or remove it, each
@@ -358,7 +356,7 @@ export function BranchIslandSegment({
     if (open && offersChanges) prefetchSessionChanges(sessionId, { paneKey });
   }, [open, offersChanges, sessionId, paneKey]);
 
-  // Nothing read or cached for the session yet: the segment keeps its room.
+  // Nothing read or cached for the session yet: the segment is absent.
   if (!shown || !workspace) {
     return emptyTrigger ?? (!hosted && sessionId && loading ? <IslandSegmentPending kind="branch" /> : null);
   }

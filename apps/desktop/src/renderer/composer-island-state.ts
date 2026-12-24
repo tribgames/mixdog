@@ -30,9 +30,6 @@ export const ComposerIslandContext = createContext<{
   expanded: ComposerIslandTab;
   mode: ComposerIslandMode;
   setExpanded: Dispatch<SetStateAction<ComposerIslandTab>>;
-  /** The pill advance (width plus separator margin) a late-reading segment
-   *  last had, one per form of the fit; empty when none is known. */
-  reserveOf(kind: IslandReservedSegment): readonly number[];
   /** Where a tab is drawn on a PC, wherever in the composer its segment stands. The phone's opens in the pill, beside its
    *  segment (undefined). */
   tabHost?: HTMLElement;
@@ -59,30 +56,20 @@ export function pressInIsland(target: EventTarget | null, island: Element | null
   );
 }
 
-/** Segments whose presence waits on a read (the session's branch menu, its
- *  changes, the repository status) after the island mounts. */
-export type IslandReservedSegment = 'branch' | 'files' | 'git';
-export type IslandSegmentReserves = Record<IslandReservedSegment, readonly number[]>;
-
-/** The segment's room while it reads: the fit sizes it to the segment's width
- *  in each form (data-reserve-widths, useIslandFit); the full form's until then. */
+/** A segment whose presence still waits on a read (the session's branch menu, its changes, the repository status) and that
+ *  has no last known value to show: a mark that takes no room in the pill. The slot keeps its height for it
+ *  (useIslandSlotPresence). */
 export function IslandSegmentPending({
   kind,
   holdEntry = false,
 }: {
-  kind: IslandReservedSegment;
+  kind: 'branch' | 'files' | 'git';
   holdEntry?: boolean;
 }) {
-  const island = useContext(ComposerIslandContext);
-  const [widths] = useState(() => island?.reserveOf(kind) ?? []);
-  const marks = { 'data-island-pending': kind, ...(holdEntry ? { 'data-entry-pending': '' } : {}) };
-  if (!widths.some((width) => width > 0)) return createElement('span', { hidden: true, ...marks });
   return createElement('span', {
-    className: 'composer-island-reserve',
-    'aria-hidden': true,
-    'data-reserve-widths': widths.join(' '),
-    ...marks,
-    style: { width: `${widths[0]}px` },
+    hidden: true,
+    'data-island-pending': kind,
+    ...(holdEntry ? { 'data-entry-pending': '' } : {}),
   });
 }
 

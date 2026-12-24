@@ -15,7 +15,6 @@ import {
   ComposerIsland,
   type ComposerIslandFlash,
   type ComposerIslandQuotaResume,
-  rememberedSegmentAdvances,
   rememberedSlotHeight,
 } from './ComposerIsland';
 import { ComposerQuotaCard, type ComposerQuotaCardModel } from './ComposerQuotaCard';
@@ -237,7 +236,7 @@ export function ComposerDock({
   const besidePanel = hiddenInPanel !== null;
   const goalHere = !besidePanel || hiddenInPanel.includes('goal');
   const shellsHere = !besidePanel || hiddenInPanel.includes('shells');
-  // The island's resting height and segment widths are remembered under this address: what it has beside the panel
+  // The island's resting height is remembered under this address: what it has beside the panel
   // rests apart from the whole, and with nothing for it to have it remembers none.
   let islandAddress = showProjectSelector ? NEW_TASK_ISLAND : reviewSessionId;
   if (besidePanel) islandAddress = '';
@@ -311,7 +310,6 @@ export function ComposerDock({
   }, [goalSubmissionId, surfaceActive]);
   const carrying = Boolean(lastIsland.current) && lastIsland.current !== islandAddress;
   const carriedHeight = carrying ? (rememberedSlotHeight(lastIsland.current) ?? 0) : 0;
-  const carriedAdvances = carrying ? rememberedSegmentAdvances(lastIsland.current) : undefined;
   // While the lane is awaited, the slot keeps the height that island will
   // reserve at mount: dropping the slot for the wait lifted the composer by
   // the pill's height and set it back down once the lane landed.
@@ -347,7 +345,6 @@ export function ComposerDock({
           quotaResume={quotaResume}
           heldHeight={contextBarHeight.current}
           carriedHeight={carriedHeight}
-          carriedAdvances={carriedAdvances}
           closeSnapKey={goalHere ? goalSubmissionId : ''}
           onCloseSnap={onIslandCloseSnap}
         />

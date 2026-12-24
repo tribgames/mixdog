@@ -7,7 +7,13 @@ export type DockGitState = {
   status: DesktopGitStatus | null;
   ready: boolean;
   error: string;
+  /** After a failed read (a phone reconnecting), the status read before it. */
+  lastStatus?: DesktopGitStatus | null;
 };
+
+/** The checkout as last read, whether or not a read has failed since. */
+export const lastKnownGitStatus = (state: DockGitState): DesktopGitStatus | null =>
+  state.status ?? state.lastStatus ?? null;
 
 const DOCK_GIT_CACHE_MAX_ENTRIES = 64;
 const DOCK_GIT_CACHE_MAX_CHARS = 2 * 1024 * 1024;
@@ -29,7 +35,7 @@ const dockGitCache = new RendererLruCache<string, DockGitState>({
   measure: (value, key) =>
     Math.min(
       DOCK_GIT_CACHE_MAX_CHARS,
-      key.length + 256 + value.error.length + (value.status?.files?.length ?? 0) * 128
+      key.length + 256 + value.error.length + (lastKnownGitStatus(value)?.files?.length ?? 0) * 128
     ),
   isPinned: (projectPath) => (dockGitViewers.get(projectPath) ?? 0) > 0,
   onTrim: notifyDockGitListeners,
@@ -111,6 +117,7 @@ function loadDockGitState(projectPath: string): Promise<DockGitState> {
       status: null,
       ready: true,
       error: reason instanceof Error ? reason.message : String(reason),
+      lastStatus: lastKnownGitStatus(readCachedDockGitState(projectPath)),
     })
   );
 }

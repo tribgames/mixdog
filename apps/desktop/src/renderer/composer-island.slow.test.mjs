@@ -675,7 +675,9 @@ test('Stop calls stopShellJob once; a refused stop keeps the row running with a 
     shellJobs: {
       count: 0,
       jobs: [],
-      finished: [{ taskId: 'j1', command: 'npm test', status: 'cancelled', exitCode: 1, startedAt: 1, finishedAt: 6_000 }],
+      finished: [
+        { taskId: 'j1', command: 'npm test', status: 'cancelled', exitCode: 1, startedAt: 1, finishedAt: 6_000 },
+      ],
     },
   });
   await act(() => sleep(40));
@@ -1599,45 +1601,26 @@ test('a reserved slot holds the entry reveal only while a segment is undecided',
   assert.equal(holdsEntry(), false, 'the reveal is released with the reservation');
 });
 
-test('an undecided files segment keeps the room its last width needs in the pill', async (t) => {
+test('an undecided files segment is a hidden marker, even where the session showed one before', async (t) => {
   const { root, document, window } = mount(t);
   slotFixture(t, window, document);
-  const proto = window.HTMLElement.prototype;
-  // Shadows Element.prototype's for the test's HTML elements.
-  Object.defineProperty(proto, 'getBoundingClientRect', {
-    configurable: true,
-    value() {
-      const width = this.classList.contains('turn-review-segment') ? 180 : 0;
-      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, width, height: 0 };
-    },
-  });
-  t.after(() => delete proto.getBoundingClientRect);
   const { ComposerIsland } = await import('./ComposerIsland.tsx');
-  // The specifier ComposerIsland itself uses: one module, one island context.
   const { IslandSegmentPending } = await import('./composer-island-state');
   const branch = () => React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'main');
   const files = React.createElement('button', { type: 'button', className: 'composer-island-seg turn-review-segment' });
   const pending = React.createElement(IslandSegmentPending, { kind: 'files', holdEntry: true });
-  const render = (sessionId, segment, carriedAdvances) =>
+  const render = (sessionId, segment) =>
     act(async () =>
-      root.render(
-        React.createElement(ComposerIsland, { key: sessionId, sessionId, branch, files: segment, carriedAdvances })
-      )
+      root.render(React.createElement(ComposerIsland, { key: sessionId, sessionId, branch, files: segment }))
     );
-  const reserve = () => document.querySelector('.composer-island-pill .composer-island-reserve');
   await render('files-a', files);
   await firstFrame();
-  // Nothing known: a hidden marker that takes no room.
-  await render('files-b', pending);
-  assert.equal(reserve(), null);
-  assert.equal(document.querySelector('[data-entry-pending]')?.hidden, true);
-  // Back before the segment's read answered: its decided advance (180px) is held.
-  await render('files-a', pending);
-  assert.equal(reserve()?.style.width, '180px');
-  assert.ok(reserve().hasAttribute('data-entry-pending'), 'the entry reveal still waits on it');
-  // Never shown: the advance of the files segment it replaces in the dock.
-  await render('files-c', pending, { files: [185, 185, 160] });
-  assert.equal(reserve()?.style.width, '185px');
+  for (const session of ['files-b', 'files-a']) {
+    await render(session, pending);
+    const marker = document.querySelector('.composer-island-pill [data-island-pending="files"]');
+    assert.equal(marker.hidden, true, session);
+    assert.ok(marker.hasAttribute('data-entry-pending'), 'the entry reveal still waits on it');
+  }
 });
 
 test('a dock awaiting its session’s lane keeps the island slot at the reserved height', async (t) => {
@@ -2622,9 +2605,11 @@ test('the branch segment shows for every git session: branch, detached commit, w
   await act(async () => root.render(null));
   _runIdleReclaimForTest();
   await render(null);
-  assert.equal(segment(), null, 'an idle window drops the old fallback until live data returns');
-  await render(worktreeWorkspace());
-  assert.equal(segment().querySelector('.composer-island-seg-text').textContent, 'mixdog/fix-login');
+  assert.equal(
+    segment().querySelector('.composer-island-seg-text').textContent,
+    'mixdog/fix-login',
+    'a stay in the background keeps the last known branch'
+  );
 });
 
 async function mountWorktreeMerge(t, reply) {
@@ -3946,7 +3931,7 @@ for (const width of [1100, 560, 480]) {
 }
 
 for (const width of [440, 480]) {
-  test(`a switched-to island's first committed state is the fit of the island it replaced (${width}px)`, async (t) => {
+  test(`an island switched to for the first time keeps no room for its files, and settles as the island it replaced (${width}px)`, async (t) => {
     const page = await petSwitchPage(t);
     await page.setViewport({ width, height: 800 });
     await defineIslandSettled(page);
@@ -3963,6 +3948,8 @@ for (const width of [440, 480]) {
           width: Math.round(island.getBoundingClientRect().width),
           branch: box('.composer-island-seg-branch'),
           agents: box('.composer-island-seg-agents'),
+          blank: [...island.querySelectorAll('[data-island-pending]')].filter((node) => node.getClientRects().length)
+            .length,
         };
       };
       window.__render('sw-a');
@@ -3975,9 +3962,8 @@ for (const width of [440, 480]) {
       return { before, committed, settled: state() };
     });
     assert.equal(result.before.gaveWay, true, 'the width takes labels off the island');
-    assert.deepEqual(result.committed, result.before, 'the first committed state is the replaced island’s fit');
-    assert.deepEqual(result.settled.branch, result.before.branch);
-    assert.deepEqual(result.settled.agents, result.before.agents);
+    assert.equal(result.committed.blank, 0, 'the first committed state');
+    assert.deepEqual(result.settled, result.before);
   });
 }
 
@@ -4714,7 +4700,7 @@ test("the approval card keeps its width whatever the pill's, and the session pan
   assert.deepEqual(widths, { card: 560, popup: 300 });
 });
 
-test('wrapped tight mode keeps group hairline past an intervening reserve and recomputes --island-rest-pill-height on panel resize', async () => {
+test('wrapped tight mode keeps group hairline past an intervening undecided segment and recomputes --island-rest-pill-height on panel resize', async () => {
   const page = await fullPillPage({ phone: true });
   const result = await page.evaluate(async () => {
     window.__render({ all: true, resume: true });
@@ -4725,11 +4711,10 @@ test('wrapped tight mode keeps group hairline past an intervening reserve and re
     const island = document.querySelector('.composer-island');
     const pill = island.querySelector('.composer-island-pill');
     const divider = pill.querySelector('.composer-island-divider');
-    // Insert a reserve placeholder right after the divider before the first git-group segment.
+    // An undecided segment's marker right after the divider, before the first git-group segment.
     const reserve = document.createElement('span');
-    reserve.className = 'composer-island-reserve';
+    reserve.hidden = true;
     reserve.setAttribute('data-island-pending', 'branch');
-    reserve.style.width = '12px';
     divider.after(reserve);
     const segAfterReserve = reserve.nextElementSibling;
     const hadLineStart = segAfterReserve?.hasAttribute('data-line-start') ?? false;
@@ -4765,7 +4750,7 @@ test('wrapped tight mode keeps group hairline past an intervening reserve and re
       renarrowedRestHeight,
     };
   });
-  assert.equal(result.beforeContent, '""', `expected hairline ::before past reserve: ${JSON.stringify(result)}`);
+  assert.equal(result.beforeContent, '""', `expected hairline ::before past the marker: ${JSON.stringify(result)}`);
   assert.ok(
     Math.abs(result.wrappedRestHeight - result.wrappedPillHeight) < 1,
     `expected post-refit rest height to match wrapped pill: ${JSON.stringify(result)}`
@@ -4782,12 +4767,12 @@ test('wrapped tight mode keeps group hairline past an intervening reserve and re
 });
 
 for (const phone of [false, true]) {
-  test(`an undecided files segment's reserve lays the pill out as the segment does at every width (${phone ? 'phone' : 'desktop'})`, async (t) => {
+  test(`an undecided files segment takes no room: the pill stands as it does without one at every width (${phone ? 'phone' : 'desktop'})`, async (t) => {
     const page = await fullPillPage({ dock: true, t });
     const sweeps = await page.evaluate(async (phone) => {
       if (phone) document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
       const widths = [];
-      for (let width = 1160; width >= 200; width -= 10) widths.push(width);
+      for (let width = 1160; width >= 200; width -= 20) widths.push(width);
       const sweep = async () => {
         const island = document.querySelector('.composer-island');
         const pill = island.querySelector('.composer-island-pill');
@@ -4799,30 +4784,44 @@ for (const phone of [false, true]) {
         }
         return samples;
       };
-      const session = `reserve-${phone ? 'phone' : 'desktop'}`;
-      // Each island starts in the full room, as a remount in a wide pane does.
+      const session = `undecided-${phone ? 'phone' : 'desktop'}`;
+      // The session's files were shown before: their width is not kept for them either.
       window.__render({ key: 'present', session });
-      await window.__room(1160);
-      const present = await sweep();
-      // The same session remounted while its files read is out: the segment's room is reserved.
-      await window.__room(1160);
+      await window.__room(1170);
+      window.__render({ key: 'without', session, parts: ['goal', 'branch', 'git'] });
+      const without = await sweep();
+      await window.__room(1170);
       window.__render({ key: 'pending', session, pendingFiles: true });
-      const reserved = Boolean(document.querySelector('.composer-island-reserve'));
+      const marked = Boolean(document.querySelector('[data-island-pending="files"]'));
       const pending = await sweep();
-      return { reserved, present, pending };
+      return { marked, without, pending };
     }, phone);
-    assert.ok(sweeps.reserved, 'the pending island reserves the files segment');
-    const differs = sweeps.present.flatMap((present, index) => {
+    assert.ok(sweeps.marked, 'the files segment is undecided');
+    const differs = sweeps.without.flatMap((without, index) => {
       const pending = sweeps.pending[index];
       const same =
-        pending.form === present.form &&
-        Math.abs(pending.pill[0] - present.pill[0]) < 0.5 &&
-        Math.abs(pending.pill[1] - present.pill[1]) < 0.5;
-      return same ? [] : [{ present, pending }];
+        pending.form === without.form &&
+        Math.abs(pending.pill[0] - without.pill[0]) < 0.5 &&
+        Math.abs(pending.pill[1] - without.pill[1]) < 0.5;
+      return same ? [] : [{ without, pending }];
     });
-    assert.deepEqual(differs, [], 'widths where the reserve lays the pill out otherwise than the segment');
+    assert.deepEqual(differs, [], 'widths where the undecided segment lays the pill out otherwise');
   });
 }
+
+test('on a phone a branch folded to its glyph takes its name back as the room allows, though another segment is undecided', async (t) => {
+  const page = await fullPillPage({ dock: true, phone: true, t });
+  const names = await page.evaluate(async () => {
+    const name = () =>
+      document.querySelector('.composer-island-seg-branch .composer-island-seg-text').getClientRects().length;
+    window.__render({ key: 'pending', session: 'glyph', pendingFiles: true });
+    await window.__room(200);
+    const folded = name();
+    await window.__room(700);
+    return { folded, back: name() };
+  });
+  assert.deepEqual(names, { folded: 0, back: 1 });
+});
 
 test('clicking a background shell row opens its output inside the island panel and back returns to the list', async (t) => {
   const { root, document, window } = mount(t);

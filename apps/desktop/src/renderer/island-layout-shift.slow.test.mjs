@@ -232,8 +232,13 @@ const PANELS_PAGE = `
     void requestDockGitState(cwd);
   };
   window.__statusLatency = (latency) => { statusLatency = latency; };
-  // The checkout committed and pushed while the island was away; it mounts again (remembering its segments' widths)
-  // on a new turn whose entry review stays out, its status reads failing with \`fails\`. Read once no reserve is left,
+  window.__statusFails = (fails) => { statusFails = fails; };
+  window.__remount = () => {
+    flushSync(() => root.render(null));
+    window.__checkout(cwd);
+  };
+  // The checkout committed and pushed while the island was away; it mounts again on a new
+  // turn whose entry review stays out, its status reads failing with \`fails\`. Read once no segment is undecided,
   // or after 2s.
   window.__remountClean = async (fails) => {
     for (let i = 0; i < 10; i += 1) await frame();
@@ -243,7 +248,7 @@ const PANELS_PAGE = `
     flushSync(() => root.render(null));
     reviewItems = [{ kind: 'user', id: 'u-next', text: 'next' }, { kind: 'turndone', id: 'done-next' }];
     window.__checkout(cwd);
-    const reserves = () => [...document.querySelectorAll('.composer-island-pill .composer-island-reserve')];
+    const reserves = () => [...document.querySelectorAll('.composer-island-pill [data-island-pending]')];
     const start = performance.now();
     while (reserves().length && performance.now() - start < 2000) await frame();
     for (let i = 0; i < 10; i += 1) await frame();
@@ -258,6 +263,35 @@ const PANELS_PAGE = `
       trailing: pill.getBoundingClientRect().right - parseFloat(getComputedStyle(pill).paddingRight) - end,
     };
   };
+  // The phone goes to the background while a turn runs (its caches drop) and comes back to a mounted-anew island on a
+  // later stretch of the transcript, the entry's review read out. Every frame of its first ones, as painted.
+  window.__returnFromBackground = async () => {
+    for (let i = 0; i < 10; i += 1) await frame();
+    window.dispatchEvent(new Event('mixdog:idle-reclaim'));
+    reviewHeld = true;
+    statusLatency = 120;
+    flushSync(() => root.render(null));
+    reviewItems = [{ kind: 'user', id: 'u-next', text: 'next' }, { kind: 'turndone', id: 'done-next' }];
+    const wide = (selector) => document.querySelector('.composer-island-pill ' + selector)?.getBoundingClientRect().width ?? 0;
+    const parts = () => {
+      const pill = document.querySelector('.composer-island-pill');
+      const boxes = [...pill.children].filter((node) => node.getClientRects().length).map((node) => ({ empty: !node.querySelector('svg, span') && !node.matches('.composer-island-divider'), box: box(node) }));
+      return {
+        branch: wide('.composer-island-seg-branch .composer-island-seg-text') > 0,
+        files: wide('.turn-review-segment') > 0,
+        git: wide('.composer-island-git') > 0,
+        holes: boxes.filter(({ empty, box: at }) => empty && at.width > 0).map(({ box: at }) => at.width),
+        width: box(document.querySelector('.composer-island')).width,
+      };
+    };
+    window.__checkout(cwd);
+    const frames = [parts()];
+    for (let i = 0; i < 30; i += 1) {
+      await frame();
+      frames.push(parts());
+    }
+    return { heldReviews, frames };
+  };
   // Another checkout's status as git reads it.
   window.__folderStatus = (folder, patch) => { statuses[folder] = { ...statusOf(folder), ...patch }; };
   // Every frame as it is about to be painted (read in its animation frame), from before act() until settled() has
@@ -269,8 +303,6 @@ const PANELS_PAGE = `
       git: Boolean(document.querySelector('.composer-island-pill .composer-island-git')),
       files: Boolean(document.querySelector('.composer-island-pill .turn-review-segment')),
       panel: Boolean(shown('.composer-island-git-panel')),
-      // The segment, or the room it keeps while it is undecided.
-      gitRoom: Boolean(document.querySelector('.composer-island-pill :is(.composer-island-git, [data-island-pending="git"])')),
     });
     const frames = [read()];
     let rest = 0;
@@ -667,7 +699,7 @@ test('Git segment: a switch to a clean folder never shows the Git segment of the
   assert.ok(widths.length === 2 && widths[1] < widths[0], `the pill did not close up once: ${widths.join(' -> ')}`);
 });
 
-test('Git segment: a switch to a folder with only commits to push keeps its room until its Git segment shows', async (t) => {
+test('Git segment: a switch to a folder known to have only commits to push keeps the Git segment in every frame', async (t) => {
   const page = await islandPage(t, SURFACES[0], 'panelsJs');
   await page.waitForSelector('.composer-island-pill .composer-island-git');
   const ahead = '/repo/wt-ahead';
@@ -700,8 +732,8 @@ test('Git segment: a switch to a folder with only commits to push keeps its room
     ahead
   );
   assert.ok(frames.at(-1).git, 'the folder with a commit to push shows the Git segment');
-  const lost = frames.filter((frame) => !frame.gitRoom).length;
-  assert.equal(lost, 0, `the Git segment and its room left for ${lost} of ${frames.length} frames`);
+  const lost = frames.filter((frame) => !frame.git).length;
+  assert.equal(lost, 0, `the Git segment left for ${lost} of ${frames.length} frames`);
   const widths = widthRuns(frames);
   assert.equal(widths.length, 1, `the pill's width moved: ${widths.join(' -> ')}`);
 });
@@ -748,7 +780,7 @@ for (const [label, fails] of [
   ['a clean checkout', false],
   ['a failed status read', true],
 ]) {
-  test(`bar (phone 412): a remount with remembered widths, its entry review still out, leaves no room for segments decided absent (${label})`, async (t) => {
+  test(`bar (phone 412): a remount, its entry review still out, leaves no room for segments decided absent (${label})`, async (t) => {
     const page = await islandPage(
       t,
       { name: 'phone 412', viewport: { width: 412, height: 915, isMobile: true, hasTouch: true }, phone: true },
@@ -759,10 +791,55 @@ for (const [label, fails] of [
     const read = await page.evaluate((statusFails) => window.__remountClean(statusFails), fails);
     assert.ok(read.heldReviews > 0, 'the entry review is still out');
     assert.ok(!read.files && !read.git, 'the changes and Git segments are absent');
-    assert.deepEqual(read.reserves, [], 'no segment keeps a reserve');
+    assert.deepEqual(read.reserves, [], 'no segment stays undecided');
     assert.ok(read.trailing <= 1, `the pill keeps ${read.trailing}px of blank after its last segment`);
   });
 }
+
+for (const surface of SURFACES) {
+  test(`bar (${surface.name}): back from the background, its entry review still out, the island shows its last known branch, files and Git from the first frame`, async (t) => {
+    const page = await islandPage(t, surface, 'panelsJs');
+    await page.waitForSelector('.composer-island-pill .composer-island-git');
+    await page.waitForSelector('.composer-island-pill .turn-review-segment');
+    const { heldReviews, frames } = await page.evaluate(() => window.__returnFromBackground());
+    assert.ok(heldReviews > 0, 'the entry review is still out');
+    for (const [index, frame] of frames.entries()) {
+      assert.deepEqual(
+        { ...frame, width: undefined },
+        { branch: true, files: true, git: true, holes: [], width: undefined },
+        `frame ${index}`
+      );
+      assert.equal(frame.width, frames[0].width, `frame ${index}: the pill's width moved`);
+    }
+  });
+}
+
+test('Git segment: a status read that fails keeps the commit to push it showed, over a remount too', async (t) => {
+  const page = await islandPage(t, SURFACES[1], 'panelsJs');
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
+  await page.evaluate(() =>
+    window.__watch(
+      () => window.__gitChange({ files: [], ahead: 1 }),
+      (at) => !at.files
+    )
+  );
+  const shown = await page.evaluate(async () => {
+    const git = () => Boolean(document.querySelector('.composer-island-pill .composer-island-git'));
+    window.__statusFails(true);
+    const frames = await window.__watch(
+      () => window.__gitChange({}),
+      (at) => at.git
+    );
+    window.__remount();
+    const first = git();
+    const again = await window.__watch(
+      () => window.__gitChange({}),
+      (at) => at.git
+    );
+    return { first, lost: [...frames, ...again].filter((at) => !at.git).length };
+  });
+  assert.deepEqual(shown, { first: true, lost: 0 });
+});
 
 test("the island's one-line rows stand on the 32px pitch, agents' and shells' alike, and a shell's Stop (12px) or Dismiss (16px) is a mark in the strong ink", async (t) => {
   const agents = await islandPage(t, SURFACES[0]);

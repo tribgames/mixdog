@@ -16,12 +16,10 @@ import {
   ComposerIslandContext,
   type ComposerIslandMode,
   type ComposerIslandTab,
-  type IslandReservedSegment,
-  type IslandSegmentReserves,
   OutsideIslandContext,
   pressInIsland,
 } from './composer-island-state';
-import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
+import { useIslandFit, useIslandSlotPresence } from './composer-island-layout';
 import { ZONES } from './composer-layout';
 import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
 import { leaveZone, useZoneFit } from './composer-zone-fit';
@@ -54,7 +52,7 @@ export { ShellJobItem, shellStateWords } from './island-shell-list';
 export { clearableAgents, clearFinishedAgents, dismissShellRows, useSessionJobs } from './session-jobs';
 export { type ComposerIslandQuotaResume, useQuotaRemaining } from './island-quota-resume';
 
-export { ISLAND_COLLAPSE_GRACE_MS, rememberedSegmentAdvances, rememberedSlotHeight } from './composer-island-layout';
+export { ISLAND_COLLAPSE_GRACE_MS, rememberedSlotHeight } from './composer-island-layout';
 
 const FLASH_MS = 2_500;
 
@@ -260,10 +258,6 @@ interface ComposerIslandProps {
    *  state, moving the composer and the end-pinned transcript down and back
    *  up. Read once, at mount. */
   carriedHeight?: number;
-  /** The late segments' advances of the island this one replaces in the same
-   *  dock; reserved like carriedHeight for a session with none remembered.
-   *  Read once, at mount. */
-  carriedAdvances?: Partial<IslandSegmentReserves>;
   /** A new non-empty key collapses an emptied slot in the same commit without
    *  the close grace or exit motion (an idle submit retiring goal chrome). */
   closeSnapKey?: string;
@@ -287,7 +281,6 @@ export const ComposerIsland = memo(function ComposerIsland({
   quotaResume,
   heldHeight = 0,
   carriedHeight = 0,
-  carriedAdvances,
   onOpenAgentSession,
   closeSnapKey,
   onCloseSnap,
@@ -387,19 +380,7 @@ export const ComposerIsland = memo(function ComposerIsland({
     }
     setExpanded('');
   });
-  const [mountReserves] = useState<Partial<IslandSegmentReserves>>(
-    () => rememberedSegmentAdvances(routeSessionId) ?? carriedAdvances ?? {}
-  );
-  // What this island has measured since it mounted comes first: a segment it shows may go undecided again (its
-  // checkout changes) under the same mount.
-  const reserveOf = useCallback(
-    (kind: IslandReservedSegment) => rememberedSegmentAdvances(routeSessionId)?.[kind] ?? mountReserves[kind] ?? [],
-    [routeSessionId, mountReserves]
-  );
-  const context = useMemo(
-    () => ({ expanded, mode: drawn, setExpanded, reserveOf, tabHost }),
-    [expanded, drawn, reserveOf, tabHost]
-  );
+  const context = useMemo(() => ({ expanded, mode: drawn, setExpanded, tabHost }), [expanded, drawn, tabHost]);
   const resumeSegment = quotaResume && (
     <ResumeSegment resume={quotaResume} expanded={expanded === 'resume'} onClick={() => toggle('resume')} />
   );
@@ -504,12 +485,12 @@ export const ComposerIsland = memo(function ComposerIsland({
 }, sameIslandProps);
 
 /** The island's props are equal when everything it renders from is: the
- *  mount-only reserves (heldHeight, carriedHeight, carriedAdvances) are read
+ *  mount-only reserves (heldHeight, carriedHeight) are read
  *  once, at mount, so a later change of them renders nothing. */
 function sameIslandProps(previous: ComposerIslandProps, next: ComposerIslandProps): boolean {
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]) as Set<keyof ComposerIslandProps>;
   for (const key of keys) {
-    if (key === 'heldHeight' || key === 'carriedHeight' || key === 'carriedAdvances') continue;
+    if (key === 'heldHeight' || key === 'carriedHeight') continue;
     if (!Object.is(previous[key], next[key])) return false;
   }
   return true;
