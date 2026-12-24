@@ -624,16 +624,16 @@ jobs:
 
   # Last job: confirm what users will actually see once publish and the relay
   # deploy are done (Latest pointer, update feeds, relay /app link); confirm-npm checks npm beside it.
-  # It runs whenever the release call was not cancelled, even if it failed: the
-  # Android release (or the relay deploy) can turn `release` red after the
-  # desktop release is already public, and that state is exactly what needs
-  # checking. The first step skips the checks when no app release was
+  # It runs unless the run itself was cancelled, even if the release call failed or
+  # ended `cancelled`: the Android release, the relay deploy or an iOS job no hosted
+  # Mac was free for can end it so after the desktop release is already public, and
+  # that state is exactly what needs checking. The first step skips the checks when no app release was
   # published (the desktop publish never happened). A rehearsal publishes
   # nothing to check.
   post-release-check:
     name: post-release-check
     needs: [plan, prepare-app, release]
-    if: ${{ !inputs.rehearsal && always() && needs.plan.result == 'success' && needs.prepare-app.result == 'success' && needs.release.result != 'cancelled' && needs.release.result != 'skipped' }}
+    if: ${{ !inputs.rehearsal && !cancelled() && needs.plan.result == 'success' && needs.prepare-app.result == 'success' && needs.release.result != 'skipped' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:

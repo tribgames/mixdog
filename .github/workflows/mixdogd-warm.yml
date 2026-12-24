@@ -32,10 +32,10 @@ defaults:
 
 env:
   # The runs that hold or will take an M4 runner: every gate (push, pull request, dispatch, and the workflows that call it), the
-  # release (deploy.yml), the iOS build, and the core builds run by hand or for the Linux desktop check.
+  # release (deploy.yml), and the core builds run by hand or for the Linux desktop check.
   BUSY: >-
     [.workflow_runs[] | select(.status != "completed")
-    | select(.path | test("^\\.github/workflows/(release-gate|deploy|refresh-runtime-manifest|tidy-engines-mirror|recover-relay|mobile-ios|mixdogd-build|linux-desktop-verify)\\.yml"))
+    | select(.path | test("^\\.github/workflows/(release-gate|deploy|refresh-runtime-manifest|tidy-engines-mirror|recover-relay|mixdogd-build|linux-desktop-verify)\\.yml"))
     | "\(.name) #\(.run_number) (\(.status))"] | join(", ")
   # The project's own runners on the M4: the two the darwin legs build on (matrix.own in mixdogd-build.yml) and the gate's.
   M4: ^mixdog-m4-(build|build2|gate)$

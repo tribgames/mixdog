@@ -1,0 +1,89 @@
+# Proves that the iOS app builds with the newest SDK and runs, before a release carries it: compiles the app for a phone as the
+# release does, then starts it in iOS simulators (apps/mobile/scripts/check-ios-simulator.mjs). It signs, uploads and publishes
+# nothing and reads no secret. Not a required check: hosted Macs with Xcode 27 are short, so it runs on request, or on a push to
+# an `ios-<version>-sdk` branch (a workflow that is not on main yet cannot be started by hand).
+name: Mobile iOS simulator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ios-*-sdk"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/mobile
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - name: Install, verify the native configuration and sync
+        run: |
+          npm ci
+          npm run verify:native
+          npm run sync:ios
+
+      - name: Build for a phone, unsigned, with every plugin
+        run: |
+          xcodebuild build \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/device" \
+            CODE_SIGNING_ALLOWED=NO
+          sdk="$(plutil -extract DTSDKName raw "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/App.app/Info.plist")"
+          echo "Built with $sdk"
+          [[ "$sdk" =~ ^iphoneos([0-9]+) && "${BASH_REMATCH[1]}" -ge 27 ]]
+
+      # Google ships ML Kit without an arm64 simulator slice and iOS 27 simulators run arm64 alone, so the simulator build leaves
+      # the QR scanner out; the build above compiles and links it.
+      - name: Build for the simulator without the QR scanner
+        run: |
+          node -e '
+            const { readFileSync, writeFileSync } = require("node:fs");
+            const config = JSON.parse(readFileSync("capacitor.config.json", "utf8"));
+            config.ios = { ...config.ios, includePlugins: ["@capacitor/app", "@capacitor/browser", "@capacitor/preferences"] };
+            writeFileSync("capacitor.config.json", JSON.stringify(config, null, 2));
+          '
+          npx cap sync ios
+          xcodebuild build \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/simulator" \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Start it on the newest and the oldest installed iOS and open links into it
+        run: |
+          node scripts/check-ios-simulator.mjs --require-ios=27 --evidence="$RUNNER_TEMP/evidence" \
+            "$RUNNER_TEMP/simulator/Build/Products/Debug-iphonesimulator/App.app"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ always() }}
+        with:
+          name: mobile-ios-simulator-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+          retention-days: 7

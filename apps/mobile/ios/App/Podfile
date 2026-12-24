@@ -23,5 +23,8 @@ target 'App' do
 end
 
 post_install do |installer|
-  assertDeploymentTarget(installer)
+  # Xcode 27 refuses a target below iOS 15, which Capacitor 7 and its plugins ask for: each pod takes the platform above.
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each { |config| config.build_settings.delete('IPHONEOS_DEPLOYMENT_TARGET') }
+  end
 end

@@ -124,11 +124,12 @@ test('workflow contracts: strict gate, Latest guard triggers, post-release job, 
   assert.equal(releaseJobs['coverage-gate'].with.ref, '${{ inputs.ref }}');
   assert.ok(releaseJobs.publish.needs.includes('coverage-gate'));
   assert.deepEqual(jobs['post-release-check'].needs, ['plan', 'prepare-app', 'release']);
-  // Runs even when mobile/relay turn `release` red after the desktop publish,
-  // but not when the release call was cancelled or never ran.
+  // Runs even when mobile/relay turn `release` red after the desktop publish, or an iOS job no hosted Mac was free for
+  // turns it `cancelled`, but not when the run was cancelled or the release call never ran.
   const condition = jobs['post-release-check'].if;
-  assert.match(condition, /always\(\)/);
-  assert.match(condition, /needs\.release\.result != 'cancelled'/);
+  assert.match(condition, /!cancelled\(\)/);
+  assert.doesNotMatch(condition, /needs\.release\.result != 'cancelled'/);
+  assert.match(condition, /needs\.release\.result != 'skipped'/);
   assert.doesNotMatch(condition, /needs\.release\.result == 'success'/);
   const steps = jobs['post-release-check'].steps;
   // The probe lives in scripts/post-release-check.mjs (404 skips; other API

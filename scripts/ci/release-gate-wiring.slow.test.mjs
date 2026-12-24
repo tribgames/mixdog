@@ -3710,8 +3710,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     if (triggers.length === 1 && triggers[0] === 'workflow_call') continue;
     assert.match(`.github/workflows/${name}`, busy, `a run of ${name} keeps the warm-up off the Macs`);
   }
-  for (const name of ['release-gate.yml', 'deploy.yml', 'mixdogd-build.yml', 'mobile-ios.yml'])
-    assert.ok(onM4.has(name), name);
+  for (const name of ['release-gate.yml', 'deploy.yml', 'mixdogd-build.yml']) assert.ok(onM4.has(name), name);
   // Its own group, which no other workflow or job names; no job of it enters another group.
   assert.deepEqual(warmWorkflow.concurrency, { group: 'mixdogd-warm', 'cancel-in-progress': true });
   for (const [name, job] of Object.entries(warmWorkflow.jobs)) assert.equal(job.concurrency, undefined, name);
