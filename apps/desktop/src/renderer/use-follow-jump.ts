@@ -77,6 +77,7 @@ export function useJumpButtonState({
   session,
   atEnd,
   hasNewer,
+  shown,
 }: {
   followingRef: RefObject<boolean>;
   /** A selection holds follow: the end is not kept while it lasts. */
@@ -90,6 +91,8 @@ export function useJumpButtonState({
   atEnd: RefObject<() => boolean>;
   /** Newer history rows exist below the rendered stretch, so its physical bottom is not the live end. */
   hasNewer?: () => boolean;
+  /** Off screen the view is not measured: it is looked at as it is put up. */
+  shown: RefObject<boolean>;
 }) {
   const [showJump, setShowJump] = useState(false);
   const scrollStateFrame = useRef(0);
@@ -139,13 +142,13 @@ export function useJumpButtonState({
         scrollStateFrame.current = 0;
         const target = scrollStateTarget.current;
         scrollStateTarget.current = null;
-        if (!target || !updateScrollState(target)) return;
+        if (!target || !shown.current || !updateScrollState(target)) return;
         scrollStateTarget.current ??= target;
         scrollStateFrame.current ||= window.requestAnimationFrame(frame);
       };
       scrollStateFrame.current = window.requestAnimationFrame(frame);
     },
-    [updateScrollState]
+    [shown, updateScrollState]
   );
 
   useEffect(

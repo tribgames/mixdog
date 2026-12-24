@@ -19,6 +19,7 @@ import {
   type FlowWindow,
   flowMountedWindowsEqual,
   mountedFlowRows,
+  putAwayFlowWindow,
   TranscriptFlowModel,
   transcriptReach,
 } from './transcript-flow-virtualizer';
@@ -1194,10 +1195,9 @@ export function TranscriptList({
   landOwedPlaceRef.current = landOwedPlace;
   const settleOwedPlaceRef = useRef(() => {});
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: visibility starts a fresh node cache
   const rowNodes = useMemo(
     () => createTranscriptRowNodes(rows, renderRow, leaving, listedRows),
-    [rows, renderRow, leaving, listedRows, shown]
+    [rows, renderRow, leaving, listedRows]
   );
   // The rows that paint, for the reader's place as for the gaps between rows (`rowSteps`).
   const paintedRef = useRef<PaintedRows | null>(null);
@@ -1280,9 +1280,15 @@ export function TranscriptList({
     });
   }, [model, viewport]);
 
+  const prevRowsRef = useRef(rows);
   // Compute initial / updated contiguous mounted window (pure calculation).
   const computeNextWindow = useCallback(
     (anchorIndex = -1, useHysteresis = false, prevWin: FlowWindow | null = windowRef.current): FlowWindow => {
+      // Put away, it keeps the rows of its view, until a change of rows lets them go: a conversation that runs on unseen
+      // draws nothing.
+      if (!shownRef.current && windowRef.current.start >= 0 && prevRowsRef.current === rowsRef.current) {
+        return putAwayFlowWindow(windowRef.current, visibleRangeRef.current, activeIndexesRef.current);
+      }
       const element = viewport.current;
       const vh = lastHeightRef.current || element?.clientHeight || 0;
       let scrollTop = domTop.current ?? (element ? element.scrollTop + deviation.amount() : 0);
@@ -1435,7 +1441,6 @@ export function TranscriptList({
     };
   }, [shown, viewport]);
 
-  const prevRowsRef = useRef(rows);
   const renderWindow = useMemo<FlowWindow>(() => {
     if (rows.length === 0) return EMPTY_FLOW_WINDOW;
     if (!shown) return computeNextWindow(-1, false, windowState);

@@ -263,6 +263,63 @@ test('a conversation the pane keeps mounted: the scroll made just before leaving
 
 // Rows above the view are measured again at the new size once shown: the end is kept, and the rows on screen move by
 // no more than the scroll offset's whole-pixel rounding of that change (the view reads their offsets to 0.1 px).
+test('back to a conversation the pane keeps: its rows are the ones it was left with, none mounts by the first frame, and the one it hides is not laid out', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    for (const id of ['A', 'B']) window.rig.core.seed(id, 40, { tools: 2, long: true });
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  const work = await p.run(async () => {
+    const list = () =>
+      [...document.querySelectorAll('.conversation-persistent-surface')].find((host) =>
+        host.querySelector('[data-session-key$="A"]')
+      );
+    const rows = () => [...(list()?.querySelectorAll('.transcript-virtual-row') ?? [])];
+    const left = rows();
+    const measured = new Set();
+    const mounted = new Set();
+    const watch = (owner, name) => {
+      const native = Object.getOwnPropertyDescriptor(owner, name);
+      const read = function (...args) {
+        if (this.closest?.('[data-retained]')) measured.add(`${name} of ${this.className || this.tagName}`);
+        return (native.get ?? native.value).apply(this, args);
+      };
+      Object.defineProperty(owner, name, native.get ? { ...native, get: read } : { ...native, value: read });
+      return () => Object.defineProperty(owner, name, native);
+    };
+    const restore = [
+      watch(Element.prototype, 'getBoundingClientRect'),
+      watch(Element.prototype, 'scrollHeight'),
+      watch(Element.prototype, 'clientHeight'),
+      watch(HTMLElement.prototype, 'offsetHeight'),
+    ];
+    const observer = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          for (const row of [node, ...node.querySelectorAll('*')])
+            if (row.classList.contains('transcript-virtual-row')) mounted.add(row.dataset.timelineKey);
+        }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.rig.ws.open(window.rig.ws.session('A'));
+    for (let frame = 0; frame < 4; frame += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+    observer.disconnect();
+    for (const undo of restore) undo();
+    return {
+      left: left.length,
+      kept: rows().filter((row) => left.includes(row)).length,
+      mounted: [...mounted],
+      measured: [...measured],
+    };
+  });
+  assert.ok(work.left > 0, 'the conversation it hides keeps its rows');
+  assert.deepEqual(work.mounted, [], 'no row mounts');
+  assert.equal(work.kept, work.left, 'the rows are the ones it was left with');
+  assert.deepEqual(work.measured, [], 'nothing of the conversation it hides is measured');
+});
+
 test('the chat text size changed while away, the reader above the end: the return is the end, followed, its rows on screen kept as rows above are measured again', async (t) => {
   const p = await rig(t);
   await leftLongSession(p, { scroll: -3000, after: COLD });

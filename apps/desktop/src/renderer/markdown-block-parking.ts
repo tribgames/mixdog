@@ -282,7 +282,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   };
 
   const onEntries = (entries: IntersectionObserverEntry[]) => {
-    if (!container || !scroller || !observer) return;
+    // A surface kept off screen reports every block as out of view, and again as it returns; a box read there lays it out.
+    if (!container || !scroller || !observer || scroller.closest('[data-retained]')) return;
     const view = scroller.getBoundingClientRect();
     // A scroller without a box (a hidden surface) says nothing about distance:
     // nothing parks, and only the observer's word can return a box.

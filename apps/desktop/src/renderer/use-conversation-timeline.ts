@@ -327,6 +327,9 @@ export function useConversationTimeline({
   // are left above); a later page lands above rows shown, under the list's anchor.
   const fillAsking = useTranscriptHistoryFill(viewport, fillRequestEarlier, revision, populated, Boolean(readerAt));
   const revealWaits = useRef<TranscriptEntryWait[] | null>(null);
+  // The visit whose entry was told with its reveal: the pane drops its cover, and takes the conversation it switches to,
+  // in the commit that shows the rows.
+  const toldVisit = useRef('');
   // The dock's bands (Files, Git, turn review) are not waited for: each settles on its own read, and one opening, closing
   // or changing height later moves the list's inset under the reader's anchor or followed end (TranscriptList.tsx).
   const transcriptRevealed = useTranscriptReveal({
@@ -346,6 +349,11 @@ export function useConversationTimeline({
     // The rows that fill the view come in pages above the ones in hand: the entry is shown with them.
     growing: Boolean(source.transcriptOlderReading),
     asking: fillAsking,
+    onReveal: () => {
+      toldVisit.current = timelineVisit;
+      onTranscriptHiddenChange?.(false);
+      onEntryRevealed?.(sessionKey);
+    },
   });
   // Only a list's first reveal enters it (TranscriptEnteringContext): a later visit of the list kept mounted puts up rows
   // its reader saw, whose live text goes on revealing from what showed. The list is keyed by its identity, so another
@@ -429,8 +437,10 @@ export function useConversationTimeline({
   }, [entryStalling, entryVisit, onEntryStalled, sessionKey, surfaceActive]);
   // A disabled reveal reads as revealed: rows count as an entry once revealed, and only an authoritative lane's.
   useLayoutEffect(() => {
-    if (authoritative && entered) onEntryRevealed?.(sessionKey);
-  }, [authoritative, entered, onEntryRevealed, sessionKey]);
+    if (!authoritative || !entered) return;
+    if (toldVisit.current !== timelineVisit) onEntryRevealed?.(sessionKey);
+    toldVisit.current = '';
+  }, [authoritative, entered, onEntryRevealed, sessionKey, timelineVisit]);
   useLayoutEffect(() => {
     onTranscriptHiddenChange?.(!transcriptRevealed);
     return () => onTranscriptHiddenChange?.(false);
