@@ -35,11 +35,17 @@ pub enum FileKind {
 
 const TEXTUAL_MIME_TYPES: [&str; 6] =
     ["application/json", "application/xml", "application/yaml", "application/toml", "application/x-ndjson", "application/x-www-form-urlencoded"];
-const OFFICE_MIME_TYPES: [&str; 4] = [
+const OFFICE_MIME_TYPES: [&str; 10] = [
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel.sheet.macroenabled.12",
+    "application/x-hwp",
+    "application/haansofthwp",
+    "application/vnd.hancom.hwp",
+    "application/hwp+zip",
+    "application/haansofthwpx",
+    "application/vnd.hancom.hwpx",
 ];
 const GENERIC_CONTAINER_MIME_TYPES: [&str; 3] = ["application/zip", "application/x-zip-compressed", "application/octet-stream"];
 
@@ -62,7 +68,7 @@ fn has_pdf_magic(base64_data: &str) -> bool {
 
 fn office_extension(filename: &str) -> bool {
     let name = mixdog_js::js_trim(filename).to_lowercase();
-    [".docx", ".pptx", ".xlsx", ".xlsm"].iter().any(|e| name.ends_with(e))
+    [".docx", ".pptx", ".xlsx", ".xlsm", ".hwp", ".hwpx"].iter().any(|e| name.ends_with(e))
 }
 
 /// `inlineFileKind(mimeType, base64Data, filename)`.
@@ -178,6 +184,20 @@ pub fn file_fallback_text(filename: Option<&str>, mime_type: &str, base64_data: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hangul_document_is_an_office_file_by_its_type_or_its_name() {
+        for (mime, name) in [
+            ("application/x-hwp", ""),
+            ("application/hwp+zip; charset=binary", ""),
+            ("application/haansofthwpx", ""),
+            ("application/octet-stream", "Form.HWP"),
+            ("application/zip", "form.hwpx"),
+        ] {
+            assert_eq!(inline_file_kind(mime, "UEsDBA==", name), FileKind::Office, "{mime} {name}");
+        }
+        assert_eq!(inline_file_kind("application/octet-stream", "UEsDBA==", "form.hwpml"), FileKind::Binary);
+    }
 
     #[test]
     fn an_audio_or_video_file_is_its_own_kind_and_still_reads_as_a_binary_where_no_wire_takes_it() {

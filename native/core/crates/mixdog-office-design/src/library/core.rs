@@ -30,7 +30,7 @@ pub const MAX_LOCAL_TEMPLATE_COUNT: usize = 5_000;
 pub const MAX_SCAN_DEPTH: usize = 8;
 pub const MAX_COMPOSITION_HISTORY: usize = 48;
 
-pub const FORMATS: [&str; 6] = ["docx", "xlsx", "pptx", "pdf", "csv", "tsv"];
+pub const FORMATS: [&str; 7] = ["docx", "xlsx", "pptx", "pdf", "csv", "tsv", "hwp"];
 
 /// The template file extensions and the format each stands for (`TEMPLATE_FORMATS`).
 pub const TEMPLATE_FORMATS: [(&str, &str); 12] = [

@@ -2790,7 +2790,6 @@
   "file state could not be verified": "ファイルの状態を確認できませんでした",
   "file state unknown": "ファイルの状態不明",
   "File state unknown": "ファイルの状態が不明",
-  "File tab": "ファイルタブ",
   "File uploads to {{site}}": "{{site}}へのファイルアップロード",
   "File was deleted or renamed on disk.": "ファイルがディスク上で削除されたか、名前が変更されました。",
   "files": "ファイル",

@@ -2721,7 +2721,9 @@ test('Ctrl+click opens a URL in the dock browser and a path:line:col in the edit
 });
 
 test('the terminal tab menu renames (also by double-click), restarts, clears and closes tabs', async () => {
-  const { releaseSessionTerminalTabs, sessionTerminalId } = await import('./session-terminal-tabs.ts');
+  const { releaseSessionTerminalTabs, sessionTerminalId, subscribeSessionTerminalTabs } = await import(
+    './session-terminal-tabs.ts'
+  );
   xtermState.terminals.length = 0;
   const desktop = installFakeDesktop();
   const sid = 'tab-menu';
@@ -2759,6 +2761,7 @@ test('the terminal tab menu renames (also by double-click), restarts, clears and
         ['Clear', false],
         ['Close tab', false],
         ['Close Others', false],
+        ['Close to the Right', true],
       ]
     );
 
@@ -2802,6 +2805,23 @@ test('the terminal tab menu renames (also by double-click), restarts, clears and
     assert.deepEqual(
       getSessionTerminalTabs(sid).tabs.map((entry) => entry.id),
       [second]
+    );
+
+    // The selected tab among those closed: the right-clicked one takes its place at once.
+    for (let count = 0; count < 3; count += 1) await act(async () => openSessionTerminalTab(sid, '', 'C:/proj'));
+    await flush();
+    const [, third, , last] = getSessionTerminalTabs(sid).tabs.map((entry) => entry.id);
+    assert.equal(getSessionTerminalTabs(sid).activeId, last);
+    const shown = new Set();
+    const stop = subscribeSessionTerminalTabs(() => shown.add(getSessionTerminalTabs(sid).activeId));
+    await openMenu(third);
+    assert.deepEqual([...shown], [], 'opening the menu selects nothing');
+    await pick('Close to the Right');
+    stop();
+    assert.deepEqual([...shown], [third]);
+    assert.deepEqual(
+      getSessionTerminalTabs(sid).tabs.map((entry) => entry.id),
+      [second, third]
     );
   } finally {
     await act(async () => root.unmount());

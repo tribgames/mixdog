@@ -26,7 +26,7 @@ pub struct Position<'a> {
 fn default_limit(format: &str) -> f64 {
     match format {
         "docx" => 200.0,
-        "xlsx" | "csv" | "tsv" => 2_000.0,
+        "xlsx" | "csv" | "tsv" | "hwp" => 2_000.0,
         "pptx" | "pdf" => 20.0,
         _ => 200.0,
     }
@@ -36,7 +36,7 @@ fn default_limit(format: &str) -> f64 {
 fn maximum_limit(format: &str) -> f64 {
     match format {
         "docx" => 2_000.0,
-        "xlsx" | "csv" | "tsv" => 10_000.0,
+        "xlsx" | "csv" | "tsv" | "hwp" => 10_000.0,
         "pptx" | "pdf" => 100.0,
         _ => 2_000.0,
     }

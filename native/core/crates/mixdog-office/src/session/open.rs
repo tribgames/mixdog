@@ -8,6 +8,8 @@
 //!   `<name>.mixdog-edit.<ext>` (or the `output` the caller named), so the user's document is never written in place.
 //! - A second open of the same path answers the session that already holds it.
 //! - A document held by Microsoft Office is attached through the host, and the host's identity of it rides on the session.
+//! - A Hangul document is opened by its engine first, so one it cannot read is refused here; its copy is written in the format of
+//!   the name the caller gave it.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -23,13 +25,14 @@ use mixdog_office_base::write_note::WriteNote;
 use mixdog_office_design::library::{Context, iso_string};
 use mixdog_ooxml::soffice::{ScratchHooks, Soffice};
 use mixdog_rt::CancellationToken;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::design::{DesignContext, resolve_office_design_context};
 use super::mode::{OfficeHost, select_mode};
 use super::registry::Registry;
 use super::working_copy::{dirname, editable_target, exists, full_path, join, stem};
 use super::{Backend, DesignState, Mode, Session, SessionHandle, SessionInit};
+use crate::hwp;
 
 /// What saves a legacy binary file as its package (`convertLegacyOffice(path, output, { signal })`). The file is converted to
 /// `output` and an `output` that is there is never replaced.
@@ -239,18 +242,27 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     // Reading a document does not need a copy of it, and making one overwrote the working copy an earlier edit had already been
     // told was saved: the next read of the same path silently threw that edit away. A read opens the file itself; the working
     // copy appears when an edit does.
-    let reads =
-        read_only && !args.get("output").is_some_and(truthy) && matches!(selected.backend, Backend::MixdogOoxml | Backend::MixdogPdf | Backend::MixdogTabular);
+    let reads = read_only
+        && !args.get("output").is_some_and(truthy)
+        && matches!(selected.backend, Backend::MixdogOoxml | Backend::MixdogPdf | Backend::MixdogTabular | Backend::MixdogHwp);
     let copies = !reads && matches!(selected.mode, Mode::Background | Mode::Portable);
     let target = if copies { editable_target(proof, args, env.cwd, &source)? } else { source.clone() };
     if let Some(existing) = env.registry.for_document(env.design.env, &target) {
         return Ok(OpenedSession::reused(existing));
     }
+    let (mut known_files, mut lost) = (hwp::KnownFiles::default(), Vec::new());
     if copies {
         mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
-        env.note.note_write(Path::new(&target));
-        mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
+        if selected.backend == Backend::MixdogHwp {
+            (known_files, lost) = hwp::open_copy(proof, env.note, Path::new(&source), Path::new(&target))?;
+        } else {
+            env.note.note_write(Path::new(&target));
+            mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
+        }
+    } else if selected.backend == Backend::MixdogHwp {
+        known_files = hwp::open_source(proof, Path::new(&source))?;
     }
+    let file_kind = if selected.backend == Backend::MixdogHwp { document_file_kind(&target)? } else { file_kind };
     let design_context = resolve_office_design_context(env.design, env.data_dir, args, &target, &source, format, false)?;
     let design_state = review_design_state(&design_context.design, format);
     let mut session = build_session(
@@ -276,6 +288,10 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     session.reads_source = reads;
     session.working_copy_created = copies;
     session.converted_from = converted_from;
+    session.known_files = known_files;
+    if !lost.is_empty() {
+        session.create_receipt = Some(json!({ "lost": lost }));
+    }
     if selected.backend == Backend::MicrosoftOfficeCom {
         attach_microsoft_office(env.host, &mut session, None, env.cancel).await?;
     }
@@ -312,8 +328,6 @@ pub trait SessionCloser {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]

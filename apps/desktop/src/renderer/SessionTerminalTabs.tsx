@@ -43,13 +43,8 @@ import {
   type ShellProfile,
   type ShellProfilesState,
 } from './terminal-shell-profiles';
-import {
-  ScmContextMenu,
-  elementMenuPoint,
-  isContextMenuKey,
-  pointerMenuPoint,
-  type ScmContextMenuState,
-} from './ScmContextMenu';
+import { type contextMenuRowProps, ScmContextMenu } from './ScmContextMenu';
+import { tabCloseItems, useTabMenu } from './tab-close-menu';
 import './tab-strip.css';
 
 /** Where the terminal stands: `attachedLeafId`'s side panel, or a dock it can be moved from. */
@@ -190,7 +185,7 @@ function TerminalTabItem({
   activity,
   onSelect,
   onClose,
-  onMenu,
+  menuProps,
   onRename,
 }: {
   id: string;
@@ -200,7 +195,7 @@ function TerminalTabItem({
   activity?: TerminalActivityState;
   onSelect(): void;
   onClose(): void;
-  onMenu(title: string, point: { x: number; y: number }): void;
+  menuProps: ReturnType<typeof contextMenuRowProps>;
   onRename(): void;
 }) {
   return (
@@ -216,10 +211,7 @@ function TerminalTabItem({
         if ((event.target as Element).closest('.browser-tab-close')) return;
         onRename();
       }}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        onMenu(title, pointerMenuPoint(event));
-      }}
+      {...menuProps}
     >
       <button
         type="button"
@@ -230,11 +222,6 @@ function TerminalTabItem({
         className="browser-tab-select"
         title={title}
         onClick={onSelect}
-        onKeyDown={(event) => {
-          if (!isContextMenuKey(event)) return;
-          event.preventDefault();
-          onMenu(title, elementMenuPoint(event.currentTarget));
-        }}
       >
         <Terminal size={16} aria-hidden="true" />
         <span>{title}</span>
@@ -398,7 +385,8 @@ export function SessionTerminalTabs({
     setTimeout(() => void disposeTerminalPane(id), 0);
     forgetTerminalRun(sessionId, id);
   };
-  const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
+  const tabIds = state.tabs.map((tab) => tab.id);
+  const { menu, closeMenu, tabMenuProps } = useTabMenu(tabIds);
   const [renamingId, setRenamingId] = useState('');
   // A restarting tab's pane stays unmounted until its old process is gone, so
   // the remount starts a fresh shell under the same tab.
@@ -435,25 +423,23 @@ export function SessionTerminalTabs({
     void clearTerminalPane(id);
     requestTerminalFocus(sessionId, id);
   };
-  const openMenu = (id: string, title: string, point: { x: number; y: number }) =>
-    setMenu({
-      label: title,
-      ...point,
-      items: [
-        { id: 'rename', label: t('Rename'), onSelect: () => startRename(id) },
-        { id: 'restart', label: t('Restart'), onSelect: () => restartTab(id) },
-        { id: 'clear', label: t('Clear'), onSelect: () => clearTab(id) },
-        { id: 'close-tab', label: t('Close tab'), separatorBefore: true, onSelect: () => closeTab(id) },
-        {
-          id: 'close-others',
-          label: t('Close Others'),
-          disabled: state.tabs.length < 2,
-          onSelect: () => {
-            for (const other of state.tabs) if (other.id !== id) closeTab(other.id);
-          },
-        },
-      ],
-    });
+  const menuItems = (id: string) =>
+    tabCloseItems(
+      {
+        ids: tabIds,
+        id,
+        activeId: state.activeId,
+        before: [
+          { id: 'rename', label: t('Rename'), onSelect: () => startRename(id) },
+          { id: 'restart', label: t('Restart'), onSelect: () => restartTab(id) },
+          { id: 'clear', label: t('Clear'), onSelect: () => clearTab(id) },
+        ],
+      },
+      (closing, show) => {
+        if (show) selectSessionTerminalTab(sessionId, show);
+        for (const other of closing) closeTab(other);
+      }
+    );
   const openTab = (shell: string) => {
     const created = openSessionTerminalTab(sessionId, shell, cwd ?? '');
     requestTerminalFocus(sessionId, created.id);
@@ -497,13 +483,13 @@ export function SessionTerminalTabs({
                 requestTerminalFocus(sessionId, tab.id);
               }}
               onClose={() => closeTab(tab.id)}
-              onMenu={(title, point) => openMenu(tab.id, title, point)}
+              menuProps={tabMenuProps(tab.id, tabTitles.get(tab.id) ?? '')}
               onRename={() => startRename(tab.id)}
             />
           )
         )}
       </div>
-      <ScmContextMenu state={menu} onClose={() => setMenu(null)} />
+      <ScmContextMenu state={menu && { ...menu, items: menuItems(menu.id) }} onClose={closeMenu} />
       <button
         type="button"
         className="browser-tab-new"

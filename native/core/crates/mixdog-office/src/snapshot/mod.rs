@@ -44,6 +44,7 @@ use serde_json::{Map, Value, json};
 
 use crate::bounded::{bounded, serialized_tool_value};
 use crate::digest::office_document_digest;
+use crate::hwp;
 use crate::session::registry::lock;
 use crate::session::{Backend, Mode, SessionHandle, SnapshotCache};
 use crate::tabular::{self, Format};
@@ -467,6 +468,7 @@ async fn fetch_snapshot_document<P: WriteProof, H: ComHost>(
             let format = Format::from_name(&view.format).ok_or_else(|| format!("Unsupported delimited format: {}", view.format))?;
             tabular::snapshot(cx.proof, path, format, &Value::Object(request.clone()))
         }
+        "hwp" => hwp::snapshot(cx.proof, path, &Value::Object(request.clone())),
         format => snapshot_portable_ooxml(cx.proof, cx.measurer, path, format, &Value::Object(request.clone())),
     }
 }

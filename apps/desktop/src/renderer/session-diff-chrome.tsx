@@ -80,7 +80,7 @@ export function SessionDiffLoadingShell({
               onShowAllFiles={noop}
               onCloseChanges={() => onClose?.()}
               onOpenDiffTab={noop}
-              onCloseDiffTab={noop}
+              onCloseDiffTabs={noop}
             />
           }
           external={sessionDiffListExternal()}

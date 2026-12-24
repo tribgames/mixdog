@@ -116,6 +116,7 @@ pub fn materialize_working_copy<P: WriteProof>(
     let mut session = lock(handle);
     session.reads_source = false;
     session.working_copy_created = true;
+    session.known_files.copied(Path::new(&source), Path::new(&target));
     Ok(target)
 }
 

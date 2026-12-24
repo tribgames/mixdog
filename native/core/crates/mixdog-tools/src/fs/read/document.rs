@@ -281,6 +281,8 @@ fn notebook_text(value: Option<&JsonValue>) -> Option<String> {
 }
 
 use mixdog_js::truthy as js_truthy;
+use mixdog_ooxml_text::hangul::HangulFormat;
+use mixdog_ooxml_text::hangul::hangul_format;
 
 /// `capNotebookText`: text blocks kept until `max` UTF-16 units, the one that crosses it cut, then the cut marked;
 /// image blocks pass uncounted.
@@ -328,13 +330,16 @@ pub(super) enum Document {
 }
 
 /// The document a file is, as `readMediaFile` tells it by the name: a PDF by its `.pdf` extension, or by its signature
-/// on a path with no extension (`sniffedMediaType`); an OOXML file by its extension (`OOXML_EXTENSIONS`). Any other
-/// file is read as text or binary, whatever its bytes.
+/// on a path with no extension (`sniffedMediaType`); an Office file by its extension. A Hangul document is one by its
+/// container under any name, for sites serve it under names of their own. Any other file is read as text or binary,
+/// whatever its bytes.
 pub(super) fn document_kind(bytes: &[u8], raw: &str) -> Option<Document> {
     match Path::new(raw).extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
         Some("pdf") => Some(Document::Pdf),
         None if bytes.starts_with(b"%PDF-") => Some(Document::Pdf),
-        Some("docx" | "pptx" | "xlsx" | "xlsm") => Some(Document::Ooxml),
+        Some("docx" | "pptx" | "xlsx" | "xlsm" | "hwp" | "hwpx") => Some(Document::Ooxml),
+        // The bare signature of a 3.x file is also how a text about it may begin.
+        _ if !bytes.starts_with(b"HWP") && hangul_format(bytes).is_some() => Some(Document::Ooxml),
         _ => None,
     }
 }
@@ -436,6 +441,10 @@ impl ReadTool {
         let params = serde_json::json!({ "path": fwd(abs.as_path()), "maxOutputBytes": output_max_bytes() });
         Ok(Body::text(match self.ext_call(ctx, "ooxml.text", params, abs).await? {
             Ok(mut value) => take_text(&mut value, "text").unwrap_or_default(),
+            // A release worker ends on a panic of the Hangul engine, and would again on the same file.
+            Err(ExtError::HostExited { .. }) if HangulFormat::of_name(&abs.as_path().to_string_lossy()).is_some() => {
+                "Error: the Hangul document engine stopped on this file; it may be damaged — save it again in Hangul, then read that copy".to_owned()
+            }
             Err(e) => ext_error_text(&e),
         }))
     }

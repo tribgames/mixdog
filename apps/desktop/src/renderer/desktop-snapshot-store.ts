@@ -136,6 +136,57 @@ export function paneShellOutput(sessionId: string): LiveShellOutput {
   };
 }
 
+/** What each running call of a tool group shows of `output`, which names no call: what is new in it is the last running
+ *  call's. The core takes the output away as a call ends, before it tells the call's result: a call keeps what it showed until
+ *  it runs no more (the result, a stop) or prints again. */
+export function callShellOutputs(output: LiveShellOutput) {
+  /** The calls running, in order. */
+  let running: readonly string[] = [];
+  let heard = { text: '', call: '' };
+  /** `heard` is new since the last publication began, and with the publication shown now. */
+  let changed = false;
+  let latest = false;
+  /** By call: what it shows, and the calls that ran beside it when that was last in the output. */
+  const shown = new Map<string, { text: string; beside: readonly string[] }>();
+  const hear = (): void => {
+    const text = output.get();
+    const call = running.at(-1);
+    if (text !== heard.text) {
+      heard = { text, call: call ?? '' };
+      changed = true;
+    }
+    if (text && call && heard.call === call) shown.set(call, { text, beside: running.slice(0, -1) });
+  };
+  return {
+    /** Heard for a closed call too: what it printed is not taken for the next one's. */
+    follow: () =>
+      output.subscribe(() => {
+        hear();
+        latest = changed;
+        changed = false;
+      }),
+    /** The calls that run now; what each of them shows. */
+    run(calls: readonly string[]): ReadonlyMap<string, LiveShellOutput> {
+      // The publication that starts a call can hold its first output, heard before the call is drawn.
+      const last = calls.at(-1);
+      const starts = last !== undefined && !running.includes(last);
+      if (starts && (latest || changed) && !calls.includes(heard.call)) heard = { ...heard, call: last };
+      running = calls;
+      hear();
+      for (const [call, { beside }] of shown) {
+        // An output that went as another call ended was that call's.
+        const others = !heard.text && beside.some((other) => !calls.includes(other));
+        if (others || !calls.includes(call)) shown.delete(call);
+      }
+      const get = (call: string) => (): string => {
+        hear();
+        return shown.get(call)?.text ?? '';
+      };
+      return new Map(calls.map((call) => [call, { get: get(call), subscribe: output.subscribe }]));
+    },
+  };
+}
+
 const COMPOSER_ROUTE_FIELDS = [
   'sessionId',
   'busy',

@@ -68,15 +68,22 @@ export function useSessionDiffTabs({
   const otherSurfaceTabs = fileTabs?.tabs.length ?? 0;
   // `drawn` and `shown` are the tabs and the file on screen: a tab whose file
   // left the comparison is not drawn, and the file shown may stand in for it.
-  const closeDiffTab = (path: string, drawn: readonly string[] = diffTabs, shown = focusPath) => {
-    const remaining = drawn.filter((entry) => entry !== path);
+  // `next` is the tab to select when the shown one is among those closed.
+  const closeDiffTabs = (
+    paths: readonly string[],
+    drawn: readonly string[] = diffTabs,
+    shown = focusPath,
+    next?: string
+  ) => {
+    const remaining = drawn.filter((entry) => !paths.includes(entry));
     setDiffTabs(remaining);
     if (!changesOpen && remaining.length === 0 && otherSurfaceTabs === 0) {
       closePanel();
       return;
     }
-    if (shown !== path) return;
-    if (changesOpen) showAllFiles();
+    if (!paths.includes(shown)) return;
+    if (next) openDiffTab(next);
+    else if (changesOpen) showAllFiles();
     else if (remaining.length > 0) openDiffTab(remaining.at(-1) as string);
     else if (fileTabs?.tabs.length) fileTabs.onSelect(fileTabs.tabs[0].key);
   };
@@ -124,7 +131,7 @@ export function useSessionDiffTabs({
     otherSurfaceTabs,
     showAllFiles,
     openDiffTab,
-    closeDiffTab,
+    closeDiffTabs,
     closeChanges,
   };
 }

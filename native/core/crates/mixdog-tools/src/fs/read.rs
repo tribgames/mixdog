@@ -2995,6 +2995,19 @@ mod office_text_tests {
         assert_eq!(text.split('\n').collect::<Vec<_>>(), ["조치", "항목\t수량\t월 비용", "야간 인력\t12명\t38,400,000원", "끝"]);
     }
 
+    #[test]
+    fn a_hangul_document_goes_to_the_extension_host_under_any_name() {
+        let hwpx = package(&[("mimetype", "application/hwp+zip".to_owned()), ("Contents/content.hpf", String::new())]);
+        for name in ["form.hwp", "form.hwpx", "FORM.HWP"] {
+            assert!(matches!(document_kind(b"", name), Some(Document::Ooxml)), "{name}");
+        }
+        for name in ["download", "download.bin", "form.zip"] {
+            assert!(matches!(document_kind(&hwpx, name), Some(Document::Ooxml)), "{name}");
+        }
+        assert!(document_kind(b"HWP Document File is what the header says", "notes.txt").is_none());
+        assert!(document_kind(b"PK\x03\x04", "plain.zip").is_none());
+    }
+
     #[tokio::test]
     async fn an_xlsx_sheet_is_read_as_its_grid() {
         let (failed, text) = read_office("kpi.xlsx", xlsx_with_two_sheets()).await;

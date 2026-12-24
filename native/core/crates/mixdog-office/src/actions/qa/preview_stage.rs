@@ -29,9 +29,11 @@ pub struct Compared {
 }
 
 /// The preview stand-in when nothing is rendered: a structural read or a measure-only pass.
-pub fn unrendered_preview(target: &str, measure_only: bool) -> Value {
+pub fn unrendered_preview(target: &str, format: &str, measure_only: bool) -> Value {
     let (mode, reason) = if measure_only {
         ("measure-only", "render: false \u{2014} fit, bounds, contrast, and facts were measured without rendering; render before the visual read.")
+    } else if format == "hwp" {
+        ("structural", "The layout of a Hangul document cannot be seen here: ask the user to open the saved file in Hangul to check it.")
     } else {
         ("structural", "Delimited text has no paginated visual layout.")
     };
@@ -132,8 +134,8 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             return Ok(prior);
         }
         if structural || measure_only {
-            let target = lock(handle).target.clone();
-            return Ok(unrendered_preview(&target, measure_only));
+            let session = lock(handle);
+            return Ok(unrendered_preview(&session.target, &session.format, measure_only));
         }
         let width = match args.get("maxWidth") {
             Some(width) if !width.is_null() => Some(width.clone()),
@@ -157,7 +159,7 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
     ) -> Compared {
         let mut baseline = json!({
             "available": false,
-            "reason": if structural { "Delimited text uses structural QA instead of paginated rendering." } else { "No active transaction baseline." },
+            "reason": if structural { "This format uses structural QA instead of paginated rendering." } else { "No active transaction baseline." },
         });
         let mut visual_diff = json!({ "available": false, "pages": [], "changedPercent": 0 });
         let mut diff_images: Vec<Value> = Vec::new();
@@ -200,10 +202,10 @@ mod tests {
 
     #[test]
     fn the_stand_in_says_why_nothing_was_drawn() {
-        let measured = unrendered_preview("a.xlsx", true);
+        let measured = unrendered_preview("a.xlsx", "xlsx", true);
         assert_eq!(measured["visualCoverage"]["mode"], "measure-only");
         assert_eq!(measured["pageCount"], 0);
-        let structural = unrendered_preview("a.csv", false);
+        let structural = unrendered_preview("a.csv", "csv", false);
         assert_eq!(structural["visualCoverage"]["reason"], "Delimited text has no paginated visual layout.");
         assert_eq!(structural["_images"], json!([]));
     }

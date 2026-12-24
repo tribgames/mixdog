@@ -295,7 +295,7 @@ fn read_failure<P: ReadProof>(proof: &P, path: &Path, error: &io::Error) -> Stri
     }
 }
 
-/// `analyzeOfficeFilePromptInjection(path, { format })`: a csv or tsv is read as text, a docx, xlsx or pptx part by
+/// `analyzeOfficeFilePromptInjection(path, { format })`: a csv, tsv or Hangul document is read as text, a docx, xlsx or pptx part by
 /// part; any other format, or a file that cannot be read, answers an incomplete review with the reason. The format
 /// defaults to the file's extension.
 pub fn analyze_office_file_prompt_injection<P: ReadProof>(proof: &P, path: &Path, format: Option<&str>) -> Value {
@@ -324,6 +324,16 @@ pub fn analyze_office_file_prompt_injection<P: ReadProof>(proof: &P, path: &Path
                 scan_structured(&text, Some(&normalized), "office-file").into_value()
             }
             Err(error) => incomplete(read_failure(proof, path, &error)),
+        };
+    }
+    if normalized == "hwp" {
+        let bytes = match mixdog_fsio::read(proof, path) {
+            Ok(bytes) => bytes,
+            Err(error) => return incomplete(read_failure(proof, path, &error)),
+        };
+        return match mixdog_hwp::read(&bytes, &mixdog_hwp::Limits::default()) {
+            Ok(reading) => scan_structured(&Value::String(reading.text), Some(&normalized), "office-file").into_value(),
+            Err(error) => incomplete(error.to_string()),
         };
     }
     if normalized == "pdf" {

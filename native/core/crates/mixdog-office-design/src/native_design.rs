@@ -11,7 +11,7 @@ use crate::{prop, text};
 /// `usesNativeOfficeDesign(format, request, operations)`: whether a design request is the author's own. A request
 /// naming a profile (or written as one) asks for a preset, and so does an operation list holding the format's composer.
 pub fn uses_native_office_design(format: &str, request: &Value, operations: &[Value]) -> bool {
-    if !["docx", "xlsx", "pdf"].contains(&format) {
+    if !["docx", "xlsx", "pdf", "hwp"].contains(&format) {
         return false;
     }
     if request.is_string() || prop(request, "profile").is_some_and(truthy) {

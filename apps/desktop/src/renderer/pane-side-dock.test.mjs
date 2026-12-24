@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { openTabMenu, pickTabMenu, pressTabMenuKey, tabMenuItems } from './test-support/tab-menu.mjs';
 import { dirtySideFilesClosedWith, paneDockHandoverTarget } from './pane-side-dock-model.ts';
 import {
   PaneSideDock,
@@ -800,6 +801,7 @@ test('file tabs: select, double-click keeps a preview, close and the menu act pe
           onClose() {},
           onCloseDiff() {},
           onCloseFileTab: (key) => calls.push(['close-tab', key]),
+          onCloseFileTabs: (keys, show) => calls.push(['close-tabs', keys, show]),
           onActivateFile: (key) => calls.push(['activate', key]),
           onKeepFile: (key) => calls.push(['keep', key]),
           onFocusPane() {},
@@ -829,23 +831,31 @@ test('file tabs: select, double-click keeps a preview, close and the menu act pe
       tabs[1].closest('.browser-tab').dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
     );
     await act(async () => document.querySelector('.side-file-header .browser-tab-close').click());
-    await act(async () =>
-      tabs[1]
-        .closest('.browser-tab')
-        .dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    );
-    const items = [...document.querySelectorAll('.dock-header-menu [role="menuitem"]')];
+    await openTabMenu(tabs[1].closest('.browser-tab'));
+    assert.deepEqual(tabMenuItems(), [
+      ['Keep Open', true],
+      ['Close tab', true],
+      ['Close Others', true],
+      ['Close to the Right', false],
+    ]);
+    await pickTabMenu('Keep Open');
+    assert.deepEqual(tabMenuItems(), []);
+    await pressTabMenuKey(tabs[0]);
     assert.deepEqual(
-      items.map((item) => item.textContent),
-      ['Keep Open', 'Close tab']
+      tabMenuItems().map(([label]) => label),
+      ['Close tab', 'Close Others', 'Close to the Right'],
+      'only a preview tab can be kept open'
     );
-    await act(async () => items[0].click());
-    assert.equal(document.querySelector('.dock-header-menu'), null);
+    await pickTabMenu('Close to the Right');
+    await openTabMenu(tabs[0].closest('.browser-tab'));
+    await pickTabMenu('Close tab');
     assert.deepEqual(calls, [
       ['activate', aKey],
       ['keep', bKey],
       ['close-tab', aKey],
       ['keep', bKey],
+      ['close-tabs', [bKey], aKey],
+      ['close-tab', aKey],
     ]);
   } finally {
     await act(async () => root.unmount());
