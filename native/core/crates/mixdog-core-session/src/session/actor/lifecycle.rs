@@ -285,7 +285,7 @@ impl SessionActor {
         let unwatched = self.only_read && self.cell.admission() & super::super::control::ATTACHED == 0;
         let (delay, primary) = if unwatched || super::super::close::is_worker(&self.acked.header) {
             (WORKER_IDLE_EVICT, false)
-        } else if mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some() {
+        } else if self.is_bot_home() {
             (BOT_HOME_IDLE_EVICT, false)
         } else {
             (IDLE_EVICT, true)
@@ -435,9 +435,7 @@ impl SessionActor {
     /// Whether the idle summary of a bot's home thread is still to start: an hour's cache outlasts [`BOT_HOME_IDLE_EVICT`], and
     /// an unload would end its timer or the host's build of it. One already being written outlives the unload.
     fn bot_summary_pending(&self) -> bool {
-        self.idle_prep_pending()
-            && mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some()
-            && self.deps.compaction.idle_prep_at(&self.id, &self.acked.header).is_some()
+        self.idle_prep_pending() && self.is_bot_home() && self.deps.compaction.idle_prep_at(&self.id, &self.acked.header).is_some()
     }
 
     /// The idle deadline's background-work read answered. A clock armed again meanwhile

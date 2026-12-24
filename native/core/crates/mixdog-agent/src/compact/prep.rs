@@ -438,9 +438,10 @@ impl SummaryPrep {
     }
 
     /// Right after a settled response: records the growth, takes in a finished summary, discards a held one the
-    /// conversation no longer matches, and starts one when the room left to the trigger is within the lead. A held summary
-    /// whose verbatim messages outgrew their share is written once more from this newer anchor. `start` writes the summary
-    /// of `point.messages` into the log it is given. `true` when a summary started.
+    /// conversation no longer matches, and starts one when the room left to the trigger is within the lead. A summary held for
+    /// the trigger whose verbatim messages outgrew their share is written once more from this newer anchor; one written for a
+    /// rest is only let go. `start` writes the summary of `point.messages` into the log it is given. `true` when a summary
+    /// started.
     pub fn settled(&self, point: &PrepPoint<'_>, start: impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>>) -> bool {
         let mut state = self.state();
         state.poll(point.session);
@@ -454,7 +455,7 @@ impl SummaryPrep {
                     if !outgrown || job.reprepared {
                         return false;
                     }
-                    reprepared = true;
+                    reprepared = !job.idle;
                     state.discard(point.session, "tail_outgrown");
                 }
             }
@@ -583,6 +584,15 @@ impl SummaryPrep {
     /// flight is stopped and any held one let go.
     pub fn cancel(&self, session: &str, reason: &str) {
         self.state().discard(session, reason);
+    }
+
+    /// Summaries ahead of the trigger are switched off: any held or being written is let go, except one that stands for the
+    /// session's rest, which has a switch of its own.
+    pub fn cancel_for_trigger(&self, session: &str, reason: &str) {
+        let mut state = self.state();
+        if state.job.as_ref().is_some_and(|job| !job.resting) {
+            state.discard(session, reason);
+        }
     }
 
     /// A summary is being written or held.
@@ -861,6 +871,25 @@ mod tests {
         assert!(prep.idle(&swap(&later, "p", big), Ok(()), &|| true, written("idle")));
         let taken = prep.take(&swap(&later, "p", big)).await.expect("the rest's own");
         assert_eq!((taken.text.as_str(), taken.anchor), ("idle", later.len()));
+    }
+
+    /// A rest's summary held over later turns that outgrow it is let go, and nothing is written in its place until the trigger
+    /// is near: only a summary started for the trigger is written once more from a newer anchor.
+    #[tokio::test]
+    async fn an_outgrown_rest_summary_is_not_written_again_far_from_the_trigger() {
+        let messages = conversation(3);
+        let later = conversation(8);
+        let big: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 6_000;
+        for (prompt, starts) in [(50_000, false), (165_000, true)] {
+            let prep = SummaryPrep::new();
+            assert!(prep.idle(&swap(&messages, "p", big), Ok(()), &|| true, written("idle")));
+            while !prep.unbilled() {
+                tokio::task::yield_now().await;
+            }
+            assert!(!prep.settled(&point(&messages, prompt, WARM, big), written("none")), "it still fits");
+            assert_eq!(prep.settled(&point(&later, prompt, WARM, big), written("trigger")), starts, "at {prompt}");
+            assert_eq!(prep.holds(), starts, "at {prompt}");
+        }
     }
 
     /// The limits of a session on a `window` of a model of `model` tokens, compacted at `limit` when it set one.

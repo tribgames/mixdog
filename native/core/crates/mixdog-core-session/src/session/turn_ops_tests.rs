@@ -608,8 +608,8 @@ async fn an_unwatched_thread_with_a_late_idle_summary_unloads_after_the_retained
     assert_eq!(idle_prepared(&rig), 0);
 }
 
-/// A bot's home thread after its turn, nobody watching it, whose summary is due at `due` under auto-clear's `min_percent`.
-async fn resting_bot_chat(rig: &Rig, due: std::time::Duration, min_percent: u64) -> (SessionDirectory, Arc<SessionHandle>) {
+/// A bot's home thread nobody watches, whose summary is due `due` after each turn under auto-clear's `min_percent`.
+async fn bot_chat(rig: &Rig, due: std::time::Duration, min_percent: u64) -> (SessionDirectory, Arc<SessionHandle>) {
     let directory = SessionDirectory::new(rig.deps());
     let home = mixdog_core_api::ids::ThreadId::from(mixdog_core_base::rooms::ids::agent_home_session_id("helper").expect("a home id"));
     directory.create_with_id(home.clone(), json!({ "cwd": "/ws" }).as_object().cloned().unwrap(), json!({})).await.expect("home thread");
@@ -617,11 +617,100 @@ async fn resting_bot_chat(rig: &Rig, due: std::time::Duration, min_percent: u64)
     idle_prep_route(rig, json!({ "enabled": true, "idleMs": 3_600_000, "minContextPercent": min_percent }), true);
     let start = rig.clock.0.load(std::sync::atomic::Ordering::SeqCst);
     *super::testing::lock(&rig.compaction.idle_at) = Some(start as f64 + due.as_millis() as f64);
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
-    idle_prep_settles().await;
-    super::tests::caught_up(&handle).await;
     (directory, handle)
+}
+
+/// The chat's turn settled, and what its end arms is armed.
+async fn turn_settled(handle: &SessionHandle) {
+    eventually_on!(&[&handle.cell.stepped], || (idle(handle) && !handle.turn_busy()).then_some(())).await;
+    idle_prep_settles().await;
+    super::tests::caught_up(handle).await;
+}
+
+/// [`bot_chat`] after a person's turn in it.
+async fn resting_bot_chat(rig: &Rig, due: std::time::Duration, min_percent: u64) -> (SessionDirectory, Arc<SessionHandle>) {
+    let (directory, handle) = bot_chat(rig, due, min_percent).await;
+    turn(&handle, "work", "op-1").await;
+    turn_settled(&handle).await;
+    (directory, handle)
+}
+
+/// The rest `due` passes, and what comes due in it runs.
+async fn rest(handle: &SessionHandle, due: std::time::Duration) {
+    tokio::time::advance(due).await;
+    idle_prep_settles().await;
+    super::tests::caught_up(handle).await;
+    idle_prep_settles().await;
+}
+
+/// A schedule's turn in the bot's own chat, run to its end.
+async fn scheduled_turn(directory: &SessionDirectory, handle: &SessionHandle, id: &str) {
+    use mixdog_services::bots::{RoutineKind, RoutineTrigger, RoutineTurn, TurnSettle};
+    let fire = RoutineTurn {
+        id: id.into(),
+        session_id: handle.id.as_str().into(),
+        agent_id: "helper".into(),
+        kind: RoutineKind::Schedule,
+        name: "daily".into(),
+        content: json!("Check the build"),
+        skill_selection: "Check the build".into(),
+        trigger: RoutineTrigger { kind: RoutineKind::Schedule, name: "daily".into(), event: None },
+    };
+    let settle = directory.run_routine_turn(fire, Box::new(|| {}), CancellationToken::new()).await;
+    assert!(matches!(settle, TurnSettle::Done { .. }), "{settle:?}");
+    turn_settled(handle).await;
+}
+
+/// A bot's schedules write no summary of their own, however many run, and keep the one written after a person's message: the
+/// auto-clear at the person's return finds it. That message has the next one written.
+#[tokio::test(start_paused = true)]
+async fn a_bots_automatic_turns_write_no_summary_and_keep_the_persons() {
+    const DUE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    for person_first in [false, true] {
+        let rig = Rig::new();
+        let (directory, handle) = bot_chat(&rig, DUE, 0).await;
+        if person_first {
+            turn(&handle, "work", "op-1").await;
+            turn_settled(&handle).await;
+            rest(&handle, DUE).await;
+            assert_eq!(idle_prepared(&rig), 1, "the person's rest");
+        }
+        for n in 1..=4 {
+            scheduled_turn(&directory, &handle, &format!("routine_{n}")).await;
+            rest(&handle, DUE).await;
+        }
+        let written = usize::from(person_first);
+        assert_eq!(idle_prepared(&rig), written, "after four schedules, a person first: {person_first}");
+
+        rig.clock.0.fetch_add(2 * 3_600_000, std::sync::atomic::Ordering::SeqCst);
+        turn(&handle, "back", "op-back").await;
+        turn_settled(&handle).await;
+        assert!(super::testing::lock(&rig.compaction.calls).iter().any(|call| call == "compact auto_clear true"), "the return clears the chat");
+        let dropped = super::testing::lock(&rig.compaction.idle_preps).iter().any(|call| call.starts_with("drop "));
+        assert!(!dropped, "no turn lets go of the summary held");
+        rest(&handle, DUE).await;
+        assert_eq!(idle_prepared(&rig), written + 1, "the return's own rest");
+        directory.shutdown().await;
+    }
+}
+
+/// A schedule that fires before the person's summary was due puts it off, not away: it is written in the rest after it, once.
+#[tokio::test(start_paused = true)]
+async fn a_summary_a_schedule_put_off_is_written_once_in_the_rest_after_it() {
+    const DUE: std::time::Duration = std::time::Duration::from_secs(6 * 60);
+    let rig = Rig::new();
+    let (directory, handle) = resting_bot_chat(&rig, DUE, 0).await;
+    for n in 1..=2 {
+        rest(&handle, DUE / 2).await;
+        scheduled_turn(&directory, &handle, &format!("early_{n}")).await;
+    }
+    assert_eq!(idle_prepared(&rig), 0, "never at rest for long enough");
+    for n in 1..=3 {
+        rest(&handle, DUE).await;
+        scheduled_turn(&directory, &handle, &format!("late_{n}")).await;
+    }
+    assert_eq!(idle_prepared(&rig), 1);
+    directory.shutdown().await;
 }
 
 const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -768,6 +857,7 @@ async fn an_idle_summary_is_skipped_where_the_auto_clear_would_not_use_it() {
         (on.clone(), false, "a cache that never expires"),
         (json!({ "enabled": false, "idleMs": 3_600_000, "minContextPercent": 0 }), true, "auto-clear off"),
         (json!({ "enabled": true, "idleMs": 3_600_000, "minContextPercent": 5 }), true, "a context below the minimum share"),
+        (json!({ "enabled": true, "idleMs": 9_007_199_254_740_991_i64, "unlimited": true, "minContextPercent": 0 }), true, "an auto-clear set to never"),
     ] {
         let rig = Rig::new();
         let directory = SessionDirectory::new(rig.deps());

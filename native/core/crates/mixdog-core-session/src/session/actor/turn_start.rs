@@ -241,8 +241,11 @@ impl SessionActor {
             self.check_idle_clear(gate);
             return;
         }
-        // Past the auto-clear, which swapped in any summary written for it: one still held is of no use to this turn.
-        self.deps.compaction.drop_idle_prep(&self.id);
+        // Past the auto-clear, which swapped in any summary written for it: one still held is of no use to this turn. A bot's
+        // chat keeps it: its schedules run turns that clear nothing, and the summary still serves the clear after them.
+        if !self.is_bot_home() {
+            self.deps.compaction.drop_idle_prep(&self.id);
+        }
         if self.retry_provenance.is_none()
             && let Some(options) = input.options.as_ref()
             && (options.retry_failed_turn == Some(true) || options.retry_turn_id.is_some())

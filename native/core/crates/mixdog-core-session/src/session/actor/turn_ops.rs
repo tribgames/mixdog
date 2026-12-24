@@ -457,20 +457,36 @@ impl SessionActor {
 
     /// A turn settled: shortly before the cache of the thread's last request expires, its summary is written in the
     /// background on that still-warm cache and held, never applied while the thread sits idle; the auto-clear at the next
-    /// send swaps it in. Each arm and each turn start replaces the one before. A bot's home thread, which an armed summary
-    /// keeps loaded, is armed only once the meter finds its context worth one: the sender returned is told when the turn's
-    /// end is saved, since the meter reads the saved header.
+    /// send swaps it in. Each arm and each turn start replaces the one before. A bot's home thread gets one for a person's
+    /// message ([`Self::person_typed`]), however many turns its schedules, rooms or completions run after it. That thread,
+    /// which an armed summary keeps loaded, is armed only once the meter finds its context worth one: the sender returned is
+    /// told when the turn's end is saved, since the meter reads the saved header.
     pub(super) fn arm_idle_prep(&mut self) -> Option<oneshot::Sender<Result<(), RunError>>> {
         self.disarm_idle_prep();
+        let bot_home = self.is_bot_home();
+        if bot_home && !self.rest_owed.load(SeqCst) {
+            return None;
+        }
         let config = self.idle_prep_config()?;
         let at = self.deps.compaction.idle_prep_at(&self.id, &self.acked.header)?;
-        if mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_none() {
+        if !bot_home {
             self.time_idle_prep(at);
             return None;
         }
         let (saved, landed) = oneshot::channel();
         self.meter_idle_prep(config, Some(landed), JobDone::IdlePrepWorth);
         Some(saved)
+    }
+
+    /// A person's message was accepted: the rest after it may have a summary written ahead.
+    pub(super) fn person_typed(&self) {
+        self.rest_owed.store(true, SeqCst);
+        self.deps.turn_starts.person_typed(&self.id);
+    }
+
+    /// A bot's own chat, which its schedules, heartbeats and rooms run turns in between a person's messages.
+    pub(super) fn is_bot_home(&self) -> bool {
+        mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some()
     }
 
     /// The meter answered at a bot's turn end: a context worth a summary has its timer armed, any other nothing.
@@ -550,9 +566,16 @@ impl SessionActor {
         if !worth || self.idle_prep_blocked(generation) {
             return;
         }
-        let (compaction, thread, live) = (self.deps.compaction.clone(), self.id.clone(), self.idle_prep.clone());
+        let (compaction, thread, live, owed) = (self.deps.compaction.clone(), self.id.clone(), self.idle_prep.clone(), self.rest_owed.clone());
         self.idle_prep_timer = Some(super::IdlePrepTask(tokio::spawn(async move {
-            compaction.prepare_idle(&thread, &move || live.load(SeqCst) == generation).await;
+            let still_idle = move || {
+                let idle = live.load(SeqCst) == generation;
+                if idle {
+                    owed.store(false, SeqCst);
+                }
+                idle
+            };
+            compaction.prepare_idle(&thread, &still_idle).await;
         })));
     }
 

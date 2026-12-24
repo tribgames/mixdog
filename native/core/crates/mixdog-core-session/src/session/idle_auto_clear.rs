@@ -77,11 +77,12 @@ pub fn idle_window_elapsed(config: &IdleConfig, activity_at: f64, at: f64) -> bo
 }
 
 /// `autoClearState()` from the route's `autoClear` value (`getAutoClear`): `enabled`, `idleMs` and `minContextPercent` (null
-/// is the default). `None` when the value carries no usable window, which never clears.
+/// is the default). `None` when the value carries no usable window, which never clears; an unlimited window is auto-clear off.
 pub fn idle_config_of(auto_clear: &Value) -> Option<IdleConfig> {
     let idle_ms = auto_clear.get("idleMs").map(mixdog_js::to_number).filter(|ms| !ms.is_nan())?;
     let min_context_percent = auto_clear.get("minContextPercent").filter(|value| !value.is_null()).map(mixdog_js::to_number);
-    Some(IdleConfig { enabled: truthy(auto_clear.get("enabled")), idle_ms, min_context_percent })
+    let enabled = truthy(auto_clear.get("enabled")) && !mixdog_agent::compact::settings::is_auto_clear_unlimited(idle_ms);
+    Some(IdleConfig { enabled, idle_ms, min_context_percent })
 }
 
 /// `runtime.contextStatus()` as the gate reads it: `Number(x) || 0` of each meter field (a missing or non-numeric one is 0);
@@ -193,6 +194,10 @@ mod tests {
             Some(IdleConfig { enabled: false, idle_ms: 60_000.0, min_context_percent: Some(25.0) })
         );
         assert_eq!(idle_config_of(&json!({ "enabled": true })), None);
+        let never = json!({ "autoClear": { "providerIdleMs": { "anthropic": "never" } } });
+        let route = |provider| Value::Object(mixdog_agent::compact::settings::get_auto_clear(never.as_object().unwrap(), Some(provider)));
+        assert_eq!(idle_config_of(&route("anthropic")).map(|config| config.enabled), Some(false), "a window that never ends clears nothing");
+        assert_eq!(idle_config_of(&route("gemini")).map(|config| config.enabled), Some(true));
         assert!(idle_window_elapsed(&IDLE, 5000.0, 6000.0), "exactly the window is idle enough");
         assert!(!idle_window_elapsed(&IDLE, 5000.0, 5999.0));
         assert!(!idle_window_elapsed(&IDLE, 0.0, 6000.0));
