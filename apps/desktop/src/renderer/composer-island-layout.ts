@@ -614,6 +614,7 @@ export function useIslandSlotPresence(
   const missedRef = useRef(false);
   const syncRef = useRef<((mutated?: boolean, snapClose?: boolean) => void) | null>(null);
   const closeSnapRef = useRef<(() => boolean) | null>(null);
+  const settleMissedRef = useRef<(() => boolean) | null>(null);
   const mountedRouteRef = useRef(routeSessionId);
   const mountedCloseSnapRef = useRef(closeSnapKey);
   const latestCloseSnapRef = useRef({ routeSessionId, closeSnapKey });
@@ -867,6 +868,8 @@ export function useIslandSlotPresence(
     };
     syncRef.current = sync;
     closeSnapRef.current = () => closeNow();
+    // Another address has its own remembered height, which the sync places.
+    settleMissedRef.current = () => sessionIdRef.current === route && closeNow();
     mountedRouteRef.current = sessionIdRef.current;
     sync();
     // A held mount starts its grace after the first frame.
@@ -896,6 +899,7 @@ export function useIslandSlotPresence(
     return () => {
       syncRef.current = null;
       closeSnapRef.current = null;
+      settleMissedRef.current = null;
       window.cancelAnimationFrame(frame);
       cancelGrace();
       stopMotion();
@@ -909,6 +913,10 @@ export function useIslandSlotPresence(
   // layout effects (TranscriptList) measure the dock inset.
   useLayoutEffect(() => {
     if (shown && missedRef.current) syncRef.current?.(true);
+    return () => {
+      // Put up again: what left while it was off screen has no grace to hold, and the slot closes in the same pass.
+      if (shownRef.current && missedRef.current) settleMissedRef.current?.();
+    };
   }, [shown]);
   useLayoutEffect(() => {
     const routeFlipped = mountedRouteRef.current !== routeSessionId;

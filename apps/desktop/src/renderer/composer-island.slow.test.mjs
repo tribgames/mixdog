@@ -1414,6 +1414,51 @@ test('an approval opens the slot without delay and is held no longer than the gr
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '0px');
 });
 
+test('a conversation whose island emptied while put away opens with its slot already closed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root, document, window } = mount(t);
+  const { slot, presence, moving } = slotFixture(t, window, document);
+  const { ComposerIsland, ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
+  const { SurfaceActiveContext } = await import('./surface-activity.ts');
+  // The transcript measures the dock's inset in a layout effect that runs before the island's.
+  let measured = null;
+  function Transcript({ active }) {
+    React.useLayoutEffect(() => {
+      if (active) measured = [presence(), slot().style.getPropertyValue('--island-slot-height')];
+    }, [active]);
+    return null;
+  }
+  const render = (active, notice) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          SurfaceActiveContext.Provider,
+          { value: active },
+          React.createElement(Transcript, { active }),
+          React.createElement(ComposerIsland, {
+            sessionId: 'put-away-session',
+            files: notice ? React.createElement('span', { className: 'composer-island-seg' }, 'notice') : null,
+          })
+        )
+      )
+    );
+  await render(true, true);
+  await elapse(t, 40);
+  assert.equal(presence(), 'open');
+  await render(false, true);
+  await render(false, false);
+  await elapse(t, ISLAND_COLLAPSE_GRACE_MS * 4);
+  await render(true, false);
+  assert.deepEqual(measured, ['closed', '0px'], 'settled before the transcript is laid out above it');
+  assert.equal(presence(), 'closed', 'and no grace starts as it is shown');
+  assert.equal(slot().style.getPropertyValue('--island-slot-height'), '0px');
+  assert.equal(moving(), false);
+  await render(true, true);
+  assert.equal(presence(), 'open', 'content arriving afterwards opens it as before');
+  await render(true, false);
+  assert.equal(presence(), 'grace', 'and leaving in view it is held as before');
+});
+
 test('a session switch remounts the slot at its true state, with no grace and no motion', async (t) => {
   const { root, document, window } = mount(t);
   const { slot, presence, moving } = slotFixture(t, window, document);
