@@ -2133,7 +2133,15 @@ test("a New Task's pane draws the session panel as a session's does, and its fir
 /** A pane as the app draws it: its tab strip's trailing buttons and its dock with the session panel; with
  *  `composer`, its conversation's composer, whose island goes where the composer dock sends it
  *  (sessionRailPlace: the panel takes it while it draws in this conversation's pane). */
-async function stripAndPanel(selection, { entry = closed(), closePaneRightRegion = () => {}, composer = false } = {}) {
+async function stripAndPanel(
+  selection,
+  {
+    entry = closed(),
+    closePaneRightRegion = () => {},
+    composer = false,
+    layout = { left: [], right: [['source-control']] },
+  } = {}
+) {
   const { renderPaneSideDockView, renderPaneDockStripTrailing } = await import('./app-shell-side-dock.tsx');
   const { ComposerDock } = await import('./ComposerDock.tsx');
   const { sessionRailPlace, useSessionRailSlot } = await import('./session-rail-layout.ts');
@@ -2176,13 +2184,14 @@ async function stripAndPanel(selection, { entry = closed(), closePaneRightRegion
       terminalSurfaces: { prewarm() {}, registerSlot() {}, unregisterSlot() {}, refresh() {} },
       browserSurfaces: { registerSlot() {}, unregisterSlot() {}, refresh() {} },
     },
-    workbenchSideLayout: { layout: { left: [], right: [['source-control']] } },
+    workbenchSideLayout: { layout },
     sideViewDescriptors: new Map([['source-control', { id: 'source-control', label: 'Source Control', icon: Icon }]]),
     paneProjectPathFor: () => '',
     renderRightView: () => null,
     selectWorkbenchSideView() {},
     closePaneRightRegion,
     focusLeaf() {},
+    focusedLeafId: leaf.id,
   };
   return React.createElement(
     React.Fragment,
@@ -2243,6 +2252,36 @@ test('a dock at the side covering the session panel: the toggle reads Show, and 
       assert.equal(getSessionPanelShown(), false);
       assert.deepEqual(seen(), COVERED, 'off: no panel, and the composer draws the island');
       assert.equal(folds, 1, 'hiding folds nothing');
+    } finally {
+      setSessionPanelShown(true);
+      await act(async () => dock.root.unmount());
+      dock.restore();
+    }
+  }
+});
+
+test("on a file tab the toggle answers for the panel shown, whatever the pane's session has open in its dock", async () => {
+  const { setSessionPanelShown, getSessionPanelShown } = await import('./side-panel-preferences.ts');
+  const { resetSessionRailWidth } = await import('./session-rail-layout.ts');
+  const toggle = () => document.querySelector('.workspace-tabs-trailing [data-view="session-panel"]');
+  const layout = { left: [], right: [['session-diff'], ['browser']], panel: ['search'] };
+  for (const open of [{ view: 'session-diff' }, { view: null, surface: 'browser' }]) {
+    const dock = mountResizableDock({ cellWidth: 1400 });
+    resetSessionRailWidth();
+    setSessionPanelShown(true);
+    let folds = 0;
+    const options = { layout, entry: { ...closed(), open: true, ...open }, closePaneRightRegion: () => folds++ };
+    const render = () =>
+      act(async () => dock.root.render(await stripAndPanel({ kind: 'file', project: 'C:/p', rel: 'a.ts' }, options)));
+    try {
+      await render();
+      assert.ok(document.querySelector('.session-rail:not([hidden])'), 'the panel is on screen');
+      assert.equal(toggle().getAttribute('aria-pressed'), 'true');
+      await act(async () => toggle().click());
+      await render();
+      assert.equal(getSessionPanelShown(), false);
+      assert.equal(folds, 0);
+      assert.equal(toggle().getAttribute('aria-pressed'), 'false');
     } finally {
       setSessionPanelShown(true);
       await act(async () => dock.root.unmount());

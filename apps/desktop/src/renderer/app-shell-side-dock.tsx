@@ -512,6 +512,11 @@ export function renderPaneDockStripTrailing(
     );
   }
   if (!active) return null;
+  const sessionId = active.kind === 'session' ? active.id : '';
+  const paneGroups = paneRightGroupsFor(workbenchSideLayout.layout.right, sessionId);
+  // The dock as PaneSideDock shows it for this tab.
+  const entry = sessionDockEntry(leaf, sessionId, paneSideDocks, sessionSurfaces, paneGroups);
+  const dockOpen = paneGroups.length > 0 && paneDockOpenNow(entry);
   if (active.kind !== 'session' && active.kind !== 'new') {
     // A tab with no conversation has the panel only for what is attached to it.
     if (leaf.id !== focusedLeafId || panelViews.every(isConversationView)) return null;
@@ -522,18 +527,15 @@ export function renderPaneDockStripTrailing(
         activeRoot={null}
         sessionBound={false}
         sessionPanel
-        dockOpen={paneDockOpenNow(paneSideDocks.entryFor(leaf.id))}
+        dockOpen={dockOpen}
         leafId={leaf.id}
         onSelect={() => {}}
         onClose={() => closePaneRightRegion(leaf.id)}
       />
     );
   }
-  const sessionId = active.kind === 'session' ? active.id : '';
   const agentChat = isAgentChatSession(sessionId);
-  const paneGroups = paneRightGroupsFor(workbenchSideLayout.layout.right, sessionId);
   const groups = agentChat ? agentChatStripGroups(paneGroups) : codingStripGroups(paneGroups);
-  const entry = sessionDockEntry(leaf, sessionId, paneSideDocks, sessionSurfaces, paneGroups);
   return (
     <SessionToggleDescriptors
       base={sideViewDescriptors}
@@ -551,7 +553,7 @@ export function renderPaneDockStripTrailing(
           leafId={leaf.id}
           sessionPanel
           panelViews={panelViews}
-          dockOpen={paneGroups.length > 0 && paneDockOpenNow(entry)}
+          dockOpen={dockOpen}
           onSelect={(id) => {
             focusLeaf(leaf.id);
             selectWorkbenchSideView(id, leaf.id);
