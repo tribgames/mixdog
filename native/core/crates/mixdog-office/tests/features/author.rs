@@ -359,15 +359,11 @@ fn a_pptx_authored_from_html_lands_opens_a_session_and_leaves_no_staging_folder(
     assert!(result["nextAction"].as_str().expect("next action").starts_with("Written and measured clean, not visually reviewed"));
     assert_eq!(get(&directory.path().join("deck.pptx")), "<html deck>");
     assert!(!names(directory.path()).iter().any(|name| name.starts_with(STAGING_PREFIX)), "{:?}", names(directory.path()));
-    // The write receipts: the document and the sidecars kept beside it.
+    // The write receipts: the document and the HTML source kept beside it.
     let target = directory.path().join("deck.pptx").to_string_lossy().into_owned();
     let noted = host.noted.borrow().clone();
-    assert!(
-        noted.iter().any(|path| *path == target)
-            && noted.contains(&format!("{target}.mixdog-source.html"))
-            && noted.contains(&format!("{target}.mixdog-html.pdf")),
-        "{noted:?}"
-    );
+    assert!(noted.contains(&target) && noted.contains(&format!("{target}.mixdog-source.html")), "{noted:?}");
+    assert!(!noted.iter().any(|path| path.ends_with(".mixdog-html.pdf")), "{noted:?}");
 }
 
 #[test]

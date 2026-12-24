@@ -49,7 +49,7 @@ pub struct DocxMeasureOptions<'a> {
     pub source_path: &'a Path,
     /// Where the browser's print of the HTML is written: the reference the review holds the Word render against.
     pub print_path: &'a Path,
-    /// An empty folder the photographs of the pictures are written in.
+    /// The run's own folder the photographs of the pictures are written in.
     pub scratch: &'a Path,
     pub timeout: Duration,
     pub cancel: CancellationToken,

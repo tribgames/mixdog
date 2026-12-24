@@ -404,19 +404,19 @@ pub(crate) fn sweep_stale_picture_dirs_once() {
 }
 
 /// The `author` action (`authorAction` of `core/office-sessionless-actions.mjs`): the write receipts of the document and the
-/// sidecars kept beside it, then the route its extension names. Answers Node's result object; its `_images` are what the tool
+/// HTML source kept beside it, then the route its extension names. Answers Node's result object; its `_images` are what the tool
 /// layer attaches to the answer.
 pub async fn author<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>) -> Result<Value, AuthorError> {
     sweep_stale_picture_dirs_once();
     let route = Route::of(args);
-    // The authored document and the sidecars kept beside it; per-page images report themselves.
+    // The authored document and the HTML source kept beside it; per-page images report themselves.
     for name in ["path", "output"] {
         let value = text_of(args.get(name));
         if js_trim(&value).is_empty() {
             continue;
         }
         let target = crate::session::working_copy::full_path(js_trim(&value), call.cwd)?;
-        for path in [target.clone(), format!("{target}.mixdog-source.html"), format!("{target}.mixdog-html.pdf")] {
+        for path in [target.clone(), format!("{target}.mixdog-source.html")] {
             host.note_write(Path::new(&path));
         }
     }
