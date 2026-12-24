@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.9 - 2026-12-24
+
 This release lets you sign in to websites inside the app while an agent works, keeps chats and panels steady as content arrives, and opens large pages on phones in about a second.
 
 ### New features

@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.9 - 2026-12-24
+
 Questa versione ti consente di accedere ai siti web all’interno dell’app mentre un agente lavora, mantiene stabili chat e pannelli mentre arrivano i contenuti e apre le pagine grandi sul telefono in circa un secondo.
 
 ### Nuove funzionalità

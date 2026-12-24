@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.9 - 2026-12-24
+
 Diese Version ermöglicht es, sich während der Arbeit eines Agenten direkt in der App bei Websites anzumelden, hält Chats und Bereiche beim Eintreffen neuer Inhalte ruhig und öffnet große Seiten auf Smartphones in etwa einer Sekunde.
 
 ### Neue Funktionen
