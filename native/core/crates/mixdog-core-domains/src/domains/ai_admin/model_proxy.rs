@@ -825,6 +825,8 @@ pub fn model_out(m: &p::ModelRecord) -> w::ProxyModel {
         reasoning_levels: m.reasoning_levels.clone(),
         default_reasoning_level: m.default_reasoning_level.clone(),
         supports_images: m.supports_images,
+        supports_audio_input: m.supports_audio,
+        supports_video_input: m.supports_video,
         hidden: m.hidden,
         raw: m.raw.clone(),
         mode: m.mode.clone(),
@@ -865,6 +867,8 @@ pub fn catalog_model_out(m: &mixdog_ai::catalog::ModelRecord) -> w::ProxyModel {
         reasoning_levels: m.reasoning_efforts.clone(),
         default_reasoning_level: m.default_effort.clone(),
         supports_images: tri(m.vision),
+        supports_audio_input: m.audio.stated(),
+        supports_video_input: m.video.stated(),
         hidden: m.hidden,
         raw: None,
         mode: m.mode.clone(),
@@ -897,6 +901,8 @@ pub fn model_in(m: w::ProxyModel) -> p::ModelRecord {
     out.reasoning_levels = m.reasoning_levels;
     out.default_reasoning_level = m.default_reasoning_level;
     out.supports_images = m.supports_images;
+    out.supports_audio = m.supports_audio_input;
+    out.supports_video = m.supports_video_input;
     out.hidden = m.hidden;
     out.raw = m.raw;
     out.mode = m.mode;

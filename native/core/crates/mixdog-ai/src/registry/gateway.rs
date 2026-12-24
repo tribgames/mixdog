@@ -596,6 +596,14 @@ impl ProviderAdapter for GatewayAdapter {
         }
         mixdog_image_egress::route::RouteFacts::undeclared(self.account.id().as_str(), &request.model)
     }
+    async fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        if let Ok((wire, ..)) = self.route_of(request).await
+            && let Some(engine) = self.engine(wire)
+        {
+            return engine.media_wire(request).await;
+        }
+        mixdog_core_api::domain::media_input::MediaWire::None
+    }
     /// Every gateway lowers a PDF to text (`WireGatewayProvider.nativePdf`, `OpenCodeGoProvider.nativePdf`).
     fn native_pdf(&self) -> bool {
         false
@@ -610,7 +618,7 @@ impl ProviderAdapter for GatewayAdapter {
     /// a PDF there, DeepSeek no document at all), the Gemini engine a PDF, the Chat and Responses wires the provider's
     /// own `nativePdf = false`.
     async fn media_support(&self, request: &ModelRequest) -> MediaSupport {
-        let text = MediaSupport { native_pdf: false, native_documents: None };
+        let text = MediaSupport::documents(false, None);
         let Ok((wire, _, _)) = self.route_of(request).await else { return text };
         match wire {
             Wire::Messages | Wire::Gemini => match self.engine(wire) {
@@ -1340,7 +1348,7 @@ mod tests {
         let mut config = AnthropicConfig::new(caps);
         config.base_url = "https://opencode.test/zen/go".into();
         config.disable_beta_headers = true;
-        let media = MediaSupport { native_pdf: false, native_documents: None };
+        let media = MediaSupport::documents(false, None);
         let messages_engine =
             AnthropicAdapter::engine(ProviderId::from("opencode-go-oauth"), config, Arc::new(GatewayHttp::new(http)), Arc::new(GoKey), media, lanes.cpu_bulk);
         let gateway =

@@ -42,6 +42,7 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::ProviderAdapter;
 use serde_json::Map;
 
@@ -111,6 +112,12 @@ pub trait ProviderBuilder: Send + Sync {
     /// one; `None` for a class without it (`lookupModelMeta` then never asks it for a stored row).
     fn cached_model_info(&self, _name: &str) -> Option<Arc<dyn CachedModelInfo>> {
         None
+    }
+
+    /// Whether the model the provider built under `name` serves as `model` reads audio and video, as its own listing or a
+    /// catalogue says. Unknown by default, which a route takes for no.
+    fn media_inputs(&self, _name: &str, _model: &str) -> MediaInputs {
+        MediaInputs::default()
     }
 
     /// Ids of a custom provider's additional keys (`customProviderKeyIds`). A roster that was read
@@ -317,7 +324,8 @@ impl ProviderRegistry {
             Some(deps) => AccountedAdapter::wrap(adapter, name, Arc::clone(deps)),
             None => adapter,
         };
-        EgressGuard::wrap(adapter)
+        let (builder, name) = (Arc::clone(&self.builder), name.to_owned());
+        EgressGuard::with_inputs(adapter, Arc::new(move |model| builder.media_inputs(&name, model)))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

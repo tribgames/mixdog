@@ -14793,6 +14793,12 @@
             "null"
           ]
         },
+        "supportsAudioInput": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "supportsImages": {
           "type": [
             "boolean",
@@ -14812,6 +14818,12 @@
           ]
         },
         "supportsReasoningEffortUpdates": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsVideoInput": {
           "type": [
             "boolean",
             "null"

@@ -508,6 +508,8 @@ pub struct ProxyModel {
     pub reasoning_levels: Vec<String>,
     pub default_reasoning_level: Option<String>,
     pub supports_images: Option<bool>,
+    pub supports_audio_input: Option<bool>,
+    pub supports_video_input: Option<bool>,
     pub hidden: bool,
     pub raw: Option<JsonValue>,
     /// The kind of model the listing states (`chat`, `embedding`, ...).

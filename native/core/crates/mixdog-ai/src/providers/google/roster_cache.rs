@@ -91,6 +91,11 @@ fn row_of_record(record: &ModelRecord) -> Value {
         row.insert("maxOutputTokens".into(), json!(max_output));
     }
     row.insert("supportsVision".into(), json!(record.supports_images.unwrap_or(false)));
+    for (key, stated) in [("supportsAudioInput", record.supports_audio), ("supportsVideoInput", record.supports_video)] {
+        if let Some(on) = stated {
+            row.insert(key.into(), json!(on));
+        }
+    }
     row.insert("supportsReasoning".into(), json!(record.supports_reasoning.unwrap_or(false)));
     row.insert("supportsFunctionCalling".into(), json!(true));
     row.insert("reasoningLevels".into(), json!(record.reasoning_levels));
@@ -116,6 +121,8 @@ fn record_of_row(row: &Value) -> Option<ModelRecord> {
     record.max_output_tokens = count("maxOutputTokens");
     record.supports_reasoning = row.get("supportsReasoning").and_then(Value::as_bool);
     record.supports_images = row.get("supportsVision").and_then(Value::as_bool);
+    record.supports_audio = row.get("supportsAudioInput").and_then(Value::as_bool);
+    record.supports_video = row.get("supportsVideoInput").and_then(Value::as_bool);
     record.reasoning_levels = row
         .get("reasoningLevels")
         .and_then(Value::as_array)
@@ -127,4 +134,22 @@ fn record_of_row(row: &Value) -> Option<ModelRecord> {
         _ => None,
     };
     Some(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_row_keeps_audio_and_video_and_one_without_them_reads_as_unknown() {
+        let mut record = ModelRecord::new("gemini-4-neon");
+        (record.supports_audio, record.supports_video) = (Some(true), Some(false));
+        let mut row = row_of_record(&record);
+        let media = |row: &Value| record_of_row(row).map(|read| (read.supports_audio, read.supports_video));
+        assert_eq!(media(&row), Some((Some(true), Some(false))));
+        let fields = row.as_object_mut().unwrap();
+        fields.shift_remove("supportsAudioInput");
+        fields.shift_remove("supportsVideoInput");
+        assert_eq!(media(&row), Some((None, None)));
+    }
 }

@@ -9,6 +9,7 @@ pub mod config;
 pub mod ids;
 pub mod item;
 pub mod json;
+pub mod media;
 pub mod message_class;
 pub mod redact;
 pub mod section;

@@ -248,6 +248,11 @@ impl ProviderAdapter for RegisteredAdapter {
         )
     }
 
+    /// Text only, as its images.
+    async fn media_wire(&self, _: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        mixdog_core_api::domain::media_input::MediaWire::None
+    }
+
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         let group = request.options.send_group.clone();
         let state = self.send_state(&request.model, group.as_ref()).await?;

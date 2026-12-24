@@ -93,6 +93,8 @@ function modelOption(value: unknown): DesktopModelOption | null {
     ...(typeof option.latest === 'boolean' ? { latest: option.latest } : {}),
     ...(typeof option.description === 'string' ? { description: option.description } : {}),
     ...(option.supportsVision === true ? { supportsVision: true } : {}),
+    ...(typeof option.supportsAudioInput === 'boolean' ? { supportsAudioInput: option.supportsAudioInput } : {}),
+    ...(typeof option.supportsVideoInput === 'boolean' ? { supportsVideoInput: option.supportsVideoInput } : {}),
     effortOptions: effortOptions(option.effortOptions),
     fastCapable: option.fastCapable === true,
     fastEfforts: stringArray(option.fastEfforts),

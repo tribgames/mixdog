@@ -50,6 +50,9 @@ impl WireCodec for Codec {
     fn transport(&self) -> mixdog_core_api::domain::keepalive::TransportKind {
         mixdog_core_api::domain::keepalive::TransportKind::Http1
     }
+    fn media_wire(&self, _: &ModelRequest) -> MediaWire {
+        MediaWire::OpenAiResponses
+    }
     fn encode(&self, _: &ModelRequest) -> Result<mixdog_core_api::domain::provider::WireRequest, ProviderError> {
         unreachable!()
     }
@@ -145,6 +148,14 @@ impl ProviderBuilder for Builds {
     async fn oauth_credentials_usable(&self, _name: &str) -> Result<bool, String> {
         Ok(false)
     }
+    fn media_inputs(&self, name: &str, model: &str) -> MediaInputs {
+        assert_eq!(name, "openai");
+        match model {
+            "hears" => MediaInputs { audio: Some(true), video: Some(true) },
+            "deaf" => MediaInputs { audio: Some(false), video: Some(false) },
+            _ => MediaInputs::default(),
+        }
+    }
 }
 
 /// The attachment store as the guard sees it: verdicts from the real validator, bytes by digest, no disk.
@@ -223,6 +234,22 @@ async fn registered() -> (Arc<Recording>, Arc<dyn ProviderAdapter>, Arc<Supply>)
     let registry = ProviderRegistry::new(Arc::new(Builds(recording.clone())));
     registry.init_providers(json!({"openai": {"enabled": true}}).as_object().unwrap()).await.unwrap();
     (recording, registry.get("openai").await.expect("registered"), supply)
+}
+
+/// A registered provider answers for audio and video by the model's inputs and its wire's together, beside its own documents;
+/// a guard told no model's inputs takes neither.
+#[tokio::test]
+async fn the_registry_joins_the_models_inputs_to_what_its_wire_carries() {
+    use mixdog_core_api::domain::media_input::NoMedia;
+    let (recording, provider, _) = registered().await;
+    let asked = |model: &str| ModelRequest { model: model.into(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+    let support = provider.media_support(&asked("hears")).await;
+    assert!(support.native_pdf);
+    assert_eq!(support.audio.map(|audio| audio.formats.len()), Ok(5));
+    assert_eq!(support.video, Err(NoMedia::Endpoint));
+    assert_eq!(provider.media_support(&asked("deaf")).await.audio, Err(NoMedia::Model));
+    assert_eq!(provider.media_support(&asked("unlisted")).await.audio, Err(NoMedia::Unknown));
+    assert_eq!(EgressGuard::wrap(recording).media_support(&asked("hears")).await.audio, Err(NoMedia::Unknown));
 }
 
 fn picture(format: Format) -> Vec<u8> {

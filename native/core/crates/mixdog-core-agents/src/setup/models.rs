@@ -95,7 +95,7 @@ fn compact_row(row: &Value) -> Value {
         .map(|options| options.iter().map(|option| option.get("value").cloned().unwrap_or(Value::Null)).collect())
         .unwrap_or_default();
     out.insert("efforts".into(), Value::Array(efforts));
-    for (key, flag) in [("fastCapable", "fast"), ("supportsVision", "vision")] {
+    for (key, flag) in [("fastCapable", "fast"), ("supportsVision", "vision"), ("supportsAudioInput", "audio"), ("supportsVideoInput", "video")] {
         if row.get(key) == Some(&Value::Bool(true)) {
             out.insert(flag.into(), Value::Bool(true));
         }
@@ -138,7 +138,7 @@ fn model_detail(row: &Value) -> Value {
         )
     });
     let display = or(row, "display", row.get("id").cloned().unwrap_or(Value::Null));
-    let fields: [(&str, Option<Value>); 21] = [
+    let fields: [(&str, Option<Value>); 23] = [
         ("provider", get("provider")),
         ("id", get("id")),
         ("display", Some(display)),
@@ -146,6 +146,8 @@ fn model_detail(row: &Value) -> Value {
         ("maxContext", max_context),
         ("outputTokens", get("outputTokens")),
         ("vision", get("supportsVision")),
+        ("audio", get("supportsAudioInput")),
+        ("video", get("supportsVideoInput")),
         ("webSearch", get("supportsWebSearch")),
         ("reasoning", get("supportsReasoning")),
         ("effortOptions", Some(effort_options.unwrap_or_else(|| Value::Array(Vec::new())))),

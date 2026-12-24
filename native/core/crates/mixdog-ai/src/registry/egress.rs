@@ -32,6 +32,8 @@ use mixdog_core_api::domain::image_supply::NoSupply;
 use mixdog_core_api::domain::image_supply::PrepareFailure;
 use mixdog_core_api::domain::image_supply::prepare_intent;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
+use mixdog_core_api::domain::media_input::MediaInputs;
+use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::prepared_request::DraftRequest;
 use mixdog_core_api::domain::prepared_request::PreparedRequest;
 use mixdog_core_api::domain::provider::DeliveryState;
@@ -175,15 +177,24 @@ impl CacheWarmSend for GuardedWarm {
     }
 }
 
+/// What a model reads beside text and images, by its id.
+pub type InputsOf = Arc<dyn Fn(&str) -> MediaInputs + Send + Sync>;
+
 pub struct EgressGuard {
     inner: Arc<dyn ProviderAdapter>,
     warm: Option<GuardedWarm>,
+    inputs: InputsOf,
 }
 
 impl EgressGuard {
+    /// A guard that knows no model's inputs: its routes take no audio and no video.
     pub fn wrap(inner: Arc<dyn ProviderAdapter>) -> Arc<dyn ProviderAdapter> {
+        Self::with_inputs(inner, Arc::new(|_| MediaInputs::default()))
+    }
+
+    pub fn with_inputs(inner: Arc<dyn ProviderAdapter>, inputs: InputsOf) -> Arc<dyn ProviderAdapter> {
         let warm = inner.cache_warm().map(|_| GuardedWarm { inner: Arc::clone(&inner) });
-        Arc::new(Self { inner, warm })
+        Arc::new(Self { inner, warm, inputs })
     }
 }
 
@@ -265,8 +276,12 @@ impl ProviderAdapter for EgressGuard {
     fn input_excludes_cache(&self) -> Option<bool> {
         self.inner.input_excludes_cache()
     }
+    /// The one place the route's own documents, its wire's audio and video, and the model's inputs meet.
     async fn media_support(&self, request: &ModelRequest) -> MediaSupport {
-        self.inner.media_support(request).await
+        self.inner.media_support(request).await.with_media((self.inputs)(&request.model), self.inner.media_wire(request).await)
+    }
+    async fn media_wire(&self, request: &ModelRequest) -> MediaWire {
+        self.inner.media_wire(request).await
     }
     async fn takes_vision(&self, request: &ModelRequest) -> bool {
         self.inner.takes_vision(request).await

@@ -407,6 +407,15 @@ impl WireCodec for GoogleCodec {
             Target::Vertex { .. } => WireBranch::VertexGemini,
         }
     }
+    /// As [`Self::image_branch`]: the open models and Claude on Vertex AI have no audio or video form.
+    fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        use mixdog_core_api::domain::media_input::MediaWire;
+        match &self.target {
+            Target::Gemini { .. } | Target::Antigravity { .. } => MediaWire::Gemini,
+            Target::Vertex { .. } if self.maas_model(&request.model).is_some() || self.claude_model(&request.model).is_some() => MediaWire::None,
+            Target::Vertex { .. } => MediaWire::VertexGemini,
+        }
+    }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         if let Some(model) = self.maas_model(&request.model) {

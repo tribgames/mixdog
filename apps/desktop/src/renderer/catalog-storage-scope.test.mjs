@@ -69,6 +69,18 @@ for (const catalog of catalogs) {
   });
 }
 
+test('the kept model catalog states audio and video input as it was told', () => {
+  writeCachedModelCatalog([
+    { provider: 'private', model: 'A', supportsAudioInput: true, supportsVideoInput: false },
+    { provider: 'private', model: 'B' },
+  ]);
+  const media = readCachedModelCatalog().models.map((row) => [row.supportsAudioInput, row.supportsVideoInput]);
+  assert.deepEqual(media, [
+    [true, false],
+    [undefined, undefined],
+  ]);
+});
+
 test('delayed session persistence retains the scope that scheduled it', () => {
   scheduleCachedSessionCatalogWrite([{ id: 'session_a', title: 'A' }]);
   route('/d/device-b/');

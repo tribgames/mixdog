@@ -209,6 +209,9 @@ impl WireCodec for CompatChatCodec {
     fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         mixdog_image_egress::route::WireBranch::CompatChat
     }
+    fn media_wire(&self, _: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        mixdog_core_api::domain::media_input::MediaWire::chat(self.base_url())
+    }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         let info = self.config.models.get(&request.model);

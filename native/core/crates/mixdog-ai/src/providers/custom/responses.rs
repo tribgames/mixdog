@@ -135,6 +135,9 @@ impl ProviderAdapter for ResponsesAdapter {
         self.inner.media_support(request).await
     }
 
+    async fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
+        self.inner.media_wire(request).await
+    }
     async fn takes_vision(&self, request: &ModelRequest) -> bool {
         self.inner.takes_vision(request).await
     }

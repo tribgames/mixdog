@@ -1232,10 +1232,8 @@ mod tests {
         let docx = file("PKdocx", DOCX, Some("a.docx"));
         // An Office file named by its extension under a generic label is Office too.
         let xlsx = file("PKxlsx", "application/octet-stream", Some("a.xlsx"));
-        let prepared = l
-            .prepare_for_route(vec![Message::new(Role::User, Content::Parts(vec![docx, xlsx]))], MediaSupport { native_pdf: true, native_documents: None })
-            .await
-            .unwrap();
+        let prepared =
+            l.prepare_for_route(vec![Message::new(Role::User, Content::Parts(vec![docx, xlsx]))], MediaSupport::documents(true, None)).await.unwrap();
         let Content::Parts(parts) = &prepared[0].content else { panic!("parts") };
         assert_eq!(parts[0], ContentPart::Text(format!("--- a.docx ({DOCX}, 6 bytes) ---\nEXTRACTED"), None));
         assert_eq!(parts[1], ContentPart::Text("--- a.xlsx (application/octet-stream, 6 bytes) ---\nEXTRACTED".to_owned(), None));

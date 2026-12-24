@@ -748,6 +748,8 @@ fn catalog_record_row(provider: &ProviderId, listed: mixdog_core_api::domain::pr
     record.reasoning = tri(listed.supports_reasoning);
     record.reasoning_efforts = listed.reasoning_levels;
     record.vision = tri(listed.supports_images);
+    record.audio = tri(listed.supports_audio);
+    record.video = tri(listed.supports_video);
     record.hidden = listed.hidden;
     record.default_effort = listed.default_reasoning_level;
     record.mode = listed.mode;
