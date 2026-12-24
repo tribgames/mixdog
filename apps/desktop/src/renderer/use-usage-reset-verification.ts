@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 
 import {
   getUsageResetVerificationState,
@@ -6,16 +6,25 @@ import {
   type UsageResetVerificationState,
 } from './usage-dashboard-store';
 import { nextUsageResetVerificationAt } from './usage-reset-time';
+import { useStoreWhile } from './use-store-while';
 
 const MAX_RESET_UI_TICK_MS = 24 * 86_400_000;
 
-export function useUsageResetVerification({ resetAts }: { resetAts: readonly number[] }): UsageResetVerificationState {
-  const state = useSyncExternalStore(subscribeUsageResetVerification, getUsageResetVerificationState);
+export function useUsageResetVerification({
+  resetAts,
+  active = true,
+}: {
+  resetAts: readonly number[];
+  /** False on a surface kept but hidden: no timer waits there. */
+  active?: boolean;
+}): UsageResetVerificationState {
+  const state = useStoreWhile(active, subscribeUsageResetVerification, getUsageResetVerificationState);
   const [clockRevision, setClockRevision] = useState(0);
   const resetSignature = [...new Set(resetAts)].sort((left, right) => left - right).join('|');
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: resetSignature tracks distinct reset timestamps and clockRevision reschedules intermediate >24d wakeups
   useEffect(() => {
+    if (!active) return undefined;
     const currentResetAts = resetSignature ? resetSignature.split('|').map((value) => Number(value)) : [];
     const now = Date.now();
     const nextResetAt = nextUsageResetVerificationAt(currentResetAts, now);
@@ -29,7 +38,7 @@ export function useUsageResetVerification({ resetAts }: { resetAts: readonly num
     return () => {
       window.clearTimeout(timer);
     };
-  }, [clockRevision, resetSignature]);
+  }, [active, clockRevision, resetSignature]);
 
   return state;
 }

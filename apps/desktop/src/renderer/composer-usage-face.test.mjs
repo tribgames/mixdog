@@ -11,6 +11,7 @@ import {
   UsageNamePart,
 } from './composer-usage-face.tsx';
 import { SidebarUsage } from './SidebarUsage.tsx';
+import { SurfaceActiveContext } from './surface-activity.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { publishUsageDashboard } from './usage-dashboard-store.ts';
 import { useProviderUsage, useProviderUsages } from './use-provider-usage.ts';
@@ -49,15 +50,32 @@ const cursorRow = oauthRow('cursor-oauth', [
 const texts = (root, selector) => [...root.querySelectorAll(selector)].map((node) => node.textContent);
 const partsOf = (root, part) => texts(root, `.usage-face [data-part="${part}"]`);
 
-/** A DOM whose timers and clock stand still until `tick`. */
+/** A DOM whose timers and clock stand still until `tick`; `waits` holds the timers now armed. */
 function installDom(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW });
   const dom = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Element', 'localStorage'], rootId: 'root' });
-  dom.window.setTimeout = globalThis.setTimeout;
-  dom.window.clearTimeout = globalThis.clearTimeout;
+  const waits = new Set();
+  const { setTimeout, clearTimeout } = globalThis;
+  dom.window.setTimeout = (run, ms) => {
+    const id = setTimeout(() => {
+      waits.delete(id);
+      run();
+    }, ms);
+    waits.add(id);
+    return id;
+  };
+  dom.window.clearTimeout = (id) => {
+    waits.delete(id);
+    clearTimeout(id);
+  };
   return {
     ...dom,
-    render: (element) => act(async () => dom.root.render(element)),
+    waits,
+    async render(element) {
+      await act(async () => dom.root.render(element));
+      // What the effects asked for is answered in this process: past every answer.
+      await act(() => new Promise(setImmediate));
+    },
     tick: (ms) => act(async () => t.mock.timers.tick(ms)),
   };
 }
@@ -301,4 +319,173 @@ test('a face draws its parts in its own order and reads whole to a screen reader
   assert.deepEqual(partsOf(document, 'tokens'), ['84K']);
   await render(h(ContextFaceView, { percent: null, used: null, limit: 0, face: all }));
   assert.deepEqual(parts(), [], 'nothing to tell yet: nothing drawn');
+});
+
+test('a clock time says to a screen reader the moment it shows, however long it stands', async (t) => {
+  const { render, tick } = installDom(t);
+  publishUsageDashboard({
+    rows: [
+      oauthRow('anthropic-oauth', [
+        { label: '5H', usedPct: 40, resetAt: NOW + 3 * HOUR },
+        { label: '7D', usedPct: 10, resetAt: NOW + 3 * DAY },
+      ]),
+    ],
+  });
+  await render(h(Element, { face: { ...FACE, reset: 'clock' } }));
+  const spoken = () => texts(document, '.usage-face-limit > .sr-only');
+  assert.deepEqual(spoken(), ['5-hour 40% used (resets 12:10)', 'weekly 10% used (resets Sat 09:10)']);
+  await tick(2 * HOUR);
+  assert.deepEqual(partsOf(document, 'reset'), ['12:10', 'Sat 09:10']);
+  assert.deepEqual(spoken(), ['5-hour 40% used (resets 12:10)', 'weekly 10% used (resets Sat 09:10)']);
+  await tick(HOUR + 100);
+  assert.deepEqual(spoken(), ['5-hour 0% used', 'weekly 10% used (resets Sat 09:10)']);
+});
+
+test('on a kept but hidden tab the element follows nothing, and shown again it is current at once', async (t) => {
+  const { render, waits, window } = installDom(t);
+  const sessions = new Set();
+  const asked = [];
+  window.mixdogDesktop = {
+    async invokeCapability({ capability, args }) {
+      asked.push(capability);
+      if (capability !== 'getProviderAccounts') return { value: null };
+      return { value: { selectedId: 'a', accounts: [account('a', []), account('h', pinnedWindows(args[0]))] } };
+    },
+    subscribeState: () => () => {},
+    subscribeSessionState(listener) {
+      sessions.add(listener);
+      return () => sessions.delete(listener);
+    },
+  };
+  const pinnedWindows = () => [{ label: '7D', usedPct: 61, resetAt: NOW + 5 * HOUR }];
+  for (const [inUse, before, after] of [
+    [OPUS, '12%', '34%'],
+    [{ ...OPUS, account: 'h' }, '61%', '61%'],
+  ]) {
+    publishUsageDashboard({ rows: [oauthRow('anthropic-oauth', [{ label: '5H', usedPct: 12, resetAt: NOW + HOUR }])] });
+    const drawn = [];
+    const Probe = () => {
+      const usage = useProviderUsage(null, inUse);
+      drawn.push(usage?.limits.map((limit) => limit.share).join() ?? 'nothing');
+      return usage && h(UsageFaceView, { usage, face: FACE });
+    };
+    const show = (shown) => render(h(SurfaceActiveContext.Provider, { value: shown }, h(Probe)));
+    await show(true);
+    assert.equal(partsOf(document, 'amount').join(), before);
+    assert.equal(sessions.size, 1, 'on screen it keeps the store live');
+    assert.ok(waits.size > 0, 'and a timer waits for the reset');
+
+    await show(false);
+    assert.equal(partsOf(document, 'amount').join(), before, 'hidden, what it shows stays');
+    assert.equal(sessions.size, 0, 'the store is let go');
+    assert.equal(waits.size, 0, 'no timer waits');
+    drawn.length = 0;
+    asked.length = 0;
+    await act(async () => {
+      publishUsageDashboard({
+        rows: [oauthRow('anthropic-oauth', [{ label: '5H', usedPct: 34, resetAt: NOW + HOUR }])],
+      });
+      window.localStorage.setItem('mixdog.desktop.usage-rail-prefs.v2', JSON.stringify({ hidden: [] }));
+      window.dispatchEvent(new window.Event('mixdog:usage-rail-prefs-changed'));
+    });
+    assert.deepEqual([drawn, asked], [[], []], 'nothing is drawn or asked for');
+
+    await show(true);
+    assert.deepEqual([...new Set(drawn)], [after], 'current in its first render, and never empty');
+    assert.equal(sessions.size, 1);
+    await render(null);
+  }
+});
+
+test('either preset of the Antigravity agent shows the agent’s limits', async (t) => {
+  const { render } = installDom(t);
+  const windows = [
+    { label: '7D', group: 'Gemini', usedPct: 88, models: ['gemini'] },
+    { label: '7D Claude/GPT', usedPct: 20, models: ['claude', 'gpt'] },
+  ];
+  const most = { ...FACE, limits: 'most' };
+  for (const id of ['acp-antigravity-cli', 'acp-antigravity']) {
+    await act(async () => void publishUsageDashboard({ rows: [{ id, windows }] }));
+    for (const provider of ['acp-antigravity-cli', 'acp-antigravity']) {
+      const inUse = { provider, model: 'claude-opus-4-6' };
+      for (const subscription of [null, 'antigravity-acp']) {
+        await render(h(Element, { subscription, inUse, face: most }));
+        assert.deepEqual(partsOf(document, 'name'), ['7D CLAUDE/GPT'], `${provider} on the row ${id}, ${subscription}`);
+      }
+    }
+  }
+  const shared = { id: 'acp-antigravity-cli', windows, sameQuotaAs: 'antigravity-oauth' };
+  await act(async () => void publishUsageDashboard({ rows: [shared, oauthRow('antigravity-oauth', windows)] }));
+  await render(h(Element, { inUse: { provider: 'acp-antigravity-cli', model: 'gemini-3' }, face: most }));
+  assert.deepEqual(partsOf(document, 'name'), ['7D GEMINI'], 'where another row lists its quota, that row');
+});
+
+const account = (id, windows) => ({ id, label: id, usage: { windows } });
+
+test('a route pinned to an account shows that account’s limits, other providers their selected one', async (t) => {
+  const { render, window } = installDom(t);
+  const asked = [];
+  let answer;
+  window.mixdogDesktop = {
+    async invokeCapability({ capability, args }) {
+      if (capability !== 'getProviderAccounts') return { value: null };
+      asked.push(args[0]);
+      if (args[0] === 'cursor-oauth') await new Promise((resolve) => (answer = resolve));
+      const rosters = {
+        'anthropic-oauth': [
+          account('work', []),
+          account('home', [
+            { label: '7D', usedPct: 31, resetAt: NOW + DAY },
+            { label: '7D Opus', usedPct: 55, models: ['opus'] },
+            { label: '7D Fable', usedPct: 95, models: ['fable'] },
+          ]),
+          account('unread', []),
+        ],
+        'cursor-oauth': [account('work', []), account('home', [{ label: 'API', usedPct: 7 }])],
+        'acp-antigravity': [account('work', []), account('home', [{ label: '7D', usedPct: 44 }])],
+      };
+      return { value: { selectedId: 'work', accounts: rosters[args[0]] } };
+    },
+  };
+  publishUsageDashboard({
+    rows: [
+      claudeRow,
+      cursorRow,
+      { id: 'acp-antigravity', windows: [{ label: '7D', usedPct: 88 }], sameQuotaAs: 'antigravity-oauth' },
+      oauthRow('antigravity-oauth', [{ label: '7D', usedPct: 88 }]),
+    ],
+  });
+  const shares = async (props) => {
+    await render(h(Element, props));
+    return partsOf(document, 'amount');
+  };
+  const pinned = (id, route = OPUS) => ({ ...route, account: id });
+
+  assert.deepEqual(await shares({ subscription: 'cursor', inUse: pinned('home') }), ['0%', '99%']);
+  assert.deepEqual(asked, [], 'another provider’s element asks for no roster');
+  assert.deepEqual(await shares({ inUse: pinned('home') }), ['31%', '55%', '95%']);
+  assert.deepEqual(asked, ['anthropic-oauth']);
+  assert.deepEqual(await shares({ subscription: 'claude', inUse: pinned('home') }), ['31%', '55%', '95%']);
+  const most = { ...FACE, limits: 'most' };
+  assert.deepEqual(await shares({ inUse: pinned('home'), face: most }), ['55%'], 'by the model in use');
+  assert.deepEqual(await shares({ inUse: pinned('work') }), ['12%', '72%', '95%', '100%'], 'the selected one: its row');
+  assert.deepEqual(await shares({ inUse: pinned(null) }), ['12%', '72%', '95%', '100%'], 'no pin');
+  assert.deepEqual(await shares({ inUse: pinned('unread') }), [], 'never another account’s limits for its own');
+
+  const cursor = { provider: 'cursor-oauth', model: 'gpt-5' };
+  assert.deepEqual(await shares({ inUse: pinned('home', cursor) }), [], 'nor while the roster is on its way');
+  await act(() => {
+    answer();
+    return new Promise(setImmediate);
+  });
+  assert.deepEqual(partsOf(document, 'amount'), ['7%']);
+
+  const agent = { provider: 'acp-antigravity', model: 'gemini-3' };
+  assert.deepEqual(await shares({ inUse: agent }), ['88%']);
+  assert.deepEqual(
+    await shares({ inUse: pinned('home', agent) }),
+    ['44%'],
+    'its own account, not the one listed for it'
+  );
+  assert.deepEqual(await shares({ subscription: 'antigravity', inUse: pinned('home', agent) }), ['88%']);
 });

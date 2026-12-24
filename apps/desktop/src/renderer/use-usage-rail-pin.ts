@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { DesktopSettingKey } from '../shared/contract-settings';
 import { beginBootSurface, reportBootSurfaceReady } from './boot-metrics';
 import { useBotOrder } from './bot-order-store';
@@ -18,6 +18,7 @@ import {
 } from './usage-pin-entries';
 import { readGlobalCapabilities } from './global-capability-reads';
 import { subscribeSetupChanges } from './setup-change-refresh';
+import { useStoreWhile } from './use-store-while';
 
 const USAGE_RAIL_PIN_KEY = 'mixdog.desktop.usage-rail-pin.v1';
 const USAGE_RAIL_PREFS_KEY = 'mixdog.desktop.usage-rail-prefs.v2';
@@ -104,9 +105,9 @@ function subscribeRailPrefs(listener: () => void): () => void {
 
 const hiddenRowsText = () => JSON.stringify(readRailPrefs().hidden);
 
-/** The usage panel's rows the user unchecked (`usageRowKey`), live, for surfaces outside the rail. */
-export function useHiddenUsageRows(): ReadonlySet<string> {
-  const text = useSyncExternalStore(subscribeRailPrefs, hiddenRowsText);
+/** The usage panel's rows the user unchecked (`usageRowKey`), live while `active`, for surfaces outside the rail. */
+export function useHiddenUsageRows(active: boolean): ReadonlySet<string> {
+  const text = useStoreWhile(active, subscribeRailPrefs, hiddenRowsText);
   return useMemo(() => new Set<string>(JSON.parse(text)), [text]);
 }
 

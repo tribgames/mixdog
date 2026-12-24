@@ -5451,6 +5451,7 @@
   "Reset to defaults": "Về mặc định",
   "Reset UI Size": "Đặt lại cỡ giao diện",
   "Reset zoom": "Đặt lại thu phóng",
+  "resets {{time}}": "đặt lại: {{time}}",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "Đặt lại lúc {{time}}. Tiếp tục bằng mô hình khác sẽ giữ nguyên cuộc trò chuyện này.",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "Đặt lại lúc {{time}}. Chuyển tài khoản hoặc nhà cung cấp để tiếp tục ngay.",
   "resets in {{time}}": "đặt lại sau {{time}}",

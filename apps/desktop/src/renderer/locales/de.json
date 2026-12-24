@@ -5523,6 +5523,7 @@
   "Reset to defaults": "Auf Standard zurücksetzen",
   "Reset UI Size": "UI-Größe zurücksetzen",
   "Reset zoom": "Zoom zurücksetzen",
+  "resets {{time}}": "Zurücksetzung: {{time}}",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "Zurücksetzung um {{time}}. Mit einem anderen Modell wird diese Unterhaltung unverändert fortgesetzt.",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "Wird um {{time}} zurückgesetzt. Wechseln Sie das Konto oder den Anbieter, um sofort fortzufahren.",
   "resets in {{time}}": "Zurücksetzung in {{time}}",

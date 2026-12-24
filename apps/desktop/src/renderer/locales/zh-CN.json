@@ -5451,6 +5451,7 @@
   "Reset to defaults": "恢复默认",
   "Reset UI Size": "重置界面大小",
   "Reset zoom": "重置缩放",
+  "resets {{time}}": "{{time}} 重置",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "将于 {{time}} 重置。改用其他模型继续，会原样接着当前对话进行。",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "将于 {{time}} 重置。如需立即继续，请切换账号或提供商。",
   "resets in {{time}}": "{{time}} 后重置",

@@ -5667,6 +5667,7 @@
   "Reset to defaults": "Сбросить по умолчанию",
   "Reset UI Size": "Сбросить размер интерфейса",
   "Reset zoom": "Сбросить масштаб",
+  "resets {{time}}": "сброс: {{time}}",
   "Resets at {{time}}. Continuing in another model carries on this chat as it is.": "Сброс в {{time}}. При переходе на другую модель этот чат продолжится как есть.",
   "Resets at {{time}}. Switch accounts or providers to continue now.": "Сбросится в {{time}}. Чтобы продолжить сейчас, переключите аккаунт или провайдера.",
   "resets in {{time}}": "сброс через {{time}}",
