@@ -241,6 +241,41 @@ test('a waiting quota resume shows whatever the layout, and a model it leaves ou
   assert.ok(sheet.width > 0 && sheet.top > 100, `the sheet stands at the composer: ${JSON.stringify(sheet)}`);
 });
 
+test('a waiting quota resume folds after the words around it, and always tells that it is one', async (t) => {
+  const page = await dockPage(t);
+  await show(page, { resume: true, width: 1160 });
+  const sweep = await page.evaluate(async () => {
+    const seen = [];
+    for (let width = 1160; width >= 300; width -= 8) {
+      await window.resize(width);
+      const pill = document.querySelector('.composer-island-pill');
+      seen.push({
+        width,
+        room: document.querySelector('.composer-island-stage').clientWidth,
+        pill: pill.getBoundingClientRect().width,
+        step: window.stepOf('island'),
+        notice: [...pill.querySelectorAll('.composer-island-seg-resume > span')]
+          .filter((part) => part.checkVisibility())
+          .map((part) => part.textContent)
+          .join(' '),
+        goalTime: pill.querySelector('.session-goal-trigger-time').checkVisibility(),
+      });
+    }
+    return seen;
+  });
+  const natural = sweep[0].pill;
+  assert.equal(sweep[0].step, 0);
+  for (const { width, room, step, notice, goalTime } of sweep) {
+    const at = `${width}px, step ${step}`;
+    if (step > 0) assert.ok(room < natural, `${at}: folds only where the whole does not fit`);
+    const whole = /^Resumes in GPT-6\.2-Astra at \S.* 4h \d+m$/;
+    assert.match(notice, step < 4 ? whole : /^Resumes at \d[\d/:. ]*$/, at);
+    assert.equal(goalTime, step < 5, `${at}: the goal's time goes after the notice is short`);
+  }
+  assert.equal(sweep.find(({ width }) => width === 768).step, 3, 'an ordinary pane folds words alone');
+  assert.deepEqual([...new Set(sweep.map(({ step }) => step))], [0, 3, 4, 5]);
+});
+
 test('typing and a streamed speed read no box of the zones', async (t) => {
   const page = await dockPage(t);
   await show(page, {});

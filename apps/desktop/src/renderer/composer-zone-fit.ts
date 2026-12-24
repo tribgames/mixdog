@@ -1,7 +1,6 @@
 import { type RefObject, useLayoutEffect } from 'react';
 import {
   evictOldest,
-  figuresAt,
   FIT_EXPAND_MARGIN_PX,
   FOLD_FORMS,
   foldTo,
@@ -9,6 +8,7 @@ import {
   REST_HEIGHT,
   REST_WIDTH,
   rootFitKey,
+  sameFoldFit,
   sizeReserves,
 } from './composer-island-layout';
 import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
@@ -220,7 +220,7 @@ class ZoneFitter {
     // Usage alone narrows at the other steps (composer-usage-face.css).
     const everyStep = this.content.querySelector('.usage-face') !== null;
     for (let step = measure.forms; step < forms; step += 1) {
-      if (!everyStep && step > 0 && figuresAt(step - 1) === figuresAt(step)) {
+      if (!everyStep && step > 0 && sameFoldFit(step - 1, step)) {
         for (const widths of [...measure.widths.values(), measure.fixed]) widths[step] = widths[step - 1];
         continue;
       }

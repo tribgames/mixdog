@@ -5552,6 +5552,7 @@
   "Resume reserved · click to cancel": "再開を予約済み · クリックで取り消し",
   "Resume routine": "再開",
   "Resume with changed model": "変更したモデルで再開",
+  "Resumes at {{time}}": "{{time}}に再開",
   "Resumes automatically at {{time}} in {{model}}": "{{time}}に{{model}}で自動的に再開します",
   "Resumes in {{model}} at {{time}}": "{{time}}に{{model}}で再開",
   "Resuming conversation": "会話を再開中",

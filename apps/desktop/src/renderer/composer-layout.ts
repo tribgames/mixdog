@@ -357,7 +357,8 @@ export function moveInHiding(layout: ComposerLayout, zone: Zone, id: string, ind
 /**
  * How far a zone is folded, each step on top of those before it: 1 usage without its reset time; 2 without its name
  * (with several limits: its graph); 3 words as icons and figures; 4 usage without its graph, and with several limits
- * only the one used the most; 5 without its name. Hiding comes after the last.
+ * only the one used the most, and a waiting resume without its model; 5 usage without its name, and the goal without its
+ * time. Hiding comes after the last.
  */
 export type FoldStep = 0 | 1 | 2 | 3 | 4 | 5;
 const FOLD_STEPS: readonly FoldStep[] = [0, 1, 2, 3, 4, 5];

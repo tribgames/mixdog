@@ -86,7 +86,7 @@ test('the element being set shows whole in a zone too narrow for it', async (t) 
     page.$$eval('[data-studio-id="usage"] .usage-part', (nodes) =>
       nodes.filter((node) => node.getClientRects().length).map((node) => node.dataset.part)
     );
-  assert.deepEqual(await parts(), ['logo', 'name', 'amount'], 'folded');
+  assert.deepEqual(await parts(), ['logo', 'amount'], 'folded');
   await page.click('[data-studio-id="usage"] > .composer-studio-face');
   assert.deepEqual(await parts(), ['logo', 'name', 'graph', 'amount', 'reset', 'name', 'graph', 'amount', 'reset']);
 });

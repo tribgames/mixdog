@@ -5552,6 +5552,7 @@
   "Resume reserved · click to cancel": "재개 예약됨 · 누르면 취소",
   "Resume routine": "루틴 재개",
   "Resume with changed model": "변경된 모델로 재개",
+  "Resumes at {{time}}": "{{time}}에 재개",
   "Resumes automatically at {{time}} in {{model}}": "{{time}}에 {{model}}(으)로 자동 재개합니다",
   "Resumes in {{model}} at {{time}}": "{{time}}에 {{model}}(으)로 재개",
   "Resuming conversation": "대화 이어가는 중",

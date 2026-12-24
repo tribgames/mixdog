@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import { t } from './i18n';
 import { IslandPanelFoot } from './IslandPanelFoot';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
 import { quotaRemainingLabel, quotaResetLabel } from './quota-continue';
 
@@ -53,8 +54,8 @@ export function useQuotaRemaining(resetAt: number | null): string {
   return resetAt === null ? '' : quotaRemainingLabel(resetAt, now);
 }
 
-/** The time alone is what a narrow island keeps of the sentence (useIslandFit);
- *  its name keeps the whole of it, whatever the width shows. */
+/** A narrow island keeps the time of the sentence, on a PC with what it is the time of (composer-island-layout.ts); its
+ *  name keeps the whole of it, whatever the width shows. */
 export function ResumeSegment({
   resume,
   expanded,
@@ -67,6 +68,7 @@ export function ResumeSegment({
   const time = quotaResetLabel(resume.resetAt);
   const text = t('Resumes in {{model}} at {{time}}', { model: resume.model, time });
   const remaining = useQuotaRemaining(resume.resetAt);
+  const phone = usePhoneSurfaceMarked();
   return (
     <button
       type="button"
@@ -78,7 +80,7 @@ export function ResumeSegment({
     >
       <MxIcon name="clock" size={16} />
       <span className="composer-island-seg-text">{text}</span>
-      <span className="composer-island-seg-time">{time}</span>
+      <span className="composer-island-seg-time">{phone ? time : t('Resumes at {{time}}', { time })}</span>
       <span className="composer-island-seg-sub">{remaining}</span>
     </button>
   );

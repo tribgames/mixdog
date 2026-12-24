@@ -5768,6 +5768,7 @@
   "Resume reserved · click to cancel": "Возобновление запланировано · нажмите, чтобы отменить",
   "Resume routine": "Возобновить",
   "Resume with changed model": "Возобновить с изменённой моделью",
+  "Resumes at {{time}}": "Возобновится в {{time}}",
   "Resumes automatically at {{time}} in {{model}}": "Автоматически возобновится в {{time}} в {{model}}",
   "Resumes in {{model}} at {{time}}": "Возобновится в {{model}} в {{time}}",
   "Resuming conversation": "Возобновление беседы",

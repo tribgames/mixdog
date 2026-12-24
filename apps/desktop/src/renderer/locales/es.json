@@ -5695,6 +5695,7 @@
   "Resume reserved · click to cancel": "Reanudación programada · haz clic para cancelar",
   "Resume routine": "Reanudar",
   "Resume with changed model": "Reanudar con modelo cambiado",
+  "Resumes at {{time}}": "Se reanuda a las {{time}}",
   "Resumes automatically at {{time}} in {{model}}": "Se reanuda automáticamente a las {{time}} con {{model}}",
   "Resumes in {{model}} at {{time}}": "Se reanuda con {{model}} a las {{time}}",
   "Resuming conversation": "Reanudando la conversación",

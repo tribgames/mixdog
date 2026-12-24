@@ -5552,6 +5552,7 @@
   "Resume reserved · click to cancel": "已預約繼續 · 按一下以取消",
   "Resume routine": "恢復",
   "Resume with changed model": "使用變更後的模型繼續",
+  "Resumes at {{time}}": "{{time}} 恢復",
   "Resumes automatically at {{time}} in {{model}}": "將於 {{time}} 使用 {{model}} 自動恢復",
   "Resumes in {{model}} at {{time}}": "{{time}} 使用 {{model}} 恢復",
   "Resuming conversation": "恢復對話中",

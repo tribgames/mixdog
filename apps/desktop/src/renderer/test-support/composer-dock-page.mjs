@@ -118,7 +118,7 @@ const draw = () => {
         routeProject={CWD} onOpenSessionDiff={noop} settledItems={[]} openFile={noop} recoveryScope="s1" heldItems={[]}
         hasConversation={!draft}
         island={{ wrapSubmit: (submit) => submit, approval: null, islandFlash: null, quotaCard: null,
-          quotaResume: scene.resume ? { model: 'GPT', resetAt: now + 17640000, onCancel: noop } : null }}
+          quotaResume: scene.resume ? { model: 'GPT-6.2-Astra', resetAt: now + 17640000, onCancel: noop } : null }}
         submission={{ goalSubmissionId: '', reviewItems: [{ kind: 'turndone', id: 'done' }], steerItems: [], pendingPromptIds: [],
           holdSlashCommand: noop, actions }}
       />

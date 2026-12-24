@@ -42,11 +42,11 @@ const BRANCH_CAPPED = FIT_STEPS.indexOf('branch-cap') + 1;
 const BRANCH_GLYPH = FIT_STEPS.indexOf('branch-glyph') + 1;
 const fitTokens = (fit: number) => FIT_STEPS.slice(0, fit).join(' ');
 
-/** The PC's folding steps (FoldStep, composer-layout.ts), 0 included. */
-export const FOLD_FORMS = 6;
-/** From this one on, words are icons and figures: the steps above up to the capped branch name, taken at once. */
-const FIGURES_STEP = 3;
-export const figuresAt = (step: number) => step >= FIGURES_STEP;
+/** How many of those a zone of the PC's composer has taken at each of its own steps (FoldStep, composer-layout.ts): the
+ *  words go at once, what a figure is for only after them. */
+const FOLD_FITS = [0, 0, 0, FIT_STEPS.indexOf('agents-word') + 1, FIT_STEPS.indexOf('resume-time') + 1, BRANCH_CAPPED];
+export const FOLD_FORMS = FOLD_FITS.length;
+export const sameFoldFit = (step: number, other: number) => FOLD_FITS[step] === FOLD_FITS[other];
 
 function setAttribute(element: Element, name: string, value: string): void {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
@@ -56,13 +56,13 @@ function setAttribute(element: Element, name: string, value: string): void {
 export function foldTo(zone: Element, step: number): void {
   if (step > 0) setAttribute(zone, 'data-composer-fold', String(step));
   else zone.removeAttribute('data-composer-fold');
-  setAttribute(zone, 'data-fit', figuresAt(step) ? fitTokens(BRANCH_CAPPED) : '');
+  setAttribute(zone, 'data-fit', fitTokens(FOLD_FITS[step]));
 }
 
 /** Folds it to be read there, at its natural width; `data-measuring` goes once it has been. */
 export function layOutFold(zone: Element, step: number): void {
   foldTo(zone, step);
-  setAttribute(zone, 'data-measuring', figuresAt(step) ? fitTokens(BRANCH_CAPPED) : '');
+  setAttribute(zone, 'data-measuring', fitTokens(FOLD_FITS[step]));
 }
 
 /** A form's pill at its natural width, and how far its capped worktree name

@@ -5696,6 +5696,7 @@
   "Resume reserved · click to cancel": "Reprise programmée · cliquez pour annuler",
   "Resume routine": "Reprendre",
   "Resume with changed model": "Reprendre avec un modèle modifié",
+  "Resumes at {{time}}": "Reprise à {{time}}",
   "Resumes automatically at {{time}} in {{model}}": "Reprise automatique à {{time}} avec {{model}}",
   "Resumes in {{model}} at {{time}}": "Reprise avec {{model}} à {{time}}",
   "Resuming conversation": "Reprise de la conversation",

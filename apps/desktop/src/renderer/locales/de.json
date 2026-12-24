@@ -5624,6 +5624,7 @@
   "Resume reserved · click to cancel": "Fortsetzen geplant · zum Abbrechen klicken",
   "Resume routine": "Fortsetzen",
   "Resume with changed model": "Mit geändertem Modell fortfahren",
+  "Resumes at {{time}}": "Wird um {{time}} fortgesetzt",
   "Resumes automatically at {{time}} in {{model}}": "Wird um {{time}} automatisch mit {{model}} fortgesetzt",
   "Resumes in {{model}} at {{time}}": "Wird um {{time}} mit {{model}} fortgesetzt",
   "Resuming conversation": "Unterhaltung wird fortgesetzt",

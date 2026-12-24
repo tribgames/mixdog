@@ -574,8 +574,8 @@
 /* The pill's labels give way one step at a time on a phone (useIslandFit): data-fit
    lists the steps taken, in its order (git-word, files-word, files-lines,
    shell-word, agents-word, resume-time, goal-time, branch-cap, branch-glyph,
-   resume-glyph, tight). A PC's zones take those up to branch-cap at once
-   (15-composer-zones.css). A fit reads a form under data-measuring instead,
+   resume-glyph, tight). A PC's zones take those up to branch-cap, several at
+   once (15-composer-zones.css). A fit reads a form under data-measuring instead,
    which names that form's steps and lays the pill out at its natural width
    over the form shown. */
 .composer-island[data-measuring] > .composer-island-pill {
@@ -670,7 +670,8 @@
   .composer-island-seg-text {
   display: none;
 }
-/* A waiting quota resume gives way to its time alone, then to its clock. */
+/* A waiting quota resume gives way to its time (on a PC with the word for it),
+   then on a phone to its clock. */
 .composer-island-seg-resume > .composer-island-seg-time {
   display: none;
 }

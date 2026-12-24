@@ -5552,6 +5552,7 @@
   "Resume reserved · click to cancel": "Đã hẹn tiếp tục · nhấp để hủy",
   "Resume routine": "Tiếp tục",
   "Resume with changed model": "Tiếp tục với mô hình đã đổi",
+  "Resumes at {{time}}": "Tiếp tục lúc {{time}}",
   "Resumes automatically at {{time}} in {{model}}": "Tự động tiếp tục bằng {{model}} lúc {{time}}",
   "Resumes in {{model}} at {{time}}": "Tiếp tục bằng {{model}} lúc {{time}}",
   "Resuming conversation": "Đang tiếp tục cuộc trò chuyện",
