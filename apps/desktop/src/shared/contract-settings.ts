@@ -116,6 +116,7 @@ export type DesktopSettingKey =
   | 'browserHidDevices'
   | 'saveChatLogins'
   | 'autoCleanupFinished'
+  | 'botIdlePrecompute'
   | 'computerInstalled'
   | 'browserInstalled';
 
@@ -132,6 +133,9 @@ export interface DesktopSettings {
   notificationVolume: number;
   /** BOT_HANDOFF_LIMIT_MIN..BOT_HANDOFF_LIMIT_MAX; default BOT_HANDOFF_LIMIT_DEFAULT. */
   botHandoffLimit: number;
+  /** Settings → Bots: a resting bot chat has its compaction summary written ahead. Default on; until the switch is
+   *  used it shows a `compaction.idlePrecompute` the user set by hand. */
+  botIdlePrecompute: boolean;
   /** Archive a session after this many days without conversation (0 = never).
    *  One of SESSION_AUTO_ARCHIVE_DAY_CHOICES; default SESSION_AUTO_ARCHIVE_DAYS_DEFAULT. */
   sessionAutoArchiveDays: number;

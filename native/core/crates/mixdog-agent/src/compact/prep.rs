@@ -159,6 +159,10 @@ struct Job {
     reprepared: bool,
     /// Written while the session sat idle, for its auto-clear.
     idle: bool,
+    /// It stands for the idle session's summary: written as one, or held for the trigger when that one was due.
+    resting: bool,
+    /// Its session unloaded while at rest: the summary waits for the session's next load ([`SummaryPrep::unload`]).
+    kept: bool,
     outcome: Outcome,
     done: tokio::sync::watch::Receiver<bool>,
     task: tokio::task::AbortHandle,
@@ -207,6 +211,11 @@ impl BillSink {
             record(bill.spends);
         }
         pending.1 = Some(record);
+    }
+
+    /// The session is loaded and writes summaries again: its runs bill them.
+    fn reopen(&self) {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner).1 = None;
     }
 }
 
@@ -322,6 +331,7 @@ impl State {
         bills: Bills,
         start: impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>>,
     ) {
+        bills.reopen();
         let spent = Arc::new(SummarySpendLog::default());
         let outcome: Outcome = Arc::default();
         let (done_tx, done) = tokio::sync::watch::channel(false);
@@ -338,7 +348,7 @@ impl State {
             let _ = done_tx.send(true);
         })
         .abort_handle();
-        self.job = Some(Job { key, reprepared, idle, outcome, done, task, ready: None });
+        self.job = Some(Job { key, reprepared, idle, resting: idle, kept: false, outcome, done, task, ready: None });
         trace(
             session,
             "started",
@@ -442,7 +452,14 @@ impl SummaryPrep {
     ) -> bool {
         let mut state = self.state();
         state.poll(session);
-        if state.job.is_some() || state.failures >= PREP_MAX_FAILURES || !still_idle() {
+        if !still_idle() {
+            return false;
+        }
+        if let Some(job) = state.job.as_mut() {
+            job.resting = true;
+            return false;
+        }
+        if state.failures >= PREP_MAX_FAILURES {
             return false;
         }
         if let Err(reason) = can_prepare {
@@ -454,10 +471,10 @@ impl SummaryPrep {
     }
 
     /// The user came back before the idle session's cache expired: a summary written for the idle auto-clear is let go,
-    /// since no auto-clear will swap it in. One started for the trigger stays.
+    /// since no auto-clear will swap it in, as is one an unload kept for it. Any other started for the trigger stays.
     pub fn drop_idle(&self, session: &str) {
         let mut state = self.state();
-        if state.job.as_ref().is_some_and(|job| job.idle) {
+        if state.job.as_ref().is_some_and(|job| job.idle || job.kept) {
             state.discard(session, "returned");
         }
     }
@@ -491,11 +508,32 @@ impl SummaryPrep {
         self.bills.take()
     }
 
+    /// The session unloads while it rests: the summary that stands for its idle auto-clear, or is still being written,
+    /// outlives the unload for the next message to swap in; any other is stopped.
+    pub fn unload(&self, session: &str) {
+        let mut state = self.state();
+        state.poll(session);
+        match state.job.as_mut().filter(|job| job.resting) {
+            Some(job) => job.kept = true,
+            None => state.discard(session, "closed"),
+        }
+    }
+
     /// The session closed or was deleted: its summary is stopped, and what its jobs spent, now or as a stopped one ends,
-    /// goes to `record` instead of waiting for a run that may never come.
-    pub fn close(&self, session: &str, record: SpendRecorder) {
-        self.state().discard(session, "closed");
+    /// goes to `record` instead of waiting for a run that may never come. `true` when a summary [`Self::unload`] kept is
+    /// still held.
+    pub fn close(&self, session: &str, record: SpendRecorder) -> bool {
+        let kept = {
+            let mut state = self.state();
+            state.poll(session);
+            let kept = state.job.as_ref().is_some_and(|job| job.kept);
+            if !kept {
+                state.discard(session, "closed");
+            }
+            kept
+        };
         self.bills.close(record);
+        kept
     }
 
     /// The session closed, its transcript was rewritten (undo, rewind, compaction) or its route moved: any summary in
@@ -736,6 +774,23 @@ mod tests {
         assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
         prep.drop_idle("s");
         assert!(prep.holds(), "a summary for the trigger stays");
+    }
+
+    /// The summary held for the trigger when the idle one was due stands for it across an unload, and is swapped in after
+    /// it; one no rest asked for is stopped there.
+    #[tokio::test]
+    async fn a_resting_sessions_summary_outlives_its_unload() {
+        let messages = conversation(3);
+        for rested in [true, false] {
+            let prep = SummaryPrep::new();
+            assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
+            if rested {
+                assert!(!prep.idle("s", &messages, "p", "m", Ok(()), &|| true, written("idle")), "one is enough");
+            }
+            prep.unload("s");
+            assert_eq!(prep.close("s", Box::new(|_| {})), rested);
+            assert_eq!(prep.take(&swap(&messages, "p", SMALL)).await.map(|taken| taken.text).as_deref(), rested.then_some("trigger"));
+        }
     }
 
     /// The default Lead lead is three requests of 3,000: nothing starts 9,001 tokens before the trigger, a summary starts

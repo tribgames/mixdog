@@ -164,6 +164,10 @@ pub struct SideQuestionStore {
 }
 type SideEndHook = Box<dyn Fn(&ThreadId, SideEnd) + Send + Sync>;
 
+fn is_bot_home(thread: &str) -> bool {
+    !mixdog_store::agent_mode::agent_id_of_home_session(thread).is_empty()
+}
+
 /// The fork of a session with no saved request. A compaction only sends it for a request that
 /// `SessionFork` found forkable, so reaching it is a bug of the caller.
 pub(crate) struct NoSavedRequest;
@@ -491,12 +495,23 @@ impl SideQuestionStore {
         }
     }
 
-    /// The thread's session ended (closed, unloaded or deleted): its background summary is stopped and let go, and what
-    /// it spent goes to `record` (the usage ledger) now, or as a stopped summary ends.
+    /// The thread's session ended (closed, unloaded or deleted): its background summary is stopped and let go, unless an
+    /// unload kept it for the next message ([`Self::end`]), and what it spent goes to `record` (the usage ledger) now, or as
+    /// a stopped summary ends.
     pub fn close_prep(&self, thread: &ThreadId, record: mixdog_agent::compact::prep::SpendRecorder) {
-        let prep = self.preps.lock().unwrap_or_else(PoisonError::into_inner).remove(thread.as_str());
-        if let Some(prep) = prep {
-            prep.close(thread.as_str(), record);
+        let mut preps = self.preps.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = preps.get(thread.as_str()).is_some_and(|prep| prep.close(thread.as_str(), record));
+        if !kept {
+            preps.remove(thread.as_str());
+        }
+    }
+
+    /// The bots' switch is off: the summaries written ahead for their resting chats, or still being written, are let go.
+    pub(crate) fn drop_bot_idle_preps(&self) {
+        for (thread, prep) in self.preps.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            if is_bot_home(thread) {
+                prep.drop_idle(thread);
+            }
         }
     }
 
@@ -518,6 +533,13 @@ impl SideQuestionStore {
         match end {
             SideEnd::Transcript => self.cancel_prep(thread, "prefix_changed"),
             SideEnd::Route => self.cancel_prep(thread, "swap_unsupported"),
+            // A bot's chat unloads long before its user's next message: its idle summary waits for that.
+            SideEnd::Unload if is_bot_home(thread.as_str()) => {
+                let prep = self.preps.lock().unwrap_or_else(PoisonError::into_inner).get(thread.as_str()).cloned();
+                if let Some(prep) = prep {
+                    prep.unload(thread.as_str());
+                }
+            }
             SideEnd::Detach | SideEnd::Unload | SideEnd::Tombstone => self.cancel_prep(thread, "closed"),
         }
         // Route writes can roll back. Only a seated replacement invalidates the previous byte budget.
@@ -1471,6 +1493,50 @@ mod tests {
         assert_eq!(recorded.lock().unwrap().as_slice(), [usage], "recorded at the close");
         assert!(!prep.unbilled(), "nothing waits for a next run");
         assert!(!Arc::ptr_eq(&store.summary_prep(&thread()), &prep), "the closed thread's summary is let go");
+    }
+
+    /// A bot's resting chat keeps the summary written ahead across its unload, its spend recorded at the close, until the
+    /// bots' switch goes off; a chat closed or deleted for good keeps none.
+    #[tokio::test]
+    async fn a_bot_chats_idle_summary_outlives_its_unload_until_the_switch_goes_off() {
+        use mixdog_agent::compact::compactor::Handoff;
+        use mixdog_core_api::domain::provider::Usage;
+        let home = ThreadId::from("sess_home_helper");
+        let store = SideQuestionStore::new();
+        let recorded: Arc<Mutex<usize>> = Arc::default();
+        let close = || {
+            let into = recorded.clone();
+            store.close_prep(&home, Box::new(move |spends| *into.lock().unwrap() += spends.len()));
+        };
+        let write = || {
+            let written = Handoff {
+                text: "s".into(),
+                usage: Some(Usage { output_tokens: 2, ..Usage::default() }),
+                input_excludes_cache: false,
+                summary_ms: 1.0,
+                route: None,
+            };
+            assert!(store.summary_prep(&home).idle(home.as_str(), &[], "p", "m", Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
+        };
+        write();
+        while !store.summary_prep(&home).unbilled() {
+            tokio::task::yield_now().await;
+        }
+        store.end(&home, SideEnd::Unload);
+        close();
+        assert!(store.summary_prep(&home).holds(), "it waits for the next message");
+        assert_eq!(*recorded.lock().unwrap(), 1, "its spend does not");
+        store.drop_bot_idle_preps();
+        assert!(!store.summary_prep(&home).holds(), "switched off");
+
+        write();
+        while !store.summary_prep(&home).unbilled() {
+            tokio::task::yield_now().await;
+        }
+        store.end(&home, SideEnd::Tombstone);
+        close();
+        assert!(!store.summary_prep(&home).holds(), "a deleted chat");
+        assert_eq!(*recorded.lock().unwrap(), 2);
     }
 
     #[tokio::test]

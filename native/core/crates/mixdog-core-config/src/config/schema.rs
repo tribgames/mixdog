@@ -80,6 +80,8 @@ pub(crate) fn registry() -> Vec<Key> {
         flag("desktop.sessionAutoDeleteCheckpoints", SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT),
         key("desktop.computerInstalled", Kind::Bool, None),
         key("desktop.browserInstalled", Kind::Bool, None),
+        // No default: a choice equal to it still outranks a `compaction.idlePrecompute` set by hand.
+        key("desktop.botIdlePrecompute", Kind::Bool, None),
         key("desktop.notificationVolume", Kind::IntRange(0, NOTIFICATION_VOLUME_MAX), int(NOTIFICATION_VOLUME_DEFAULT)),
         key("desktop.botHandoffLimit", Kind::IntRange(BOT_HANDOFF_LIMIT_MIN, BOT_HANDOFF_LIMIT_MAX), int(BOT_HANDOFF_LIMIT_DEFAULT)),
         key("desktop.sessionAutoArchiveDays", Kind::IntChoice(SESSION_AUTO_ARCHIVE_DAY_CHOICES), int(SESSION_AUTO_ARCHIVE_DAYS_DEFAULT)),
@@ -193,6 +195,7 @@ pub(crate) const SETTING_UPDATE_PATHS: &[&str] = &[
     "desktop.saveChatLogins",
     "desktop.autoCleanupFinished",
     "desktop.sessionAutoDeleteCheckpoints",
+    "desktop.botIdlePrecompute",
     "desktop.computerInstalled",
     "desktop.browserInstalled",
 ];

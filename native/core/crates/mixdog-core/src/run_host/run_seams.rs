@@ -6,7 +6,7 @@ use mixdog_agent::compact::settings::{Doc, adopt_session_compaction, normalize_c
 use mixdog_app_protocol::v2::thread::ThreadRoute;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_js::{string_to_number, to_number, to_number_of};
-use mixdog_store::agent_mode::session_mode_of;
+use mixdog_store::agent_mode::{agent_id_of_home_session, session_mode_of};
 use mixdog_store::schema::record::Header;
 use serde_json::Value;
 
@@ -340,10 +340,11 @@ impl ConfigSeams for ConfigRunSeams {
         self.agents.first_response_timeout_ms(agent).await.ok().flatten()
     }
 
-    fn run_settings(&self, _thread: &ThreadId, header: &Header) -> RunSettings {
+    fn run_settings(&self, thread: &ThreadId, header: &Header) -> RunSettings {
         let agent_mode = session_mode_of(header) == "agent";
         let provider = header.get("provider").and_then(Value::as_str);
-        let compact = self.compact_settings(header, agent_mode);
+        let mut compact = self.compact_settings(header, agent_mode);
+        compact.idle_precompute = idle_precompute(&self.config.full(), thread, compact.idle_precompute);
         let cold_rebuild = compact.agent_owner && compact.auto;
         RunSettings {
             hidden_agent: self.agents.hidden_agent(header.get("agent").and_then(Value::as_str)),
@@ -377,6 +378,12 @@ impl ConfigSeams for ConfigRunSeams {
         };
         build_lead_language(&paths, response_locale())
     }
+}
+
+/// Whether `thread` has its summary written ahead while it rests: a bot's own chat (its home thread) follows the bots' switch
+/// ([`mixdog_core_config::config::bot_idle_precompute`]), every other thread `saved`, what the `compaction` section says.
+pub(crate) fn idle_precompute(config: &serde_json::Map<String, Value>, thread: &ThreadId, saved: bool) -> bool {
+    if agent_id_of_home_session(thread.as_str()).is_empty() { saved } else { mixdog_core_config::config::bot_idle_precompute(config) }
 }
 
 /// `positiveInt(value)`: `Math.floor(Number(value))` when finite and at least 1.

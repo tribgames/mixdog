@@ -90,16 +90,33 @@ pub struct HostManualCompaction {
     warm_uses: Option<Arc<mixdog_ai::warmer::stores::TouchStore>>,
     /// The threads' saved requests and background summaries: an idle thread's summary forks its last request.
     saved: Option<Arc<super::side_question_store::SideQuestionStore>>,
+    /// The follow of the bots' switch ([`Self::following_bot_switch`]).
+    bot_switch: Option<mixdog_core_config::config::AdoptionGuard>,
 }
 
 impl HostManualCompaction {
     pub fn new(parts: ManualParts) -> Self {
-        Self { parts, prepared: Mutex::new(HashMap::new()), warm_uses: None, saved: None }
+        Self { parts, prepared: Mutex::new(HashMap::new()), warm_uses: None, saved: None, bot_switch: None }
     }
 
     /// The side-question store, for the idle thread's background summary.
     pub fn with_saved_requests(mut self, saved: Arc<super::side_question_store::SideQuestionStore>) -> Self {
         self.saved = Some(saved);
+        self
+    }
+
+    /// Switching the bots' summaries ahead off lets go of the ones [`Self::with_saved_requests`]'s store holds for them.
+    pub fn following_bot_switch(mut self, config: &mixdog_core_config::config::Config) -> Self {
+        if let Some(saved) = &self.saved {
+            let (saved, config_now) = (Arc::downgrade(saved), config.clone());
+            self.bot_switch = Some(config.on_adoption(move || {
+                if !config_now.bot_idle_precompute()
+                    && let Some(saved) = saved.upgrade()
+                {
+                    saved.drop_bot_idle_preps();
+                }
+            }));
+        }
         self
     }
 
@@ -723,8 +740,10 @@ impl HostManualCompaction {
         let budget = plan.budget as u64;
         let can_prepare = compactor.can_prepare_summary();
         let written = messages.clone();
-        // A turn that started while this was built takes the thread back: no fork is sent into it.
-        prep.idle(thread.as_str(), &messages, &provider, &model, can_prepare, &|| still_idle(), move |spent| {
+        // A turn that started while this was built takes the thread back, and a switch turned off meanwhile stops it: no fork
+        // is sent.
+        let wanted = || still_idle() && parts.config.run_settings(thread, &snapshot.header).compact.is_some_and(|settings| settings.idle_precompute);
+        prep.idle(thread.as_str(), &messages, &provider, &model, can_prepare, &wanted, move |spent| {
             Box::pin(mixdog_agent::compact::prep::written_by(compactor.pin_summary(), written, budget, spent))
         });
     }

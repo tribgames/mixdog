@@ -1727,6 +1727,8 @@ impl super::super::host_seams::ConfigSeams for CacheConfig {
         let agent_owner = super::super::compaction_world::is_agent_owner(header);
         let saved = mixdog_agent::compact::settings::normalize_compaction(Some(&*lock(&self.compaction)));
         let (precompute, idle_precompute) = mixdog_agent::compact::settings::precompute_switches(&saved, agent_owner);
+        let config = json!({ "agent": { "compaction": saved } });
+        let idle_precompute = super::super::run_seams::idle_precompute(config.as_object().expect("a config"), thread, idle_precompute);
         settings.compact = Some(mixdog_agent::boundary::CompactSettings {
             auto: self.auto,
             agent_owner,

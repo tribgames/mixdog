@@ -14,6 +14,7 @@ import {
 import { t } from '../i18n';
 import { useMixyCreated } from '../mixy-first';
 import { BotHandoffLimitRow } from './bot-handoff-limit-setting';
+import { BotIdleCompactRow } from './bot-idle-compact-setting';
 import { ActionButton, Group, SelectRow, ToggleRow } from './capability-controls';
 
 const SCALE_OPTIONS = DESKTOP_PET_SCALES.map((scale) => ({ value: String(scale), label: `${scale}%` }));
@@ -136,6 +137,7 @@ export function BotsPanel({ data, pending, run }: PanelContext) {
           onChange={(enabled) => void run('setReactionsEnabled', [enabled])}
         />
         <BotHandoffLimitRow disabled={busy} />
+        <BotIdleCompactRow disabled={busy} />
       </Group>
       {!isRemoteHostRenderer() && !isSshConnectionWindow() && <DesktopPetToggle />}
     </>

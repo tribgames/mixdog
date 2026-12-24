@@ -608,6 +608,44 @@ async fn an_unwatched_thread_with_a_late_idle_summary_unloads_after_the_retained
     assert_eq!(idle_prepared(&rig), 0);
 }
 
+/// A bot's home thread nobody watches stays loaded until its summary is due under an hour's cache, writes it once, and
+/// unloads after it; with none due any more (the switch went off) it unloads on its usual delay.
+#[tokio::test(start_paused = true)]
+async fn an_unwatched_bot_chat_stays_loaded_until_its_late_idle_summary_ran() {
+    const DUE: std::time::Duration = std::time::Duration::from_secs(51 * 60);
+    let minute = std::time::Duration::from_secs(60);
+    for switched_off in [false, true] {
+        let rig = Rig::new();
+        let directory = SessionDirectory::new(rig.deps());
+        let home = mixdog_core_api::ids::ThreadId::from(mixdog_core_base::rooms::ids::agent_home_session_id("helper").expect("a home id"));
+        directory.create_with_id(home.clone(), json!({ "cwd": "/ws" }).as_object().cloned().unwrap(), json!({})).await.expect("home thread");
+        let handle = directory.handle(&home).expect("loaded");
+        idle_prep_route(&rig, json!({ "enabled": true, "idleMs": 3_600_000, "minContextPercent": 0 }), true);
+        let start = rig.clock.0.load(std::sync::atomic::Ordering::SeqCst);
+        *super::testing::lock(&rig.compaction.idle_at) = Some(start as f64 + DUE.as_millis() as f64);
+        turn(&handle, "work", "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+        super::tests::caught_up(&handle).await;
+        if switched_off {
+            *super::testing::lock(&rig.compaction.idle_at) = None;
+        }
+        tokio::time::advance(super::actor::BOT_HOME_IDLE_EVICT + minute).await;
+        if switched_off {
+            eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&home).is_none().then_some(())).await;
+            assert_eq!(idle_prepared(&rig), 0);
+            continue;
+        }
+        super::tests::caught_up(&handle).await;
+        assert!(directory.handle(&home).is_some(), "the summary still to start keeps the chat");
+        rig.clock.0.store(start + DUE.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::advance(DUE - super::actor::BOT_HOME_IDLE_EVICT).await;
+        eventually_on!(&[&rig.compaction.idle_called], || (idle_prepared(&rig) == 1).then_some(())).await;
+        tokio::time::advance(DUE).await;
+        eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&home).is_none().then_some(())).await;
+        assert_eq!(idle_prepared(&rig), 1, "one summary a rest");
+    }
+}
+
 /// What a thread's background summaries spent reaches the usage log when its session ends, as a run's summary spend
 /// does, without waiting for a next run.
 #[tokio::test]

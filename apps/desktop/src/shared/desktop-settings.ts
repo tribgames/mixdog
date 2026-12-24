@@ -74,6 +74,8 @@ export function desktopSettingsFromConfig(value: unknown): DesktopSettings {
       ? desktop.notificationVolume
       : NOTIFICATION_VOLUME_DEFAULT,
     botHandoffLimit: isBotHandoffLimit(desktop.botHandoffLimit) ? desktop.botHandoffLimit : BOT_HANDOFF_LIMIT_DEFAULT,
+    botIdlePrecompute:
+      [desktop.botIdlePrecompute, compaction.idlePrecompute].find((set) => typeof set === 'boolean') !== false,
     sessionAutoArchiveDays: retentionDays('sessionAutoArchiveDays'),
     sessionAutoDeleteDays: retentionDays('sessionAutoDeleteDays'),
     sessionAutoDeleteCheckpoints: sessionAutoDeleteCheckpointsFromConfig(value),

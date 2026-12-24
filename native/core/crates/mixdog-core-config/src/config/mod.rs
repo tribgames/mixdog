@@ -108,6 +108,7 @@ pub use desktop::ActivityRailPins;
 pub use desktop::ComputerBackendChoice;
 pub use desktop::DesktopSettings;
 pub use desktop::SessionRetention;
+pub use desktop::bot_idle_precompute;
 pub use desktop::browser_cookie_auto_import;
 pub use desktop::computer_backend;
 pub use desktop::desktop_settings;
@@ -798,6 +799,10 @@ impl Config {
 
     pub fn bot_handoff_limit(&self) -> i64 {
         desktop::bot_handoff_limit(&self.shared.doc.load())
+    }
+
+    pub fn bot_idle_precompute(&self) -> bool {
+        bot_idle_precompute(&self.shared.doc.load())
     }
 
     pub fn session_retention(&self) -> Option<SessionRetention> {

@@ -78,6 +78,11 @@ struct NearTrigger {
 impl NearTrigger {
     /// The session after its first turn ended.
     async fn after_a_turn(owner: Option<&'static str>, compaction: Value) -> Self {
+        Self::after_a_turn_of(None, owner, compaction).await
+    }
+
+    /// [`Self::after_a_turn`] of the thread `id`, a new task's when none is given.
+    async fn after_a_turn_of(id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
         let endpoint = Arc::new(CacheEndpoint::with_input_tokens(95_000));
         let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
         let config = Arc::new(CacheConfig { auto: true, auto_clear: None, compaction: Mutex::new(compaction) });
@@ -96,7 +101,17 @@ impl NearTrigger {
             None,
         )
         .await;
-        let (id, handle) = started_thread(&world, cache_thread_header(owner)).await;
+        let (id, handle) = match id {
+            None => started_thread(&world, cache_thread_header(owner)).await,
+            Some(id) => {
+                let id = ThreadId::from(id);
+                let mut header = cache_thread_header(owner);
+                header["cwd"] = json!(world.workspace.path());
+                world.directory.create_with_id(id.clone(), header.as_object().cloned().unwrap(), json!({})).await.expect("the thread");
+                let handle = world.directory.handle(&id).expect("loaded");
+                (id, handle)
+            }
+        };
         let session = Self { world, id, handle, endpoint, config };
         session.turn(1, "read the log").await;
         session
@@ -179,6 +194,24 @@ async fn switching_the_summaries_ahead_off_mid_session_lets_the_held_one_go_and_
     lead.world.manual.as_ref().expect("the host's manual compaction").prepare_idle(&lead.id, &|| true).await;
     assert!(!prep.holds(), "no idle summary is written");
     assert_eq!(lead.sent(), sent + 1, "nothing sent");
+}
+
+/// With the default config a bot's resting chat has its summary written on the warm fork and held; an ordinary chat asked the
+/// same way sends nothing. `precompute` is off here, so the summary near the trigger takes no part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_resting_chat_writes_its_summary_ahead_by_default_and_an_ordinary_one_does_not() {
+    for (id, prepares) in [(Some("sess_home_helper"), true), (None, false)] {
+        let chat = NearTrigger::after_a_turn_of(id, None, json!({ "precompute": false })).await;
+        let sent = chat.sent();
+        assert_eq!(chat.idle_prep_at().is_some(), prepares, "{id:?}");
+        chat.world.manual.as_ref().expect("the host's manual compaction").prepare_idle(&chat.id, &|| true).await;
+        assert_eq!(chat.world.store.summary_prep(&chat.id).holds(), prepares, "{id:?}");
+        if prepares {
+            chat.until("the summary was sent", || chat.sent() == sent + 1).await;
+        } else {
+            assert_eq!(chat.sent(), sent, "nothing sent");
+        }
+    }
 }
 
 /// A cold side question on an idle Lead session answers on the session's transcript without compacting it.

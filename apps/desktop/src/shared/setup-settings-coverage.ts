@@ -8,6 +8,8 @@ export const DESKTOP_SETUP_SETTING_ACTIONS: Record<
 > = {
   // How far bots may chain work among themselves is a person's to change (Settings → Bots); setup can only read it.
   botHandoffLimit: 'status',
+  // The bots' switch is a person's to change (Settings → Bots); setup can only read it.
+  botIdlePrecompute: 'status',
   // Site permissions are a person's to change (Settings → Browser); setup can only read them.
   browserPermissions: 'status',
   autoCleanupFinished: 'set_desktop_settings',
