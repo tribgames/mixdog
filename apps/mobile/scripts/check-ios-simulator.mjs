@@ -6,9 +6,11 @@
 //
 //   node scripts/check-ios-simulator.mjs <App.app> [--require-ios=<major>] [--evidence=<folder>]
 //
-// The evidence folder gets the screenshots and the log of the app and its web processes (WebKit's process launches, page
-// loads and script calls). A link that does not arrive in time fails the check; the check then goes on waiting only to
-// say whether the link was late (a slow start) or never came (lost by the app).
+// Before the app is installed, Safari has to show a page of that server: until it does, the simulator cannot show any web
+// page and the app is not judged. A link that does not arrive in time fails the check; the check then goes on waiting only
+// to say whether the link was late (a slow start) or never came, and asks Safari again. One failure stops neither the other
+// cold link nor the other iOS. The evidence folder gets the screenshots, the log of the app and its web processes (WebKit's
+// process launches, page loads and script calls) and the Mac's processes.
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -29,6 +31,8 @@ const STAYS_MS = 15_000;
 // A page load on a hosted Mac's first boot of a simulator takes tens of seconds.
 const ARRIVES_MS = 120_000;
 const LATE_MS = 180_000;
+// Only bounds a simulator that never gets ready.
+const READY_MS = 900_000;
 const APP_AND_WEB = 'process == "App" OR process BEGINSWITH "com.apple.WebKit"';
 if (values.evidence) mkdirSync(values.evidence, { recursive: true });
 
@@ -88,15 +92,49 @@ const timed = (name, action) => {
 };
 const launch = (udid, bundle) => Number(/: (\d+)$/.exec(simctl('launch', udid, bundle))[1]);
 
-async function check(runtime) {
+/** What the Mac is busy with, summed by command. */
+function busiest() {
+  const sums = new Map();
+  for (const line of execFileSync('ps', ['-Aceo', 'pcpu=,comm='], { encoding: 'utf8', maxBuffer: 1e8 }).split('\n')) {
+    const [, cpu, name] = /^\s*([\d.]+)\s+(.+)$/u.exec(line) ?? [];
+    if (name) sums.set(name, (sums.get(name) ?? 0) + Number(cpu));
+  }
+  return [...sums]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([name, cpu]) => `${name} ${cpu.toFixed(0)}%`)
+    .join(', ');
+}
+
+async function check(runtime, type) {
   events.length = 0;
-  const type = runtime.supportedDeviceTypes.find((entry) => entry.productFamily === 'iPhone');
-  if (!type) throw new Error(`${runtime.name} has no iPhone simulator`);
+  const failures = [];
   const udid = simctl('create', `mixdog-check-${process.pid}`, type.identifier, runtime.identifier);
   const evidence = (name) => join(values.evidence, `ios-${runtime.version}-${name}`);
   const shot = (name) => {
-    if (values.evidence) simctl('io', udid, 'screenshot', evidence(`${name}.png`));
+    if (!values.evidence) return;
+    try {
+      simctl('io', udid, 'screenshot', evidence(`${name}.png`));
+    } catch (error) {
+      say(`no screenshot "${name}": ${error.message}`);
+    }
   };
+  const processes = (name) => {
+    say(`  busiest (${name}, load ${loadavg()[0].toFixed(1)}): ${busiest()}`);
+    if (values.evidence)
+      writeFileSync(
+        evidence(`${name}-processes.txt`),
+        execFileSync('ps', ['-axro', 'pid,ppid,pcpu,stat,etime,time,command'], { maxBuffer: 1e8 })
+      );
+  };
+  /** Safari shows a page of the server, so this simulator starts web processes and reaches this Mac. */
+  async function safariShows(device, within) {
+    const start = Date.now();
+    simctl('openurl', udid, `${origin}/d/${device}/`);
+    await arrives(device, 'script', within);
+    say(`Safari showed a page after ${((Date.now() - start) / 1000).toFixed(1)} s`);
+    simctl('terminate', udid, 'com.apple.mobilesafari');
+  }
   let log;
   const webProcessLaunches = () =>
     log ? [...readFileSync(evidence('app.log'), 'utf8').matchAll(/(\w+) process \(\w+\) took ([\d.]+) seconds/gu)] : [];
@@ -120,17 +158,17 @@ async function check(runtime) {
       shot(name.replaceAll(' ', '-'));
     } catch (error) {
       shot(`${name.replaceAll(' ', '-')}-failed`);
-      if (values.evidence)
-        writeFileSync(
-          evidence('processes.txt'),
-          execFileSync('ps', ['-axo', 'pid,ppid,stat,etime,time,command'], { maxBuffer: 1e8 })
-        );
+      processes(name.replaceAll(' ', '-'));
       const verdict = await arrives(device, 'loaded', LATE_MS).then(
         () => `it came late, ${seconds()} s after the link was opened`,
         () => `it had not come ${seconds()} s after the link was opened`
       );
       shot(`${name.replaceAll(' ', '-')}-later`);
-      throw new Error(`${name}: ${verdict}; web process launches: ${launches()}; ${error.message}`, { cause: error });
+      const safari = await safariShows(`${device.slice(1)}f`, ARRIVES_MS).then(
+        () => 'Safari showed a page afterwards',
+        (failure) => `Safari showed no page either (${failure.message})`
+      );
+      failures.push(`${name}: ${verdict}; ${safari}; web process launches: ${launches()}; ${error.message}`);
     }
   }
   try {
@@ -146,6 +184,14 @@ async function check(runtime) {
         }
       );
       closeSync(file);
+    }
+    processes('booted');
+    try {
+      await safariShows('0'.repeat(32), READY_MS);
+    } catch (error) {
+      throw new Error(`the simulator never got ready, the app was not judged: ${error.message}`, { cause: error });
+    } finally {
+      processes('ready');
     }
     // Without this the system asks "Open in Mixdog?" and waits for a tap.
     simctl(
@@ -191,17 +237,18 @@ async function check(runtime) {
     timed('install', () => simctl('install', udid, app));
     await coldLink('cold link after install', 'c'.repeat(32));
   } catch (error) {
-    try {
-      shot('failed');
-    } catch (failure) {
-      say(`no screenshot: ${failure.message}`);
-    }
-    throw new Error(`${runtime.name}: ${error.message}`, { cause: error });
+    shot('failed');
+    failures.push(error.message);
   } finally {
     log?.kill();
-    simctl('shutdown', udid);
-    simctl('delete', udid);
+    try {
+      simctl('shutdown', udid);
+      simctl('delete', udid);
+    } catch (error) {
+      say(`the simulator was not removed: ${error.message}`);
+    }
   }
+  return failures;
 }
 
 try {
@@ -211,7 +258,21 @@ try {
   if (!runtimes.length) throw new Error('no iOS simulator runtime is installed');
   if (values['require-ios'] && Number(runtimes[0].version.split('.')[0]) < Number(values['require-ios']))
     throw new Error(`iOS ${values['require-ios']} simulator is required, the newest installed is ${runtimes[0].name}`);
-  for (const runtime of new Set([runtimes[0], runtimes.at(-1)])) await check(runtime);
+  const checked = [...new Set([runtimes[0], runtimes.at(-1)])];
+  // The same phone on each iOS: the newest may list one the oldest lacks, such as a foldable.
+  const type = checked[0].supportedDeviceTypes.find(
+    (entry) =>
+      entry.productFamily === 'iPhone' &&
+      checked.every((runtime) => runtime.supportedDeviceTypes.some((other) => other.identifier === entry.identifier))
+  );
+  if (!type) throw new Error(`no iPhone runs on each of ${checked.map((runtime) => runtime.name).join(', ')}`);
+  const results = [];
+  for (const runtime of checked) {
+    const failures = await check(runtime, type).catch((error) => [error.message]);
+    results.push(...failures.map((failure) => `${runtime.name}: ${failure}`));
+    say(`${runtime.name}: ${failures.length ? `FAILED\n  ${failures.join('\n  ')}` : 'ok'}`);
+  }
+  if (results.length) throw new Error(results.join('\n'));
   say('ok');
 } finally {
   server.close();
