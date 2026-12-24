@@ -111,11 +111,11 @@ pub fn classify_parts(profile: &CompatProfile, status: Option<u16>, headers: &[(
     let kind_type = lowered(detail.and_then(|d| d.get("type")));
     // The specific `code` outranks the envelope `type` beside it.
     let typed = [code.as_deref(), kind_type.as_deref()].into_iter().flatten().find(|c| kind_from_code(c).is_some());
-    let gateway = detail
+    let gateway_type = detail
         .and_then(|d| d.get("error_type").or_else(|| d.get("metadata").and_then(|m| m.get("error_type"))))
         .or_else(|| body.get("error_type"))
-        .and_then(|v| lowered(Some(v)))
-        .and_then(|key| GATEWAY_ERROR_TYPES.iter().find(|(k, _)| *k == key).map(|(_, mapped)| *mapped));
+        .and_then(|v| lowered(Some(v)));
+    let gateway = gateway_type.as_ref().and_then(|key| GATEWAY_ERROR_TYPES.iter().find(|(k, _)| k == key).map(|(_, mapped)| *mapped));
     let budget = profile.id == "openrouter" && status == Some(402) && openrouter_budget(body);
     let retry_after = advice::from_headers(headers, now).or_else(|| {
         // Zero is explicit advice for this refusal, not an absent header.
@@ -140,7 +140,8 @@ pub fn classify_parts(profile: &CompatProfile, status: Option<u16>, headers: &[(
 
     let mut err = ProviderError::new(kind, DeliveryState::Accepted);
     err.status = status;
-    err.code = code.or(kind_type);
+    // The kind alone would not say that it is an image that is too large.
+    err.code = gateway_type.filter(|key| key == "image_too_large").or(code).or(kind_type);
     err.retry_after = retry_after;
     err.reset_at = detail.and_then(|d| reset_at(d, now));
     let rejected_key = status == Some(401) && matches!(profile.credential, CredentialKind::StaticKey { reauth_on_401: true });
@@ -277,6 +278,8 @@ mod tests {
         let p = CompatProfile::openrouter();
         let body = json!({"error":{"code":"server_error","metadata":{"error_type":"authentication"}}});
         assert_eq!(run(&p, 500, &[], body).kind, ErrorKind::Auth);
+        let image = run(&p, 413, &[], json!({"error":{"code":413,"metadata":{"error_type":"image_too_large"}}}));
+        assert_eq!((image.kind, image.code.as_deref()), (ErrorKind::RequestTooLarge, Some("image_too_large")));
     }
 
     #[test]

@@ -16,6 +16,7 @@ use mixdog_ai::broker::{AttemptSink, ModelProxyTransport, SendError};
 use mixdog_ai::registry::providers::ProviderBuilder;
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
 use mixdog_app_protocol::v2::model_proxy as w;
+use mixdog_core_api::ClientEpoch;
 use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
 use mixdog_core_api::domain::media_input::{MediaInputs, MediaWire};
 use mixdog_core_api::domain::provider as p;
@@ -36,8 +37,9 @@ pub struct ProxiedBuilder {
 }
 
 impl ProxiedBuilder {
-    pub fn new(transport: Arc<dyn ModelProxyTransport>, attachments: Arc<dyn AttachmentReader>) -> Self {
-        Self { transport, attachments, media: Arc::default() }
+    /// `epoch` tells when the PC behind `transport` may be another one.
+    pub fn new(transport: Arc<dyn ModelProxyTransport>, attachments: Arc<dyn AttachmentReader>, epoch: Arc<dyn ClientEpoch>) -> Self {
+        Self { transport, attachments, media: Arc::new(ListedMedia::new(epoch)) }
     }
 }
 
@@ -195,6 +197,18 @@ impl p::ProviderAdapter for ProxiedAdapter {
     /// rather than handed to a core that would lose them.
     async fn media_wire(&self, request: &p::ModelRequest) -> MediaWire {
         self.media.of(self.id.as_str(), &request.model).1
+    }
+
+    /// Asks the PC connected now for its models while it has not told of `request`'s: a start or a reconnect alone lists none.
+    async fn learn_media(&self, request: &p::ModelRequest) -> Result<(), p::ProviderError> {
+        // What the PC has listed already, and only when that leaves the model open a listing of its providers.
+        for refresh in [false, true] {
+            if self.media.knows(self.id.as_str(), &request.model) {
+                break;
+            }
+            self.listing.ask(refresh).await.map_err(final_failure)?;
+        }
+        Ok(())
     }
 
     /// The PC catalog's figure for `model`, else the PC adapter's own (`firstResponseBudget`).

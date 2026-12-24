@@ -78,6 +78,7 @@ impl RouteMedia for RegisteredMedia {
     async fn support(&self, route: &ModelRoute) -> Option<MediaSupport> {
         let adapter = self.0.registered(&route.provider.to_lowercase())?;
         let request = ModelRequest { model: route.model.clone(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+        adapter.learn_media(&request).await.ok()?;
         Some(adapter.media_support(&request).await)
     }
 }

@@ -760,6 +760,9 @@ pub struct Message {
     /// Assistant only: the stored `providerMetadata.gemini` (`{thoughtParts, textParts}`), which a Gemini-wire request
     /// replays for a turn that has no replay envelope of its own (`geminiThoughtPartsFromMetadata`).
     pub gemini_metadata: Option<JsonValue>,
+    /// Assistant only: the stored `providerMetadata.media`, the audio and video the route that answered had taken by then
+    /// (`{route, files}`). Never part of any wire body.
+    pub media_taken: Option<JsonValue>,
     /// User and tool only (Node `meta.sentRequestTail`): the message a provider request ended with when a restart
     /// or cancel cut it. An Anthropic wire keeps later user text beside it as sibling blocks instead of folding it
     /// in, so the cached prefix that request wrote is sent unchanged.
@@ -870,6 +873,7 @@ impl Message {
             account_routing: None,
             replay_account: None,
             gemini_metadata: None,
+            media_taken: None,
             sent_request_tail: false,
             typed: false,
             message_id: None,
@@ -2672,6 +2676,12 @@ pub trait ProviderAdapter: Send + Sync {
     /// adapter that picks its wire per request answers for the wire it picked, and a wrapper forwards its inner provider's.
     async fn media_wire(&self, request: &ModelRequest) -> super::media_input::MediaWire {
         self.codec().media_wire(request)
+    }
+    /// Learns what [`Self::media_wire`] and the model's inputs are answered from, for a provider whose listing states them and
+    /// is not read yet. Asked only for a file that goes to `request`'s model; `Err` is why it could not be learned. Nothing to
+    /// learn by default; a wrapper forwards its inner provider's.
+    async fn learn_media(&self, _request: &ModelRequest) -> Result<(), ProviderError> {
+        Ok(())
     }
     /// Whether the route `request` goes to takes an image at all. A model without vision gets the fixed omitted text for a
     /// stored image and its blob is never read (Node's `degradeMediaParts` lowers the part, not the file), so a blob that is

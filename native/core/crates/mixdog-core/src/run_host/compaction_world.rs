@@ -53,10 +53,11 @@ impl RegisteredRouteTraits {
     }
 
     /// What a registered provider takes of audio and video for `model`; `None` for a route an agent serves, which decides for
-    /// itself.
+    /// itself, and while it cannot be learned, where the send tells why.
     pub async fn media_support(&self, provider: &str, model: &str) -> Option<MediaSupport> {
         let adapter = self.facts.registered(&provider.to_lowercase())?;
         let request = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+        adapter.learn_media(&request).await.ok()?;
         Some(adapter.media_support(&request).await)
     }
 }
