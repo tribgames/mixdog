@@ -1,6 +1,7 @@
 import { CircleCheck, CircleDashed, CircleX, GitPullRequest, type LucideIcon } from 'lucide-react';
 import type { DesktopPullRequestChecks } from '../shared/contract';
 import { type ComposerElementProps, ElementSegment } from './composer-element-parts';
+import { lastTurnEndOf } from './composer-element-time';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { useBranchPullRequest } from './open-pull-requests';
@@ -37,13 +38,17 @@ function checksFace(checks: DesktopPullRequestChecks): ChecksFace | null {
   }
 }
 
-const workspaceFolder = (snapshot: Snapshot | null) => snapshot?.workspace?.cwd ?? '';
+/** The conversation's own checkout, '' when it works in the project's folder; null until its state is known. */
+const workspaceFolder = (snapshot: Snapshot | null) =>
+  !snapshot || snapshot.transcriptPreview ? null : (snapshot.workspace?.cwd ?? '');
+const turnEndedAtOf = (snapshot: Snapshot | null) => Number(lastTurnEndOf(snapshot)?.at) || 0;
 
 /** The pull request of the conversation's branch and how its checks stand; a click opens it on GitHub, as the Pull Requests
  *  view does where the app has no tab for it. */
 export function PullElement({ compact, sessionId, projectPath }: ComposerElementProps) {
-  const cwd = useSessionLaneSelector(sessionId, workspaceFolder) || projectPath;
-  const pull = useBranchPullRequest(sessionId, cwd);
+  const workspace = useSessionLaneSelector(sessionId, workspaceFolder);
+  const cwd = sessionId && workspace === null ? '' : workspace || projectPath;
+  const pull = useBranchPullRequest(cwd, useSessionLaneSelector(sessionId, turnEndedAtOf));
   if (!pull) return null;
   const checks = checksFace(pull.checks);
   const CompactIcon = checks?.icon ?? GitPullRequest;

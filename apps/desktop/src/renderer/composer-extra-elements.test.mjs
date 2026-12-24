@@ -47,11 +47,13 @@ async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBE
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
+  const unmount = () => act(async () => root.unmount());
   t.after(async () => {
-    await act(async () => root.unmount());
+    await unmount();
     host.remove();
     defaultSessionLaneStore.clear();
   });
+  const painted = [];
   const Element = COMPOSER_EXTRA_ELEMENTS[id];
   function Beside() {
     return h('i');
@@ -68,7 +70,11 @@ async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBE
             h(
               PaneKeyContext.Provider,
               { value: 'pane-1' },
-              h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more }),
+              h(
+                React.Profiler,
+                { id, onRender: () => painted.push(host.textContent) },
+                h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
+              ),
               h(Beside)
             )
           )
@@ -79,6 +85,9 @@ async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBE
   return {
     asked,
     render,
+    unmount,
+    /** What each commit of the element left on screen. */
+    painted,
     node: () => host.querySelector('.composer-element'),
     text: () => host.querySelector('.composer-element')?.textContent ?? null,
     click: () => act(async () => host.querySelector('button.composer-element').click()),
@@ -89,6 +98,29 @@ const lane = (sessionId, fields) =>
   act(async () =>
     defaultSessionLaneStore.apply({ sessionId, frameSource: 'live', snapshot: { sessionId, ...fields } })
   );
+
+/** The clock and the window's timers in the test's hands. */
+function fakeClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOW });
+  const names = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'];
+  const previous = names.map((name) => window[name]);
+  const ticking = new Set();
+  Object.assign(window, {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    setInterval: (run, ms) => {
+      const timer = setInterval(run, ms);
+      ticking.add(timer);
+      return timer;
+    },
+    clearInterval: (timer) => {
+      ticking.delete(timer);
+      clearInterval(timer);
+    },
+  });
+  t.after(() => Object.assign(window, Object.fromEntries(names.map((name, index) => [name, previous[index]]))));
+  return { ticking, pass: (ms) => act(async () => t.mock.timers.tick(ms)) };
+}
 
 test('outputs: how many the conversation shows, and a click brings the one in front to the panel', async (t) => {
   const view = await mount(t, 'outputs', { sessionId: 'outputs-1' });
@@ -117,13 +149,7 @@ test('outputs: how many the conversation shows, and a click brings the one in fr
 });
 
 test('time: the running turn counts by itself, stands while it waits on the person, then keeps its length', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOW });
-  const names = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'];
-  const previous = names.map((name) => window[name]);
-  for (const name of names) window[name] = globalThis[name];
-  t.after(() => Object.assign(window, Object.fromEntries(names.map((name, index) => [name, previous[index]]))));
-  const pass = (ms) => act(async () => t.mock.timers.tick(ms));
-
+  const { pass } = fakeClock(t);
   const view = await mount(t, 'time');
   assert.equal(view.node(), null, 'a conversation with no turn has no time');
   const end = (id, elapsedMs) => ({ id, kind: 'turndone', elapsedMs });
@@ -162,6 +188,38 @@ test('time: the running turn counts by itself, stands while it waits on the pers
   await lane('s1', { busy: false, spinner: null, items: [end('e1', 125_400), end('e2', 61_000)] });
   assert.equal(view.text(), '1:01');
   assert.equal(view.node().title, 'Worked for 1m 1s');
+});
+
+test('time: a turn that waits on the person shows what it worked up to its wait, from the first paint and with no timer', async (t) => {
+  const { pass, ticking } = fakeClock(t);
+  await lane('idle', { busy: false, items: [] });
+  const view = await mount(t, 'time', { sessionId: 'idle' });
+  await pass(10 * MINUTE);
+  const spinner = { active: true, mode: 'responding', startedAt: NOW + MINUTE, pausedMs: 0 };
+  // Four minutes of work, one of an earlier wait among them, and a wait that began five minutes ago.
+  await lane('away', {
+    busy: true,
+    spinner: { ...spinner, pausedMs: MINUTE, pausedSince: NOW + 5 * MINUTE },
+    items: [],
+  });
+  view.painted.length = 0;
+  await view.render({ sessionId: 'away' });
+  assert.deepEqual(new Set(view.painted), new Set(['3m']));
+  assert.equal(ticking.size, 0);
+  await pass(MINUTE);
+  assert.equal(view.text(), '3m');
+
+  // A wait that begins between two ticks: what was worked since the last one counts.
+  const running = { ...spinner, startedAt: NOW + 11 * MINUTE - 59_500 };
+  await lane('here', { busy: true, spinner: running, items: [] });
+  await view.render({ sessionId: 'here' });
+  assert.equal(view.text(), '59s');
+  assert.equal(ticking.size, 1);
+  await pass(900);
+  await lane('here', { busy: true, spinner: { ...running, pausedSince: NOW + 11 * MINUTE + 800 }, items: [] });
+  await pass(50);
+  assert.equal(view.text(), '1m');
+  assert.equal(ticking.size, 0);
 });
 
 test('others: the other listed conversations at work and those that wait, never this one', async (t) => {
@@ -223,67 +281,207 @@ test('cost: the estimate the conversation carries', async (t) => {
   assert.deepEqual(view.asked, [['usage']]);
 });
 
-test('pull: the branch’s open pull request, read again when a turn ends and by no clock', async (t) => {
+const HOUR = 60 * MINUTE;
+const pullRequest = (number, headRefName, more = {}) => ({
+  number,
+  headRefName,
+  baseRefName: 'main',
+  url: `https://github.test/pull/${number}`,
+  checks: { total: 3, passing: 3, failing: 0, pending: 0 },
+  ...more,
+});
+const ended = (id, at) => ({ id, kind: 'turndone', elapsedMs: SECOND, at });
+
+/** Folders as git and GitHub answer for them, and what GitHub was asked. */
+function fakeRepositories(t, folders) {
   const reads = [];
   const opened = [];
-  let checks = { total: 3, passing: 2, failing: 0, pending: 1 };
-  const pull = (number, headRefName, baseRefName) => ({
-    number,
-    headRefName,
-    baseRefName,
-    url: `https://github.test/pull/${number}`,
-    checks,
-  });
+  let statuses = 0;
   Object.assign(window.mixdogDesktop, {
-    gitStatus: async (cwd) => ({
-      repository: true,
-      root: cwd,
-      branch: 'topic',
-      remote: true,
-      upstream: true,
-      ahead: 0,
-      files: [],
-    }),
+    gitStatus: async (cwd) => {
+      statuses += 1;
+      const { branch, ahead = 0, upstream = true } = folders[cwd];
+      return { repository: true, root: cwd, branch, remote: true, upstream, ahead, files: [] };
+    },
     openExternal: async (url) => opened.push(url),
     ghPrList: async (cwd) => {
       reads.push(cwd);
-      if (!checks) throw new Error('gh is signed out');
+      const { prs } = folders[cwd];
+      const rows = await (typeof prs === 'function' ? prs() : prs);
       return [
         { key: 'created', label: '', prs: [] },
-        { key: 'all', label: '', prs: [pull(1, 'other', 'main'), pull(692, 'topic', 'main')] },
+        { key: 'all', label: '', prs: rows },
       ];
     },
   });
   t.after(() => {
     for (const name of ['gitStatus', 'openExternal', 'ghPrList']) delete window.mixdogDesktop[name];
   });
-  const shows = async (text) => {
-    for (let round = 0; view.text() !== text && round < 200; round += 1) {
-      await act(async () => new Promise((resolve) => setImmediate(resolve)));
+  const round = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+  const until = async (done, what) => {
+    for (let rounds = 0; !done(); rounds += 1) {
+      assert.ok(rounds < 200, what);
+      await round();
     }
-    assert.equal(view.text(), text);
+    await round();
   };
-  const view = await mount(t, 'pull', { projectPath: '/repo/pull' });
-  await lane('s1', { busy: true });
-  await shows('#692running');
+  return {
+    reads,
+    opened,
+    round,
+    shows: (view, text) => until(() => view.text() === text, `shows ${text}`),
+    asked: (count) => until(() => reads.length >= count, `${count} reads`),
+    /** Changes the folder and has its status read again. */
+    async change(cwd, more) {
+      Object.assign(folders[cwd], more);
+      const before = statuses;
+      await act(async () => window.dispatchEvent(new window.Event('mixdog:git-changed')));
+      await until(() => statuses > before, 'the status is read again');
+    },
+  };
+}
+
+test('pull: the branch’s open pull request and its checks, opened on GitHub', async (t) => {
+  const cwd = '/repo/face';
+  const pending = { total: 3, passing: 2, failing: 0, pending: 1 };
+  const hub = fakeRepositories(t, {
+    [cwd]: { branch: 'topic', prs: [pullRequest(1, 'other'), pullRequest(692, 'topic', { checks: pending })] },
+  });
+  await lane('s1', {});
+  const view = await mount(t, 'pull', { projectPath: cwd });
+  await hub.shows(view, '#692running');
   assert.equal(view.node().title, 'Pull Request #692 · 1 check pending');
-  assert.deepEqual(reads, ['/repo/pull']);
-
-  checks = { total: 3, passing: 3, failing: 0, pending: 0 };
-  await lane('s1', { busy: false });
-  await shows('#692passed');
-  assert.equal(reads.length, 2);
-  await lane('s1', { busy: true });
-  assert.equal(reads.length, 2, 'a turn that starts asks nothing');
-
-  checks = null;
-  await lane('s1', { busy: false });
-  assert.equal(reads.length, 3);
   await view.render({ compact: true });
-  assert.equal(view.text(), '#692', 'a failed read leaves what was known');
-  assert.equal(view.node().querySelector('svg').dataset.tone, 'success');
+  assert.equal(view.text(), '#692');
+  assert.equal(view.node().querySelector('svg').dataset.tone, 'warning');
   await view.click();
-  assert.deepEqual(opened, ['https://github.test/pull/692']);
+  assert.deepEqual(hub.opened, ['https://github.test/pull/692']);
+});
+
+test('pull: GitHub is asked at a push, a branch change and a turn’s end, not at a commit or a turn’s start', async (t) => {
+  const cwd = '/repo/moments';
+  const hub = fakeRepositories(t, {
+    [cwd]: { branch: 'topic', prs: [pullRequest(692, 'topic'), pullRequest(7, 'next')] },
+  });
+  const before = ended('e1', Date.now() - HOUR);
+  await lane('s1', { items: [before] });
+  const view = await mount(t, 'pull', { projectPath: cwd });
+  await hub.shows(view, '#692passed');
+  assert.equal(hub.reads.length, 1);
+  await hub.change(cwd, { ahead: 2 });
+  assert.equal(hub.reads.length, 1, 'a commit that is not pushed');
+  await hub.change(cwd, { ahead: 0 });
+  assert.equal(hub.reads.length, 2, 'a push');
+  await lane('s1', { busy: true, items: [before] });
+  await hub.round();
+  assert.equal(hub.reads.length, 2, 'a turn that starts');
+  await lane('s1', { busy: false, items: [before, ended('e2', Date.now() + SECOND)] });
+  await hub.round();
+  assert.equal(hub.reads.length, 3, 'a turn that ended');
+  await view.unmount();
+
+  const again = await mount(t, 'pull', { projectPath: cwd });
+  await hub.change(cwd, { branch: 'next' });
+  await hub.shows(again, '#7passed');
+  assert.equal(hub.reads.length, 4, 'another branch');
+});
+
+test('pull: a read that failed is an answer until the next moment', async (t) => {
+  const cwd = '/repo/failing';
+  let failing = true;
+  const hub = fakeRepositories(t, {
+    [cwd]: {
+      branch: 'topic',
+      prs: () => {
+        if (failing) throw new Error('gh is signed out');
+        return [pullRequest(692, 'topic')];
+      },
+    },
+  });
+  await lane('s1', { items: [] });
+  await lane('s2', { items: [] });
+  const view = await mount(t, 'pull', { projectPath: cwd });
+  await hub.asked(1);
+  assert.equal(view.node(), null);
+  await lane('s1', { busy: true, items: [] });
+  await mount(t, 'pull', { sessionId: 's2', projectPath: cwd });
+  await hub.round();
+  assert.equal(hub.reads.length, 1, 'neither a turn’s start nor another pane asks again');
+  failing = false;
+  await lane('s1', { busy: false, items: [ended('e1', Date.now() + SECOND)] });
+  await hub.shows(view, '#692passed');
+  failing = true;
+  await lane('s1', { busy: false, items: [ended('e2', Date.now() + 2 * SECOND)] });
+  await hub.asked(3);
+  assert.equal(view.text(), '#692passed', 'and leaves what was known');
+});
+
+test('pull: panes and remounts share a folder’s answer, until a turn has ended since', async (t) => {
+  const cwd = '/repo/shared';
+  const hub = fakeRepositories(t, { [cwd]: { branch: 'topic', prs: [pullRequest(692, 'topic')] } });
+  await lane('s1', { items: [ended('e1', Date.now() - 2 * HOUR)] });
+  await lane('s2', { items: [ended('e2', Date.now() - HOUR)] });
+  const first = await mount(t, 'pull', { projectPath: cwd });
+  await hub.shows(first, '#692passed');
+  const second = await mount(t, 'pull', { sessionId: 's2', projectPath: cwd });
+  await first.unmount();
+  const again = await mount(t, 'pull', { projectPath: cwd });
+  await hub.round();
+  assert.equal(second.painted[0], '#692passed');
+  assert.equal(again.painted[0], '#692passed');
+  assert.equal(hub.reads.length, 1);
+  await lane('s3', { items: [ended('e3', Date.now() + SECOND)] });
+  await mount(t, 'pull', { sessionId: 's3', projectPath: cwd });
+  await hub.round();
+  assert.equal(hub.reads.length, 2, 'a conversation whose turn ended after the answer');
+});
+
+test('pull: what happens during a read is asked for once it is over', async (t) => {
+  const cwd = '/repo/slow';
+  const answers = [];
+  const hub = fakeRepositories(t, {
+    [cwd]: { branch: 'topic', prs: () => new Promise((resolve) => answers.push(resolve)) },
+  });
+  await lane('s1', { items: [] });
+  const view = await mount(t, 'pull', { projectPath: cwd });
+  await hub.asked(1);
+  for (const [index, id] of ['e1', 'e2'].entries())
+    await lane('s1', { items: [ended(id, Date.now() + (index + 1) * SECOND)] });
+  assert.equal(hub.reads.length, 1);
+  answers[0]([]);
+  await hub.asked(2);
+  answers[1]([pullRequest(692, 'topic')]);
+  await hub.shows(view, '#692passed');
+  assert.equal(hub.reads.length, 2);
+});
+
+test('pull: no folder is shown or asked for with another folder’s status', async (t) => {
+  const hub = fakeRepositories(t, {
+    '/repo/a': { branch: 'topic', prs: [pullRequest(692, 'topic')] },
+    '/repo/b': { branch: 'fix', prs: [pullRequest(9, 'topic'), pullRequest(10, 'fix')] },
+    '/repo/c': { branch: '', prs: [pullRequest(11, 'topic')] },
+  });
+  await lane('s1', {});
+  const other = await mount(t, 'pull', { projectPath: '/repo/b' });
+  await hub.shows(other, '#10passed');
+  const view = await mount(t, 'pull', { projectPath: '/repo/a' });
+  await hub.shows(view, '#692passed');
+  view.painted.length = 0;
+  await view.render({ projectPath: '/repo/b' });
+  await hub.round();
+  assert.deepEqual(new Set(view.painted), new Set(['#10passed']));
+  await view.render({ projectPath: '/repo/a' });
+  await view.render({ projectPath: '/repo/c' });
+  await hub.round();
+  assert.equal(view.node(), null);
+  assert.deepEqual(hub.reads, ['/repo/b', '/repo/a']);
+
+  // A conversation not read yet can have a checkout of its own.
+  view.painted.length = 0;
+  await view.render({ sessionId: 'later', projectPath: '/repo/a' });
+  await lane('later', { workspace: { cwd: '/repo/b' } });
+  await hub.shows(view, '#10passed');
+  assert.deepEqual(new Set(view.painted), new Set(['', '#10passed']));
 });
 
 test('open:*: what the pane’s launcher offers, opened for that pane', async (t) => {

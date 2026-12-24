@@ -23,11 +23,16 @@ interface TurnTime {
 const NO_ITEMS: readonly TranscriptItem[] = [];
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
 
+/** The row that ended the conversation's last finished turn. */
+export function lastTurnEndOf(snapshot: Snapshot | null): TranscriptItem | undefined {
+  const items = snapshot?.items ?? NO_ITEMS;
+  return items[lastTurnEnd(items)];
+}
+
 function turnTimeOf(snapshot: Snapshot | null): TurnTime {
   const spinner = asRecord(snapshot?.spinner);
   const turn = spinner && spinner.active !== false && spinner.mode !== 'resuming' ? spinner : null;
-  const items = snapshot?.items ?? NO_ITEMS;
-  const end = items[lastTurnEnd(items)];
+  const end = lastTurnEndOf(snapshot);
   return {
     busy: snapshot?.busy === true,
     startedAt: Number(turn?.startedAt) || 0,
@@ -70,7 +75,8 @@ export function TimeElement({ compact, sessionId }: ComposerElementProps) {
   const turn = useTurnTime(sessionId);
   const running = turn.startedAt > 0;
   const clock = useClock(running && turn.pausedSince === 0, place);
-  const ms = running ? Math.max(0, clock - turn.startedAt - personWaitMs(turn, clock)) : turn.lastMs;
+  const until = turn.pausedSince || clock;
+  const ms = running ? Math.max(0, until - turn.startedAt - personWaitMs(turn, until)) : turn.lastMs;
   if (ms === null) return null;
   const write = compact ? formatCompactElapsed : turnWords;
   const full = turnWords(ms);
