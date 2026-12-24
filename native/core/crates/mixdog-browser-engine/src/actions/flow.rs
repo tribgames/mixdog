@@ -238,7 +238,7 @@ mod tests {
         wait(&page, &view, &command, report).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_url_only_wait_never_reads_the_text() {
         for command in [json!({"url": "/COMPLETE"}), json!({"url": "  /Complete  "})] {
             let (probe, host) = rig(vec![Err("must not be read")], None);
@@ -249,7 +249,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn text_and_text_gone_and_url_are_checked_together_on_one_read() {
         let (probe, host) = rig(vec![Ok("Saved successfully")], None);
         let reply = run(&probe, &host, json!({"text": "SAVED", "textGone": "Loading", "url": "/complete"}), &Report::observed()).await.expect("holds");
@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(host.reads.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_timeout_keeps_the_observation_failure_and_the_snapshot_failure() {
         let (probe, host) = rig(vec![Err("frame unavailable")], None);
         let report = Report { reply: Err("snapshot unavailable"), taken: AtomicUsize::new(0), cancel_on_take: None };
@@ -269,7 +269,7 @@ mod tests {
         assert!(message.ends_with("\n\nFinal snapshot failed: snapshot unavailable"), "{message}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn blank_or_non_string_conditions_are_refused_before_any_observation() {
         for command in [json!({"text": " \t "}), json!({"textGone": 1}), json!({"url": null}), json!({})] {
             let (probe, host) = rig(vec![Err("must not be read")], None);
@@ -279,13 +279,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_text_condition_is_trimmed() {
         let (probe, host) = rig(vec![Ok("Saved")], None);
         run(&probe, &host, json!({"text": "  Saved  "}), &Report::observed()).await.expect("trimmed");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_internal_step_answers_without_the_page_report() {
         let (probe, host) = rig(vec![Ok("Saved")], None);
         let report = Report::observed();
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(message, "Wait timed out after 500ms without matching text \"Saved\".");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_command_is_never_observed() {
         let (probe, host) = rig(vec![Err("must not be read")], None);
         let source = CancelSource::new();
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(host.reads.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancellation_during_the_final_snapshot_keeps_its_reason() {
         let (probe, host) = rig(vec![Ok("Saving")], None);
         let source = Arc::new(CancelSource::new());
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(report.taken.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn text_read_across_a_navigation_is_not_combined_with_the_old_url() {
         let (probe, host) = rig(vec![Ok("Saved")], Some("https://fixture.example/other"));
         let command = json!({"text": "Saved", "textGone": "Saving", "url": "/complete", "timeoutMs": 500, "internalStep": true});
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(host.reads.load(Ordering::SeqCst), 1, "a mismatched URL must not trigger another page-text read");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stable_observation_after_navigation_can_satisfy_the_condition() {
         let (probe, host) = rig(vec![Ok("Saved")], Some("https://fixture.example/after"));
         let command = json!({"textGone": "Saving", "timeoutMs": 500, "internalStep": true});
