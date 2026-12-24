@@ -195,7 +195,7 @@ export function placeOf(layout: ComposerLayout, id: string): Place | null {
   return PLACES.find((place) => layout.places[place].some((capsule) => capsule.includes(id))) ?? null;
 }
 
-const zoneOf = (place: Place) => (Object.keys(ZONES) as Zone[]).find((zone) => place.startsWith(zone));
+export const zoneOf = (place: Place) => (Object.keys(ZONES) as Zone[]).find((zone) => place.startsWith(zone)) as Zone;
 
 /** The next line or dot to offer: one the layout does not hold. */
 export function spareSeparator(layout: ComposerLayout, kind: SeparatorKind): SeparatorId {

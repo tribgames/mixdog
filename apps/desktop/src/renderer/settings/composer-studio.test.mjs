@@ -1,0 +1,421 @@
+// Settings → Composer: what a drag, the keys, the choice boxes and the basic looks leave stored, and what each piece tells.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React, { act } from 'react';
+import {
+  applyPreset,
+  getComposerLayout,
+  moveInHiding,
+  moveItem,
+  presetOf,
+  setComposerLayout,
+  usageFaceOf,
+} from '../composer-layout.ts';
+import { publishInheritedOrchestrationMode } from '../orchestration-mode-store.ts';
+import { installTestDom } from '../test-support/test-dom.mjs';
+import { publishUsageDashboard } from '../usage-dashboard-store.ts';
+import { storeWorkflowOptions } from '../workflow-options-cache.ts';
+import { ComposerStudioPanel } from './composer-studio.tsx';
+
+const KEY = 'mixdog.desktop.composer-layout.v1';
+const stored = () => JSON.parse(window.localStorage.getItem(KEY));
+/** A place as it is stored, each capsule read as `goal line:1 git`. */
+const at = (place) => stored().places[place].map((capsule) => capsule.join(' '));
+const find = (selector) => document.querySelector(selector);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const button = (name, within = '') => find(`${within} button[aria-label="${name}"]`);
+const inPreview = (id) => find(`[data-studio-zone] [data-studio-id="${id}"] > .composer-studio-face`);
+const inTray = (id) => find(`button[data-studio-id="${id}"]`);
+const ranks = (zone) => all(`[data-studio-ranks="${zone}"] [data-studio-rank]`).map((chip) => chip.dataset.studioRank);
+
+const DAY = 86_400_000;
+const HOST_ROWS = [
+  {
+    id: 'anthropic-oauth',
+    group: 'oauth',
+    authenticated: true,
+    windows: [
+      { label: '5H', usedPct: 12, resetAt: Date.now() + DAY / 4 },
+      { label: '7D', usedPct: 72, resetAt: Date.now() + 3 * DAY },
+    ],
+  },
+  {
+    id: 'openai-oauth',
+    group: 'oauth',
+    authenticated: true,
+    windows: [{ label: '7D', usedPct: 30, resetAt: Date.now() + DAY }],
+  },
+];
+const ONE = [{ value: 'default', label: 'Default', active: true }];
+const TWO = [...ONE, { value: 'review', label: 'Review', active: false }];
+
+// jsdom lays nothing out: an element is 40 wide and a separator 5, side by side in its place; the three rows stand under
+// one another, and under them a line of chips for each zone's order of hiding.
+const ROWS = { island: [100, 34], composer: [140, 40], below: [184, 28] };
+const RANKS_TOP = 300;
+const RANK_LINES = ['island', 'composer', 'below'];
+let rowWidth = 600;
+
+function placeSpots(place) {
+  const [zone, side] = place.dataset.studioPlace.split('-');
+  const capsules = (zone === 'island' ? [...place.children] : [place]).map((node) => {
+    const items = [...node.querySelectorAll('[data-studio-id]')].map((item) => [
+      item,
+      item.hasAttribute('data-separator') ? 5 : 40,
+    ]);
+    return { node, items, width: items.reduce((sum, [, width]) => sum + width, 0) };
+  });
+  const total = capsules.reduce((sum, { width }) => sum + width, 0) + 10 * Math.max(0, capsules.length - 1);
+  const edge = zone === 'composer' ? 30 : 0;
+  let left = side === 'mid' ? (rowWidth - total) / 2 : /start|left/.test(side) ? edge : rowWidth - edge - total;
+  const spots = new Map([[place, [left, total]]]);
+  for (const { node, items, width } of capsules) {
+    spots.set(node, [left, width]);
+    let next = left;
+    for (const [item, wide] of items) {
+      spots.set(item, [next, wide]);
+      next += wide;
+    }
+    left += width + 10;
+  }
+  return spots;
+}
+
+function boxOf(node) {
+  const box = (left, top, width, height) => ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+  });
+  const line = node.closest('[data-studio-ranks]');
+  if (line) {
+    const top = RANKS_TOP + 40 * RANK_LINES.indexOf(line.dataset.studioRanks);
+    if (node === line) return box(0, top, rowWidth, 28);
+    const turn = [...line.querySelectorAll('[data-studio-rank]')].indexOf(node.closest('[data-studio-rank]'));
+    return box(50 * turn, top, 40, 28);
+  }
+  if (node.matches('[data-studio-field]')) return box(0, ROWS.composer[0], rowWidth, ROWS.composer[1]);
+  const zone = node.closest('[data-studio-zone]');
+  if (!zone) return node.closest('.composer-studio-tray') ? box(0, 400, 40, 28) : box(0, 0, 0, 0);
+  const [top, height] = ROWS[zone.dataset.studioZone];
+  if (node === zone) return box(0, top, rowWidth, height);
+  const place = node.closest('[data-studio-place]');
+  const spot = place && placeSpots(place).get(node.closest('[data-studio-id]') ?? node);
+  return spot ? box(spot[0], top, spot[1], height) : box(0, 0, 0, 0);
+}
+
+async function renderStudio(t, { snapshot = null, workflows = ONE, usage = [], layout } = {}) {
+  const { root, window } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['HTMLElement', 'Node', 'Element', 'KeyboardEvent', 'MutationObserver', 'localStorage'],
+  });
+  rowWidth = 600;
+  window.Element.prototype.getBoundingClientRect = function rect() {
+    return boxOf(this);
+  };
+  window.HTMLElement.prototype.setPointerCapture = () => undefined;
+  window.HTMLElement.prototype.releasePointerCapture = () => undefined;
+  window.mixdogDesktop = {
+    invokeCapability: async () => ({ value: null, snapshot: null }),
+    readCapabilities: async (requests) => requests.map(() => ({ ok: true, value: null })),
+  };
+  storeWorkflowOptions(workflows);
+  publishInheritedOrchestrationMode('swarm');
+  publishUsageDashboard({ rows: usage });
+  if (layout) setComposerLayout(layout(applyPreset(getComposerLayout(), 'detail')));
+  await act(async () => root.render(React.createElement(ComposerStudioPanel, { snapshot, active: true })));
+}
+
+const send = (target, event) => act(async () => void target.dispatchEvent(event));
+const press = (target) => act(async () => target.click());
+const key = (target, name, more = {}) =>
+  send(target, new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...more }));
+const alt = (target, name) => key(target, name, { altKey: true });
+
+function pointer(type, target, x, y) {
+  const event = new window.MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: x,
+    clientY: y,
+    button: 0,
+    buttons: type === 'pointerup' ? 0 : 1,
+  });
+  for (const [name, value] of Object.entries({ pointerId: 1, pointerType: 'mouse', isPrimary: true }))
+    Object.defineProperty(event, name, { value });
+  return send(target, event);
+}
+async function lift(source, x, y) {
+  await pointer('pointerdown', source, 5, 5);
+  await pointer('pointermove', document.body, x, y);
+}
+async function drag(source, x, y) {
+  await lift(source, x, y);
+  await pointer('pointerup', document.body, x, y);
+}
+const ISLAND_Y = 117;
+const BELOW_Y = 198;
+const TRAY_Y = 420;
+
+async function narrow() {
+  await key(find('.composer-studio-handle'), 'ArrowLeft');
+  assert.ok(find('.composer-studio-hiding'), 'the narrowed preview shows the order of hiding');
+}
+
+const three = (start) => {
+  const layout = { ...start, places: Object.fromEntries(Object.keys(start.places).map((place) => [place, []])) };
+  layout.places['island-mid'] = [['goal', 'agents', 'git']];
+  layout.places['below-left'] = [['tokens', 'speed']];
+  layout.places['below-right'] = [['model']];
+  return layout;
+};
+
+test('a piece dragged from the tray goes into a capsule where it is let go, or beside it as a capsule of its own', async (t) => {
+  await renderStudio(t, { layout: three });
+  assert.equal(window.localStorage.getItem(KEY).includes('outputs'), false);
+  // goal | agents | git stand at 240 to 360.
+  await lift(inTray('outputs'), 290, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['goal agents git'], 'nothing is stored while it is held');
+  assert.equal(
+    find('[data-studio-id="outputs"][data-held]').closest('[data-studio-place]')?.dataset.studioPlace,
+    'island-mid'
+  );
+  await pointer('pointerup', document.body, 290, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['goal outputs agents git']);
+  assert.equal(inTray('outputs'), null, 'what is placed leaves the tray');
+  assert.equal(document.activeElement, inPreview('outputs'));
+
+  // Now at 220 to 380; just off its right end stands no capsule.
+  await drag(inTray('time'), 395, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['goal outputs agents git', 'time']);
+  await drag(inTray('branch'), 590, ISLAND_Y);
+  assert.deepEqual(at('island-end'), ['branch'], 'far to the right is a place of its own');
+});
+
+test('a piece dragged within the preview changes its turn or its place, and out of it returns to the tray', async (t) => {
+  await renderStudio(t, { layout: three });
+  await drag(inPreview('git'), 245, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['git goal agents']);
+  // tokens and speed stand at 0 to 80.
+  await drag(inPreview('git'), 45, BELOW_Y);
+  assert.deepEqual([at('island-mid'), at('below-left')], [['goal agents'], ['tokens git speed']]);
+  await drag(inPreview('agents'), 60, 160);
+  assert.deepEqual(at('composer-left'), ['agents'], 'the field takes it at once when it is let go');
+  assert.ok(find('[data-studio-field][data-card]'), 'the field has two rows now');
+  await drag(inPreview('git'), 300, TRAY_Y);
+  assert.deepEqual(at('below-left'), ['tokens speed']);
+  assert.ok(inTray('git'));
+});
+
+test('Escape gives a held piece back, and the page stays open', async (t) => {
+  await renderStudio(t, { layout: three });
+  const before = window.localStorage.getItem(KEY);
+  await lift(inPreview('git'), 45, BELOW_Y);
+  let heard = false;
+  window.addEventListener('keydown', () => {
+    heard = true;
+  });
+  await key(document.body, 'Escape');
+  await pointer('pointerup', document.body, 45, BELOW_Y);
+  assert.equal(window.localStorage.getItem(KEY), before);
+  assert.equal(heard, false, 'Settings does not hear the key');
+  assert.equal(find('[data-held]'), null);
+});
+
+test('a line goes between two pieces, never alone; the tray always has the next one ready', async (t) => {
+  await renderStudio(t, { layout: three });
+  assert.ok(inTray('line:1'));
+  await drag(inTray('line:1'), 285, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['goal line:1 agents git']);
+  assert.ok(inTray('line:2'));
+  await drag(inTray('line:2'), 5, ISLAND_Y);
+  assert.deepEqual(at('island-start'), [], 'an empty place has nothing to part');
+  await press(find('[data-studio-id="line:1"] > .composer-studio-off'));
+  assert.deepEqual(at('island-mid'), ['goal agents git']);
+});
+
+test('the keys put a piece everywhere the pointer can, and it keeps the focus', async (t) => {
+  await renderStudio(t, { layout: three });
+  await press(inTray('outputs'));
+  assert.deepEqual(at('island-mid'), ['goal agents git outputs'], 'a press adds it to the end of the island');
+  const step = async (name) => {
+    await alt(inPreview('outputs'), name);
+    assert.equal(document.activeElement, inPreview('outputs') ?? inTray('outputs'), name);
+  };
+  await step('ArrowRight');
+  assert.deepEqual(at('island-mid'), ['goal agents git', 'outputs'], 'beside the capsule');
+  await step('ArrowRight');
+  assert.deepEqual([at('island-mid'), at('island-end')], [['goal agents git'], ['outputs']]);
+  await step('ArrowLeft');
+  await step('ArrowLeft');
+  await step('ArrowLeft');
+  assert.deepEqual(at('island-mid'), ['goal agents outputs git'], 'between two');
+  await step('ArrowDown');
+  assert.deepEqual(at('composer-left'), ['outputs']);
+  await step('ArrowDown');
+  assert.deepEqual(at('below-left'), ['tokens speed outputs']);
+  await step('ArrowDown');
+  assert.ok(inTray('outputs'), 'below the last zone it is out');
+  await alt(inTray('outputs'), 'ArrowUp');
+  assert.deepEqual(at('below-left'), ['tokens speed outputs'], 'and back in');
+  await key(inPreview('outputs'), 'Delete');
+  assert.deepEqual(at('below-left'), ['tokens speed']);
+  assert.equal(document.activeElement, inTray('outputs'));
+});
+
+test('each zone has an order of hiding of its own, changed by the keys and by a drag, and the preview follows it', async (t) => {
+  await renderStudio(t, { layout: three });
+  await narrow();
+  assert.deepEqual(
+    all('.composer-studio-zone > b').map((name) => name.textContent),
+    ['Island', 'Composer', 'Below']
+  );
+  assert.deepEqual(
+    [ranks('island'), ranks('composer'), ranks('below')],
+    [['git', 'agents', 'goal'], [], ['tokens', 'speed', 'model']]
+  );
+  assert.equal(find('[data-studio-ranks="composer"]').textContent, 'None');
+
+  await alt(find('[data-studio-rank="git"]'), 'ArrowRight');
+  assert.deepEqual(ranks('island'), ['agents', 'git', 'goal']);
+  assert.equal(document.activeElement, find('[data-studio-rank="git"]'));
+  // speed, the second of three, past model.
+  await drag(find('[data-studio-rank="speed"]'), 145, RANKS_TOP + 80 + 14);
+  assert.deepEqual(ranks('below'), ['tokens', 'model', 'speed']);
+  const { island, below, composer } = stored().hiding;
+  assert.deepEqual([island.slice(0, 3), composer], [['agents', 'git', 'goal'], undefined]);
+  assert.deepEqual(below.slice(0, 3), ['tokens', 'model', 'speed']);
+  assert.deepEqual(at('island-mid'), ['goal agents git'], 'where the pieces stand is another matter');
+
+  // Room for one piece in each row.
+  rowWidth = 50;
+  await alt(find('[data-studio-rank="goal"]'), 'ArrowLeft');
+  assert.deepEqual(ranks('island'), ['agents', 'goal', 'git']);
+  const outOf = (zone) => all(`[data-studio-zone="${zone}"] [data-out]`).map((item) => item.dataset.studioId);
+  assert.deepEqual(
+    [outOf('island'), outOf('below')],
+    [
+      ['goal', 'agents'],
+      ['tokens', 'model'],
+    ]
+  );
+  assert.deepEqual(
+    all('[data-studio-rank][data-hidden]').map((chip) => chip.dataset.studioRank),
+    ['agents', 'goal', 'tokens', 'model']
+  );
+});
+
+test('a press on usage opens its settings in place of the tray: what is picked is stored for that provider alone', async (t) => {
+  await renderStudio(t, {
+    usage: HOST_ROWS,
+    snapshot: { provider: 'openai-oauth', model: 'gpt-5.2' },
+    layout: (start) => moveItem(three(start), 'usage', { place: 'below-right', capsule: 0, index: 1 }),
+  });
+  await press(inPreview('usage'));
+  assert.equal(find('.composer-studio-tray'), null);
+  assert.equal(find('.composer-studio-faces h3').textContent, 'Model in use');
+  const tabs = all('.composer-studio-faces [role="group"] > button');
+  assert.deepEqual(
+    tabs.map((tab) => tab.getAttribute('aria-pressed')),
+    tabs.map((tab) => String(tab.textContent !== ''))
+  );
+  assert.equal(tabs.length, 2, 'a tab for each connected provider that reports limits');
+  assert.equal(button('Limits', '.composer-studio-faces'), null, 'one limit leaves nothing to choose');
+  const claude = tabs.find((tab) => tab.getAttribute('aria-pressed') === 'false');
+  await press(claude);
+
+  const choose = async (part, option) => {
+    await press(button(part, '.composer-studio-faces'));
+    await press(all('[role="option"]').find((row) => row.textContent.includes(option)));
+  };
+  await choose('Graph', 'Pie');
+  await choose('Figure', 'Not shown');
+  await choose('Limits', '5H');
+  const face = () => stored().usage.claude;
+  assert.deepEqual([face().graph, face().amount, face().limits], ['pie', null, ['claude:5H']]);
+  assert.deepEqual(Object.keys(stored().usage), ['claude']);
+  assert.ok(find('[data-studio-zone="below"] [data-graph="pie"]'), 'the preview shows it at once');
+
+  const order = usageFaceOf(getComposerLayout(), 'claude').order;
+  await key(find('[data-studio-part="logo"] > [data-drag-handle]'), 'ArrowDown', { altKey: true });
+  assert.deepEqual(face().order, [order[1], order[0], ...order.slice(2)]);
+
+  await press(button('Back'));
+  assert.ok(find('.composer-studio-tray'));
+  assert.equal(document.activeElement, inPreview('usage'));
+});
+
+test('context has settings too, and only providers that report limits are offered', async (t) => {
+  await renderStudio(t, { layout: (start) => moveItem(three(start), 'context', { place: 'below-right', beside: 0 }) });
+  assert.equal(find('.composer-studio-tray [data-studio-id^="usage"]'), null);
+  await press(inPreview('context'));
+  await press(button('Tokens', '.composer-studio-faces'));
+  await press(all('[role="option"]').find((row) => row.textContent.includes('/')));
+  assert.equal(stored().context.tokens, 'of');
+  await key(document.body, 'Escape');
+  assert.ok(find('.composer-studio-tray'), 'Escape closes them, not the page');
+});
+
+test('a basic look starts the layout over and is stored by its name; the switch for the side panel stays as it was put', async (t) => {
+  await renderStudio(t, { layout: (start) => moveInHiding(three(start), 'island', 'goal', 0) });
+  const look = (name) => all('.composer-studio-looks button').find((one) => one.textContent === name);
+  const pressed = () => all('.composer-studio-looks [aria-pressed="true"]').map((one) => one.textContent);
+  assert.deepEqual(pressed(), []);
+  const beside = find('[role="switch"]');
+  assert.equal(beside.getAttribute('aria-checked'), 'true');
+  await press(beside);
+  assert.equal(stored().hideIslandBesidePanel, false);
+  for (const [name, preset] of [
+    ['Simple', 'simple'],
+    ['Normal', 'basic'],
+    ['Detailed', 'detail'],
+    ['Two rows', 'two'],
+  ]) {
+    await press(look(name));
+    assert.deepEqual([stored().preset, stored().places, stored().hiding], [preset, undefined, {}], name);
+    assert.equal(presetOf(getComposerLayout()), preset);
+    assert.deepEqual(pressed(), [name]);
+  }
+  assert.equal(stored().hideIslandBesidePanel, false);
+});
+
+const routeIn = (place) => (start) => (place ? moveItem(three(start), 'route', place) : three(start));
+const words = (node) => node.textContent;
+
+test('the workflow piece tells what the composer would: the mode alone while there is one workflow', async (t) => {
+  await renderStudio(t, {
+    snapshot: { workflow: { id: 'default', name: 'Default' }, orchestrationMode: 'none' },
+    layout: routeIn({ place: 'below-right', capsule: 0, index: 0 }),
+  });
+  assert.equal(words(inPreview('route')), 'Solo');
+  await narrow();
+  assert.equal(words(find('[data-studio-rank="route"]')), 'Solo');
+});
+
+test('with several workflows it is "workflow · mode" in the preview, the tray, the hand and the order of hiding', async (t) => {
+  await renderStudio(t, {
+    workflows: TWO,
+    snapshot: { workflow: { id: 'review', name: 'Review' }, orchestrationMode: 'none' },
+    layout: routeIn(null),
+  });
+  assert.equal(words(inTray('route')), 'WorkflowReview · Solo');
+  await lift(inTray('route'), 395, ISLAND_Y);
+  assert.equal(words(find('.composer-studio-stand')), 'WorkflowReview · Solo');
+  assert.equal(words(inPreview('route')), 'Review · Solo');
+  await pointer('pointerup', document.body, 395, ISLAND_Y);
+  assert.equal(words(inPreview('route')), 'Review · Solo');
+
+  // A new task starts with the workflow and the mode set for new ones, whatever this conversation has.
+  const scene = (name) => all('.composer-studio-stage .skin-seg button').find((one) => one.textContent === name);
+  await press(scene('New task'));
+  assert.equal(words(inPreview('route')), 'Default · Swarm');
+  await key(inPreview('route'), 'Delete');
+  assert.match(words(find('.composer-studio-pickers')), /Default · Swarm/, 'a picker shows though it has no place');
+  await press(scene('In a conversation'));
+  assert.equal(words(inTray('route')), 'WorkflowReview · Solo');
+});

@@ -76,6 +76,16 @@
   flex: none;
   max-width: 100%;
 }
+/* A rule, and an option without a picture, take a line of their own. */
+.mx-menu[data-layout="tiles"] > .usage-menu-separator,
+.mx-menu-tile:not(:has(> .mx-select-leading)) {
+  grid-column: 1 / -1;
+}
+.mx-menu-tile:not(:has(> .mx-select-leading)) {
+  align-items: flex-start;
+  min-height: var(--mx-menu-row-height);
+  padding: 5px 10px;
+}
 
 /* The menu a selection inside a reply opens (ReplySelectionMenu). */
 .reply-selection-menu {
