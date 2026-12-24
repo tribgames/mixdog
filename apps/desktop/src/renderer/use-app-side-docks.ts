@@ -17,7 +17,7 @@ import {
   type WorkbenchSide,
   type WorkbenchSideViewId,
 } from './workbench-side-view-layout';
-import { paneDockOwnerOf, type PaneSideDockDiff } from './pane-side-dock';
+import { paneDockOpenNow, paneDockOwnerOf, type PaneSideDockDiff } from './pane-side-dock';
 import { usePaneSideDocks } from './pane-side-dock-state';
 import {
   isSessionSidePanelView,
@@ -26,11 +26,12 @@ import {
   sessionPanelViewIn,
   sessionSideDockEntryForSession,
 } from './session-side-surface-policy';
-import { paneDockGroupsFor, paneRightGroupsFor } from './routines-tile';
+import { paneDockGroupsFor, paneRightGroupsFor, readRoutinesTilePreference } from './routines-tile';
+import { browserSurfaceRevealPlan } from './session-browser-policy';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useSideViewPlaces } from './use-side-view-places';
 import { useStableEvent } from './use-stable-event';
-import { allowVisualizeReveal, suppressVisualizeReveal } from './visualize-store';
+import { allowVisualizeReveal, answerOtherPanelViewOpen, suppressVisualizeReveal } from './visualize-store';
 import { clearTerminalFocusRequest, requestTerminalFocus } from './terminal-command-request';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
@@ -178,6 +179,22 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     (leafId: string, sessionId: string) =>
       workbenchSideLayout.layout.right.length > 0 && displayedDockEntry(leafId, sessionId).entry.open
   );
+  /** Whether the user has a view other than Visualize open in `sessionId`'s dock, in the pane showing it or, behind
+   *  another tab, the pane it comes back in. The Routines tile the app filled in by itself is none of theirs. */
+  const otherDockViewOpen = useStableEvent((sessionId: string) => {
+    if (workbenchSideLayout.layout.right.length === 0) return false;
+    const owners = paneWorkspace.leaves.map((leaf) => ({ leafId: leaf.id, sessionId: sessionOfLeaf(leaf.id) }));
+    const leafId =
+      browserSurfaceRevealPlan(owners, sessionId, paneWorkspace.focusedLeafId).leafId ??
+      paneWorkspace.leaves.find((leaf) => leaf.tabs.some((tab) => tab.kind === 'session' && tab.id === sessionId))
+        ?.id ??
+      '';
+    const { entry } = displayedDockEntry(leafId, sessionId);
+    if (!paneDockOpenNow(entry)) return false;
+    if (entry.surface !== '') return true;
+    return entry.view !== 'visualize' && !(entry.view === 'routines' && readRoutinesTilePreference() === null);
+  });
+  useEffect(() => answerOtherPanelViewOpen(otherDockViewOpen), [otherDockViewOpen]);
   // Session-owned surfaces (visualize, browser, terminal, session diff) open
   // the dock without touching the pane entry's own `open`, so the back button
   // must follow what is displayed, not the raw pane entry.

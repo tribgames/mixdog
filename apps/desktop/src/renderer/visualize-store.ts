@@ -91,6 +91,8 @@ function clearHold(sessionId: string): void {
 const listeners = new Set<Listener>();
 const revealListeners = new Set<RevealListener>();
 const emptiedListeners = new Set<RevealListener>();
+/** Whether the user has another view open where the session's panel would come forward; the app shell answers. */
+let otherPanelViewOpen: (sessionId: string) => boolean = () => false;
 /** Reveals asked for before the app shell subscribed (a reloaded renderer
  *  hydrates before its effects run); delivered to the first listener. */
 const pendingReveals = new Set<string>();
@@ -939,6 +941,14 @@ function panelClosedByUser(sessionId: string): boolean {
   return visualizeRevealSuppressed(sessionId) && !onScreen.has(sessionId);
 }
 
+/** The app shell answers `otherPanelViewOpen` while it is mounted. */
+export function answerOtherPanelViewOpen(answer: (sessionId: string) => boolean): () => void {
+  otherPanelViewOpen = answer;
+  return () => {
+    if (otherPanelViewOpen === answer) otherPanelViewOpen = () => false;
+  };
+}
+
 function showUpdatedTab(sessionId: string, tabId: string, incoming?: VisualizeSessionState): void {
   const base = incoming ?? states.get(sessionId);
   if (!base) return;
@@ -947,14 +957,17 @@ function showUpdatedTab(sessionId: string, tabId: string, incoming?: VisualizeSe
   // A turn preview's open: whether the user keeps the panel closed is asked
   // now, at its reveal, so a close made while it was pending holds.
   const preview = user ? null : takePreviewOpen(sessionId, opened);
-  if (preview?.silent) {
-    // A preview behind the turn's own opens: the panel stays on what it
-    // shows (the agent's tab); the preview's tab only wears the dot.
+  const behind = !user && !phonePanelClosed(sessionId) && otherPanelViewOpen(sessionId);
+  if (preview?.silent || behind) {
+    // A preview behind the turn's own opens, or any open the user did not ask
+    // for while another view is open in the panel's place: the panel stays on
+    // what it shows; the tab only wears the dot.
     const local = states.get(sessionId)?.active ?? evictedSessions.get(sessionId)?.active;
     const active = local && base.tabs.some((tab) => tab.id === local) ? local : base.active;
     setState(base.active === active ? base : { ...base, active });
     if (active && base.active !== active) sendActivate(sessionId, active);
-    if (tabId && tabId !== active && base.tabs.some((tab) => tab.id === tabId)) setUpdated(sessionId, tabId, true);
+    if (tabId && (behind || tabId !== active) && base.tabs.some((tab) => tab.id === tabId))
+      setUpdated(sessionId, tabId, true);
     return;
   }
   if (!user && (phonePanelClosed(sessionId) || (preview && panelClosedByUser(sessionId)))) {
@@ -1011,6 +1024,8 @@ export function setVisualizePanelOnScreen(sessionId: string, shown: boolean): vo
       evicted.retries = 0;
       rehydrateEvicted();
     }
+    const viewed = states.get(sessionId)?.active ?? evicted?.active;
+    if (viewed) setUpdated(sessionId, viewed, false);
   } else {
     onScreen.delete(sessionId);
     userPicks.delete(sessionId);
