@@ -121,11 +121,6 @@ impl FastMode {
         self.state().refused_models.iter().any(|(by, refused)| by == account && refused == model)
     }
 
-    /// `model` refused `speed` to some account of this process.
-    pub fn model_refused_to_any(&self, model: &str) -> bool {
-        self.state().refused_models.iter().any(|(_, refused)| refused == model)
-    }
-
     /// `fastModeCooldownRemainingMs(now)`; infinite once disabled.
     pub fn cooldown_remaining_ms(&self, now_ms: f64) -> f64 {
         let state = self.state();

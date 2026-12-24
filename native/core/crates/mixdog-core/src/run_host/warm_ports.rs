@@ -597,10 +597,7 @@ impl WarmProviders for ProvidersWarm {
     }
 
     fn fast_priced(&self, request: &dyn WarmRequest) -> bool {
-        request.fast()
-            && self.catalog.supports_anthropic_fast_mode(request.model())
-            && fast_mode::process().available(fast_mode::now_ms())
-            && !fast_mode::process().model_refused_to_any(request.model())
+        request.fast() && self.catalog.supports_anthropic_fast_mode(request.model()) && fast_mode::process().available(fast_mode::now_ms())
     }
 
     async fn send(

@@ -521,234 +521,105 @@ fn is_loose_quote(c: char) -> bool {
     matches!(c, '\'' | '"' | '`' | '\u{AB}' | '\u{BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}' | '\u{FF02}' | '\u{FF07}')
 }
 
-/// Where a word of the loose scan ends.
-fn is_loose_separator(c: char) -> bool {
-    c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\')
-}
-
-/// The words of the loose scan in `text`, without quotes, backslashes and a leading `$`, in lower case, and where each stands in
-/// `text`; a backslash ends a word when `backslash_splits`.
-fn loose_words(text: &str, backslash_splits: bool) -> Vec<(std::ops::Range<usize>, String)> {
-    let mut words = Vec::new();
-    let mut start = 0;
-    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        if is_loose_separator(c) && (backslash_splits || c != '\\') {
-            let word: String = text[start..at].chars().filter(|c| !is_loose_quote(*c) && *c != '\\').collect::<String>().to_lowercase();
-            let word = word.trim_start_matches('$');
-            if !word.is_empty() {
-                words.push((start..at, word.to_owned()));
-            }
-            start = at + c.len_utf8();
-        }
-    }
-    words
-}
-
-/// One way to read the escapes of a text whose nesting is not known: as the shell with this `escape` character reads them once
-/// `depth` shells around it took theirs off, which in double quotes leave the one before a `'` (unless `unescapes_all`).
-#[derive(Clone, Copy)]
-struct Reading {
-    escape: char,
-    depth: u32,
-    unescapes_all: bool,
-}
-
-/// A POSIX shell's reading, on its own and inside one or two others, and PowerShell's.
-const READINGS: [Reading; 6] = [
-    Reading { escape: '\\', depth: 0, unescapes_all: false },
-    Reading { escape: '\\', depth: 1, unescapes_all: false },
-    Reading { escape: '\\', depth: 1, unescapes_all: true },
-    Reading { escape: '\\', depth: 2, unescapes_all: false },
-    Reading { escape: '\\', depth: 2, unescapes_all: true },
-    Reading { escape: '`', depth: 0, unescapes_all: false },
+/// Programs that only read their input: what stands after one's name reaches no `gh`.
+const PIPE_READERS: [&str; 14] = [
+    "select-object",
+    "select",
+    "sort-object",
+    "measure-object",
+    "format-table",
+    "format-list",
+    "out-string",
+    "head",
+    "tail",
+    "cut",
+    "sort",
+    "uniq",
+    "wc",
+    "grep",
 ];
 
-/// Reads `text`, what follows a word of a command, up to where it ends: `None` when another pipeline stage or statement of that
-/// word's nesting level began, else the quote the end lies in, if any. `enclosing` is the quote the word itself stands in, whose
-/// first one here closes it.
-fn quote_at_end(text: &str, reading: Reading, mut enclosing: Option<char>) -> Option<Option<char>> {
-    let chars: Vec<char> = text.chars().collect();
-    let powershell = reading.escape == '`';
-    // The open quotes (`$` for `$'…'`), substitutions and groups.
-    let mut open: Vec<char> = Vec::new();
-    let (mut run, mut at) = (0usize, 0);
-    while let Some(&raw) = chars.get(at) {
-        let c = match raw {
-            '\u{2018}'..='\u{201B}' if powershell => '\'',
-            '\u{201C}'..='\u{201F}' if powershell => '"',
-            other => other,
-        };
-        let previous = at.checked_sub(1).map(|before| chars[before]);
-        let escaped = if c == '"' || reading.unescapes_all { run >> reading.depth } else { run.div_ceil(1 << reading.depth) } % 2 == 1;
-        run = if c == reading.escape { run + 1 } else { 0 };
-        let top = open.last().copied();
-        let quoted = matches!(top, Some('\'' | '"' | '$'));
-        match c {
-            '\'' | '"' if quoted => {
-                if (top == Some('\'') && c == '\'') || (!escaped && (top == Some(c) || (top == Some('$') && c == '\''))) {
-                    open.pop();
-                }
-            }
-            _ if escaped => {}
-            '\'' | '"' if open.is_empty() && enclosing == Some(c) => enclosing = None,
-            '\'' if previous == Some('$') => open.push('$'),
-            '\'' | '"' => open.push(c),
-            '`' if !powershell && !matches!(top, Some('\'' | '$')) => {
-                if top == Some('`') {
-                    open.pop();
-                } else if let Some(end) = (at + 1..chars.len()).find(|&k| chars[k] == '`') {
-                    // Two that each stand before a quote are PowerShell's escapes of a quoted text.
-                    let escapes_quote = |k: usize| matches!(chars.get(k + 1), Some('\'' | '"'));
-                    if !(escapes_quote(at) && escapes_quote(end)) {
-                        open.push('`');
-                    }
-                }
-            }
-            '(' | '{' if !quoted || (top == Some('"') && previous == Some('$')) => open.push(c),
-            ')' if top == Some('(') => drop(open.pop()),
-            '}' if top == Some('{') => drop(open.pop()),
-            '#' if !quoted && previous == Some('<') => {
-                if let Some(end) = (at + 1..chars.len().saturating_sub(1)).find(|&k| chars[k] == '#' && chars[k + 1] == '>') {
-                    at = end + 1;
-                }
-            }
-            '#' if !quoted && previous.is_some_and(char::is_whitespace) => {
-                at = (at..chars.len()).find(|&k| chars[k] == '\n').unwrap_or(chars.len());
-                continue;
-            }
-            ';' | '|' | '\n' if open.is_empty() => return None,
-            '&' if open.is_empty() && previous != Some('>') && chars.get(at + 1) != Some(&'>') => return None,
-            _ => {}
+/// `text` without the trailing pipeline stages that cannot be anything else: each follows a single unescaped `|`, holds only plain
+/// words (no quote, variable, bracket, escape, redirection or line break, so the `|` stands in no open quote) and runs one of
+/// [`PIPE_READERS`]. Everything stays when a stage's program may be another one, as its name is used before or a statement before
+/// it could define it, and after PowerShell's `--%`, where an escaped quote keeps the `|` an argument.
+fn without_reader_stages(text: &str) -> &str {
+    let mut kept = text;
+    while let Some((before, stage)) = kept.rsplit_once('|') {
+        let stage = stage.to_ascii_lowercase();
+        let program = stage.split(' ').find(|word| !word.is_empty()).unwrap_or_default();
+        let plain = |c: char| c.is_ascii_alphanumeric() || " .,_-/:@+".contains(c);
+        let names = |word: &str| before.split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c))).any(|named| named.eq_ignore_ascii_case(word));
+        if !before.ends_with(|c: char| c.is_ascii_alphanumeric() || " '\"".contains(c))
+            || !stage.chars().all(plain)
+            || stage.contains("gh")
+            || !PIPE_READERS.contains(&program)
+            || names(program)
+            || before.contains("--%")
+            || before.replace(">&", "").contains([';', '&', '\n', '\r'])
+        {
+            break;
         }
-        at += 1;
+        kept = before;
     }
-    Some(match open.last() {
-        Some('$') => Some('\''),
-        Some(&quote @ ('\'' | '"')) => Some(quote),
-        _ => None,
-    })
-}
-
-/// Whether what follows `text` belongs to the command `text`, the text after one of its words, continues. The nesting the command
-/// stands in is not known, so a separator ends it only when it does in every one of [`READINGS`].
-fn continues_command(text: &str) -> bool {
-    READINGS.iter().any(|&reading| {
-        let mut end = quote_at_end(text, reading, None);
-        // An end inside a quote says the word stood in one itself, which was closed on the way or, as `'\''`, holds quotes.
-        let nested = text.replace("'\\''", "'");
-        if end == Some(Some('\'')) && nested != text {
-            end = quote_at_end(&nested, reading, None);
-        }
-        if let Some(Some(quote)) = end {
-            end = quote_at_end(&nested, reading, Some(quote));
-        }
-        end.is_some()
-    })
-}
-
-/// Whether a flag at `at` in `text`, whose words are `words`, is one of a `gh` command that names `api`.
-fn is_flag_of_gh_api(text: &str, words: &[(std::ops::Range<usize>, String)], at: usize) -> bool {
-    let flag = text[..at].trim_end_matches(|c| is_loose_quote(c) || matches!(c, '\\' | '$')).len();
-    let api_after = |start: usize| words.iter().any(|(api, word)| word == "api" && api.start > flag && continues_command(&text[start..api.start]));
-    words
-        .iter()
-        .filter(|(word, _)| word.end <= flag)
-        .any(|(at, word)| (word == "api" || (program_name(word) == "gh" && api_after(at.end))) && continues_command(&text[at.end..flag]))
-}
-
-/// Whether `text`, what follows a word's single `-` in a text without its quotes, is a method or field flag of `gh api`: `-i`, its
-/// only boolean short flag, any number of times, then `X`, or `f`/`F` whose value reads as a field (it starts with `$` when
-/// attached, holds `=` or `[]`, an empty array, or is cut inside a `[` by a space), or that stands alone or has a value the shell
-/// makes (`raw`, the flag with its quotes, holds a `$` or backtick) in the command that names `api` (`of_gh_api`).
-fn is_gh_api_write_flag(text: &str, raw: &str, of_gh_api: impl Fn() -> bool) -> bool {
-    let flag = text.trim_start_matches('i');
-    if flag.starts_with('X') {
-        return true;
-    }
-    let Some(value) = flag.strip_prefix(['f', 'F']) else { return false };
-    let alone = value.chars().next().is_none_or(is_loose_separator);
-    let made = || raw.split(is_loose_separator).next().is_some_and(|word| word.contains(['$', '`']));
-    if (!alone && value.starts_with('$')) || ((alone || made()) && of_gh_api()) {
-        return true;
-    }
-    let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
-    let value = &value[..value.find(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>')).unwrap_or(value.len())];
-    value.contains('=') || value.contains("[]") || value.matches('[').count() > value.matches(']').count()
+    kept
 }
 
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
 /// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read with its
-/// ANSI-C and PowerShell escapes decoded (and as written when that differs), its quotes ([`is_loose_quote`]) removed, with its
-/// line continuations (backslash or backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a Windows path);
-/// words end at [`is_loose_separator`] and are lower-cased. When a word of it is a `gh` program, a word that is not a flag and
-/// holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or
-/// field flag as a deletion; a short one is read in its original case ([`is_gh_api_write_flag`]), so another program's `-First`
-/// or `-f file` is none. A mention is read as the write: a search term, an endpoint path, a commit message or a help request
-/// asks too.
+/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed and lower-cased, with its line continuations
+/// (backslash or backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a
+/// Windows path); words end at spaces, separators, redirections, braces, `=`, `,`, `/` and `:`. When a word of it is a `gh`
+/// program, a word that is not a flag and holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a
+/// review, and an `api` with a method or field flag, also bundled with other short flags (`-iX`), as a deletion; that flag is
+/// not looked for in the trailing stages [`without_reader_stages`] drops. A mention is read as the write: a search term, an
+/// endpoint path, a commit message or a help request asks too.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
-    for raw in command_texts(command) {
-        let decoded = powershell_unicode_decoded(&ansi_c_decoded(&raw));
-        // A decoded quote is not one of the shell's: the text is read as written too.
-        let as_written = (decoded != raw).then_some(raw);
-        for text in std::iter::once(decoded).chain(as_written) {
-            let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
-            for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
-                let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).collect();
-                let words = loose_words(variant, backslash_splits);
-                if !words.iter().any(|(_, word)| program_name(word) == "gh") {
-                    continue;
-                }
-                let mentions = |needle: &str| words.iter().any(|(_, word)| !word.starts_with('-') && word.contains(needle));
-                if mentions("merge") || mentions("delete") {
-                    kinds.push(ActionKind::Delete);
-                }
-                if mentions("comment") {
-                    kinds.push(ActionKind::Comment);
-                }
-                if mentions("review") {
-                    kinds.push(ActionKind::Review);
-                }
-                let long_flag = || words.iter().any(|(_, word)| ["--method", "--field", "--raw-field", "--input"].contains(&word.as_str()));
-                let short_flag = || {
-                    // Neither text loses a `-`, so the two hold the same ones in order.
-                    plain.match_indices('-').zip(variant.match_indices('-')).any(|((at, _), (raw_at, _))| {
-                        let before = plain[..at].trim_end_matches('$');
-                        (before.is_empty() || before.ends_with(is_loose_separator))
-                            && is_gh_api_write_flag(&plain[at + 1..], &variant[raw_at + 1..], || is_flag_of_gh_api(variant, &words, raw_at))
-                    })
-                };
-                if words.iter().any(|(_, word)| word == "api") && (long_flag() || short_flag()) {
-                    kinds.push(ActionKind::Delete);
-                }
+    let texts = command_texts(command);
+    for (text, sends_count) in texts.iter().flat_map(|text| [(text.as_str(), false), (without_reader_stages(text), true)]) {
+        let text = powershell_unicode_decoded(&ansi_c_decoded(text));
+        let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
+        for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
+            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).flat_map(char::to_lowercase).collect();
+            let words: Vec<&str> = plain
+                .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\'))
+                .map(|word| word.trim_start_matches('$'))
+                .filter(|word| !word.is_empty())
+                .collect();
+            if !words.iter().any(|word| program_name(word) == "gh") {
+                continue;
+            }
+            let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && word.contains(needle));
+            if mentions("merge") || mentions("delete") {
+                kinds.push(ActionKind::Delete);
+            }
+            if mentions("comment") {
+                kinds.push(ActionKind::Comment);
+            }
+            if mentions("review") {
+                kinds.push(ActionKind::Review);
+            }
+            let sends = |word: &&str| match word.strip_prefix("--") {
+                Some(long) => ["method", "field", "raw-field", "input"].contains(&long),
+                None => word.strip_prefix('-').is_some_and(|short| short.chars().take_while(char::is_ascii_alphabetic).any(|c| c == 'x' || c == 'f')),
+            };
+            if sends_count && words.contains(&"api") && words.iter().any(sends) {
+                kinds.push(ActionKind::Delete);
             }
         }
     }
     kinds
 }
 
-/// Whether a stage's `words` run `gh api` with a method or field flag, whatever its endpoint.
-fn is_gh_api_with_write_flag(words: &[String]) -> bool {
-    let Some((program, args)) = words.split_first() else { return false };
-    let Some(api) = args.iter().position(|arg| arg == "api").filter(|_| program_name(program) == "gh") else { return false };
-    args[api + 1..].iter().any(|arg| match arg.strip_prefix("--") {
-        Some(long) => ["method", "field", "raw-field", "input"].contains(&long.split('=').next().unwrap_or_default()),
-        None => arg.strip_prefix('-').is_some_and(|flags| flags.trim_start_matches('i').starts_with(['X', 'f', 'F'])),
-    })
-}
-
 /// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`), failing
 /// closed: a write the precise reading finds in any shell of `shells` the command may run in (`true`: PowerShell, `false`: a
-/// POSIX shell), unless it only asks for its help page, a `gh api` it finds with a method or field flag, as a deletion, and every
-/// write the loose scan ([`loose_kinds`]) finds. A merge or deletion wins over a comment or a review in the same command. Best
-/// effort: words a substitution, variable, script, alias or extension produces at run time are not seen.
+/// POSIX shell), unless it only asks for its help page, and every write the loose scan ([`loose_kinds`]) finds. A merge or
+/// deletion wins over a comment or a review in the same command. Best effort: words a substitution, variable, script, alias or
+/// extension produces at run time are not seen.
 pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
     let precise = shells.iter().flat_map(|&powershell| precise_writes(command, powershell)).filter(|(_, help)| !help).map(|(kind, _)| kind);
-    let api = shells
-        .iter()
-        .any(|&powershell| program_stages(command, "gh", powershell).iter().any(|words| is_gh_api_with_write_flag(words)))
-        .then_some(ActionKind::Delete);
-    strictest(precise.chain(api).chain(loose_kinds(command)))
+    strictest(precise.chain(loose_kinds(command)))
 }
 
 /// A merge or deletion over a comment or a review; otherwise the first kind.
@@ -1470,26 +1341,10 @@ mod tests {
         }
     }
 
-    /// Only gh's own short-flag syntax makes a `gh api` a write: another program's flag that merely holds an `x` or an `f`, in
-    /// another stage or beside a quoted mention, is none, while every form of a method or field flag still asks.
+    /// Every form of a method or field flag of `gh api` asks.
     #[test]
-    fn only_gh_short_flag_syntax_makes_a_gh_api_command_a_write() {
+    fn every_form_of_a_gh_api_write_flag_is_held() {
         let shells: [&[bool]; 3] = [&[false], &[true], &[true, false]];
-        for command in [
-            "gh api 'repos/o/r/compare/a...b' --jq '[.commits[] | {sha: .sha[0:8], msg: (.commit.message | split(\"\\n\")[0])}]' 2>&1 | Select-Object -First 60",
-            "gh api repos/o/r/pulls | Select-Object -ExpandProperty title",
-            "gh api repos/o/r/pulls; Get-ChildItem -Filter 'a=b' -Force",
-            "gh api -i repos/o/r/pulls 2>&1 | tail -f",
-            "gh api repos/o/r/pulls | tail -f 2>&1 | sort -k=1",
-            "gh api repos/o/r/pulls | grep -f file",
-            "gh api repos/o/r/pulls > out.json && rm -f x && y=1",
-            "gh api repos/o/r/pulls > \"$out\"; rm -f \"$out\"",
-            "git clone https://github.com/o/r \"$env:TEMP\\r\"; rg \"gh api\" \"$env:TEMP\\r\" | Select-Object -First 30",
-        ] {
-            for shells in shells {
-                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
-            }
-        }
         for flags in [
             "-X DELETE",
             "-XDELETE",
@@ -1566,8 +1421,7 @@ mod tests {
     }
 
     /// A `gh api` write inside another command (a substitution, a nested shell, a script text) is held whatever its arguments
-    /// before the flag hold, a quoted separator included, and also when the field or method is a variable; the flag of a later
-    /// program at the same place is not gh's.
+    /// before the flag hold, a quoted separator included, and also when the field, the method or the flag is a variable.
     #[test]
     fn a_nested_gh_api_write_is_held_past_quoted_separators_and_with_variables() {
         let mut wrong = Vec::new();
@@ -1621,32 +1475,56 @@ mod tests {
             "x=$(gh -f $field api repos/o/r/issues)",
             "x=$(gh api repos/o/r/issues --jq $'.a | \\x27b' -f $field)",
             "$x = $(gh api repos/o/r/issues <# a; b #> -f $field)",
+            "f=-f; gh api repos/o/r/issues $f title=x",
+            "args=(-f \"$field\"); gh api repos/o/r/issues \"${args[@]}\"",
+            "cmd /c gh api repos/o/r/issues -f%field%",
+            "cmd /c gh api repos/o/r/issues --jq .a^|.b -f %field%",
+            "pwsh -Command '$f=\"title=x\"; gh api repos/o/r/issues --jq ''.a | .b'' -f $f'",
+            "bash -c \"gh api repos/o/r/issues -ftitle\\$rest\"",
+            "x=$(gh api repos/o/r/issues <&- -f $field)",
+            "sh -c 'gh api repos/o/r/issues --jq '\"'\"'.a | \"x; y\" | .b'\"'\"' -f $field'",
             "$x = $(gh api repos/o/r/issues --jq “.a | .b” -f $field)",
         ] {
             expect(command, Some(ActionKind::Delete));
         }
-        for read in [
-            "gh api repos/o/r/pulls | tail -f",
-            "gh api repos/o/r/pulls --jq '.a | .b' | tail -f",
-            "gh api \"repos/$r/pulls\" --jq \".a | .b\" | rg \"a|b\" -f pats",
-            "gh api repos/o/r/pulls > \"$out\"; rm -f \"$out\"",
-            "gh api repos/{owner}/{repo}/pulls | cut -d',' -f 1",
-            "gh api repos/o/r/pulls | Select-Object -First 5",
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Only trailing stages that run a plain reader are not searched for a `gh api` flag: a write that reaches `gh` through a
+    /// stage, a `|` that is no pipe or a program named after a reader is held.
+    #[test]
+    fn a_gh_api_read_piped_to_a_reader_is_free_and_nothing_else_after_a_pipe_is() {
+        let shells: [&[bool]; 3] = [&[false], &[true], &[true, false]];
+        for command in [
+            "gh api repos/o/r/pulls --jq '.[] | .title' | Select-Object -First 5",
+            "gh api repos/o/r/pulls --jq '.[] | .title' | tail -f",
+            "gh api repos/o/r/pulls --jq '.[] | .title' | cut -d, -f1 | sort -f",
+            "gh api 'repos/o/r/compare/a...b' --jq '[.commits[] | {sha: .sha[0:8], msg: (.commit.message | split(\"\\n\")[0])}]' 2>&1 | Select-Object -First 60",
         ] {
-            for command in nestings(read) {
-                expect(&command, None);
+            for shells in shells {
+                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
             }
         }
         for command in [
-            "gh api repos/o/r/pulls | cut -d'\"' -f 4",
-            "gh api repos/o/r/pulls # it's a read\nrm -f out",
-            "bash -c \"gh api repos/o/r/pulls\" | tail -f",
-            "rg 'gh api repos' src | grep -f pats",
-            "echo \"don't use gh api here\"; rm -f out",
-            "gh api repos/o/r/pulls `\n  --paginate | tail -f",
+            "gh api repos/o/r/issues -f $field | tail -f",
+            "gh api repos/o/r/issues --jq '.a | tail' -f $field",
+            "gh api repos/o/r/issues --jq .a\\|tail --input body.json",
+            "cmd /c gh api repos/o/r/issues --jq .a^|tail --input body.json",
+            "gh api repos/o/r/issues --jq .a`|tail --input body.json",
+            "gh api repos/o/r/issues --jq .a\\u007ctail --input body.json",
+            "gh --% api repos/o/r/issues --jq \\\".a |tail --input body.json",
+            "gh api repos/o/r/issues >|tail --input body.json",
+            "cat body.json | gh api repos/o/r/issues --input -",
+            "echo 'gh api repos/o/r/issues \"$@\"' | sh -s -- --input body.json",
+            "echo gh | xargs -I x x api repos/o/r/issues --input body.json",
+            "alias g=gh; cat body.json | g api repos/o/r/issues --input -",
+            "alias tail='gh api'; cat body.json | tail repos/o/r/issues --input -",
+            "alias ta${e}il='gh api'\ncat body.json | tail repos/o/r/issues --input -",
+            "gh api (Set-Alias tail gh) | tail api repos/o/r/issues --input body.json",
         ] {
-            expect(command, None);
+            for shells in shells {
+                assert_eq!(gh_outbound_kind(command, shells), Some(ActionKind::Delete), "{command:?} {shells:?}");
+            }
         }
-        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
 }
