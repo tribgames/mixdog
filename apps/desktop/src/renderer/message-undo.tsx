@@ -43,6 +43,8 @@ import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { SteerContext, type SteerContextValue } from './steer-actions';
 import { isOutcomeUnknown } from '../shared/outcome-unknown';
 import { announceStatus } from './status-announcer';
+import { stashComposerDraft } from './composer-draft';
+import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from './import-conversation-events';
 
 type UndoTarget = { position: string; text: string };
 
@@ -117,6 +119,18 @@ export function useUndoLocked(sessionId: string, pendingUndo: DesktopPendingUndo
   const local = useSessionUndo(sessionId);
   const pending = pendingUndo ?? null;
   return Boolean(pending && (!pending.receipt || pending.phase === 'needsAttention')) || local.running === true;
+}
+
+/** A prompt a fork can stop ahead of: any that opened a turn, whoever sent it. */
+export function isForkTarget(item: TranscriptItem): boolean {
+  return (
+    item.kind === 'user' &&
+    item.pending !== true &&
+    !item.steer &&
+    item.steered !== true &&
+    !item.room &&
+    Boolean(historyPositionOf(item))
+  );
 }
 
 /** A human, turn-starting prompt: not a steer into a running turn, a message still queued, a room or bot message, or a
@@ -770,6 +784,8 @@ type MessageUndo = {
   locked: boolean;
   pending: DesktopPendingUndoState | null;
   open(target: UndoTarget, anchor: HTMLElement | null): void;
+  /** Fork a new session: before a prompt (its `text` goes to the composer), or through a reply. Absent where the host cannot. */
+  fork?(at: { beforePosition: string } | { throughPosition: string }, text?: string): void;
   retry(): void;
   /** Give up the pending undo before the conversation is cut (`thread/undo/abandon`). */
   abandon(): void;
@@ -833,6 +849,37 @@ export function MessageUndoProvider({
   const locked = useUndoLocked(sessionId, pending);
   const host = window.mixdogDesktop;
   const available = enabled && Boolean(sessionId && host?.previewUndo && host.undoToPoint) && !locked;
+
+  // A fork only reads this session, so neither a running turn nor a pending undo holds it back.
+  const forkable = enabled && Boolean(sessionId && host?.inheritSession);
+  const forking = useRef(false);
+  /** A new session holding the conversation up to the pressed message, opened at once. */
+  const fork = useCallback(
+    (at: { beforePosition: string } | { throughPosition: string }, text?: string) => {
+      const inherit = window.mixdogDesktop?.inheritSession;
+      if (!sessionId || !inherit || forking.current) return;
+      forking.current = true;
+      updateSessionUndo(sessionId, { failure: undefined });
+      void inherit(sessionId, null, at)
+        .then(
+          (result) => {
+            if (text) stashComposerDraft(result.sessionId, text);
+            // Refreshes the session list, then opens: the new session is not in it yet.
+            window.dispatchEvent(
+              new CustomEvent<OpenImportedSessionDetail>(OPEN_IMPORTED_SESSION_EVENT, { detail: { sessionId: result.sessionId } })
+            );
+          },
+          (error: unknown) => {
+            const reason = error instanceof Error ? error.message : String(error);
+            updateSessionUndo(sessionId, { failure: { line: `${t('Could not fork from this message.')} ${reason}` } });
+          }
+        )
+        .finally(() => {
+          forking.current = false;
+        });
+    },
+    [sessionId]
+  );
 
   /** A fresh preview for the open dialog; it replaces what the dialog shows only when no later one was asked. */
   const askPreview = useCallback((session: string, target: UndoTarget) => {
@@ -983,10 +1030,11 @@ export function MessageUndoProvider({
       locked,
       pending,
       open: (target, anchor) => open(target, { anchor, pane: anchor?.closest<HTMLElement>('.pane-cell') ?? null }),
+      fork: forkable ? fork : undefined,
       retry,
       abandon,
     }),
-    [sessionId, available, locked, pending, open, retry, abandon]
+    [sessionId, available, locked, pending, open, forkable, fork, retry, abandon]
   );
   return (
     <SteerContext.Provider value={steer}>

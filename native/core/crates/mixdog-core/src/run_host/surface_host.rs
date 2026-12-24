@@ -1673,11 +1673,13 @@ impl EmptyToolSurface for LeadSurfaceHost {
         if s.live.running(thread.as_str()) {
             return Ok(false);
         }
+        let header = s.threads.header(thread).await.map_err(|error| described(port(thread, error)))?;
+        // A fork being made holds its source's conversation from its first record, but has sent nothing under a prompt yet.
+        let forking = mixdog_store::offload_sources::mark(&header).is_some_and(|(_, boot)| boot == mixdog_store::offload_sources::boot());
         let messages = s.messages.messages(thread).await.map_err(|error| described(port(thread, error)))?;
-        if has_conversation_messages(&messages) {
+        if !forking && has_conversation_messages(&messages) {
             return Ok(false);
         }
-        let header = s.threads.header(thread).await.map_err(|error| described(port(thread, error)))?;
         // `missing-prompt-identity`: an older record is never rebuilt.
         if !header.get("promptIdentity").is_some_and(Value::is_object) {
             return Ok(false);

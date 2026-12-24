@@ -66,6 +66,7 @@ async function rowsMarkup(phone, rows = items, chat = false, earlier = []) {
     previewUndo: async () => ({}),
     undoToPoint: async () => ({}),
     abandonUndo: async () => ({}),
+    inheritSession: async () => ({}),
   };
   const element = document.createElement('div');
   document.body.append(element);
@@ -214,7 +215,7 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
           },
           `${where}: compact boxes, each tappable, clear of each other and the time`
         );
-        if (id === 'prompt') assert.equal(count, 2, `${where}: copy and undo`);
+        if (id === 'prompt') assert.equal(count, 3, `${where}: copy, more actions and undo`);
       }
 
       await page.hover(`#${id} .message-body`);
@@ -248,9 +249,23 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
   }
 });
 
-test('a bot chat’s sent bubble ends its foot line with its time, clear of its copy and undo, on a fold cover screen, at rest and tapped, at default and large text', async (t) => {
+test('a bot chat’s sent bubble ends its foot line with its time, clear of its copy, more actions and undo, on a fold cover screen, at rest and tapped, at default and large text', async (t) => {
   const css = await appStyles();
-  const chatItems = { copyUndo: items.prompt, copyOnly: { kind: 'user', id: 'm2', text: 'Thanks', at: sentAt } };
+  const chatItems = {
+    copyMenuUndo: items.prompt,
+    // Another sender's prompt can be forked from, not undone.
+    copyMenu: setHistoryPositions(
+      { kind: 'user', id: 'm3', text: 'Run the report', sender: 'Kim', at: sentAt },
+      'pos-m3',
+      'pos-m3'
+    ),
+    copyOnly: { kind: 'user', id: 'm2', text: 'Thanks', at: sentAt },
+  };
+  const counts = [
+    ['copyMenuUndo', 3],
+    ['copyMenu', 2],
+    ['copyOnly', 1],
+  ];
   const browser = await launchPuppeteerBrowser(puppeteer, {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -321,10 +336,7 @@ test('a bot chat’s sent bubble ends its foot line with its time, clear of its 
       );
       await page.addStyleTag({ content: css });
       assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'touch emulated');
-      for (const [id, count] of [
-        ['copyUndo', 2],
-        ['copyOnly', 1],
-      ]) {
+      for (const [id, count] of counts) {
         const where = `${screen}px ${scale ? 'large' : 'default'} text, ${id}`;
         assert.deepEqual(await measure(id), expected(count, 28), `${where}: at rest`);
         // A tap leaves the row hovered and focused.
@@ -349,10 +361,7 @@ test('a bot chat’s sent bubble ends its foot line with its time, clear of its 
       const { actions, shown, oneLine, below, timeOnEdge, clear, onScreen } = await measure(id);
       return { actions, shown, oneLine, below, timeOnEdge, clear, onScreen };
     };
-    for (const [id, count] of [
-      ['copyUndo', 2],
-      ['copyOnly', 1],
-    ]) {
+    for (const [id, count] of counts) {
       const fits = {
         actions: count,
         shown: true,
@@ -385,10 +394,7 @@ test('a bot chat’s sent bubble ends its foot line with its time, clear of its 
     </body></html>`
   );
   await page.addStyleTag({ content: css });
-  for (const [id, count] of [
-    ['copyUndo', 2],
-    ['copyOnly', 1],
-  ]) {
+  for (const [id, count] of counts) {
     await page.mouse.move(0, 690);
     assert.deepEqual(
       await measure(id),
@@ -397,6 +403,16 @@ test('a bot chat’s sent bubble ends its foot line with its time, clear of its 
     );
     await page.hover(`#${id} .message-body`);
     assert.deepEqual(await measure(id), expected(count, 24), `desktop ${id}: hovered`);
+    if (count === 1) continue;
+    // The open menu takes the pointer and the focus off the row; its trigger stays, still clear of the time.
+    await page.mouse.move(0, 690);
+    await page.$eval(`#${id} .row-overflow-trigger`, (trigger) => trigger.setAttribute('aria-expanded', 'true'));
+    assert.equal((await measure(id)).clear, true, `desktop ${id}: menu open`);
+    assert.equal(
+      await page.$eval(`#${id} .row-overflow-trigger`, (trigger) => getComputedStyle(trigger).opacity),
+      '1',
+      `desktop ${id}: the open menu’s trigger stays shown`
+    );
   }
 });
 

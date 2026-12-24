@@ -555,7 +555,9 @@ supersedes every record of the fork's own log and sets `base_cut = min(base_cut,
 to_ordinal)`. The fork's history is then its own live rows followed by the lineage rows
 (the base and, transitively, its bases) with ordinal < `base_cut`; the base logs are not
 written. A base row's liveness for the fork is decided at the fork point as before
-(`superseded_rev` ≥ the level's `end_ordinal_exclusive` counts as live).
+(`superseded_rev` ≥ the level's `end_ordinal_exclusive` counts as live). A base that is
+itself a fork contributes its own bases only below the `base_cut` it had at the fork point
+(`message_views.cut` in force there): the `end` of those levels is lowered to it.
 
 ### 5.4 Identity
 

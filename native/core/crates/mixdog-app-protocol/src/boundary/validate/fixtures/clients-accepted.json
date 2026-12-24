@@ -5963,6 +5963,7 @@
     "client": "phone",
     "method": "thread/fork",
     "params": {
+      "beforePosition": "beforePosition-1",
       "compact": true,
       "intoThreadId": "intoThreadId-1",
       "opId": "0190f3c2-7a31-7c00-8000-000000000395",
@@ -5982,7 +5983,8 @@
         "onlyIfEmpty": true,
         "provider": "provider-1"
       },
-      "threadId": "threadId-1"
+      "threadId": "threadId-1",
+      "throughPosition": "throughPosition-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/fork",
     "case": "every optional field"

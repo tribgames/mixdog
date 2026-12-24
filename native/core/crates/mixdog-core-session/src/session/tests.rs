@@ -64,6 +64,36 @@ pub(crate) fn request(method: &'static str, params: Value, op: &str) -> CoreRequ
     CoreRequest { method: Method(method), params, op: Some(OpId::from(op)), ctx: connection() }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_fork_before_a_prompt_copies_only_what_precedes_it_and_leaves_the_source() {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(Arc::new(rig.deps_parts(rig.store.clone())));
+    let handle = start_thread(&directory).await;
+    let messages = json!([
+        { "role": "user", "content": "first" }, { "role": "assistant", "content": "one" },
+        { "role": "user", "content": "second" }, { "role": "assistant", "content": "two" },
+    ]);
+    let append = CoreRequest { method: Method("thread/inheritedRows/append"), params: json!({ "messages": messages }), op: None, ctx: CallContext::internal("test") };
+    handle.request(append).await.expect("the conversation is appended");
+    let before = directory.model_context(&handle.id).read().await.expect("source rows");
+    let second = &before.iter().find(|(_, body)| body["content"] == "second").expect("the second prompt").0;
+    let params = json!({ "threadId": handle.id, "opId": "fork-at", "beforePosition": format!("h1:2:{}", second.as_str()) });
+    let Reply::Value(value) = handle.request(request("thread/fork", params, "fork-at")).await.expect("thread/fork") else { panic!("thread/fork answers a value") };
+    let heir = ThreadId::from(value["thread"]["id"].as_str().expect("heir id"));
+    let text = |rows: Vec<(mixdog_core_api::ids::ItemId, Value)>| rows.into_iter().filter(|(_, body)| body["role"] != "system").map(|(_, body)| body["content"].clone()).collect::<Vec<_>>();
+    assert_eq!(text(directory.model_context(&heir).read().await.expect("heir rows")), [json!("first"), json!("one")]);
+    assert_eq!(directory.model_context(&handle.id).read().await.expect("source rows"), before);
+
+    let first_reply = &before.iter().find(|(_, body)| body["content"] == "one").expect("the first reply").0;
+    let params = json!({ "threadId": handle.id, "opId": "fork-through", "throughPosition": format!("h1:1:{}", first_reply.as_str()) });
+    let Reply::Value(value) = handle.request(request("thread/fork", params, "fork-through")).await.expect("thread/fork") else { panic!("thread/fork answers a value") };
+    let through = ThreadId::from(value["thread"]["id"].as_str().expect("heir id"));
+    assert_eq!(text(directory.model_context(&through).read().await.expect("heir rows")), [json!("first"), json!("one")]);
+
+    let gone = json!({ "threadId": handle.id, "opId": "fork-gone", "beforePosition": "h1:0:no-such-row" });
+    assert!(handle.request(request("thread/fork", gone, "fork-gone")).await.is_err());
+}
+
 /// A conversation of more records than the durability lane holds (here a lane of 5 against 40 rows) is stored whole and in order, as
 /// the heir of an inheritance is (`thread/inheritedRows/append`): the outbox hands records on as acks free the lane.
 #[tokio::test(start_paused = true)]

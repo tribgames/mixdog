@@ -63,8 +63,9 @@ import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
 import { asRecord } from './text-format';
 import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
-import { isUndoTarget, useMessageUndo } from './message-undo';
+import { isForkTarget, isUndoTarget, useMessageUndo } from './message-undo';
 import { FoldedFindHint } from './conversation-find-hint';
+import { RowOverflowMenu } from './RowOverflowMenu';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -317,6 +318,34 @@ export function showsResponseFooter(item: TranscriptItem, completion?: Transcrip
   return item.kind === 'assistant' && !item.streaming && Boolean(completion) && isVisibleTranscriptItem(item);
 }
 
+/** The message's "More actions" menu; forking lives there instead of as a button of its own. */
+function ForkControl({ onFork, className = 'message-actions' }: { onFork(): void; className?: string }) {
+  return (
+    <RowOverflowMenu
+      label={t('More actions')}
+      tooltip={t('More actions')}
+      className={className}
+      items={[{ id: 'fork', label: t('Fork from here'), onSelect: onFork }]}
+    />
+  );
+}
+
+/** Forks a new session holding the conversation through this reply's turn. */
+export function ReplyForkControl({
+  item,
+  completion,
+  className,
+}: {
+  item: TranscriptItem;
+  completion?: TranscriptItem;
+  className?: string;
+}) {
+  const fork = useMessageUndo()?.fork;
+  const position = historyPositionOf(item) ?? historyPositionOf(completion);
+  if (!fork || !position) return null;
+  return <ForkControl className={className} onFork={() => fork({ throughPosition: position })} />;
+}
+
 /** The response footer: the turn's status line and copy control. One
  *  element for waiting and complete alike, so the swap never remounts it. */
 export function TranscriptResponseFooter({
@@ -388,6 +417,7 @@ export function TranscriptResponseFooter({
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
+      <ReplyForkControl item={item} completion={completion} />
     </footer>
   );
 }
@@ -572,13 +602,20 @@ function userCopyText(
 function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyText: string }) {
   const undo = useMessageUndo();
   const position = item && undo?.available && isUndoTarget(item) ? historyPositionOf(item) : undefined;
-  if (!copyText && !position) return null;
+  const fork = item && undo?.fork && isForkTarget(item) ? undo.fork : undefined;
+  // Only the reader's own words go back to the composer.
+  const forkText = item && isUndoTarget(item) ? copyText : undefined;
+  const forkFrom = fork && item ? historyPositionOf(item) : undefined;
+  if (!copyText && !position && !forkFrom) return null;
   const openUndo = (anchor: HTMLElement | null) => {
     if (position) undo?.open({ position, text: copyText }, anchor);
   };
   return (
     <div className="message-user-actions">
       {copyText && <CopyControl value={copyText} label="Copy message" className="message-actions" />}
+      {fork && forkFrom && (
+        <ForkControl onFork={() => fork({ beforePosition: forkFrom }, forkText)} />
+      )}
       {position && (
         <button
           type="button"

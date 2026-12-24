@@ -414,6 +414,50 @@ async fn forked_lineage_reports_ancestor_checkpoint_ownership_and_respects_fork_
     assert_eq!(scope.turns[3].review, UndoTurnReview::Checkpoint { checkpoint_id: "c-wake-in".into(), owner: child.clone() });
 }
 
+/// Real store: a write its base still waits to have indexed holds no read of a fork of a fork, and what its base had given
+/// up of its own base by then stays out of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_of_a_rewound_fork_is_read_while_a_write_of_its_base_waits_for_the_index() {
+    let tokens = mixdog_rt::testing::tokens();
+    let data = tempfile::tempdir().expect("data dir");
+    let threads = open_store(data.path(), tokens).await;
+    let oldest = vec![
+        user_prompt("o-u1", "t-o1", "one", None, None),
+        assistant_msg("o-a1", "t-o1", "re: one"),
+        user_prompt("o-u2", "t-o2", "two", None, None),
+        assistant_msg("o-a2", "t-o2", "re: two"),
+    ];
+    create_thread(&threads, tokens, "thr-oldest", LOG_ID_BASE, None, oldest).await;
+    let on = |session: &str, log_id: &str, end: u64| Some(json!({ "session": session, "log_id": log_id, "end_ordinal_exclusive": end }));
+    // The base's session frame is ordinal 5; it is forked at 9, past the rewind that takes `o-u2` and `o-a2`.
+    let middle = vec![
+        commit(json!({ "k": "rewind", "to_ordinal": 3, "reason": "rewind" })),
+        user_prompt("m-u", "t-m", "three", None, None),
+        assistant_msg("m-a", "t-m", "re: three"),
+    ];
+    let middle = create_thread(&threads, tokens, "thr-middle", LOG_ID_CHILD, on("thr-oldest", LOG_ID_BASE, 5), middle).await;
+    let newest = vec![user_prompt("n-u", "t-n", "four", None, None)];
+    create_thread(&threads, tokens, "thr-newest", "6f3e4c1a2d9f5e7c8a0b1234", on("thr-middle", LOG_ID_CHILD, 9), newest).await;
+    threads.projected().await;
+
+    let (reached, release) = threads.hold_index();
+    reached.await.expect("the index is held");
+    append_rows(tokens, &middle, vec![user_prompt("m-u2", "t-m2", "later", None, None)]).await;
+
+    let (store, id): (Arc<dyn ThreadStore>, _) = (threads.clone(), ThreadId::from("thr-newest"));
+    let undo = {
+        let (store, id) = (store.clone(), id.clone());
+        let position = super::reads::record_position("o-u1");
+        LaneToken::submit(tokens.interactive_io, &CancellationToken::new(), move |lane| store.undo_history(lane, &id, &position)).expect("lane")
+    };
+    let super::seams::StoredUndoTarget::Found { suffix, .. } = undo.await.expect("job ran").expect("the undo read").target else { panic!("the row is found") };
+    let expected = ["o-u1", "o-a1", "m-u", "m-a", "n-u"];
+    assert_eq!(suffix.iter().map(|row| row.record.iid.as_str()).collect::<Vec<_>>(), expected);
+    let context = super::run::read_context(&store, &lanes(tokens), &id).await.expect("the model context");
+    assert_eq!(context.iter().map(|(iid, _)| iid.as_str()).collect::<Vec<_>>(), expected);
+    drop(release);
+}
+
 /// Real store: each ineligible row kind is rejected with its specific reason, while a queued
 /// prompt once delivered as its own turn qualifies.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

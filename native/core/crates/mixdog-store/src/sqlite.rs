@@ -783,6 +783,18 @@ impl SqliteStore {
         })
     }
 
+    /// Where the inherited history of fork `session` ended for a read of it at its log position `at` (`message_views`): its
+    /// fork point, or lower once it was rewound into its base. A later rewind of `session` does not move the answer. `None`:
+    /// it inherits nothing. The projection must have reached `at`.
+    pub fn inherited_end_on_lane(&self, _lane: &InLane<InteractiveIo>, session: &str, at: u64) -> Result<Option<u64>, DbError> {
+        self.with_of(&[session], |c| {
+            Ok(c.prepare_cached("SELECT cut FROM message_views WHERE session = ?1 AND valid_from < ?2 ORDER BY valid_from DESC LIMIT 1")?
+                .query_row(params![session, clamp_i64(at)], |r| r.get::<_, i64>(0))
+                .optional()?
+                .map(|cut| cut as u64))
+        })
+    }
+
     /// The session's prompt history (`OpenedLog.prompts`): the newest 50 distinct prompts
     /// of its lineage, newest first: its own (`prompt_history`), then each base's below
     /// the fork point and `cut`, live as of the fork (as history pages). Inside the open's

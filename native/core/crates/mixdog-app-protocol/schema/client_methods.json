@@ -20188,6 +20188,13 @@
     },
     "ThreadForkParams": {
       "properties": {
+        "beforePosition": {
+          "description": "A prompt's history position: the copy ends before that prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "compact": {
           "type": [
             "boolean",
@@ -20217,6 +20224,13 @@
         "threadId": {
           "description": "The source thread; it is never changed.",
           "type": "string"
+        },
+        "throughPosition": {
+          "description": "A reply's history position: the copy ends where that reply's turn ends.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

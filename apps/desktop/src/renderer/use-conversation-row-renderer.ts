@@ -72,7 +72,7 @@ import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
-import { showsResponseFooter } from './transcript-row';
+import { ReplyForkControl, showsResponseFooter } from './transcript-row';
 import type { SessionWork } from './session-work';
 import type { TurnEndWork } from './transcript-status';
 import {
@@ -865,9 +865,17 @@ function agentChatRow(
   // The turn's last reply carries its hand-off lines, under the bubble and its time.
   const after = row._tag === 'ToolActivity' ? undefined : block;
   const copyText = chatCopyText(rows, index, Boolean(routine));
+  const replyAction =
+    !inRoom && row._tag === 'AssistantPart' && row.item.kind === 'assistant'
+      ? createElement(ReplyForkControl, {
+          item: row.item,
+          completion: row.completion,
+          className: 'message-actions mx-chat-copy',
+        })
+      : undefined;
   const bubble = createElement(
     AgentChatRow,
-    { place: cardPlace, member: named, card: Boolean(routine), after, copyText },
+    { place: cardPlace, member: named, card: Boolean(routine), after, copyText, replyAction },
     body
   );
   // The turn's end seats its visualize cards under its reply (or the error

@@ -20,8 +20,22 @@ impl SessionHandle {
     pub(in crate::session) async fn completed_history(&self, source: &ForkSource) -> Result<Vec<Value>, CoreError> {
         let mut rows = self.history_context().read().await?;
         self.require_fork_source(source, false).await?;
+        // Asked before the running turn is cut off: a fork at its own prompt names a row that cut removes.
+        let cut = match &source.cut {
+            Some((named, through)) => {
+                let at = rows.iter().position(|(item, _)| item == named).ok_or_else(|| {
+                    mixdog_core_base::support::failed("inheritance", "inheritFrom: that message is no longer in the conversation the model holds (it was compacted), so it cannot be forked from")
+                })?;
+                // Through a reply: its tool calls keep their results, up to the next user row.
+                Some(if *through { rows.iter().skip(at + 1).position(|(_, body)| body["role"] == "user").map_or(rows.len(), |next| at + 1 + next) } else { at })
+            }
+            None => None,
+        };
         if let Some(input) = &source.active_input {
             let at = rows.iter().position(|(item, _)| item == input).ok_or_else(super::super::actor::history_conflict)?;
+            rows.truncate(at);
+        }
+        if let Some(at) = cut {
             rows.truncate(at);
         }
         Ok(rows.into_iter().map(|(_, body)| body).collect())
@@ -33,7 +47,7 @@ impl SessionHandle {
         rx.await.map_err(|_| self.closing())?
     }
 
-    pub(super) fn history_context(&self) -> super::super::run::ModelContext {
+    pub(in crate::session) fn history_context(&self) -> super::super::run::ModelContext {
         super::super::run::ModelContext {
             store: self.deps.store.clone(),
             sensitive: self.deps.sensitive.clone(),
@@ -51,10 +65,24 @@ impl SessionHandle {
         let heirs = super::super::SessionDirectory::over(directory.clone());
         // The fork copies durable history: what the session holds unwritten (a turn's rows in flight, or what a failed save
         // held after the disk recovered) is written first. A write that fails leaves it unwritten, and the plan refuses.
-        let (tx, rx) = oneshot::channel();
-        self.send_to_actor(Inbox::WritesLanded { tx }).await?;
-        rx.await.map_err(|_| self.closing())?.map_err(|_| super::super::actor::history_conflict())?;
-        let source = self.fork_source(false).await?;
+        // A running turn may store a row between the two asks.
+        let mut asked = 0;
+        let mut source = loop {
+            let (tx, rx) = oneshot::channel();
+            self.send_to_actor(Inbox::WritesLanded { tx }).await?;
+            rx.await.map_err(|_| self.closing())?.map_err(|_| super::super::actor::history_conflict())?;
+            asked += 1;
+            match self.fork_source(false).await {
+                Err(CoreError::PreconditionFailed { .. }) if asked < 20 => {}
+                answered => break answered?,
+            }
+        };
+        let through = params.through_position.is_some();
+        if let Some(position) = params.through_position.as_deref().or(params.before_position.as_deref()) {
+            let iid = super::super::reads::history_cursor_iid(position)
+                .ok_or_else(|| CoreError::InvalidParams { path: "params".into(), expected: "a history position".into() })?;
+            source.cut = Some((mixdog_core_api::ids::ItemId::from(iid.to_owned()), through));
+        }
         let compact = params.compact == Some(true);
         if let Some(heir) = &params.into_thread_id {
             if heirs.try_stored_header(heir).await?.is_some() {
@@ -72,13 +100,32 @@ impl SessionHandle {
         if visible_heir {
             heir_place(&directory.deps, &mut header).await?;
             root_heir_identity(&mut header);
+            // A fork asked for at a message is a task of its own, also when it leaves a bot's chat.
+            if source.cut.is_some() && !header.get("desktopSession").is_some_and(Value::is_object) {
+                header.insert("desktopSession".into(), json!({ "classification": "task", "projectPath": null }));
+            }
         }
         if let Some(route) = &params.route {
             let pick = super::super::new_route::draft_pick(route);
             let effective = self.deps.new_route.adopt(&heir, Some(&pick)).await.map_err(|message| mixdog_core_base::support::failed("route", message))?;
             heir_route(&mut header, pick, &effective)?;
         }
-        let header = self.fresh_copy_header(header);
+        let mut header = self.fresh_copy_header(header);
+        let base = if visible_heir { self.fork_base(&source).await? } else { None };
+        // The user's invocations of skills reserved for them stay with the turns that made them, as after a rewind.
+        if header.contains_key(super::super::skill_grants::USER_INVOKED_KEY) && (source.cut.is_some() || source.active_input.is_some()) {
+            let left = self.turns_left_out(&source).await?;
+            if let Some(change) = super::super::skill_grants::after_rewind(&header, &|turn| turn.is_some_and(|turn| left.contains(turn))) {
+                mixdog_store::header_patch::apply(&mut header, &change);
+            }
+        }
+        if let Some(base) = base {
+            let result = self.fork_linked(&directory, &heir, header, base, &source, params.route.is_some(), compact).await;
+            if result.is_err() {
+                heirs.discard(&heir).await;
+            }
+            return result;
+        }
         let created = match directory
             .create(CreateSpec {
                 id: Some(heir.clone()),
@@ -118,6 +165,109 @@ impl SessionHandle {
             heirs.discard(&created.id).await;
         }
         result
+    }
+
+    /// Where a fork of `source` branches off the stored history; `None` where the store keeps no lineage.
+    async fn fork_base(&self, source: &ForkSource) -> Result<Option<mixdog_store::schema::record::Base>, CoreError> {
+        self.deps.store.unheld(&self.id).await;
+        let (store, thread, end) = (self.deps.store.clone(), self.id.clone(), source.revision.end);
+        let (cut, active) = (source.cut.clone(), source.active_input.clone());
+        on_lane_wait(self.deps.lanes.io, &mixdog_rt::CancellationToken::new(), move |lane| {
+            let cut = cut.as_ref().map(|(item, through)| (item.as_str(), *through));
+            store.fork_base(lane, &thread, end, cut, active.as_ref().map(|item| item.as_str()))
+        })
+        .await?
+    }
+
+    /// The turns a fork of `source` leaves out: those of the stored rows from the point it stops at on.
+    async fn turns_left_out(&self, source: &ForkSource) -> Result<std::collections::HashSet<String>, CoreError> {
+        let stops = source.active_input.iter().map(|input| (input, false)).chain(source.cut.iter().map(|(item, through)| (item, *through)));
+        let token = mixdog_rt::CancellationToken::new();
+        let mut left = std::collections::HashSet::new();
+        for (item, through) in stops {
+            let (store, thread, position) = (self.deps.store.clone(), self.id.clone(), super::super::reads::record_position(item.as_str()));
+            let read = on_lane_wait(self.deps.lanes.io, &token, move |lane| store.undo_history(lane, &thread, &position)).await??;
+            let super::super::seams::StoredUndoTarget::Found { row, suffix, .. } = read.target else {
+                return Err(super::super::actor::history_conflict());
+            };
+            let own = row.record.turn.as_ref().filter(|_| through);
+            left.extend(suffix.iter().filter_map(|at| at.record.turn.as_ref()).filter(|turn| Some(*turn) != own).map(|turn| turn.as_str().to_owned()));
+        }
+        Ok(left)
+    }
+
+    /// A fork whose history continues the source's: every row the source shows up to `base` is shown as it is, those a
+    /// compaction took out of the context included, and the model is told the conversation as it stood there.
+    #[allow(clippy::too_many_arguments)]
+    async fn fork_linked(
+        &self,
+        directory: &Arc<super::super::directory::DirInner>,
+        heir: &ThreadId,
+        header: mixdog_store::schema::record::Header,
+        base: mixdog_store::schema::record::Base,
+        source: &ForkSource,
+        routed: bool,
+        compact: bool,
+    ) -> Result<Reply, CoreError> {
+        // Marked from its first record: a process that ends before the fork is finished leaves a thread that tells its model
+        // what it shows, and the mark names no copy of the next process.
+        let mut header = header;
+        super::super::inheritance::mark_carry(&mut header, &source.header, &self.id);
+        let created = directory.create_linked(heir, header, base).await?;
+        // The fork is listed already: a message sent to it waits here until its model context is settled.
+        let _sends = created.submits.enter(&mixdog_rt::CancellationToken::new()).await.map_err(caller_cancelled)?;
+        // Nobody watches the fork yet, and a summary of a long conversation outlasts the idle deadline.
+        created.cell.retention.pin();
+        let filled = self.fill_linked(directory, &created, source, routed, compact).await;
+        created.cell.retention.unpin();
+        filled
+    }
+
+    /// The source may go on meanwhile: the rows ahead of the fork's base stay as they are.
+    async fn fill_linked(
+        &self,
+        directory: &Arc<super::super::directory::DirInner>,
+        created: &Arc<SessionHandle>,
+        source: &ForkSource,
+        routed: bool,
+        compact: bool,
+    ) -> Result<Reply, CoreError> {
+        let rows = created.history_context().read().await?;
+        if routed {
+            directory.deps.new_route.seat(&created.id).await.map_err(|message| mixdog_core_base::support::failed("route", message))?;
+        } else {
+            directory.deps.new_route.boot(&created.id, &created.cell.header.load_full());
+        }
+        directory.deps.empty_surface.refresh_empty(&created.id).await.map_err(|message| mixdog_core_base::support::failed("session", message))?;
+        super::super::SessionDirectory::over(directory.clone())
+            .carry_into(self, &created.id, source, super::super::inheritance::CarryMode::Linked { compact, rows })
+            .await
+    }
+
+    /// The model context of a fork from here on, with the header change stored beside it. Refused once the fork took a
+    /// conversation row after the `seen` ones.
+    pub(in crate::session) async fn commit_context(
+        &self,
+        rows: Vec<(Option<mixdog_core_api::ids::ItemId>, Value)>,
+        set: Value,
+        unset: Value,
+        seen: u64,
+    ) -> Result<(), CoreError> {
+        let replacement: Vec<Value> = rows
+            .into_iter()
+            .map(|(iid, body)| match iid {
+                Some(iid) => json!({ "iid": iid.as_str(), "body": body }),
+                None => json!({ "body": body }),
+            })
+            .collect();
+        self.to_actor(CoreRequest {
+            method: Method("thread/inheritedContext/commit"),
+            params: json!({ "replacement": replacement, "set": set, "unset": unset, "conversationRows": seen }),
+            op: None,
+            ctx: mixdog_core_api::call::CallContext::internal("inheritance-durable"),
+        })
+        .await
+        .map(drop)
     }
 
     pub(super) fn fresh_copy_header(&self, mut header: mixdog_store::schema::record::Header) -> mixdog_store::schema::record::Header {
