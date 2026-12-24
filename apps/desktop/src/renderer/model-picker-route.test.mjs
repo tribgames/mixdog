@@ -18,16 +18,12 @@ async function setup(run) {
   let router;
   function Harness() {
     router = useAppSettingsRouter({
-      workbenchSideLayout: { sideOf: () => 'left' },
+      sideViewPlaces: { showSideView() {} },
       setExtensionsSection() {},
       setSettingsOpen: (open) => calls.settingsOpen.push(open),
       setCommandSurface() {},
       mountSidebarPanel: (name) => calls.sidebar.push(name),
       trackSidebarPanelModule() {},
-      paneSideDocks: { open() {} },
-      focusedLeafIdRef: { current: 'leaf' },
-      setActiveSideViews() {},
-      applySidebarOpen() {},
       setSettingsSection() {},
       uiOpenRequest: null,
       sessionId: 's',

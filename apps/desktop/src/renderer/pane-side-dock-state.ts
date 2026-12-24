@@ -179,14 +179,16 @@ function usePaneSideDockStorage(docks: Record<string, PaneSideDockEntry>, isDirt
       // Dock state remains active for this renderer session.
     }
   }, [docks]);
-  const storedUnsaved = useRef('');
+  const storedUnsaved = useRef<string>(undefined);
   // Every commit: an editor turning dirty or clean changes no dock.
   useEffect(() => {
-    const unsaved = JSON.stringify(dockFileKeys(docks).filter(isDirty));
+    const keys = dockFileKeys(docks).filter(isDirty);
+    const unsaved = keys.length ? JSON.stringify(keys) : '';
     if (unsaved === storedUnsaved.current) return;
     storedUnsaved.current = unsaved;
     try {
-      window.localStorage.setItem(PANE_SIDE_DOCK_UNSAVED_KEY, unsaved);
+      if (unsaved) window.localStorage.setItem(PANE_SIDE_DOCK_UNSAVED_KEY, unsaved);
+      else window.localStorage.removeItem(PANE_SIDE_DOCK_UNSAVED_KEY);
     } catch {
       // As above.
     }

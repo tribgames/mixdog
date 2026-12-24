@@ -301,3 +301,8 @@
   outline-offset: -1.5px;
   border-radius: var(--mx-radius-md);
 }
+/* The composer page's card has the size drawn on the page, of which the zoom takes its share again. */
+.composer-studio-stand > .composer-studio-chip.drag-lift-item {
+  width: calc(var(--lift-width) / var(--studio-zoom)) !important;
+  height: calc(var(--lift-height) / var(--studio-zoom)) !important;
+}
