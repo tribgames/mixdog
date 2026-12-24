@@ -302,7 +302,7 @@ test('hidden shells show in the island only while one runs; without the panel a 
   await view.toggle('shells');
   assert.deepEqual(view.outside(), ['shells']);
   await view.publish({
-    shellJobs: { count: 0, jobs: [], finished: [{ ...SHELL, status: 'failed', exitCode: 1, finishedAt: STARTED + 1 }] },
+    shellJobs: { count: 0, jobs: [], finished: [{ ...SHELL, status: 'failed', exitCode: 1, finishedAt: STARTED + 6_000 }] },
   });
   assert.deepEqual(view.outside(), []);
   await view.panel(false);

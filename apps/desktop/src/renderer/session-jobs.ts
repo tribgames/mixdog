@@ -21,6 +21,7 @@ import {
   concludedShellRows,
   listedShellKeys,
   EMPTY_SHELL_ROW_RETENTION,
+  listedShellRows,
   retainVanishedShellRows,
   type JobRow,
 } from './background-jobs-model';
@@ -51,6 +52,20 @@ function useShellRowsUntilFinished(sessionId: string, hostRows: JobRow[]): JobRo
     return () => clearTimeout(timer);
   }, [expiresAt]);
   return result.rows;
+}
+
+/** The rows of `rows` old enough to list, each joining the moment it is. */
+function useListedShellRows(rows: JobRow[]): JobRow[] {
+  const [tick, setTick] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the clock input
+  const { rows: listed, nextAt } = useMemo(() => listedShellRows(rows, Date.now()), [rows, tick]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a timer that fires a hair before nextAt waits again
+  useEffect(() => {
+    if (!nextAt) return undefined;
+    const timer = setTimeout(() => setTick((value) => value + 1), Math.max(0, nextAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextAt, tick]);
+  return listed;
 }
 
 /** The "Auto cleanup" setting as the core confirmed it; `null` until a read answers, so nothing the user chose to
@@ -184,8 +199,9 @@ function sameSessionJobsLane(left: SessionJobsLane, right: SessionJobsLane): boo
 
 /** A session's background work as the island lists it: its lane's jobs, the
  *  shell rows (finished ones until dismissed or auto-dismissed) and the agent
- *  rows. The island and the session panel both read it. `usageShown`: the
- *  agents' usage shows, whose cue moves with every response of theirs. */
+ *  rows. The island and the session panel both read it. `shellCount` is every
+ *  running shell, listed yet or not: what locks a branch switch. `usageShown`:
+ *  the agents' usage shows, whose cue moves with every response of theirs. */
 export function useSessionJobs(sessionId: string, usageShown = true) {
   const { snapshot, authoritative } = useSessionLaneSelector(
     sessionId,
@@ -196,34 +212,37 @@ export function useSessionJobs(sessionId: string, usageShown = true) {
   );
   const dismissedShells = useDismissedShellJobs(sessionId);
   const hostJobRows = useMemo(() => backgroundJobRows(snapshot, dismissedShells), [snapshot, dismissedShells]);
-  const jobRows = useShellRowsUntilFinished(sessionId, hostJobRows);
+  const allRows = useShellRowsUntilFinished(sessionId, hostJobRows);
+  const jobRows = useListedShellRows(allRows);
   const autoCleanup = useAutoCleanup();
   useAgentPlacesUntilClear(sessionId);
   // Off lists closed agents too, as before automatic cleanup; unknown keeps the default's list.
   const { agentRows, poolRows } = useIslandAgentRows(sessionId, autoCleanup !== false, usageShown);
   const shellKeys = useMemo(
     () =>
-      listedShellKeys(authoritative ? AUTHORITATIVE_SHELL_LANE : null, [...backgroundJobRows(snapshot), ...jobRows]),
-    [authoritative, snapshot, jobRows]
+      listedShellKeys(authoritative ? AUTHORITATIVE_SHELL_LANE : null, [...backgroundJobRows(snapshot), ...allRows]),
+    [authoritative, snapshot, allRows]
   );
-  useAutoDismissConcluded(sessionId, jobRows, agentRows, shellKeys, autoCleanup === true);
+  useAutoDismissConcluded(sessionId, allRows, agentRows, shellKeys, autoCleanup === true);
   // A read that failed on a live connection is followed by no announcement: concluded work waiting on the answer
   // asks again.
   const awaitsAutoCleanup =
-    autoCleanup === null && (concludedShellRows(jobRows).length > 0 || concludedAgentRows(agentRows).length > 0);
+    autoCleanup === null && (concludedShellRows(allRows).length > 0 || concludedAgentRows(agentRows).length > 0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each change of the rows asks again while the setting is unknown
   useEffect(() => {
     if (awaitsAutoCleanup) void readDesktopStatus(window.mixdogDesktop, 'settings')?.catch(() => undefined);
-  }, [awaitsAutoCleanup, jobRows, agentRows]);
-  const runningShells = jobRows.filter((row) => !row.finished).length;
-  const finishedShellCount = jobRows.length - runningShells;
+  }, [awaitsAutoCleanup, allRows, agentRows]);
+  const runningOf = (rows: JobRow[]) => rows.filter((row) => !row.finished).length;
+  const shellCount = Math.max(Number(snapshot.shellJobs?.count) || 0, runningOf(allRows));
+  const listedRunning = runningOf(jobRows);
   return {
     snapshot,
     jobRows,
     agentRows,
     poolRows,
     shellKeys,
-    finishedShellCount,
-    shellCount: Math.max(Number(snapshot.shellJobs?.count) || 0, runningShells),
+    finishedShellCount: jobRows.length - listedRunning,
+    shellCount,
+    listedShellCount: shellCount - (runningOf(allRows) - listedRunning),
   };
 }

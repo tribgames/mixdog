@@ -179,7 +179,7 @@ const PANELS_PAGE = `
   const goal = { id: 'g', title: 'Polish the notes', objective: 'Polish the demo notes, keep a long watch running and report what changed once both helper agents have finished.',
     status: 'active', timeUsedMs: 76 * 60_000, startedAt: Date.now() - 76 * 60_000 };
   window.__shells = (commands) => defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, goal, todo,
-    shellJobs: { count: commands.length, jobs: commands.map((command, index) => ({ taskId: 'j' + index, command, startedAt: Date.now() })) } } });
+    shellJobs: { count: commands.length, jobs: commands.map((command, index) => ({ taskId: 'j' + index, command, startedAt: Date.now() - 10000 })) } } });
   window.__shells(['npm test', 'npm run watch']);
   const root = createRoot(document.getElementById('dock'));
   // The session's checkout (its workspace folder), which the Git segment reads.

@@ -293,14 +293,12 @@ export const ComposerIsland = memo(function ComposerIsland({
   onCloseSnap,
 }: ComposerIslandProps) {
   const [expanded, setExpanded] = useState<ComposerIslandTab>('');
-  const { snapshot, jobRows, agentRows, poolRows, shellKeys, finishedShellCount, shellCount } = useSessionJobs(
-    sessionId,
-    expanded === 'agents'
-  );
+  const { snapshot, jobRows, agentRows, poolRows, shellKeys, finishedShellCount, shellCount, listedShellCount } =
+    useSessionJobs(sessionId, expanded === 'agents');
   const agentsShown = !runningShellsOnly && agentRows.length > 0;
   // Finished shells keep the shells panel open-able until dismissed.
   const finishedShells = runningShellsOnly ? 0 : finishedShellCount;
-  const shellTotal = shellCount + finishedShells;
+  const shellTotal = listedShellCount + finishedShells;
   // No branch or worktree switch while anything of the session still works.
   const locked = workBusy || shellCount > 0 || agentRows.some((row) => !row.finished);
   const [selectedShellJob, setSelectedShellJob] = useState<JobRow | null>(null);
@@ -410,7 +408,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   );
   const shellsSegment = (
     <ShellsSegment
-      runningCount={shellCount}
+      runningCount={listedShellCount}
       finishedCount={finishedShells}
       expanded={expanded === 'shells'}
       onToggle={toggle}

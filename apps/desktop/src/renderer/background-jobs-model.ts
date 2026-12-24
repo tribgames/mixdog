@@ -137,6 +137,20 @@ export function backgroundJobRows(snapshot: Snapshot, dismissed: ReadonlySet<str
   return [...shell, ...finishedShell];
 }
 
+/** Half of the commands that move to the background on their own end within three seconds: a shell is listed once its
+ *  command has run this long, so those do not appear only to vanish. */
+export const SHELL_LISTED_AFTER_MS = 5000;
+
+/** The rows to list, and when the next one joins them (0 when none will): a command that ended sooner never does. A held
+ *  folder is always listed: only the user can release it. */
+export function listedShellRows(rows: JobRow[], now: number): { rows: JobRow[]; nextAt: number } {
+  const listedAt = (row: JobRow) => (row.terminationUnconfirmed ? 0 : row.startedAt + SHELL_LISTED_AFTER_MS);
+  const listed = rows.filter((row) => listedAt(row) <= (row.finishedAt || now));
+  if (listed.length === rows.length) return { rows, nextAt: 0 };
+  const waiting = rows.filter((row) => !row.finishedAt && listedAt(row) > now);
+  return { rows: listed, nextAt: waiting.length ? Math.min(...waiting.map(listedAt)) : 0 };
+}
+
 /** How long a running shell that left the host's running list may wait for its
  *  finished record before it is dropped. */
 export const SHELL_FINISH_GRACE_MS = 2000;

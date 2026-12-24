@@ -33,7 +33,7 @@ const job = (taskId, status, exitCode, delivered, extra = {}) => ({
   startedAt: 1,
   status,
   exitCode,
-  finishedAt: 2,
+  finishedAt: 6_000,
   ...(delivered ? { delivered: true } : {}),
   ...extra,
 });

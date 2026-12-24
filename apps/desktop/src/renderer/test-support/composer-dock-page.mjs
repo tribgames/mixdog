@@ -86,7 +86,7 @@ const lane = (outputTokens) => ({
   ...(scene.todo
     ? { goal: null, todo: { completed: 1, total: 10, phases: [{ name: 'Work', tasks: Array.from({ length: 10 }, (_, index) => ({ content: 'Task ' + index, status: index ? 'pending' : 'completed' })) }] } }
     : { goal: { id: 'g1', objective: 'Ship it', title: 'Ship it', status: 'active', elapsedMs: 60000, timeUsedMs: 60000, updatedAt: now } }),
-  shellJobs: { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now }] },
+  shellJobs: { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now - 10_000 }] },
   stats: {
     usageReadout: { input: 89900000, cacheRead: 4405000000, cacheWrite: 0, output: 5100000, requestMs: 1000000, requestOutputTokens: outputTokens },
     currentContextTokens: 84000, currentContextSource: 'last_api_request', currentContextUpdatedAt: now,

@@ -303,7 +303,7 @@ const finishedShell = (taskId, extra = {}) => ({
   startedAt: 1,
   status: 'completed',
   exitCode: 0,
-  finishedAt: 2,
+  finishedAt: 6_000,
   ...extra,
 });
 
