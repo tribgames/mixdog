@@ -3,9 +3,10 @@
 //! `speed: "fast"` rides a separate capacity pool. When it is exhausted the request comes back 429
 //! or 529: a short server window is waited out at fast speed (the cache prefix survives), a longer
 //! one drops to standard speed for a cooldown, and an "overage billing unavailable" header is
-//! terminal for the process. The state is process-wide because the pool is per account, not per
+//! terminal for the process, as is an account without fast mode, and for its model a model outside the pool. The state is process-wide because the pool is per account, not per
 //! session ([`process`]); [`FastMode`] is the state itself, so a test owns its own.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -71,9 +72,11 @@ pub struct CapacityError<'a> {
 struct State {
     cooldown_until_ms: f64,
     disabled_reason: Option<String>,
+    /// The models refused `speed`, each with the account that was refused.
+    refused_models: HashSet<(String, String)>,
 }
 
-/// The cooldown and the disabled reason.
+/// The cooldown, the disabled reason and the refused models.
 pub struct FastMode {
     state: Mutex<State>,
 }
@@ -99,8 +102,8 @@ fn server_window_ms(error: &CapacityError<'_>) -> Option<f64> {
 }
 
 impl FastMode {
-    pub const fn new() -> Self {
-        Self { state: Mutex::new(State { cooldown_until_ms: 0.0, disabled_reason: None }) }
+    pub fn new() -> Self {
+        Self { state: Mutex::default() }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -111,6 +114,11 @@ impl FastMode {
     pub fn available(&self, now_ms: f64) -> bool {
         let state = self.state();
         state.disabled_reason.is_none() && now_ms >= state.cooldown_until_ms
+    }
+
+    /// `model` refused `speed` to `account`.
+    pub fn model_refused(&self, account: &str, model: &str) -> bool {
+        self.state().refused_models.iter().any(|(by, refused)| by == account && refused == model)
     }
 
     /// `fastModeCooldownRemainingMs(now)`; infinite once disabled.
@@ -128,8 +136,8 @@ impl FastMode {
     }
 
     /// `noteFastModeCapacityError(err, { fast, now })`: records a capacity failure of a fast
-    /// request and says what the caller does about it.
-    pub fn note_capacity_error(&self, error: &CapacityError<'_>, fast: bool, now_ms: f64) -> Capacity {
+    /// request of `account` for `model` and says what the caller does about it.
+    pub fn note_capacity_error(&self, error: &CapacityError<'_>, account: &str, model: &str, fast: bool, now_ms: f64) -> Capacity {
         if !fast {
             return Capacity::Ignored;
         }
@@ -139,6 +147,7 @@ impl FastMode {
             return Capacity::Disabled;
         }
         if error.status == 400 && error.message.contains(UNSUPPORTED_MODEL_TEXT) {
+            state.refused_models.insert((account.to_owned(), model.to_owned()));
             return Capacity::Downgrade;
         }
         if error.status != 429 && error.status != 529 {

@@ -458,8 +458,9 @@ impl CacheWarmSend for AnthropicAdapter {
         }
         // A warm never threads: Node builds its body with the plain request builder.
         let mut plain = self.plain(&warm).await.map_err(|e| WarmFailure::new(e.into_message()))?;
-        plain.write(None);
         let secret = self.credentials.current().await.map_err(|e| WarmFailure::new(e.into_message()))?;
+        self.drop_refused_speed(&warm.model, &mut plain, &secret);
+        plain.write(None);
         let wire = plain.wire;
         let manifest = plain.manifest;
         // Admitted inside the POST, after the warmer's own lane and account checks: a warm never compacts, and on a cold,
@@ -605,8 +606,9 @@ impl ProviderAdapter for AnthropicAdapter {
             err
         };
         let mut plain = self.plain(&request).await.map_err(exhausted)?;
-        plain.write(None);
         let secret = self.credentials.current().await.map_err(exhausted)?;
+        self.drop_refused_speed(&request.model, &mut plain, &secret);
+        plain.write(None);
         self.non_streaming(&request, plain.wire, &secret, plain.manifest.as_ref(), plain.speed).await
     }
 
@@ -1520,6 +1522,24 @@ impl AnthropicAdapter {
         })
     }
 
+    /// Takes `speed` off a body still to be written when `model` has refused it to the account of `secret`
+    /// ([`Self::after_fast_refusal`]); the betas stay, as on the replay of that refusal.
+    fn drop_refused_speed(&self, model: &str, plain: &mut Plain, secret: &Secret) {
+        if plain.speed == "fast"
+            && let Some(body) = plain.body.as_mut().and_then(Value::as_object_mut)
+            && self.codec.config().fast_mode.model_refused(&self.account(secret), model)
+        {
+            body.shift_remove("speed");
+            plain.speed = "";
+            plain.prefix.drop_setting("speed");
+        }
+    }
+
+    /// The account of `secret` on this route ([`Credentials::thread_account`]).
+    fn account(&self, secret: &Secret) -> String {
+        self.credentials.thread_account(self.state_key(), &self.codec.config().base_url, secret)
+    }
+
     /// The cache layout of a body, read on the bulk CPU lane as compression is: hashing a long transcript (about 26 ms for a
     /// 2.3 MB body in a debug build) never runs on the async caller. Dropping the attempt cancels the wait or the job.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
@@ -1760,7 +1780,7 @@ impl AnthropicAdapter {
     /// the refusal switches fast mode down (`dropFastSpeedAfter`): the same body without `speed`
     /// (the betas stay). `None` for a request that did not ask for fast speed or a refusal that
     /// leaves fast mode alone.
-    fn after_fast_refusal(&self, speed: &'static str, body: &[u8], rejected: &ErrorResponse) -> Option<Vec<u8>> {
+    fn after_fast_refusal(&self, model: &str, secret: &Secret, speed: &'static str, body: &[u8], rejected: &ErrorResponse) -> Option<Vec<u8>> {
         // An engine's refusal is its own to surface: no standard-speed replay, no cooldown recorded.
         if self.engine.is_some() || speed != "fast" {
             return None;
@@ -1771,7 +1791,7 @@ impl AnthropicAdapter {
         }
         let message = String::from_utf8_lossy(&rejected.body);
         let refusal = CapacityError { status: rejected.status.unwrap_or(0), message: &message, headers: &rejected.headers, retry_after_ms: None };
-        if !self.codec.config().fast_mode.note_capacity_error(&refusal, true, fast_mode::now_ms()).downgraded() {
+        if !self.codec.config().fast_mode.note_capacity_error(&refusal, &self.account(secret), model, true, fast_mode::now_ms()).downgraded() {
             return None;
         }
         parsed.shift_remove("speed");
@@ -2025,6 +2045,7 @@ impl AnthropicAdapter {
             // Diagnostic: per-block prefix hashes of exactly what is sent (`recordAnthropicPrefix(anthropicPrefixSessionId(opts), …)`).
             let options = &request.options;
             let session = options.usage_session_id.as_deref().filter(|s| !s.is_empty()).or(options.session_id.as_deref());
+            self.drop_refused_speed(&request.model, &mut plain, &secret);
             let mut plan = self.plan(&request, &mut plain, &secret, directive);
             plain.write(plan.as_ref());
             let Plain { mut wire, prefix, manifest, known_tools, mut speed, .. } = plain;
@@ -2108,7 +2129,7 @@ impl AnthropicAdapter {
                 // A fast-pool refusal (or "Fast mode is not enabled") says nothing about standard-speed
                 // capacity: the cooldown is recorded, `speed` is dropped and the request replayed once
                 // at once, instead of waiting out a window only the fast pool owns.
-                if !speed_dropped && let Some(standard) = self.after_fast_refusal(speed, &wire.body, &rejected) {
+                if !speed_dropped && let Some(standard) = self.after_fast_refusal(&request.model, &secret, speed, &wire.body, &rejected) {
                     wire.body = standard;
                     speed_dropped = true;
                     speed = "";
