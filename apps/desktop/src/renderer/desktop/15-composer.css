@@ -146,7 +146,7 @@
 .composer-island-slot[data-mode="panel"] > .composer-island-stage {
   position: absolute;
   inset-inline: 0;
-  top: 0;
+  bottom: 0;
   box-sizing: border-box;
   height: calc(var(--island-rest-pill-height, var(--island-pill-height)) + var(--island-stage-gap));
 }
@@ -287,12 +287,6 @@
 }
 .composer-island-seg:disabled {
   cursor: default;
-}
-/* An undecided segment's room (IslandSegmentPending): its last advance so the
-   arriving segment moves nothing. */
-:is(.composer-island-pill, .composer-item) > .composer-island-reserve {
-  flex: none;
-  height: 26px;
 }
 /* The divider between the work group (Goal, agents, shells) and the git group
    (branch, files, git action): drawn only while both groups have something. */
@@ -2216,9 +2210,6 @@ html[data-mixdog-mobile-tabs] .composer-region {
 html[data-mixdog-mobile-tabs] :is(.composer-island-seg, .composer-island .session-goal-trigger) {
   height: 28px;
   padding-inline: 11px;
-}
-html[data-mixdog-mobile-tabs] .composer-island-pill > .composer-island-reserve {
-  height: 28px;
 }
 html[data-mixdog-mobile-tabs] .composer-island .composer-island-seg.composer-island-git {
   gap: 0;

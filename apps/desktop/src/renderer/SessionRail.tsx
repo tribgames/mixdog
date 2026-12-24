@@ -11,6 +11,7 @@ import { contextSlice, goalSlice, todoSlice } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { showDesktopToast } from './notifications';
 import type { RouteSessionChoice } from './route-editor-panes';
+import { checkedOutBranch } from './checkout-branch';
 import { useSessionChangesSettled } from './session-changes-store';
 import { todoPresent, todoProgress } from './session-goal-presentation';
 import { SessionGoalHost } from './session-goal-submission';
@@ -239,7 +240,9 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
         renderSegment={renderChanges}
       />
     ),
-    git: !agentMode && <RailGit {...fold('git')} sessionId={activeSessionId} cwd={gitCwd} />,
+    git: !agentMode && (
+      <RailGit {...fold('git')} sessionId={activeSessionId} cwd={gitCwd} branch={checkedOutBranch(workspace)} />
+    ),
   };
   return order.filter(isShown).map((category) => <Fragment key={category}>{sections[category]}</Fragment>);
 }
