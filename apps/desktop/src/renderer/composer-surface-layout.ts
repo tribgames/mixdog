@@ -1,0 +1,108 @@
+/** The user's layout as one conversation's composer draws it: what stands there besides the user's own elements, and what
+ *  the conversation leaves out. The widths decide nothing here (composer-zone-fit.ts does). */
+import {
+  type Capsule,
+  type ComposerLayout,
+  isElement,
+  type Place,
+  placeOf,
+  PLACES,
+  type Zone,
+  ZONES,
+} from './composer-layout';
+
+/** What always shows, whatever the layout: no element of it, so it takes no turn in hiding. */
+export const QUOTA_RESUME = 'quota-resume';
+export const SERVER_ACCOUNT = 'server-account';
+export const isPinned = (id: string) => id === QUOTA_RESUME || id === SERVER_ACCOUNT;
+
+/** Chosen before the first message, so a new task shows them whatever its layout. */
+const NEW_TASK_PICKERS = ['project', 'route', 'branch'];
+const READOUTS = ['tokens', 'speed', 'cache'];
+
+export interface ComposerSurface {
+  /** A new task: nothing is sent yet. */
+  draft?: boolean;
+  /** A bot's chat or a group room, which has a few of the elements only. */
+  chat?: boolean;
+  /** The session panel stands beside the conversation and shows what the line under the composer would. */
+  lineBesidePanel?: boolean;
+  /** Beside that panel, with "Hide the island" on: only what the panel leaves out. */
+  islandBesidePanel?: boolean;
+  /** That panel hides its Info section, so the conversation's branch is picked under the composer. */
+  branchPicker?: boolean;
+  quotaResume?: boolean;
+  serverAccount?: boolean;
+}
+
+export interface ComposerView {
+  layout: ComposerLayout;
+  /** The elements no width hides. */
+  keep: readonly string[];
+}
+
+/** The one readout a bot's chat has, its routines, stands where the first of the readouts does. */
+export function routineReadout(layout: ComposerLayout): string | undefined {
+  const held = PLACES.flatMap((place) => layout.places[place].flat());
+  return held.find((id) => READOUTS.includes(id));
+}
+
+const zoneHas = ({ layout }: ComposerView, zone: Zone, wanted: (id: string) => boolean) =>
+  ZONES[zone].some((place) => layout.places[place].some((capsule) => capsule.some(wanted)));
+
+/** Whether the zone holds an element. The field has two rows exactly when its own does. */
+export const zoneHolds = (view: ComposerView, zone: Zone): boolean => zoneHas(view, zone, isElement);
+
+/** Whether anything stands in the zone, what always shows included. */
+export const zoneDraws = (view: ComposerView, zone: Zone): boolean =>
+  zoneHas(view, zone, (id) => isElement(id) || isPinned(id));
+
+const zonePlaces = (zone: Zone): readonly Place[] => ZONES[zone];
+
+function changePlaces(
+  layout: ComposerLayout,
+  places: readonly Place[],
+  change: (capsules: Capsule[], place: Place) => Capsule[]
+): ComposerLayout {
+  const next = { ...layout.places };
+  for (const place of places) next[place] = change(next[place], place);
+  return { ...layout, places: next };
+}
+
+const only = (layout: ComposerLayout, places: readonly Place[], kept: readonly (string | undefined)[]) =>
+  changePlaces(layout, places, (capsules) =>
+    capsules
+      .map((capsule) => capsule.filter((id) => !isElement(id) || kept.includes(id)))
+      .filter((capsule) => capsule.some(isElement))
+  );
+
+const atStart = (layout: ComposerLayout, place: Place, ids: Capsule) =>
+  changePlaces(layout, [place], ([first = [], ...rest]) => [[...ids, ...first], ...rest]);
+
+export function composerView(layout: ComposerLayout, surface: ComposerSurface): ComposerView {
+  const line = [...zonePlaces('composer'), ...zonePlaces('below')];
+  let shown = layout;
+  if (surface.chat) {
+    shown = only(shown, PLACES, ['goal', 'agents', 'shells', 'model', 'context', routineReadout(shown)]);
+  }
+  if (surface.lineBesidePanel) shown = only(shown, line, ['route', 'model']);
+  if (surface.islandBesidePanel) {
+    shown = changePlaces(shown, zonePlaces('island'), (_, place) =>
+      place === 'island-mid' ? [['goal', 'shells']] : []
+    );
+  }
+  let pickers: string[] = [];
+  if (surface.draft) pickers = NEW_TASK_PICKERS.filter((id) => !placeOf(shown, id));
+  else if (surface.branchPicker && !placeOf(shown, 'branch')) pickers = ['branch'];
+  if (pickers.length) shown = atStart(shown, 'below-left', pickers);
+  if (surface.serverAccount) {
+    const place = placeOf(shown, 'model');
+    shown = place
+      ? changePlaces(shown, [place], (capsules) =>
+          capsules.map((capsule) => capsule.flatMap((id) => (id === 'model' ? [SERVER_ACCOUNT, id] : [id])))
+        )
+      : atStart(shown, 'below-right', [SERVER_ACCOUNT]);
+  }
+  if (surface.quotaResume) shown = atStart(shown, 'island-mid', [QUOTA_RESUME]);
+  return { layout: shown, keep: surface.draft ? NEW_TASK_PICKERS : [] };
+}

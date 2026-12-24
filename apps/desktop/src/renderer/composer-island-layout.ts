@@ -7,7 +7,7 @@ import {
 } from './composer-island-state';
 
 /** Most recent last: drops the oldest entries past `max`. */
-function evictOldest<K>(map: Map<K, unknown>, max: number): void {
+export function evictOldest<K>(map: Map<K, unknown>, max: number): void {
   for (const oldest of map.keys()) {
     if (map.size <= max) break;
     map.delete(oldest);
@@ -17,11 +17,12 @@ function evictOldest<K>(map: Map<K, unknown>, max: number): void {
 /** Below this the worktree name reads as noise: the narrow island keeps its glyph alone. */
 const WORKTREE_NAME_MIN_PX = 72;
 
-/** The pill's labels give way one step at a time, least needed first (words
+/** On a phone the pill's labels give way one step at a time, least needed first (words
  *  before figures; counts and state marks never go), and come back in the
  *  reverse order. A fit is how many steps are taken; the island lists them in
  *  data-fit, which the stylesheet reads. The last step also lets a pill still
- *  wider than its room take another line, so no form runs past the pane. */
+ *  wider than its room take another line, so no form runs past the pane. A PC
+ *  folds its zones as composer-zone-fit.ts does. */
 const FIT_STEPS = [
   'git-word',
   'files-word',
@@ -41,6 +42,29 @@ const BRANCH_CAPPED = FIT_STEPS.indexOf('branch-cap') + 1;
 const BRANCH_GLYPH = FIT_STEPS.indexOf('branch-glyph') + 1;
 const fitTokens = (fit: number) => FIT_STEPS.slice(0, fit).join(' ');
 
+/** The PC's folding steps (FoldStep, composer-layout.ts), 0 included. */
+export const FOLD_FORMS = 6;
+/** From this one on, words are icons and figures: the steps above up to the capped branch name, taken at once. */
+const FIGURES_STEP = 3;
+export const figuresAt = (step: number) => step >= FIGURES_STEP;
+
+function setAttribute(element: Element, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+}
+
+/** Folds a zone, or the island, to `step`: the stylesheets read both attributes. */
+export function foldTo(zone: Element, step: number): void {
+  if (step > 0) setAttribute(zone, 'data-composer-fold', String(step));
+  else zone.removeAttribute('data-composer-fold');
+  setAttribute(zone, 'data-fit', figuresAt(step) ? fitTokens(BRANCH_CAPPED) : '');
+}
+
+/** Folds it to be read there, at its natural width; `data-measuring` goes once it has been. */
+export function layOutFold(zone: Element, step: number): void {
+  foldTo(zone, step);
+  setAttribute(zone, 'data-measuring', figuresAt(step) ? fitTokens(BRANCH_CAPPED) : '');
+}
+
 /** A form's pill at its natural width, and how far its capped worktree name
  *  may still squeeze before only the glyph reads. */
 type FormWidth = { width: number; squeeze: number };
@@ -56,7 +80,7 @@ const LINE_START_MARKS = / data-line-start=""/g;
 const RESERVE_WIDTH = /(class="composer-island-reserve"[^>]*?) style="[^"]*"/g;
 
 /** The root's attributes (theme, text size, phone): what lays out equal markup to equal widths. */
-function rootFitKey(): string {
+export function rootFitKey(): string {
   const root = document.documentElement;
   return `${root.className}|${root.getAttribute('style') ?? ''}|${JSON.stringify(root.dataset)}`;
 }
@@ -68,8 +92,8 @@ function labelFitKey(pill: Element): string {
 }
 
 /** Each undecided segment's reserve takes the width its segment has in `form`. */
-function sizeReserves(pill: Element, form: number): void {
-  for (const reserve of pill.querySelectorAll<HTMLElement>(':scope > .composer-island-reserve[data-reserve-widths]')) {
+export function sizeReserves(pill: Element, form: number): void {
+  for (const reserve of pill.querySelectorAll<HTMLElement>('.composer-island-reserve[data-reserve-widths]')) {
     const width = `${Number(reserve.dataset.reserveWidths?.split(' ')[form]) || 0}px`;
     if (reserve.style.width !== width) reserve.style.width = width;
   }
@@ -100,12 +124,12 @@ let lastFit = 0;
 /** A form that gave way comes back only with this much room to spare past its
  *  width: a count that grows or shrinks a digit near the limit never flips the
  *  island between two forms. */
-const FIT_EXPAND_MARGIN_PX = 24;
+export const FIT_EXPAND_MARGIN_PX = 24;
 /** The pill's width at rest, which an opened panel takes (15-composer.css). */
-const REST_WIDTH = '--island-rest-width';
+export const REST_WIDTH = '--island-rest-width';
 /** The pill's height at rest (two lines when wrapped): an opened panel keeps
  *  its floor and its slot's height (15-composer.css). */
-const REST_HEIGHT = '--island-rest-pill-height';
+export const REST_HEIGHT = '--island-rest-pill-height';
 
 function applyFit(island: HTMLElement, pill: Element, fit: number): void {
   const tokens = fitTokens(fit);
@@ -120,8 +144,14 @@ function rememberFit(fit: number, room: number): void {
   evictOldest(fitByRoom, FIT_BY_ROOM_MAX);
 }
 
-export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRef: RefObject<HTMLDivElement | null>) {
+/** The phone's fit; off (`phone` false) where the island folds as a zone of the composer. */
+export function useIslandFit(
+  islandRef: RefObject<HTMLDivElement | null>,
+  pillRef: RefObject<HTMLDivElement | null>,
+  phone: boolean
+) {
   useLayoutEffect(() => {
+    if (!phone) return undefined;
     const island = islandRef.current;
     const pill = pillRef.current;
     const stage = island?.parentElement;
@@ -294,7 +324,7 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       stopReserve();
       fonts?.removeEventListener?.('loadingdone', reread);
     };
-  }, [islandRef, pillRef]);
+  }, [islandRef, pillRef, phone]);
 }
 
 /** Identifier retained for callers/tests inspecting island animations (none run). */
@@ -312,6 +342,14 @@ export const ISLAND_COLLAPSE_GRACE_MS = 500;
 /** What the island carries; the stylesheet's empty-island rule tests the same. */
 const ISLAND_CONTENT =
   '.composer-island-seg, .session-goal-island, .composer-island-approval, .composer-island-flash, .composer-island-quota, .turn-review-bar';
+/** On a PC any element may stand in the pill (one with nothing to tell draws nothing, or an empty form)... */
+const ZONE_CONTENT =
+  '.composer-island-approval, .composer-island-flash, .composer-item > :not(:empty):not([hidden]):not([data-island-pending])';
+/** ...and one that stands in another zone opens its tab here. */
+const carries = (island: Element): boolean =>
+  island.hasAttribute('data-zone')
+    ? island.getAttribute('data-mode') === 'panel' || island.querySelector(ZONE_CONTENT) !== null
+    : island.querySelector(ISLAND_CONTENT) !== null;
 /** A segment still reading its state (IslandSegmentPending, a Goal whose
  *  module is loading): the only thing a reserved slot can wait for. */
 const ISLAND_UNDECIDED = '[data-island-pending], [data-entry-pending]';
@@ -360,17 +398,23 @@ export function rememberedSegmentAdvances(sessionId: string): Partial<IslandSegm
 }
 
 /** A segment's advance in every form, each read under data-measuring at the
- *  pill's natural width; the island's own measuring state is put back. */
+ *  pill's natural width; the island's own state is put back. */
 function advancesInEveryForm(island: Element, segment: HTMLElement): number[] {
   const measuring = island.getAttribute('data-measuring');
+  // The PC's island is a zone of the composer and folds as one.
+  const folds = island.hasAttribute('data-zone');
+  const fold = Number(island.getAttribute('data-composer-fold'));
   const advances: number[] = [];
-  for (let form = 0; form <= LAST_FIT; form += 1) {
-    island.setAttribute('data-measuring', fitTokens(form));
+  const forms = folds ? FOLD_FORMS : LAST_FIT + 1;
+  for (let form = 0; form < forms; form += 1) {
+    if (folds) layOutFold(island, form);
+    else island.setAttribute('data-measuring', fitTokens(form));
     const margin = Number.parseFloat(window.getComputedStyle(segment).marginInlineStart) || 0;
     // The laid-out width, fractions included: a reserve of the rounded
     // offsetWidth stood up to half a pixel off the segment it holds room for.
     advances.push(segment.getBoundingClientRect().width + margin);
   }
+  if (folds) foldTo(island, fold);
   if (measuring === null) island.removeAttribute('data-measuring');
   else island.setAttribute('data-measuring', measuring);
   return advances;
@@ -598,7 +642,7 @@ export function useIslandSlotPresence(
     // The island changed height while the slot eased: the easing's own doing, unless a sync at its end reads otherwise.
     let resizedInMotion = false;
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const presence = (value: SlotPresence) => slot.setAttribute('data-presence', value);
+    const presence = (value: SlotPresence) => setAttribute(slot, 'data-presence', value);
     const stopMotion = () => {
       motion?.cancel();
       motion = null;
@@ -686,10 +730,7 @@ export function useIslandSlotPresence(
     // place, or a section's in it, or gives it back (ComposerDock), a change of place rather than content arriving or
     // leaving.
     let route = sessionIdRef.current;
-    const closeNow = (
-      hasContent = Boolean(island.querySelector(ISLAND_CONTENT)),
-      hasUndecided = Boolean(island.querySelector(ISLAND_UNDECIDED))
-    ) => {
+    const closeNow = (hasContent = carries(island), hasUndecided = Boolean(island.querySelector(ISLAND_UNDECIDED))) => {
       if (hasContent || (reserving && hasUndecided)) return false;
       if (!hasUndecided) {
         initialSettling = false;
@@ -726,7 +767,7 @@ export function useIslandSlotPresence(
         stopMotion();
         placementSettling = Boolean(nextRoute);
       }
-      const content = Boolean(island.querySelector(ISLAND_CONTENT));
+      const content = carries(island);
       const undecided = Boolean(island.querySelector(ISLAND_UNDECIDED));
       const entering = Boolean(pane?.hasAttribute('data-transcript-entering') || slot.closest('[data-preparing]'));
       if (routeChanged && !content) {

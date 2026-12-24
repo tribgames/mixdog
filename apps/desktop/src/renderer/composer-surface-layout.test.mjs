@@ -1,0 +1,97 @@
+// What one conversation's composer draws of the user's layout.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_CONTEXT_FACE, PLACES, PRESETS } from './composer-layout.ts';
+import {
+  composerView,
+  QUOTA_RESUME,
+  routineReadout,
+  SERVER_ACCOUNT,
+  zoneDraws,
+  zoneHolds,
+} from './composer-surface-layout.ts';
+
+const layoutOf = (places) => ({
+  places: { ...Object.fromEntries(PLACES.map((place) => [place, []])), ...places },
+  hiding: {},
+  usage: {},
+  context: DEFAULT_CONTEXT_FACE,
+  hideIslandBesidePanel: true,
+});
+const detail = layoutOf(PRESETS.detail);
+/** The places that hold something. */
+const held = (layout, surface) =>
+  Object.fromEntries(
+    Object.entries(composerView(layout, surface).layout.places)
+      .filter(([, capsules]) => capsules.length > 0)
+      .map(([place, capsules]) => [place, capsules.map((capsule) => capsule.join(' '))])
+  );
+
+test('a conversation with nothing of its own draws the layout as it is', () => {
+  for (const places of Object.values(PRESETS)) {
+    const layout = layoutOf(places);
+    assert.equal(composerView(layout, {}).layout, layout);
+  }
+});
+
+test('a new task keeps its pickers, and those the layout leaves out lead below left', () => {
+  const pickers = ['project', 'route', 'branch'];
+  assert.deepEqual(composerView(detail, { draft: true }).keep, pickers);
+  assert.deepEqual(held(detail, { draft: true })['below-left'], ['project tokens dot:1 speed dot:2 cache']);
+  assert.deepEqual(held(layoutOf({}), { draft: true }), { 'below-left': ['project route branch'] });
+  const own = layoutOf({ 'composer-left': [['branch', 'project', 'route']] });
+  assert.deepEqual(held(own, { draft: true }), { 'composer-left': ['branch project route'] });
+  assert.deepEqual(composerView(detail, {}).keep, [], 'after the first message they hide like any other');
+});
+
+test('beside the session panel: the line keeps what the panel does not have, the island as the user chose', () => {
+  const beside = { lineBesidePanel: true, islandBesidePanel: true };
+  assert.deepEqual(held(detail, beside), { 'island-mid': ['goal shells'], 'below-right': ['route line:2 model'] });
+  assert.deepEqual(
+    held(detail, { lineBesidePanel: true, islandBesidePanel: false })['island-mid'],
+    ['goal agents shells line:1 branch files git'],
+    'the island stays whole'
+  );
+  // The panel hides its Info: the branch is picked under the composer unless it stands somewhere already.
+  assert.deepEqual(held(detail, { ...beside, branchPicker: true })['below-left'], ['branch']);
+  assert.equal(held(detail, { lineBesidePanel: true, branchPicker: true })['below-left'], undefined);
+});
+
+test('a bot’s chat and a group room show only what they have, where the layout puts it', () => {
+  const layout = layoutOf({
+    'island-mid': [['goal', 'agents', 'branch'], ['files']],
+    'composer-left': [['route', 'context']],
+    'below-left': [['speed', 'dot:1', 'tokens', 'usage']],
+    'below-right': [['model']],
+  });
+  assert.deepEqual(held(layout, { chat: true }), {
+    'island-mid': ['goal agents'],
+    'composer-left': ['context'],
+    'below-left': ['speed dot:1'],
+    'below-right': ['model'],
+  });
+  assert.equal(routineReadout(layout), 'speed');
+});
+
+test('a waiting resume and the server account show whatever the layout', () => {
+  assert.deepEqual(held(detail, { quotaResume: true })['island-mid'], [
+    `${QUOTA_RESUME} goal agents shells line:1 branch files git`,
+  ]);
+  assert.deepEqual(held(detail, { serverAccount: true })['below-right'], [
+    `route line:2 ${SERVER_ACCOUNT} model context`,
+  ]);
+  const bare = composerView(layoutOf({}), { quotaResume: true, serverAccount: true });
+  assert.deepEqual(bare.layout.places['island-mid'], [[QUOTA_RESUME]]);
+  assert.deepEqual(bare.layout.places['below-right'], [[SERVER_ACCOUNT]]);
+  assert.equal(zoneDraws(bare, 'below'), true, 'the line is drawn for it');
+  assert.equal(zoneHolds(bare, 'below'), false);
+});
+
+test('the field has a second row exactly when its zone holds an element', () => {
+  const holds = (capsule) => zoneHolds(composerView(layoutOf({ 'composer-right': [capsule] }), {}), 'composer');
+  assert.equal(holds(['shells']), true);
+  assert.equal(holds(['usage:claude']), true);
+  assert.equal(holds(['line:1', 'dot:1']), false);
+  assert.equal(holds(['of-a-later-version']), false);
+  assert.equal(zoneHolds(composerView(detail, {}), 'composer'), false);
+});

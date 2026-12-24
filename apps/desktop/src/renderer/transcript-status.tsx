@@ -13,6 +13,8 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { type ContextFace, DEFAULT_CONTEXT_FACE } from './composer-layout';
+import { ContextFaceView } from './composer-usage-face';
 import { resolveContextDisplayUsage } from './context-usage';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { useHoverPopover } from './hover-popover';
@@ -483,6 +485,11 @@ export function useContextUsage(snapshot: Snapshot) {
   };
 }
 
+/** How the PC composer's context gauge looks; null for the ring every other surface has. */
+export const ContextFaceContext = createContext<ContextFace | null>(null);
+const isRing = (face: ContextFace | null) =>
+  !face || (face.graph === DEFAULT_CONTEXT_FACE.graph && !face.amount && !face.tokens);
+
 export function ContextUsageIndicator({
   snapshot,
   open: controlledOpen,
@@ -522,9 +529,13 @@ export function ContextUsageIndicator({
   const tone = contextTone(context?.percent);
   const { busy: actionBusy, applies: compactApplies, compact } = useCompactAction(snapshot);
   const cost = Math.max(0, Number(asRecord(snapshot.stats)?.costUsd || 0));
+  const face = useContext(ContextFaceContext);
+  // An element of the composer with nothing to tell is not there (its zone asks for no room for it).
+  if (face && !context) return null;
   return (
     <div
       className="session-context-indicator"
+      data-face={isRing(face) ? undefined : ''}
       {...popover.hostProps}
       data-active={context ? 'true' : 'false'}
       {...(tone ? { 'data-tone': tone } : {})}
@@ -538,17 +549,26 @@ export function ContextUsageIndicator({
         aria-describedby={context ? descriptionId : undefined}
         disabled={!context}
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <circle className="context-usage-track" cx="10" cy="10" r="8" />
-          <circle
-            className="context-usage-value"
-            cx="10"
-            cy="10"
-            r="8"
-            pathLength="100"
-            strokeDasharray={`${context?.percent ?? 0} 100`}
+        {face && !isRing(face) ? (
+          <ContextFaceView
+            percent={context?.percent ?? null}
+            used={context?.used ?? null}
+            limit={context?.limit ?? 0}
+            face={face}
           />
-        </svg>
+        ) : (
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <circle className="context-usage-track" cx="10" cy="10" r="8" />
+            <circle
+              className="context-usage-value"
+              cx="10"
+              cy="10"
+              r="8"
+              pathLength="100"
+              strokeDasharray={`${context?.percent ?? 0} 100`}
+            />
+          </svg>
+        )}
       </button>
       {context && (
         <ContextUsagePopover

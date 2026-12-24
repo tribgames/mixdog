@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  memo,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { IslandAgentRow } from './agent-activity-model';
 import type { JobRow } from './background-jobs-model';
 import { useMobileBack } from './mobile-back';
@@ -8,9 +18,16 @@ import {
   type ComposerIslandTab,
   type IslandReservedSegment,
   type IslandSegmentReserves,
+  OutsideIslandContext,
+  pressInIsland,
 } from './composer-island-state';
 import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
+import { ZONES } from './composer-layout';
+import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
+import { useZoneFit } from './composer-zone-fit';
+import { CapsuleItems, ItemElsewhere, useComposerView } from './composer-zones';
 import { t } from './i18n';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
 import { useSurfaceActive } from './surface-activity';
 import { agentsInProgress, islandAgentCounts, IslandSegLabel, jobsTabMark, StateMark } from './island-marks';
@@ -68,9 +85,7 @@ function useIslandTabDismiss(
   useEffect(() => {
     if (!surfaceActive || !['agents', 'shells', 'resume', 'branch', 'git'].includes(expanded)) return undefined;
     const onPointerDown = (event: PointerEvent) => {
-      const island = islandRef.current;
-      if (island && event.target instanceof Node && island.contains(event.target)) return;
-      setExpanded('');
+      if (!pressInIsland(event.target, islandRef.current)) setExpanded('');
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setExpanded('');
@@ -168,7 +183,54 @@ const ShellsSegment = memo(function ShellsSegment({
   );
 });
 
+/** Where the tab of a segment is drawn, whichever zone holds the segment: a pill of its own beside the one at rest. */
+function createTabHost(): HTMLElement {
+  const host = document.createElement('div');
+  host.className = 'composer-island-pill';
+  host.setAttribute('data-tab-host', '');
+  return host;
+}
+
+const NO_SURFACE: ComposerSurface = {};
+const OWN_ELEMENTS = ['goal', 'agents', 'shells', 'branch', 'files', 'git'] as const;
+type OwnElement = (typeof OWN_ELEMENTS)[number] | typeof QUOTA_RESUME;
+/** The island's own elements; one left undefined is another part's to draw (a new task's branch picker). */
+type OwnNodes = Partial<Record<OwnElement, ReactNode>>;
+
+const islandIds = ({ layout }: ComposerView) => ZONES.island.flatMap((place) => layout.places[place].flat());
+
+/** The island at rest on a PC: the capsules of the user's layout. A single one in the middle is the island itself;
+ *  otherwise each has a frame of its own, across the composer's width. */
+function IslandCapsules({ view: { layout }, nodes }: { view: ComposerView; nodes: OwnNodes }) {
+  return ZONES.island.map((place) => (
+    <div key={place} className="composer-place" data-place={place}>
+      {layout.places[place].map((capsule, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a capsule is told by its turn alone, and one that gains or loses an element keeps the others mounted
+        <div key={index} className="composer-island-capsule" data-capsule="">
+          <CapsuleItems capsule={capsule} place={place} nodeOf={(id) => nodes[id as OwnElement]} />
+        </div>
+      ))}
+    </div>
+  ));
+}
+
+/** The island's elements that the layout puts in another zone. */
+function OutsideIsland({ view, nodes }: { view: ComposerView; nodes: OwnNodes }) {
+  const inIsland = islandIds(view);
+  return OWN_ELEMENTS.map(
+    (id) =>
+      !inIsland.includes(id) &&
+      nodes[id] && (
+        <ItemElsewhere key={id} id={id}>
+          <OutsideIslandContext.Provider value={true}>{nodes[id]}</OutsideIslandContext.Provider>
+        </ItemElsewhere>
+      )
+  );
+}
+
 interface ComposerIslandProps {
+  /** What decides which of the user's elements the conversation has (a PC only). */
+  surface?: ComposerSurface;
   /** The pane's session ('' while hidden): background jobs read its lane. */
   sessionId: string;
   /** Beside the session panel with its Shell section hidden: of the background work only the shells show, while one
@@ -220,6 +282,7 @@ interface ComposerIslandProps {
 
 /** The single island above a session's composer; memoised by sameIslandProps. */
 export const ComposerIsland = memo(function ComposerIsland({
+  surface = NO_SURFACE,
   sessionId,
   routeSessionId = sessionId,
   runningShellsOnly = false,
@@ -266,7 +329,14 @@ export const ComposerIsland = memo(function ComposerIsland({
   const islandRef = useRef<HTMLDivElement | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useRef<HTMLDivElement | null>(null);
-  useIslandFit(islandRef, pillRef);
+  const phone = usePhoneSurfaceMarked();
+  const view = useComposerView({ ...surface, quotaResume: Boolean(quotaResume) });
+  useIslandFit(islandRef, pillRef, phone);
+  useZoneFit(pillRef, 'island', view, !phone);
+  const [tabHost] = useState(() => (phone || typeof document === 'undefined' ? undefined : createTabHost()));
+  useLayoutEffect(() => {
+    if (tabHost) islandRef.current?.append(tabHost);
+  }, [tabHost]);
   const heldHeightRef = useRef(heldHeight);
   const carriedHeightRef = useRef(carriedHeight);
   const routeSessionIdRef = useRef(routeSessionId);
@@ -329,13 +399,49 @@ export const ComposerIsland = memo(function ComposerIsland({
     (kind: IslandReservedSegment) => rememberedSegmentAdvances(routeSessionId)?.[kind] ?? mountReserves[kind] ?? [],
     [routeSessionId, mountReserves]
   );
-  const context = useMemo(() => ({ expanded, mode: drawn, setExpanded, reserveOf }), [expanded, drawn, reserveOf]);
+  const context = useMemo(
+    () => ({ expanded, mode: drawn, setExpanded, reserveOf, tabHost }),
+    [expanded, drawn, reserveOf, tabHost]
+  );
+  const resumeSegment = quotaResume && (
+    <ResumeSegment resume={quotaResume} expanded={expanded === 'resume'} onClick={() => toggle('resume')} />
+  );
+  const agentsSegment = agentsShown && (
+    <AgentsSegment agents={agentRows} expanded={expanded === 'agents'} onToggle={toggle} />
+  );
+  const shellsSegment = (
+    <ShellsSegment
+      runningCount={shellCount}
+      finishedCount={finishedShells}
+      expanded={expanded === 'shells'}
+      onToggle={toggle}
+    />
+  );
+  const nodes: OwnNodes = {
+    [QUOTA_RESUME]: resumeSegment,
+    goal: goal ?? null,
+    agents: agentsSegment,
+    shells: shellsSegment,
+    branch: branchSegment,
+    files: files ?? null,
+    git: git ?? null,
+  };
+  const { places } = view.layout;
+  const spread =
+    !phone && (places['island-mid'].length > 1 || [...places['island-start'], ...places['island-end']].length > 0);
 
   return (
     <ComposerIslandContext.Provider value={context}>
       <div ref={slotRef} className="composer-island-slot" data-mode={mode}>
         <div className="composer-island-stage">
-          <div ref={islandRef} className="composer-island" data-mode={mode} data-expanded={expanded || undefined}>
+          <div
+            ref={islandRef}
+            className="composer-island"
+            data-mode={mode}
+            data-expanded={expanded || undefined}
+            data-zone={phone ? undefined : 'island'}
+            data-spread={spread ? '' : undefined}
+          >
             {approval ? <div className="composer-island-approval">{approval}</div> : null}
             {mode === 'flash' && visibleFlash ? (
               <div className="composer-island-flash" role="status" key={visibleFlash.key}>
@@ -346,25 +452,24 @@ export const ComposerIsland = memo(function ComposerIsland({
             <div
               ref={pillRef}
               className="composer-island-pill"
-              hidden={mode === 'approval' || mode === 'flash' || ownPanel}
+              hidden={phone ? mode === 'approval' || mode === 'flash' || ownPanel : drawn !== 'pill'}
             >
-              {quotaResume && (
-                <ResumeSegment resume={quotaResume} expanded={expanded === 'resume'} onClick={() => toggle('resume')} />
+              {phone ? (
+                <>
+                  {resumeSegment}
+                  {goal}
+                  {agentsSegment}
+                  {shellsSegment}
+                  {/* Work (agents, shells) │ git (branch, files, git action); the
+                      stylesheet shows the divider only between two groups. */}
+                  <span className="composer-island-divider" aria-hidden="true" />
+                  {branchSegment}
+                  {files}
+                  {git}
+                </>
+              ) : (
+                <IslandCapsules view={view} nodes={nodes} />
               )}
-              {goal}
-              {agentsShown && <AgentsSegment agents={agentRows} expanded={expanded === 'agents'} onToggle={toggle} />}
-              <ShellsSegment
-                runningCount={shellCount}
-                finishedCount={finishedShells}
-                expanded={expanded === 'shells'}
-                onToggle={toggle}
-              />
-              {/* Work (agents, shells) │ git (branch, files, git action); the
-                  stylesheet shows the divider only between two groups. */}
-              <span className="composer-island-divider" aria-hidden="true" />
-              {branchSegment}
-              {files}
-              {git}
             </div>
             {resumePanel && quotaResume ? <ResumePanel resume={quotaResume} /> : null}
             {shellsPanel && (
@@ -396,6 +501,7 @@ export const ComposerIsland = memo(function ComposerIsland({
           </div>
         </div>
       </div>
+      {!phone && <OutsideIsland view={view} nodes={nodes} />}
     </ComposerIslandContext.Provider>
   );
 }, sameIslandProps);

@@ -74,7 +74,7 @@ import {
   type WorkbenchSideViewId,
 } from './workbench-side-view-layout';
 import { t } from './i18n';
-import { syncComposerCardLayouts } from './composer-card-layout';
+import { syncZoneFits } from './composer-zone-fit';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
 import { SessionRailCard, type SidePanelPart } from './SessionRailCard';
@@ -892,7 +892,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       pendingTranscriptSync.current = true;
       return;
     }
-    syncComposerCardLayouts();
+    syncZoneFits();
     syncTranscriptWidths({ dockInset: true });
   });
   useEffect(
@@ -900,7 +900,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       onActiveResizeEnd(() => {
         if (!pendingTranscriptSync.current) return;
         pendingTranscriptSync.current = false;
-        syncComposerCardLayouts();
+        syncZoneFits();
         syncTranscriptWidths({ dockInset: true });
       }),
     []

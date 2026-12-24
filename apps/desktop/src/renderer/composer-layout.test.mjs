@@ -229,6 +229,18 @@ test('an element with nothing to tell takes no room and is not counted among the
   assert.deepEqual(fitZone(layout, 'island', { room: 5, widths, spacing }), { step: 5, hidden: [] });
 });
 
+test('what stands in a zone beside its layout takes room at every step and never hides', () => {
+  const layout = layoutOf({ 'island-mid': ['goal git'] });
+  const widths = new Map([
+    ['goal', [40]],
+    ['git', [40]],
+  ]);
+  const fit = (room) => fitZone(layout, 'island', { room, widths, spacing, fixed: [50, 50, 50, 20] });
+  assert.deepEqual(fit(130), { step: 0, hidden: [] });
+  assert.deepEqual(fit(129), { step: 3, hidden: [] });
+  assert.deepEqual(fit(99), { step: 5, hidden: ['git'] });
+});
+
 test('until a layout is stored it is the preset the earlier style names', () => {
   assert.equal(presetOf(getComposerLayout()), 'detail');
   setComposerStyle('simple');

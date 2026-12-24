@@ -225,6 +225,19 @@ test('a section hidden in the panel stays hidden outside it, but for the pickers
   assert.deepEqual([view.outside(), view.line()], [SECTIONS, ['model', 'usage', 'context']], 'without the panel');
 });
 
+test('with "Hide the island while the side panel is open" off, the island beside the panel is whole and the line stays as beside it', async (t) => {
+  const view = await mountPane(t);
+  const { getComposerLayout, setComposerLayout } = await import('./composer-layout.ts');
+  const layout = getComposerLayout();
+  await act(async () => setComposerLayout({ ...layout, hideIslandBesidePanel: false }));
+  await view.panel(true);
+  const island = SECTIONS.filter((id) => id !== 'context');
+  assert.deepEqual([view.inPanel(), view.outside(), view.line()], [SECTIONS, island, []]);
+  await act(async () => setComposerLayout(layout));
+  await view.panel(true);
+  assert.deepEqual([view.inPanel(), view.outside(), view.line()], [SECTIONS, [], []], 'on again');
+});
+
 test('a hidden goal shows in the island until it is finished, and is resumed or dismissed there', async (t) => {
   const view = await mountPane(t);
   await view.toggle('goal');

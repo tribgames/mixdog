@@ -92,8 +92,18 @@ import {
   ComposerModelControls,
   ComposerModelLine,
 } from './ComposerFooter';
+import {
+  ComposerIslandItems,
+  type ComposerPickers,
+  ComposerUnseenModel,
+  ComposerZone,
+  type ComposerZoneSource,
+} from './ComposerZone';
+import { ComposerContextChips } from './composer-context-chips';
+import { placeOf } from './composer-layout';
+import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
+import { useComposerView } from './composer-zones';
 import { useMobileRemoteSurface } from './mobile-surface';
-import { useOneLineOverflow } from './composer-card-layout';
 import { ComposerTray, EASED_BOX_STYLE, useEasedHeight } from './ComposerTray';
 import { useSurfaceActive } from './surface-activity';
 import { useNativeImagePaste } from './native-image-paste';
@@ -171,6 +181,8 @@ export type ComposerProps = {
   fastCapable: boolean;
   /** Explicit per-route Auto reasoning choice (`true` = Auto, `false` = manual level). */
   effortAuto?: boolean;
+  /** The provider account the route is pinned to. */
+  account?: string | null;
   modelParameters?: Record<string, string>;
   contextPercent?: number;
   contextTokens?: number;
@@ -186,11 +198,14 @@ export type ComposerProps = {
    *  speed and cache hit, all cumulative (the streaming call's live speed while
    *  one streams). */
   usageReadout?: ReactNode;
-  /** Before the first message: the Project / Workflow / Delegation / Branch
-   *  pickers. On a desktop they take the line under the card; a phone shows
-   *  them in a line of their own above it. Beside a session panel with its Info
-   *  section hidden: the session's branch. */
-  contextBar?: ReactNode;
+  /** Before the first message: the project, route and branch pickers. A PC's stand where the user's layout has those
+   *  elements; a phone shows them in a line of their own above the card. Beside a session panel with its Info section
+   *  hidden: the session's branch. */
+  pickers?: ComposerPickers;
+  /** What decides which of the user's elements the conversation has (a PC only). */
+  surface?: ComposerSurface;
+  /** The name of the project `projectScope` names. */
+  projectLabel?: string;
   /** Messages sent while the turn runs that the model has not read yet. */
   steerItems?: PendingPromptItem[];
   /** Messages held for the running turn's end, in the order they run: the queue tray rides on the card. */
@@ -276,6 +291,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     fast,
     fastCapable,
     effortAuto,
+    account,
     modelParameters,
     contextPercent,
     contextTokens,
@@ -285,7 +301,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     sessionChoices,
     modelAside,
     usageReadout,
-    contextBar,
+    pickers,
+    surface,
+    projectLabel = '',
     steerItems,
     heldItems,
     heldTraySnap,
@@ -1072,10 +1090,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     draft,
     attachments,
   ]);
-  const phone = useMobileRemoteSurface() && !roomMembers;
-  const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
-  const oneLineOverflows = useOneLineOverflow(paletteAnchor, !phone && !roomMembers && !bare, layoutKey, surfaceActive);
-  const card = !roomMembers && (phone || oneLineOverflows);
+  const phone = useMobileRemoteSurface();
+  const view = useComposerView({ ...surface, chat: agentMode || Boolean(roomMembers) });
+  // Two rows: a phone's coding card, or a PC's field that holds something of the user's layout.
+  const card = phone ? !roomMembers : !bare && zoneHolds(view, 'composer');
   const inputTraySnap = attachmentTraySnap + storeTraySnapRef.current;
   const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${feedbackPending ? 1 : 0}:${replyQuotes.length}:${inputTraySnap}:${heldTraySnap ?? 0}`;
   const lastDockChromeKey = useRef(dockChromeKey);
@@ -1110,6 +1128,23 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     onRoutePreferenceApplied,
     sessionChoices,
   };
+  const zoneSource: ComposerZoneSource = {
+    ...modelControlProps,
+    usageReadout,
+    pickers,
+    room: Boolean(roomMembers),
+    account,
+    projectPath: projectScope,
+    projectLabel,
+  };
+  let rowControls: ReactNode = null;
+  if (card) {
+    rowControls = phone ? (
+      <ComposerModelControls {...modelControlProps} />
+    ) : (
+      <ComposerZone zone="composer" view={view} {...zoneSource} />
+    );
+  }
   return (
     <>
       <ComposerBanners draggingFiles={draggingFiles} transitioning={transitioning} dropTarget={dropTargetRef.current} />
@@ -1123,7 +1158,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       </ComposerTray>
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
-      {phone && !agentMode && <div className="composer-context-line">{contextBar}</div>}
+      {phone && !agentMode && (
+        <div className="composer-context-line">
+          {pickers && (
+            <div className="composer-model-line-context">
+              <ComposerContextChips {...pickers} />
+            </div>
+          )}
+        </div>
+      )}
       <ComposerTray scope={held ? '' : identityScope} snapKey={heldTraySnap}>
         {heldItems && heldItems.length > 0 && <ComposerQueueTray items={heldItems} />}
         <MessageUndoBand />
@@ -1315,18 +1358,17 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           onStop={() => void stop()}
           sessionId={sessionId}
           onOpenSettings={onOpenSettings}
-          modelControls={card && !bare ? <ComposerModelControls {...modelControlProps} /> : null}
+          modelControls={rowControls}
         />
+        {!phone && !bare && !roomMembers && !placeOf(view.layout, 'model') && (
+          <ComposerUnseenModel {...modelControlProps} />
+        )}
       </form>
-      {!bare && (
-        <ComposerModelLine
-          {...modelControlProps}
-          usageReadout={usageReadout}
-          pickers={phone ? undefined : contextBar}
-          room={Boolean(roomMembers)}
-          card={card}
-        />
+      {phone && (
+        <ComposerModelLine usageReadout={usageReadout} sessionChoices={sessionChoices} room={Boolean(roomMembers)} />
       )}
+      {!phone && !bare && zoneDraws(view, 'below') && <ComposerZone zone="below" view={view} {...zoneSource} />}
+      {!phone && <ComposerIslandItems view={view} {...zoneSource} />}
       {(!agentMode || mediaRefusal) && (
         <ComposerTray scope={identityScope}>
           {mediaRefusal && (

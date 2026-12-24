@@ -19,6 +19,10 @@ import { usageMoney } from './usage-format';
  *  FittedReadout re-fits synchronously in useLayoutEffect when card/row mode flips. */
 export const ReadoutLayoutContext = createContext<string>('');
 
+/** In the PC's composer each figure of the readout is an element of its own (composer-layout.ts): the one this readout
+ *  is there. Null draws the whole line. */
+export const ReadoutPartContext = createContext<keyof ReadoutParts | null>(null);
+
 interface SessionUsageTotals {
   /** Fresh prompt tokens, over the calls whose prompt was measured. */
   input: number;
@@ -194,7 +198,7 @@ export function cacheHitReadoutItem(percent: string): ReadoutItem {
 }
 
 /** The composer line's parts: the total and the share counted at the widest figure they draw, so one growing mid-turn
- *  never tips the PC composer into its card (useOneLineOverflow reads the line's worded width). */
+ *  never tips the line into another form. */
 export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const parts = usageReadoutParts(usage, liveSpeed);
   const { total, hit } = parts;
@@ -447,9 +451,6 @@ export function FittedReadout({
       const widths = variants.map(
         (items) => items.reduce((sum, item) => sum + itemWidth(item), 0) + gap * (items.length - 1) + padding + 2
       );
-      // The worded form (variant 0): what the PC's one-line layout needs
-      // before the card takes over (useOneLineOverflow).
-      button.dataset.fullWidth = String(Math.ceil(widths[0] ?? 0) + 8);
       return widths;
     };
     if (!surfaceActive) {
@@ -551,9 +552,37 @@ export function FittedReadout({
   );
 }
 
+/** A readout under the composer. The phone's fits itself into its line; on a PC the zone folds what stands in it, so both
+ *  its forms are drawn and the stylesheet shows one: the words, or the barest the variants have. */
+export function ComposerReadout({
+  variants,
+  onClick,
+  title,
+}: {
+  variants: ReadoutItem[][];
+  onClick(): void;
+  title: string;
+}) {
+  const inZone = useContext(ReadoutPartContext) !== null;
+  if (!inZone) return <FittedReadout variants={variants} onClick={onClick} title={title} />;
+  if (!variants.length) return null;
+  return (
+    <button type="button" className="composer-usage-readout" onClick={onClick} title={title}>
+      <span className="composer-words">
+        <ReadoutItems items={variants[0]} />
+      </span>
+      <span className="composer-figures">
+        <ReadoutItems items={variants[variants.length - 1]} />
+      </span>
+    </button>
+  );
+}
+
 /** Muted icon + value items; a click opens the Usage view. */
 export function ComposerUsageReadout({ snapshot, onOpenUsage }: { snapshot: Snapshot; onOpenUsage(): void }) {
+  const part = useContext(ReadoutPartContext);
   const liveSpeed = liveTokensPerSecond(snapshot.spinner);
-  const variants = readoutVariants(composerReadoutParts(sessionUsageTotals(snapshot.stats), liveSpeed));
-  return <FittedReadout variants={variants} onClick={onOpenUsage} title={t('Open usage')} />;
+  const parts = composerReadoutParts(sessionUsageTotals(snapshot.stats), liveSpeed);
+  const variants = readoutVariants(part ? { [part]: parts[part] } : parts);
+  return <ComposerReadout variants={variants} onClick={onOpenUsage} title={t('Open usage')} />;
 }

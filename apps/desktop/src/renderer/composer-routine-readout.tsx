@@ -6,7 +6,7 @@ import {
 } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { useComposerRoomMembers } from './composer-room-ask';
 import { OPEN_AGENT_PANEL_EVENT, setAgentPanelTab } from './agent-panel-tab';
-import { FittedReadout, type ReadoutItem, readoutVariants } from './composer-usage-readout';
+import { ComposerReadout, type ReadoutItem, readoutVariants } from './composer-usage-readout';
 import type { RecordValue } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { timeFormatOptions } from './time-format-preference';
@@ -174,7 +174,7 @@ export function ComposerRoutineReadout({ sessionId, hidden }: { sessionId: strin
   if (focus.kind === 'none') {
     if (loading) return null;
     return (
-      <FittedReadout
+      <ComposerReadout
         variants={routineReadoutVariants(focus)}
         title={t('Create a routine')}
         onClick={() => requestNewSchedule(agentId)}
@@ -182,7 +182,7 @@ export function ComposerRoutineReadout({ sessionId, hidden }: { sessionId: strin
     );
   }
   return (
-    <FittedReadout
+    <ComposerReadout
       variants={routineReadoutVariants(focus)}
       title={t('Open routines')}
       onClick={() => openRoutinesTab(agentHomeSessionId(agentId))}

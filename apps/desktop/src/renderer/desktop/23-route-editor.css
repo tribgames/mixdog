@@ -1296,12 +1296,12 @@
 /* The 28px button already centers the 20px ring (place-items: center); an
    extra optical nudge left the gauge 1px below the capsule's center inside
    the round island plate. */
-.session-context-indicator svg {
+.session-context-indicator:where(:not([data-face])) svg {
   width: 20px;
   height: 20px;
   transform: rotate(-90deg);
 }
-.session-context-indicator circle {
+.session-context-indicator:where(:not([data-face])) circle {
   fill: none;
   stroke-width: 2;
 }

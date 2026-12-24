@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { sessionAgentsWorking } from './desktop-snapshot-store';
 import type { GoalSnapshot, Snapshot, TodoSnapshot, TodoStatus, TodoTask } from './desktop-types';
@@ -6,7 +6,13 @@ import { errorMessageText, errorSummary, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { StepRing } from './AgentTodoMark';
 import { MxIcon } from './MxIcon';
-import { useComposerIslandTab, useIslandSegmentShown } from './composer-island-state';
+import {
+  ComposerIslandContext,
+  IslandTab,
+  pressInIsland,
+  useComposerIslandTab,
+  useIslandSegmentShown,
+} from './composer-island-state';
 import { useMobileBack } from './mobile-back';
 import { useSurfaceActive } from './surface-activity';
 import { useGoalAfterSubmission } from './session-goal-submission';
@@ -430,8 +436,7 @@ function useDismissOnOutsideInteraction(
   useEffect(() => {
     if (!armed) return undefined;
     const onPointerDown = (event: PointerEvent) => {
-      const root = rootRef.current?.closest('.composer-island') ?? rootRef.current;
-      if (root && event.target instanceof Node && root.contains(event.target)) return;
+      if (pressInIsland(event.target, rootRef.current?.closest('.composer-island') ?? rootRef.current)) return;
       dismissRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -566,6 +571,9 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
   const longTextRef = useRef<HTMLParagraphElement | null>(null);
   const drawerId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  // On a PC the tab stands apart from its segment, in the island whatever zone holds the segment.
+  const apart = useContext(ComposerIslandContext)?.tabHost !== undefined;
   const editRef = useRef<HTMLButtonElement | null>(null);
   const stopRef = useRef<HTMLButtonElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
@@ -602,7 +610,7 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
   useGoalPresenceDiagnostics(sessionId, snapshot.goal || null, Boolean(goal) || Boolean(todo));
 
   const surfaceActive = useSurfaceActive();
-  useDismissOnOutsideInteraction(rootRef, open && !editing && surfaceActive, () => setOpen(false));
+  useDismissOnOutsideInteraction(drawerRef, open && !editing && surfaceActive, () => setOpen(false));
   useMobileBack(open, () => setOpen(false));
 
   // A refused control opens the tab, where its reason shows.
@@ -621,15 +629,215 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
   const primary = active ? 'pause' : 'resume';
   const primaryLabel = t(active ? 'Pause' : 'Resume');
 
+  const rootProps = {
+    className: 'session-goal-island',
+    'data-status': displayStatus,
+    'data-state': kind,
+    'data-waiting': waiting ? 'true' : 'false',
+  };
+  // The Goal tab of the expanded island: the task drawer and its
+  // pause / edit / stop controls, or dismiss once the Goal has finished.
+  const drawer = (
+    <div ref={drawerRef} className="session-goal-drawer" aria-hidden={open ? 'false' : 'true'} inert={!open}>
+      <section
+        id={drawerId}
+        className="session-goal-panel"
+        // biome-ignore lint/a11y/noRedundantRoles: the region role is spelled out for the drawer contract the Goal tests read.
+        role="region"
+        aria-label={t(goal ? 'Goal tasks' : 'To-do')}
+      >
+        <IslandPanelHead
+          chip={
+            <>
+              <GoalRing kind={kind} progress={progress} />
+              <span className="session-goal-tab-label">{goal ? t('Goal') : t('To-do')}</span>
+              {progressLabel && <span className="session-goal-progress">{progressLabel}</span>}
+            </>
+          }
+          meta={
+            goal ? (
+              <span className="session-goal-meta-time">
+                <span className="session-goal-time">
+                  <GoalClock goal={goal} shown={shown.tab}>
+                    {(clock) => goalDrawerElapsedLabel(goal, clock)}
+                  </GoalClock>
+                </span>
+              </span>
+            ) : undefined
+          }
+          onClose={() => setOpen(false)}
+        />
+        <div className="session-goal-body">
+          <div ref={contentRef} className="session-goal-content">
+            {goal && (
+              <>
+                <div className="session-goal-details">
+                  <p
+                    ref={showObjective ? undefined : longTextRef}
+                    className="session-goal-title"
+                    data-clamped={!showObjective && !objectiveExpanded ? 'true' : 'false'}
+                  >
+                    {cutObjective ? objective : title}
+                  </p>
+                  {showObjective && (
+                    <p
+                      ref={longTextRef}
+                      className="session-goal-objective-full"
+                      data-clamped={objectiveExpanded ? 'false' : 'true'}
+                    >
+                      {objective}
+                    </p>
+                  )}
+                  {(objectiveOverflows || objectiveExpanded) && (
+                    <button
+                      type="button"
+                      className="session-goal-link"
+                      aria-expanded={objectiveExpanded}
+                      onClick={() => setObjectiveExpanded(!objectiveExpanded)}
+                    >
+                      {t(objectiveExpanded ? 'Show less' : 'Show more')}
+                    </button>
+                  )}
+                </div>
+                <div className="session-goal-status" role="status">
+                  <GoalClock goal={goal} shown={shown.tab}>
+                    {(clock) => {
+                      const budget = goalBudgetFraction(goal, clock);
+                      return (
+                        <>
+                          <span className="session-goal-statusline">
+                            <span className="session-goal-statusline-state">{goalStatusLabel(goal)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{goalDrawerTimeLabel(goal, clock)}</span>
+                          </span>
+                          {budget !== null && (
+                            <span className="session-goal-budget" aria-hidden="true">
+                              <i style={{ width: `${Math.round(budget * 100)}%` }} />
+                            </span>
+                          )}
+                        </>
+                      );
+                    }}
+                  </GoalClock>
+                </div>
+                {error ? (
+                  <p
+                    role="alert"
+                    className="session-goal-note"
+                    data-tone="error"
+                    title={error instanceof WordedError ? undefined : errorMessageText(error) || undefined}
+                  >
+                    {errorSummary(error)}
+                  </p>
+                ) : goal.blocker ? (
+                  <p className="session-goal-note" data-tone={noteTone}>
+                    {String(goal.blocker)}
+                  </p>
+                ) : null}
+              </>
+            )}
+            {todo && (
+              <TodoList
+                key={`${sessionId}:${goal?.id || ''}`}
+                todo={todo}
+                finishedOpenByDefault={Boolean(goal) && kind === 'complete'}
+              />
+            )}
+          </div>
+          {/* One row under the hairline: the stop confirmation takes the
+              controls' place, so nothing below the list moves or hides. */}
+          {goal && (
+            <div className="session-goal-controls">
+              {confirming ? (
+                // biome-ignore lint/a11y/useSemanticElements: tag must stay a div; a fieldset would change layout and styling
+                <div className="session-goal-confirm" role="group" aria-label={t('Stop goal')}>
+                  <p className="session-goal-confirm-msg">
+                    {t('Stop this goal? Progress is kept, but it will not resume automatically.')}
+                  </p>
+                  <div className="session-goal-actions">
+                    <button
+                      type="button"
+                      className="session-goal-control"
+                      data-quiet="true"
+                      ref={cancelRef}
+                      disabled={pending}
+                      onClick={() => setConfirmStop(false)}
+                    >
+                      {t('Cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      className="session-goal-control"
+                      data-danger="true"
+                      disabled={pending}
+                      onClick={async () => {
+                        if (await control('stop')) setConfirmStop(false);
+                      }}
+                    >
+                      {t('Confirm stop')}
+                    </button>
+                  </div>
+                </div>
+              ) : terminal ? (
+                <button
+                  type="button"
+                  className="session-goal-control"
+                  data-primary="true"
+                  disabled={pending}
+                  onClick={() => void control('dismiss')}
+                >
+                  {t('Dismiss goal')}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="session-goal-control"
+                    data-quiet="true"
+                    disabled={pending}
+                    aria-label={t('Stop goal')}
+                    title={t('Stop goal')}
+                    ref={stopRef}
+                    onClick={() => setConfirmStop(true)}
+                  >
+                    {t('Stop')}
+                  </button>
+                  <button
+                    type="button"
+                    ref={editRef}
+                    className="session-goal-control"
+                    data-quiet="true"
+                    disabled={pending}
+                    aria-label={t('Edit goal')}
+                    title={t('Edit goal')}
+                    onClick={() => setEditing({ ...goal })}
+                  >
+                    {t('Edit')}
+                  </button>
+                  <button
+                    type="button"
+                    className="session-goal-control"
+                    data-primary="true"
+                    disabled={pending}
+                    aria-label={primaryLabel}
+                    title={primaryLabel}
+                    onClick={() => {
+                      if (!active && exhausted) setEditing({ ...goal });
+                      else void control(primary);
+                    }}
+                  >
+                    {primaryLabel}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
   return (
-    <div
-      ref={rootRef}
-      className="session-goal-island"
-      data-status={displayStatus}
-      data-state={kind}
-      data-waiting={waiting ? 'true' : 'false'}
-      data-open={open ? 'true' : 'false'}
-    >
+    <div ref={rootRef} {...rootProps} data-open={open && !apart ? 'true' : 'false'}>
       {/* The island segment: numbers only — the progress ring (state glyph
           inside), n/m and elapsed time (dropped when the island is narrow). */}
       <button
@@ -676,205 +884,15 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
           <MxIcon name="close-small" size={14} />
         </button>
       )}
-      {/* The Goal tab of the expanded island: the task drawer and its
-          pause / edit / stop controls, or dismiss once the Goal has finished. */}
-      <div className="session-goal-drawer" aria-hidden={open ? 'false' : 'true'} inert={!open}>
-        <section
-          id={drawerId}
-          className="session-goal-panel"
-          // biome-ignore lint/a11y/noRedundantRoles: the region role is spelled out for the drawer contract the Goal tests read.
-          role="region"
-          aria-label={t(goal ? 'Goal tasks' : 'To-do')}
-        >
-          <IslandPanelHead
-            chip={
-              <>
-                <GoalRing kind={kind} progress={progress} />
-                <span className="session-goal-tab-label">{goal ? t('Goal') : t('To-do')}</span>
-                {progressLabel && <span className="session-goal-progress">{progressLabel}</span>}
-              </>
-            }
-            meta={
-              goal ? (
-                <span className="session-goal-meta-time">
-                  <span className="session-goal-time">
-                    <GoalClock goal={goal} shown={shown.tab}>
-                      {(clock) => goalDrawerElapsedLabel(goal, clock)}
-                    </GoalClock>
-                  </span>
-                </span>
-              ) : undefined
-            }
-            onClose={() => setOpen(false)}
-          />
-          <div className="session-goal-body">
-            <div ref={contentRef} className="session-goal-content">
-              {goal && (
-                <>
-                  <div className="session-goal-details">
-                    <p
-                      ref={showObjective ? undefined : longTextRef}
-                      className="session-goal-title"
-                      data-clamped={!showObjective && !objectiveExpanded ? 'true' : 'false'}
-                    >
-                      {cutObjective ? objective : title}
-                    </p>
-                    {showObjective && (
-                      <p
-                        ref={longTextRef}
-                        className="session-goal-objective-full"
-                        data-clamped={objectiveExpanded ? 'false' : 'true'}
-                      >
-                        {objective}
-                      </p>
-                    )}
-                    {(objectiveOverflows || objectiveExpanded) && (
-                      <button
-                        type="button"
-                        className="session-goal-link"
-                        aria-expanded={objectiveExpanded}
-                        onClick={() => setObjectiveExpanded(!objectiveExpanded)}
-                      >
-                        {t(objectiveExpanded ? 'Show less' : 'Show more')}
-                      </button>
-                    )}
-                  </div>
-                  <div className="session-goal-status" role="status">
-                    <GoalClock goal={goal} shown={shown.tab}>
-                      {(clock) => {
-                        const budget = goalBudgetFraction(goal, clock);
-                        return (
-                          <>
-                            <span className="session-goal-statusline">
-                              <span className="session-goal-statusline-state">{goalStatusLabel(goal)}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>{goalDrawerTimeLabel(goal, clock)}</span>
-                            </span>
-                            {budget !== null && (
-                              <span className="session-goal-budget" aria-hidden="true">
-                                <i style={{ width: `${Math.round(budget * 100)}%` }} />
-                              </span>
-                            )}
-                          </>
-                        );
-                      }}
-                    </GoalClock>
-                  </div>
-                  {error ? (
-                    <p
-                      role="alert"
-                      className="session-goal-note"
-                      data-tone="error"
-                      title={error instanceof WordedError ? undefined : errorMessageText(error) || undefined}
-                    >
-                      {errorSummary(error)}
-                    </p>
-                  ) : goal.blocker ? (
-                    <p className="session-goal-note" data-tone={noteTone}>
-                      {String(goal.blocker)}
-                    </p>
-                  ) : null}
-                </>
-              )}
-              {todo && (
-                <TodoList
-                  key={`${sessionId}:${goal?.id || ''}`}
-                  todo={todo}
-                  finishedOpenByDefault={Boolean(goal) && kind === 'complete'}
-                />
-              )}
-            </div>
-            {/* One row under the hairline: the stop confirmation takes the
-                controls' place, so nothing below the list moves or hides. */}
-            {goal && (
-              <div className="session-goal-controls">
-                {confirming ? (
-                  // biome-ignore lint/a11y/useSemanticElements: tag must stay a div; a fieldset would change layout and styling
-                  <div className="session-goal-confirm" role="group" aria-label={t('Stop goal')}>
-                    <p className="session-goal-confirm-msg">
-                      {t('Stop this goal? Progress is kept, but it will not resume automatically.')}
-                    </p>
-                    <div className="session-goal-actions">
-                      <button
-                        type="button"
-                        className="session-goal-control"
-                        data-quiet="true"
-                        ref={cancelRef}
-                        disabled={pending}
-                        onClick={() => setConfirmStop(false)}
-                      >
-                        {t('Cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        className="session-goal-control"
-                        data-danger="true"
-                        disabled={pending}
-                        onClick={async () => {
-                          if (await control('stop')) setConfirmStop(false);
-                        }}
-                      >
-                        {t('Confirm stop')}
-                      </button>
-                    </div>
-                  </div>
-                ) : terminal ? (
-                  <button
-                    type="button"
-                    className="session-goal-control"
-                    data-primary="true"
-                    disabled={pending}
-                    onClick={() => void control('dismiss')}
-                  >
-                    {t('Dismiss goal')}
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="session-goal-control"
-                      data-quiet="true"
-                      disabled={pending}
-                      aria-label={t('Stop goal')}
-                      title={t('Stop goal')}
-                      ref={stopRef}
-                      onClick={() => setConfirmStop(true)}
-                    >
-                      {t('Stop')}
-                    </button>
-                    <button
-                      type="button"
-                      ref={editRef}
-                      className="session-goal-control"
-                      data-quiet="true"
-                      disabled={pending}
-                      aria-label={t('Edit goal')}
-                      title={t('Edit goal')}
-                      onClick={() => setEditing({ ...goal })}
-                    >
-                      {t('Edit')}
-                    </button>
-                    <button
-                      type="button"
-                      className="session-goal-control"
-                      data-primary="true"
-                      disabled={pending}
-                      aria-label={primaryLabel}
-                      title={primaryLabel}
-                      onClick={() => {
-                        if (!active && exhausted) setEditing({ ...goal });
-                        else void control(primary);
-                      }}
-                    >
-                      {primaryLabel}
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
+      {apart ? (
+        <IslandTab>
+          <div {...rootProps} data-open={open ? 'true' : 'false'}>
+            {drawer}
           </div>
-        </section>
-      </div>
+        </IslandTab>
+      ) : (
+        drawer
+      )}
       {editing && (
         <ComposerGoalDialog
           anchor={rootRef}
@@ -888,12 +906,10 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
             // The trigger is hidden while the Goal tab is open; focus lands on
             // the panel's Edit control there, and on the trigger only when the
             // tab is closed (the trigger is what shows).
-            const root = rootRef.current;
-            if (!root) return;
-            let target: HTMLButtonElement | null;
-            if (root.dataset.open !== 'true') target = root.querySelector<HTMLButtonElement>('.session-goal-trigger');
+            let target: HTMLButtonElement | null | undefined;
+            if (!open) target = rootRef.current?.querySelector<HTMLButtonElement>('.session-goal-trigger');
             else if (editRef.current && !editRef.current.disabled) target = editRef.current;
-            else target = root.querySelector<HTMLButtonElement>('.session-goal-panel .composer-island-close');
+            else target = drawerRef.current?.querySelector<HTMLButtonElement>('.composer-island-close');
             target?.focus();
           }}
         />

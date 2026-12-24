@@ -379,8 +379,11 @@ export interface ZoneMeasure {
   };
   /** Elements that must not hide, such as the pickers of a new task. */
   keep?: readonly string[];
+  /** The room taken at step 0, 1, … by what stands in the zone whatever its layout says; it never hides. */
+  fixed?: readonly number[];
 }
 
+const widthAt = (widths: readonly number[], step: FoldStep) => widths[Math.min(step, widths.length - 1)] ?? 0;
 const inRow = (widths: number[], gap: number) =>
   widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, widths.length - 1);
 
@@ -389,7 +392,7 @@ const inRow = (widths: number[], gap: number) =>
 export function fitZone(
   layout: ComposerLayout,
   zone: Zone,
-  { room, widths, spacing, keep = [] }: ZoneMeasure
+  { room, widths, spacing, keep = [], fixed = [] }: ZoneMeasure
 ): { step: FoldStep; hidden: string[] } {
   const order = hidingOrder(layout, zone).filter((id) => widths.get(id)?.length);
   const hidden: string[] = [];
@@ -397,12 +400,7 @@ export function fitZone(
   const fits = (step: FoldStep) => {
     const widthOf = (id: string) => {
       const kind = separatorKind(id);
-      return kind
-        ? spacing[kind]
-        : (widths
-            .get(id)
-            ?.slice(0, step + 1)
-            .at(-1) ?? 0);
+      return kind ? spacing[kind] : widthAt(widths.get(id) ?? [], step);
     };
     const places = ZONES[zone]
       .map((place) => drawnCapsules(layout.places[place], isShown))
@@ -413,7 +411,7 @@ export function fitZone(
           spacing.capsules
         )
       );
-    return inRow(places, spacing.places) <= room;
+    return inRow(places, spacing.places) + widthAt(fixed, step) <= room;
   };
   const step = FOLD_STEPS.find(fits);
   if (step !== undefined) return { step, hidden };
