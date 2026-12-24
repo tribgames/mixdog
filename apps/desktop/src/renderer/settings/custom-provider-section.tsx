@@ -725,6 +725,7 @@ function CustomProviderForm({
             />
           )}
           <div className="settings-model-check">
+            <span>{t('No authentication (local server)')}</span>
             <CompactSwitch
               label={t('No authentication (local server)')}
               checked={keyless}
@@ -735,7 +736,6 @@ function CustomProviderForm({
                 changed();
               }}
             />
-            <span>{t('No authentication (local server)')}</span>
           </div>
           <CustomProviderModelsList
             open={manualOpen}

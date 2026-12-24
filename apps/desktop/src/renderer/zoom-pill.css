@@ -69,7 +69,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px 4px 4px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--mx-radius-sm);
   background: transparent;
@@ -82,12 +82,6 @@
 .browser-zoom-menu-item:hover,
 .browser-zoom-menu-item:focus-visible {
   background: var(--mx-hover);
-}
-.browser-zoom-menu-check {
-  display: inline-grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
 }
 .browser-zoom-pill:hover,
 .browser-zoom-pill:focus-within,

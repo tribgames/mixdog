@@ -1,6 +1,6 @@
 // The session panel's folds, remembered per session (which categories and
 // to-do groups the user folded or opened against their default), and the
-// order of its categories.
+// order of its categories and the ones the user hid, both this device's.
 import {
   type MouseEvent,
   useCallback,
@@ -31,6 +31,7 @@ export type SessionRailCategory = (typeof SESSION_RAIL_CATEGORIES)[number];
 const FOLDED_BY_DEFAULT: readonly SessionRailCategory[] = ['agents', 'shells', 'changes', 'git'];
 
 const SESSION_RAIL_ORDER_KEY = 'mixdog.desktop.session-rail-order.v1';
+const SESSION_RAIL_HIDDEN_KEY = 'mixdog.desktop.session-rail-hidden.v1';
 
 /** The stored arrangement, completed with the categories it does not name (a
  *  category added since it was written): each takes its default place, right
@@ -66,51 +67,105 @@ function movedSessionRailOrder(
   return rest;
 }
 
-// One arrangement for every pane's panel.
-let railOrder: SessionRailCategory[] | null = null;
-const orderListeners = new Set<() => void>();
-function currentOrder(): SessionRailCategory[] {
-  if (railOrder) return railOrder;
-  let stored: unknown = null;
+function storedText(key: string): string | null {
   try {
-    stored = JSON.parse(window.localStorage.getItem(SESSION_RAIL_ORDER_KEY) || 'null');
+    return window.localStorage.getItem(key);
   } catch {
-    // An unreadable arrangement is the default one.
+    return null;
   }
-  railOrder = sessionRailOrder(stored);
-  return railOrder;
 }
+
+/** Hears another window's write of `key`, a cleared storage included. */
+function onStoredElsewhere(key: string, listener: () => void): () => void {
+  const stored = (event: StorageEvent) => {
+    if (event.key === key || event.key === null) listener();
+  };
+  window.addEventListener('storage', stored);
+  return () => window.removeEventListener('storage', stored);
+}
+
+/** One choice of this device for every pane's panel in every window: each read is the stored one (parsed once per
+ *  stored text), so a change made here starts from what another window chose. */
+function deviceChoice<T>(key: string, parse: (stored: unknown) => T) {
+  let held: { raw: string | null; value: T } | null = null;
+  /** A choice that could not be stored holds in memory for this window. */
+  let unstored: { value: T } | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    now(): T {
+      if (unstored) return unstored.value;
+      const raw = storedText(key);
+      if (!held || held.raw !== raw) {
+        let stored: unknown = null;
+        try {
+          stored = JSON.parse(raw || 'null');
+        } catch {
+          // An unreadable choice is the default one.
+        }
+        held = { raw, value: parse(stored) };
+      }
+      return held.value;
+    },
+    set(value: T): void {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
+        unstored = null;
+      } catch {
+        unstored = { value };
+      }
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      const stop = onStoredElsewhere(key, () => {
+        unstored = null;
+        listener();
+      });
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    },
+  };
+}
+
+const railOrder = deviceChoice(SESSION_RAIL_ORDER_KEY, sessionRailOrder);
 
 /** The arrangement now (what a cancelled drag puts back). */
 export function sessionRailOrderNow(): readonly SessionRailCategory[] {
-  return currentOrder();
+  return railOrder.now();
 }
 
 export function moveSessionRailCategory(moved: SessionRailCategory, target: SessionRailCategory, after: boolean): void {
-  setSessionRailOrder(movedSessionRailOrder(currentOrder(), moved, target, after));
+  setSessionRailOrder(movedSessionRailOrder(railOrder.now(), moved, target, after));
 }
 
 export function setSessionRailOrder(order: readonly SessionRailCategory[]): void {
   const next = sessionRailOrder(order);
-  if (next.every((id, index) => id === currentOrder()[index])) return;
-  railOrder = next;
-  try {
-    window.localStorage.setItem(SESSION_RAIL_ORDER_KEY, JSON.stringify(next));
-  } catch {
-    // The arrangement holds for this renderer session.
-  }
-  for (const listener of orderListeners) listener();
+  if (next.every((id, index) => id === railOrder.now()[index])) return;
+  railOrder.set(next);
 }
 
 export function useSessionRailOrder(): readonly SessionRailCategory[] {
-  return useSyncExternalStore(
-    (listener) => {
-      orderListeners.add(listener);
-      return () => orderListeners.delete(listener);
-    },
-    currentOrder,
-    currentOrder
-  );
+  return useSyncExternalStore(railOrder.subscribe, railOrder.now, railOrder.now);
+}
+
+// The sections the user hid, not the ones shown: one added to the app later shows.
+const hiddenSections = deviceChoice<readonly SessionRailCategory[]>(SESSION_RAIL_HIDDEN_KEY, (stored) =>
+  SESSION_RAIL_CATEGORIES.filter((id) => Array.isArray(stored) && stored.includes(id))
+);
+
+export function isSessionRailSectionShown(category: SessionRailCategory): boolean {
+  return !hiddenSections.now().includes(category);
+}
+
+export function toggleSessionRailSection(category: SessionRailCategory): void {
+  const hidden = hiddenSections.now();
+  hiddenSections.set(SESSION_RAIL_CATEGORIES.filter((id) => (id === category) !== hidden.includes(id)));
+}
+
+export function useHiddenSessionRailSections(): readonly SessionRailCategory[] {
+  return useSyncExternalStore(hiddenSections.subscribe, hiddenSections.now, hiddenSections.now);
 }
 
 export const SESSION_RAIL_FOLDS_KEY = 'mixdog.desktop.session-rail-folds.v2';
@@ -123,13 +178,7 @@ const REMEMBERED_SESSIONS = 200;
  *  to-do fold is held once it was set (`groups`). */
 type SessionFolds = { closed: SessionRailCategory[]; opened: SessionRailCategory[]; groups: Record<string, boolean> };
 
-function storedFolds(): string {
-  try {
-    return window.localStorage.getItem(SESSION_RAIL_FOLDS_KEY) || '{}';
-  } catch {
-    return '{}';
-  }
-}
+const storedFolds = (): string => storedText(SESSION_RAIL_FOLDS_KEY) || '{}';
 
 function parseAll(raw: string): Record<string, SessionFolds> {
   try {
@@ -200,7 +249,11 @@ function changeFolds(sessionId: string, change: (current: SessionFolds) => Sessi
 
 function subscribeFolds(listener: () => void): () => void {
   foldListeners.add(listener);
-  return () => foldListeners.delete(listener);
+  const stop = onStoredElsewhere(SESSION_RAIL_FOLDS_KEY, listener);
+  return () => {
+    foldListeners.delete(listener);
+    stop();
+  };
 }
 
 /** A model picker request while Info is folded: the panel takes it, unfolds

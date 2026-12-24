@@ -254,12 +254,12 @@ export function CustomModelEditor({
       ))}
     </div>
   );
-  // On / off: the settings switch with its title, reset at the far end.
+  // On / off: the title at the left, its reset and the settings switch at the right.
   const switchRow = (label: string, checked: boolean, onChange: (value: boolean) => void, resetButton?: ReactNode) => (
     <div className="settings-model-check">
-      <CompactSwitch label={label} checked={checked} disabled={saving} optimistic={false} onChange={onChange} />
       <span>{label}</span>
       {resetButton}
+      <CompactSwitch label={label} checked={checked} disabled={saving} optimistic={false} onChange={onChange} />
     </div>
   );
 

@@ -90,15 +90,13 @@
 }
 .row-overflow-menu.provider-accounts-policy-menu > button {
   align-items: flex-start;
-  padding: 8px 10px 9px 8px;
+  padding: 8px 10px 9px;
 }
 .row-overflow-menu.provider-accounts-policy-menu > button[aria-checked="true"] {
   background: var(--mx-hover);
 }
-.provider-accounts-policy-check {
-  width: 18px;
-  flex: 0 0 18px;
-  padding-top: 2px;
+.provider-accounts-policy-menu .mx-menu-check {
+  margin-top: 2px;
   color: var(--mx-text-accent);
 }
 .provider-accounts-policy-copy {

@@ -68,7 +68,7 @@ test('the menu lists versions newest first, with Compare and no Restore while li
     await act(async () => versionsItem().click());
     const list = items();
     assert.deepEqual(
-      list.map((item) => item.querySelector('span:nth-child(2)').textContent),
+      list.map((item) => item.querySelector('.dock-header-menu-label').textContent),
       ['v3 · current', 'v2', 'v1', 'Compare']
     );
     assert.equal(list[0].getAttribute('aria-checked'), 'true');
@@ -198,7 +198,7 @@ test('1-version tab with liveUnkept exposes version menu and selects v1 instead 
     await openVersions();
     const list = items();
     assert.deepEqual(
-      list.map((item) => item.querySelector('span:nth-child(2)').textContent),
+      list.map((item) => item.querySelector('.dock-header-menu-label').textContent),
       ['Current version', 'v1', 'Compare']
     );
     assert.equal(list[0].getAttribute('aria-checked'), 'true');
@@ -227,7 +227,7 @@ test('multi-version tab with liveUnkept sends newest kept version number instead
     await openVersions();
     const list = items();
     assert.deepEqual(
-      list.map((item) => item.querySelector('span:nth-child(2)').textContent),
+      list.map((item) => item.querySelector('.dock-header-menu-label').textContent),
       ['Current version', 'v3', 'v2', 'v1', 'Compare']
     );
     assert.equal(list[0].getAttribute('aria-checked'), 'true');
@@ -253,7 +253,7 @@ test('multi-version tab viewing v1 with liveUnkept lets user select v3 or return
     await openVersions();
     const list = items();
     assert.equal(list[0].textContent, 'Back to current version');
-    assert.equal(list[1].querySelector('span:nth-child(2)').textContent, 'v3');
+    assert.equal(list[1].querySelector('.dock-header-menu-label').textContent, 'v3');
     await act(async () => list[1].click());
     await openVersions();
     await act(async () => items()[0].click());

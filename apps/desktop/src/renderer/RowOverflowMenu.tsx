@@ -1,9 +1,10 @@
-import { Check, ChevronRight, MoreHorizontal } from 'lucide-react';
+import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { closeOnUserScroll, useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
@@ -122,8 +123,6 @@ function useRowOverflowDismiss({
   }, [menuOpen]);
 }
 
-const hasCheckItems = (items: RowOverflowMenuEntry[]) => items.some((item) => item.checked !== undefined);
-
 /** The element id of the heading each item is one of the choices of: the last heading before it, up to a separator.
  *  A menu holds no group element, so the heading names its choices as their description. */
 function itemGroups(items: RowOverflowMenuEntry[], menuId: string): (string | undefined)[] {
@@ -138,14 +137,12 @@ function itemGroups(items: RowOverflowMenuEntry[], menuId: string): (string | un
 function renderRowOverflowItem({
   item,
   group,
-  checkGutter,
   submenu,
   setOpen,
 }: {
   item: RowOverflowMenuItem;
   /** itemGroups: the heading's own id, or the id of the heading the item belongs to. */
   group: string | undefined;
-  checkGutter: boolean;
   /** The menu level's submenus; absent inside a submenu. */
   submenu?: Submenu<string>;
   setOpen(open: boolean): void;
@@ -158,7 +155,6 @@ function renderRowOverflowItem({
         role="presentation"
         className={item.separatorBefore ? 'row-overflow-heading menu-separator' : 'row-overflow-heading'}
       >
-        {checkGutter && <span className="row-overflow-check" />}
         <span className="row-overflow-label">{item.label}</span>
       </div>
     );
@@ -189,11 +185,9 @@ function renderRowOverflowItem({
       {...(opener ?? submenu?.item())}
       onClick={opener ? opener.onClick : select}
     >
-      {checkGutter && (
-        <span className="row-overflow-check">{item.checked && <Check size={14} aria-hidden="true" />}</span>
-      )}
       <span className="row-overflow-label">{item.label}</span>
       {item.value && <span className="row-overflow-value">{item.value}</span>}
+      {item.checked !== undefined && <MenuCheck checked={item.checked} size={16} />}
       {opener && <ChevronRight className="row-overflow-submenu" size={14} aria-hidden="true" />}
     </button>
   );
@@ -223,8 +217,6 @@ function renderRowOverflowPanel({
 }) {
   const parent = items.find((item) => item.id === submenuId);
   const children = parent?.children;
-  const rootCheckGutter = hasCheckItems(items);
-  const childCheckGutter = children ? hasCheckItems(children) : false;
   const groups = itemGroups(items, menuId);
   const childGroups = children ? itemGroups(children, menuId) : [];
   return createPortal(
@@ -238,9 +230,7 @@ function renderRowOverflowPanel({
       style={placement}
     >
       {!placement && <PhoneSheetHead title={label} />}
-      {items.map((item, index) =>
-        renderRowOverflowItem({ item, group: groups[index], checkGutter: rootCheckGutter, submenu, setOpen })
-      )}
+      {items.map((item, index) => renderRowOverflowItem({ item, group: groups[index], submenu, setOpen }))}
       {parent && children?.length ? (
         <SubmenuPanel
           anchor={submenu.element(parent.id)}
@@ -251,9 +241,7 @@ function renderRowOverflowPanel({
           onBack={() => submenu.escape()}
           onKeyDown={moveMenuItemFocus}
         >
-          {children.map((item, index) =>
-            renderRowOverflowItem({ item, group: childGroups[index], checkGutter: childCheckGutter, setOpen })
-          )}
+          {children.map((item, index) => renderRowOverflowItem({ item, group: childGroups[index], setOpen }))}
         </SubmenuPanel>
       ) : null}
     </div>,

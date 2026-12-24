@@ -474,21 +474,6 @@
   background: var(--mx-border-muted);
   pointer-events: none;
 }
-/* Menu metrics (2em check gutter, 1em solid glyph):
-   a 14px box with a 13px hairline check is half that scale and the state
-   disappears. A 20px gutter with a 16px/1.75px check, plus ink + weight on the row, reads at a glance. */
-.row-overflow-check {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-  display: grid;
-  place-items: center;
-}
-.row-overflow-check svg {
-  width: var(--mx-icon-md);
-  height: var(--mx-icon-md);
-  stroke-width: 1.75px;
-}
 /* A group's name over its choices: smaller and quieter than any choice, on
    the choices' label edge, and never a target. */
 .row-overflow-menu > .row-overflow-heading {
@@ -500,9 +485,6 @@
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-semibold);
   line-height: var(--mx-line-meta);
-}
-.row-overflow-heading > .row-overflow-check {
-  height: auto;
 }
 .row-overflow-menu button:is([role="menuitemcheckbox"], [role="menuitemradio"])[aria-checked="false"] {
   color: var(--mx-text-muted);

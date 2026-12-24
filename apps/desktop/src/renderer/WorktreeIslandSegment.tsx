@@ -229,6 +229,7 @@ export function BranchIslandSegment({
   onViewChanges,
   onFlash,
   renderTrigger,
+  chip = false,
   emptyTrigger,
 }: {
   sessionId: string;
@@ -247,6 +248,8 @@ export function BranchIslandSegment({
    *  row): `button` carries the segment's own wiring, `meta` the branch's
    *  status; the tab then opens as a popup under it. */
   renderTrigger?: (button: BranchTriggerProps, view: { branch: string; meta: string; pending: boolean }) => ReactNode;
+  /** With `renderTrigger`: the trigger is a chip under the composer, the popup over it. */
+  chip?: boolean;
   emptyTrigger?: ReactNode;
 }) {
   const {
@@ -601,7 +604,7 @@ export function BranchIslandSegment({
     <>
       {segment}
       {hosted && tab ? (
-        <BranchTabHost anchor={trigger} onClose={close}>
+        <BranchTabHost anchor={trigger} chip={chip} onClose={close}>
           {tab}
         </BranchTabHost>
       ) : (

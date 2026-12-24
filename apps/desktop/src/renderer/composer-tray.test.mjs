@@ -911,7 +911,7 @@ test('ComposerDock snaps the goal island closed and resyncs dockInset when goalS
     return visible ? React.createElement('div', { className: 'session-goal-island' }, visible.title) : null;
   }
 
-  const renderDock = ({ goalSubmissionId = '', goal = completedGoal, approval = null, islandHidden = false } = {}) =>
+  const renderDock = ({ goalSubmissionId = '', goal = completedGoal, approval = null, hiddenInPanel = null } = {}) =>
     act(async () =>
       root.render(
         React.createElement(
@@ -922,7 +922,7 @@ test('ComposerDock snaps the goal island closed and resyncs dockInset when goalS
             goalSubmissionId,
             goalIsland: goal ? React.createElement(GoalSeg, { goal }) : null,
             approval,
-            islandHidden,
+            hiddenInPanel,
             showProjectSelector: false,
             agentMode: true,
             reviewItems: [],
@@ -975,17 +975,17 @@ test('ComposerDock snaps the goal island closed and resyncs dockInset when goalS
   assert.equal(slot.getAttribute('data-presence'), 'grace');
   assert.equal(syncs.length, 0);
 
-  // When islandHidden is true, a goalSubmissionId change does not snap-close an unrelated approval's grace.
+  // While the session panel shows every section, a goalSubmissionId change does not snap-close an unrelated approval's grace.
   await renderDock({
     goalSubmissionId: 'sub-1',
     goal: completedGoal,
     approval: React.createElement('div', { className: 'approval-prompt' }, 'Allow'),
-    islandHidden: true,
+    hiddenInPanel: [],
   });
   await act(async () => flushFrames());
   assert.equal(slot.getAttribute('data-presence'), 'open');
   syncs.length = 0;
-  await renderDock({ goalSubmissionId: 'sub-2', goal: completedGoal, approval: null, islandHidden: true });
+  await renderDock({ goalSubmissionId: 'sub-2', goal: completedGoal, approval: null, hiddenInPanel: [] });
   assert.equal(slot.getAttribute('data-presence'), 'grace');
   assert.equal(syncs.length, 0);
 });

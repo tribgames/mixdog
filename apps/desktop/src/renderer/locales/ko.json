@@ -5892,6 +5892,7 @@
   "Session names": "세션 이름",
   "Session not found on this PC.": "이 PC에서 세션을 찾을 수 없습니다.",
   "Session order": "세션 정렬",
+  "Session panel": "세션 패널",
   "session route not checked: the session is not loaded": "세션 라우트 확인 안 됨: 세션이 불러와지지 않음",
   "Session send: Sent to {{name}}": "{{name}}에 보냄",
   "session sidebar": "세션 사이드바",

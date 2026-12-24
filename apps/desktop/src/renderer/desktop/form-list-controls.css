@@ -36,10 +36,6 @@
   font-weight: var(--mx-weight-regular);
   cursor: pointer;
 }
-.mx-segmented button > svg {
-  flex: 0 0 auto;
-  color: transparent;
-}
 .mx-segmented button:hover:not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
@@ -52,10 +48,6 @@
   background: var(--mx-pressed);
   box-shadow: none;
   font-weight: var(--mx-weight-semibold);
-}
-.mx-segmented button.active > svg,
-.mx-segmented button[aria-pressed="true"] > svg {
-  color: currentColor;
 }
 .mx-segmented button:focus-visible {
   outline: 1px solid var(--mx-focus);

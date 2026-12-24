@@ -5892,6 +5892,7 @@
   "Session names": "セッション名",
   "Session not found on this PC.": "このPCにセッションが見つかりません。",
   "Session order": "セッションの並べ替え",
+  "Session panel": "セッションパネル",
   "session route not checked: the session is not loaded": "セッションのルートは未確認: セッションが読み込まれていません",
   "Session send: Sent to {{name}}": "{{name}}に送信",
   "session sidebar": "セッションサイドバー",

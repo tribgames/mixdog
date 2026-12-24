@@ -5966,6 +5966,7 @@
   "Session names": "Sitzungsnamen",
   "Session not found on this PC.": "Sitzung auf diesem PC nicht gefunden.",
   "Session order": "Sitzungsreihenfolge",
+  "Session panel": "Sitzungsbereich",
   "session route not checked: the session is not loaded": "Sitzungsroute nicht geprüft: die Sitzung ist nicht geladen",
   "Session send: Sent to {{name}}": "An {{name}} gesendet",
   "session sidebar": "Sitzungs-Seitenleiste",
