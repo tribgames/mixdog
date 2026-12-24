@@ -41,8 +41,5 @@ export function shellHeader(status, count = 1, verifying = false) {
   // label it as such while healthy; failures keep the neutral Ran + detail.
   if (verifying && status === 'running') return `Verifying ${object}`;
   if (verifying && status === 'completed') return `Verified ${object}`;
-  if (status === 'running') return `Running ${object}`;
-  // No result survived the restart: the command was started, and whether it ran to its end is not known.
-  if (status === 'outcome-unknown') return `Started ${object}`;
-  return `Ran ${object}`;
+  return `${status === 'running' ? 'Running' : 'Ran'} ${object}`;
 }

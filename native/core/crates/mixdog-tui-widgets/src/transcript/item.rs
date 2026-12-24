@@ -7,9 +7,10 @@ use mixdog_term::paint::{Painter, TextWrap};
 use mixdog_termtext::display_width;
 use mixdog_tui_style::Key;
 use mixdog_tui_style::theme::{RESULT_GUTTER, TURN_MARKER};
+use mixdog_view_model::card_model::card_input::CardOptions;
+use mixdog_view_model::card_model::derive_tool_card_model;
 use mixdog_view_model::card_model::inline_text::safe_inline_text;
-use mixdog_view_model::tool_surface::format_tool_surface_default;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::layout::{Block, TextBox, rect};
 use super::message::{AssistantMessage, Notice, UserMessage};
@@ -54,7 +55,14 @@ fn number_of_truthy(value: Option<&Value>) -> f64 {
     if truthy(value) { value.map_or(0.0, to_number) } else { 0.0 }
 }
 
-/// `ToolHookDenialCard`: the tool's name and arguments, what denied it, and the denial's detail on a second row.
+/// The card of the call alone, without its result: the title it ran under, which its denial stands after.
+fn call_model(item: &Value) -> Value {
+    let call: Map<String, Value> =
+        ["name", "args", "count", "aggregate", "categories"].into_iter().filter_map(|key| item.get(key).map(|value| (key.to_owned(), value.clone()))).collect();
+    derive_tool_card_model(&Value::Object(call), &CardOptions::default())
+}
+
+/// `ToolHookDenialCard`: the title of the call and its arguments, that it was denied, and the denial's detail on a second row.
 pub(crate) struct HookDenialCard {
     row_width: usize,
     marker_width: usize,
@@ -64,10 +72,9 @@ pub(crate) struct HookDenialCard {
 
 impl HookDenialCard {
     pub(crate) fn new(item: &Value, columns: usize) -> Self {
-        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-        let surface = format_tool_surface_default(name, item.get("args").unwrap_or(&Value::Null));
-        let label = safe_inline_text(&surface.label);
-        let summary = safe_inline_text(&surface.summary);
+        let model = call_model(item);
+        let text = |key: &str| model.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (label, summary) = (text("labelText"), text("summaryText"));
         let detail = safe_inline_text(&format_hook_denial_detail(&tool_item_result_text(item)));
         let row_width = if columns == 0 { 80 } else { columns };
         let marker_width = MARKER_BOX.max(display_width(TURN_MARKER));
@@ -207,7 +214,7 @@ mod tests {
             json!({ "kind": "tool", "name": "read", "args": { "file_path": "a.txt" }, "isError": true, "result": "Error: tool \"read\" denied by hook: nope" });
         let rows = rows_of(&HookDenialCard::new(&item, 40), 40);
         assert_eq!(rows[0], "");
-        assert_eq!(rows[1], format!("{TURN_MARKER} Read (a.txt) \u{b7} Denied"));
+        assert_eq!(rows[1], format!("{TURN_MARKER} Reading 1 file (a.txt) \u{b7} Denied"));
         assert_eq!(rows[2], "  \u{2514}  denied by hook: nope");
     }
 

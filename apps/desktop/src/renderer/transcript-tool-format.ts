@@ -4,6 +4,9 @@ import { t } from './i18n';
 import { asRecord, formatElapsed, oneLine } from './text-format';
 import { boundedTextOf } from './transcript-tool-core';
 import { visualizeInlineKindLabel } from './visualize-card-model';
+// biome-ignore format: @ts-expect-error must precede the specifier
+// @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
+import { patchOperationProfile } from '../../../../packages/protocol-client/src/rows/tool-work-units.mjs';
 
 export { shortMachineId, TOOL_ACTIVITY_ROUTINE_RESULT };
 
@@ -297,6 +300,7 @@ const TOOL_ACTION_LABELS: Record<string, () => string> = {
   describe: () => t('Describe'),
   author: () => t('Write document'),
   create: () => t('Create'),
+  edit: () => t('Edit'),
   attach: () => t('Attach'),
   secure: () => t('Secure'),
   begin: () => t('Begin'),
@@ -578,11 +582,11 @@ function clippedText(value: string): string {
   return value.length > SUBJECT_TEXT_MAX ? `${value.slice(0, SUBJECT_TEXT_MAX - 1)}…` : value;
 }
 
-/** Each memory op has its own row verb ("Memory saving"), so the subject is
- *  what was saved, looked up or deleted. */
+/** "Add · tabs": the memory op, and what was saved, looked up or deleted. */
 function memorySubject(args: Record<string, unknown>): string {
   const id = toolActivityFirstText(args, 'id');
   return toolActivityCompact([
+    toolActivityActionLabel(toolActivityFirstText(args, 'op', 'action')),
     id ? `#${id}` : '',
     clippedText(toolActivityInline(toolActivityFirstText(args, 'summary', 'text', 'query', 'value', 'key', 'name'))),
   ]);
@@ -599,41 +603,41 @@ function recallSubject(args: Record<string, unknown>): string {
   ]);
 }
 
-/** Every media action has its own row verb ("Image generation", "Media
- *  catalog"), so the subject names only what it acted on. */
+/** "Generate image · a.png", "Cancel · j1": the media action, the kind it names and what it acted on. */
 function mediaSubject(args: Record<string, unknown>): string {
   const action = toolActivityFirstText(args, 'action').toLowerCase();
   const kind = toolActivityFirstText(args, 'kind').toLowerCase();
+  const generated = action === 'generate' ? TOOL_ACTION_LABELS[`generate_${kind}`] : undefined;
   let kindLabel = kind;
-  if (kind === 'video') kindLabel = t('Video');
+  if (generated) kindLabel = '';
+  else if (kind === 'video') kindLabel = t('Video');
   else if (kind === 'image') kindLabel = t('Image');
   return toolActivityCompact([
-    // A generation's verb already names its kind.
-    /^generate/.test(action) ? '' : kindLabel,
+    generated ? generated() : toolActivityActionLabel(action),
+    kindLabel,
     toolActivityFirstText(args, 'path', 'job', 'job_id', 'id'),
   ]);
 }
 
-/** The tidy actions whose row verb is the action itself ("Tidy scan", "Tidy install"). */
-const TIDY_VERB_ACTIONS = new Set(['install', 'fix', 'scan', 'check', 'rules', 'results']);
-
-/** "biome · src": the engines and paths. The row verb names the action; only
- *  one it has no verb for is said here. */
+/** "Scan · biome · src": the tidy action, its engines and paths. */
 function tidySubject(args: Record<string, unknown>): string {
   const action = toolActivityFirstText(args, 'action').toLowerCase();
   return toolActivityCompact([
-    !action || TIDY_VERB_ACTIONS.has(action) ? '' : toolActivityActionLabel(action),
+    // A fix writes only when it is applied; otherwise it reports the change plan.
+    toolActivityActionLabel(action === 'fix' && args.apply !== true ? 'preview' : action),
     toolActivityStringList(args.engines).join(', '),
     toolActivityOneOrCount(toolActivityStringList(args.paths), 'path'),
   ]);
 }
 
-/** "Run · npm run dev", "Tab 2": a run names its command, a read its tab. */
+/** "npm run dev", "Read output · Tab 2", "List tabs": a run names its command, the others their action. */
 function terminalSubject(args: Record<string, unknown>): string {
   const action = toolActivityFirstText(args, 'action').toLowerCase();
   if (action === 'run') return toolActivityInline(toolActivityFirstText(args, 'command'), 1_000);
+  if (action === 'list') return t('List tabs');
+  if (action !== 'read') return toolActivityActionLabel(action);
   const tab = toolActivityFirstText(args, 'tab');
-  return action === 'read' && tab ? t('Tab {{value0}}', { value0: tab }) : '';
+  return toolActivityCompact([t('Read output'), tab ? t('Tab {{value0}}', { value0: tab }) : '']);
 }
 
 /** "Complete", "Create · <objective>": the goal action and what it states. */
@@ -645,8 +649,7 @@ function goalSubject(args: Record<string, unknown>): string {
   ]);
 }
 
-/** "Advance · <note>", "Set · 7 steps": the plan operation and the step it
- *  names. A view's row verb ("Plan view") already is the operation. */
+/** "Advance · <note>", "Set · 7 steps": the plan operation and the step it names. */
 function todoSubject(args: Record<string, unknown>): string {
   const op = toolActivityFirstText(args, 'op');
   const items = Array.isArray(args.items) ? args.items : [];
@@ -658,7 +661,7 @@ function todoSubject(args: Record<string, unknown>): string {
   let named = '';
   if (target) named = clippedText(toolActivityInline(target));
   else if (items.length > 1) named = t('{{count}} steps', { count: items.length });
-  return toolActivityCompact([op && op.toLowerCase() !== 'view' ? toolActivityActionLabel(op) : '', named]);
+  return toolActivityCompact([op ? toolActivityActionLabel(op) : '', named]);
 }
 
 /** "Sign in · GitHub Device Activation": what the user is asked to do, and where. */
@@ -860,15 +863,24 @@ function findSubject(args: Record<string, unknown>): string {
   ]);
 }
 
+/** "Definition · run", "Overview · src/a.ts": the mode, which the row's title leaves out, and its targets. */
 function codeGraphSubject(args: Record<string, unknown>): string {
-  const mode = toolActivityInline(args.mode ?? args.action ?? '');
-  // callers/callees name the direction of the walk; the target alone hides it.
-  const direction = /^(?:callers|callees)$/.test(mode) ? toolActivityActionLabel(mode) : '';
+  const mode = toolActivityActionLabel(toolActivityInline(args.mode ?? args.action ?? ''));
   const targets = toolActivityCompact([
     toolActivityOneOrCount(toolActivityValues(args.symbols ?? args.symbol), 'symbol'),
     toolActivityOneOrCount(toolActivityValues(args.files ?? args.file ?? args.path), 'file'),
   ]);
-  return toolActivityCompact([direction, targets || toolActivityQuoted(args.query)]) || toolActivityActionLabel(mode);
+  return toolActivityCompact([mode, targets || toolActivityQuoted(args.query)]);
+}
+
+/** "n.ts · Create": a patch that only adds, only deletes or only checks says so after its target. */
+function patchSubject(args: Record<string, unknown>, target: string): string {
+  const [kind, ...others] = [...patchOperationProfile(args).keys()] as string[];
+  let operation = '';
+  if (args.dry_run === true) operation = t('Check');
+  else if (!others.length && kind === 'add') operation = t('Create');
+  else if (!others.length && kind === 'delete') operation = t('Delete');
+  return toolActivityCompact([target, operation]);
 }
 
 function commandSubject(args: Record<string, unknown>): string {
@@ -889,8 +901,11 @@ function questionsSubject(args: Record<string, unknown>): string {
 const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
   [['read'], readSubject],
   [['view_image', 'read_mcp_resource'], (args, path) => path || toolActivityFirstText(args, 'uri')],
-  [['edit', 'strreplace', 'str_replace', 'str_replace_editor', 'search_replace'], (_args, path) => path],
-  [['apply_patch'], (_args, _path, fallback) => fallback],
+  [
+    ['edit', 'strreplace', 'str_replace', 'str_replace_editor', 'search_replace'],
+    (args, path) => toolActivityCompact([path, args.op === 'delete' ? t('Delete') : '']),
+  ],
+  [['apply_patch'], (args, _path, fallback) => patchSubject(args, fallback)],
   [['shell', 'bash', 'bash_session', 'shell_command', 'job_wait'], commandSubject],
   // A stage call has no command: its summary names the staged changes.
   [
@@ -988,13 +1003,10 @@ function sessionSubject(args: Record<string, unknown>, fallback: string): string
   const title = toolActivityFirstText(args, 'title');
   const path = toolActivityFirstText(args, 'path');
   switch (action) {
-    // The row verb ("Session status", "Project listing", "Project selection",
-    // "Session creation") already is the action.
-    case 'status':
     case 'list-projects':
-      return '';
+      return t('Project listing');
     case 'create':
-      return title;
+      return toolActivityCompact([t('Create'), title]);
     case 'rename':
       return title ? `${t('Rename session')}: ${title}` : t('Rename session');
     case 'compact':
@@ -1002,7 +1014,7 @@ function sessionSubject(args: Record<string, unknown>, fallback: string): string
     case 'fork':
       return t('Fork into new session');
     case 'set-project':
-      return path;
+      return toolActivityCompact([t('Set project'), path]);
     case 'favorite':
       return args.value === false ? t('Remove from favorites') : t('Add to favorites');
     case 'archive':

@@ -87,11 +87,11 @@ test('desktop tool activity summary translates to natural verb phrases in Korean
   ];
   try {
     await i18n.changeLanguage('en');
-    assert.equal(desktopToolActivitySummary(items), 'Read file, Search 2 patterns, Run 1 command, Edit 1 file');
+    assert.equal(desktopToolActivitySummary(items), 'Read file, Search code 2 times, Run 1 command, Edit 1 file');
 
     await i18n.changeLanguage('ko');
-    assert.equal(desktopToolActivitySummary(items.slice(0, 2)), '파일 1개 읽기, 패턴 1개 검색');
-    assert.equal(desktopToolActivitySummary(items), '파일 1개 읽기, 패턴 2개 검색, 커맨드 1회 실행, 파일 1개 편집');
+    assert.equal(desktopToolActivitySummary(items.slice(0, 2)), '파일 1개 읽기, 코드 검색 1회');
+    assert.equal(desktopToolActivitySummary(items), '파일 1개 읽기, 코드 검색 2회, 커맨드 1회 실행, 파일 1개 편집');
   } finally {
     await i18n.changeLanguage('en');
   }
@@ -449,7 +449,7 @@ test('task subjects, agent titles, fallbacks and result labels are localized', a
       present('browser', { action: 'navigate', url: 'https://example.com/x' }, 'ok').subject,
       '이동 · example.com/x'
     );
-    assert.equal(present('media', { action: 'generate_image', prompt: 'cat' }, '{"ok":true}').verb, '이미지 생성');
+    assert.equal(present('media', { action: 'generate_image', prompt: 'cat' }, '{"ok":true}').verb, '미디어');
     const gh = present('github', { action: 'pr.list', state: 'open', repo: 'a/b', meta: true, mode: 'x' }, 'x');
     assert.deepEqual(
       gh.fields.map((field) => field.label),
@@ -574,8 +574,7 @@ test(
       ['browser', 'screenshot', '스크린샷'],
       ['browser', 'scroll', '스크롤'],
       ['office', 'docx_edit', '문서 편집'],
-      // The row verb already says "이미지 생성": the subject never repeats it.
-      ['media', 'generate_image', ''],
+      ['media', 'generate_image', '이미지 생성'],
       ['github', 'something_new', 'something new'],
     ];
     for (const [name, action, text] of expected) assert.equal(subject(name, action), text, action);

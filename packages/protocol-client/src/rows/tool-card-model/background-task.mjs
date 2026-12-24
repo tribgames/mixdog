@@ -12,6 +12,10 @@ export function isBackgroundTaskTool(normalizedName) {
   return BACKGROUND_TASK_TOOL_NAMES.has(String(normalizedName || '').toLowerCase());
 }
 
+export function isLiveTaskStatus(status) {
+  return /^(running|pending|queued)$/i.test(status || '');
+}
+
 function parseBackgroundTaskResult(value) {
   const text = String(value || '').trim();
   if (!text) return null;
@@ -64,8 +68,7 @@ function parseHeadedBackgroundTask(text) {
     finishedAt: fields.finished || fields.finishedat || '',
     body,
     error,
-    hasResponse:
-      Boolean(body) && !isBackgroundErrorOnlyBody(body, error) && !/^(running|pending|queued)$/i.test(status),
+    hasResponse: Boolean(body) && !isBackgroundErrorOnlyBody(body, error) && !isLiveTaskStatus(status),
   };
 }
 
@@ -149,7 +152,7 @@ export function backgroundTaskResultTitle(normalizedName, meta = {}) {
 export function backgroundTaskActionTitle(normalizedName, meta = {}) {
   const display = backgroundTaskDisplayName(normalizedName, meta);
   if (/^queued$/i.test(meta.status || '')) return `Queued ${display}`;
-  if (/^(running|pending|queued)$/i.test(meta.status || '')) {
+  if (isLiveTaskStatus(meta.status)) {
     return String(meta.type || '').toLowerCase() === 'progress' ? `${display} progress` : `Started ${display}`;
   }
   if (meta.hasResponse) return backgroundTaskResultTitle(normalizedName, meta);
@@ -178,7 +181,7 @@ export function backgroundTaskDetail(meta = {}, elapsed = '') {
       .split('\n')
       .map((line) => line.trim())
       .find(Boolean) || '';
-  if (firstBodyLine && /^(running|pending|queued)$/i.test(meta.status || '')) parts.push(firstBodyLine);
+  if (firstBodyLine && isLiveTaskStatus(meta.status)) parts.push(firstBodyLine);
   return prefixElapsed(parts.join(' · '), elapsed);
 }
 
@@ -186,10 +189,20 @@ export function isBackgroundTaskResponseArgs(normalizedName, args = {}) {
   if (!isBackgroundTaskTool(normalizedName)) return false;
   const type = String(args?.action || args?.type || '').toLowerCase();
   const status = String(args?.status || '').toLowerCase();
-  if (/^(running|pending|queued)$/i.test(status)) return false;
+  if (isLiveTaskStatus(status)) return false;
   return (
     type === 'result' ||
     type === 'completion' ||
     (/^(completed|cancelled|canceled)$/i.test(status) && Boolean(args?.task_id))
+  );
+}
+
+/** The card is about a background task, by its own arguments: a task tool's call, or a report naming the task. The
+ *  envelope in a call's result only says that the call went on in the background. */
+export function isBackgroundTaskReport(normalizedName, args = {}) {
+  return (
+    String(normalizedName || '').toLowerCase() === 'task' ||
+    Boolean(args?.task_id || args?.taskId) ||
+    isBackgroundTaskResponseArgs(normalizedName, args)
   );
 }
