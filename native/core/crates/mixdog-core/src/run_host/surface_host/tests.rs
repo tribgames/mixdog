@@ -1290,6 +1290,27 @@ mod unloading {
         assert!(header_tool_names(&after, "tools").iter().any(|n| n == "memory"), "{:?}", after["tools"]);
     }
 
+    /// A fork's prompt and tools are composed before anything of it is stored. The reasoning of the rows it continues was made
+    /// on its source's prefix: it is rebound at the first turn only when that prefix moved.
+    #[tokio::test]
+    async fn a_fork_composed_before_it_is_stored_owes_a_rebind_only_when_its_prefix_moved() {
+        let store = Arc::new(Store(Mutex::new(Header::new())));
+        let gates = ScriptedGates::new(GateSnapshot::default());
+        let pool = vec![stub_tool("read"), stub_tool("grep"), stub_tool("memory")];
+        let host = host_with_harness(store.clone(), RecordingPrompt::new(), gates.clone(), pool);
+        let lead_header: Header = json!({ "toolMode": "lead", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let source = host.seed_imported(&ThreadId::from("t-source"), &lead_header).await.unwrap();
+        let fork = ThreadId::from("t-fork");
+        let same = host.compose_unstored(&fork, source.clone()).await.unwrap();
+        assert_eq!(prefix(&same), prefix(&source));
+        assert!(same.get("thinkingRebindPending").is_none());
+        gates.set(GateSnapshot { loading: [("memory".to_owned(), ToolLoading::Eager)].into(), ..GateSnapshot::default() });
+        let moved = host.compose_unstored(&fork, source).await.unwrap();
+        assert!(header_tool_names(&moved, "tools").iter().any(|n| n == "memory"), "{:?}", moved["tools"]);
+        assert_eq!(moved["thinkingRebindPending"], json!(true));
+        assert!(store.0.lock().unwrap().is_empty(), "nothing of it is written");
+    }
+
     #[tokio::test]
     async fn warm_turn_harness_toggle_updates_tools_and_prompt_while_unchanged_skips_rebuild() {
         let schema = json!({ "type": "object", "properties": {} });

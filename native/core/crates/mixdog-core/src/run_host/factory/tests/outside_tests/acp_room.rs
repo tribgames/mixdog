@@ -467,6 +467,9 @@ async fn acp_source_compacted_copy_to_non_acp_heir_allows_over_acp_byte_limit_wh
         world.rig.store.records(&source_id).iter().all(|(_, r)| !matches!(r, Record::Compacted(_))),
         "copy-only heir compaction must not commit Record::Compacted to source"
     );
+    let archives = |id: &ThreadId| world.workspace.path().join("data").join("tool-results").join(id.as_str());
+    assert!(archives(&heir_id).is_dir(), "what the copy's compaction archived is the heir's");
+    assert!(!archives(&source_id).exists(), "nothing is written among the source's files");
 }
 
 /// Regression (#599 copy-only heir): a successful compacted copy via `thread/fork` (`compact: true`) does not commit to

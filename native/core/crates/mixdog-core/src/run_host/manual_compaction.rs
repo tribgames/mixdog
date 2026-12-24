@@ -814,7 +814,7 @@ impl ManualCompaction for HostManualCompaction {
         rows: &[Value],
         budget_tokens: u64,
         summarize: bool,
-        copy_to: Option<&str>,
+        copy_to: Option<(&ThreadId, &str)>,
     ) -> Result<Option<Vec<Value>>, CoreError> {
         let parts = &self.parts;
         let Ok(stored) = parts.threads.header(source).await else { return Ok(None) };
@@ -825,7 +825,7 @@ impl ManualCompaction for HostManualCompaction {
         let input = CompactorInput {
             settings,
             rows: registered(&messages[messages.len() - rows.len()..], rows),
-            archive: Arc::new(ToolResultArtifacts::new(parts.io, &parts.data_dir, source.as_str())),
+            archive: Arc::new(ToolResultArtifacts::new(parts.io, &parts.data_dir, copy_to.map_or(source, |(heir, _)| heir).as_str())),
             blobs: parts.blobs.clone(),
         };
         let Some(compactor) = parts.compactors.compactor(source, &header, rows, input).await else { return Ok(None) };
@@ -833,7 +833,7 @@ impl ManualCompaction for HostManualCompaction {
         let request = CompactRequest {
             messages: &messages,
             budget_tokens,
-            trigger: copy_to.map_or(CompactTrigger::Auto, |provider| CompactTrigger::Heir(provider.into())),
+            trigger: copy_to.map_or(CompactTrigger::Auto, |(_, provider)| CompactTrigger::Heir(provider.into())),
             require_reduction: false,
             reference_latest_attachments: false,
             active_turn: false,

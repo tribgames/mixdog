@@ -66,6 +66,7 @@ async function rowsMarkup(phone, rows = items, chat = false, earlier = []) {
     previewUndo: async () => ({}),
     undoToPoint: async () => ({}),
     abandonUndo: async () => ({}),
+    inheritSession: async () => ({}),
   };
   const element = document.createElement('div');
   document.body.append(element);
@@ -74,7 +75,7 @@ async function rowsMarkup(phone, rows = items, chat = false, earlier = []) {
     root.render(
       React.createElement(
         MessageUndoProvider,
-        { enabled: true, steer, sessionId: `foot-${phone}` },
+        { enabled: true, steer, sessionId: chat ? 'sess_home_ada' : `foot-${phone}` },
         ...Object.entries(rows).map(([id, item]) => {
           const row = React.createElement(TranscriptRow, { item, showTime: !chat });
           return React.createElement(
@@ -214,7 +215,7 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
           },
           `${where}: compact boxes, each tappable, clear of each other and the time`
         );
-        if (id === 'prompt') assert.equal(count, 2, `${where}: copy and undo`);
+        if (id === 'prompt') assert.equal(count, 3, `${where}: copy, more actions and undo`);
       }
 
       await page.hover(`#${id} .message-body`);
@@ -222,6 +223,16 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
       assert.deepEqual(hovered, { ...idle, shown: true }, `${where}: hover shows the actions and moves nothing`);
 
       await page.mouse.move(0, 690);
+      if (id === 'prompt') {
+        // The open menu takes the pointer and the focus off the row; its trigger stays.
+        const opacity = await page.$eval(`#${id} .row-overflow-trigger`, (trigger) => {
+          trigger.setAttribute('aria-expanded', 'true');
+          const shown = getComputedStyle(trigger).opacity;
+          trigger.setAttribute('aria-expanded', 'false');
+          return shown;
+        });
+        assert.equal(opacity, '1', `${where}: the open menu’s trigger stays shown`);
+      }
       await page.focus('#before');
       // Tab from the button before the rows to this row's first action.
       for (const rowId of Object.keys(items)) {

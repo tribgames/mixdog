@@ -16,6 +16,7 @@ import type {
 import type {
   DesktopAbortOptions,
   DesktopAgentPoolRow,
+  DesktopInheritResult,
   DesktopSessionContentMatch,
   DesktopModelCatalogOptions,
   DesktopModelOption,
@@ -620,8 +621,8 @@ export interface DesktopApi {
   inheritSession(
     sourceSessionId: string,
     route?: DesktopModelSelection | null,
-    options?: { compact: boolean } | null
-  ): Promise<{ sessionId: string; snapshot: SessionSnapshot | null }>;
+    options?: { compact?: boolean; beforePosition?: string; throughPosition?: string } | null
+  ): Promise<DesktopInheritResult>;
   /** Settings → Connection: pairing QRs + URLs for the phone remote. Only
    *  the in-process desktop implements it (null while the bridge is off);
    *  the remote shim omits it — a phone never needs its own pairing card.

@@ -77,7 +77,7 @@ use super::turn_draft::RunDraft;
 /// UI window rows read at open (P §5.3).
 const WINDOW_ROWS: usize = 200;
 /// Fork depth followed for the lineage; a deeper chain is a damaged catalog.
-const MAX_LINEAGE: usize = 64;
+pub(super) const MAX_LINEAGE: usize = 64;
 
 /// [`RecordCodec`] = `encode_record` (FORMAT.md §5.1 with the §4.2 body-slot rule).
 pub struct StoreCodec;
@@ -2936,6 +2936,7 @@ impl StoreThreads {
     fn lineage(&self, lane: &InLane<InteractiveIo>, fold: &Fold) -> Result<Vec<LineageLevel>, CoreError> {
         let mut levels = vec![LineageLevel { session: fold.session.clone(), end: None }];
         let mut base = fold.base.clone();
+        let mut bound = u64::MAX;
         while let Some(level) = base {
             if levels.len() >= MAX_LINEAGE {
                 return Err(internal("lineage", &"fork chain too deep"));
@@ -2946,7 +2947,8 @@ impl StoreThreads {
             let head = log::read_head(lane, &dir).map_err(|e| internal("lineage", &e))?;
             let tail = log::read_tail(lane, head, &self.blobs, &self.index).map_err(|e| internal("lineage", &e))?;
             base = tail.anchor_fold().base.clone();
-            levels.push(LineageLevel { session: level.session.as_str().to_owned(), end: Some(level.end_ordinal_exclusive) });
+            levels.push(LineageLevel { session: level.session.as_str().to_owned(), end: Some(level.end_ordinal_exclusive.min(bound)) });
+            bound = bound.min(level.cut.unwrap_or(u64::MAX));
         }
         Ok(levels)
     }
@@ -3748,7 +3750,7 @@ impl ThreadStore for StoreThreads {
 
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError> {
         let _gate = self.read_gate(id)?;
-        Ok(self.open(lane, id)?.fold.log_id.clone())
+        Ok(log::open_log(lane, &self.dir(id.as_str()), &self.blobs, &self.index).map_err(|e| Self::open_error(id, e))?.fold.log_id.clone())
     }
 
     fn read_window(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, head: &HeadRead) -> Result<WindowRead, CoreError> {
@@ -4542,7 +4544,10 @@ impl ThreadStore for StoreThreads {
         };
         let start = record.base.as_ref().map_or(0, |b| b.end_ordinal_exclusive);
         let fold = Fold::from_session(record, header, FramePos { ordinal: start, file_no: 0, offset: 0 });
-        self.wait(lane, self.index.upsert(CatalogHead::of(&fold), DirtyMark::Set)).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
+        let head = CatalogHead::of(&fold);
+        // A row on a base holds that base from its own transaction on; a base being removed is no base any more.
+        let row = async { if head.base_session.is_some() { self.index.create_fork(head).await } else { self.index.upsert(head, DirtyMark::Set).await } };
+        self.wait(lane, row).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
         // The row's mark is this activation's before the log exists: its retirement clears that mark and no other.
         let activation = mixdog_store::sqlite::new_activation();
         self.wait(lane, self.index.mark_dirty(id.as_str(), &fold.log_id, activation)).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;

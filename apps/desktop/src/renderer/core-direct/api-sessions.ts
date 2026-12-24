@@ -180,12 +180,16 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
     abortSession: (sessionId, options = {}) => svc('abortSession', [trimmed(sessionId), options]),
     // One request: the connection itself sends a lost reply's request again under the press's `opId`.
     takeOverTurn: (sessionId, takeover) => svc('takeOverTurn', [trimmed(sessionId), takeover]),
-    inheritSession: async (sourceSessionId, selection, options) =>
-      withDirectErrors(
+    inheritSession: async (sourceSessionId, selection, options) => {
+      const asked = options as { compact?: unknown; beforePosition?: string; throughPosition?: string } | null | undefined;
+      return withDirectErrors(
         (await session.chat()).inheritSession(trimmed(sourceSessionId), selection ?? null, {
-          compact: (options as { compact?: unknown } | null | undefined)?.compact === true,
+          compact: asked?.compact === true,
+          beforePosition: asked?.beforePosition,
+          throughPosition: asked?.throughPosition,
         })
-      ),
+      );
+    },
     async resolveToolApprovalForSession(sessionId, id, decision) {
       const shown: ToolApprovalDecision =
         typeof decision?.reply === 'string' ? { ...decision, reply: decision.reply.trim() } : decision;
