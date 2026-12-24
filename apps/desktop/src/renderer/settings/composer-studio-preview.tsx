@@ -85,6 +85,12 @@ function roomOf(row: HTMLElement): number {
   return width(row) - (padding + 8 * fixed.length) * zoom - fixed.reduce((sum, child) => sum + width(child), 0);
 }
 
+/** Any mark folds, so what is whole wears none. */
+function foldTo(node: HTMLElement, step: string | undefined): void {
+  if (step && step !== '0') node.dataset.composerFold = step;
+  else delete node.dataset.composerFold;
+}
+
 /** What each zone gives up to fit, read from the elements as they are drawn at every step. */
 export function useZoneFits(
   dock: RefObject<HTMLElement | null>,
@@ -118,14 +124,13 @@ export function useZoneFits(
       const widths = new Map<string, number[]>(items.map((node) => [node.dataset.studioId ?? '', []]));
       row.dataset.measuring = '';
       for (const step of STEPS) {
-        for (const node of items) node.dataset.composerFold = node.dataset.studioId === whole ? '0' : String(step);
+        for (const node of items) foldTo(node, node.dataset.studioId === whole ? undefined : String(step));
         for (const node of items)
           widths.get(node.dataset.studioId ?? '')?.push(node.getBoundingClientRect().width / zoom);
       }
       delete row.dataset.measuring;
       items.forEach((node, at) => {
-        if (shown[at] === undefined) delete node.dataset.composerFold;
-        else node.dataset.composerFold = shown[at];
+        foldTo(node, shown[at]);
       });
       next[zone] = fitZone(layout, zone, { room, widths, spacing: SPACING[zone], keep });
     }

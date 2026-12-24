@@ -28,7 +28,6 @@ import { resolveContextDisplayUsage } from '../context-usage';
 import { t } from '../i18n';
 import { useDraftRouteChoices } from '../model-controls';
 import { record } from '../record-utils';
-import { SurfaceActiveContext, useSurfaceActive } from '../surface-activity';
 import { useProviderUsage, useProviderUsages } from '../use-provider-usage';
 import { useStableCallback } from '../use-stable-callback';
 import { Group, ToggleRow } from './capability-controls';
@@ -48,7 +47,7 @@ import {
 } from './composer-studio-elements';
 import { StudioFaces } from './composer-studio-faces';
 import { StudioHiding } from './composer-studio-hiding';
-import { endOf, stepAcross, stepWithin } from './composer-studio-moves';
+import { firstEnd, stepAcross, stepWithin } from './composer-studio-moves';
 import { StudioPreview, useStageSize, useZoneFits } from './composer-studio-preview';
 import { portaledMenuOpen } from './dialog-modality';
 import './composer-studio.css';
@@ -80,12 +79,13 @@ const SAMPLE_CONTEXT: StudioData['context'] = { percent: 42, used: 84_000, limit
 /** The page tells the workflow and the mode; it does not change them. */
 const readOnly = () => undefined;
 
-const MOVES: Record<string, (layout: ComposerLayout, id: string) => ComposerLayout> = {
-  ArrowLeft: (layout, id) => stepWithin(layout, id, -1),
-  ArrowRight: (layout, id) => stepWithin(layout, id, 1),
-  ArrowUp: (layout, id) => stepAcross(layout, id, -1),
-  ArrowDown: (layout, id) => stepAcross(layout, id, 1),
-};
+const MOVES: Record<string, (layout: ComposerLayout, id: string, isShown: (id: string) => boolean) => ComposerLayout> =
+  {
+    ArrowLeft: (layout, id, isShown) => stepWithin(layout, id, -1, isShown),
+    ArrowRight: (layout, id, isShown) => stepWithin(layout, id, 1, isShown),
+    ArrowUp: (layout, id) => stepAcross(layout, id, -1),
+    ArrowDown: (layout, id) => stepAcross(layout, id, 1),
+  };
 
 /** Its button in the preview, or its chip in the tray; one line or dot out of use stands in for another. */
 function focusOf(id: string): string {
@@ -94,17 +94,12 @@ function focusOf(id: string): string {
   return `[data-studio-id="${id}"] > .composer-studio-face, ${chip}`;
 }
 
-/** Settings keeps its page mounted while it is closed: the page then follows nothing. */
+/** Settings keeps its page mounted while it is closed, yet opens afresh: closed, there is nothing here to keep. */
 export function ComposerStudioPanel({ snapshot, active = true }: PanelContext) {
-  return (
-    <SurfaceActiveContext.Provider value={active}>
-      <ComposerStudio snapshot={snapshot} />
-    </SurfaceActiveContext.Provider>
-  );
+  return active ? <ComposerStudio snapshot={snapshot} /> : null;
 }
 
 function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
-  const active = useSurfaceActive();
   const layout = useSyncExternalStore(subscribeComposerLayout, getComposerLayout);
   const [saved, setSaved] = useState(true);
   const [scene, setScene] = useState<StudioScene>('conversation');
@@ -160,13 +155,16 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     save(next, focusOf(id));
     pick(isUsage(id) && !placeOf(layout, id) && placeOf(next, id) ? id : null);
   };
+  const isListed = (id: string) => isDrawn(id, 'conversation', data);
   const elements = useElementDrag({ root: board, stand, layout, mark, onDrop: dropped });
-  const ranks = useRankDrag({ root: board, stand, layout, mark, onDrop: (next) => save(next) });
+  const ranks = useRankDrag({ root: board, stand, layout, isListed, mark, onDrop: (next) => save(next) });
   const shown = elements.held?.layout ?? ranks.held?.layout ?? layout;
   const held = elements.held?.id ?? null;
   const open = picked !== null && held === null && placeOf(layout, picked) !== null ? picked : null;
   const keep = [held, open, ...(scene === 'new-task' ? PICKERS : [])].filter((id) => id !== null);
   const fits = useZoneFits(dock, shown, zoom, keep, open);
+  const isShown = (id: string) =>
+    isDrawn(id, scene, data) && !Object.values(fits).some(({ hidden }) => hidden.includes(id));
   const close = () => {
     pick(null);
     if (open) setFocus({ on: focusOf(open) });
@@ -174,14 +172,14 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
 
   const keyDown = (event: ReactKeyboardEvent<HTMLElement>, id: string) => {
     let next = layout;
-    if (event.altKey && MOVES[event.key]) next = MOVES[event.key](layout, id);
+    if (event.altKey && MOVES[event.key]) next = MOVES[event.key](layout, id, isShown);
     else if (event.key === 'Delete' || event.key === 'Backspace') next = moveItem(layout, id, null);
     else return;
     event.preventDefault();
     if (next !== layout) save(next, focusOf(id));
   };
   const add = (id: string) => {
-    const target = endOf(layout, 'island-mid', id);
+    const target = firstEnd(layout, id);
     if (target) dropped(moveItem(layout, id, target), id);
   };
   const isDressed = (id: string) => id === 'context' || isUsage(id);
@@ -200,11 +198,11 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     close();
   });
   useEffect(() => {
-    if (!open || !active) return undefined;
+    if (!open) return undefined;
     // Window capture runs ahead of Settings' own Escape, which would close the page.
     window.addEventListener('keydown', onEscape, true);
     return () => window.removeEventListener('keydown', onEscape, true);
-  }, [open, active, onEscape]);
+  }, [open, onEscape]);
 
   const spares: string[] = [spareSeparator(shown, 'line'), spareSeparator(shown, 'dot')];
   if (held && separatorKind(held) && !spares.includes(held)) spares.push(held);
@@ -267,7 +265,8 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
         layout={shown}
         data={data}
         held={ranks.held?.id ?? null}
-        isHidden={(id) => !isDrawn(id, scene, data) || Object.values(fits).some(({ hidden }) => hidden.includes(id))}
+        isListed={isListed}
+        isShown={isShown}
         begin={ranks.begin}
         clickCapture={ranks.clickCapture}
         onChange={save}

@@ -13,7 +13,6 @@ import {
   type ComposerLayout,
   type DropTarget,
   hidingOrder,
-  moveInHiding,
   moveItem,
   type Place,
   placeOf,
@@ -23,7 +22,7 @@ import {
 import { type DragLift, liftItem } from '../drag-lift';
 import { useStableCallback } from '../use-stable-callback';
 import { PIECE } from './composer-studio-elements';
-import { standsAlone } from './composer-studio-moves';
+import { giveTurn, standsAlone } from './composer-studio-moves';
 
 type Root = RefObject<HTMLElement | null>;
 
@@ -57,8 +56,8 @@ function pieceOf(source: HTMLElement): HTMLElement {
 }
 
 /** A press on something in `root` that lifts it once the pointer moves. The page may redraw what is held somewhere else
- *  meanwhile, so the card pictures a copy of it that stays in `stand`. Escape, a lost button or the window losing focus
- *  let go of it where it was. */
+ *  meanwhile, so the card pictures a copy of it that stays in `stand`. Escape, a lost button, a pointer taken away or
+ *  the window losing focus let go of it where it was. */
 function useHold(root: Root, stand: Root, hold: Hold) {
   const press = useRef<{ id: string; pointerId: number; x: number; y: number; source: HTMLElement } | null>(null);
   const card = useRef<DragLift | null>(null);
@@ -116,12 +115,23 @@ function useHold(root: Root, stand: Root, hold: Hold) {
     event.stopPropagation();
     finish(false);
   });
+  const onLost = useStableCallback((event: PointerEvent) => {
+    // At the lift a finger leaves what it pressed for the page: only the page losing it ends the hold.
+    if (event.target === root.current && event.pointerId === press.current?.pointerId) finish(false);
+  });
   const onBlur = useStableCallback(() => finish(false));
   useEffect(() => () => finish(false), [finish]);
+  // What a drag's release may click is its own only until the next press, wherever that is.
+  useEffect(() => {
+    const onPress = () => {
+      dragged.current = false;
+    };
+    window.addEventListener('pointerdown', onPress, true);
+    return () => window.removeEventListener('pointerdown', onPress, true);
+  }, []);
 
   return {
     begin(event: ReactPointerEvent<HTMLElement>, id: string) {
-      dragged.current = false;
       if (event.button !== 0 || event.isPrimary === false || card.current) return;
       unfollow.current?.();
       press.current = {
@@ -134,6 +144,7 @@ function useHold(root: Root, stand: Root, hold: Hold) {
       window.addEventListener('pointermove', onMove, true);
       window.addEventListener('pointerup', onUp, true);
       window.addEventListener('pointercancel', onUp, true);
+      window.addEventListener('lostpointercapture', onLost, true);
       window.addEventListener('blur', onBlur);
       // Window capture runs ahead of Settings' own Escape, which would close the page under the drag.
       window.addEventListener('keydown', onKey, true);
@@ -141,6 +152,7 @@ function useHold(root: Root, stand: Root, hold: Hold) {
         window.removeEventListener('pointermove', onMove, true);
         window.removeEventListener('pointerup', onUp, true);
         window.removeEventListener('pointercancel', onUp, true);
+        window.removeEventListener('lostpointercapture', onLost, true);
         window.removeEventListener('blur', onBlur);
         window.removeEventListener('keydown', onKey, true);
       };
@@ -318,12 +330,15 @@ export function useRankDrag({
   root,
   stand,
   layout,
+  isListed,
   mark,
   onDrop,
 }: {
   root: Root;
   stand: Root;
   layout: ComposerLayout;
+  /** Whether the page lists an element of the zone; the others take no turn. */
+  isListed(id: string): boolean;
   mark(): void;
   onDrop(layout: ComposerLayout): void;
 }) {
@@ -355,8 +370,8 @@ export function useRankDrag({
       const current = now.current;
       if (!current) return;
       const index = indexUnder(current.zone, current.id, x, y);
-      if (hidingOrder(current.layout, current.zone).indexOf(current.id) === index) return;
-      put({ ...current, layout: moveInHiding(current.start, current.zone, current.id, index) });
+      if (hidingOrder(current.layout, current.zone).filter(isListed).indexOf(current.id) === index) return;
+      put({ ...current, layout: giveTurn(current.start, current.zone, current.id, index, isListed) });
     },
     end(dropped) {
       const current = now.current;

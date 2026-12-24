@@ -1,16 +1,9 @@
 // Which element leaves a zone first when the window is narrow: a row for each zone, each with an order of its own.
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent } from 'react';
-import { type ComposerLayout, hidingOrder, moveInHiding, type Zone, ZONES } from '../composer-layout';
+import { type ComposerLayout, hidingOrder, type Zone, ZONES } from '../composer-layout';
 import { t } from '../i18n';
-import {
-  elementName,
-  elementNote,
-  isDrawn,
-  NamedFace,
-  PIECE,
-  Piece,
-  type StudioData,
-} from './composer-studio-elements';
+import { elementName, elementNote, NamedFace, PIECE, Piece, type StudioData } from './composer-studio-elements';
+import { giveTurn } from './composer-studio-moves';
 
 const STEP: Record<string, -1 | 1> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
 
@@ -18,7 +11,8 @@ export function StudioHiding({
   layout,
   data,
   held,
-  isHidden,
+  isListed,
+  isShown,
   begin,
   clickCapture,
   onChange,
@@ -26,7 +20,9 @@ export function StudioHiding({
   layout: ComposerLayout;
   data: StudioData;
   held: string | null;
-  isHidden(id: string): boolean;
+  /** The others take no turn. */
+  isListed(id: string): boolean;
+  isShown(id: string): boolean;
   begin(event: PointerEvent<HTMLElement>, id: string): void;
   clickCapture(event: ReactMouseEvent<HTMLElement>): void;
   /** `focus` selects what a keyboard goes on from. */
@@ -37,18 +33,20 @@ export function StudioHiding({
     composer: t('Zone: Composer'),
     below: t('Zone: Below'),
   };
+  const orderOf = (zone: Zone) => hidingOrder(layout, zone).filter(isListed);
   const keyDown = (event: ReactKeyboardEvent<HTMLElement>, zone: Zone, id: string) => {
     const by = event.altKey ? STEP[event.key] : undefined;
     if (!by) return;
     event.preventDefault();
-    const at = hidingOrder(layout, zone).indexOf(id) + by;
-    if (at >= 0) onChange(moveInHiding(layout, zone, id, at), `[data-studio-rank="${id}"]`);
+    const order = orderOf(zone);
+    const at = order.indexOf(id) + by;
+    if (order[at]) onChange(giveTurn(layout, zone, id, at, isListed), `[data-studio-rank="${id}"]`);
   };
   return (
     <div className="composer-studio-hiding">
       <h3>{t('Hiding order')}</h3>
       {(Object.keys(ZONES) as Zone[]).map((zone) => {
-        const order = hidingOrder(layout, zone).filter((id) => isDrawn(id, 'conversation', data));
+        const order = orderOf(zone);
         return (
           <div key={zone} className="composer-studio-zone">
             <b>{names[zone]}</b>
@@ -60,7 +58,7 @@ export function StudioHiding({
                   {...PIECE}
                   data-studio-rank={id}
                   data-held={held === id || undefined}
-                  data-hidden={isHidden(id) || undefined}
+                  data-hidden={!isShown(id) || undefined}
                   data-tooltip={elementNote(id, data)}
                   data-drag-handle="grip touch"
                   aria-label={elementName(id, data)}
